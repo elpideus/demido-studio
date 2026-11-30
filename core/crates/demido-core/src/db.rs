@@ -310,6 +310,32 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account, chat, id)
      ) STRICT;
      CREATE INDEX linked_messages_by_time ON linked_messages (account, chat, at);",
+    // A chat app's messages in full (DECISIONS G24): what a message carries (a picture, a voice message, a file…),
+    // the service's own message encoded (to fetch its file, answer it, react to it), the file once fetched, what it
+    // answers, its reactions, whether it was edited, deleted or forwarded, and how far it got (sent, delivered,
+    // read); a chat's pinning, archiving, muting, about text and members; and the pictures of people and chats.
+    "ALTER TABLE linked_messages ADD COLUMN media TEXT;
+     ALTER TABLE linked_messages ADD COLUMN raw TEXT;
+     ALTER TABLE linked_messages ADD COLUMN file TEXT;
+     ALTER TABLE linked_messages ADD COLUMN quote TEXT;
+     ALTER TABLE linked_messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '[]';
+     ALTER TABLE linked_messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_messages ADD COLUMN state TEXT;
+     ALTER TABLE linked_chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_chats ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_chats ADD COLUMN about TEXT;
+     ALTER TABLE linked_chats ADD COLUMN members TEXT;
+     ALTER TABLE linked_accounts ADD COLUMN send_read INTEGER NOT NULL DEFAULT 1;
+     CREATE TABLE linked_pictures (
+        account  TEXT NOT NULL REFERENCES linked_accounts (id) ON DELETE CASCADE,
+        who      TEXT NOT NULL,
+        file     TEXT,
+        asked_at INTEGER NOT NULL,
+        PRIMARY KEY (account, who)
+     ) STRICT;",
 ];
 
 pub struct Db {

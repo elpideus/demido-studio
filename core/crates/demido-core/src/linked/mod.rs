@@ -52,6 +52,9 @@ pub struct Account {
     /// Why it is not, when it stopped.
     pub problem: Option<String>,
     pub secret: Option<crate::vault::KeyFacts>,
+    /// Whether opening a chat in Demido tells the people who wrote that it was read (read receipts), as the
+    /// service's own app does. Default on; the person turns it off for the account.
+    pub send_read: bool,
     pub created_at: i64,
 }
 
@@ -71,7 +74,7 @@ pub struct Step {
 }
 
 /// One chat of an account: a direct conversation, a group, or a server's channel.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Chat {
     pub account: String,
     pub id: String,
@@ -82,12 +85,26 @@ pub struct Chat {
     pub place: Option<String>,
     pub last_at: Option<i64>,
     pub last_text: String,
-    /// New messages since the person last opened it in Demido. Demido's own count: nothing is marked at the service.
+    /// Unread, as the service counts them and as new ones come; opening the chat sets it to none.
     pub unread: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
+    /// Muted until then (milliseconds since 1970); -1 for always; 0 not muted.
+    #[serde(default)]
+    pub muted_until: i64,
+    /// A group's description.
+    #[serde(default)]
+    pub about: Option<String>,
+    /// A group's members: `[{ id, name, admin }]`.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub members: Option<serde_json::Value>,
 }
 
 /// One message of a chat.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Line {
     pub chat: String,
     pub id: String,
@@ -95,8 +112,37 @@ pub struct Line {
     pub from_name: String,
     /// Written by the person, here or anywhere else they use the account.
     pub mine: bool,
+    /// Its words, or its caption.
     pub text: String,
     pub at: i64,
+    /// What it carries: `{ kind: image | gif | video | voice | audio | document | sticker | location | contact,
+    /// mime, size, seconds, width, height, name, pages, thumb (a small JPEG, base64), waveform, lat, lng }`.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub media: Option<serde_json::Value>,
+    /// Whether its file is kept here already (it is fetched the first time it is asked for).
+    #[serde(default)]
+    pub file: bool,
+    /// The message it answers: `{ id, from_id, text }`.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub quote: Option<serde_json::Value>,
+    /// Its reactions: `[{ from_id, from_name, mine, emoji }]`.
+    #[serde(default)]
+    #[schema(value_type = Vec<Object>)]
+    pub reactions: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub edited: bool,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default)]
+    pub forwarded: bool,
+    /// How far the person's own got: `sent`, `delivered`, `read`, `played`.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// The service's own message, encoded: kept, never given to the window.
+    #[serde(skip)]
+    pub raw: Option<String>,
 }
 
 /// A chat as a service names it, before it is kept.
@@ -112,6 +158,11 @@ pub struct NewChat {
     /// A name that stands in for a better one (a sender's own name for a direct chat): it replaces only a
     /// placeholder, never a chat's own name.
     pub weak: bool,
+    pub pinned: Option<bool>,
+    pub archived: Option<bool>,
+    pub muted_until: Option<i64>,
+    pub about: Option<String>,
+    pub members: Option<serde_json::Value>,
 }
 
 /// What stands for a name the service did not give: nothing, "A conversation", "someone", or the id's number.
@@ -164,18 +215,69 @@ pub enum Heard {
     Chats(Vec<NewChat>),
     /// A message, in a chat that may be new. `count`: a new one, counted as unread when it is someone else's;
     /// not one the service sent from before (a history).
-    Said { chat: NewChat, line: Line, count: bool },
+    Said {
+        chat: NewChat,
+        line: Box<Line>,
+        count: bool,
+    },
     /// Who someone is, by any of their ids: from the person's address book, or (`weak`) the name they gave
     /// themselves, which replaces only a placeholder.
-    Name { ids: Vec<String>, name: String, weak: bool },
+    Name {
+        ids: Vec<String>,
+        name: String,
+        weak: bool,
+    },
     /// Linking waits for the person (a QR code, a code).
     Step(Step),
     /// Linking is done: who the account is.
-    Linked { me: String, name: String, handle: String },
+    Linked {
+        me: String,
+        name: String,
+        handle: String,
+    },
     /// The service ended the link (signed out on the phone, or the account is gone).
     Gone(String),
     /// A new secret to keep in place of the old one (Telegram's session, after it changed).
     Keep(String),
+    /// Someone reacted to a message (an empty emoji takes their reaction away).
+    Reaction {
+        chat: String,
+        id: String,
+        from_id: String,
+        from_name: String,
+        mine: bool,
+        emoji: String,
+    },
+    /// A message was edited, or deleted for everyone.
+    Edit {
+        chat: String,
+        id: String,
+        text: String,
+    },
+    Deleted {
+        chat: String,
+        id: String,
+    },
+    /// How far the person's own messages got.
+    Receipt {
+        chat: String,
+        ids: Vec<String>,
+        state: String,
+    },
+    /// Someone is typing or recording, or stopped (`paused`). Not kept: told to the window.
+    Typing {
+        chat: String,
+        from_id: String,
+        state: String,
+    },
+    /// Someone's picture changed.
+    Picture {
+        id: String,
+    },
+    /// The chat was read on another of the person's devices.
+    ReadElsewhere {
+        chat: String,
+    },
 }
 
 /// What the window asks of a running connection.
@@ -193,6 +295,11 @@ pub enum Order {
     /// The person removes the account: sign out at the service where it can be done.
     SignOut {
         done: oneshot::Sender<()>,
+    },
+    /// Anything else the service's connection does, said in JSON (WhatsApp's helper: `linked/whatsapp.rs`).
+    Ask {
+        what: serde_json::Value,
+        done: oneshot::Sender<Result<serde_json::Value>>,
     },
 }
 
@@ -233,7 +340,7 @@ pub struct Linked {
     pub(crate) whatsapp: whatsapp::Way,
 }
 
-const COLUMNS: &str = "id, service, name, handle, me, state, created_at";
+const COLUMNS: &str = "id, service, name, handle, me, state, created_at, send_read";
 
 impl Linked {
     pub fn new(db: Arc<Db>, vault: Arc<Vault>, events: Arc<EventLog>, home: PathBuf) -> Self {
@@ -279,6 +386,7 @@ impl Linked {
                 handle: r.get(3)?,
                 state: r.get(5)?,
                 created_at: r.get(6)?,
+                send_read: r.get::<_, i64>(7)? != 0,
                 id,
             },
             me,
@@ -317,7 +425,7 @@ impl Linked {
     }
 
     fn insert(&self, id: &str, service: &str, name: &str, handle: &str, me: &str, state: &str) -> Result<()> {
-        self.db.with(|c| c.execute(&format!("INSERT INTO linked_accounts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"), rusqlite::params![id, service, name, handle, me, state, now_ms()]))?;
+        self.db.with(|c| c.execute(&format!("INSERT INTO linked_accounts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)"), rusqlite::params![id, service, name, handle, me, state, now_ms()]))?;
         Ok(())
     }
 
@@ -438,25 +546,57 @@ impl Linked {
         Ok(account)
     }
 
+    /// An account's chats: pinned first, then the newest.
     pub fn chats(&self, id: &str) -> Result<Vec<Chat>> {
         self.get(id)?;
         self.db.with(|c| {
-            c.prepare("SELECT account, id, name, kind, place, last_at, last_text, unread FROM linked_chats WHERE account = ?1 ORDER BY last_at IS NULL, last_at DESC, place, name COLLATE NOCASE")?
-                .query_map([id], |r| Ok(Chat { account: r.get(0)?, id: r.get(1)?, name: r.get(2)?, kind: r.get(3)?, place: r.get(4)?, last_at: r.get(5)?, last_text: r.get(6)?, unread: r.get(7)? }))?
+            c.prepare(
+                "SELECT account, id, name, kind, place, last_at, last_text, unread, pinned, archived, muted_until, about, members FROM linked_chats WHERE account = ?1
+                 ORDER BY pinned DESC, last_at IS NULL, last_at DESC, place, name COLLATE NOCASE",
+            )?
+            .query_map([id], |r| {
+                let members: Option<String> = r.get(12)?;
+                Ok(Chat {
+                    account: r.get(0)?,
+                    id: r.get(1)?,
+                    name: r.get(2)?,
+                    kind: r.get(3)?,
+                    place: r.get(4)?,
+                    last_at: r.get(5)?,
+                    last_text: r.get(6)?,
+                    unread: r.get(7)?,
+                    pinned: r.get::<_, i64>(8)? != 0,
+                    archived: r.get::<_, i64>(9)? != 0,
+                    muted_until: r.get(10)?,
+                    about: r.get(11)?,
+                    members: members.and_then(|m| serde_json::from_str(&m).ok()),
+                })
+            })?
+            .collect()
+        })
+    }
+
+    /// A chat's messages, the oldest first: the newest 200, or the 200 before a time.
+    pub(crate) fn kept(&self, id: &str, chat: &str, before: Option<i64>) -> Result<Vec<Line>> {
+        self.db.with(|c| {
+            c.prepare(&format!("SELECT {LINE_COLUMNS} FROM (SELECT * FROM linked_messages WHERE account = ?1 AND chat = ?2 AND at < ?3 ORDER BY at DESC LIMIT 200) ORDER BY at"))?
+                .query_map(rusqlite::params![id, chat, before.unwrap_or(i64::MAX)], line_row)?
                 .collect()
         })
     }
 
-    fn kept(&self, id: &str, chat: &str) -> Result<Vec<Line>> {
-        self.db.with(|c| {
-            c.prepare("SELECT chat, id, from_id, from_name, mine, text, at FROM (SELECT * FROM linked_messages WHERE account = ?1 AND chat = ?2 ORDER BY at DESC LIMIT 200) ORDER BY at")?
-                .query_map([id, chat], |r| Ok(Line { chat: r.get(0)?, id: r.get(1)?, from_id: r.get(2)?, from_name: r.get(3)?, mine: r.get::<_, i64>(4)? != 0, text: r.get(5)?, at: r.get(6)? }))?
-                .collect()
-        })
+    /// One message, as kept.
+    pub(crate) fn one(&self, id: &str, chat: &str, msg: &str) -> Result<Line> {
+        self.db
+            .with(|c| {
+                c.query_row(&format!("SELECT {LINE_COLUMNS} FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3"), [id, chat, msg], line_row)
+                    .map(Some)
+                    .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+            })?
+            .ok_or_else(|| Error::NotFound("Demido keeps no such message.".into()))
     }
 
     /// A chat's messages, the oldest first: what was kept, or with `fresh` the newest from the service too.
-    /// Opening a chat sets Demido's own unread count to none; nothing is marked at the service.
     pub async fn lines(&self, id: &str, chat: &str, fresh: bool) -> Result<Vec<Line>> {
         let (account, me) = self.with_me(id)?;
         if fresh {
@@ -468,8 +608,7 @@ impl Linked {
                 self.keep_line(id, line)?;
             }
         }
-        self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, chat]))?;
-        self.kept(id, chat)
+        self.kept(id, chat, None)
     }
 
     /// Sends a message as the person, as they wrote it in the window.
@@ -493,29 +632,44 @@ impl Linked {
     }
 
     async fn order<T>(&self, id: &str, make: impl FnOnce(oneshot::Sender<Result<T>>) -> Order) -> Result<T> {
+        self.order_within(id, Duration::from_secs(60), make).await
+    }
+
+    pub(crate) async fn order_within<T>(&self, id: &str, within: Duration, make: impl FnOnce(oneshot::Sender<Result<T>>) -> Order) -> Result<T> {
         let orders = self.lock().orders.get(id).cloned().ok_or_else(|| Error::Invalid("The account is not connected now.".into()))?;
         let (done, wait) = oneshot::channel();
         orders.send(make(done)).await.map_err(|_| Error::Invalid("The account is not connected now.".into()))?;
-        tokio::time::timeout(Duration::from_secs(60), wait)
-            .await
-            .map_err(|_| Error::Net("The service did not answer in time.".into()))?
-            .map_err(|_| Error::Net("The connection ended before it answered.".into()))?
+        tokio::time::timeout(within, wait).await.map_err(|_| Error::Net("The service did not answer in time.".into()))?.map_err(|_| Error::Net("The connection ended before it answered.".into()))?
     }
 
-    /// Keeps a chat. A placeholder never replaces a name; a weak name replaces only a placeholder.
+    /// Keeps a chat. A placeholder never replaces a name; a weak name replaces only a placeholder; what the
+    /// service did not say (a kind, a pinning, members) stays as it was.
     fn keep_chat(&self, id: &str, chat: &NewChat) -> Result<()> {
         let placeholder = is_placeholder(&chat.name, &chat.id);
         let name = if chat.name.trim().is_empty() { chat.id.split('@').next().unwrap_or(&chat.id).to_string() } else { chat.name.clone() };
+        let kind = if !chat.kind.is_empty() {
+            chat.kind.clone()
+        } else if chat.id.ends_with("@g.us") {
+            "group".into()
+        } else {
+            "direct".into()
+        };
         let old = placeholder_sql("linked_chats.name", "linked_chats.id");
+        let members = chat.members.as_ref().map(|m| m.to_string());
         self.db.with(|c| {
             c.execute(
                 &format!(
-                    "INSERT INTO linked_chats (account, id, name, kind, place, unread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0))
+                    "INSERT INTO linked_chats (account, id, name, kind, place, unread, pinned, archived, muted_until, about, members)
+                     VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), COALESCE(?9, 0), COALESCE(?10, 0), COALESCE(?11, 0), ?12, ?13)
                      ON CONFLICT (account, id) DO UPDATE SET
                         name = CASE WHEN ?7 THEN linked_chats.name WHEN ?8 AND NOT {old} THEN linked_chats.name ELSE excluded.name END,
-                        kind = excluded.kind, place = COALESCE(excluded.place, linked_chats.place), unread = COALESCE(?6, linked_chats.unread)"
+                        kind = CASE WHEN ?14 THEN excluded.kind ELSE linked_chats.kind END,
+                        place = COALESCE(excluded.place, linked_chats.place), unread = COALESCE(?6, linked_chats.unread),
+                        pinned = COALESCE(?9, linked_chats.pinned), archived = COALESCE(?10, linked_chats.archived),
+                        muted_until = COALESCE(?11, linked_chats.muted_until), about = COALESCE(?12, linked_chats.about),
+                        members = COALESCE(?13, linked_chats.members)"
                 ),
-                rusqlite::params![id, chat.id, name, chat.kind, chat.place, chat.unread, placeholder, chat.weak],
+                rusqlite::params![id, chat.id, name, kind, chat.place, chat.unread, placeholder, chat.weak, chat.pinned, chat.archived, chat.muted_until, chat.about, members, !chat.kind.is_empty()],
             )
         })?;
         Ok(())
@@ -542,18 +696,51 @@ impl Linked {
         Ok(())
     }
 
+    /// Keeps a message; one kept already gets what was missing (a history's copy of one seen live, the
+    /// service's answer to one sent), and is not counted again.
     fn keep_line(&self, id: &str, line: &Line) -> Result<bool> {
-        Ok(self.db.with(|c| {
+        let (media, quote) = (line.media.as_ref().map(|m| m.to_string()), line.quote.as_ref().map(|q| q.to_string()));
+        let reactions = serde_json::to_string(&line.reactions).unwrap_or_else(|_| "[]".into());
+        let new = self.db.with(|c| {
             c.execute(
-                "INSERT OR IGNORE INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                rusqlite::params![id, line.chat, line.id, line.from_id, line.from_name, line.mine as i64, line.text, line.at],
+                "INSERT OR IGNORE INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at, media, raw, quote, reactions, edited, deleted, forwarded, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                rusqlite::params![
+                    id,
+                    line.chat,
+                    line.id,
+                    line.from_id,
+                    line.from_name,
+                    line.mine as i64,
+                    line.text,
+                    line.at,
+                    media,
+                    line.raw,
+                    quote,
+                    reactions,
+                    line.edited as i64,
+                    line.deleted as i64,
+                    line.forwarded as i64,
+                    line.state
+                ],
             )
-        })? > 0)
+        })? > 0;
+        if !new {
+            self.db.with(|c| {
+                c.execute(
+                    "UPDATE linked_messages SET media = COALESCE(media, ?4), raw = COALESCE(raw, ?5), quote = COALESCE(quote, ?6),
+                        reactions = CASE WHEN reactions = '[]' THEN ?7 ELSE reactions END, state = COALESCE(?8, state)
+                     WHERE account = ?1 AND chat = ?2 AND id = ?3",
+                    rusqlite::params![id, line.chat, line.id, media, line.raw, quote, reactions, line.state],
+                )
+            })?;
+        }
+        Ok(new)
     }
 
     /// A chat's newest message, and one more unread when it is someone else's.
     fn touch(&self, id: &str, chat: &str, line: &Line, count: bool) -> Result<()> {
-        let short: String = line.text.chars().take(160).collect();
+        let short: String = preview(line).chars().take(160).collect();
         self.db.with(|c| {
             c.execute(
                 "UPDATE linked_chats SET last_at = MAX(COALESCE(last_at, 0), ?3), last_text = CASE WHEN ?3 >= COALESCE(last_at, 0) THEN ?4 ELSE last_text END, unread = unread + ?5 WHERE account = ?1 AND id = ?2",
@@ -590,6 +777,61 @@ impl Linked {
                 self.events.append("linked.linked", Some(id), json!({}))?;
             }
             Heard::Keep(secret) => self.keep_secret(id, &secret)?,
+            Heard::Reaction { chat, id: msg, from_id, from_name, mine, emoji } => {
+                self.db.with(|c| {
+                    let old: Option<String> = c.query_row("SELECT reactions FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, &msg], |r| r.get(0)).ok();
+                    let Some(old) = old else { return Ok(0) };
+                    let mut all: Vec<serde_json::Value> = serde_json::from_str(&old).unwrap_or_default();
+                    all.retain(|r| !(r["from_id"] == from_id.as_str() || (mine && r["mine"] == true)));
+                    if !emoji.is_empty() {
+                        all.push(json!({ "from_id": from_id, "from_name": from_name, "mine": mine, "emoji": emoji }));
+                    }
+                    c.execute("UPDATE linked_messages SET reactions = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, serde_json::Value::from(all).to_string()])
+                })?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
+            }
+            Heard::Edit { chat, id: msg, text } => {
+                self.db.with(|c| c.execute("UPDATE linked_messages SET text = ?4, edited = 1 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, text]))?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
+            }
+            Heard::Deleted { chat, id: msg } => {
+                self.db.with(|c| {
+                    c.execute(
+                        "UPDATE linked_messages SET text = '', media = NULL, raw = NULL, quote = NULL, deleted = 1 WHERE account = ?1 AND chat = ?2 AND id = ?3",
+                        rusqlite::params![id, chat, msg],
+                    )
+                })?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
+            }
+            Heard::Receipt { chat, ids, state } => {
+                // A receipt only moves a message on: read is past delivered, played past read.
+                let rank = |s: &str| match s {
+                    "sent" => 1,
+                    "delivered" => 2,
+                    "read" => 3,
+                    "played" => 4,
+                    _ => 0,
+                };
+                self.db.with(|c| {
+                    for msg in &ids {
+                        let old: Option<String> = c.query_row("SELECT state FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, msg], |r| r.get(0)).ok().flatten();
+                        if rank(&state) > old.as_deref().map_or(0, rank) {
+                            c.execute("UPDATE linked_messages SET state = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, state])?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "receipt": state }));
+            }
+            Heard::Typing { chat, from_id, state } => self.events.tell("linked.typing", Some(id), json!({ "chat": chat, "from_id": from_id, "state": state })),
+            Heard::Picture { id: who } => {
+                self.db.with(|c| c.execute("DELETE FROM linked_pictures WHERE account = ?1 AND who = ?2", [id, &who]))?;
+                self.events.tell("linked.picture", Some(id), json!({ "who": who }));
+            }
+            Heard::ReadElsewhere { chat } => {
+                self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, &chat]))?;
+                self.events.tell("linked.chats", Some(id), json!({}));
+            }
             Heard::Gone(why) => {
                 self.db.with(|c| c.execute("UPDATE linked_accounts SET state = 'gone' WHERE id = ?1", [id]))?;
                 self.lock().problems.insert(id.into(), why.clone());
@@ -687,6 +929,7 @@ impl Linked {
                     Some(Order::SignOut { done }) => { let _ = done.send(()); }
                     Some(Order::Send { done, .. }) => { let _ = done.send(Err(Error::Other("sent by REST".into()))); }
                     Some(Order::History { done, .. }) => { let _ = done.send(Err(Error::Other("read by REST".into()))); }
+                    Some(Order::Ask { done, .. }) => { let _ = done.send(Err(Error::Invalid("Not done for Discord yet.".into()))); }
                     None => break,
                 },
             }
@@ -712,6 +955,56 @@ impl Linked {
         }
     }
 }
+
+/// A message in a line of the chat list: its words, or what it carries.
+pub fn preview(line: &Line) -> String {
+    if line.deleted {
+        return "This message was deleted".into();
+    }
+    let Some(media) = &line.media else { return line.text.clone() };
+    let seconds = media["seconds"].as_u64().map(|s| format!(" ({}:{:02})", s / 60, s % 60)).unwrap_or_default();
+    let what = match media["kind"].as_str().unwrap_or_default() {
+        "image" => "📷 Photo".to_string(),
+        "gif" => "GIF".to_string(),
+        "video" => format!("🎥 Video{seconds}"),
+        "voice" => format!("🎤 Voice message{seconds}"),
+        "audio" => format!("🎵 Audio{seconds}"),
+        "document" => format!("📄 {}", media["name"].as_str().unwrap_or("Document")),
+        "sticker" => "Sticker".to_string(),
+        "location" => "📍 Location".to_string(),
+        "contact" => format!("👤 {}", media["name"].as_str().unwrap_or("Contact")),
+        _ => String::new(),
+    };
+    if line.text.is_empty() || matches!(media["kind"].as_str(), Some("location" | "contact")) { what } else { format!("{what}: {}", line.text) }
+}
+
+/// What is read of a kept message, in this order (`line_row`).
+const LINE_COLUMNS: &str = "chat, id, from_id, from_name, mine, text, at, media, file, quote, reactions, edited, deleted, forwarded, state, raw";
+
+fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
+    let json = |i: usize| -> rusqlite::Result<Option<serde_json::Value>> { Ok(r.get::<_, Option<String>>(i)?.and_then(|t| serde_json::from_str(&t).ok())) };
+    Ok(Line {
+        chat: r.get(0)?,
+        id: r.get(1)?,
+        from_id: r.get(2)?,
+        from_name: r.get(3)?,
+        mine: r.get::<_, i64>(4)? != 0,
+        text: r.get(5)?,
+        at: r.get(6)?,
+        media: json(7)?,
+        file: r.get::<_, Option<String>>(8)?.is_some(),
+        quote: json(9)?,
+        reactions: json(10)?.and_then(|v| v.as_array().cloned()).unwrap_or_default(),
+        edited: r.get::<_, i64>(11)? != 0,
+        deleted: r.get::<_, i64>(12)? != 0,
+        forwarded: r.get::<_, i64>(13)? != 0,
+        state: r.get(14)?,
+        raw: r.get(15)?,
+    })
+}
+
+pub mod more;
+pub mod ogg;
 
 #[cfg(test)]
 mod tests;

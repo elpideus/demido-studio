@@ -393,6 +393,8 @@ dependencies = [
 name = "demido-whatsapp"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "buffa",
  "log",
  "serde_json",
  "tokio",

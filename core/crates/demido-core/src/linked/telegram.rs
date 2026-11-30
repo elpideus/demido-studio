@@ -185,7 +185,7 @@ fn line_of(m: &grammers_client::message::Message) -> Line {
     if m.media().is_some() {
         text.push_str(if text.is_empty() { "[a picture or a file]" } else { "\n[a picture or a file]" });
     }
-    Line { chat: chat_id(m.peer_id()), id: m.id().to_string(), from_id, from_name, mine, text, at: m.date().as_millisecond() }
+    Line { chat: chat_id(m.peer_id()), id: m.id().to_string(), from_id, from_name, mine, text, at: m.date().as_millisecond(), ..Line::default() }
 }
 
 /// Telegram's stand-in for the tests: a sign-in with a known code and password, two chats, what was sent.
@@ -304,23 +304,35 @@ impl Way {
                     NewChat { id: "-200".into(), name: "Heron Watch".into(), kind: "group".into(), ..NewChat::default() },
                 ];
                 let _ = tx.send(Heard::Chats(chats)).await;
-                let line = Line { chat: "100".into(), id: "1".into(), from_id: "100".into(), from_name: "Charles".into(), mine: false, text: "The engine is ready.".into(), at: 1_000 };
-                let _ = tx.send(Heard::Said { chat: NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() }, line, count: true }).await;
+                let line =
+                    Line { chat: "100".into(), id: "1".into(), from_id: "100".into(), from_name: "Charles".into(), mine: false, text: "The engine is ready.".into(), at: 1_000, ..Line::default() };
+                let _ = tx.send(Heard::Said { chat: NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() }, line: Box::new(line), count: true }).await;
                 while let Some(order) = orders.recv().await {
                     match order {
                         Order::Send { chat, text, done } => {
                             s.sent.lock().unwrap().push((chat.clone(), text.clone()));
                             let n = s.sent.lock().unwrap().len();
-                            let _ = done.send(Ok(Line { chat, id: format!("s{n}"), from_id: "42".into(), from_name: "Ada".into(), mine: true, text, at: crate::now_ms() }));
+                            let _ = done.send(Ok(Line { chat, id: format!("s{n}"), from_id: "42".into(), from_name: "Ada".into(), mine: true, text, at: crate::now_ms(), ..Line::default() }));
                         }
                         Order::History { chat, done } => {
-                            let _ =
-                                done.send(Ok(vec![Line { chat: chat.clone(), id: "0".into(), from_id: chat, from_name: "Charles".into(), mine: false, text: "An older message.".into(), at: 500 }]));
+                            let _ = done.send(Ok(vec![Line {
+                                chat: chat.clone(),
+                                id: "0".into(),
+                                from_id: chat,
+                                from_name: "Charles".into(),
+                                mine: false,
+                                text: "An older message.".into(),
+                                at: 500,
+                                ..Line::default()
+                            }]));
                         }
                         Order::SignOut { done } => {
                             s.signed_out.store(true, std::sync::atomic::Ordering::Relaxed);
                             let _ = done.send(());
                             return Ok(());
+                        }
+                        Order::Ask { done, .. } => {
+                            let _ = done.send(Err(Error::Invalid("Not done for Telegram yet.".into())));
                         }
                     }
                 }
@@ -364,7 +376,7 @@ async fn run_real(c: &mut Connected, tx: &mpsc::Sender<Heard>, orders: &mut mpsc
     let _ = tx.send(Heard::Chats(chats)).await;
     // Each chat's newest, as it was before Demido connected: kept, not counted again.
     for (chat, line) in lasts {
-        let _ = tx.send(Heard::Said { chat, line, count: false }).await;
+        let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: false }).await;
     }
     let updates = c.updates.take().ok_or_else(|| Error::Other("no updates".into()))?;
     let mut stream = c.client.stream_updates(updates, UpdatesConfiguration { catch_up: false }).await.map_err(net)?;
@@ -375,7 +387,7 @@ async fn run_real(c: &mut Connected, tx: &mpsc::Sender<Heard>, orders: &mut mpsc
                 if let Update::NewMessage(m) = update.map_err(net)? {
                     let chat = m.peer().map(chat_of).unwrap_or(NewChat { id: chat_id(m.peer_id()), kind: "direct".into(), ..NewChat::default() });
                     if let Ok(Some(r)) = m.peer_ref().await { known.insert(chat.id.clone(), r); }
-                    let _ = tx.send(Heard::Said { chat, line: line_of(&m), count: true }).await;
+                    let _ = tx.send(Heard::Said { chat, line: Box::new(line_of(&m)), count: true }).await;
                 }
             },
             order = orders.recv() => match order {
@@ -407,6 +419,9 @@ async fn run_real(c: &mut Connected, tx: &mpsc::Sender<Heard>, orders: &mut mpsc
                     let _ = c.client.sign_out().await;
                     let _ = done.send(());
                     return Ok(());
+                }
+                Some(Order::Ask { done, .. }) => {
+                    let _ = done.send(Err(Error::Invalid("Not done for Telegram yet.".into())));
                 }
                 None => return Ok(()),
             },

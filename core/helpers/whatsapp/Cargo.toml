@@ -19,6 +19,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-
 serde_json = "1"
 # The library's own log, written to the helper's log file (standard error). log 0.4, MIT OR Apache-2.0.
 log = "0.4"
+# A message kept by the core, encoded, as it comes back to fetch its file or answer it: base64 0.22 (MIT OR
+# Apache-2.0) and buffa 0.9 (Apache-2.0), the protocol buffers the library itself is built on.
+base64 = "0.22"
+buffa = "0.9"
 
 [profile.release]
 lto = "thin"

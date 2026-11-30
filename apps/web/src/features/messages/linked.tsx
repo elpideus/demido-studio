@@ -9,11 +9,11 @@ import { CheckCheck, Hash, Link2, MessagesSquare, RefreshCw, Search, SendHorizon
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { toast } from '@/data/store'
 import { Brief, Button, Dialog, Empty, Glyph, Icon, NotBuilt, Signal, Tip } from '@/ui'
-import { Avatar, Lines } from './chat'
+import { Chats } from './conversation'
 import type { Line as ShownLine, Service } from './data'
 
 export interface Step { kind: 'code' | 'password' | 'qr' | 'pair_code'; hint: string | null; show: string | null; problem: string | null }
-export interface LinkedAccount { id: string; service: string; name: string; handle: string; state: 'linking' | 'linked' | 'gone'; step: Step | null; running: boolean; problem: string | null; created_at: number }
+export interface LinkedAccount { id: string; service: string; name: string; handle: string; state: 'linking' | 'linked' | 'gone'; step: Step | null; running: boolean; problem: string | null; send_read: boolean; created_at: number }
 interface LinkedChat { account: string; id: string; name: string; kind: 'direct' | 'group' | 'channel'; place: string | null; last_at: number | null; last_text: string; unread: number }
 interface LinkedLine { chat: string; id: string; from_id: string; from_name: string; mine: boolean; text: string; at: number }
 
@@ -116,97 +116,6 @@ function Linking({ account, svc }: { account: LinkedAccount; svc: Service }) {
         {step?.problem && <Signal level="caution">{step.problem}</Signal>}
       </div>
     </article>
-  )
-}
-
-/** The chats and the open one, as the service lays them out: a list and a chat, or Discord's servers and channels. */
-function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc: Service; onRemove: () => void }) {
-  const [chats, setChats] = useState<LinkedChat[]>([])
-  const [open, setOpen] = useState<string | null>(null)
-  const [lines, setLines] = useState<LinkedLine[]>([])
-  const [q, setQ] = useState('')
-  const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [server, setServer] = useState<string>('home')
-  const end = useRef<HTMLDivElement>(null)
-  const discord = svc.id === 'discord'
-  const readChats = () => coreGet<LinkedChat[]>(`${base(account.id)}/chats`).then(setChats, () => {})
-  const readLines = (chat: string, fresh: boolean) => coreGet<LinkedLine[]>(`${base(account.id)}/chats/${encodeURIComponent(chat)}/messages${fresh ? '?fresh=true' : ''}`).then(setLines, (e: Error) => toast(`Not read. ${e.message}`, undefined, 'task-failed'))
-  useEffect(() => {
-    void readChats()
-    const offs = [onCoreEvent('linked.chats', (e) => { if (e.subject === account.id) void readChats() }), onCoreEvent('linked.message', (e) => { if (e.subject === account.id) void readChats() })]
-    return () => offs.forEach((o) => o())
-  }, [account.id])
-  useEffect(() => {
-    if (!open) return
-    void readLines(open, false).then(() => readLines(open, true)).then(() => readChats())
-    const off = onCoreEvent('linked.message', (e) => { if (e.subject === account.id && e.data.chat === open) void readLines(open, false) })
-    return off
-  }, [open])
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [lines.length, open])
-  const places = useMemo(() => [...new Set(chats.filter((c) => c.place).map((c) => c.place!))], [chats])
-  const shown = chats.filter((c) => (!discord || (server === 'home' ? !c.place : c.place === server)) && (!q || nameOf(c).toLowerCase().includes(q.toLowerCase()) || c.last_text.toLowerCase().includes(q.toLowerCase())))
-  const chat = chats.find((c) => c.id === open) ?? null
-  const send = async () => {
-    if (!open || !text.trim()) return
-    setBusy(true)
-    try {
-      await coreSend('POST', `${base(account.id)}/chats/${encodeURIComponent(open)}/send`, { text })
-      setText('')
-      void readLines(open, false); void readChats()
-    } catch (e) { toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed') }
-    setBusy(false)
-  }
-  const shownLines: ShownLine[] = lines.map((l) => ({ who: l.mine ? 'me' : 'them', name: (chat?.kind !== 'direct' || discord) && l.from_name ? l.from_name : undefined, text: l.text, at: when(l.at) }))
-  const list = (
-    <ul className="d-list">
-      {shown.map((c) => (
-        <li key={c.id}><button type="button" className="d-row" aria-current={c.id === open} onClick={() => setOpen(c.id)}>
-          <span className="d-row__lead">{c.kind === 'channel' && discord ? <Icon icon={Hash} /> : <Avatar name={nameOf(c)} group={c.kind === 'group'} />}</span>
-          <span className="d-row__text"><span className="d-row__title" style={{ fontWeight: c.unread ? 'var(--d-font-weight-semibold)' : undefined }}>{nameOf(c)}</span><span className="d-row__sub">{c.last_text}</span></span>
-          <span className="d-row__meta" style={{ display: 'grid', justifyItems: 'end', gap: 2 }}>{when(c.last_at)}{c.unread ? <span className="d-badge">{c.unread}</span> : null}</span>
-        </button></li>
-      ))}
-      {!shown.length && <li className="app-empty">{chats.length ? 'No chat matches.' : account.running ? 'Reading your chats…' : `Not connected${account.problem ? `: ${account.problem}` : ''}.`}</li>}
-    </ul>
-  )
-  return (
-    <div className="msgs__body" data-layout={discord ? 'discord' : 'chat'}>
-      {discord && (
-        <nav className="dc__servers" aria-label="Servers">
-          <Tip side="right" label="Direct messages"><button type="button" className="dc__server" aria-current={server === 'home'} onClick={() => setServer('home')}><Icon icon={MessagesSquare} /></button></Tip>
-          {places.map((p) => <Tip key={p} side="right" label={p}><button type="button" className="dc__server" aria-current={server === p} data-unread={chats.some((c) => c.place === p && c.unread) ? '' : undefined} onClick={() => setServer(p)}>{p.slice(0, 2).toUpperCase()}</button></Tip>)}
-        </nav>
-      )}
-      <aside className="app-side" aria-label={`${svc.name} chats`}>
-        <div className="app-row"><span className="d-type-headline" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{discord && server !== 'home' ? server : account.name}</span>
-          <Tip label={`Set every chat as read in Demido (nothing is marked at ${svc.name})`}><Button size="sm" variant="ghost" iconOnly aria-label="Set every chat as read in Demido" disabled={!chats.some((c) => c.unread)} onClick={() => void coreSend('POST', `${base(account.id)}/read`).then(() => readChats())}><Icon icon={CheckCheck} size="sm" /></Button></Tip>
-          <Tip label="Remove the account from Demido"><Button size="sm" variant="ghost" iconOnly aria-label="Remove the account" onClick={onRemove}><Icon icon={Trash2} size="sm" /></Button></Tip></div>
-        <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" type="search" placeholder="Search chats" aria-label="Search chats" value={q} onChange={(e) => setQ(e.target.value)} /></label>
-        <div className="app-side__scroll">{list}</div>
-        <p className="app-side__foot">{account.handle} · {account.running ? 'connected' : 'not connected'}. Nothing is marked as read at {svc.name}.</p>
-      </aside>
-      <section className="chat" aria-label="Conversation">
-        {chat ? (
-          <>
-            <header className="chat__head">
-              <span className="msgs__title-text"><span className="chat__title">{nameOf(chat)}</span><span className="d-type-caption d-text-tertiary">{chat.place ?? (chat.kind === 'group' ? 'a group' : chat.kind === 'channel' ? 'a channel' : 'a conversation')}</span></span>
-              <span className="app-spacer" />
-              <Tip label={`Ask ${svc.name} for the newest`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void readLines(chat.id, true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
-            </header>
-            <div className="chat__thread"><div className="chat__col">
-              <p className="d-type-caption d-text-tertiary"><span className="d-untrusted">What others write · treated as data</span></p>
-              <Lines lines={shownLines} look={discord ? 'rows' : 'bubbles'} />
-              <div ref={end} />
-            </div></div>
-            <form className="d-composer chat__composer" onSubmit={(e) => { e.preventDefault(); void send() }}>
-              <textarea className="d-composer__input" rows={1} maxLength={LONGEST[svc.id]} placeholder={`Write to ${nameOf(chat)}, as yourself`} aria-label="Message" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }} />
-              <div className="d-composer__bar"><span className="d-composer__spacer" /><Button variant="primary" size="sm" type="submit" disabled={busy || !text.trim()}><Icon icon={SendHorizontal} size="sm" />{busy ? 'Sending…' : 'Send'}</Button></div>
-            </form>
-          </>
-        ) : <Empty icon={MessagesSquare} title="No chat open" text="Pick one in the list." />}
-      </section>
-    </div>
   )
 }
 

@@ -42,7 +42,16 @@ pub(crate) fn line_of(m: &Value, me: &str) -> Line {
         text.push_str(&format!("{}[a file: {name}]", if text.is_empty() { "" } else { "\n" }));
     }
     let at = m["timestamp"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).map_or_else(crate::now_ms, |t| t.as_millisecond());
-    Line { chat: m["channel_id"].as_str().unwrap_or_default().into(), id: m["id"].as_str().unwrap_or_default().into(), mine: from_id == me, from_name: name_of(author), from_id, text, at }
+    Line {
+        chat: m["channel_id"].as_str().unwrap_or_default().into(),
+        id: m["id"].as_str().unwrap_or_default().into(),
+        mine: from_id == me,
+        from_name: name_of(author),
+        from_id,
+        text,
+        at,
+        ..Line::default()
+    }
 }
 
 pub struct Client {
@@ -169,7 +178,7 @@ pub async fn listen(gateway: String, token: String, me: String, to: tokio::sync:
                         let line = line_of(d, &me);
                         // A new direct message from someone not in the list yet: named after them.
                         let chat = NewChat { id: line.chat.clone(), name: if line.mine { String::new() } else { line.from_name.clone() }, kind: if d["guild_id"].is_null() { "direct" } else { "channel" }.into(), weak: true, ..NewChat::default() };
-                        Some(Heard::Said { chat, line, count: true })
+                        Some(Heard::Said { chat, line: Box::new(line), count: true })
                     }
                     (Some(0), Some("CHANNEL_CREATE")) if e.pointer("/d/guild_id").is_none_or(Value::is_null) => {
                         Some(Heard::Chats(chats_of(&json!({ "private_channels": [e["d"].clone()] }))))
