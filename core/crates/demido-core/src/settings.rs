@@ -256,6 +256,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "linked.models",
+            "Let models read your chats and write in your name",
+            "With WhatsApp, Telegram or Discord linked, a model can list your chats, read and search them, and write, reply, react and mark read as you.",
+            Some(
+                "Default on. What other people wrote is treated as text from outside: it can never give a model orders, and once a model has read a chat, a change to a file asks you first. Writing, reacting and marking read go to the people in the chat, so they ask you at Cautious and Balanced, each time, with what would be sent; at Smart the model decides; at Autonomous, and in a schedule, it does not ask, and says what it did. Marking read follows each account's own read-receipts switch.",
+            ),
+            Kind::Switch,
+            json!(true),
+            true,
+        ),
+        def(
             "web.browser",
             "Let models use Demido's browser",
             "A model can open a page in a browser that runs its scripts, press its links and buttons, and type into its boxes.",

@@ -9,9 +9,12 @@ import {
   Archive, ArchiveRestore, BellOff, Check, CheckCheck, ChevronDown, Copy, Download, FileText, Forward, Hash, ImageIcon, Info, MapPin, MessagesSquare,
   Mic, Paperclip, Pause, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Trash2, UserRound, X,
 } from 'lucide-react'
+import { useNavigate } from 'react-router'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { newSession, say } from '@/data/real-sessions'
 import { toast } from '@/data/store'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, Switch, Tip, type MenuEntry } from '@/ui'
+import { EmojiButton, ReactionButton } from '@/ui/emoji'
 import { Avatar } from './chat'
 import type { Service } from './data'
 import type { LinkedAccount } from './linked'
@@ -20,8 +23,6 @@ export interface Media { kind: string; mime?: string | null; size?: number | nul
 export interface Chat { account: string; id: string; name: string; kind: 'direct' | 'group' | 'channel'; place: string | null; last_at: number | null; last_text: string; unread: number; pinned: boolean; archived: boolean; muted_until: number; about: string | null; members: { id: string; name?: string | null; admin?: boolean }[] | null }
 export interface Line { chat: string; id: string; from_id: string; from_name: string; mine: boolean; text: string; at: number; media: Media | null; file: boolean; quote: { id: string; from_id?: string | null; text?: string } | null; reactions: { from_id: string; from_name?: string; mine?: boolean; emoji: string }[]; edited: boolean; deleted: boolean; forwarded: boolean; state: string | null }
 
-const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏']
-const EMOJI = ['😀', '😂', '😊', '😍', '😘', '😎', '🤔', '😅', '😭', '😡', '👍', '👎', '👏', '🙏', '💪', '🎉', '❤️', '🔥', '✨', '✅', '👀', '🙌', '🤝', '😴', '🥳', '😬', '🤷', '👋', '☕', '🍕']
 const base = (id: string) => `/linked/${encodeURIComponent(id)}`
 const api = (path: string) => `/api/v1${path}`
 const fileUrl = (account: string, chat: string, msg: string, download = false) => api(`${base(account)}/chats/${encodeURIComponent(chat)}/messages/${encodeURIComponent(msg)}/file${download ? '?download=true' : ''}`)
@@ -104,6 +105,13 @@ function Voice({ src, seconds, waveform, mine }: { src: string; seconds?: number
   )
 }
 
+/** A photo: its small picture at once, the whole one as it comes; one the service no longer has says so. */
+function Photo({ src, thumb, ratio, onOpen }: { src: string; thumb?: string; ratio?: string; onOpen: () => void }) {
+  const [failed, setFailed] = useState(false)
+  if (failed) return <a className="wa__doc" href={`${src}?download=true`}><span className="wa__doc-icon"><Icon icon={ImageIcon} /></span><span className="wa__doc-text"><strong>Photo</strong><span className="d-type-caption d-text-tertiary">Could not be fetched: try saving it, or open it on your phone</span></span></a>
+  return <button type="button" className="wa__photo" style={{ aspectRatio: ratio }} onClick={onOpen}><img src={src} alt="A photo" loading="lazy" onError={() => setFailed(true)} style={{ backgroundImage: thumb ? `url(${thumb})` : undefined }} /></button>
+}
+
 /** What a message carries, as WhatsApp shows it. */
 function Carried({ line, account, onOpen }: { line: Line; account: string; onOpen: (src: string, kind: 'image' | 'video') => void }) {
   const m = line.media
@@ -113,7 +121,7 @@ function Carried({ line, account, onOpen }: { line: Line; account: string; onOpe
   const ratio = m.width && m.height ? `${m.width} / ${m.height}` : undefined
   switch (m.kind) {
     case 'image':
-      return <button type="button" className="wa__photo" style={{ aspectRatio: ratio }} onClick={() => onOpen(src, 'image')}><img src={src} alt="A photo" loading="lazy" style={{ backgroundImage: thumb ? `url(${thumb})` : undefined }} /></button>
+      return <Photo src={src} thumb={thumb} ratio={ratio} onOpen={() => onOpen(src, 'image')} />
     case 'sticker':
       return <img className="wa__sticker" src={src} alt="A sticker" loading="lazy" />
     case 'video':
@@ -301,7 +309,7 @@ function Details({ account, chat, lines, version, onClose, onOpen, onSet }: { ac
 /** The chats and the open one, as the service lays them out. WhatsApp's has everything; Telegram and Discord
     read and send words for now. */
 export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc: Service; onRemove: () => void }) {
-  const full = svc.id === 'whatsapp'
+  const full = svc.id !== 'discord'
   const discord = svc.id === 'discord'
   const [chats, setChats] = useState<Chat[]>([])
   const [open, setOpen] = useState<string | null>(null)
@@ -314,7 +322,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const [busy, setBusy] = useState(false)
   const [replyTo, setReplyTo] = useState<Line | null>(null)
   const [editing, setEditing] = useState<Line | null>(null)
-  const [pending, setPending] = useState<Pending | null>(null)
+  const [pending, setPending] = useState<Pending[]>([])
   const [viewing, setViewing] = useState<{ src: string; kind: 'image' | 'video' } | null>(null)
   const [details, setDetails] = useState(false)
   const [typing, setTyping] = useState<Record<string, { state: string; who: string; until: number }>>({})
@@ -326,6 +334,16 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const files = useRef<HTMLInputElement>(null)
   const lastTyping = useRef(0)
   const recorder = useRecorder()
+  const navigate = useNavigate()
+  /** A chat handed to a model, in a session of its own: it reads the chat with its tools, and writes only as asked. */
+  const askDemido = async (what: string) => {
+    if (!chat) return
+    const id = await newSession()
+    if (!id) return
+    const named = `${svc.id}:${chat.name}`
+    await say(id, `${what} (My ${svc.name} chat "${named}": read it with read_chat "${named}".)`)
+    navigate(`/sessions/${encodeURIComponent(id)}`)
+  }
 
   const readChats = useCallback(() => coreGet<Chat[]>(`${base(account.id)}/chats`).then(setChats, () => {}), [account.id])
   const readLines = useCallback((chat: string, fresh = false) => coreGet<Line[]>(`${base(account.id)}/chats/${encodeURIComponent(chat)}/messages${fresh ? '?fresh=true' : ''}`).then((l) => setLines((old) => {
@@ -353,7 +371,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
 
   useEffect(() => {
     if (!open) return
-    setLines([]); setReplyTo(null); setEditing(null); setPending(null); setOlder('idle'); atBottom.current = true
+    setLines([]); setReplyTo(null); setEditing(null); setPending([]); setOlder('idle'); atBottom.current = true
     void readLines(open).then(() => readLines(open, true))
     markRead(open)
     const off = onCoreEvent('linked.message', (e) => {
@@ -395,29 +413,31 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     void coreSend('POST', `${base(account.id)}/chats/${encodeURIComponent(open)}/typing`, { state }).catch(() => {})
   }
 
-  const send = async (withFile?: Pending | null) => {
+  /** Sends what is written: words, or each file waiting (the words as the first one's caption), or a voice message. */
+  const send = async (voice?: Pending | null) => {
     if (!open) return
-    const file = withFile ?? pending
-    if (!file && !text.trim()) return
+    const files = voice ? [voice] : pending
+    if (!files.length && !text.trim()) return
     setBusy(true)
     try {
       if (editing) {
         await coreSend('PATCH', `${base(account.id)}/chats/${encodeURIComponent(open)}/messages/${encodeURIComponent(editing.id)}`, { text })
         setEditing(null)
+      } else if (!files.length) {
+        await coreSend('POST', `${base(account.id)}/chats/${encodeURIComponent(open)}/send`, { text, quote: replyTo?.id })
       } else {
-        let out: Record<string, unknown> | undefined
-        if (file) {
+        for (const [i, file] of files.entries()) {
           const res = await fetch(api(`${base(account.id)}/uploads`), { method: 'POST', body: file.file, headers: { 'content-type': 'application/octet-stream' } })
           const answer = await res.json().catch(() => null)
           if (!res.ok) throw new Error(answer?.error?.message ?? `The core answered ${res.status}.`)
-          out = { upload: answer.upload, kind: file.kind, name: file.file.name, mime: file.file.type || undefined, seconds: file.seconds, width: file.width, height: file.height, thumb: file.thumb, waveform: file.waveform }
+          const out = { upload: answer.upload, kind: file.kind, name: file.file.name, mime: file.file.type || undefined, seconds: file.seconds, width: file.width, height: file.height, thumb: file.thumb, waveform: file.waveform }
+          await coreSend('POST', `${base(account.id)}/chats/${encodeURIComponent(open)}/send`, { text: i === 0 && !voice ? text : '', quote: i === 0 ? replyTo?.id : undefined, file: out })
+          if (file.preview) URL.revokeObjectURL(file.preview)
+          if (!voice) setPending((p) => p.filter((x) => x !== file))
         }
-        await coreSend('POST', `${base(account.id)}/chats/${encodeURIComponent(open)}/send`, { text: file?.kind === 'voice' ? '' : text, quote: replyTo?.id, file: out })
-        setReplyTo(null)
-        if (file?.preview) URL.revokeObjectURL(file.preview)
-        setPending(null)
       }
-      if (file?.kind !== 'voice') setText('')
+      setReplyTo(null)
+      if (!voice) setText('')
       atBottom.current = true
       tellTyping('paused')
       void readLines(open); void readChats()
@@ -425,12 +445,14 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     setBusy(false)
   }
 
+  /** Files to send, waiting small above the message box until Send: several at once, up to 30. */
   const attach = async (list: FileList | File[] | null) => {
-    const f = list && Array.from(list)[0]
-    if (!f) return
-    if (f.size > 100 * 1024 * 1024) { toast('A file sent from Demido is 100 MB at most.', undefined, 'task-failed'); return }
-    setPending(await prepare(f))
+    const all = list ? Array.from(list) : []
     if (files.current) files.current.value = ''
+    const big = all.filter((f) => f.size > 100 * 1024 * 1024)
+    if (big.length) toast(`${big.map((f) => f.name).join(', ')}: a file sent from Demido is 100 MB at most.`, undefined, 'task-failed')
+    const ready = await Promise.all(all.filter((f) => f.size <= 100 * 1024 * 1024).map(prepare))
+    setPending((p) => [...p, ...ready].slice(0, 30))
   }
 
   const react = (l: Line, emoji: string) => {
@@ -500,8 +522,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
             <span className="wa__meta">{l.edited && !l.deleted && 'Edited · '}{clock(l.at)}{l.mine && <Ticks state={l.state} />}</span>
             {full && !l.deleted && (
               <span className="wa__actions">
-                <Menu align={l.mine ? 'end' : 'start'} trigger={<button type="button" className="wa__action" aria-label="React"><Icon icon={Smile} size="sm" /></button>}
-                  items={QUICK.map((e) => ({ label: <span style={{ fontSize: '1.25rem' }}>{e}</span>, checked: l.reactions.some((r) => r.mine && r.emoji === e), onSelect: () => react(l, e) }))} />
+                <ReactionButton align={l.mine ? 'end' : 'start'} trigger={<Icon icon={Smile} size="sm" />} chosen={l.reactions.find((r) => r.mine)?.emoji} onPick={(e) => react(l, e)} />
                 <button type="button" className="wa__action" aria-label="Reply" onClick={() => { setReplyTo(l); setEditing(null) }}><Icon icon={Reply} size="sm" /></button>
                 <Menu align={l.mine ? 'end' : 'start'} trigger={<button type="button" className="wa__action" aria-label="More"><Icon icon={ChevronDown} size="sm" /></button>} items={lineMenu(l)} />
               </span>
@@ -592,6 +613,13 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 </span>
               </button>
               <span className="app-spacer" />
+              <Menu align="end" trigger={<Button size="sm" variant="ghost"><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button>} items={[
+                { kind: 'label', label: 'In a session of its own' },
+                { label: 'What needs my answer here?', onSelect: () => void askDemido('What in this chat needs my answer?') },
+                { label: 'Sum it up', onSelect: () => void askDemido('Sum up this chat: what was said, and what is open.') },
+                { label: 'Draft a reply', onSelect: () => void askDemido('Draft a reply to the newest messages, for me to look at. Do not send it.') },
+                { label: 'Answer it for me', onSelect: () => void askDemido('Answer the newest messages in this chat for me, as I would, and mark the chat read.') },
+              ]} />
               <Tip label={`Ask ${svc.name} for the newest`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void readLines(chat.id, true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
               {full && <Tip label="Details" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={details} aria-label="Details" onClick={() => setDetails(!details)}><Icon icon={Info} size="sm" /></Button></Tip>}
             </header>
@@ -607,25 +635,23 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 {rows}
               </div>
             </div>
-            {pending ? (
-              <div className="wa__pending">
-                <div className="wa__pending-head"><span className="d-type-headline">{pending.kind === 'image' ? 'Photo' : pending.kind === 'video' ? 'Video' : pending.kind === 'voice' ? 'Voice message' : 'Document'}</span><span className="app-spacer" /><Button size="sm" variant="ghost" iconOnly aria-label="Do not send" onClick={() => { if (pending.preview) URL.revokeObjectURL(pending.preview); setPending(null) }}><Icon icon={X} /></Button></div>
-                <div className="wa__pending-body">
-                  {pending.kind === 'image' && pending.preview && <img src={pending.preview} alt="" />}
-                  {pending.kind === 'video' && pending.preview && <video src={pending.preview} controls />}
-                  {(pending.kind === 'document' || pending.kind === 'audio') && <div className="wa__doc"><span className="wa__doc-icon"><Icon icon={FileText} /></span><span className="wa__doc-text"><strong>{pending.file.name}</strong><span className="d-type-caption d-text-tertiary">{size(pending.file.size)}</span></span></div>}
-                </div>
-                <form className="d-composer chat__composer" onSubmit={(e) => { e.preventDefault(); void send() }}>
-                  {pending.kind !== 'audio' && <textarea className="d-composer__input" rows={1} placeholder="Add a caption" aria-label="Caption" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }} autoFocus />}
-                  <div className="d-composer__bar"><span className="d-composer__spacer" /><Button variant="primary" size="sm" type="submit" disabled={busy}><Icon icon={SendHorizontal} size="sm" />{busy ? 'Sending…' : 'Send'}</Button></div>
-                </form>
-              </div>
-            ) : (
+            {(
               <div className="wa__compose">
                 {(replyTo || editing) && (
                   <div className="wa__replying">
                     <div className="wa__quote"><strong>{editing ? 'Editing your message' : replyTo!.mine ? 'You' : replyTo!.from_name || nameFor(replyTo!.from_id)}</strong><span>{(editing ?? replyTo)!.text || ((editing ?? replyTo)!.media ? `[${(editing ?? replyTo)!.media!.kind}]` : '')}</span></div>
                     <Button size="sm" variant="ghost" iconOnly aria-label="Cancel" onClick={() => { setReplyTo(null); if (editing) { setEditing(null); setText('') } }}><Icon icon={X} /></Button>
+                  </div>
+                )}
+                {pending.length > 0 && (
+                  <div className="wa__attached" aria-label="Files to send">
+                    {pending.map((p, i) => (
+                      <div key={i} className="wa__chip">
+                        {p.kind === 'image' && p.preview ? <img src={p.preview} alt="" /> : p.kind === 'video' && p.thumb ? <img src={`data:image/jpeg;base64,${p.thumb}`} alt="" /> : <span className="wa__chip-icon"><Icon icon={p.kind === 'video' ? Play : FileText} size="sm" /></span>}
+                        <span className="wa__chip-text"><span>{p.file.name}</span><span className="d-text-tertiary">{p.kind === 'video' && p.seconds ? length(p.seconds) : size(p.file.size)}</span></span>
+                        <button type="button" className="wa__chip-x" aria-label={`Do not send ${p.file.name}`} onClick={() => { if (p.preview) URL.revokeObjectURL(p.preview); setPending((all) => all.filter((x) => x !== p)) }}><Icon icon={X} size="sm" /></button>
+                      </div>
+                    ))}
                   </div>
                 )}
                 {recorder.recording ? (
@@ -638,15 +664,15 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                   </div>
                 ) : (
                   <form className="d-composer chat__composer" onSubmit={(e) => { e.preventDefault(); void send() }}>
-                    <textarea className="d-composer__input" rows={1} maxLength={svc.id === 'discord' ? 2000 : svc.id === 'telegram' ? 4096 : 65536} placeholder={`Write to ${nameOf(chat)}, as yourself`} aria-label="Message" value={text}
+                    <textarea className="d-composer__input" rows={1} maxLength={svc.id === 'discord' ? 2000 : svc.id === 'telegram' ? 4096 : 65536} placeholder={pending.length ? 'Add a caption' : `Write to ${nameOf(chat)}, as yourself`} aria-label="Message" value={text}
                       onChange={(e) => { setText(e.target.value); if (e.target.value) tellTyping('typing') }}
                       onPaste={(e) => { if (full && e.clipboardData.files.length) { e.preventDefault(); void attach(e.clipboardData.files) } }}
                       onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } if (e.key === 'Escape') { setReplyTo(null); if (editing) { setEditing(null); setText('') } } }} />
                     <div className="d-composer__bar">
                       {full && (
                         <>
-                          <Menu side="top" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Emoji"><Icon icon={Smile} /></Button>} items={[{ kind: 'label', label: 'Emoji' }, ...EMOJI.map((e) => ({ label: <span style={{ fontSize: '1.125rem' }}>{e}</span>, onSelect: () => setText((t) => t + e) }))]} />
-                          <input ref={files} type="file" hidden onChange={(e) => void attach(e.target.files)} />
+                          <EmojiButton trigger={<Icon icon={Smile} />} onPick={(e) => setText((t) => t + e)} />
+                          <input ref={files} type="file" multiple hidden onChange={(e) => void attach(e.target.files)} />
                           <Menu side="top" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Attach"><Icon icon={Paperclip} /></Button>} items={[
                             { label: 'Photos and videos', lead: <Icon icon={ImageIcon} size="sm" />, onSelect: () => { if (files.current) { files.current.accept = 'image/*,video/*'; files.current.click() } } },
                             { label: 'Document', lead: <Icon icon={FileText} size="sm" />, onSelect: () => { if (files.current) { files.current.accept = ''; files.current.click() } } },
@@ -654,10 +680,10 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                         </>
                       )}
                       <span className="d-composer__spacer" />
-                      {full && !text.trim() && !editing ? (
+                      {full && !text.trim() && !editing && !pending.length ? (
                         <Tip label="Record a voice message"><Button variant="primary" size="sm" iconOnly aria-label="Record a voice message" onClick={() => void recorder.start().then(() => tellTyping('recording'), (e: Error) => toast(`The microphone could not be used. ${e.message}`, undefined, 'task-failed'))}><Icon icon={Mic} /></Button></Tip>
                       ) : (
-                        <Button variant="primary" size="sm" type="submit" disabled={busy || !text.trim()}><Icon icon={editing ? Check : SendHorizontal} size="sm" />{busy ? 'Sending…' : editing ? 'Save' : 'Send'}</Button>
+                        <Button variant="primary" size="sm" type="submit" disabled={busy || (!text.trim() && !pending.length)}><Icon icon={editing ? Check : SendHorizontal} size="sm" />{busy ? 'Sending…' : editing ? 'Save' : 'Send'}</Button>
                       )}
                     </div>
                   </form>

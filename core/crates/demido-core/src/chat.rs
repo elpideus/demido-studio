@@ -124,6 +124,8 @@ pub struct Chat {
     browser: Option<Arc<crate::browser::Browser>>,
     /// The person's mail (DECISIONS Y), when Demido has it.
     mail: Option<Arc<crate::email::Mail>>,
+    /// The person's own chat accounts (DECISIONS G28), when Demido has them.
+    linked: Option<Arc<crate::linked::Linked>>,
     /// Where schedules a model makes are kept (DECISIONS J13).
     schedules: Option<Arc<crate::schedules::Schedules>>,
     /// The person's characters (DECISIONS E).
@@ -188,6 +190,7 @@ impl Chat {
             web: Arc::new(crate::web::Web::new(None)),
             browser: None,
             mail: None,
+            linked: None,
             schedules: None,
             characters: None,
             packages: None,
@@ -349,6 +352,13 @@ impl Chat {
             let made = all.pop().expect("just put there");
             all.insert(at, made);
         }
+        // The person's chats, after the mail tools, where they linked an account (G28).
+        if self.linked().is_some() {
+            let at = all.iter().position(|t| t.name == tools::SCHEDULE || t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
+            let chats: Vec<&'static tools::Tool> =
+                [tools::LIST_CHATS, tools::READ_CHAT, tools::SEARCH_CHATS, tools::SEND_CHAT, tools::REACT_CHAT, tools::MARK_CHAT_READ].iter().filter_map(|n| tools::named(n)).collect();
+            all.splice(at..at, chats);
+        }
         if let Some(p) = &self.packages {
             all.extend(p.tools().into_iter().filter(|t| match t.reach {
                 tools::Reach::Reads | tools::Reach::Changes => has_folder,
@@ -417,6 +427,20 @@ impl Chat {
     pub fn with_mail(mut self, mail: Arc<crate::email::Mail>) -> Self {
         self.mail = Some(mail);
         self
+    }
+
+    /// The same, with the person's chats on WhatsApp, Telegram and Discord (DECISIONS G28).
+    pub fn with_linked(mut self, linked: Arc<crate::linked::Linked>) -> Self {
+        self.linked = Some(linked);
+        self
+    }
+
+    /// The person's chats, when they linked an account and let models use it.
+    pub(crate) fn linked(&self) -> Option<Arc<crate::linked::Linked>> {
+        if !self.settings.value::<bool>("linked.models").unwrap_or(true) {
+            return None;
+        }
+        self.linked.clone().filter(|l| l.any_for_models())
     }
 
     /// The other sessions that have the same folder as this one (DECISIONS S5): those a model may message, and

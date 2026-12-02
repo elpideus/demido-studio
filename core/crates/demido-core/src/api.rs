@@ -98,6 +98,7 @@ impl Core {
         let bots_db = db.clone();
         let packages = Arc::new(crate::packages::Packages::new(paths.home(), events.clone()));
         let markets = Arc::new(crate::markets::Markets::new(crate::markets::Feeds::default(), db.clone()));
+        let linked = Arc::new(crate::linked::Linked::new(bots_db.clone(), providers.vault().clone(), events.clone(), paths.home().to_path_buf()));
         let chat = Arc::new(
             Chat::new(sessions.clone(), engine.clone(), events.clone(), settings.clone())
                 .with_providers(providers.clone())
@@ -108,6 +109,7 @@ impl Core {
                 .with_web(web.clone())
                 .with_browser(browser.clone())
                 .with_mail(mail.clone())
+                .with_linked(linked.clone())
                 .with_schedules(schedules.clone())
                 .with_characters(characters.clone())
                 .with_packages(packages.clone()),
@@ -115,7 +117,6 @@ impl Core {
         let hub = Arc::new(crate::hub::Hub::new(paths.home().join("models"), events.clone()).with_vault(vault));
         let scheduler = Arc::new(crate::schedules::Scheduler::new(schedules, sessions.clone(), chat.clone(), events.clone()));
         let voice = Arc::new(crate::voice::Voice::new(paths.home().join("voice"), std::env::current_exe().ok(), events.clone()));
-        let linked = Arc::new(crate::linked::Linked::new(bots_db.clone(), providers.vault().clone(), events.clone(), paths.home().to_path_buf()));
         let bots = Arc::new(crate::bots::Bots::new(bots_db, providers.vault().clone(), events.clone(), chat.clone()));
         Ok(Self { settings, events, auth, runtimes, engine, sessions, chat, hub, providers, scheduler, voice, browser, mail, bots, linked, markets, packages, characters })
     }

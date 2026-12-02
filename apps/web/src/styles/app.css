@@ -1113,7 +1113,7 @@
   .wa__photo {
     position: relative;
     display: block;
-    width: min(20rem, 100%);
+    width: min(20rem, 62vw);
     max-height: 22rem;
     overflow: hidden;
     padding: 0;
@@ -1127,6 +1127,13 @@
     height: 100%;
     object-fit: cover;
     background-size: cover;
+  }
+  /* a photo whose size the service did not say: its own shape, once it has come */
+  .wa__photo:not([style*="aspect-ratio"]) img {
+    display: block;
+    height: auto;
+    min-height: 6rem;
+    max-height: 22rem;
   }
   .wa__video-none {
     display: block;
@@ -1314,6 +1321,289 @@
     max-height: 18rem;
     border-radius: var(--d-radius-md);
   }
+  /* linking an account: short, with the step it needs (G26) */
+  .lk__page {
+    gap: var(--d-space-16);
+    padding-block: var(--d-space-32);
+  }
+  .lk {
+    display: grid;
+    gap: var(--d-space-16);
+    padding: var(--d-space-24);
+    border: var(--d-stroke-hairline) solid var(--d-color-border-default);
+    border-radius: var(--d-radius-lg);
+    background: var(--d-color-bg-raised);
+  }
+  .lk--wa {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--d-space-32);
+  }
+  .lk__steps {
+    display: grid;
+    gap: var(--d-space-16);
+  }
+  .lk__list {
+    display: grid;
+    gap: var(--d-space-12);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .lk__list li {
+    display: grid;
+    grid-template-columns: 1.75rem minmax(0, 1fr);
+    align-items: start;
+    gap: var(--d-space-8);
+    font-size: var(--d-type-body-size, 1rem);
+  }
+  .lk__list li > span {
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border: var(--d-stroke-hairline) solid var(--d-color-border-strong);
+    border-radius: 50%;
+    font-size: var(--d-type-caption-size);
+  }
+  .lk__code {
+    display: grid;
+    justify-items: center;
+    gap: var(--d-space-8);
+    min-width: 16rem;
+  }
+  .lk__qr {
+    padding: var(--d-space-12);
+    border-radius: var(--d-radius-md);
+    background: #fff;
+  }
+  .lk__qr svg {
+    display: block;
+    width: 15rem;
+    height: 15rem;
+  }
+  .lk__pair {
+    padding: var(--d-space-16) var(--d-space-20, 1.25rem);
+    border-radius: var(--d-radius-md);
+    background: var(--d-color-fill-control);
+    font-size: 2rem;
+    letter-spacing: 0.25em;
+  }
+  .lk__terms {
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+  }
+  .lk__hint {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-6);
+  }
+  .lk__steps-v {
+    display: grid;
+    gap: var(--d-space-20, 1.25rem);
+    margin: 0;
+    padding-inline-start: 1.25rem;
+  }
+  .lk__steps-v > li {
+    display: grid;
+    gap: var(--d-space-10);
+  }
+  .lk__with-shot {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 11rem;
+    align-items: start;
+    gap: var(--d-space-16);
+  }
+  .lk__shot {
+    padding: 0;
+    overflow: hidden;
+    border: var(--d-stroke-hairline) solid var(--d-color-border-default);
+    border-radius: var(--d-radius-md);
+    background: #fff;
+    cursor: zoom-in;
+  }
+  .lk__shot img {
+    display: block;
+    width: 100%;
+  }
+  .lk__answer {
+    max-width: 14rem;
+    font-size: 1.25rem;
+    letter-spacing: 0.15em;
+  }
+  @media (max-width: 52rem) {
+    .lk--wa,
+    .lk__with-shot {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* files waiting to be sent: small, above the message box */
+  .wa__attached {
+    display: flex;
+    gap: var(--d-space-6);
+    width: calc(100% - 2 * var(--d-space-24));
+    max-width: var(--d-size-measure);
+    margin: 0 auto var(--d-space-6);
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .wa__chip {
+    position: relative;
+    display: grid;
+    grid-template-columns: 2.5rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--d-space-6);
+    flex: none;
+    width: 12rem;
+    padding: var(--d-space-4);
+    border: var(--d-stroke-hairline) solid var(--d-color-border-default);
+    border-radius: var(--d-radius-md);
+    background: var(--d-color-bg-raised);
+  }
+  .wa__chip img,
+  .wa__chip-icon {
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: var(--d-radius-sm);
+    background: var(--d-color-fill-selected);
+    object-fit: cover;
+  }
+  .wa__chip-text {
+    display: grid;
+    min-width: 0;
+    font-size: var(--d-type-caption-size);
+  }
+  .wa__chip-text > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wa__chip-x {
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--d-color-text-secondary);
+    cursor: pointer;
+  }
+  .wa__chip-x:hover {
+    background: var(--d-color-fill-hover);
+  }
+  /* the emoji picker */
+  .emoji__pop {
+    width: calc(9 * 2.25rem + 2 * var(--d-space-8) + 0.75rem);
+    padding: 0;
+    overflow: hidden;
+  }
+  .emoji {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    height: 24rem;
+  }
+  .emoji__search {
+    margin: var(--d-space-8);
+    width: auto;
+  }
+  .emoji__recent {
+    display: flex;
+    padding: 0 var(--d-space-8) var(--d-space-4);
+    border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+  }
+  .emoji__viewport {
+    position: relative;
+    min-height: 0;
+    overflow-y: auto;
+    outline: none;
+  }
+  .emoji__list {
+    padding-block-end: var(--d-space-8);
+  }
+  .emoji__cat {
+    padding: var(--d-space-8) var(--d-space-10) var(--d-space-2);
+    background: var(--d-color-bg-raised);
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+    font-weight: var(--d-font-weight-medium);
+  }
+  .emoji__row {
+    display: flex;
+    padding-inline: var(--d-space-8);
+  }
+  .emoji__viewport {
+    overflow-x: hidden;
+  }
+  .emoji__emoji {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 2.25rem;
+    height: 2.25rem;
+    border: 0;
+    border-radius: var(--d-radius-sm);
+    background: transparent;
+    font-size: 1.375rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .emoji__emoji[data-active] {
+    background: var(--d-color-fill-hover);
+  }
+  .emoji__note {
+    padding: var(--d-space-16);
+    color: var(--d-color-text-tertiary);
+    text-align: center;
+  }
+  .emoji__foot {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-8);
+    min-height: 2.5rem;
+    padding: var(--d-space-4) var(--d-space-8);
+    border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+  }
+  .emoji__active {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--d-space-6);
+    min-width: 0;
+    overflow: hidden;
+    color: var(--d-color-text-secondary);
+    font-size: var(--d-type-caption-size);
+    white-space: nowrap;
+  }
+  .emoji__active > span {
+    font-size: 1.25rem;
+  }
+  .emoji__tone {
+    border: 0;
+    border-radius: var(--d-radius-sm);
+    background: transparent;
+    font-size: 1.125rem;
+    cursor: pointer;
+  }
+  .emoji__quick {
+    padding: var(--d-space-4);
+    border-radius: 999px;
+  }
+  .emoji__quick-row {
+    display: flex;
+    gap: 2px;
+  }
+  .emoji__quick-row .emoji__emoji {
+    width: 2.25rem;
+  }
+  .emoji__more {
+    color: var(--d-color-text-secondary);
+    font-size: 1.125rem;
+  }
+
   /* a chat's details */
   .wa__details {
     display: grid;

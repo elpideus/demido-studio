@@ -163,7 +163,7 @@ pub fn asks(level: Level, reach: Reach, around: Around) -> bool {
         (Reach::Schedules, Level::Autonomous) => around.after_the_internet,
         (_, Level::Autonomous) => false,
         (_, Level::Cautious) => true,
-        (Reach::Reads | Reach::Mail, _) => false,
+        (Reach::Reads | Reach::Mail | Reach::Chats, _) => false,
         // Sending cannot be undone (DECISIONS Y): always someone's yes, but at Autonomous.
         (Reach::Sends, Level::Balanced | Level::Smart) => true,
         // A change can be undone, so it goes ahead: unless text from outside may be what asked for it.
@@ -190,7 +190,7 @@ pub fn why(level: Level, reach: Reach, around: Around, no_sandbox_because: Optio
         (_, Reach::Runs) => "A program can do anything inside the folder, so this level asks before each. It runs shut in a sandbox: it cannot leave the folder or reach the network. The folder was saved first, so everything it does can be undone.".into(),
         (Level::Autonomous, Reach::Schedules) => "This session has read from the internet, and a page can tell a model to set up work that keeps going. So a schedule is asked for even at Autonomous. It runs on its own, with every tool, until you pause or delete it on the Schedules screen.".into(),
         (_, Reach::Schedules) => "A schedule runs on its own later, again and again, with every tool and without asking, until you pause or delete it on the Schedules screen. Look at what it will do and when.".into(),
-        (_, Reach::Sends) => "Sending cannot be undone: once it has gone, it is in their mailbox. Look at whom it goes to and all that it says.".into(),
+        (_, Reach::Sends) => "Sending cannot be undone: once it has gone, they have it. Look at whom it goes to and all that it says.".into(),
         (_, Reach::Changes) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to a file is asked for. It can be undone afterwards.".into(),
         _ => "This could do something that cannot be undone.".into(),
     }
@@ -252,6 +252,9 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         "open_page" => format!("Open the page at {} in Demido's browser", text("url")),
         "list_mail" => "List the newest messages in your inbox".into(),
         "read_mail" => format!("Read message number {} of your inbox", args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
+        "send_chat" => format!("Write to {} in your name{}: \"{}\"", text("chat"), if text("reply_to").is_empty() { String::new() } else { format!(", answering {}", text("reply_to")) }, text("text")),
+        "react_chat" => format!("React {} to message {} in {}, in your name", text("emoji"), text("message"), text("chat")),
+        "mark_chat_read" => format!("Mark {} read: the people in it see you read it", text("chat")),
         "send_mail" => format!("Send an email to {}: \"{}\" ({} characters)", text("to"), short(text("subject")), text("text").chars().count()),
         "press" => format!("Press number {} on the page in Demido's browser", args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
         "type_text" => format!("Type \"{}\" into number {} on the page in Demido's browser", text("text"), args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),

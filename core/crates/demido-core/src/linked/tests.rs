@@ -199,12 +199,26 @@ async fn a_telegram_account_is_linked_with_its_code_and_password_and_then_reads_
     assert!(linked.answer(&account.id, answer(Some("12345"), None)).await.is_err(), "nothing more to answer");
 
     let chats = until(|| linked.chats(&account.id).ok().filter(|c| c.len() == 2 && c[0].unread == 1)).await;
-    assert_eq!((chats[0].name.as_str(), chats[0].last_text.as_str()), ("Charles", "The engine is ready."));
+    assert_eq!((chats[0].name.as_str(), chats[0].last_text.as_str()), ("Charles", "📷 Photo: The engine is ready."));
     let lines = linked.lines(&account.id, "100", true).await.unwrap();
     assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["An older message.", "The engine is ready."]);
     let sent = linked.send(&account.id, "-200", "Count at six.").await.unwrap();
     assert!(sent.mine);
     assert_eq!(*s.sent.lock().unwrap(), [("-200".to_string(), "Count at six.".to_string())]);
+
+    // Telegram in full, the same way as WhatsApp: a photo fetched, read with a receipt, a reaction, older ones.
+    let (path, mime, _) = linked.file(&account.id, "100", "1").await.unwrap();
+    assert_eq!((std::fs::read(&path).unwrap(), mime.as_str()), (b"photo".to_vec(), "image/jpeg"));
+    linked.db.with(|c| c.execute("UPDATE linked_chats SET unread = 2 WHERE id = '100'", [])).unwrap();
+    linked.read(&account.id, "100").await.unwrap();
+    linked.react(&account.id, "100", "1", "👍").await.unwrap();
+    let older = linked.older(&account.id, "100", 0).await.unwrap();
+    assert!(older.is_empty(), "none before the start of time");
+    let older = linked.older(&account.id, "100", 1_000_000).await.unwrap();
+    assert!(older.iter().any(|l| l.text == "From long ago."), "{older:?}");
+    let asked: Vec<String> = s.asked.lock().unwrap().iter().filter_map(|v| v["do"].as_str().map(str::to_string)).collect();
+    assert!(["download", "read", "react", "older"].iter().all(|d| asked.iter().any(|a| a == d)), "{asked:?}");
+    linked.heard(&account.id, Heard::ReadUpTo { chat: "-200".into(), upto: 99 }).unwrap();
 
     linked.unlink(&account.id).await.unwrap();
     assert!(s.signed_out.load(std::sync::atomic::Ordering::Relaxed), "signed out at Telegram before it was forgotten");
@@ -306,6 +320,21 @@ async fn a_whatsapp_account_is_linked_by_the_phone_through_the_helper_and_sends_
     assert!(linked.picture(&account.id, charles).await.unwrap().is_none());
     linked.picture(&account.id, charles).await.unwrap();
     assert_eq!(asked("picture"), 1, "no picture is remembered for a day");
+
+    // A model's way in (G28): the chats listed, unread first; one read with each message's id; a search; a
+    // reply and a reaction by those ids; a chat named wrongly or twice is said so.
+    linked.db.with(|c| c.execute("UPDATE linked_chats SET archived = 0, unread = 2 WHERE id = ?1", [charles])).unwrap();
+    let listed = linked.listed_for_model().unwrap();
+    assert!(listed.lines().nth(1).unwrap().starts_with("whatsapp:Charles — 2 unread"), "{listed}");
+    let read = linked.read_for_model("Charles").await.unwrap();
+    assert!(read.contains("[m1]") && read.contains("Charles: Tea at four?") && read.contains("[a voice message, 0:04]"), "{read}");
+    assert!(read.contains("(answering m1)"), "{read}");
+    assert!(linked.search_for_model("tea").unwrap().contains("whatsapp:Charles [m1]"));
+    let said = linked.send_for_model("whatsapp:charles", "See you at four.", Some("m1")).await.unwrap();
+    assert!(said.starts_with("Sent to whatsapp:Charles as the person, answering m1"), "{said}");
+    assert!(linked.react_for_model("Charles", "m1", "🙏").await.unwrap().contains("Reacted 🙏"));
+    assert!(linked.find_chat("Nobody").unwrap_err().to_string().contains("list_chats"));
+    assert!(linked.mark_read_for_model("Mary").await.unwrap().contains("Read receipts are off"), "the account's own switch is kept");
 
     linked.unlink(&account.id).await.unwrap();
     assert!(s.signed_out.load(std::sync::atomic::Ordering::Relaxed), "unlinked from the phone's list before it was forgotten");

@@ -929,6 +929,26 @@ impl Chat {
                                 }
                             }
                         }
+                    } else if tools::of_the_chats(&tool) {
+                        // The person's chats. What other people wrote is text from outside, like mail's.
+                        match self.linked() {
+                            None => Err("the person has linked no chat account in Demido, or does not let models use their chats".to_string()),
+                            Some(linked) => {
+                                let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+                                let went = match tool.as_str() {
+                                    tools::LIST_CHATS => linked.listed_for_model(),
+                                    tools::READ_CHAT => linked.read_for_model(&arg("chat")).await,
+                                    tools::SEARCH_CHATS => linked.search_for_model(&arg("words")),
+                                    tools::SEND_CHAT => linked.send_for_model(&arg("chat"), &arg("text"), Some(&arg("reply_to"))).await,
+                                    tools::REACT_CHAT => linked.react_for_model(&arg("chat"), &arg("message"), &arg("emoji")).await,
+                                    _ => linked.mark_read_for_model(&arg("chat")).await,
+                                };
+                                went.map_err(|e| e.to_string()).map(|text| tools::Done {
+                                    gave: if tool == tools::SEND_CHAT || tool == tools::REACT_CHAT || tool == tools::MARK_CHAT_READ { text } else { tools::clean(&self.hide(&text)) },
+                                    changed: None,
+                                })
+                            }
+                        }
                     } else if tools::of_the_browser(&tool) {
                         // Demido's browser: what the model was given is its text, and a picture is kept for the person.
                         match self.browser() {

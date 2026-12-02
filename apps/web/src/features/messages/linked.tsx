@@ -1,128 +1,181 @@
-/* The person's own WhatsApp, Telegram and Discord accounts, for real (DECISIONS G17 to G21; research note 37).
+/* The person's own WhatsApp, Telegram and Discord accounts, for real (DECISIONS G17 to G21, G26).
 
-   Linking comes after a warning with the service's facts and a tick box (G2); the person types every code and
-   password. Once linked, the chats are here, a chat's messages, and a box to write in: what is written is sent as
-   the person, when they press Send. Nothing is marked as read at the service; the unread counts are Demido's own.
-   What other people write is shown as data. */
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCheck, Hash, Link2, MessagesSquare, RefreshCw, Search, SendHorizontal, Trash2 } from 'lucide-react'
+   Linking is short, as the services' own web apps make it: one line of warning (using one's own account from
+   another app can go against the service's terms), then the step it needs, with a picture where one helps.
+   WhatsApp shows its QR code at once, beside the three steps on the phone, as WhatsApp Web does. Telegram needs
+   an api_id and api_hash from my.telegram.org/apps (opened from here), the number, the code Telegram sends, and
+   the password where there is one. Once linked, the chats are the service's own (conversation.tsx). */
+import { useEffect, useState } from 'react'
+import { ExternalLink, Link2, Smartphone, Trash2 } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { toast } from '@/data/store'
-import { Brief, Button, Dialog, Empty, Glyph, Icon, NotBuilt, Signal, Tip } from '@/ui'
+import { Button, Dialog, Glyph, Icon, Signal } from '@/ui'
+import telegramSignIn from '@/assets/guides/telegram-sign-in.png'
 import { Chats } from './conversation'
-import type { Line as ShownLine, Service } from './data'
+import type { Service } from './data'
 
 export interface Step { kind: 'code' | 'password' | 'qr' | 'pair_code'; hint: string | null; show: string | null; problem: string | null }
 export interface LinkedAccount { id: string; service: string; name: string; handle: string; state: 'linking' | 'linked' | 'gone'; step: Step | null; running: boolean; problem: string | null; send_read: boolean; created_at: number }
-interface LinkedChat { account: string; id: string; name: string; kind: 'direct' | 'group' | 'channel'; place: string | null; last_at: number | null; last_text: string; unread: number }
-interface LinkedLine { chat: string; id: string; from_id: string; from_name: string; mine: boolean; text: string; at: number }
 
 const base = (id: string) => `/linked/${encodeURIComponent(id)}`
-const when = (ms: number | null) => {
-  if (!ms) return ''
-  const d = new Date(ms)
-  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
-}
-const LONGEST: Record<string, number> = { discord: 2000, telegram: 4096, whatsapp: 65536 }
-/** A chat's name as shown. WhatsApp may name someone only by a private id (`…@lid`), which is no number to show. */
-const nameOf = (c: { id: string; name: string }) => (c.id.endsWith('@lid') && c.name === c.id.split('@')[0] ? 'Not in your contacts' : c.name)
-
-const HOW: Record<string, { risk: string; steps: string[] }> = {
-  discord: {
-    risk: 'Discord forbids programs on a person\'s account ("self-bots") and can close the account for it. Demido says to Discord what it is; it does not pretend to be Discord\'s own app.',
-    steps: ['In your browser, signed in at discord.com, open the developer tools (F12) and the Network tab.', 'Click any request to discord.com/api and copy the value of its Authorization header.', 'Paste it here. It is the whole account: Demido keeps it in the vault and never shows it again. Changing your password ends it.'],
-  },
-  telegram: {
-    risk: 'Telegram allows other apps on your account if they keep its terms. Its terms also say what is read there may not be used to "deploy" artificial intelligence: whether your own model reading your chats for you is that is not plain. Demido trains nothing and never marks messages as read.',
-    steps: ['At my.telegram.org, sign in with your number, open API development tools, and make an app: it gives an api_id and an api_hash.', 'Give them here with your number. Telegram sends a code to your Telegram app; then your password, if the account has one.'],
-  },
-  whatsapp: {
-    risk: 'WhatsApp forbids unofficial apps, and can ban the number for it, for a time or for good. Demido links as one of your devices, through a helper program beside it.',
-    steps: ['Tick the box below and press Show the QR code: Demido asks WhatsApp for one, and shows it here in a moment.', 'On your phone, in WhatsApp: Settings, Linked devices, Link a device, and scan it.', 'Or give your number first, to get a code to type on the phone instead ("Link with phone number instead").'],
-  },
+const TERMS: Record<string, string> = {
+  whatsapp: 'Using WhatsApp from another app can go against its terms, and WhatsApp can ban the number.',
+  telegram: 'Using Telegram from another app is allowed if the app keeps its terms; using it for AI may not be.',
+  discord: 'Discord forbids using a person’s account from another app, and can close the account.',
 }
 
-function LinkDialog({ svc, onClose }: { svc: Service; onClose: () => void }) {
-  const [understood, setUnderstood] = useState(false)
-  const [token, setToken] = useState('')
-  const [apiId, setApiId] = useState('')
-  const [apiHash, setApiHash] = useState('')
+const link = (body: Record<string, unknown>) => coreSend<LinkedAccount>('POST', '/linked', { understood: true, ...body })
+
+/** WhatsApp: the QR code at once, beside the phone's three steps; or a code to type, by the number. */
+function WhatsAppLink({ pending, onDone }: { pending: LinkedAccount | null; onDone: () => void }) {
   const [phone, setPhone] = useState('')
+  const [byNumber, setByNumber] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<string | null>(null)
-  const how = HOW[svc.id]
-  const ready = understood && (svc.id === 'discord' ? !!token.trim() : svc.id === 'telegram' ? !!apiId.trim() && !!apiHash.trim() && !!phone.trim() : true)
-  const link = async () => {
-    setBusy(true); setProblem(null)
+  const start = async (number?: string) => {
+    setBusy(true)
     try {
-      const body = svc.id === 'discord' ? { service: 'discord', understood, token } : svc.id === 'telegram' ? { service: 'telegram', understood, api_id: Number(apiId), api_hash: apiHash, phone } : { service: 'whatsapp', understood, phone: phone.trim() || null }
-      const a = await coreSend<LinkedAccount>('POST', '/linked', body)
-      toast(a.state === 'linked' ? `${a.name} is linked.` : svc.id === 'telegram' ? 'Telegram sent a code to your Telegram app.' : 'Waiting for your phone.', undefined, 'task-done')
-      onClose()
-    } catch (e) { setProblem((e as Error).message) }
+      if (pending) await coreSend('DELETE', base(pending.id))
+      await link({ service: 'whatsapp', phone: number || null })
+      onDone()
+    } catch (e) { toast((e as Error).message, undefined, 'task-failed') }
     setBusy(false)
   }
+  const step = pending?.step
   return (
-    <Dialog open wide onOpenChange={(o) => !o && onClose()} title={`Link your ${svc.name} account`}
-      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready || busy} onClick={() => void link()}>{busy ? `Asking ${svc.name}…` : svc.id === 'whatsapp' ? (phone.trim() ? 'Show the code' : 'Show the QR code') : 'Link it'}</Button></>}>
-      <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
-        <Signal level={svc.risk}>{how.risk}</Signal>
-        <ol className="d-prose" style={{ paddingInlineStart: '1.25rem' }}>{how.steps.map((s) => <li key={s}>{s}</li>)}</ol>
-        {svc.id === 'discord' && <label className="d-field"><span className="d-field__label">Your account's token</span><input className="d-input d-input--mono" type="password" autoComplete="off" autoFocus value={token} onChange={(e) => setToken(e.target.value)} /></label>}
-        {svc.id === 'telegram' && (
-          <div className="chr__pair">
-            <label className="d-field"><span className="d-field__label">api_id</span><input className="d-input d-input--mono" inputMode="numeric" autoFocus value={apiId} onChange={(e) => setApiId(e.target.value.replace(/\D/g, ''))} /></label>
-            <label className="d-field"><span className="d-field__label">api_hash</span><input className="d-input d-input--mono" type="password" autoComplete="off" value={apiHash} onChange={(e) => setApiHash(e.target.value)} /></label>
-          </div>
+    <div className="lk lk--wa">
+      <div className="lk__steps">
+        <h2 className="d-type-title-3">Use WhatsApp in Demido</h2>
+        <ol className="lk__list">
+          <li><span>1</span>Open WhatsApp on your phone</li>
+          <li><span>2</span>Tap <strong>Menu ⋮</strong> on Android, or <strong>Settings</strong> on iPhone, then <strong>Linked devices</strong></li>
+          <li><span>3</span>Tap <strong>Link a device</strong>{step?.kind === 'pair_code' ? <>, then <strong>Link with phone number instead</strong>, and type the code</> : <>, and point your phone at the code</>}</li>
+        </ol>
+        {!byNumber && step?.kind !== 'pair_code' && <button type="button" className="app-link" onClick={() => setByNumber(true)}>Link with phone number instead</button>}
+        {(byNumber || step?.kind === 'pair_code') && (
+          <form className="app-row" onSubmit={(e) => { e.preventDefault(); void start(phone.replace(/\D/g, '')) }}>
+            <input className="d-input d-input--mono" type="tel" autoFocus placeholder="+39 333 123 4567" aria-label="Your phone number" value={phone} onChange={(e) => setPhone(e.target.value)} />
+            <Button variant="primary" type="submit" disabled={busy || phone.replace(/\D/g, '').length < 8}>Get a code</Button>
+          </form>
         )}
-        {svc.id !== 'discord' && <label className="d-field"><span className="d-field__label">{svc.id === 'telegram' ? 'Phone number, with its country code' : 'Phone number (only for a code instead of a QR code)'}</span><input className="d-input d-input--mono" type="tel" placeholder="+39 333 123 4567" value={phone} onChange={(e) => setPhone(e.target.value)} /></label>}
-        <label className="d-check"><input className="d-checkbox" type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} /><span className="d-check__text">I read this, and understand what it risks for my {svc.name} account</span></label>
-        {!understood && <p className="d-type-caption d-text-tertiary">Tick the box to go on.</p>}
-        {problem && <Signal level="caution">{problem}</Signal>}
+        <p className="lk__terms">{TERMS.whatsapp}</p>
       </div>
-    </Dialog>
+      <div className="lk__code">
+        {!pending ? (
+          <Button variant="primary" disabled={busy} onClick={() => void start()}><Icon icon={Link2} />{busy ? 'Asking WhatsApp…' : 'Show the QR code'}</Button>
+        ) : step?.kind === 'pair_code' ? (
+          step.show ? <p className="lk__pair d-mono">{step.show}</p> : <p className="app-empty"><Glyph name="task-running" busy /> Asking WhatsApp for a code…</p>
+        ) : step?.show ? (
+          <div className="lk__qr" dangerouslySetInnerHTML={{ __html: step.show }} />
+        ) : (
+          <p className="app-empty"><Glyph name="task-running" busy /> {pending.problem ?? 'Asking WhatsApp for a QR code…'}</p>
+        )}
+        {pending?.problem && <Signal level="caution">{pending.problem}</Signal>}
+      </div>
+    </div>
   )
 }
 
-function Linking({ account, svc }: { account: LinkedAccount; svc: Service }) {
-  const [text, setText] = useState('')
+/** Telegram: the keys from my.telegram.org/apps, the number, then the code Telegram sends and the password. */
+function TelegramLink({ pending, onDone }: { pending: LinkedAccount | null; onDone: () => void }) {
+  const [apiId, setApiId] = useState('')
+  const [apiHash, setApiHash] = useState('')
+  const [phone, setPhone] = useState('')
+  const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
-  const step = account.step
-  const answer = async () => {
-    if (!step) return
+  const [big, setBig] = useState(false)
+  const begin = async () => {
     setBusy(true)
     try {
-      await coreSend('POST', `${base(account.id)}/answer`, step.kind === 'password' ? { password: text } : { code: text.trim() })
-      setText('')
+      await link({ service: 'telegram', api_id: Number(apiId), api_hash: apiHash.trim(), phone: phone.trim() })
+      onDone()
+    } catch (e) { toast((e as Error).message, undefined, 'task-failed') }
+    setBusy(false)
+  }
+  const answer = async () => {
+    if (!pending?.step) return
+    setBusy(true)
+    try {
+      await coreSend('POST', `${base(pending.id)}/answer`, pending.step.kind === 'password' ? { password: code } : { code: code.trim() })
+      setCode('')
+    } catch (e) { toast((e as Error).message, undefined, 'task-failed') }
+    setBusy(false)
+  }
+  if (pending?.step) {
+    const password = pending.step.kind === 'password'
+    return (
+      <div className="lk">
+        <h2 className="d-type-title-3">{password ? 'Your Telegram password' : 'The code from Telegram'}</h2>
+        <p className="d-text-secondary">{password ? 'This account has two-step verification.' : <>Telegram sent it to your Telegram app, in the chat with <strong>Telegram</strong> (not by SMS).</>}</p>
+        <form className="app-row" onSubmit={(e) => { e.preventDefault(); void answer() }}>
+          <input className={password ? 'd-input' : 'd-input d-input--mono lk__answer'} style={password ? { maxWidth: '20rem' } : undefined} autoFocus type={password ? 'password' : 'text'} inputMode={password ? undefined : 'numeric'} autoComplete={password ? 'current-password' : 'one-time-code'} placeholder={password ? 'Password' : '12345'} value={code} onChange={(e) => setCode(e.target.value)} />
+          <Button variant="primary" type="submit" disabled={busy || !code}>{busy ? 'Checking…' : 'Go on'}</Button>
+        </form>
+        {password && pending.step.hint && <p className="d-type-caption d-text-tertiary">Your hint: {pending.step.hint}</p>}
+        {pending.step.problem && <Signal level="caution">{pending.step.problem}</Signal>}
+      </div>
+    )
+  }
+  const keys = apiId.trim() && apiHash.trim()
+  return (
+    <div className="lk">
+      <h2 className="d-type-title-3">Use Telegram in Demido</h2>
+      <ol className="lk__steps-v">
+        <li>
+          <strong>Get your app keys</strong>
+          <div className="lk__with-shot">
+            <div className="app-stack" style={{ gap: 'var(--d-space-8)' }}>
+              <a className="d-button d-button--primary" href="https://my.telegram.org/apps" target="_blank" rel="noreferrer noopener"><Icon icon={ExternalLink} size="sm" />Open my.telegram.org/apps</a>
+              <span className="d-text-secondary">Sign in with your number (the code comes in Telegram). Create an app with any name, such as Demido, and copy its <strong>api_id</strong> and <strong>api_hash</strong> here.</span>
+            </div>
+            <button type="button" className="lk__shot" onClick={() => setBig(true)} aria-label="The sign-in page, larger"><img src={telegramSignIn} alt="Telegram’s sign-in page at my.telegram.org" /></button>
+          </div>
+          <div className="chr__pair">
+            <label className="d-field"><span className="d-field__label">api_id</span><input className="d-input d-input--mono" inputMode="numeric" value={apiId} onChange={(e) => setApiId(e.target.value.replace(/\D/g, ''))} placeholder="1234567" /></label>
+            <label className="d-field"><span className="d-field__label">api_hash</span><input className="d-input d-input--mono" type="password" autoComplete="off" value={apiHash} onChange={(e) => setApiHash(e.target.value)} placeholder="32 letters and digits" /></label>
+          </div>
+        </li>
+        <li>
+          <strong>Your number</strong>
+          <form className="app-row" onSubmit={(e) => { e.preventDefault(); if (keys && phone.trim()) void begin() }}>
+            <input className="d-input d-input--mono" type="tel" placeholder="+39 333 123 4567" aria-label="Your phone number" value={phone} onChange={(e) => setPhone(e.target.value)} />
+            <Button variant="primary" type="submit" disabled={busy || !keys || phone.replace(/\D/g, '').length < 8}>{busy ? 'Asking Telegram…' : 'Send me a code'}</Button>
+          </form>
+        </li>
+      </ol>
+      <p className="lk__terms">{TERMS.telegram}</p>
+      {big && <div className="wa__lightbox" role="dialog" aria-label="The sign-in page" onClick={() => setBig(false)}><img src={telegramSignIn} alt="" /></div>}
+    </div>
+  )
+}
+
+/** Discord: the account's token, from the browser where the person is signed in. */
+function DiscordLink({ onDone }: { onDone: () => void }) {
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true)
+    try {
+      await link({ service: 'discord', token })
+      onDone()
     } catch (e) { toast((e as Error).message, undefined, 'task-failed') }
     setBusy(false)
   }
   return (
-    <article className="d-card" style={{ maxWidth: '34rem' }}>
-      <header className="d-card__head">
-        <Glyph name={account.problem ? 'task-failed' : 'task-needs-input'} size="1.25rem" />
-        <div className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1 }}><h3 className="d-card__title">Linking {account.handle || svc.name}</h3>
-          <span className="d-card__sub">{account.problem ?? (step?.kind === 'qr' ? 'Scan the code with WhatsApp on your phone: Settings, Linked devices, Link a device.' : step?.kind === 'pair_code' ? 'On your phone: Linked devices, Link a device, Link with phone number instead, and type this code.' : step?.kind === 'password' ? 'The account has a password of its own (two-step verification).' : 'Telegram sent a code to your Telegram app.')}</span></div>
-      </header>
-      <div className="d-card__body app-stack">
-        {step?.kind === 'qr' && (step.show ? <div style={{ background: '#fff', padding: 8, borderRadius: 8, width: 'fit-content' }} dangerouslySetInnerHTML={{ __html: step.show }} /> : <p className="app-empty"><Glyph name="task-running" busy /> Waiting for WhatsApp's code…</p>)}
-        {step?.kind === 'pair_code' && (step.show ? <p className="d-mono" style={{ fontSize: '2rem', letterSpacing: '0.2em' }}>{step.show}</p> : <p className="app-empty"><Glyph name="task-running" busy /> Waiting for WhatsApp's code…</p>)}
-        {(step?.kind === 'code' || step?.kind === 'password') && (
-          <form className="app-row" onSubmit={(e) => { e.preventDefault(); void answer() }}>
-            <input className="d-input d-input--mono" autoFocus type={step.kind === 'password' ? 'password' : 'text'} inputMode={step.kind === 'code' ? 'numeric' : undefined} autoComplete="off" placeholder={step.kind === 'password' ? (step.hint ? `Hint: ${step.hint}` : 'Password') : 'The code'} value={text} onChange={(e) => setText(e.target.value)} />
-            <Button variant="primary" type="submit" disabled={busy || !text}>{busy ? 'Checking…' : 'Go on'}</Button>
-          </form>
-        )}
-        {step?.problem && <Signal level="caution">{step.problem}</Signal>}
-      </div>
-    </article>
+    <div className="lk">
+      <h2 className="d-type-title-3">Use Discord in Demido</h2>
+      <p className="d-text-secondary">In your browser, signed in at discord.com: developer tools (F12), Network, any request to <span className="d-mono">/api</span>, and copy its <strong>Authorization</strong> header.</p>
+      <form className="app-row" onSubmit={(e) => { e.preventDefault(); void go() }}>
+        <input className="d-input d-input--mono" type="password" autoComplete="off" placeholder="Your account’s token" aria-label="Your account’s token" value={token} onChange={(e) => setToken(e.target.value)} />
+        <Button variant="primary" type="submit" disabled={busy || !token.trim()}>{busy ? 'Checking…' : 'Link it'}</Button>
+      </form>
+      <p className="lk__terms">{TERMS.discord}</p>
+    </div>
   )
 }
 
-/** The person's own account on a service: linked, linking, or an offer to link it. */
+/** The person's own account on a service: linked (its chats), or the few steps to link it. */
 export function YourAccount({ svc }: { svc: Service }) {
   const [accounts, setAccounts] = useState<LinkedAccount[] | null>(null)
-  const [linking, setLinking] = useState(false)
   const [removing, setRemoving] = useState<LinkedAccount | null>(null)
   const read = () => coreGet<LinkedAccount[]>('/linked').then((a) => setAccounts(a.filter((x) => x.service === svc.id)), () => setAccounts([]))
   useEffect(() => {
@@ -137,19 +190,19 @@ export function YourAccount({ svc }: { svc: Service }) {
   }
   if (!accounts) return <p className="app-empty"><Glyph name="task-running" busy /> Reading…</p>
   const linked = accounts.find((a) => a.state !== 'linking')
-  const pending = accounts.filter((a) => a.state === 'linking')
+  const pending = accounts.find((a) => a.state === 'linking') ?? null
   return (
     <>
       {linked ? <Chats key={linked.id} account={linked} svc={svc} onRemove={() => setRemoving(linked)} /> : (
-        <div className="app-page"><div className="app-page__inner app-page__inner--narrow" style={{ gap: 'var(--d-space-16)' }}>
-          {pending.map((a) => <div key={a.id} className="app-stack"><Linking account={a} svc={svc} /><div><Button size="sm" variant="ghost" onClick={() => setRemoving(a)}><Icon icon={Trash2} size="sm" />Stop linking</Button></div></div>)}
-          {!pending.length && <Empty icon={Link2} title={`Your own ${svc.name} account`} text={`Your chats in Demido, and messages written here sent as you. ${svc.id === 'telegram' ? 'Telegram allows it.' : `${svc.name} forbids it: read the warning first.`}`} action={<Button variant="primary" onClick={() => setLinking(true)}><Icon icon={Link2} />Link your account</Button>} />}
-          <Signal level={svc.risk}><Brief className="" text={HOW[svc.id].risk} /></Signal>
-          <NotBuilt block>A model reading these chats or drafting replies (G3), marking as seen, pictures and files, voice messages, several accounts of one service shown at once{svc.id === 'whatsapp' ? ', older messages than the phone sent at linking' : ''}.</NotBuilt>
+        <div className="app-page"><div className="app-page__inner app-page__inner--narrow lk__page">
+          {svc.id === 'whatsapp' && <WhatsAppLink pending={pending} onDone={() => void read()} />}
+          {svc.id === 'telegram' && <TelegramLink pending={pending} onDone={() => void read()} />}
+          {svc.id === 'discord' && <DiscordLink onDone={() => void read()} />}
+          {pending && <div><Button size="sm" variant="ghost" onClick={() => void remove(pending)}><Icon icon={Trash2} size="sm" />Start over</Button></div>}
+          {svc.id === 'whatsapp' && !pending && <p className="d-type-caption d-text-tertiary lk__hint"><Icon icon={Smartphone} size="sm" />Your phone keeps WhatsApp; Demido becomes one of its linked devices, like WhatsApp Web.</p>}
         </div></div>
       )}
-      {linking && <LinkDialog svc={svc} onClose={() => { setLinking(false); void read() }} />}
-      {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(null)} title={`Remove ${removing.name} from Demido?`} text={svc.id === 'discord' ? 'Demido forgets its token, its chats and what was kept of them. Discord cannot be told to end a token from here: change your password to end it.' : `Demido signs out at ${svc.name}, then forgets the sign-in, the chats and what was kept of them. Nothing is deleted at ${svc.name}.`}
+      {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(null)} title={`Remove ${removing.name} from Demido?`} text={svc.id === 'discord' ? 'Demido forgets its token and what it kept. Change your Discord password to end the token.' : `Demido signs out at ${svc.name} and forgets what it kept. Nothing is deleted at ${svc.name}.`}
         actions={<><Button onClick={() => setRemoving(null)}>Cancel</Button><Button variant="danger" onClick={() => void remove(removing)}>Remove</Button></>} />}
     </>
   )

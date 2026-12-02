@@ -1,14 +1,36 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
+import type { Plugin } from 'vite'
 
 const path = (p: string) => fileURLToPath(new URL(p, import.meta.url))
+
+/** The emoji picker's data (emojibase-data, MIT), served from Demido's own files: never fetched from a CDN. */
+function emojibase(): Plugin {
+  const files = ['data', 'messages']
+  const read = (f: string) => readFileSync(path(`./node_modules/emojibase-data/en/${f}.json`))
+  return {
+    name: 'demido-emojibase',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const f = files.find((x) => req.url?.endsWith(`/emojibase/en/${x}.json`))
+        if (!f) return next()
+        res.setHeader('content-type', 'application/json')
+        res.end(read(f))
+      })
+    },
+    generateBundle() {
+      for (const f of files) this.emitFile({ type: 'asset', fileName: `emojibase/en/${f}.json`, source: read(f) })
+    },
+  }
+}
 
 // The same build runs in three places: inside the desktop shell, served by a Demido server, and as static
 // files for the interactive preview. Relative base + hash routing keep it working from any folder or host.
 export default defineConfig({
   base: './',
-  plugins: [react()],
+  plugins: [react(), emojibase()],
   resolve: {
     alias: {
       '@': path('./src'),

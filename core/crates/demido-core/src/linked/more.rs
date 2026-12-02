@@ -100,6 +100,11 @@ fn mime_of(media: &Value) -> String {
     .into()
 }
 
+/// A message as the window and the helpers say one, in JSON.
+pub fn line_json(line: &Line) -> Value {
+    serde_json::to_value(line).unwrap_or(Value::Null)
+}
+
 impl Linked {
     fn service_of(&self, id: &str) -> Result<String> {
         Ok(self.get(id)?.service)
@@ -110,10 +115,11 @@ impl Linked {
         self.order_within(id, within, |done| Order::Ask { what, done }).await
     }
 
+    /// WhatsApp and Telegram do all of it; Discord reads and sends words.
     fn whatsapp_only(&self, id: &str) -> Result<()> {
         match self.service_of(id)?.as_str() {
-            "whatsapp" => Ok(()),
-            other => Err(Error::Invalid(format!("Not done for {} yet.", if other == "telegram" { "Telegram" } else { "Discord" }))),
+            "whatsapp" | "telegram" => Ok(()),
+            _ => Err(Error::Invalid("Not done for Discord yet.".into())),
         }
     }
 
@@ -209,7 +215,11 @@ impl Linked {
             }
         }
         self.whatsapp_only(id)?;
-        let raw = line.raw.ok_or_else(|| Error::NotFound("Demido kept no way to fetch this file.".into()))?;
+        // WhatsApp's file is fetched by the message kept; Telegram's by its chat and its id.
+        let raw = line.raw.clone();
+        if raw.is_none() && self.service_of(id)? == "whatsapp" {
+            return Err(Error::NotFound("Demido kept no way to fetch this file.".into()));
+        }
         let file = format!("{}.{}", safe(msg), ext_of(&mime));
         let path = dir.join(&file);
         tokio::fs::create_dir_all(&dir).await?;
@@ -242,7 +252,9 @@ impl Linked {
                 )
             })
         };
-        let answer = match self.ask(id, json!({ "do": "picture", "id": who }), Duration::from_secs(30)).await {
+        let file = format!("{}.jpg", safe(who));
+        tokio::fs::create_dir_all(&dir).await?;
+        let answer = match self.ask(id, json!({ "do": "picture", "id": who, "path": dir.join(&file) }), Duration::from_secs(30)).await {
             Ok(a) => a,
             // Not allowed to see it, or no such person: none, for a day.
             Err(_) => {
@@ -250,6 +262,11 @@ impl Linked {
                 return Ok(None);
             }
         };
+        // Telegram's side saves it where it was told; WhatsApp's helper says where to fetch it.
+        if answer["saved"] == true && dir.join(&file).is_file() {
+            keep(Some(&file))?;
+            return Ok(Some(dir.join(file)));
+        }
         let Some(url) = answer["url"].as_str().filter(|u| u.starts_with("https://")) else {
             keep(None)?;
             return Ok(None);
@@ -264,8 +281,6 @@ impl Linked {
         if bytes.len() > 5 * 1024 * 1024 {
             return Ok(None);
         }
-        tokio::fs::create_dir_all(&dir).await?;
-        let file = format!("{}.jpg", safe(who));
         tokio::fs::write(dir.join(&file), &bytes).await?;
         keep(Some(&file))?;
         Ok(Some(dir.join(file)))
@@ -316,8 +331,11 @@ impl Linked {
         let unread: i64 = self.db.with(|c| c.query_row("SELECT unread FROM linked_chats WHERE account = ?1 AND id = ?2", [id, chat], |r| r.get(0)).or(Ok(0)))?;
         self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, chat]))?;
         self.events.tell("linked.chats", Some(id), json!({}));
-        if account.service != "whatsapp" || !account.send_read || unread <= 0 {
+        if !account.send_read || unread <= 0 || account.service == "discord" {
             return Ok(());
+        }
+        if account.service == "telegram" {
+            return self.ask(id, json!({ "do": "read", "chat": chat }), Duration::from_secs(30)).await.map(|_| ());
         }
         let theirs: Vec<Value> =
             self.kept(id, chat, None)?.into_iter().rev().filter(|l| !l.mine && !l.deleted).take(unread.min(100) as usize).map(|l| json!({ "id": l.id, "from_id": l.from_id })).collect();
@@ -338,10 +356,18 @@ impl Linked {
     /// for 50 more, which come as they arrive.
     pub async fn older(&self, id: &str, chat: &str, before: i64) -> Result<Vec<Line>> {
         let kept = self.kept(id, chat, Some(before))?;
-        if kept.is_empty() && self.service_of(id)? == "whatsapp" {
+        let service = self.service_of(id)?;
+        if kept.is_empty() && service != "discord" {
             let oldest = self.kept(id, chat, None)?.into_iter().next();
             if let Some(o) = oldest {
-                self.ask(id, json!({ "do": "older", "chat": chat, "id": o.id, "mine": o.mine, "at": o.at }), Duration::from_secs(30)).await?;
+                let answer = self.ask(id, json!({ "do": "older", "chat": chat, "id": o.id, "mine": o.mine, "at": o.at }), Duration::from_secs(60)).await?;
+                // Telegram gives them at once; WhatsApp's phone sends them as they come.
+                if let Some(lines) = answer["lines"].as_array() {
+                    for l in lines {
+                        self.keep_line(id, &super::whatsapp::line_from(l))?;
+                    }
+                    return self.kept(id, chat, Some(before));
+                }
             }
         }
         Ok(kept)

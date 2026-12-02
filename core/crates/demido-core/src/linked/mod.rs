@@ -278,6 +278,21 @@ pub enum Heard {
     ReadElsewhere {
         chat: String,
     },
+    /// The person's own messages in a chat were read, up to this one (Telegram's numbering).
+    ReadUpTo {
+        chat: String,
+        upto: i64,
+    },
+    /// A message's reactions, all of them, as they are now.
+    Reactions {
+        chat: String,
+        id: String,
+        reactions: Vec<serde_json::Value>,
+    },
+    /// Messages deleted, by their ids, in whichever chat holds them (Telegram does not say which, but in channels).
+    DeletedAnywhere {
+        ids: Vec<String>,
+    },
 }
 
 /// What the window asks of a running connection.
@@ -828,6 +843,33 @@ impl Linked {
                 self.db.with(|c| c.execute("DELETE FROM linked_pictures WHERE account = ?1 AND who = ?2", [id, &who]))?;
                 self.events.tell("linked.picture", Some(id), json!({ "who": who }));
             }
+            Heard::ReadUpTo { chat, upto } => {
+                self.db.with(|c| {
+                    c.execute(
+                        "UPDATE linked_messages SET state = 'read' WHERE account = ?1 AND chat = ?2 AND mine = 1 AND CAST(id AS INTEGER) <= ?3 AND COALESCE(state, '') != 'read'",
+                        rusqlite::params![id, chat, upto],
+                    )
+                })?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "receipt": "read" }));
+            }
+            Heard::Reactions { chat, id: msg, reactions } => {
+                self.db.with(|c| {
+                    c.execute(
+                        "UPDATE linked_messages SET reactions = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3",
+                        rusqlite::params![id, chat, msg, serde_json::Value::from(reactions).to_string()],
+                    )
+                })?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
+            }
+            Heard::DeletedAnywhere { ids } => {
+                for msg in ids {
+                    let chats: Vec<String> =
+                        self.db.with(|c| c.prepare("SELECT chat FROM linked_messages WHERE account = ?1 AND id = ?2 AND chat NOT LIKE '-100%'")?.query_map([id, &msg], |r| r.get(0))?.collect())?;
+                    for chat in chats {
+                        self.heard(id, Heard::Deleted { chat, id: msg.clone() })?;
+                    }
+                }
+            }
             Heard::ReadElsewhere { chat } => {
                 self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, &chat]))?;
                 self.events.tell("linked.chats", Some(id), json!({}));
@@ -1003,8 +1045,10 @@ fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
     })
 }
 
+pub mod models;
 pub mod more;
 pub mod ogg;
+pub mod tg;
 
 #[cfg(test)]
 mod tests;

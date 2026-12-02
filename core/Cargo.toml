@@ -80,7 +80,7 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["h
 # The person's own Telegram account (linked/telegram.rs; research note 37, DECISIONS G19). grammers 0.12.0, MIT OR
 # Apache-2.0, read from crates.io on 2026-11-26. Its SQLite session store (libsql) is left out: Demido keeps the
 # session in its vault.
-grammers-client = { version = "0.12", default-features = false }
+grammers-client = { version = "0.12", default-features = false, features = ["fs"] }
 grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
 # The QR code WhatsApp's phone scans to link Demido, drawn as an SVG (linked/whatsapp.rs). qrcode 0.15.0, MIT OR
 # Apache-2.0, read from crates.io on 2026-11-26; only its SVG drawing, no image library.

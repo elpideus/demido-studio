@@ -6,7 +6,6 @@
 //! Running: the chats (the newest 200 dialogs), each new message, a chat's newest 50 when the window opens it,
 //! and sending as the person when they say so. Nothing is marked as read (API terms 1.4).
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -166,26 +165,13 @@ fn chat_id(peer: PeerId) -> String {
     peer.bot_api_dialog_id_unchecked().to_string()
 }
 
-fn chat_of(peer: &Peer) -> NewChat {
+pub(super) fn chat_of(peer: &Peer) -> NewChat {
     let kind = match peer {
         Peer::User(_) => "direct",
         Peer::Group(_) => "group",
         _ => "channel",
     };
     NewChat { id: chat_id(peer.id()), name: peer.name().unwrap_or_default().to_string(), kind: kind.into(), ..NewChat::default() }
-}
-
-fn line_of(m: &grammers_client::message::Message) -> Line {
-    let mine = m.outgoing();
-    let (from_id, from_name) = match m.sender() {
-        Some(p) => (chat_id(p.id()), p.name().unwrap_or("someone").to_string()),
-        None => (chat_id(m.peer_id()), m.peer().and_then(Peer::name).unwrap_or("someone").to_string()),
-    };
-    let mut text = m.text().to_string();
-    if m.media().is_some() {
-        text.push_str(if text.is_empty() { "[a picture or a file]" } else { "\n[a picture or a file]" });
-    }
-    Line { chat: chat_id(m.peer_id()), id: m.id().to_string(), from_id, from_name, mine, text, at: m.date().as_millisecond(), ..Line::default() }
 }
 
 /// Telegram's stand-in for the tests: a sign-in with a known code and password, two chats, what was sent.
@@ -196,6 +182,7 @@ pub struct StandIn {
     pub password: Option<String>,
     pub sent: Mutex<Vec<(String, String)>>,
     pub signed_out: std::sync::atomic::AtomicBool,
+    pub asked: Mutex<Vec<serde_json::Value>>,
 }
 
 #[derive(Clone)]
@@ -284,12 +271,12 @@ impl Way {
     }
 
     /// Runs a linked account: its chats, each new message, and the window's orders, until it ends.
-    pub async fn run(self, secret: String, _me: String, tx: mpsc::Sender<Heard>, mut orders: mpsc::Receiver<Order>) -> Result<()> {
+    pub async fn run(self, secret: String, me: String, tx: mpsc::Sender<Heard>, mut orders: mpsc::Receiver<Order>) -> Result<()> {
         match self {
             Way::Real => {
                 let kept: Kept = serde_json::from_str(&secret).map_err(|_| Error::Invalid("This account's sign-in could not be read. Link it again.".into()))?;
                 let mut c = connect(kept);
-                let ended = run_real(&mut c, &tx, &mut orders).await;
+                let ended = run_real(&mut c, &me, &tx, &mut orders).await;
                 c.client.disconnect();
                 c.pool.abort();
                 if let Some(secret) = c.session.take_changed() {
@@ -304,8 +291,17 @@ impl Way {
                     NewChat { id: "-200".into(), name: "Heron Watch".into(), kind: "group".into(), ..NewChat::default() },
                 ];
                 let _ = tx.send(Heard::Chats(chats)).await;
-                let line =
-                    Line { chat: "100".into(), id: "1".into(), from_id: "100".into(), from_name: "Charles".into(), mine: false, text: "The engine is ready.".into(), at: 1_000, ..Line::default() };
+                let line = Line {
+                    chat: "100".into(),
+                    id: "1".into(),
+                    from_id: "100".into(),
+                    from_name: "Charles".into(),
+                    mine: false,
+                    text: "The engine is ready.".into(),
+                    at: 1_000,
+                    media: Some(serde_json::json!({ "kind": "image", "mime": "image/jpeg" })),
+                    ..Line::default()
+                };
                 let _ = tx.send(Heard::Said { chat: NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() }, line: Box::new(line), count: true }).await;
                 while let Some(order) = orders.recv().await {
                     match order {
@@ -331,8 +327,20 @@ impl Way {
                             let _ = done.send(());
                             return Ok(());
                         }
-                        Order::Ask { done, .. } => {
-                            let _ = done.send(Err(Error::Invalid("Not done for Telegram yet.".into())));
+                        Order::Ask { what, done } => {
+                            s.asked.lock().unwrap().push(what.clone());
+                            let answer = match what["do"].as_str() {
+                                Some("download") => std::fs::write(what["path"].as_str().unwrap_or_default(), b"photo").map(|_| serde_json::json!({})).map_err(Error::from),
+                                Some("older") => Ok(
+                                    serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "-1", "from_id": "100", "from_name": "Charles", "mine": false, "text": "From long ago.", "at": 100 }] }),
+                                ),
+                                Some("picture") => Ok(serde_json::json!({ "url": null })),
+                                Some("send") => Ok(
+                                    serde_json::json!({ "line": { "chat": what["chat"], "id": format!("f{}", s.asked.lock().unwrap().len()), "from_id": "42", "from_name": "Ada", "mine": true, "text": what["text"], "at": crate::now_ms(), "state": "sent", "media": what["file"]["kind"].as_str().map(|k| serde_json::json!({ "kind": k, "name": what["file"]["name"] })) } }),
+                                ),
+                                _ => Ok(serde_json::json!({})),
+                            };
+                            let _ = done.send(answer);
                         }
                     }
                 }
@@ -351,25 +359,23 @@ fn done(connected: &Connected, user: &grammers_client::peer::User, phone: &str) 
     Went::Done { me: chat_id(user.id()), name: user.full_name(), handle, secret }
 }
 
-async fn run_real(c: &mut Connected, tx: &mpsc::Sender<Heard>, orders: &mut mpsc::Receiver<Order>) -> Result<()> {
+async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders: &mut mpsc::Receiver<Order>) -> Result<()> {
+    use super::tg;
     if !c.client.is_authorized().await.map_err(net)? {
         let _ = tx.send(Heard::Gone("Telegram ended this sign-in (on the phone, under Devices, or because it was not used). Link the account again.".into())).await;
         return Ok(());
     }
-    // The chats, newest first, with each one's last message.
+    // The chats, newest first, with each one's last message, pinned, archived and muted as Telegram has them.
+    let mut known = tg::Known::default();
     let mut dialogs = c.client.iter_dialogs();
-    let (mut chats, mut lasts, mut known) = (Vec::new(), Vec::new(), HashMap::new());
+    let (mut chats, mut lasts) = (Vec::new(), Vec::new());
     while let Some(dialog) = dialogs.next().await.map_err(net)? {
-        let mut chat = chat_of(dialog.peer());
-        if let grammers_client::tl::enums::Dialog::Dialog(d) = &dialog.raw {
-            chat.unread = Some(d.unread_count as i64);
-        }
-        known.insert(chat.id.clone(), dialog.peer_ref());
+        let chat = tg::chat_of_dialog(&dialog, &mut known);
         if let Some(m) = &dialog.last_message {
-            lasts.push((chat.clone(), line_of(m)));
+            lasts.push((chat.clone(), tg::line_of(m, me, known.read_out.get(&chat.id).copied().unwrap_or(0))));
         }
         chats.push(chat);
-        if chats.len() >= 200 {
+        if chats.len() >= 500 {
             break;
         }
     }
@@ -379,33 +385,57 @@ async fn run_real(c: &mut Connected, tx: &mpsc::Sender<Heard>, orders: &mut mpsc
         let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: false }).await;
     }
     let updates = c.updates.take().ok_or_else(|| Error::Other("no updates".into()))?;
-    let mut stream = c.client.stream_updates(updates, UpdatesConfiguration { catch_up: false }).await.map_err(net)?;
+    let mut stream = c.client.stream_updates(updates, UpdatesConfiguration { catch_up: true }).await.map_err(net)?;
     let mut keep = tokio::time::interval(Duration::from_secs(30));
     loop {
         tokio::select! {
-            update = stream.next() => {
-                if let Update::NewMessage(m) = update.map_err(net)? {
+            update = stream.next() => match update.map_err(net)? {
+                Update::NewMessage(m) => {
                     let chat = m.peer().map(chat_of).unwrap_or(NewChat { id: chat_id(m.peer_id()), kind: "direct".into(), ..NewChat::default() });
-                    if let Ok(Some(r)) = m.peer_ref().await { known.insert(chat.id.clone(), r); }
-                    let _ = tx.send(Heard::Said { chat, line: Box::new(line_of(&m)), count: true }).await;
+                    if let Ok(Some(r)) = m.peer_ref().await { known.peers.insert(chat.id.clone(), r); }
+                    if let Some(p) = m.peer() { known.whole.insert(chat.id.clone(), p.clone()); }
+                    if let Some(p) = m.sender() { known.whole.entry(chat_id(p.id())).or_insert_with(|| p.clone()); }
+                    let line = tg::line_of(&m, me, known.read_out.get(&chat.id).copied().unwrap_or(0));
+                    let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: true }).await;
                 }
+                Update::MessageEdited(m) => {
+                    let line = tg::line_of(&m, me, 0);
+                    let _ = tx.send(Heard::Edit { chat: line.chat.clone(), id: line.id.clone(), text: line.text.clone() }).await;
+                    let _ = tx.send(Heard::Reactions { chat: line.chat, id: line.id, reactions: line.reactions }).await;
+                }
+                Update::MessageDeleted(d) => {
+                    let ids: Vec<String> = d.messages().iter().map(|i| i.to_string()).collect();
+                    match d.channel_id() {
+                        Some(channel) => for id in ids {
+                            let _ = tx.send(Heard::Deleted { chat: chat_id(PeerId::channel_unchecked(channel)), id }).await;
+                        },
+                        None => { let _ = tx.send(Heard::DeletedAnywhere { ids }).await; }
+                    }
+                }
+                Update::Raw(raw) => {
+                    for heard in tg::heard_raw(&raw.raw, &mut known, me) {
+                        let _ = tx.send(heard).await;
+                    }
+                }
+                _ => {}
             },
             order = orders.recv() => match order {
                 Some(Order::Send { chat, text, done }) => {
-                    let went = match known.get(&chat) {
-                        Some(peer) => c.client.send_message(*peer, text.as_str()).await.map(|m| line_of(&m)).map_err(net),
+                    let went = match known.peers.get(&chat) {
+                        Some(peer) => c.client.send_message(*peer, text.as_str()).await.map(|m| tg::line_of(&m, me, 0)).map_err(net),
                         None => Err(Error::Invalid("Demido does not know this chat at Telegram yet.".into())),
                     };
                     let _ = done.send(went);
                 }
                 Some(Order::History { chat, done }) => {
-                    let went = match known.get(&chat) {
+                    let went = match known.peers.get(&chat) {
                         Some(peer) => {
+                            let up_to = known.read_out.get(&chat).copied().unwrap_or(0);
                             let mut messages = c.client.iter_messages(*peer).limit(50);
                             let mut lines = Vec::new();
                             loop {
                                 match messages.next().await {
-                                    Ok(Some(m)) => lines.push(line_of(&m)),
+                                    Ok(Some(m)) => lines.push(tg::line_of(&m, me, up_to)),
                                     Ok(None) => break Ok(lines.into_iter().rev().collect()),
                                     Err(e) => break Err(net(e)),
                                 }
@@ -420,8 +450,8 @@ async fn run_real(c: &mut Connected, tx: &mpsc::Sender<Heard>, orders: &mut mpsc
                     let _ = done.send(());
                     return Ok(());
                 }
-                Some(Order::Ask { done, .. }) => {
-                    let _ = done.send(Err(Error::Invalid("Not done for Telegram yet.".into())));
+                Some(Order::Ask { what, done }) => {
+                    let _ = done.send(tg::ask(&c.client, &mut known, me, &what).await);
                 }
                 None => return Ok(()),
             },
