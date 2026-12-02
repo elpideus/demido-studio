@@ -1,0 +1,226 @@
+<!doctype html>
+<!-- WhatsApp's own phone screens on Android, as the linking page shows them (DECISIONS G26), drawn again from a
+     look at the phone on 2026-12-02 with made-up people: no real name, photo or message. make.sh turns each screen
+     (#menu, #devices, #scan, #number) into a picture. The QR code in it says only that it is an example. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>WhatsApp guide screens</title>
+<style>
+  @font-face { font-family: Roboto; src: url(fonts/Roboto.ttf); font-weight: 100 900; }
+  :root {
+    --bg: #0c1115; --surface: #13181c; --menu: #1b2025; --field: #23262d; --chip: #242623;
+    --line: #1c2125; --text: #e9edef; --muted: #8d9296; --green: #21c063; --tick: #53bdeb;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 360px; height: 780px; overflow: hidden; background: var(--bg); color: var(--text); font-family: Roboto, "Noto Sans", sans-serif; -webkit-font-smoothing: antialiased; }
+  .screen { position: relative; width: 360px; height: 780px; overflow: hidden; display: none; }
+  body[data-screen="menu"] #menu, body[data-screen="devices"] #devices, body[data-screen="scan"] #scan, body[data-screen="number"] #scan { display: block; }
+  svg { display: block; }
+
+  /* the phone's own bar */
+  .status { position: absolute; inset: 0 0 auto 0; height: 39px; display: flex; align-items: center; justify-content: space-between; padding: 0 22px 0 27px; font-size: 14.5px; font-weight: 500; z-index: 5; color: #fff; }
+  .status__icons { display: flex; align-items: center; gap: 6px; }
+
+  /* an Android tap: where to touch */
+  .tap { position: absolute; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%; border: 2.5px solid var(--green); background: rgba(33, 192, 99, 0.22); box-shadow: 0 0 0 6px rgba(33, 192, 99, 0.12); z-index: 20; }
+
+  /* the chat list with its menu open */
+  .bar { position: absolute; top: 39px; left: 0; right: 0; height: 55px; display: flex; align-items: center; padding: 0 14px 0 15px; }
+  .bar__title { font-size: 23px; font-weight: 700; letter-spacing: -0.2px; flex: 1; }
+  .bar__icon { width: 40px; height: 40px; display: grid; place-items: center; }
+  .search { position: absolute; top: 99px; left: 11.5px; right: 11.5px; height: 42px; border-radius: 21px; background: var(--field); display: flex; align-items: center; gap: 12px; padding: 0 16px; color: var(--muted); font-size: 16.5px; }
+  .chips { position: absolute; top: 172px; left: 15px; display: flex; gap: 7px; }
+  .chip { height: 28px; padding: 0 13px; border-radius: 14px; border: 1px solid #2b3036; display: grid; place-items: center; font-size: 14px; color: #c5cacd; }
+  .chip--on { background: var(--chip); border-color: var(--chip); color: #fff; }
+  .chats { position: absolute; top: 216px; left: 0; right: 0; }
+  .row { height: 65.5px; display: flex; align-items: center; padding: 0 14px 0 11.5px; gap: 12px; }
+  .row__body { flex: 1; min-width: 0; display: grid; gap: 3px; }
+  .row__top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .row__name { font-size: 17px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row__time { font-size: 12.5px; color: var(--muted); flex: none; }
+  .row__time--new { color: var(--green); }
+  .row__text { display: flex; align-items: center; gap: 4px; font-size: 15px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+  .row__text span { overflow: hidden; text-overflow: ellipsis; }
+  .badge { margin-left: auto; min-width: 20px; height: 20px; border-radius: 10px; background: var(--green); color: #0c1115; font-size: 12px; font-weight: 700; display: grid; place-items: center; padding: 0 6px; flex: none; }
+  .avatar { width: 44px; height: 44px; border-radius: 50%; flex: none; overflow: hidden; position: relative; display: grid; place-items: center; }
+  .avatar--none { background: #627885; }
+  .avatar--none svg { width: 44px; height: 44px; }
+  .avatar--emoji { font-size: 22px; font-family: "Noto Color Emoji", sans-serif; }
+  .avatar--hills { background: linear-gradient(#f7b267 0%, #f4845f 45%, #f27059 70%); }
+  .avatar--hills::before, .avatar--hills::after { content: ""; position: absolute; inset: auto -10px -6px -10px; height: 24px; background: #3d405b; clip-path: polygon(0 100%, 0 60%, 30% 10%, 55% 55%, 75% 25%, 100% 70%, 100% 100%); }
+  .avatar--hills::after { height: 14px; background: #2a2d43; clip-path: polygon(0 100%, 0 50%, 40% 20%, 70% 60%, 100% 30%, 100% 100%); }
+  .avatar--sea { background: linear-gradient(#8ecae6 0 52%, #219ebc 52% 72%, #e9d8a6 72%); }
+  .avatar--leaf { background: radial-gradient(circle at 35% 30%, #b7e4c7, #40916c 60%, #1b4332); }
+  .menu { position: absolute; top: 91px; left: 178px; width: 178px; height: 371px; padding-top: 10px; background: var(--menu); border-radius: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55); z-index: 10; }
+  .menu__item { height: 44px; display: flex; align-items: center; padding-left: 15px; font-size: 16.5px; color: #e9edef; }
+  .menu__item--pressed { background: rgba(255, 255, 255, 0.09); }
+  .menu__dot { width: 7px; height: 7px; border-radius: 50%; background: #e9edef; margin-left: 7px; }
+  .fab { position: absolute; right: 14.5px; top: 640px; width: 51px; height: 51px; border-radius: 15px; background: #fbfbfb; display: grid; place-items: center; box-shadow: 0 3px 10px rgba(0,0,0,0.4); z-index: 4; }
+  .meta { position: absolute; right: 22px; top: 585px; width: 36px; height: 36px; border-radius: 11px; background: #23262b; display: grid; place-items: center; z-index: 4; }
+  .meta i { width: 18px; height: 18px; border-radius: 50%; border: 4px solid transparent; background: conic-gradient(#7b61ff, #c13584, #4f8bff, #7b61ff) border-box; -webkit-mask: radial-gradient(circle, transparent 4px, #000 4.5px); mask: radial-gradient(circle, transparent 4px, #000 4.5px); }
+  .nav { position: absolute; left: 0; right: 0; bottom: 0; height: 75px; background: var(--bg); border-top: 1px solid #161b1f; display: grid; grid-template-columns: repeat(4, 1fr); padding-top: 11px; z-index: 6; }
+  .nav__item { display: grid; justify-items: center; gap: 4px; font-size: 13.5px; font-weight: 500; color: #e9edef; }
+  .nav__icon { width: 59px; height: 29px; border-radius: 15px; display: grid; place-items: center; position: relative; }
+  .nav__item--on .nav__icon { background: var(--chip); }
+  .nav__dot { position: absolute; top: 1px; right: 13px; width: 9px; height: 9px; border-radius: 50%; background: var(--green); }
+
+  /* linked devices */
+  .appbar { position: absolute; top: 39px; left: 0; right: 0; height: 55px; display: flex; align-items: center; gap: 22px; padding-left: 13px; font-size: 20.5px; border-bottom: 1px solid var(--line); background: var(--bg); z-index: 3; }
+  .art { position: absolute; top: 120px; left: 50%; transform: translateX(-50%); }
+  .count { position: absolute; top: 254px; left: 0; right: 0; text-align: center; font-size: 15.5px; }
+  .btn { position: absolute; left: 20px; right: 20px; height: 36px; border-radius: 18px; display: grid; place-items: center; font-size: 15.5px; font-weight: 500; }
+  .btn--white { top: 291px; background: #fbfbfb; color: #0c1115; }
+  .btn--outline { top: 342px; border: 1px solid #2c3136; color: var(--green); display: flex; justify-content: center; gap: 8px; align-items: center; }
+  .btn--outline b { width: 17px; height: 17px; border-radius: 50%; background: var(--green); color: var(--bg); font-size: 11px; display: grid; place-items: center; }
+  .section { position: absolute; top: 432px; left: 14.5px; font-size: 11.5px; color: var(--muted); letter-spacing: 0.2px; }
+  .section__sub { position: absolute; top: 449px; left: 14.5px; font-size: 15px; color: var(--muted); }
+  .device { position: absolute; left: 14.5px; right: 14.5px; display: flex; align-items: center; gap: 15px; }
+  .device .avatar { width: 37px; height: 37px; }
+  .device .avatar svg { width: 37px; height: 37px; }
+  .device__name { font-size: 17px; }
+  .device__sub { font-size: 14.5px; color: var(--muted); margin-top: 3px; }
+  .divider { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); }
+  .note { position: absolute; left: 22px; right: 26px; font-size: 13px; line-height: 1.45; color: var(--muted); }
+
+  /* scanning: the phone's camera on the computer's screen */
+  .camera { position: absolute; inset: 0; overflow: hidden; background: #0f1012; }
+  .monitor { position: absolute; left: -80px; top: 40px; width: 520px; height: 660px; transform: perspective(1100px) rotateX(5deg) rotateY(-4deg); transform-origin: 260px 432px; background: #141518; filter: blur(0.45px) saturate(0.9); }
+  .monitor::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, rgba(255,255,255,0.012) 0 1px, transparent 1px 3px); pointer-events: none; }
+  .bezel { position: absolute; left: -90px; top: 700px; width: 540px; height: 26px; transform: perspective(1100px) rotateX(5deg) rotateY(-4deg); transform-origin: 270px -268px; background: linear-gradient(#050506, #0d0e10); filter: blur(0.6px); }
+  .deck { position: absolute; left: -90px; top: 724px; width: 540px; height: 80px; background: linear-gradient(#45464b, #2b2c30 40%, #1e1f22); filter: blur(1px); }
+  .win { position: absolute; left: 40px; top: 190px; width: 440px; height: 470px; border-radius: 16px; border: 1.5px solid #2a2c31; background: #1a1b1f; }
+  .win__title { position: absolute; left: 26px; top: 26px; width: 210px; height: 13px; border-radius: 4px; background: #d8d9dc; opacity: 0.85; filter: blur(1.6px); }
+  .win__line { position: absolute; left: 26px; height: 8px; border-radius: 4px; background: #8a8d94; opacity: 0.5; filter: blur(1.8px); }
+  .win__qr { position: absolute; left: 120px; top: 142px; width: 200px; height: 200px; padding: 11px; background: #f4f4f4; border-radius: 8px; }
+  .win__qr img { width: 100%; height: 100%; display: block; }
+  .glare { position: absolute; inset: 0; background: linear-gradient(115deg, rgba(255,255,255,0.0) 30%, rgba(255,255,255,0.06) 48%, rgba(255,255,255,0.0) 62%), radial-gradient(ellipse at 50% 45%, transparent 55%, rgba(0,0,0,0.55) 100%); }
+  .shade { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.5); -webkit-mask: linear-gradient(#000 0 0), linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+  .frame { position: absolute; left: 45px; top: 338px; width: 270px; height: 269px; border-radius: 10px; box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.45); border: 1px solid rgba(255,255,255,0.18); }
+  .scanbar { position: absolute; top: 39px; left: 0; right: 0; height: 55px; display: flex; align-items: center; gap: 22px; padding-left: 13px; font-size: 20.5px; background: #0c1115; border-bottom: 1px solid var(--line); z-index: 3; }
+  .scaninfo { position: absolute; top: 94px; left: 0; right: 0; height: 72px; background: #0d1015; color: #a9adb1; font-size: 15.5px; line-height: 1.4; text-align: center; display: grid; place-items: center; padding: 0 38px; z-index: 3; }
+  .scanstatus { background: rgba(12, 17, 21, 0.55); }
+  .bottom { position: absolute; left: 0; right: 0; bottom: 0; height: 44px; background: rgba(40, 36, 34, 0.82); display: grid; place-items: center; font-size: 14.5px; color: #fff; z-index: 4; }
+</style>
+</head>
+<body>
+
+<!-- 1. The chat list, with ⋮ open and "Linked devices" to tap -->
+<div class="screen" id="menu">
+  <div class="status"><span>09:41</span><span class="status__icons" data-icons></span></div>
+  <div class="bar">
+    <span class="bar__title">WhatsApp</span>
+    <span class="bar__icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h2l1.6-2h5.8l1.6 2h2A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.6"/></svg></span>
+    <span class="bar__icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="5" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="12" cy="19" r="2.1"/></svg></span>
+  </div>
+  <div class="search"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#8d9296" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>Search...</div>
+  <div class="chips"><span class="chip chip--on">All</span><span class="chip">Unread</span><span class="chip">Favorites</span><span class="chip">Groups</span></div>
+  <div class="chats">
+    <div class="row"><div class="avatar avatar--emoji" style="background:linear-gradient(135deg,#ffd6a5,#f4845f)">🏡</div><div class="row__body"><div class="row__top"><span class="row__name">Family</span><span class="row__time row__time--new">09:52</span></div><div class="row__text"><span>Mum: Dinner at 8 tonight?</span><b class="badge">2</b></div></div></div>
+    <div class="row"><div class="avatar avatar--none" data-person></div><div class="row__body"><div class="row__top"><span class="row__name">Marta Rossi</span><span class="row__time">09:47</span></div><div class="row__text" data-read="grey"><span>See you tomorrow!</span></div></div></div>
+    <div class="row"><div class="avatar avatar--emoji" style="background:linear-gradient(135deg,#a8dadc,#457b9d)">📚</div><div class="row__body"><div class="row__top"><span class="row__name">Book club</span><span class="row__time">09:40</span></div><div class="row__text"><span>Leo: Chapter five was wild</span></div></div></div>
+    <div class="row"><div class="avatar avatar--hills"></div><div class="row__body"><div class="row__top"><span class="row__name">Tom Becker</span><span class="row__time">09:39</span></div><div class="row__text" data-read="grey" data-photo><span>Photo</span></div></div></div>
+    <div class="row"><div class="avatar avatar--sea"></div><div class="row__body"><div class="row__top"><span class="row__name">Ana Lima</span><span class="row__time">09:38</span></div><div class="row__text" data-read="blue" data-photo><span>Photo</span></div></div></div>
+    <div class="row"><div class="avatar avatar--none" data-person></div><div class="row__body"><div class="row__top"><span class="row__name">Sam Ortiz</span><span class="row__time">08:15</span></div><div class="row__text" data-read="grey"><span>😂 that’s brilliant</span></div></div></div>
+    <div class="row"><div class="avatar avatar--leaf"></div><div class="row__body"><div class="row__top"><span class="row__name">Garden club</span><span class="row__time">Yesterday</span></div><div class="row__text"><span>Kai: Seeds are in the shed</span></div></div></div>
+    <div class="row"><div class="avatar avatar--none" data-person></div><div class="row__body"><div class="row__top"><span class="row__name">Leo Park</span><span class="row__time">Yesterday</span></div><div class="row__text"><span>Sounds good</span></div></div></div>
+  </div>
+  <div class="menu">
+    <div class="menu__item">Advertise</div>
+    <div class="menu__item">New group</div>
+    <div class="menu__item">New broadcast</div>
+    <div class="menu__item">Communities</div>
+    <div class="menu__item">Lists</div>
+    <div class="menu__item menu__item--pressed">Linked devices</div>
+    <div class="menu__item">Starred</div>
+    <div class="menu__item">Settings<span class="menu__dot"></span></div>
+  </div>
+  <div class="tap" style="left:328px; top:343px"></div>
+  <div class="meta"><i></i></div>
+  <div class="fab"><svg width="22" height="22" viewBox="0 0 24 24" fill="#0c1115"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v9a2.5 2.5 0 0 1-2.5 2.5H9l-5 4z"/><path d="M12 6.5v7M8.5 10h7" stroke="#fbfbfb" stroke-width="2" stroke-linecap="round"/></svg></div>
+  <div class="nav">
+    <div class="nav__item nav__item--on"><span class="nav__icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="#e9edef"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v9a2.5 2.5 0 0 1-2.5 2.5H9l-5 4z"/><path d="M8 8.5h8M8 12h5" stroke="#242623" stroke-width="1.8" stroke-linecap="round"/></svg></span>Chats</div>
+    <div class="nav__item"><span class="nav__icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e9edef" stroke-width="1.9" stroke-linejoin="round"><path d="M6.6 3.5h2.6l1.4 4.2-2 1.5a12 12 0 0 0 6.2 6.2l1.5-2 4.2 1.4v2.6a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 4.6 5.7a2 2 0 0 1 2-2.2z"/></svg></span>Calls</div>
+    <div class="nav__item"><span class="nav__icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e9edef" stroke-width="1.9"><circle cx="12" cy="12" r="8.5" stroke-dasharray="40 4 6 4"/><circle cx="12" cy="12" r="4.5"/></svg><i class="nav__dot"></i></span>Updates</div>
+    <div class="nav__item"><span class="nav__icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e9edef" stroke-width="1.9" stroke-linejoin="round"><path d="M4 9.5 5.5 4h13L20 9.5a2.7 2.7 0 0 1-5.3.6 2.7 2.7 0 0 1-5.4 0 2.7 2.7 0 0 1-5.3-.6zM5.5 12.5V20h13v-7.5M10 20v-4.5h4V20"/></svg></span>Tools</div>
+  </div>
+</div>
+
+<!-- 2. Linked devices, with "Link a device" to tap -->
+<div class="screen" id="devices">
+  <div class="status"><span>09:41</span><span class="status__icons" data-icons></span></div>
+  <div class="appbar"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e9edef" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12H4.5M11 5l-7 7 7 7"/></svg>Linked devices</div>
+  <svg class="art" width="170" height="110" viewBox="0 0 170 110">
+    <g stroke="#0b1a12" stroke-width="2.2" stroke-linejoin="round">
+      <rect x="2" y="12" width="50" height="76" rx="8" fill="#d9fdd3"/>
+      <circle cx="18" cy="20" r="2" fill="#0b1a12"/>
+      <rect x="20" y="74" width="16" height="7" rx="3.5" fill="none"/>
+      <path d="M108 2l56 18v64l-56-14z" fill="#25d366"/>
+      <path d="M108 70l56 14-34 22-74-12z" fill="#25d366"/>
+      <path d="M118 38l30 9" stroke="#0b1a12"/>
+    </g>
+    <g stroke="#0b1a12" stroke-width="1.6" fill="none"><path d="M78 92l52 8M84 86l52 8M90 80l48 7M98 76l38 6M86 98l20-18M100 100l18-20M114 102l16-20"/></g>
+    <g stroke="#0b1a12" stroke-width="2.2" stroke-linejoin="round">
+      <path d="M30 28h34a9 9 0 0 1 9 9v6a9 9 0 0 1-9 9H38l-8 6v-6a9 9 0 0 1 0-18z" fill="#fdf3e3"/>
+      <path d="M40 36h20M40 44h14" fill="none"/>
+      <rect x="78" y="26" width="34" height="28" rx="10" fill="#fff"/>
+      <path d="M95 47c-6-4-9-7-9-10a4 4 0 0 1 9-2 4 4 0 0 1 9 2c0 3-3 6-9 10z" fill="#1fa67a"/>
+      <rect x="116" y="24" width="30" height="30" rx="7" fill="#fdf3e3"/>
+      <path d="M124 44c3-8 9-11 10-7s-6 7-3 9 7-2 8-4" fill="none"/>
+    </g>
+  </svg>
+  <div class="count">1 of 4 devices linked.</div>
+  <div class="btn btn--white">Link a device</div>
+  <div class="btn btn--outline"><b>1</b>Link more for free</div>
+  <div class="tap" style="left:282px; top:309px"></div>
+  <div class="section">LINKED DEVICES</div>
+  <div class="section__sub">Tap a device to edit or remove it</div>
+  <div class="device" style="top:482px"><div class="avatar avatar--none" data-person></div><div><div class="device__name">Work laptop</div><div class="device__sub">Last active today at 09:20</div></div></div>
+  <div class="divider" style="top:540px"></div>
+  <div class="note" style="top:558px">Devices can access all account messages. Customers can’t see device names. Change a name anytime.</div>
+</div>
+
+<!-- 3. Scanning: the phone's camera on Demido's QR code -->
+<div class="screen" id="scan">
+  <div class="camera">
+    <div class="monitor">
+      <div class="win">
+        <div class="win__title"></div>
+        <div class="win__line" style="top:56px; width:300px"></div>
+        <div class="win__line" style="top:74px; width:250px"></div>
+        <div class="win__line" style="top:366px; width:170px; left:135px"></div>
+        <div class="win__line" style="top:56px; width:140px; left:300px; opacity:0.3"></div>
+        <div class="win__qr"><img src="example-qr.svg" alt=""></div>
+      </div>
+    </div>
+    <div class="bezel"></div>
+    <div class="deck"></div>
+    <div class="glare"></div>
+  </div>
+  <div class="frame"></div>
+  <div class="status scanstatus"><span>09:41</span><span class="status__icons" data-icons></span></div>
+  <div class="scanbar"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e9edef" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12H4.5M11 5l-7 7 7 7"/></svg>Scan QR code</div>
+  <div class="scaninfo">To use WhatsApp Web, go to web.whatsapp.com on your computer.</div>
+  <div class="bottom">Link with phone number instead</div>
+  <div class="tap" id="numberTap" style="left:322px; top:757px; display:none"></div>
+</div>
+
+<script>
+  const screen = location.hash.slice(1) || 'menu'
+  document.body.dataset.screen = screen
+  if (screen === 'number') document.getElementById('numberTap').style.display = 'block'
+  const person = '<svg viewBox="0 0 44 44"><circle cx="22" cy="17" r="7.6" fill="#c8d9e1"/><path d="M8.5 37.5c1.8-7 7.3-10.5 13.5-10.5s11.7 3.5 13.5 10.5A20 20 0 0 1 22 42a20 20 0 0 1-13.5-4.5z" fill="#c8d9e1"/></svg>'
+  document.querySelectorAll('[data-person]').forEach((a) => (a.innerHTML = person))
+  const icons = '<svg width="16" height="16" viewBox="0 0 24 24" fill="#fff"><path d="M2 21h3v-4H2zm5 0h3v-8H7zm5 0h3V9h-3zm5 0h3V4h-3z"/></svg>'
+    + '<svg width="17" height="17" viewBox="0 0 24 24" fill="#fff"><path d="M12 20.5 1.5 8.8a15 15 0 0 1 21 0z"/></svg>'
+    + '<svg width="24" height="13" viewBox="0 0 26 13"><rect x="0.75" y="0.75" width="21.5" height="11.5" rx="3.2" fill="none" stroke="#fff" stroke-opacity="0.55" stroke-width="1.5"/><rect x="2.6" y="2.6" width="14" height="7.8" rx="1.8" fill="#fff"/><rect x="23.4" y="4" width="2" height="5" rx="1" fill="#fff" fill-opacity="0.55"/></svg>'
+  document.querySelectorAll('[data-icons]').forEach((s) => (s.innerHTML = icons))
+  const ticks = (c) => `<svg width="17" height="11" viewBox="0 0 17 11" fill="none" stroke="${c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M1 6l3.2 3.2L10.5 1.8M7.3 8.4l.8.8L15.5 1.8"/></svg>`
+  const photo = '<svg width="15" height="15" viewBox="0 0 24 24" fill="#8d9296" style="flex:none"><path d="M3 5.5A2.5 2.5 0 0 1 5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5zM6 17h12l-3.8-5-2.9 3.7-2-2.5z"/></svg>'
+  document.querySelectorAll('[data-read], [data-photo]').forEach((t) => {
+    const pre = (t.dataset.read ? ticks(t.dataset.read === 'blue' ? '#53bdeb' : '#8d9296') : '') + (t.hasAttribute('data-photo') ? photo : '')
+    t.insertAdjacentHTML('afterbegin', pre)
+  })
+</script>
+</body>
+</html>
