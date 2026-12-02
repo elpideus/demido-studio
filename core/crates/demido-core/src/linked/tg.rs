@@ -133,7 +133,7 @@ fn chunks(client: &Client, file: &Located, first: u64, patient: bool) -> impl fu
                     let mut part = client.iter_download(&file).skip_chunks(k as i32);
                     match part.next().await {
                         Ok(chunk) => return Ok(chunk),
-                        Err(e) if patient && attempt < 4 && (e.to_string().contains("Timeout") || e.to_string().contains("-503")) => {
+                        Err(e) if patient && attempt < 6 && (e.to_string().contains("Timeout") || e.to_string().contains("-503")) => {
                             tokio::time::sleep(wait).await;
                             wait *= 2;
                         }
@@ -997,7 +997,7 @@ pub async fn ask_alone(client: Client, peer: Option<PeerRef>, whole: Option<Peer
                 .ok_or_else(|| Error::NotFound("This message has no thumbnail.".into()))?;
             let mut file = Located::of(size).ok_or_else(|| Error::NotFound("This thumbnail cannot be fetched.".into()))?;
             file.dc = dc.or(file.dc);
-            if let Err(e) = save(&client, &file, &path, false).await {
+            if let Err(e) = save(&client, &file, &path, what["patient"] == true).await {
                 let kind = match m.media() {
                     Some(Media::Photo(_)) => "photo",
                     Some(Media::Document(_)) => "document",

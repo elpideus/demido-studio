@@ -19,7 +19,13 @@ const enc = encodeURIComponent
 const base = (id: string) => `/linked/${enc(id)}`
 export const api = (path: string) => `/api/v1${path}`
 export const fileUrl = (account: string, chat: string, msg: string, download = false) => api(`${base(account)}/chats/${enc(chat)}/messages/${enc(msg)}/file${download ? '?download=true' : ''}`)
-export const thumbUrl = (account: string, chat: string, msg: string) => api(`${base(account)}/chats/${enc(chat)}/messages/${enc(msg)}/thumb`)
+// A thumbnail Telegram was slow to give comes later (`linked.thumb`): its address changes then, so it is asked again.
+const thumbCame_ = new Map<string, number>()
+export const thumbCame = (account: string, chat: string, msg: string) => thumbCame_.set(`${account}/${chat}/${msg}`, Date.now())
+export const thumbUrl = (account: string, chat: string, msg: string) => {
+  const v = thumbCame_.get(`${account}/${chat}/${msg}`)
+  return api(`${base(account)}/chats/${enc(chat)}/messages/${enc(msg)}/thumb${v ? `?v=${v}` : ''}`)
+}
 export const stickerUrl = (account: string, doc: string) => api(`${base(account)}/stickers/${enc(doc)}/file`)
 export const tinyUrl = (b64?: string | null) => (b64 ? `data:image/jpeg;base64,${b64}` : undefined)
 export const size = (n?: number | null) => (!n ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`)

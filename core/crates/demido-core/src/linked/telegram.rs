@@ -348,6 +348,8 @@ impl Way {
                             s.asked.lock().unwrap().push(what.clone());
                             let answer = match what["do"].as_str() {
                                 Some("download") => std::fs::write(what["path"].as_str().unwrap_or_default(), b"photo").map(|_| serde_json::json!({})).map_err(Error::from),
+                                // A thumbnail Telegram will not give, as it often will not ("-503 Timeout").
+                                Some("thumb") if what["id"] == "9" => Err(Error::Net("Telegram said no (rpc error -503: Timeout caused by upload.getFile).".into())),
                                 Some("thumb" | "sticker_file" | "story_file") => {
                                     std::fs::write(what["path"].as_str().unwrap_or_default(), TINY_JPEG_BYTES).map(|_| serde_json::json!({ "mime": "image/webp" })).map_err(Error::from)
                                 }
@@ -589,5 +591,6 @@ fn stand_in_lines() -> Vec<Line> {
             ..line("4", "100", 1_300)
         },
         Line { text: "Charles joined the group".into(), extra: Some(json!({ "service": true })), ..line("5", "-200", 1_400) },
+        Line { media: Some(json!({ "kind": "document", "mime": "application/pdf", "size": 2_000, "name": "map.pdf", "preview": "m", "thumb": "/9j/AAAA" })), ..line("9", "100", 1_050) },
     ]
 }

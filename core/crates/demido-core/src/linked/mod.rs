@@ -464,6 +464,8 @@ pub struct Linked {
     presence: Mutex<HashMap<(String, String), serde_json::Value>>,
     /// Files fetched as they are watched (`linked/stream.rs`).
     pub(crate) fetching: Mutex<HashMap<String, Arc<stream::Growing>>>,
+    /// Thumbnails being fetched behind, patiently (`act.rs`).
+    pub(crate) thumbing: Mutex<std::collections::HashSet<String>>,
     /// Where each service is: a test points them at stand-ins.
     pub(crate) discord_at: String,
     pub(crate) discord_gateway: String,
@@ -485,6 +487,7 @@ impl Linked {
             running: Mutex::default(),
             presence: Mutex::default(),
             fetching: Mutex::default(),
+            thumbing: Mutex::default(),
             discord_at: crate::bots::discord::API.into(),
             discord_gateway: discord::GATEWAY.into(),
             telegram: telegram::Way::Real,

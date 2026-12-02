@@ -1476,12 +1476,20 @@ async fn linked_file(State(app): State<App>, Path((id, chat, msg)): Path<(String
     }
 }
 
-/// A message's thumbnail as its bubble shows it (a photo's, a video's, a document's, a link preview's). 404 when
-/// it has none to fetch: WhatsApp's are in the message.
+/// A message's thumbnail as its bubble shows it (a photo's, a video's, a document's, a link preview's); while
+/// Telegram is slow to give it, the tiny one the message carries (not to be kept), and `linked.thumb` says when it
+/// has come. 404 when there is none: WhatsApp's are in the message.
 #[utoipa::path(get, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}/thumb", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id")), responses((status = 200, description = "The thumbnail, a JPEG"), (status = 404, body = Problem)))]
 async fn linked_thumb(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>, headers: HeaderMap) -> Result<Response> {
     match app.linked.thumb(&id, &chat, &msg).await? {
-        Some(path) => kept_file(&path, "image/jpeg", "thumb.jpg", false, &headers).await,
+        Some(crate::linked::act::Thumb::Kept(path)) => kept_file(&path, "image/jpeg", "thumb.jpg", false, &headers).await,
+        // The tiny one, while the real one is fetched: never kept by the browser under this address.
+        Some(crate::linked::act::Thumb::Tiny(bytes)) => Response::builder()
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header("x-content-type-options", "nosniff")
+            .body(axum::body::Body::from(bytes))
+            .map_err(|e| Error::Other(e.to_string())),
         None => Err(Error::NotFound("No thumbnail.".into())),
     }
 }

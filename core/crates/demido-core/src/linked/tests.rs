@@ -413,7 +413,13 @@ async fn a_big_telegram_file_plays_as_it_comes_from_the_start_or_from_far_ahead_
     assert!(path.is_file() && mime == "image/webp");
     assert_eq!(linked.folders(&account.id).await.unwrap()[0]["title"], "Birds");
     assert_eq!(linked.start_chat(&account.id, "@grace").await.unwrap().name, "Grace");
-    assert_eq!(linked.thumb(&account.id, "100", "2").await.unwrap().map(|p| p.is_file()), Some(true));
+    assert!(matches!(linked.thumb(&account.id, "100", "2").await.unwrap(), Some(act::Thumb::Kept(p)) if p.is_file()), "a thumbnail that comes at once is served kept");
+    // One Telegram will not give: the tiny one in its place, never an error; and it is not asked for again.
+    for _ in 0..2 {
+        assert!(matches!(linked.thumb(&account.id, "100", "9").await.unwrap(), Some(act::Thumb::Tiny(t)) if !t.is_empty()));
+    }
+    let asked = s.asked.lock().unwrap().iter().filter(|v| v["do"] == "thumb" && v["id"] == "9").count();
+    assert_eq!(asked, 1, "asked for once, patiently, then remembered");
 }
 
 #[tokio::test]

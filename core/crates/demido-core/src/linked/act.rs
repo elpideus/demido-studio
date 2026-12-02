@@ -4,12 +4,19 @@
 //! contacts; their stickers and GIFs; who is online. Each goes to the service, and what it changed is kept.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::{Chat, Heard, Line, Linked, NewChat};
 use crate::{Error, Result};
+
+/// A thumbnail to serve: its kept file, or the tiny one a message carries while it is not here.
+pub enum Thumb {
+    Kept(PathBuf),
+    Tiny(Vec<u8>),
+}
 
 impl Linked {
     /// The service, where it is one of the two that do all of this.
@@ -22,8 +29,10 @@ impl Linked {
     }
 
     /// A message's thumbnail as its bubble shows it: Telegram's, fetched once and kept. WhatsApp's are in the
-    /// message itself.
-    pub async fn thumb(&self, id: &str, chat: &str, msg: &str) -> Result<Option<PathBuf>> {
+    /// message itself. Telegram is often slow to give one ("-503 Timeout"): it is then fetched behind, patiently,
+    /// and the tiny one the message carries is served meanwhile, never an error; the window is told when the real
+    /// one has come (`linked.thumb`, DECISIONS G33).
+    pub async fn thumb(self: &Arc<Self>, id: &str, chat: &str, msg: &str) -> Result<Option<Thumb>> {
         if self.full_service(id)? != "telegram" {
             return Ok(None);
         }
@@ -33,28 +42,54 @@ impl Linked {
         let dir = self.folder(id).join("thumbs");
         let path = dir.join(format!("{}-{}.jpg", super::more::safe(chat), super::more::safe(msg)));
         if path.is_file() {
-            return Ok(Some(path));
+            return Ok(Some(Thumb::Kept(path)));
         }
+        use base64::Engine;
+        let tiny = line
+            .media
+            .as_ref()
+            .and_then(|m| m["thumb"].as_str())
+            .or_else(|| line.extra.as_ref().and_then(|e| e["link"]["thumb"].as_str()))
+            .and_then(|t| base64::engine::general_purpose::STANDARD.decode(t).ok())
+            .filter(|t| !t.is_empty())
+            .map(Thumb::Tiny);
         let photo = line.media.as_ref().is_some_and(|m| m["kind"] == "image");
-        // One that did not come is not asked for again for a day: the window shows the tiny one in its place, and a
-        // photo is served itself (DECISIONS G32).
+        // One that did not come, however patiently asked for, is not asked for again for a day.
         let none = dir.join(format!("{}-{}.none", super::more::safe(chat), super::more::safe(msg)));
         if std::fs::metadata(&none).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(86_400)) {
-            return if photo { Ok(Some(self.file(id, chat, msg).await?.0)) } else { Ok(None) };
+            return Ok(tiny);
         }
         tokio::fs::create_dir_all(&dir).await?;
-        match self.ask(id, json!({ "do": "thumb", "chat": chat, "id": msg, "size": size, "path": path }), Duration::from_secs(20)).await {
-            Ok(_) => Ok(path.is_file().then_some(path)),
-            Err(e) => {
-                let _ = std::fs::write(&none, b"");
-                // Telegram times out on some of a photo's smaller sizes while its largest comes at once: the photo itself.
-                if photo {
-                    tracing::info!("A photo's thumbnail did not come ({e}); the photo is served in its place.");
-                    return Ok(Some(self.file(id, chat, msg).await?.0));
+        let key = path.display().to_string();
+        if self.thumbing.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
+            let (me, id, chat, msg, path) = (self.clone(), id.to_string(), chat.to_string(), msg.to_string(), path.clone());
+            tokio::spawn(async move {
+                let went = me.ask(&id, json!({ "do": "thumb", "chat": chat, "id": msg, "size": size, "path": path, "patient": true }), Duration::from_secs(120)).await;
+                let came = match went {
+                    Ok(_) if path.is_file() => true,
+                    // Telegram times out on some of a photo's smaller sizes while its largest comes at once.
+                    Ok(_) | Err(_) if photo => match me.file(&id, &chat, &msg).await {
+                        Ok((whole, _, _)) => std::fs::copy(&whole, &path).is_ok(),
+                        Err(_) => false,
+                    },
+                    _ => false,
+                };
+                if came {
+                    me.events.tell("linked.thumb", Some(&id), json!({ "chat": chat, "id": msg }));
+                } else {
+                    let _ = std::fs::write(&none, b"");
                 }
-                Err(e)
+                me.thumbing.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            });
+        }
+        // Most come at once: a moment for it, then the tiny one in its place.
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if path.is_file() {
+                return Ok(Some(Thumb::Kept(path)));
             }
         }
+        Ok(tiny)
     }
 
     /// Sends messages on to other chats, as forwarded. How many arrived.

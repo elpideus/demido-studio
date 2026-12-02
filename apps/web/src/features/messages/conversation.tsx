@@ -22,7 +22,7 @@ import { toast } from '@/data/store'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, Switch, Tip, type MenuEntry } from '@/ui'
 import { EmojiButton, ReactionButton } from '@/ui/emoji'
 import { Avatar } from './chat'
-import { Album, api, Carried, fileUrl, length, LinkCard, Lightbox, size, thumbUrl, type Carrier, type Link, type Media } from './carried'
+import { Album, api, Carried, fileUrl, length, LinkCard, Lightbox, size, thumbCame, thumbUrl, type Carrier, type Link, type Media } from './carried'
 import { prepare, type Pending } from './files'
 import { ProfileDialog } from './account'
 import { GroupManage, memberMenu, NewGroupDialog } from './groups'
@@ -337,6 +337,11 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
       }),
       onCoreEvent('linked.presence', (e) => { if (e.subject === account.id && e.data.who === open) setPresence(e.data as unknown as Presence) }),
       onCoreEvent('linked.scheduled', (e) => { if (e.subject === account.id && e.data.chat === open) void readScheduled(open) }),
+      onCoreEvent('linked.thumb', (e) => {
+        if (e.subject !== account.id) return
+        thumbCame(account.id, String(e.data.chat), String(e.data.id))
+        if (e.data.chat === open) setLines((all) => [...all])
+      }),
     ]
     return () => offs.forEach((o) => o())
   }, [open])
