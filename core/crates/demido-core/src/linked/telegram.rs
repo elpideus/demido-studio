@@ -348,7 +348,7 @@ impl Way {
                             s.asked.lock().unwrap().push(what.clone());
                             let answer = match what["do"].as_str() {
                                 Some("download") => std::fs::write(what["path"].as_str().unwrap_or_default(), b"photo").map(|_| serde_json::json!({})).map_err(Error::from),
-                                Some("thumb" | "sticker_file") => {
+                                Some("thumb" | "sticker_file" | "story_file") => {
                                     std::fs::write(what["path"].as_str().unwrap_or_default(), TINY_JPEG_BYTES).map(|_| serde_json::json!({ "mime": "image/webp" })).map_err(Error::from)
                                 }
                                 Some("stickers") => Ok(
@@ -356,6 +356,22 @@ impl Way {
                                 ),
                                 Some("sticker_set") => Ok(serde_json::json!({ "stickers": [{ "id": "902", "emoji": "🐦", "format": "webp" }, { "id": "903", "emoji": "🌿", "format": "webp" }] })),
                                 Some("gifs") => Ok(serde_json::json!({ "gifs": [] })),
+                                Some("stories") => Ok(
+                                    serde_json::json!({ "stories": [{ "who": "100", "who_name": "Charles", "id": "7", "at": crate::now_ms() - 3_600_000, "expires": crate::now_ms() + 82_800_000, "text": "Morning on the marsh", "media": { "kind": "image", "mime": "image/jpeg", "size": 100 }, "seen": false, "mine": false }] }),
+                                ),
+                                Some("story_post") => Ok(
+                                    serde_json::json!({ "story": { "who": "42", "who_name": "Ada", "id": "8", "at": crate::now_ms(), "expires": crate::now_ms() + 86_400_000, "text": what["text"], "media": { "kind": "image", "mime": "image/jpeg", "size": 100 }, "seen": true, "mine": true } }),
+                                ),
+                                Some("group_new") => Ok(serde_json::json!({ "chat": "-300" })),
+                                Some("group_set") => Ok(serde_json::json!({ "problems": [] })),
+                                Some("group_link") => Ok(serde_json::json!({ "link": "https://t.me/+heronwatch" })),
+                                Some("profile") => Ok(serde_json::json!({ "name": "Ada", "last_name": "Lovelace", "username": "ada", "phone": "+15550001234", "about": "Engines and herons." })),
+                                Some("privacy") => Ok(
+                                    serde_json::json!({ "settings": [{ "key": "last", "value": "contacts", "exceptions": false }, { "key": "profile", "value": "all", "exceptions": false }, { "key": "phone", "value": "none", "exceptions": true }] }),
+                                ),
+                                Some("scheduled") => Ok(
+                                    serde_json::json!({ "lines": s.asked.lock().unwrap().iter().filter(|a| a["schedule"].is_u64()).enumerate().map(|(i, a)| serde_json::json!({ "id": format!("sch{i}"), "at": a["schedule"].as_u64().unwrap_or(0) * 1000, "text": a["text"] })).collect::<Vec<_>>() }),
+                                ),
                                 Some("folders") => Ok(serde_json::json!({ "folders": [{ "id": 2, "title": "Birds", "include": ["-200"], "pinned": [], "exclude": [] }] })),
                                 Some("pinned") => Ok(serde_json::json!({ "lines": [super::more::line_json(&stand_in_lines()[2])] })),
                                 Some("contacts") => Ok(serde_json::json!({ "contacts": [{ "id": "100", "name": "Charles", "phone": "+15550002" }] })),
@@ -501,7 +517,7 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
                 }
                 // Files are fetched beside the loop: nothing waits behind a download.
                 Some(Order::Ask { what, done }) if tg::alone(&what) => {
-                    let chat = what["chat"].as_str().unwrap_or_default().to_string();
+                    let chat = what["chat"].as_str().or(what["who"].as_str()).unwrap_or_default().to_string();
                     let who = what["id"].as_str().unwrap_or_default().to_string();
                     let (client, peer, whole, docs) = (c.client.clone(), known.peers.get(&chat).copied(), known.whole.get(&who).cloned(), known.docs.clone());
                     tokio::spawn(async move { let _ = done.send(tg::ask_alone(client, peer, whole, docs, what).await); });

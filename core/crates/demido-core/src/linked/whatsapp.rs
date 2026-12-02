@@ -81,7 +81,29 @@ pub(super) fn line_from(v: &Value) -> Line {
 
 /// What the helper said, as the store hears it. `None`: nothing for the store.
 pub(super) fn heard_of(v: &Value) -> Option<Heard> {
+    // A status is not a chat: it is someone's for a day (DECISIONS G31).
+    let status = v["chat"] == "status@broadcast" || v["id"] == "status@broadcast";
     match v["event"].as_str()? {
+        "chat" | "chat_state" if status => None,
+        "message" if status => {
+            let line = line_from(v);
+            Some(Heard::Story(Box::new(super::Story {
+                who: line.from_id,
+                who_name: line.from_name,
+                id: line.id,
+                at: line.at,
+                expires: line.at + 24 * 60 * 60 * 1000,
+                text: line.text,
+                media: line.media,
+                extra: line.extra,
+                seen: false,
+                mine: line.mine,
+                file: false,
+                raw: line.raw,
+            })))
+        }
+        "deleted" if status => Some(Heard::StoryGone { who: text(v, "from_id"), id: text(v, "id") }),
+        "receipt" | "reaction" | "edit" | "typing" if status => None,
         "qr" => Some(Heard::Step(Step { kind: "qr".into(), hint: None, show: qr_svg(v["code"].as_str()?), problem: None })),
         "pair_code" => Some(Heard::Step(Step { kind: "pair_code".into(), hint: None, show: Some(text(v, "code")), problem: None })),
         "linked" => Some(Heard::Linked { me: text(v, "id"), name: v["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("WhatsApp").to_string(), handle: text(v, "phone") }),
@@ -266,6 +288,11 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
         json!({ "event": "message", "chat": "15550002@s.whatsapp.net", "chat_name": "", "kind": "direct", "id": "l1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "at": 2_800, "raw": "cmF3",
                "text": "*Look* at this, @15550001: https://example.org/herons", "extra": { "link": { "url": "https://example.org/herons", "title": "Herons of the marsh", "description": "Where they nest." }, "mentions": ["15550001@s.whatsapp.net"] } }),
         json!({ "event": "pinned", "chat": "15550002@s.whatsapp.net", "ids": ["l1"], "pinned": true }),
+        // Charles's status: words on a colour, and a photo; as WhatsApp sends one, in its own place.
+        json!({ "event": "message", "chat": "status@broadcast", "kind": "direct", "id": "st-a", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "at": crate::now_ms() - 3_600_000, "raw": "cmF3",
+               "text": "Herons at the north pool today", "extra": { "background": 0xFF1E_6E4Fu32, "font": 0 } }),
+        json!({ "event": "message", "chat": "status@broadcast", "kind": "direct", "id": "st-b", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "at": crate::now_ms() - 1_800_000, "raw": "cmF3",
+               "text": "The nest", "media": { "kind": "image", "mime": "image/jpeg", "size": 6 } }),
     ]
     .into_iter()
     .enumerate()
@@ -312,6 +339,20 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                     }
                     "download" => {
                         let _ = tokio::fs::write(text(&v, "path"), b"OggS..").await;
+                    }
+                    "status_post" => {
+                        answer["story"] = json!({ "who": "", "who_name": "Ada", "id": format!("my-{}", v["n"]), "at": crate::now_ms(), "expires": crate::now_ms() + 86_400_000, "text": v["text"], "seen": true, "mine": true, "raw": "cmF3" })
+                    }
+                    "group_new" => answer["chat"] = json!("120363000000000001@g.us"),
+                    "group_set" => answer["problems"] = json!([]),
+                    "group_link" => answer["link"] = json!("https://chat.whatsapp.com/HERONWATCH"),
+                    "profile" => {
+                        answer["name"] = json!("Ada");
+                        answer["about"] = json!("Herons and coffee.");
+                        answer["phone"] = json!("+15550001");
+                    }
+                    "privacy" => {
+                        answer["settings"] = json!([{ "key": "last", "value": "contacts" }, { "key": "online", "value": "all" }, { "key": "profile", "value": "contacts" }, { "key": "status", "value": "contacts" }, { "key": "groupadd", "value": "all" }, { "key": "readreceipts", "value": "all" }])
                     }
                     "tally" => answer["answers"] = json!([{ "text": "Tea", "by": ["15550002@s.whatsapp.net"] }, { "text": "Coffee", "by": [] }]),
                     "check" => answer["id"] = json!(format!("{}@s.whatsapp.net", text(&v, "phone").chars().filter(char::is_ascii_digit).collect::<String>())),

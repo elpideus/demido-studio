@@ -345,6 +345,41 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE linked_messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE linked_chats ADD COLUMN marked INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE linked_chats ADD COLUMN extra TEXT;",
+    // Stories and WhatsApp's status (DECISIONS G31): each person's, for a day, with what it carries and whether the
+    // person saw it; the person's own too. WhatsApp's status came as a chat of its own: it moves here. And messages
+    // the person scheduled where the service has no scheduling of its own (WhatsApp), sent by Demido at their time.
+    "CREATE TABLE linked_stories (
+        account  TEXT NOT NULL REFERENCES linked_accounts (id) ON DELETE CASCADE,
+        who      TEXT NOT NULL,
+        id       TEXT NOT NULL,
+        who_name TEXT NOT NULL DEFAULT '',
+        at       INTEGER NOT NULL,
+        expires  INTEGER NOT NULL,
+        text     TEXT NOT NULL DEFAULT '',
+        media    TEXT,
+        extra    TEXT,
+        raw      TEXT,
+        file     TEXT,
+        seen     INTEGER NOT NULL DEFAULT 0,
+        mine     INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (account, who, id)
+     ) STRICT;
+     INSERT OR IGNORE INTO linked_stories (account, who, id, who_name, at, expires, text, media, raw, mine)
+        SELECT account, from_id, id, from_name, at, at + 86400000, text, media, raw, mine FROM linked_messages WHERE chat = 'status@broadcast';
+     DELETE FROM linked_messages WHERE chat = 'status@broadcast';
+     DELETE FROM linked_chats WHERE id = 'status@broadcast';
+     CREATE TABLE linked_scheduled (
+        account    TEXT NOT NULL REFERENCES linked_accounts (id) ON DELETE CASCADE,
+        chat       TEXT NOT NULL,
+        id         TEXT NOT NULL,
+        at         INTEGER NOT NULL,
+        body       TEXT NOT NULL,
+        state      TEXT NOT NULL DEFAULT 'waiting',
+        problem    TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (account, id)
+     ) STRICT;
+     CREATE INDEX linked_scheduled_by_time ON linked_scheduled (state, at);",
 ];
 
 pub struct Db {

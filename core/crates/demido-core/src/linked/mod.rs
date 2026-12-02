@@ -165,6 +165,36 @@ pub struct Line {
     pub raw: Option<String>,
 }
 
+/// A story (Telegram's) or a status (WhatsApp's): what someone shows their contacts for a day.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Story {
+    /// Who shows it, by their id; and their name as the service gave it.
+    pub who: String,
+    pub who_name: String,
+    pub id: String,
+    pub at: i64,
+    /// When it is gone (milliseconds since 1970).
+    pub expires: i64,
+    /// Its words: a caption, or the whole of a WhatsApp text status.
+    pub text: String,
+    /// What it carries, as a message's media: a photo or a video.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub media: Option<serde_json::Value>,
+    /// A text status's colour and font (`{ background: 0xAARRGGBB, font }`), a caption's formatting.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub extra: Option<serde_json::Value>,
+    /// The person saw it (and, where they send read receipts, the one who showed it knows).
+    pub seen: bool,
+    pub mine: bool,
+    /// Its file is kept here already.
+    #[serde(default)]
+    pub file: bool,
+    #[serde(skip)]
+    pub raw: Option<String>,
+}
+
 /// A chat as a service names it, before it is kept.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewChat {
@@ -350,6 +380,18 @@ pub enum Heard {
         chat: String,
         poll: String,
         vote: serde_json::Value,
+    },
+    /// A story or a status, new or as it is now.
+    Story(Box<Story>),
+    /// The person saw someone's stories, up to this one (Telegram's numbering) or these.
+    StorySeen {
+        who: String,
+        ids: Vec<String>,
+    },
+    /// A story taken away by the one who showed it.
+    StoryGone {
+        who: String,
+        id: String,
     },
     /// Someone is online now, or was last at this time (milliseconds), or does not say. Not kept: told.
     Presence {
@@ -1034,6 +1076,23 @@ impl Linked {
                     c.execute("UPDATE linked_messages SET media = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, poll, media.to_string()])
                 })?;
             }
+            Heard::Story(story) => {
+                self.keep_story(id, &story)?;
+                self.events.tell("linked.story", Some(id), json!({ "who": story.who }));
+            }
+            Heard::StorySeen { who, ids } => {
+                self.db.with(|c| {
+                    for story in &ids {
+                        c.execute("UPDATE linked_stories SET seen = 1 WHERE account = ?1 AND who = ?2 AND id = ?3", [id, &who, story])?;
+                    }
+                    Ok(())
+                })?;
+                self.events.tell("linked.story", Some(id), json!({ "who": who }));
+            }
+            Heard::StoryGone { who, id: story } => {
+                self.db.with(|c| c.execute("DELETE FROM linked_stories WHERE account = ?1 AND who = ?2 AND id = ?3", [id, &who, &story]))?;
+                self.events.tell("linked.story", Some(id), json!({ "who": who }));
+            }
             Heard::Presence { who, online, last_seen } => {
                 let said = json!({ "who": who, "online": online, "last_seen": last_seen });
                 self.presence.lock().unwrap_or_else(|e| e.into_inner()).insert((id.to_string(), who), said.clone());
@@ -1230,6 +1289,7 @@ pub mod act;
 pub mod models;
 pub mod more;
 pub mod ogg;
+pub mod social;
 pub mod stream;
 pub mod tg;
 

@@ -171,7 +171,7 @@ fn heard(ctx: &MessageContext) {
     if let Some(p) = base.protocol_message.as_option() {
         let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
         match p.r#type.map(|t| t as i32) {
-            Some(0) => say(json!({ "event": "deleted", "chat": chat, "id": target })),
+            Some(0) => say(json!({ "event": "deleted", "chat": chat, "id": target, "from_id": s.sender.to_string() })),
             Some(14) => {
                 if let Some(edited) = p.edited_message.as_option() {
                     let d = describe(edited);

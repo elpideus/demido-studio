@@ -450,3 +450,79 @@ async fn whatsapps_big_file_is_served_as_the_helper_writes_it_and_its_polls_are_
     let asked: Vec<String> = s.asked.lock().unwrap().iter().filter_map(|v| v["do"].as_str().map(str::to_string)).collect();
     assert!(["tally", "vote", "forward", "star", "delete_for_me", "check"].iter().all(|d| asked.iter().any(|a| a == d)), "{asked:?}");
 }
+
+#[tokio::test]
+async fn whatsapps_status_is_kept_as_stories_and_messages_wait_for_their_time() {
+    let mut w = world("demido-linked-whatsapp-social");
+    let s = Arc::new(whatsapp::StandIn { rich: true, ..whatsapp::StandIn::default() });
+    w.linked.whatsapp = whatsapp::Way::StandIn(s.clone());
+    let linked = Arc::new(w.linked);
+    let charles = "15550002@s.whatsapp.net";
+    let account = linked.link(NewLink { service: "whatsapp".into(), understood: true, ..NewLink::default() }).await.unwrap();
+    // A status is someone's for a day, not a chat of its own.
+    let stories = until(|| futures_util::FutureExt::now_or_never(linked.stories(&account.id, false)).and_then(Result::ok).filter(|s| s.len() == 2)).await;
+    assert!(!linked.chats(&account.id).unwrap().iter().any(|c| c.id == "status@broadcast"));
+    assert_eq!((stories[0].who.as_str(), stories[0].who_name.as_str(), stories[0].extra.as_ref().unwrap()["background"].as_u64()), (charles, "Charles", Some(0xFF1E_6E4F)));
+    linked.see_story(&account.id, charles, "st-a").await.unwrap();
+    assert!(linked.stories(&account.id, false).await.unwrap().iter().find(|s| s.id == "st-a").unwrap().seen);
+    linked.reply_story(&account.id, charles, "st-b", "Lovely nest").await.unwrap();
+    // The person's own: to their contacts, then taken back from the same people.
+    let mine = linked.post_story(&account.id, social::StoryPost { text: "At the marsh".into(), background: Some(0xFF00_5C4B), ..social::StoryPost::default() }).await.unwrap();
+    assert!(mine.mine);
+    linked.delete_story(&account.id, &mine.id).await.unwrap();
+    let asked = |what: &str| s.asked.lock().unwrap().iter().filter(|v| v["do"] == what).cloned().collect::<Vec<_>>();
+    assert_eq!(asked("status_post")[0]["to"], json!([charles, "15550003@s.whatsapp.net"]), "to the contacts Demido knows");
+    assert_eq!(asked("status_revoke")[0]["to"], json!([charles, "15550003@s.whatsapp.net"]));
+    assert_eq!(asked("status_seen").len(), 1);
+    assert_eq!(s.quoted.lock().unwrap().last().unwrap()["status"], true, "an answer to a status says so");
+
+    // A message scheduled waits; sent now, it is sent; one taken back is not.
+    let later = crate::now_ms() + 3_600_000;
+    let one = linked.schedule(&account.id, charles, later, more::Outgoing { text: "Tea at four?".into(), ..more::Outgoing::default() }).await.unwrap();
+    let two = linked.schedule(&account.id, charles, later, more::Outgoing { text: "Never mind.".into(), ..more::Outgoing::default() }).await.unwrap();
+    assert!(linked.schedule(&account.id, charles, crate::now_ms(), more::Outgoing { text: "x".into(), ..more::Outgoing::default() }).await.is_err(), "not in the past");
+    linked.unschedule(&account.id, charles, &one.id, true).await.unwrap();
+    linked.unschedule(&account.id, charles, &two.id, false).await.unwrap();
+    let left = linked.scheduled(&account.id, charles).await.unwrap();
+    assert_eq!(left.iter().map(|s| (s.text.as_str(), s.state.as_str())).collect::<Vec<_>>(), [("Tea at four?", "sent")]);
+    assert!(s.sent.lock().unwrap().iter().any(|(_, t)| t == "Tea at four?"));
+
+    // A group, changed; the person's profile and privacy.
+    let group = linked.new_group(&account.id, social::NewGroup { name: "Heron Watch".into(), members: vec![charles.into()] }).await.unwrap();
+    assert_eq!((group.id.as_str(), group.kind.as_str()), ("120363000000000001@g.us", "group"));
+    linked.change_group(&account.id, &group.id, social::GroupChange { name: Some("Heron Watchers".into()), promote: vec![charles.into()], ..social::GroupChange::default() }).await.unwrap();
+    assert_eq!(linked.invite_link(&account.id, &group.id, false).await.unwrap(), "https://chat.whatsapp.com/HERONWATCH");
+    assert_eq!(linked.profile(&account.id).await.unwrap()["about"], "Herons and coffee.");
+    assert_eq!(linked.privacy(&account.id).await.unwrap()[0]["key"], "last");
+    linked.set_privacy(&account.id, "last", "none").await.unwrap();
+    assert_eq!(asked("privacy_set")[0]["value"], "none");
+}
+
+#[tokio::test]
+async fn telegrams_stories_are_asked_for_and_its_own_scheduling_is_used() {
+    let mut w = world("demido-linked-telegram-social");
+    let s = Arc::new(telegram::StandIn { code: "12345".into(), rich: true, ..telegram::StandIn::default() });
+    w.linked.telegram = telegram::Way::StandIn(s.clone());
+    let linked = Arc::new(w.linked);
+    let account =
+        linked.link(NewLink { service: "telegram".into(), understood: true, api_id: Some(1), api_hash: Some("h".into()), phone: Some("+15550001".into()), ..NewLink::default() }).await.unwrap();
+    linked.answer(&account.id, Answer { code: Some("12345".into()), password: None }).await.unwrap();
+    until(|| linked.chats(&account.id).ok().filter(|c| c.len() >= 2)).await;
+    let stories = linked.stories(&account.id, true).await.unwrap();
+    assert_eq!((stories.len(), stories[0].who_name.as_str(), stories[0].seen), (1, "Charles", false));
+    let (path, _) = linked.story_file(&account.id, "100", "7").await.unwrap();
+    assert!(path.is_file());
+    linked.see_story(&account.id, "100", "7").await.unwrap();
+    let posted = linked.post_story(&account.id, social::StoryPost { text: "x".into(), ..social::StoryPost::default() }).await;
+    assert!(posted.unwrap_err().to_string().contains("photo or a video"), "Telegram's stories carry a picture");
+    // Telegram keeps and sends its own scheduled messages.
+    let at = crate::now_ms() + 7_200_000;
+    linked.schedule(&account.id, "100", at, more::Outgoing { text: "Later, then.".into(), ..more::Outgoing::default() }).await.unwrap();
+    let waiting = linked.scheduled(&account.id, "100").await.unwrap();
+    assert_eq!((waiting.len(), waiting[0].text.as_str(), waiting[0].at / 1000), (1, "Later, then.", at / 1000));
+    let asked: Vec<String> = s.asked.lock().unwrap().iter().filter_map(|v| v["do"].as_str().map(str::to_string)).collect();
+    assert!(["stories", "story_file", "story_read", "send", "scheduled"].iter().all(|d| asked.iter().any(|a| a == d)), "{asked:?}");
+    assert_eq!(linked.profile(&account.id).await.unwrap()["username"], "ada");
+    assert_eq!(linked.privacy(&account.id).await.unwrap()[2]["exceptions"], true);
+    assert_eq!(linked.new_group(&account.id, social::NewGroup { name: "Marsh".into(), members: vec!["100".into()] }).await.unwrap().id, "-300");
+}

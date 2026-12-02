@@ -44,7 +44,12 @@ fn key(v: &Value) -> wa::MessageKey {
 fn quote_context(client: &Client, q: &Value) -> Option<Box<wa::ContextInfo>> {
     let quoted = unraw(q["raw"].as_str()?)?;
     let from = if q["mine"].as_bool().unwrap_or(false) { client.pn().map(|p| p.to_string()).unwrap_or_default() } else { text(q, "from_id") };
-    Some(Box::new(whatsapp_rust::wacore::proto_helpers::build_quote_context(text(q, "id"), from, &quoted)))
+    let mut ctx = whatsapp_rust::wacore::proto_helpers::build_quote_context(text(q, "id"), from, &quoted);
+    // An answer to a status names where the status was.
+    if q["status"] == true {
+        ctx.remote_jid = Some("status@broadcast".into());
+    }
+    Some(Box::new(ctx))
 }
 
 /// Sends a message: words, a file with a caption, or a voice message, perhaps in answer to another.
@@ -306,6 +311,113 @@ fn participant(v: &Value) -> Option<Jid> {
     (text(v, "chat").ends_with("@g.us") && v["mine"] != true).then(|| jid(v, "from_id").ok()).flatten()
 }
 
+/// A status for the person's contacts: words on a colour, or a photo or a video with a caption.
+async fn status_post(client: &Client, v: &Value) -> Result<Value, String> {
+    let to: Vec<Jid> = v["to"].as_array().into_iter().flatten().filter_map(|j| j.as_str()?.parse().ok()).collect();
+    let words = text(v, "text");
+    let message = match v["file"].as_object() {
+        Some(f) => {
+            let path = f.get("path").and_then(Value::as_str).ok_or("no file")?;
+            let data = std::fs::read(path).map_err(|e| format!("the file could not be read ({e})"))?;
+            let video = f.get("kind").and_then(Value::as_str) == Some("video");
+            let upload = client.upload(data, if video { MediaType::Video } else { MediaType::Image }, UploadOptions::default()).await.map_err(|e| format!("it could not be uploaded ({e})"))?;
+            let caption = (!words.trim().is_empty()).then(|| words.clone());
+            let thumb = f.get("thumb").and_then(Value::as_str).and_then(unb64);
+            let mime = f.get("mime").and_then(Value::as_str).map(str::to_string);
+            if video {
+                let seconds = f.get("seconds").and_then(Value::as_u64).map(|s| s as u32);
+                whatsapp_rust::media::video_message(upload, VideoOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, duration_seconds: seconds, ..Default::default() })
+            } else {
+                whatsapp_rust::media::image_message(upload, ImageOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, context_info: None })
+            }
+        }
+        None => wa::Message {
+            extended_text_message: buffa::MessageField::some(wa::message::ExtendedTextMessage {
+                text: Some(words.clone()),
+                background_argb: Some(v["background"].as_u64().map(|b| b as u32).unwrap_or(0xFF1E_6E4F)),
+                font: Some(
+                    <wa::message::extended_text_message::FontType as buffa::Enumeration>::from_i32(v["font"].as_i64().unwrap_or(0) as i32)
+                        .unwrap_or(wa::message::extended_text_message::FontType::SYSTEM),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    };
+    let described = describe(&message);
+    let sent = client.status().send_raw(message, &to, whatsapp_rust::StatusSendOptions::default()).await.map_err(|e| e.to_string())?;
+    let at = now_ms();
+    Ok(
+        json!({ "story": { "who": "", "who_name": client.push_name(), "id": sent.message_id.to_string(), "at": at, "expires": at + 86_400_000, "text": described["text"], "media": described["media"], "extra": described["extra"], "seen": true, "mine": true, "raw": described["raw"] } }),
+    )
+}
+
+/// Members, by their ids, for a group.
+fn members(v: &Value, key: &str) -> Vec<Jid> {
+    v[key].as_array().into_iter().flatten().filter_map(|j| j.as_str()?.parse().ok()).collect()
+}
+
+/// A group changed: its name, its description, its members and admins; or the person leaves it. Each change is
+/// tried; what did not work is said.
+async fn group_set(client: &Client, v: &Value) -> Result<Value, String> {
+    let chat = jid(v, "chat")?;
+    let g = client.groups();
+    if v["leave"] == true {
+        return g.leave(chat).await.map(|_| json!({})).map_err(|e| e.to_string());
+    }
+    let mut problems = Vec::new();
+    if let Some(name) = v["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+        match whatsapp_rust::GroupSubject::new(name) {
+            Ok(subject) => {
+                if let Err(e) = g.set_subject(chat.clone(), subject).await {
+                    problems.push(format!("the name: {e}"));
+                }
+            }
+            Err(e) => problems.push(format!("the name: {e}")),
+        }
+    }
+    if let Some(about) = v["about"].as_str() {
+        let about = about.trim();
+        let description = if about.is_empty() { Ok(None) } else { whatsapp_rust::GroupDescription::new(about).map(Some) };
+        match description {
+            Ok(d) => {
+                if let Err(e) = g.set_description(chat.clone(), d, whatsapp_rust::PreviousDescription::Resolve).await {
+                    problems.push(format!("the description: {e}"));
+                }
+            }
+            Err(e) => problems.push(format!("the description: {e}")),
+        }
+    }
+    for (key, what) in [("add", "adding"), ("remove", "removing"), ("promote", "making admins"), ("demote", "taking admins away")] {
+        let them = members(v, key);
+        if them.is_empty() {
+            continue;
+        }
+        let went = match key {
+            "add" => g.add_participants(chat.clone(), &them).await,
+            "remove" => g.remove_participants(chat.clone(), &them).await,
+            "promote" => g.promote_participants(chat.clone(), &them).await,
+            _ => g.demote_participants(chat.clone(), &them).await,
+        };
+        match went {
+            Ok(answers) => {
+                for a in answers.iter().filter(|a| a.status.as_deref().is_some_and(|s| s != "200")) {
+                    problems.push(format!("{what} {}: WhatsApp said {}", a.jid, a.status.as_deref().unwrap_or("no")));
+                }
+            }
+            Err(e) => problems.push(format!("{what}: {e}")),
+        }
+    }
+    Ok(json!({ "problems": problems }))
+}
+
+/// The person's privacy, as WhatsApp's settings say it.
+async fn privacy(client: &Client) -> Result<Value, String> {
+    let got = client.fetch_privacy_settings().await.map_err(|e| e.to_string())?;
+    let settings: Vec<Value> = got.settings.iter().map(|s| json!({ "key": s.category.as_str(), "value": s.value.as_str() })).collect();
+    Ok(json!({ "settings": settings }))
+}
+
 pub async fn handle(client: Arc<Client>, v: Value) {
     let n = v["n"].clone();
     let went: Result<Value, String> = match v["do"].as_str().unwrap_or_default() {
@@ -313,6 +425,73 @@ pub async fn handle(client: Arc<Client>, v: Value) {
         "download" => download(&client, &v).await,
         "picture" => picture(&client, &v).await,
         "tally" => tally(&client, &v).await,
+        // A status seen: its poster is told, as WhatsApp's apps tell them.
+        "status_seen" => match jid(&v, "who") {
+            Ok(who) => client.mark_as_read(&Jid::status_broadcast(), Some(&who), &[text(&v, "id").as_str()]).await.map(|_| json!({})).map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        },
+        "status_post" => status_post(&client, &v).await,
+        "status_revoke" => client.status().revoke(text(&v, "id"), &members(&v, "to"), whatsapp_rust::StatusSendOptions::default()).await.map(|_| json!({})).map_err(|e| e.to_string()),
+        "group_new" => {
+            let people: Vec<whatsapp_rust::GroupParticipantOptions> = members(&v, "members").into_iter().map(whatsapp_rust::GroupParticipantOptions::new).collect();
+            let options = whatsapp_rust::GroupCreateOptions::builder().subject(text(&v, "name")).participants(people).build();
+            client.groups().create_group(options).await.map(|g| json!({ "chat": g.metadata.id.to_string() })).map_err(|e| e.to_string())
+        }
+        "group_set" => group_set(&client, &v).await,
+        "group_link" => match jid(&v, "chat") {
+            Ok(chat) => client
+                .groups()
+                .get_invite_link(chat, v["reset"] == true)
+                .await
+                .map(|l| json!({ "link": if l.starts_with("http") { l } else { format!("https://chat.whatsapp.com/{l}") } }))
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        },
+        "profile" => {
+            let me = client.pn();
+            let about = match &me {
+                Some(pn) => client.contacts().get_user_info(std::slice::from_ref(pn)).await.ok().and_then(|u| u.values().next().and_then(|u| u.status.clone())),
+                None => None,
+            };
+            Ok(json!({ "name": client.push_name(), "about": about, "phone": me.map(|p| format!("+{}", p.user)) }))
+        }
+        "profile_set" => {
+            let p = client.profile();
+            let mut problem = None;
+            if let Some(name) = v["name"].as_str().map(str::trim).filter(|n| !n.is_empty())
+                && let Err(e) = p.set_push_name(name).await
+            {
+                problem = Some(format!("the name: {e}"));
+            }
+            if let Some(about) = v["about"].as_str()
+                && let Err(e) = p.set_status_text(about.trim()).await
+            {
+                problem = Some(format!("the about: {e}"));
+            }
+            match v["picture"].as_str() {
+                Some("") => {
+                    if let Err(e) = p.remove_profile_picture().await {
+                        problem = Some(format!("the picture: {e}"));
+                    }
+                }
+                Some(path) => match std::fs::read(path) {
+                    Ok(bytes) => {
+                        if let Err(e) = p.set_profile_picture(bytes).await {
+                            problem = Some(format!("the picture: {e}"));
+                        }
+                    }
+                    Err(e) => problem = Some(format!("the picture could not be read ({e})")),
+                },
+                None => {}
+            }
+            problem.map_or(Ok(json!({})), Err)
+        }
+        "privacy" => privacy(&client).await,
+        "privacy_set" => {
+            let key = whatsapp_rust::wacore::iq::privacy::PrivacyCategory::from(text(&v, "key").as_str());
+            let value = whatsapp_rust::wacore::iq::privacy::PrivacyValue::from(text(&v, "value").as_str());
+            client.set_privacy_setting(key, value).await.map(|_| json!({})).map_err(|e| e.to_string())
+        }
         "vote" => match poll_of(&v) {
             Ok((secret, _, id, creator)) => {
                 let chosen: Vec<String> = v["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();

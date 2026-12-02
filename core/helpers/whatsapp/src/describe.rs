@@ -125,6 +125,13 @@ pub fn describe(message: &wa::Message) -> Value {
             extra["link"] = json!({ "url": url, "title": x.title, "description": x.description, "thumb": some_b64(&x.jpeg_thumbnail) });
         }
     }
+    // A text status: its colour and its font.
+    if let Some(x) = m.extended_text_message.as_option()
+        && let Some(bg) = x.background_argb
+    {
+        extra["background"] = json!(bg);
+        extra["font"] = json!(x.font.map(|f| f as i32));
+    }
     if let Some(c) = context(m).filter(|c| !c.mentioned_jid.is_empty()) {
         extra["mentions"] = json!(c.mentioned_jid);
     }

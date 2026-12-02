@@ -109,3 +109,44 @@ export function NewChatDialog({ account, service, onStarted, onClose }: { accoun
     </Dialog>
   )
 }
+
+export interface Scheduled { chat: string; id: string; at: number; text: string; carries: string | null; state: string; problem: string | null }
+
+/** When to send a message: a day and a time, an hour from now at first. */
+export function ScheduleDialog({ service, text, onSchedule, onClose }: { service: string; text: string; onSchedule: (at: number) => Promise<void>; onClose: () => void }) {
+  const local = (ms: number) => { const d = new Date(ms); d.setSeconds(0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16) }
+  const [when, setWhen] = useState(local(Date.now() + 3_600_000))
+  const [busy, setBusy] = useState(false)
+  const at = new Date(when).getTime()
+  const go = async () => {
+    setBusy(true)
+    try { await onSchedule(at); onClose() } catch (e) { toast(`Not scheduled. ${(e as Error).message}`, undefined, 'task-failed') }
+    setBusy(false)
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Send it later"
+      text={service === 'telegram' ? 'Telegram keeps it and sends it at that time, even with Demido closed.' : 'WhatsApp cannot schedule a message: Demido sends it at that time, if it is running then.'}
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !(at > Date.now() + 30_000)} onClick={() => void go()}>{busy ? 'Scheduling…' : 'Schedule'}</Button></>}>
+      <label className="d-field"><span className="d-field__label">When</span><input className="d-input" type="datetime-local" value={when} min={local(Date.now())} onChange={(e) => setWhen(e.target.value)} /></label>
+      <p className="d-text-secondary pk__preview">{text || 'The file waiting, with no words.'}</p>
+    </Dialog>
+  )
+}
+
+/** A chat's scheduled messages: sent now, or taken back. */
+export function ScheduledList({ items, onNow, onDrop }: { items: Scheduled[]; onNow: (s: Scheduled) => void; onDrop: (s: Scheduled) => void }) {
+  return (
+    <ul className="d-list pk__sched">
+      {items.map((s) => (
+        <li key={s.id} className="d-row d-row--compact">
+          <span className="d-row__text">
+            <span className="d-row__title">{new Date(s.at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}{s.state !== 'waiting' && <span className="d-text-tertiary"> · {s.state === 'sent' ? 'sent' : `not sent: ${s.problem ?? ''}`}</span>}</span>
+            <span className="d-row__sub">{s.text || `[${s.carries ?? 'file'}]`}</span>
+          </span>
+          {s.state === 'waiting' && <span className="app-row" style={{ gap: 2 }}><Button size="sm" variant="ghost" onClick={() => onNow(s)}>Send now</Button><Button size="sm" variant="ghost" onClick={() => onDrop(s)}>Take back</Button></span>}
+        </li>
+      ))}
+      {!items.length && <li className="app-empty">Nothing is scheduled here.</li>}
+    </ul>
+  )
+}

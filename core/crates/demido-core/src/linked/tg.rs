@@ -273,7 +273,12 @@ fn media_of(m: &grammers_client::message::Message, raw: &tl::types::Message) -> 
         let tl::enums::PollResults::Results(results) = &p.results;
         return Some(poll_json(poll, results));
     }
-    match m.media()? {
+    media_json(m.media()?)
+}
+
+/// What a photo, a document, a sticker, a contact or a place is, as the window shows it (a message's, a story's).
+fn media_json(media: Media) -> Option<Value> {
+    match media {
         Media::Photo(p) => {
             let (tiny, shown, full) = thumbs_of(&p.thumbs(), 1280);
             Some(json!({ "kind": "image", "mime": "image/jpeg", "size": p.size(), "width": full.map(|f| f.0), "height": full.map(|f| f.1), "thumb": tiny, "preview": shown }))
@@ -688,6 +693,7 @@ pub fn heard_raw(raw: &tl::enums::Update, known: &mut Known, me: &str) -> Vec<He
         U::ChatUserTyping(u) => vec![Heard::Typing { chat: chat_id(PeerId::chat_unchecked(u.chat_id)), from_id: chat_id(PeerId::from(u.from_id.clone())), state: typing(&u.action).into() }],
         U::ChannelUserTyping(u) => vec![Heard::Typing { chat: chat_id(PeerId::channel_unchecked(u.channel_id)), from_id: chat_id(PeerId::from(u.from_id.clone())), state: typing(&u.action).into() }],
         U::UserStatus(u) => vec![presence(chat_id(PeerId::user_unchecked(u.user_id)), &u.status)],
+        U::Story(u) => story_of_update(u).into_iter().collect(),
         U::MessageReactions(u) => {
             let chat = chat_id(PeerId::from(u.peer.clone()));
             vec![Heard::Reactions { chat, id: u.msg_id.to_string(), reactions: reactions_of(Some(&u.reactions), me) }]
@@ -766,7 +772,162 @@ fn sticker_media(known: &Known, id: &str) -> Result<tl::types::InputMediaDocumen
 
 /// What can be done beside the connection's own loop, so that nothing waits behind it: fetching files.
 pub fn alone(what: &Value) -> bool {
-    matches!(what["do"].as_str(), Some("download" | "thumb" | "picture" | "sticker_file"))
+    matches!(what["do"].as_str(), Some("download" | "thumb" | "picture" | "sticker_file" | "story_file"))
+}
+
+/* ───────── stories ───────── */
+
+/// The names of the people and chats an answer carries, by their ids.
+fn names_of(users: &[tl::enums::User], chats: &[tl::enums::Chat]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for u in users {
+        if let tl::enums::User::User(u) = u {
+            let name = format!("{} {}", u.first_name.clone().unwrap_or_default(), u.last_name.clone().unwrap_or_default()).trim().to_string();
+            out.insert(chat_id(PeerId::user_unchecked(u.id)), name);
+        }
+    }
+    for c in chats {
+        match c {
+            tl::enums::Chat::Chat(c) => {
+                out.insert(chat_id(PeerId::chat_unchecked(c.id)), c.title.clone());
+            }
+            tl::enums::Chat::Channel(c) => {
+                out.insert(chat_id(PeerId::channel_unchecked(c.id)), c.title.clone());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A story as Demido keeps one (`linked::Story`).
+fn story_json(item: &tl::types::StoryItem, who: &str, who_name: &str, max_read: i32) -> Value {
+    let entities = item.entities.as_ref().map(|e| entities_of(e)).filter(|e| !e.is_empty());
+    json!({
+        "who": who, "who_name": who_name, "id": item.id.to_string(), "at": i64::from(item.date) * 1000, "expires": i64::from(item.expire_date) * 1000,
+        "text": item.caption.clone().unwrap_or_default(), "media": Media::from_raw(item.media.clone()).and_then(media_json),
+        "extra": entities.map(|e| json!({ "entities": e })), "seen": item.out || item.id <= max_read, "mine": item.out,
+    })
+}
+
+/// A story's media fetched again by its id (a story's file reference is not kept).
+async fn story_media(client: &Client, peer: PeerRef, id: i32) -> Result<Media> {
+    let got = client.invoke(&tl::functions::stories::GetStoriesById { peer: input_peer(peer), id: vec![id] }).await.map_err(net)?;
+    let tl::enums::stories::Stories::Stories(s) = got;
+    s.stories
+        .into_iter()
+        .find_map(|i| match i {
+            tl::enums::StoryItem::Item(i) => Media::from_raw(i.media),
+            _ => None,
+        })
+        .ok_or_else(|| Error::NotFound("This story is gone.".into()))
+}
+
+/// What an update carries of a new story.
+pub fn story_of_update(u: &tl::types::UpdateStory) -> Option<Heard> {
+    let tl::enums::StoryItem::Item(item) = &u.story else { return None };
+    let who = chat_id(PeerId::from(u.peer.clone()));
+    serde_json::from_value(story_json(item, &who, "", 0)).ok().map(|s| Heard::Story(Box::new(s)))
+}
+
+/* ───────── groups, profile, privacy ───────── */
+
+/// A basic group's own number, from its chat id (`-123`); `None` for a supergroup or a channel (`-100…`).
+fn basic_group(chat: &str) -> Option<i64> {
+    (!chat.starts_with("-100")).then(|| chat.trim_start_matches('-').parse().ok()).flatten()
+}
+
+fn admin_rights(on: bool) -> tl::types::ChatAdminRights {
+    tl::types::ChatAdminRights {
+        change_info: on,
+        post_messages: false,
+        edit_messages: false,
+        delete_messages: on,
+        ban_users: on,
+        invite_users: on,
+        pin_messages: on,
+        add_admins: false,
+        anonymous: false,
+        manage_call: on,
+        other: on,
+        manage_topics: false,
+        post_stories: false,
+        edit_stories: false,
+        delete_stories: false,
+        manage_direct_messages: false,
+        manage_ranks: false,
+        manage_linked_peers: false,
+        manage_welcome_messages: false,
+    }
+}
+
+fn banned() -> tl::types::ChatBannedRights {
+    tl::types::ChatBannedRights {
+        view_messages: true,
+        send_messages: true,
+        send_media: true,
+        send_stickers: true,
+        send_gifs: true,
+        send_games: true,
+        send_inline: true,
+        embed_links: true,
+        send_polls: true,
+        change_info: true,
+        invite_users: true,
+        pin_messages: true,
+        manage_topics: true,
+        send_photos: true,
+        send_videos: true,
+        send_roundvideos: true,
+        send_audios: true,
+        send_voices: true,
+        send_docs: true,
+        send_plain: true,
+        edit_rank: true,
+        send_reactions: true,
+        manage_linked_peers: true,
+        until_date: 0,
+    }
+}
+
+/// The privacy settings Demido shows, by the name the window uses.
+fn privacy_key(key: &str) -> Option<tl::enums::InputPrivacyKey> {
+    use tl::enums::InputPrivacyKey as K;
+    Some(match key {
+        "last" => K::StatusTimestamp,
+        "profile" => K::ProfilePhoto,
+        "about" => K::About,
+        "phone" => K::PhoneNumber,
+        "groupadd" => K::ChatInvite,
+        "calls" => K::PhoneCall,
+        "forwards" => K::Forwards,
+        _ => return None,
+    })
+}
+
+/// What a set of rules comes to: everybody, contacts or nobody, and whether there are exceptions.
+fn privacy_value(rules: &[tl::enums::PrivacyRule]) -> (&'static str, bool) {
+    use tl::enums::PrivacyRule as R;
+    let exceptions =
+        rules.iter().any(|r| matches!(r, R::PrivacyValueAllowUsers(_) | R::PrivacyValueDisallowUsers(_) | R::PrivacyValueAllowChatParticipants(_) | R::PrivacyValueDisallowChatParticipants(_)));
+    let value = if rules.iter().any(|r| matches!(r, R::PrivacyValueAllowAll)) {
+        "all"
+    } else if rules.iter().any(|r| matches!(r, R::PrivacyValueAllowContacts)) {
+        "contacts"
+    } else {
+        "none"
+    };
+    (value, exceptions)
+}
+
+/// Messages as Telegram gave them, of whichever answer.
+fn raw_messages(m: tl::enums::messages::Messages) -> Vec<tl::enums::Message> {
+    match m {
+        tl::enums::messages::Messages::Messages(m) => m.messages,
+        tl::enums::messages::Messages::Slice(m) => m.messages,
+        tl::enums::messages::Messages::ChannelMessages(m) => m.messages,
+        tl::enums::messages::Messages::NotModified(_) => Vec::new(),
+    }
 }
 
 /// Fetches a file beside the connection's loop: a message's file or its thumbnail, a picture, a sticker.
@@ -828,6 +989,13 @@ pub async fn ask_alone(client: Client, peer: Option<PeerRef>, whole: Option<Peer
                 None => Ok(json!({ "url": null })),
             }
         }
+        "story_file" => {
+            let peer = peer.ok_or_else(|| Error::Invalid("Demido does not know who showed this story.".into()))?;
+            let media = story_media(&client, peer, msg_id(&what)?).await?;
+            let file = Located::of(&media).ok_or_else(|| Error::NotFound("This story's file cannot be fetched.".into()))?;
+            save(&client, &file, &path).await?;
+            Ok(json!({}))
+        }
         "sticker_file" => {
             let id: i64 = text(&what, "doc").parse().map_err(|_| Error::Invalid("no such sticker".into()))?;
             let doc = docs.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned().ok_or_else(|| Error::NotFound("Demido does not have this sticker any more.".into()))?;
@@ -850,6 +1018,9 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             }
             if what["silent"] == true {
                 message = message.silent(true);
+            }
+            if let Some(at) = what["schedule"].as_u64() {
+                message = message.schedule_date(Some(std::time::UNIX_EPOCH + Duration::from_secs(at)));
             }
             if let Some(p) = what["poll"].as_object() {
                 let words = |t: &str| tl::enums::TextWithEntities::from(tl::types::TextWithEntities { text: t.trim().into(), entities: vec![] });
@@ -1164,6 +1335,352 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             tl::enums::messages::SavedGifs::Gifs(g) => Ok(json!({ "gifs": known.keep_docs(&g.gifs) })),
             _ => Ok(json!({ "gifs": [] })),
         },
+        "stories" => {
+            let mut out = Vec::new();
+            let mut keep = |users: &[tl::enums::User], chats: &[tl::enums::Chat], peers: &[tl::enums::PeerStories]| {
+                let names = names_of(users, chats);
+                for u in users {
+                    let user = grammers_client::peer::User::from_raw(client, u.clone());
+                    known.whole.entry(chat_id(user.id())).or_insert(Peer::User(user));
+                }
+                for tl::enums::PeerStories::Stories(p) in peers {
+                    let who = chat_id(PeerId::from(p.peer.clone()));
+                    for item in &p.stories {
+                        if let tl::enums::StoryItem::Item(i) = item {
+                            out.push(story_json(i, &who, names.get(&who).map(String::as_str).unwrap_or(""), p.max_read_id.unwrap_or(0)));
+                        }
+                    }
+                }
+            };
+            if let tl::enums::stories::AllStories::Stories(all) = client.invoke(&tl::functions::stories::GetAllStories { next: false, hidden: false, state: None }).await.map_err(net)? {
+                keep(&all.users, &all.chats, &all.peer_stories);
+            }
+            let tl::enums::stories::PeerStories::Stories(own) = client.invoke(&tl::functions::stories::GetPeerStories { peer: tl::enums::InputPeer::PeerSelf }).await.map_err(net)?;
+            keep(&own.users, &own.chats, std::slice::from_ref(&own.stories));
+            // Who showed them, to reach them (to fetch a story, to say it was seen).
+            let people: Vec<String> = out.iter().filter_map(|s| s["who"].as_str().map(str::to_string)).collect();
+            for who in people {
+                if !known.peers.contains_key(&who)
+                    && let Some(p) = known.whole.get(&who).cloned()
+                    && let Ok(Some(r)) = p.to_ref().await
+                {
+                    known.peers.insert(who, r);
+                }
+            }
+            for s in out.iter_mut().filter(|s| s["mine"] == true) {
+                s["who"] = json!(me);
+            }
+            Ok(json!({ "stories": out }))
+        }
+        "story_read" => {
+            let who = text(what, "who");
+            client.invoke(&tl::functions::stories::ReadStories { peer: input_peer(known.peer(&who)?), max_id: msg_id(what)? }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        "story_post" => {
+            let f = what["file"].as_object().ok_or_else(|| Error::Invalid("A Telegram story is a photo or a video.".into()))?;
+            let path = f.get("path").and_then(Value::as_str).ok_or_else(|| Error::Invalid("no file".into()))?;
+            let uploaded = client.upload_file(path).await.map_err(|e| Error::Net(format!("The file could not be uploaded ({e}).")))?;
+            let media: tl::enums::InputMedia = if f.get("kind").and_then(Value::as_str) == Some("video") {
+                let (w, h) = (f.get("width").and_then(Value::as_i64).unwrap_or(0) as i32, f.get("height").and_then(Value::as_i64).unwrap_or(0) as i32);
+                let duration = Duration::from_secs(f.get("seconds").and_then(Value::as_u64).unwrap_or(0));
+                tl::types::InputMediaUploadedDocument {
+                    nosound_video: false,
+                    force_file: false,
+                    spoiler: false,
+                    file: uploaded.raw,
+                    thumb: None,
+                    mime_type: f.get("mime").and_then(Value::as_str).unwrap_or("video/mp4").into(),
+                    attributes: vec![Attribute::Video { round_message: false, supports_streaming: true, duration, w, h }.into()],
+                    stickers: None,
+                    video_cover: None,
+                    video_timestamp: None,
+                    ttl_seconds: None,
+                }
+                .into()
+            } else {
+                tl::types::InputMediaUploadedPhoto { spoiler: false, live_photo: false, file: uploaded.raw, stickers: None, ttl_seconds: None, video: None }.into()
+            };
+            let caption = text(what, "text");
+            let updates = client
+                .invoke(&tl::functions::stories::SendStory {
+                    pinned: false,
+                    noforwards: false,
+                    fwd_modified: false,
+                    peer: tl::enums::InputPeer::PeerSelf,
+                    media,
+                    media_areas: None,
+                    caption: (!caption.trim().is_empty()).then_some(caption),
+                    entities: None,
+                    privacy_rules: vec![tl::enums::InputPrivacyRule::InputPrivacyValueAllowContacts],
+                    random_id: crate::now_ms(),
+                    period: None,
+                    fwd_from_id: None,
+                    fwd_from_story: None,
+                    albums: None,
+                    music: None,
+                })
+                .await
+                .map_err(net)?;
+            let story = match &updates {
+                tl::enums::Updates::Updates(u) => u.updates.iter().find_map(|x| match x {
+                    tl::enums::Update::Story(s) => match &s.story {
+                        tl::enums::StoryItem::Item(i) => Some(story_json(i, me, "", 0)),
+                        _ => None,
+                    },
+                    _ => None,
+                }),
+                _ => None,
+            };
+            Ok(json!({ "story": story.ok_or_else(|| Error::Net("The story was posted, but Telegram did not say which it is.".into()))? }))
+        }
+        // An answer to someone's story: a message to them, in answer to it, as Telegram's apps send one.
+        "story_reply" => {
+            let who = text(what, "who");
+            let peer = input_peer(known.peer(&who)?);
+            client
+                .invoke(&tl::functions::messages::SendMessage {
+                    no_webpage: false,
+                    silent: false,
+                    background: false,
+                    clear_draft: true,
+                    noforwards: false,
+                    update_stickersets_order: false,
+                    invert_media: false,
+                    allow_paid_floodskip: false,
+                    peer: peer.clone(),
+                    reply_to: Some(tl::types::InputReplyToStory { peer, story_id: msg_id(what)? }.into()),
+                    message: text(what, "text"),
+                    random_id: crate::now_ms(),
+                    reply_markup: None,
+                    entities: None,
+                    schedule_date: None,
+                    schedule_repeat_period: None,
+                    send_as: None,
+                    quick_reply_shortcut: None,
+                    effect: None,
+                    allow_paid_stars: None,
+                    suggested_post: None,
+                    rich_message: None,
+                })
+                .await
+                .map_err(net)?;
+            Ok(json!({}))
+        }
+        "story_delete" => {
+            client.invoke(&tl::functions::stories::DeleteStories { peer: tl::enums::InputPeer::PeerSelf, id: vec![msg_id(what)?] }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        "group_new" => {
+            let users: Vec<tl::enums::InputUser> = what["members"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|m| known.peers.get(m).copied()).map(Into::into).collect();
+            if users.is_empty() {
+                return Err(Error::Invalid("Demido does not know these people at Telegram yet: open a chat with them first.".into()));
+            }
+            let tl::enums::messages::InvitedUsers::Users(made) = client.invoke(&tl::functions::messages::CreateChat { users, title: text(what, "name"), ttl_period: None }).await.map_err(net)?;
+            let chats = match made.updates {
+                tl::enums::Updates::Updates(u) => u.chats,
+                tl::enums::Updates::Combined(u) => u.chats,
+                _ => Vec::new(),
+            };
+            let id = chats.iter().find_map(|c| match c {
+                tl::enums::Chat::Chat(c) => Some(chat_id(PeerId::chat_unchecked(c.id))),
+                _ => None,
+            });
+            Ok(json!({ "chat": id }))
+        }
+        "group_set" => {
+            let peer = known.peer(&chat)?;
+            let basic = basic_group(&chat);
+            if what["leave"] == true {
+                match basic {
+                    Some(n) => client.invoke(&tl::functions::messages::DeleteChatUser { revoke_history: false, chat_id: n, user_id: tl::enums::InputUser::UserSelf }).await.map(|_| ()),
+                    None => client.invoke(&tl::functions::channels::LeaveChannel { channel: peer.into() }).await.map(|_| ()),
+                }
+                .map_err(net)?;
+                return Ok(json!({}));
+            }
+            let mut problems: Vec<String> = Vec::new();
+            if let Some(name) = what["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+                let went = match basic {
+                    Some(n) => client.invoke(&tl::functions::messages::EditChatTitle { chat_id: n, title: name.into() }).await.map(|_| ()),
+                    None => client.invoke(&tl::functions::channels::EditTitle { channel: peer.into(), title: name.into() }).await.map(|_| ()),
+                };
+                if let Err(e) = went {
+                    problems.push(format!("the name: {e}"));
+                }
+            }
+            if let Some(about) = what["about"].as_str()
+                && let Err(e) = client.invoke(&tl::functions::messages::EditChatAbout { peer: input_peer(peer), about: about.trim().into() }).await
+            {
+                problems.push(format!("the description: {e}"));
+            }
+            let them = |key: &str| what[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(|m| (m.to_string(), known.peers.get(m).copied())).collect::<Vec<_>>();
+            for (who, user) in them("add") {
+                let Some(user) = user else {
+                    problems.push(format!("adding {who}: Demido does not know them at Telegram yet"));
+                    continue;
+                };
+                let went = match basic {
+                    Some(n) => client.invoke(&tl::functions::messages::AddChatUser { chat_id: n, user_id: user.into(), fwd_limit: 100 }).await.map(|_| ()),
+                    None => client.invoke(&tl::functions::channels::InviteToChannel { channel: peer.into(), users: vec![user.into()] }).await.map(|_| ()),
+                };
+                if let Err(e) = went {
+                    problems.push(format!("adding {who}: {e}"));
+                }
+            }
+            for (who, user) in them("remove") {
+                let Some(user) = user else { continue };
+                let went = match basic {
+                    Some(n) => client.invoke(&tl::functions::messages::DeleteChatUser { revoke_history: false, chat_id: n, user_id: user.into() }).await.map(|_| ()),
+                    None => client.invoke(&tl::functions::channels::EditBanned { channel: peer.into(), participant: input_peer(user), banned_rights: banned().into() }).await.map(|_| ()),
+                };
+                if let Err(e) = went {
+                    problems.push(format!("removing {who}: {e}"));
+                }
+            }
+            for (key, on) in [("promote", true), ("demote", false)] {
+                for (who, user) in them(key) {
+                    let Some(user) = user else { continue };
+                    let went = match basic {
+                        Some(n) => client.invoke(&tl::functions::messages::EditChatAdmin { chat_id: n, user_id: user.into(), is_admin: on }).await.map(|_| ()),
+                        None => client.invoke(&tl::functions::channels::EditAdmin { channel: peer.into(), user_id: user.into(), admin_rights: admin_rights(on).into(), rank: None }).await.map(|_| ()),
+                    };
+                    if let Err(e) = went {
+                        problems.push(format!("{} {who}: {e}", if on { "making admin" } else { "taking admin from" }));
+                    }
+                }
+            }
+            Ok(json!({ "problems": problems }))
+        }
+        "group_link" => {
+            let got = client
+                .invoke(&tl::functions::messages::ExportChatInvite {
+                    legacy_revoke_permanent: what["reset"] == true,
+                    request_needed: false,
+                    peer: input_peer(known.peer(&chat)?),
+                    expire_date: None,
+                    usage_limit: None,
+                    title: None,
+                    subscription_pricing: None,
+                })
+                .await
+                .map_err(net)?;
+            match got {
+                tl::enums::ExportedChatInvite::ChatInviteExported(i) => Ok(json!({ "link": i.link })),
+                _ => Err(Error::Net("Telegram gave no link.".into())),
+            }
+        }
+        "profile" => {
+            let full = client.invoke(&tl::functions::users::GetFullUser { id: tl::enums::InputUser::UserSelf }).await.map_err(net)?;
+            let tl::enums::users::UserFull::Full(f) = full;
+            let tl::enums::UserFull::Full(about) = &f.full_user;
+            let user = f.users.iter().find_map(|u| match u {
+                tl::enums::User::User(u) if u.is_self => Some(u.clone()),
+                _ => None,
+            });
+            Ok(json!({
+                "name": user.as_ref().and_then(|u| u.first_name.clone()), "last_name": user.as_ref().and_then(|u| u.last_name.clone()),
+                "username": user.as_ref().and_then(|u| u.username.clone()), "phone": user.as_ref().and_then(|u| u.phone.clone()).map(|p| format!("+{p}")), "about": about.about,
+            }))
+        }
+        "profile_set" => {
+            if what["name"].is_string() || what["last_name"].is_string() || what["about"].is_string() {
+                client
+                    .invoke(&tl::functions::account::UpdateProfile {
+                        first_name: what["name"].as_str().map(|n| n.trim().to_string()),
+                        last_name: what["last_name"].as_str().map(|n| n.trim().to_string()),
+                        about: what["about"].as_str().map(|n| n.trim().to_string()),
+                    })
+                    .await
+                    .map_err(net)?;
+            }
+            match what["picture"].as_str() {
+                Some("") => {
+                    client.invoke(&tl::functions::photos::UpdateProfilePhoto { fallback: false, bot: None, id: tl::enums::InputPhoto::Empty }).await.map_err(net)?;
+                }
+                Some(path) => {
+                    let uploaded = client.upload_file(path).await.map_err(|e| Error::Net(format!("The picture could not be uploaded ({e}).")))?;
+                    client
+                        .invoke(&tl::functions::photos::UploadProfilePhoto { fallback: false, bot: None, file: Some(uploaded.raw), video: None, video_start_ts: None, video_emoji_markup: None })
+                        .await
+                        .map_err(net)?;
+                }
+                None => {}
+            }
+            Ok(json!({}))
+        }
+        "privacy" => {
+            let mut settings = Vec::new();
+            for key in ["last", "profile", "about", "phone", "groupadd", "calls", "forwards"] {
+                let Some(k) = privacy_key(key) else { continue };
+                let tl::enums::account::PrivacyRules::Rules(r) = client.invoke(&tl::functions::account::GetPrivacy { key: k }).await.map_err(net)?;
+                let (value, exceptions) = privacy_value(&r.rules);
+                settings.push(json!({ "key": key, "value": value, "exceptions": exceptions }));
+            }
+            Ok(json!({ "settings": settings }))
+        }
+        "privacy_set" => {
+            let key = privacy_key(&text(what, "key")).ok_or_else(|| Error::Invalid("Telegram has no such setting here.".into()))?;
+            // The exceptions the person made in Telegram (people, groups) are kept as they were.
+            let tl::enums::account::PrivacyRules::Rules(now) = client.invoke(&tl::functions::account::GetPrivacy { key: key.clone() }).await.map_err(net)?;
+            let hashes: HashMap<i64, i64> = now
+                .users
+                .iter()
+                .filter_map(|u| match u {
+                    tl::enums::User::User(u) => u.access_hash.map(|h| (u.id, h)),
+                    _ => None,
+                })
+                .collect();
+            let users = |ids: &[i64]| ids.iter().filter_map(|id| hashes.get(id).map(|h| tl::types::InputUser { user_id: *id, access_hash: *h }.into())).collect::<Vec<tl::enums::InputUser>>();
+            use tl::enums::InputPrivacyRule as I;
+            use tl::enums::PrivacyRule as R;
+            let mut rules: Vec<I> = now
+                .rules
+                .iter()
+                .filter_map(|r| match r {
+                    R::PrivacyValueAllowUsers(u) => Some(I::InputPrivacyValueAllowUsers(tl::types::InputPrivacyValueAllowUsers { users: users(&u.users) })),
+                    R::PrivacyValueDisallowUsers(u) => Some(I::InputPrivacyValueDisallowUsers(tl::types::InputPrivacyValueDisallowUsers { users: users(&u.users) })),
+                    R::PrivacyValueAllowChatParticipants(c) => Some(I::InputPrivacyValueAllowChatParticipants(tl::types::InputPrivacyValueAllowChatParticipants { chats: c.chats.clone() })),
+                    R::PrivacyValueDisallowChatParticipants(c) => Some(I::InputPrivacyValueDisallowChatParticipants(tl::types::InputPrivacyValueDisallowChatParticipants { chats: c.chats.clone() })),
+                    _ => None,
+                })
+                .collect();
+            match what["value"].as_str() {
+                Some("all") => rules.push(I::InputPrivacyValueAllowAll),
+                Some("contacts") => {
+                    rules.push(I::InputPrivacyValueAllowContacts);
+                    rules.push(I::InputPrivacyValueDisallowAll);
+                }
+                Some("none") => rules.push(I::InputPrivacyValueDisallowAll),
+                _ => return Err(Error::Invalid("Say all, contacts or none.".into())),
+            }
+            client.invoke(&tl::functions::account::SetPrivacy { key, rules }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        "scheduled" => {
+            let got = client.invoke(&tl::functions::messages::GetScheduledHistory { peer: input_peer(known.peer(&chat)?), hash: 0 }).await.map_err(net)?;
+            let lines: Vec<Value> = raw_messages(got)
+                .into_iter()
+                .filter_map(|m| match m {
+                    tl::enums::Message::Message(m) => Some(json!({
+                        "id": m.id.to_string(), "at": i64::from(m.date) * 1000, "text": m.message,
+                        "media": m.media.as_ref().map(|x| json!({ "kind": match x { tl::enums::MessageMedia::Photo(_) => "image", tl::enums::MessageMedia::Document(_) => "document", _ => "other" } })),
+                    })),
+                    _ => None,
+                })
+                .collect();
+            Ok(json!({ "lines": lines }))
+        }
+        "scheduled_send" | "scheduled_delete" => {
+            let peer = input_peer(known.peer(&chat)?);
+            let id = vec![msg_id(what)?];
+            if what["do"] == "scheduled_send" {
+                client.invoke(&tl::functions::messages::SendScheduledMessages { peer, id }).await.map_err(net)?;
+            } else {
+                client.invoke(&tl::functions::messages::DeleteScheduledMessages { peer, id }).await.map_err(net)?;
+            }
+            Ok(json!({}))
+        }
         "info" => {
             let who = text(what, "id");
             let peer = known.whole.get(&who).cloned();
