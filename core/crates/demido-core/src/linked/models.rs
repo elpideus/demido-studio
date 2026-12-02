@@ -189,7 +189,7 @@ impl Linked {
     pub async fn send_for_model(&self, said: &str, text: &str, reply_to: Option<&str>) -> Result<String> {
         let (account, chat) = self.find_chat(said)?;
         let reply = reply_to.map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
-        let line = self.send_full(&account.id, &chat.id, super::more::Outgoing { text: text.into(), quote: reply.clone(), file: None }).await?;
+        let line = self.send_full(&account.id, &chat.id, super::more::Outgoing { text: text.into(), quote: reply.clone(), ..super::more::Outgoing::default() }).await?;
         Ok(format!("Sent to {}:{} as the person{}: \"{}\" (id {}).", account.service, chat.name, reply.map(|r| format!(", answering {r}")).unwrap_or_default(), line.text, line.id))
     }
 

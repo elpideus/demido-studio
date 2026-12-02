@@ -1,0 +1,141 @@
+/* What others write, with its formatting, as the services' own apps show it (DECISIONS G30): WhatsApp's marks in
+   the words themselves (*bold*, _italic_, ~struck~, `code`, ```blocks```, > quotes, lists), Telegram's beside
+   the words (bold, italic, underlined, struck, code, spoilers, links behind words, mentions, quotes). Links open
+   in the person's own browser; a mention shows the name Demido knows. It stays data: nothing in it is run. */
+import { useState, type ReactNode } from 'react'
+
+export interface Entity { kind: string; offset: number; length: number; url?: string; id?: string; language?: string }
+
+const URL_RE = /(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]}])/g
+
+/** Plain words with their links made links, and WhatsApp's mentions (`@<number>`) named. */
+function linked(text: string, key: string, mention?: (digits: string) => string | null): ReactNode[] {
+  const out: ReactNode[] = []
+  text.split(URL_RE).forEach((part, i) => {
+    if (i % 2) {
+      out.push(<a key={`${key}u${i}`} href={part} target="_blank" rel="noreferrer noopener">{part}</a>)
+      return
+    }
+    if (!mention) {
+      out.push(part)
+      return
+    }
+    part.split(/(@\d{5,})/g).forEach((bit, j) => {
+      const name = j % 2 ? mention(bit.slice(1)) : null
+      out.push(name ? <span key={`${key}m${i}-${j}`} className="wa__mention">@{name}</span> : bit)
+    })
+  })
+  return out
+}
+
+/** A spoiler: hidden until it is clicked. */
+function Spoiler({ children }: { children: ReactNode }) {
+  const [shown, setShown] = useState(false)
+  return <span className="wa__spoiler" data-shown={shown ? '' : undefined} role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); setShown(true) }} onKeyDown={(e) => e.key === 'Enter' && setShown(true)}>{children}</span>
+}
+
+/* ───────── WhatsApp: marks in the words ───────── */
+
+const MARKS: Record<string, (c: ReactNode, k: string) => ReactNode> = {
+  '*': (c, k) => <strong key={k}>{c}</strong>,
+  _: (c, k) => <em key={k}>{c}</em>,
+  '~': (c, k) => <s key={k}>{c}</s>,
+  '`': (c, k) => <code key={k} className="wa__code">{c}</code>,
+}
+// A mark opens after the start, a space or a bracket, before something that is not a space; it closes after
+// something that is not a space, before the end, a space or punctuation.
+const MARK_RE = /(^|[\s([{"'“‘])([*_~`])(?!\s)((?:(?!\2).)*?[^\s])\2(?=$|[\s.,!?;:)\]}"'”’-])/
+
+function marked(text: string, key: string, mention?: (d: string) => string | null): ReactNode[] {
+  const m = MARK_RE.exec(text)
+  if (!m) return linked(text, key, mention)
+  const start = m.index + m[1].length
+  const inner = m[2] === '`' ? [m[3]] : marked(m[3], `${key}i`, mention)
+  return [...linked(text.slice(0, start), `${key}a`, mention), MARKS[m[2]](inner, `${key}m`), ...marked(text.slice(start + m[3].length + 2), `${key}b`, mention)]
+}
+
+/** WhatsApp's words: blocks of code, quotes, lists, then marks within lines. */
+function WhatsAppWords({ text, mention }: { text: string; mention?: (d: string) => string | null }) {
+  const blocks = text.split(/```/)
+  const out: ReactNode[] = []
+  blocks.forEach((block, b) => {
+    if (b % 2 && b < blocks.length - 1) {
+      out.push(<pre key={`p${b}`} className="wa__pre">{block.replace(/^\n/, '')}</pre>)
+      return
+    }
+    const lines = (b % 2 ? '```' + block : block).split('\n')
+    lines.forEach((line, i) => {
+      const k = `${b}-${i}`
+      const quote = /^>\s?/.exec(line)
+      const bullet = /^([-*•])\s+/.exec(line)
+      const number = /^(\d{1,3})\.\s+/.exec(line)
+      if (quote) out.push(<span key={k} className="wa__quoteline">{marked(line.slice(quote[0].length), k, mention)}</span>)
+      else if (bullet) out.push(<span key={k} className="wa__listline"><span aria-hidden>•</span>{marked(line.slice(bullet[0].length), k, mention)}</span>)
+      else if (number) out.push(<span key={k} className="wa__listline"><span>{number[1]}.</span>{marked(line.slice(number[0].length), k, mention)}</span>)
+      else {
+        out.push(...marked(line, k, mention))
+        if (i < lines.length - 1) out.push(<br key={`${k}br`} />)
+      }
+    })
+  })
+  return <>{out}</>
+}
+
+/* ───────── Telegram: formatting beside the words ───────── */
+
+function wrap(kind: string, e: Entity, text: string, inner: ReactNode, key: string, name?: (id: string) => string | null): ReactNode {
+  switch (kind) {
+    case 'bold': return <strong key={key}>{inner}</strong>
+    case 'italic': return <em key={key}>{inner}</em>
+    case 'underline': return <u key={key}>{inner}</u>
+    case 'strike': return <s key={key}>{inner}</s>
+    case 'code': return <code key={key} className="wa__code">{inner}</code>
+    case 'spoiler': return <Spoiler key={key}>{inner}</Spoiler>
+    case 'link': return /^(https?|tg|mailto):/.test(e.url ?? '') ? <a key={key} href={e.url} target="_blank" rel="noreferrer noopener" title={e.url}>{inner}</a> : <span key={key}>{inner}</span>
+    case 'url': return <a key={key} href={/^https?:\/\//.test(text) ? text : `https://${text}`} target="_blank" rel="noreferrer noopener">{inner}</a>
+    case 'email': return <a key={key} href={`mailto:${text}`}>{inner}</a>
+    case 'mention': return <span key={key} className="wa__mention" title={e.id ? name?.(e.id) ?? undefined : undefined}>{inner}</span>
+    case 'hashtag':
+    case 'command': return <span key={key} className="wa__mention">{inner}</span>
+    default: return inner
+  }
+}
+
+// From outside in: a link holds the others; code is innermost.
+const ORDER = ['quote', 'pre', 'link', 'url', 'email', 'mention', 'hashtag', 'command', 'spoiler', 'bold', 'italic', 'underline', 'strike', 'code']
+
+function TelegramWords({ text, entities, name }: { text: string; entities: Entity[]; name?: (id: string) => string | null }) {
+  const cuts = new Set([0, text.length])
+  for (const e of entities) { cuts.add(Math.max(0, e.offset)); cuts.add(Math.min(text.length, e.offset + e.length)) }
+  const points = [...cuts].sort((a, b) => a - b)
+  const out: ReactNode[] = []
+  let block: { kind: string; parts: ReactNode[]; start: number; language?: string } | null = null
+  for (let i = 0; i < points.length - 1; i++) {
+    const [from, to] = [points[i], points[i + 1]]
+    const piece = text.slice(from, to)
+    const on = entities.filter((e) => e.offset <= from && e.offset + e.length >= to).sort((a, b) => ORDER.indexOf(b.kind) - ORDER.indexOf(a.kind))
+    let node: ReactNode = on.some((e) => ['url', 'link', 'email', 'pre', 'code'].includes(e.kind)) ? piece : linked(piece, `t${i}`)
+    for (const e of on) if (e.kind !== 'quote' && e.kind !== 'pre') node = wrap(e.kind, e, text.slice(e.offset, e.offset + e.length), node, `t${i}${e.kind}`, name)
+    const blocky = on.find((e) => e.kind === 'quote' || e.kind === 'pre')
+    if (blocky) {
+      if (!block || block.start !== blocky.offset) {
+        if (block) out.push(block.kind === 'pre' ? <pre key={`b${block.start}`} className="wa__pre">{block.parts}</pre> : <blockquote key={`b${block.start}`} className="wa__blockquote">{block.parts}</blockquote>)
+        block = { kind: blocky.kind, parts: [], start: blocky.offset, language: blocky.language }
+      }
+      block.parts.push(<span key={`p${i}`}>{node}</span>)
+      continue
+    }
+    if (block) { out.push(block.kind === 'pre' ? <pre key={`b${block.start}`} className="wa__pre">{block.parts}</pre> : <blockquote key={`b${block.start}`} className="wa__blockquote">{block.parts}</blockquote>); block = null }
+    out.push(<span key={`s${i}`} style={{ whiteSpace: 'pre-wrap' }}>{node}</span>)
+  }
+  if (block) out.push(block.kind === 'pre' ? <pre key={`b${block.start}`} className="wa__pre">{block.parts}</pre> : <blockquote key={`b${block.start}`} className="wa__blockquote">{block.parts}</blockquote>)
+  return <>{out}</>
+}
+
+/** A message's words, formatted as its service formats them. */
+export function Words({ text, entities, mentions, nameFor, service }: { text: string; entities?: Entity[] | null; mentions?: string[] | null; nameFor?: (id: string) => string | null; service?: string }) {
+  if (entities?.length) return <TelegramWords text={text} entities={entities} name={nameFor} />
+  const mention = mentions?.length ? (digits: string) => { const id = mentions.find((m) => m.split('@')[0] === digits); return id ? nameFor?.(id) ?? `+${digits}` : null } : undefined
+  if (service === 'whatsapp' || service === undefined) return <WhatsAppWords text={text} mention={mention} />
+  return <>{linked(text, 'w', mention)}</>
+}

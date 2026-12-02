@@ -1,5 +1,6 @@
 //! What the core asks of the helper, one line each, answered by `{"event":"answer","n":…}` with what came of it
-//! (`error` when it did not work). Each order runs on its own, so a long download keeps nothing else waiting.
+//! (`error` when it did not work). Each order runs on its own, so a long download keeps nothing else waiting. A
+//! file is decrypted into its place as it downloads, so the core can serve it as it comes (`linked/stream.rs`).
 
 use std::sync::Arc;
 
@@ -51,64 +52,107 @@ async fn send(client: &Client, v: &Value) -> Result<Value, String> {
     let to = jid(v, "chat")?;
     let words = text(v, "text");
     let quote = if v["quote"].is_object() { quote_context(client, &v["quote"]) } else { None };
-    let message = match v["file"].as_object() {
-        None => match quote.clone() {
-            Some(ctx) => wa::Message::text_with_context(words.as_str(), *ctx),
-            None => wa::Message::text(words.as_str()),
-        },
-        Some(f) => {
-            let path = f.get("path").and_then(Value::as_str).ok_or("no file")?;
-            let data = std::fs::read(path).map_err(|e| format!("the file could not be read ({e})"))?;
-            let mime = f.get("mime").and_then(Value::as_str).map(str::to_string);
-            let kind = f.get("kind").and_then(Value::as_str).unwrap_or("document");
-            let caption = (!words.is_empty()).then(|| words.clone());
-            let thumb = f.get("thumb").and_then(Value::as_str).and_then(unb64);
-            let seconds = f.get("seconds").and_then(Value::as_u64).map(|s| s as u32);
-            let media_type = match kind {
-                "image" => MediaType::Image,
-                "video" | "gif" => MediaType::Video,
-                "voice" | "audio" => MediaType::Audio,
-                _ => MediaType::Document,
-            };
-            let upload = client.upload(data, media_type, UploadOptions::default()).await.map_err(|e| format!("it could not be uploaded ({e})"))?;
-            let mut m = match kind {
-                "image" => whatsapp_rust::media::image_message(upload, ImageOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, context_info: quote.clone() }),
-                "video" | "gif" => whatsapp_rust::media::video_message(
-                    upload,
-                    VideoOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, duration_seconds: seconds, gif_playback: Some(kind == "gif"), context_info: quote.clone() },
-                ),
-                "voice" | "audio" => whatsapp_rust::media::audio_message(
-                    upload,
-                    AudioOptions {
-                        mimetype: mime,
-                        duration_seconds: seconds,
-                        ptt: Some(kind == "voice"),
-                        waveform: f.get("waveform").and_then(Value::as_str).and_then(unb64),
-                        context_info: quote.clone(),
+    if let Some(p) = v["poll"].as_object() {
+        return send_poll(client, &to, p).await;
+    }
+    let message = if let Some(again) = v["copy"]["raw"].as_str() {
+        // What another message carries (a sticker, a GIF), sent again from the same file, as WhatsApp's own apps do.
+        let old = unraw(again).ok_or("that message could not be read")?;
+        let mut m = wa::Message::default();
+        let base = old.get_base_message();
+        if let Some(st) = base.sticker_message.as_option() {
+            let mut st = st.clone();
+            st.context_info = quote.clone().map(|c| buffa::MessageField::some(*c)).unwrap_or_default();
+            m.sticker_message = buffa::MessageField::some(st);
+        } else if let Some(vid) = base.video_message.as_option() {
+            let mut vid = vid.clone();
+            vid.caption = (!words.is_empty()).then(|| words.clone());
+            vid.context_info = quote.clone().map(|c| buffa::MessageField::some(*c)).unwrap_or_default();
+            m.video_message = buffa::MessageField::some(vid);
+        } else {
+            return Err("only a sticker or a GIF is sent again this way".into());
+        }
+        m
+    } else {
+        match v["file"].as_object() {
+            None => match quote.clone() {
+                Some(ctx) => wa::Message::text_with_context(words.as_str(), *ctx),
+                None => wa::Message::text(words.as_str()),
+            },
+            Some(f) => {
+                let path = f.get("path").and_then(Value::as_str).ok_or("no file")?;
+                let data = std::fs::read(path).map_err(|e| format!("the file could not be read ({e})"))?;
+                let mime = f.get("mime").and_then(Value::as_str).map(str::to_string);
+                let kind = f.get("kind").and_then(Value::as_str).unwrap_or("document");
+                let caption = (!words.is_empty()).then(|| words.clone());
+                let thumb = f.get("thumb").and_then(Value::as_str).and_then(unb64);
+                let seconds = f.get("seconds").and_then(Value::as_u64).map(|s| s as u32);
+                let media_type = match kind {
+                    "sticker" => MediaType::Sticker,
+                    "image" => MediaType::Image,
+                    "video" | "gif" => MediaType::Video,
+                    "voice" | "audio" => MediaType::Audio,
+                    _ => MediaType::Document,
+                };
+                let upload = client.upload(data, media_type, UploadOptions::default()).await.map_err(|e| format!("it could not be uploaded ({e})"))?;
+                let mut m = match kind {
+                    // A sticker made in the window: a WebP of 512 by 512.
+                    "sticker" => wa::Message {
+                        sticker_message: buffa::MessageField::some(wa::message::StickerMessage {
+                            url: Some(upload.url),
+                            direct_path: Some(upload.direct_path),
+                            media_key: Some(upload.media_key.to_vec()),
+                            file_sha256: Some(upload.file_sha256.to_vec()),
+                            file_enc_sha256: Some(upload.file_enc_sha256.to_vec()),
+                            file_length: Some(upload.file_length),
+                            media_key_timestamp: Some(upload.media_key_timestamp),
+                            mimetype: Some("image/webp".into()),
+                            width: Some(512),
+                            height: Some(512),
+                            is_animated: Some(false),
+                            context_info: quote.clone().map(|c| buffa::MessageField::some(*c)).unwrap_or_default(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
                     },
-                ),
-                _ => whatsapp_rust::media::document_message(
-                    upload,
-                    DocumentOptions {
-                        mimetype: mime,
-                        file_name: f.get("name").and_then(Value::as_str).map(str::to_string),
-                        title: f.get("name").and_then(Value::as_str).map(str::to_string),
-                        caption,
-                        page_count: None,
-                        jpeg_thumbnail: thumb,
-                        context_info: quote.clone(),
-                    },
-                ),
-            };
-            if let Some(i) = m.image_message.as_option_mut() {
-                i.width = f.get("width").and_then(Value::as_u64).map(|w| w as u32);
-                i.height = f.get("height").and_then(Value::as_u64).map(|h| h as u32);
+                    "image" => whatsapp_rust::media::image_message(upload, ImageOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, context_info: quote.clone() }),
+                    "video" | "gif" => whatsapp_rust::media::video_message(
+                        upload,
+                        VideoOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, duration_seconds: seconds, gif_playback: Some(kind == "gif"), context_info: quote.clone() },
+                    ),
+                    "voice" | "audio" => whatsapp_rust::media::audio_message(
+                        upload,
+                        AudioOptions {
+                            mimetype: mime,
+                            duration_seconds: seconds,
+                            ptt: Some(kind == "voice"),
+                            waveform: f.get("waveform").and_then(Value::as_str).and_then(unb64),
+                            context_info: quote.clone(),
+                        },
+                    ),
+                    _ => whatsapp_rust::media::document_message(
+                        upload,
+                        DocumentOptions {
+                            mimetype: mime,
+                            file_name: f.get("name").and_then(Value::as_str).map(str::to_string),
+                            title: f.get("name").and_then(Value::as_str).map(str::to_string),
+                            caption,
+                            page_count: None,
+                            jpeg_thumbnail: thumb,
+                            context_info: quote.clone(),
+                        },
+                    ),
+                };
+                if let Some(i) = m.image_message.as_option_mut() {
+                    i.width = f.get("width").and_then(Value::as_u64).map(|w| w as u32);
+                    i.height = f.get("height").and_then(Value::as_u64).map(|h| h as u32);
+                }
+                if let Some(i) = m.video_message.as_option_mut() {
+                    i.width = f.get("width").and_then(Value::as_u64).map(|w| w as u32);
+                    i.height = f.get("height").and_then(Value::as_u64).map(|h| h as u32);
+                }
+                m
             }
-            if let Some(i) = m.video_message.as_option_mut() {
-                i.width = f.get("width").and_then(Value::as_u64).map(|w| w as u32);
-                i.height = f.get("height").and_then(Value::as_u64).map(|h| h as u32);
-            }
-            m
         }
     };
     let described = describe(&message);
@@ -140,8 +184,13 @@ async fn download(client: &Client, v: &Value) -> Result<Value, String> {
         return Err("this message carries no file".into());
     };
     let mut params = params.ok_or("WhatsApp gave no way to fetch this file")?;
-    let bytes = match client.download_from_params(&params).await {
-        Ok(b) => b,
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // Decrypted into its place as it downloads: the core serves it as it comes.
+    let open = || std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path).map_err(|e| format!("it could not be kept ({e})"));
+    let size = match client.download_from_params_to_writer(&params, open()?).await {
+        Ok(f) => f.metadata().map(|m| m.len()).unwrap_or(0),
         Err(first) => {
             // Gone from WhatsApp's servers: the phone is asked to put it back, and it is fetched again.
             let chat = jid(v, "chat")?;
@@ -152,18 +201,15 @@ async fn download(client: &Client, v: &Value) -> Result<Value, String> {
             match client.media_reupload().request(&req).await {
                 Ok(whatsapp_rust::MediaRetryResult::Success { direct_path }) => {
                     params.direct_path = direct_path;
-                    client.download_from_params(&params).await.map_err(|e| format!("it could not be fetched even after the phone put it back ({e})"))?
+                    let f = client.download_from_params_to_writer(&params, open()?).await.map_err(|e| format!("it could not be fetched even after the phone put it back ({e})"))?;
+                    f.metadata().map(|m| m.len()).unwrap_or(0)
                 }
                 Ok(_) => return Err("WhatsApp no longer has this file, and the phone could not put it back (it may have been deleted there).".into()),
                 Err(e) => return Err(format!("it could not be fetched ({first}), and the phone did not put it back ({e})")),
             }
         }
     };
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    std::fs::write(&path, &bytes).map_err(|e| format!("it could not be kept ({e})"))?;
-    Ok(json!({ "size": bytes.len() }))
+    Ok(json!({ "size": size }))
 }
 
 fn params_of(direct_path: Option<String>, key: &Option<Vec<u8>>, sha: &Option<Vec<u8>>, enc: &Option<Vec<u8>>, length: Option<u64>, kind: MediaType) -> Option<DownloadParams> {
@@ -198,12 +244,166 @@ async fn info(client: &Client, v: &Value) -> Result<Value, String> {
     Ok(json!({ "about": u.and_then(|u| u.status.clone()), "business": u.is_some_and(|u| u.is_business), "phone": who.is_pn().then(|| format!("+{}", who.user)) }))
 }
 
+/// A poll, sent: its question and answers, one answer or several to pick; kept with its secret, to count votes.
+async fn send_poll(client: &Client, to: &Jid, p: &serde_json::Map<String, Value>) -> Result<Value, String> {
+    let question = p.get("question").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let options: Vec<String> = p.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
+    if question.is_empty() || options.len() < 2 {
+        return Err("a poll needs a question and two answers at least".into());
+    }
+    let count = if p.get("multiple") == Some(&Value::Bool(true)) { 0 } else { 1 };
+    let (sent, secret) = client.polls().create(to.clone(), &question, &options, count).await.map_err(|e| e.to_string())?;
+    // The poll as it was sent, to be counted later: its question, its answers and its secret.
+    let poll = wa::message::PollCreationMessage {
+        name: Some(question.clone()),
+        options: options.iter().map(|o| wa::message::poll_creation_message::Option { option_name: Some(o.clone()), ..Default::default() }).collect(),
+        selectable_options_count: Some(count),
+        ..Default::default()
+    };
+    let mut message = if count == 1 {
+        wa::Message { poll_creation_message_v3: buffa::MessageField::some(poll), ..Default::default() }
+    } else {
+        wa::Message { poll_creation_message: buffa::MessageField::some(poll), ..Default::default() }
+    };
+    message.message_context_info = buffa::MessageField::some(wa::MessageContextInfo { message_secret: Some(secret), ..Default::default() });
+    let mut line = json!({ "chat": to.to_string(), "id": sent.message_id.to_string(), "from_id": client.pn().map(|p| p.to_string()).unwrap_or_default(), "from_name": client.push_name(), "mine": true, "at": now_ms(), "state": "sent" });
+    for (k, val) in describe(&message).as_object().into_iter().flatten() {
+        line[k] = val.clone();
+    }
+    Ok(json!({ "line": line }))
+}
+
+/// The secret, the answers and who made a poll, from the poll the core kept.
+fn poll_of(v: &Value) -> Result<(Vec<u8>, Vec<String>, String, Jid), String> {
+    let poll = unraw(v["raw"].as_str().unwrap_or_default()).ok_or("the poll could not be read")?;
+    let secret = poll.message_context_info.as_option().and_then(|c| c.message_secret.clone()).ok_or("this poll's key was not kept: vote on the phone")?;
+    let base = poll.get_base_message();
+    let p = base.poll_creation_message.as_option().or(base.poll_creation_message_v2.as_option()).or(base.poll_creation_message_v3.as_option()).ok_or("this is not a poll")?;
+    let options: Vec<String> = p.options.iter().filter_map(|o| o.option_name.clone()).collect();
+    let creator = jid(v, "creator")?;
+    Ok((secret, options, text(v, "id"), creator))
+}
+
+/// Who voted for what in a poll: each vote the core kept, decrypted with the poll's secret; a later vote by the
+/// same person replaces their earlier one.
+async fn tally(client: &Client, v: &Value) -> Result<Value, String> {
+    let (secret, options, id, creator) = poll_of(v)?;
+    let votes: Vec<(Jid, Vec<u8>, Vec<u8>)> = v["votes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| Some((x["voter"].as_str()?.parse::<Jid>().ok()?, crate::describe::unb64(x["payload"].as_str()?)?, crate::describe::unb64(x["iv"].as_str()?)?)))
+        .collect();
+    let ciphers: Vec<(&Jid, whatsapp_rust::wacore::poll::PollVoteCiphertext<'_>)> =
+        votes.iter().map(|(j, p, i)| (j, whatsapp_rust::wacore::poll::PollVoteCiphertext { enc_payload: p, enc_iv: i })).collect();
+    let results = client.polls().aggregate_votes(&options, &ciphers, &secret, &id, &creator).await.map_err(|e| e.to_string())?;
+    let answers: Vec<Value> = results.iter().map(|r| json!({ "text": r.name, "voters": r.voters.len(), "by": r.voters })).collect();
+    Ok(json!({ "answers": answers }))
+}
+
+/// A message's sender, as WhatsApp names one in a group's message key: none for the person's own or a direct chat.
+fn participant(v: &Value) -> Option<Jid> {
+    (text(v, "chat").ends_with("@g.us") && v["mine"] != true).then(|| jid(v, "from_id").ok()).flatten()
+}
+
 pub async fn handle(client: Arc<Client>, v: Value) {
     let n = v["n"].clone();
     let went: Result<Value, String> = match v["do"].as_str().unwrap_or_default() {
         "send" => send(&client, &v).await,
         "download" => download(&client, &v).await,
         "picture" => picture(&client, &v).await,
+        "tally" => tally(&client, &v).await,
+        "vote" => match poll_of(&v) {
+            Ok((secret, _, id, creator)) => {
+                let chosen: Vec<String> = v["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                match jid(&v, "chat") {
+                    Ok(chat) => client.polls().vote(chat, &id, &creator, &secret, &chosen).await.map(|_| json!({})).map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        },
+        // Sent on as WhatsApp's apps forward: marked forwarded, from the same file, to each chat chosen.
+        "forward" => match unraw(v["raw"].as_str().unwrap_or_default()) {
+            Some(message) => {
+                let mut lines = Vec::new();
+                let mut problem = None;
+                for to in v["to"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    let Ok(to) = to.parse::<Jid>() else { continue };
+                    match client.forward_message(to.clone(), &message).await {
+                        Ok(sent) => {
+                            let mut line = json!({ "chat": to.to_string(), "id": sent.message_id.to_string(), "from_id": client.pn().map(|p| p.to_string()).unwrap_or_default(), "from_name": client.push_name(), "mine": true, "at": now_ms(), "state": "sent" });
+                            for (k, val) in describe(&message).as_object().into_iter().flatten() {
+                                line[k] = val.clone();
+                            }
+                            line["forwarded"] = json!(true);
+                            line.as_object_mut().map(|o| o.remove("quote"));
+                            lines.push(line);
+                        }
+                        Err(e) => problem = Some(e.to_string()),
+                    }
+                }
+                if lines.is_empty() { Err(problem.unwrap_or_else(|| "no chat to forward to".into())) } else { Ok(json!({ "lines": lines })) }
+            }
+            None => Err("the message could not be read".into()),
+        },
+        "pin" => match jid(&v, "chat") {
+            Ok(chat) => {
+                let went = if v["pinned"] == false { client.unpin_message(chat, key(&v)).await } else { client.pin_message(chat, key(&v), whatsapp_rust::send::PinDuration::Days7).await };
+                went.map(|_| json!({})).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e),
+        },
+        "star" => match jid(&v, "chat") {
+            Ok(chat) => {
+                let (who, id, mine) = (participant(&v), text(&v, "id"), v["mine"] == true);
+                let a = client.chat_actions();
+                let went = if v["starred"] == false { a.unstar_message(&chat, who.as_ref(), &id, mine).await } else { a.star_message(&chat, who.as_ref(), &id, mine).await };
+                went.map(|_| json!({})).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e),
+        },
+        "delete_for_me" => match jid(&v, "chat") {
+            Ok(chat) => client
+                .chat_actions()
+                .delete_message_for_me(&chat, participant(&v).as_ref(), &text(&v, "id"), v["mine"] == true, true, v["at"].as_i64().map(|t| t / 1000))
+                .await
+                .map(|_| json!({}))
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        },
+        "clear" => match jid(&v, "chat") {
+            Ok(chat) => {
+                let a = client.chat_actions();
+                let went = if v["delete"] == true { a.delete_chat(&chat, true, None).await } else { a.clear_chat(&chat, false, true, None).await };
+                went.map(|_| json!({})).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e),
+        },
+        "block" => match jid(&v, "id") {
+            Ok(who) => {
+                let b = client.blocking();
+                let went = if v["blocked"] == false { b.unblock(&who).await } else { b.block(&who).await };
+                went.map(|_| json!({})).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e),
+        },
+        // Whether someone is online, told as it changes, for a chat the person opened.
+        "presence" => match jid(&v, "id") {
+            Ok(who) => client.presence().subscribe(who).await.map(|_| json!({})).map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        },
+        // A number, to start a chat with: whether it is on WhatsApp, and by which id.
+        "check" => {
+            let number: String = text(&v, "phone").chars().filter(char::is_ascii_digit).collect();
+            match client.contacts().is_on_whatsapp(&[Jid::pn(number.clone())]).await {
+                Ok(found) => match found.into_iter().find(|r| r.is_registered) {
+                    Some(r) => Ok(json!({ "id": r.pn_jid.unwrap_or(r.jid).to_string(), "business": r.is_business })),
+                    None => Err(format!("+{number} is not on WhatsApp")),
+                },
+                Err(e) => Err(e.to_string()),
+            }
+        }
         "info" => info(&client, &v).await,
         "react" => match jid(&v, "chat") {
             Ok(chat) => client.send_reaction(chat, key(&v), &text(&v, "emoji")).await.map(|_| json!({})).map_err(|e| e.to_string()),
@@ -270,6 +470,9 @@ pub async fn handle(client: Arc<Client>, v: Value) {
                 }
                 if let Some(m) = v["muted"].as_bool() {
                     went = went.and(if m { a.mute_chat(&chat).await } else { a.unmute_chat(&chat).await });
+                }
+                if let Some(m) = v["marked"].as_bool() {
+                    went = went.and(a.mark_chat_as_read(&chat, !m, None).await);
                 }
                 went.map(|_| json!({})).map_err(|e| e.to_string())
             }

@@ -101,6 +101,14 @@ pub struct Chat {
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub members: Option<serde_json::Value>,
+    /// Marked unread by the person, as the services' apps let one do.
+    #[serde(default)]
+    pub marked: bool,
+    /// What the service says of the chat beside its name: `{ bot, contact, own (the person's own, Telegram's Saved
+    /// Messages), blocked, verified }`.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub extra: Option<serde_json::Value>,
 }
 
 /// One message of a chat.
@@ -140,6 +148,18 @@ pub struct Line {
     /// How far the person's own got: `sent`, `delivered`, `read`, `played`.
     #[serde(default)]
     pub state: Option<String>,
+    /// What it holds beside its words and its file (DECISIONS G30): `{ entities: [{ kind, offset, length, url,
+    /// id }] (its formatting, in UTF-16 units), buttons: [[{ text, kind, url, data }]] (a bot's), keyboard (a bot's
+    /// reply keyboard), link: { url, site, title, description, thumb, photo } (its link's preview), album (the id
+    /// of the album it is in), service (it says what happened: someone joined, a name changed), views, via (the
+    /// bot it came through), mentions: [ids] }`.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub extra: Option<serde_json::Value>,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default)]
+    pub pinned: bool,
     /// The service's own message, encoded: kept, never given to the window.
     #[serde(skip)]
     pub raw: Option<String>,
@@ -163,6 +183,9 @@ pub struct NewChat {
     pub muted_until: Option<i64>,
     pub about: Option<String>,
     pub members: Option<serde_json::Value>,
+    pub marked: Option<bool>,
+    /// Replaces what was kept, when the service says it.
+    pub extra: Option<serde_json::Value>,
 }
 
 /// What stands for a name the service did not give: nothing, "A conversation", "someone", or the id's number.
@@ -293,6 +316,47 @@ pub enum Heard {
     DeletedAnywhere {
         ids: Vec<String>,
     },
+    /// What a message carries or holds changed (a poll's votes, a bot's buttons, a link's preview).
+    Changed {
+        chat: String,
+        id: String,
+        media: Option<serde_json::Value>,
+        extra: Option<serde_json::Value>,
+    },
+    /// Messages pinned in a chat, or no longer.
+    Pinned {
+        chat: String,
+        ids: Vec<String>,
+        pinned: bool,
+    },
+    /// The person starred a message, here or on another device, or no longer.
+    Starred {
+        chat: String,
+        id: String,
+        starred: bool,
+    },
+    /// A message deleted for the person only, here or on another of their devices.
+    Gone4Me {
+        chat: String,
+        id: String,
+    },
+    /// A chat's messages cleared, or the chat deleted, by the person.
+    Cleared {
+        chat: String,
+        delete: bool,
+    },
+    /// A vote in a WhatsApp poll, encrypted: kept with the poll, then counted (`more.rs`, `tally`).
+    PollVote {
+        chat: String,
+        poll: String,
+        vote: serde_json::Value,
+    },
+    /// Someone is online now, or was last at this time (milliseconds), or does not say. Not kept: told.
+    Presence {
+        who: String,
+        online: bool,
+        last_seen: Option<i64>,
+    },
 }
 
 /// What the window asks of a running connection.
@@ -315,6 +379,12 @@ pub enum Order {
     Ask {
         what: serde_json::Value,
         done: oneshot::Sender<Result<serde_json::Value>>,
+    },
+    /// A message's file from a byte on, as it comes (`{ chat, id, from }`): Telegram's, chunk by chunk, until the
+    /// one who asked stops wanting it.
+    Fetch {
+        what: serde_json::Value,
+        chunks: mpsc::Sender<Result<Vec<u8>>>,
     },
 }
 
@@ -348,6 +418,10 @@ pub struct Linked {
     /// Where a helper keeps what it must (WhatsApp's keys, `linked/<id>/`).
     home: PathBuf,
     running: Mutex<Running>,
+    /// Who is online, or when they last were, as the services last said: `(account, who)`.
+    presence: Mutex<HashMap<(String, String), serde_json::Value>>,
+    /// Files fetched as they are watched (`linked/stream.rs`).
+    pub(crate) fetching: Mutex<HashMap<String, Arc<stream::Growing>>>,
     /// Where each service is: a test points them at stand-ins.
     pub(crate) discord_at: String,
     pub(crate) discord_gateway: String,
@@ -367,6 +441,8 @@ impl Linked {
             events,
             home,
             running: Mutex::default(),
+            presence: Mutex::default(),
+            fetching: Mutex::default(),
             discord_at: crate::bots::discord::API.into(),
             discord_gateway: discord::GATEWAY.into(),
             telegram: telegram::Way::Real,
@@ -376,8 +452,8 @@ impl Linked {
         #[cfg(debug_assertions)]
         if std::env::var("DEMIDO_DEV_LINKED").as_deref() == Ok("stand-in") {
             tracing::warn!("Development build: Telegram and WhatsApp are stand-ins (code 12345, password heron).");
-            me.telegram = telegram::Way::StandIn(Arc::new(telegram::StandIn { code: "12345".into(), password: Some("heron".into()), ..telegram::StandIn::default() }));
-            me.whatsapp = whatsapp::Way::StandIn(Arc::default());
+            me.telegram = telegram::Way::StandIn(Arc::new(telegram::StandIn { code: "12345".into(), password: Some("heron".into()), rich: true, ..telegram::StandIn::default() }));
+            me.whatsapp = whatsapp::Way::StandIn(Arc::new(whatsapp::StandIn { rich: true, ..whatsapp::StandIn::default() }));
         }
         me
     }
@@ -566,7 +642,7 @@ impl Linked {
         self.get(id)?;
         self.db.with(|c| {
             c.prepare(
-                "SELECT account, id, name, kind, place, last_at, last_text, unread, pinned, archived, muted_until, about, members FROM linked_chats WHERE account = ?1
+                "SELECT account, id, name, kind, place, last_at, last_text, unread, pinned, archived, muted_until, about, members, marked, extra FROM linked_chats WHERE account = ?1
                  ORDER BY pinned DESC, last_at IS NULL, last_at DESC, place, name COLLATE NOCASE",
             )?
             .query_map([id], |r| {
@@ -585,6 +661,8 @@ impl Linked {
                     muted_until: r.get(10)?,
                     about: r.get(11)?,
                     members: members.and_then(|m| serde_json::from_str(&m).ok()),
+                    marked: r.get::<_, i64>(13)? != 0,
+                    extra: r.get::<_, Option<String>>(14)?.and_then(|m| serde_json::from_str(&m).ok()),
                 })
             })?
             .collect()
@@ -671,20 +749,39 @@ impl Linked {
         };
         let old = placeholder_sql("linked_chats.name", "linked_chats.id");
         let members = chat.members.as_ref().map(|m| m.to_string());
+        let extra = chat.extra.as_ref().map(|m| m.to_string());
         self.db.with(|c| {
             c.execute(
                 &format!(
-                    "INSERT INTO linked_chats (account, id, name, kind, place, unread, pinned, archived, muted_until, about, members)
-                     VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), COALESCE(?9, 0), COALESCE(?10, 0), COALESCE(?11, 0), ?12, ?13)
+                    "INSERT INTO linked_chats (account, id, name, kind, place, unread, pinned, archived, muted_until, about, members, marked, extra)
+                     VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), COALESCE(?9, 0), COALESCE(?10, 0), COALESCE(?11, 0), ?12, ?13, COALESCE(?15, 0), ?16)
                      ON CONFLICT (account, id) DO UPDATE SET
                         name = CASE WHEN ?7 THEN linked_chats.name WHEN ?8 AND NOT {old} THEN linked_chats.name ELSE excluded.name END,
                         kind = CASE WHEN ?14 THEN excluded.kind ELSE linked_chats.kind END,
                         place = COALESCE(excluded.place, linked_chats.place), unread = COALESCE(?6, linked_chats.unread),
                         pinned = COALESCE(?9, linked_chats.pinned), archived = COALESCE(?10, linked_chats.archived),
                         muted_until = COALESCE(?11, linked_chats.muted_until), about = COALESCE(?12, linked_chats.about),
-                        members = COALESCE(?13, linked_chats.members)"
+                        members = COALESCE(?13, linked_chats.members), marked = COALESCE(?15, linked_chats.marked),
+                        extra = COALESCE(?16, linked_chats.extra)"
                 ),
-                rusqlite::params![id, chat.id, name, kind, chat.place, chat.unread, placeholder, chat.weak, chat.pinned, chat.archived, chat.muted_until, chat.about, members, !chat.kind.is_empty()],
+                rusqlite::params![
+                    id,
+                    chat.id,
+                    name,
+                    kind,
+                    chat.place,
+                    chat.unread,
+                    placeholder,
+                    chat.weak,
+                    chat.pinned,
+                    chat.archived,
+                    chat.muted_until,
+                    chat.about,
+                    members,
+                    !chat.kind.is_empty(),
+                    chat.marked,
+                    extra
+                ],
             )
         })?;
         Ok(())
@@ -711,15 +808,21 @@ impl Linked {
         Ok(())
     }
 
+    /// Whether someone is online, or when they last were, as the service last said.
+    pub fn presence(&self, id: &str, who: &str) -> Option<serde_json::Value> {
+        self.presence.lock().unwrap_or_else(|e| e.into_inner()).get(&(id.to_string(), who.to_string())).cloned()
+    }
+
     /// Keeps a message; one kept already gets what was missing (a history's copy of one seen live, the
     /// service's answer to one sent), and is not counted again.
     fn keep_line(&self, id: &str, line: &Line) -> Result<bool> {
         let (media, quote) = (line.media.as_ref().map(|m| m.to_string()), line.quote.as_ref().map(|q| q.to_string()));
+        let extra = line.extra.as_ref().filter(|e| e.as_object().is_some_and(|o| !o.is_empty())).map(|e| e.to_string());
         let reactions = serde_json::to_string(&line.reactions).unwrap_or_else(|_| "[]".into());
         let new = self.db.with(|c| {
             c.execute(
-                "INSERT OR IGNORE INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at, media, raw, quote, reactions, edited, deleted, forwarded, state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                "INSERT OR IGNORE INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at, media, raw, quote, reactions, edited, deleted, forwarded, state, extra, pinned)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 rusqlite::params![
                     id,
                     line.chat,
@@ -736,17 +839,22 @@ impl Linked {
                     line.edited as i64,
                     line.deleted as i64,
                     line.forwarded as i64,
-                    line.state
+                    line.state,
+                    extra,
+                    line.pinned as i64
                 ],
             )
         })? > 0;
         if !new {
+            // What the service says now of what a message carries and holds is newer than what was kept (a
+            // thumbnail, a poll's votes, a preview); what it does not say stays.
             self.db.with(|c| {
                 c.execute(
-                    "UPDATE linked_messages SET media = COALESCE(media, ?4), raw = COALESCE(raw, ?5), quote = COALESCE(quote, ?6),
-                        reactions = CASE WHEN reactions = '[]' THEN ?7 ELSE reactions END, state = COALESCE(?8, state)
+                    "UPDATE linked_messages SET media = CASE WHEN deleted = 1 THEN media ELSE COALESCE(?4, media) END, raw = COALESCE(raw, ?5),
+                        quote = COALESCE(quote, ?6), reactions = CASE WHEN reactions = '[]' THEN ?7 ELSE reactions END, state = COALESCE(?8, state),
+                        extra = COALESCE(?9, extra)
                      WHERE account = ?1 AND chat = ?2 AND id = ?3",
-                    rusqlite::params![id, line.chat, line.id, media, line.raw, quote, reactions, line.state],
+                    rusqlite::params![id, line.chat, line.id, media, line.raw, quote, reactions, line.state, extra],
                 )
             })?;
         }
@@ -870,6 +978,67 @@ impl Linked {
                     }
                 }
             }
+            Heard::Changed { chat, id: msg, media, extra } => {
+                self.db.with(|c| {
+                    c.execute(
+                        "UPDATE linked_messages SET media = CASE WHEN ?4 IS NULL THEN media WHEN media IS NULL THEN ?4 ELSE json_patch(media, ?4) END,
+                            extra = CASE WHEN ?5 IS NULL THEN extra WHEN extra IS NULL THEN ?5 ELSE json_patch(extra, ?5) END WHERE account = ?1 AND chat = ?2 AND id = ?3",
+                        rusqlite::params![id, chat, msg, media.map(|m| m.to_string()), extra.map(|e| e.to_string())],
+                    )
+                })?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
+            }
+            Heard::Pinned { chat, ids, pinned } => {
+                self.db.with(|c| {
+                    for msg in &ids {
+                        c.execute("UPDATE linked_messages SET pinned = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, pinned as i64])?;
+                    }
+                    Ok(())
+                })?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": ids.first() }));
+            }
+            Heard::Starred { chat, id: msg, starred } => {
+                self.db.with(|c| c.execute("UPDATE linked_messages SET starred = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, starred as i64]))?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
+            }
+            Heard::Gone4Me { chat, id: msg } => {
+                self.db.with(|c| c.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, &msg]))?;
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
+            }
+            Heard::Cleared { chat, delete } => {
+                self.db.with(|c| {
+                    c.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2", [id, &chat])?;
+                    if delete {
+                        c.execute("DELETE FROM linked_chats WHERE account = ?1 AND id = ?2", [id, &chat])?;
+                    } else {
+                        c.execute("UPDATE linked_chats SET last_text = '', unread = 0 WHERE account = ?1 AND id = ?2", [id, &chat])?;
+                    }
+                    Ok(())
+                })?;
+                self.events.tell("linked.chats", Some(id), json!({}));
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": "all" }));
+            }
+            Heard::PollVote { chat, poll, vote } => {
+                // The newest vote of each voter is kept; counting them is the helper's (it has the keys).
+                self.db.with(|c| {
+                    let media: Option<String> = c.query_row("SELECT media FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, &poll], |r| r.get(0)).ok().flatten();
+                    let Some(mut media) = media.and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok()) else { return Ok(0) };
+                    let voter = vote["voter"].as_str().unwrap_or_default().to_string();
+                    let older = media["votes"][&voter]["at"].as_i64().unwrap_or(0);
+                    if vote["at"].as_i64().unwrap_or(0) >= older {
+                        if !media["votes"].is_object() {
+                            media["votes"] = json!({});
+                        }
+                        media["votes"][&voter] = vote;
+                    }
+                    c.execute("UPDATE linked_messages SET media = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, poll, media.to_string()])
+                })?;
+            }
+            Heard::Presence { who, online, last_seen } => {
+                let said = json!({ "who": who, "online": online, "last_seen": last_seen });
+                self.presence.lock().unwrap_or_else(|e| e.into_inner()).insert((id.to_string(), who), said.clone());
+                self.events.tell("linked.presence", Some(id), said);
+            }
             Heard::ReadElsewhere { chat } => {
                 self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, &chat]))?;
                 self.events.tell("linked.chats", Some(id), json!({}));
@@ -952,7 +1121,7 @@ impl Linked {
                 } else {
                     tokio::spawn(self.whatsapp.clone().run(self.folder(id), phone, tx, from_window))
                 };
-                if let Some(why) = self.pass_orders(id, inbox, to, &mut rx).await {
+                if let Some(why) = Self::pass_orders(self, id, inbox, to, &mut rx).await {
                     task.abort();
                     return Err(Error::Invalid(why));
                 }
@@ -972,6 +1141,7 @@ impl Linked {
                     Some(Order::Send { done, .. }) => { let _ = done.send(Err(Error::Other("sent by REST".into()))); }
                     Some(Order::History { done, .. }) => { let _ = done.send(Err(Error::Other("read by REST".into()))); }
                     Some(Order::Ask { done, .. }) => { let _ = done.send(Err(Error::Invalid("Not done for Discord yet.".into()))); }
+                    Some(Order::Fetch { chunks, .. }) => { let _ = chunks.send(Err(Error::Invalid("Not done for Discord yet.".into()))).await; }
                     None => break,
                 },
             }
@@ -981,12 +1151,19 @@ impl Linked {
 
     /// Keeps what a connection hears, and passes the window's orders on to it, until it ends (`None`: look at how
     /// it ended) or the service ended the link (why).
-    async fn pass_orders(&self, id: &str, inbox: &mut mpsc::Receiver<Order>, to: mpsc::Sender<Order>, rx: &mut mpsc::Receiver<Heard>) -> Option<String> {
+    async fn pass_orders(me: &Arc<Self>, id: &str, inbox: &mut mpsc::Receiver<Order>, to: mpsc::Sender<Order>, rx: &mut mpsc::Receiver<Heard>) -> Option<String> {
+        let this = me.as_ref();
         loop {
             tokio::select! {
                 heard = rx.recv() => match heard {
-                    Some(Heard::Gone(why)) => { let _ = self.heard(id, Heard::Gone(why.clone())); return Some(why); }
-                    Some(h) => { let _ = self.heard(id, h); }
+                    Some(Heard::Gone(why)) => { let _ = this.heard(id, Heard::Gone(why.clone())); return Some(why); }
+                    // A vote is counted beside the loop: counting asks the helper, whose orders pass through here.
+                    Some(Heard::PollVote { chat, poll, vote }) => {
+                        let _ = this.heard(id, Heard::PollVote { chat: chat.clone(), poll: poll.clone(), vote });
+                        let (me, id) = (me.clone(), id.to_string());
+                        tokio::spawn(async move { let _ = me.tally(&id, &chat, &poll).await; });
+                    }
+                    Some(h) => { let _ = this.heard(id, h); }
                     None => return None,
                 },
                 order = inbox.recv() => match order {
@@ -1012,16 +1189,17 @@ pub fn preview(line: &Line) -> String {
         "voice" => format!("🎤 Voice message{seconds}"),
         "audio" => format!("🎵 Audio{seconds}"),
         "document" => format!("📄 {}", media["name"].as_str().unwrap_or("Document")),
-        "sticker" => "Sticker".to_string(),
+        "sticker" => format!("{} Sticker", media["emoji"].as_str().unwrap_or("")).trim().to_string(),
+        "poll" => format!("📊 {}", media["question"].as_str().unwrap_or("Poll")),
         "location" => "📍 Location".to_string(),
         "contact" => format!("👤 {}", media["name"].as_str().unwrap_or("Contact")),
         _ => String::new(),
     };
-    if line.text.is_empty() || matches!(media["kind"].as_str(), Some("location" | "contact")) { what } else { format!("{what}: {}", line.text) }
+    if line.text.is_empty() || matches!(media["kind"].as_str(), Some("location" | "contact" | "poll")) { what } else { format!("{what}: {}", line.text) }
 }
 
 /// What is read of a kept message, in this order (`line_row`).
-const LINE_COLUMNS: &str = "chat, id, from_id, from_name, mine, text, at, media, file, quote, reactions, edited, deleted, forwarded, state, raw";
+const LINE_COLUMNS: &str = "chat, id, from_id, from_name, mine, text, at, media, file, quote, reactions, edited, deleted, forwarded, state, raw, extra, starred, pinned";
 
 fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
     let json = |i: usize| -> rusqlite::Result<Option<serde_json::Value>> { Ok(r.get::<_, Option<String>>(i)?.and_then(|t| serde_json::from_str(&t).ok())) };
@@ -1042,12 +1220,17 @@ fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
         forwarded: r.get::<_, i64>(13)? != 0,
         state: r.get(14)?,
         raw: r.get(15)?,
+        extra: json(16)?,
+        starred: r.get::<_, i64>(17)? != 0,
+        pinned: r.get::<_, i64>(18)? != 0,
     })
 }
 
+pub mod act;
 pub mod models;
 pub mod more;
 pub mod ogg;
+pub mod stream;
 pub mod tg;
 
 #[cfg(test)]

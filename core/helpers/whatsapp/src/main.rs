@@ -6,10 +6,14 @@
 //! `linked/whatsapp.rs` says what each line is). Its log goes to standard error, which the core keeps in a file.
 //!
 //! What WhatsApp sends is passed on as it comes: chats and their names, messages with what they carry (pictures,
-//! videos, voice messages, files, stickers, places, contacts), replies, reactions, edits and deletions, delivery
-//! and read receipts, typing, pictures changed, chats pinned, archived and muted. What the core asks is done:
-//! sending (words, files, voice messages, replies), fetching a file, a picture, a group's members, reacting,
-//! marking as read, typing, older messages, editing, deleting, and pinning, archiving and muting a chat.
+//! videos, round videos, voice messages, files, stickers, places, contacts, polls) and hold (a link's preview,
+//! mentions), replies, reactions, votes, edits, deletions and pins, delivery and read receipts, typing, presence,
+//! pictures changed, messages starred or deleted for the person, chats pinned, archived, muted, cleared or deleted.
+//! What the core asks is done (`orders.rs`): sending (words, files, voice messages, stickers, polls, replies),
+//! forwarding, fetching a file as it comes, a picture, a group's members, reacting, voting and counting votes,
+//! marking as read or unread, typing, presence, older messages, editing, deleting (for everyone or the person),
+//! pinning and starring messages, pinning, archiving, muting, clearing and deleting chats, blocking, and finding
+//! whether a number is on WhatsApp.
 
 mod describe;
 mod orders;
@@ -145,6 +149,25 @@ fn heard(ctx: &MessageContext) {
         );
         return;
     }
+    // A message pinned in the chat, or no longer.
+    if let Some(p) = base.pin_in_chat_message.as_option() {
+        let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
+        let pinned = p.r#type.map(|t| t as i32) == Some(1);
+        say(json!({ "event": "pinned", "chat": chat, "ids": [target], "pinned": pinned }));
+        return;
+    }
+    // A vote in a poll, encrypted for the poll's own key: the core keeps it with the poll, to be counted.
+    if let Some(p) = base.poll_update_message.as_option() {
+        let poll = p.poll_creation_message_key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
+        if let Some(v) = p.vote.as_option() {
+            say(json!({
+                "event": "poll_vote", "chat": chat, "poll": poll, "voter": s.sender.to_string(), "mine": s.is_from_me,
+                "payload": describe::b64(v.enc_payload.as_deref().unwrap_or_default()), "iv": describe::b64(v.enc_iv.as_deref().unwrap_or_default()),
+                "at": ctx.info.timestamp.timestamp_millis(),
+            }));
+        }
+        return;
+    }
     if let Some(p) = base.protocol_message.as_option() {
         let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
         match p.r#type.map(|t| t as i32) {
@@ -231,6 +254,11 @@ async fn main() {
         EventKind::MuteUpdate,
         EventKind::MarkChatAsReadUpdate,
         EventKind::GroupUpdate,
+        EventKind::Presence,
+        EventKind::StarUpdate,
+        EventKind::DeleteMessageForMeUpdate,
+        EventKind::DeleteChatUpdate,
+        EventKind::ClearChatUpdate,
     ];
     let mut builder = Bot::builder()
         .with_backend(backend)
@@ -341,6 +369,17 @@ async fn main() {
                             say(json!({ "event": "read_elsewhere", "chat": m.jid.to_string() }));
                         }
                     }
+                    // Online, or last seen: for those the person has a chat open with (`presence` subscribes).
+                    Event::Presence(p) => {
+                        let last = p.last_seen.map(|t| t.timestamp_millis());
+                        for id in all_ids(&client, &[p.from.to_non_ad().to_string()]).await {
+                            say(json!({ "event": "presence", "who": id, "online": !p.unavailable, "last_seen": last }));
+                        }
+                    }
+                    Event::StarUpdate(u) => say(json!({ "event": "starred", "chat": u.chat_jid.to_string(), "id": u.message_id, "starred": u.action.starred.unwrap_or(false) })),
+                    Event::DeleteMessageForMeUpdate(u) => say(json!({ "event": "deleted_for_me", "chat": u.chat_jid.to_string(), "id": u.message_id })),
+                    Event::DeleteChatUpdate(u) => say(json!({ "event": "cleared", "chat": u.jid.to_string(), "delete": true })),
+                    Event::ClearChatUpdate(u) => say(json!({ "event": "cleared", "chat": u.jid.to_string(), "delete": false })),
                     Event::GroupUpdate(g) => {
                         if let Ok(meta) = client.groups().get_metadata(&g.group_jid).await {
                             say(json!({ "event": "chat", "id": g.group_jid.to_string(), "name": meta.subject, "kind": "group", "about": meta.description }));

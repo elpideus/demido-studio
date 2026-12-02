@@ -38,6 +38,12 @@ fn media(m: &wa::Message) -> Option<Value> {
         let kind = if v.gif_playback.unwrap_or(false) { "gif" } else { "video" };
         return Some(json!({ "kind": kind, "mime": v.mimetype, "size": v.file_length, "seconds": v.seconds, "width": v.width, "height": v.height, "thumb": some_b64(&v.jpeg_thumbnail) }));
     }
+    // A round video, as WhatsApp records one in a chat.
+    if let Some(v) = m.ptv_message.as_option() {
+        return Some(
+            json!({ "kind": "video", "round": true, "mime": v.mimetype, "size": v.file_length, "seconds": v.seconds, "width": v.width, "height": v.height, "thumb": some_b64(&v.jpeg_thumbnail) }),
+        );
+    }
     if let Some(a) = m.audio_message.as_option() {
         let kind = if a.ptt.unwrap_or(false) { "voice" } else { "audio" };
         return Some(json!({ "kind": kind, "mime": a.mimetype, "size": a.file_length, "seconds": a.seconds, "waveform": some_b64(&a.waveform) }));
@@ -47,7 +53,13 @@ fn media(m: &wa::Message) -> Option<Value> {
         return Some(json!({ "kind": "document", "mime": d.mimetype, "size": d.file_length, "name": name, "pages": d.page_count, "thumb": some_b64(&d.jpeg_thumbnail) }));
     }
     if let Some(s) = m.sticker_message.as_option() {
-        return Some(json!({ "kind": "sticker", "mime": s.mimetype, "size": s.file_length, "width": s.width, "height": s.height, "animated": s.is_animated }));
+        return Some(
+            json!({ "kind": "sticker", "mime": s.mimetype, "size": s.file_length, "width": s.width, "height": s.height, "animated": s.is_animated, "format": "webp", "sha": some_b64(&s.file_sha256) }),
+        );
+    }
+    if let Some(p) = m.poll_creation_message.as_option().or(m.poll_creation_message_v2.as_option()).or(m.poll_creation_message_v3.as_option()) {
+        let answers: Vec<Value> = p.options.iter().filter_map(|o| o.option_name.clone()).map(|o| json!({ "text": o, "voters": 0 })).collect();
+        return Some(json!({ "kind": "poll", "question": p.name, "answers": answers, "multiple": p.selectable_options_count.unwrap_or(0) != 1, "total": 0 }));
     }
     if let Some(l) = m.location_message.as_option() {
         return Some(json!({ "kind": "location", "lat": l.degrees_latitude, "lng": l.degrees_longitude, "name": l.name, "address": l.address }));
@@ -69,10 +81,6 @@ fn words(m: &wa::Message) -> String {
     if let Some(c) = m.get_caption().filter(|c| !c.is_empty()) {
         return c.to_string();
     }
-    if let Some(p) = m.poll_creation_message.as_option().or(m.poll_creation_message_v2.as_option()).or(m.poll_creation_message_v3.as_option()) {
-        let options: Vec<String> = p.options.iter().filter_map(|o| o.option_name.clone()).map(|o| format!("• {o}")).collect();
-        return format!("📊 {}\n{}", p.name.clone().unwrap_or_default(), options.join("\n"));
-    }
     if let Some(l) = m.location_message.as_option() {
         return [l.name.clone(), l.address.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
     }
@@ -89,6 +97,7 @@ fn context(m: &wa::Message) -> Option<&wa::ContextInfo> {
         .and_then(|x| x.context_info.as_option())
         .or_else(|| m.image_message.as_option().and_then(|x| x.context_info.as_option()))
         .or_else(|| m.video_message.as_option().and_then(|x| x.context_info.as_option()))
+        .or_else(|| m.ptv_message.as_option().and_then(|x| x.context_info.as_option()))
         .or_else(|| m.audio_message.as_option().and_then(|x| x.context_info.as_option()))
         .or_else(|| m.document_message.as_option().and_then(|x| x.context_info.as_option()))
         .or_else(|| m.sticker_message.as_option().and_then(|x| x.context_info.as_option()))
@@ -107,6 +116,20 @@ pub fn describe(message: &wa::Message) -> Value {
     }
     if let Some(media) = media(m) {
         out["media"] = media;
+    }
+    // A link's preview, and who is mentioned: what the message holds beside its words.
+    let mut extra = json!({});
+    if let Some(x) = m.extended_text_message.as_option() {
+        let url = x.matched_text.clone().filter(|u| u.starts_with("http"));
+        if let Some(url) = url.filter(|_| x.title.as_deref().is_some_and(|t| !t.is_empty()) || x.description.as_deref().is_some_and(|d| !d.is_empty())) {
+            extra["link"] = json!({ "url": url, "title": x.title, "description": x.description, "thumb": some_b64(&x.jpeg_thumbnail) });
+        }
+    }
+    if let Some(c) = context(m).filter(|c| !c.mentioned_jid.is_empty()) {
+        extra["mentions"] = json!(c.mentioned_jid);
+    }
+    if extra.as_object().is_some_and(|o| !o.is_empty()) {
+        out["extra"] = extra;
     }
     if let Some(c) = context(m)
         && let Some(id) = c.stanza_id.clone().filter(|i| !i.is_empty())

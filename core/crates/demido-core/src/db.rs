@@ -336,6 +336,15 @@ const MIGRATIONS: &[&str] = &[
         asked_at INTEGER NOT NULL,
         PRIMARY KEY (account, who)
      ) STRICT;",
+    // A chat app's messages as its own apps show them (DECISIONS G30): what a message holds beside its words and
+    // its file (its formatting, its buttons, its link's preview, the album it is in, what a service message says,
+    // how many saw it), whether the person starred or pinned it; a chat marked unread by the person, and what the
+    // service says of a chat beside its name (a bot, a contact, the person's own, blocked).
+    "ALTER TABLE linked_messages ADD COLUMN extra TEXT;
+     ALTER TABLE linked_messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_chats ADD COLUMN marked INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_chats ADD COLUMN extra TEXT;",
 ];
 
 pub struct Db {

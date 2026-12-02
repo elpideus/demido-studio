@@ -73,6 +73,8 @@ pub(super) fn line_from(v: &Value) -> Line {
         forwarded: v["forwarded"] == true,
         state: v["state"].as_str().map(str::to_string),
         raw: v["raw"].as_str().map(str::to_string),
+        extra: some("extra"),
+        pinned: v["pinned"] == true,
         ..Line::default()
     }
 }
@@ -111,6 +113,14 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
         "typing" => Some(Heard::Typing { chat: text(v, "chat"), from_id: text(v, "from_id"), state: text(v, "state") }),
         "picture" => Some(Heard::Picture { id: text(v, "id") }),
         "read_elsewhere" => Some(Heard::ReadElsewhere { chat: text(v, "chat") }),
+        "pinned" => Some(Heard::Pinned { chat: text(v, "chat"), ids: v["ids"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect(), pinned: v["pinned"] == true }),
+        "starred" => Some(Heard::Starred { chat: text(v, "chat"), id: text(v, "id"), starred: v["starred"] == true }),
+        "deleted_for_me" => Some(Heard::Gone4Me { chat: text(v, "chat"), id: text(v, "id") }),
+        "cleared" => Some(Heard::Cleared { chat: text(v, "chat"), delete: v["delete"] == true }),
+        "presence" => Some(Heard::Presence { who: text(v, "who"), online: v["online"] == true, last_seen: v["last_seen"].as_i64() }),
+        "poll_vote" => {
+            Some(Heard::PollVote { chat: text(v, "chat"), poll: text(v, "poll"), vote: json!({ "voter": v["voter"], "mine": v["mine"], "payload": v["payload"], "iv": v["iv"], "at": v["at"] }) })
+        }
         // A message's chat is named only by what it says of itself (a group's name stays the group's); a sender's
         // own name stands in for a direct chat's until the address book names it.
         "message" => {
@@ -187,6 +197,8 @@ async fn talk<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(read: R, mut write
                 }
                 // WhatsApp gives no history on demand: what was kept is all there is.
                 Some(Order::History { done, .. }) => { let _ = done.send(Ok(Vec::new())); }
+                // A file is fetched whole into its place by the helper, which writes it as it comes (`stream.rs`).
+                Some(Order::Fetch { chunks, .. }) => { let _ = chunks.send(Err(Error::Invalid("WhatsApp's files are fetched whole.".into()))).await; }
                 Some(Order::SignOut { done }) => {
                     let _ = write.write_all(b"{\"do\":\"sign_out\"}\n").await;
                     let _ = write.flush().await;
@@ -213,6 +225,8 @@ pub struct StandIn {
     /// What each message sent answered, and the files sent.
     pub quoted: std::sync::Mutex<Vec<Value>>,
     pub files: std::sync::Mutex<Vec<Value>>,
+    /// Also a poll with a vote, a big video, a sticker, a link's preview and a pinned message (the window's trial).
+    pub rich: bool,
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -223,6 +237,7 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
         Some(_) => json!({ "event": "pair_code", "code": "HERO-N123" }),
         None => json!({ "event": "qr", "code": "2@stand-in,qr" }),
     };
+    let rich = s.rich;
     for v in [
         first,
         json!({ "event": "linked", "id": "15550001@s.whatsapp.net", "name": "Ada", "phone": "+15550001" }),
@@ -239,7 +254,24 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                "media": { "kind": "voice", "mime": "audio/ogg; codecs=opus", "seconds": 4, "size": 6 }, "raw": "cmF3", "quote": { "id": "m1", "from_id": "15550002@s.whatsapp.net", "text": "Tea at four?" } }),
         json!({ "event": "reaction", "chat": "15550002@s.whatsapp.net", "id": "m1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "emoji": "👍" }),
         json!({ "event": "chat_state", "id": "15550002@s.whatsapp.net", "pinned": true }),
-    ] {
+        // A poll and a vote in it, a video big enough to be served as it comes, a sticker, a link's preview with
+        // formatting and a mention, a message pinned.
+        json!({ "event": "message", "chat": "15550002@s.whatsapp.net", "chat_name": "", "kind": "direct", "id": "p1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "text": "", "at": 2_600, "raw": "cmF3",
+               "media": { "kind": "poll", "question": "Tea or coffee?", "answers": [{ "text": "Tea", "voters": 0 }, { "text": "Coffee", "voters": 0 }], "multiple": false, "total": 0 } }),
+        json!({ "event": "poll_vote", "chat": "15550002@s.whatsapp.net", "poll": "p1", "voter": "15550002@s.whatsapp.net", "mine": false, "payload": "AA==", "iv": "AA==", "at": 2_650 }),
+        json!({ "event": "message", "chat": "15550002@s.whatsapp.net", "chat_name": "", "kind": "direct", "id": "v1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "text": "The heron", "at": 2_700, "raw": "cmF3",
+               "media": { "kind": "video", "mime": "video/mp4", "size": 1_200_000, "seconds": 12, "width": 640, "height": 360 } }),
+        json!({ "event": "message", "chat": "15550002@s.whatsapp.net", "chat_name": "", "kind": "direct", "id": "k1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "text": "", "at": 2_750, "raw": "cmF3",
+               "media": { "kind": "sticker", "mime": "image/webp", "size": 30, "format": "webp", "sha": "c3RpY2tlcg==" } }),
+        json!({ "event": "message", "chat": "15550002@s.whatsapp.net", "chat_name": "", "kind": "direct", "id": "l1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "at": 2_800, "raw": "cmF3",
+               "text": "*Look* at this, @15550001: https://example.org/herons", "extra": { "link": { "url": "https://example.org/herons", "title": "Herons of the marsh", "description": "Where they nest." }, "mentions": ["15550001@s.whatsapp.net"] } }),
+        json!({ "event": "pinned", "chat": "15550002@s.whatsapp.net", "ids": ["l1"], "pinned": true }),
+    ]
+    .into_iter()
+    .enumerate()
+    .filter(|(i, _)| rich || *i < 11)
+    .map(|(_, v)| v)
+    {
         let _ = write.write_all(out(v).as_bytes()).await;
     }
     let read = tokio::io::BufReader::new(read);
@@ -267,8 +299,30 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                 s.asked.lock().unwrap().push(v.clone());
                 let mut answer = json!({ "event": "answer", "n": v["n"] });
                 match what {
+                    // A small file at once; a big one written as it comes, as the helper decrypts one.
+                    "download" if text(&v, "id") == "v1" => {
+                        use tokio::io::AsyncWriteExt as _;
+                        if let Ok(mut f) = tokio::fs::File::create(text(&v, "path")).await {
+                            for part in 0..5u8 {
+                                let _ = f.write_all(&vec![part; 240_000]).await;
+                                let _ = f.flush().await;
+                                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                            }
+                        }
+                    }
                     "download" => {
                         let _ = tokio::fs::write(text(&v, "path"), b"OggS..").await;
+                    }
+                    "tally" => answer["answers"] = json!([{ "text": "Tea", "by": ["15550002@s.whatsapp.net"] }, { "text": "Coffee", "by": [] }]),
+                    "check" => answer["id"] = json!(format!("{}@s.whatsapp.net", text(&v, "phone").chars().filter(char::is_ascii_digit).collect::<String>())),
+                    "forward" => {
+                        let lines: Vec<Value> = v["to"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|to| json!({ "chat": to, "id": format!("f{}", v["n"]), "from_id": "15550001@s.whatsapp.net", "mine": true, "text": "forwarded", "at": 3_500, "forwarded": true }))
+                            .collect();
+                        answer["lines"] = json!(lines);
                     }
                     "picture" => answer["url"] = Value::Null,
                     "info" => {

@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use grammers_client::client::{LoginToken, PasswordToken};
-use grammers_client::peer::Peer;
 use grammers_client::sender::{ConnectionParams, UpdatesConfiguration};
 use grammers_client::update::Update;
 use grammers_client::{Client, SenderPool, SignInError};
@@ -165,14 +164,7 @@ fn chat_id(peer: PeerId) -> String {
     peer.bot_api_dialog_id_unchecked().to_string()
 }
 
-pub(super) fn chat_of(peer: &Peer) -> NewChat {
-    let kind = match peer {
-        Peer::User(_) => "direct",
-        Peer::Group(_) => "group",
-        _ => "channel",
-    };
-    NewChat { id: chat_id(peer.id()), name: peer.name().unwrap_or_default().to_string(), kind: kind.into(), ..NewChat::default() }
-}
+pub(super) use super::tg::chat_of;
 
 /// Telegram's stand-in for the tests: a sign-in with a known code and password, two chats, what was sent.
 #[cfg(any(test, debug_assertions))]
@@ -183,6 +175,8 @@ pub struct StandIn {
     pub sent: Mutex<Vec<(String, String)>>,
     pub signed_out: std::sync::atomic::AtomicBool,
     pub asked: Mutex<Vec<serde_json::Value>>,
+    /// Also a video, a poll, formatting with a preview and buttons, a service message (the window's trial).
+    pub rich: bool,
 }
 
 #[derive(Clone)]
@@ -303,6 +297,18 @@ impl Way {
                     ..Line::default()
                 };
                 let _ = tx.send(Heard::Said { chat: NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() }, line: Box::new(line), count: true }).await;
+                // What Telegram's messages hold beside words: a video served as it comes, with its thumbnail; a poll;
+                // formatting, a link's preview and a bot's buttons; a service message in the group.
+                let charles = NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() };
+                for line in stand_in_lines().into_iter().filter(|_| s.rich) {
+                    let _ = tx
+                        .send(Heard::Said {
+                            chat: if line.chat == "100" { charles.clone() } else { NewChat { id: line.chat.clone(), name: "Heron Watch".into(), kind: "group".into(), ..NewChat::default() } },
+                            line: Box::new(line),
+                            count: false,
+                        })
+                        .await;
+                }
                 while let Some(order) = orders.recv().await {
                     match order {
                         Order::Send { chat, text, done } => {
@@ -327,16 +333,50 @@ impl Way {
                             let _ = done.send(());
                             return Ok(());
                         }
+                        Order::Fetch { what, chunks } => {
+                            s.asked.lock().unwrap().push(what.clone());
+                            // A stand-in file of 1.5 MB, given from where it was asked, in three chunks.
+                            let from = what["from"].as_u64().unwrap_or(0) as usize;
+                            let file: Vec<u8> = (0..1_536_000usize).map(|i| (i % 251) as u8).collect();
+                            for part in file[from.min(file.len())..].chunks(512 * 1024) {
+                                if chunks.send(Ok(part.to_vec())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
                         Order::Ask { what, done } => {
                             s.asked.lock().unwrap().push(what.clone());
                             let answer = match what["do"].as_str() {
                                 Some("download") => std::fs::write(what["path"].as_str().unwrap_or_default(), b"photo").map(|_| serde_json::json!({})).map_err(Error::from),
+                                Some("thumb" | "sticker_file") => {
+                                    std::fs::write(what["path"].as_str().unwrap_or_default(), TINY_JPEG_BYTES).map(|_| serde_json::json!({ "mime": "image/webp" })).map_err(Error::from)
+                                }
+                                Some("stickers") => Ok(
+                                    serde_json::json!({ "recent": [{ "id": "901", "emoji": "👍", "format": "webp" }], "faved": [], "sets": [{ "id": "77", "hash": "1", "title": "Herons", "count": 2 }] }),
+                                ),
+                                Some("sticker_set") => Ok(serde_json::json!({ "stickers": [{ "id": "902", "emoji": "🐦", "format": "webp" }, { "id": "903", "emoji": "🌿", "format": "webp" }] })),
+                                Some("gifs") => Ok(serde_json::json!({ "gifs": [] })),
+                                Some("folders") => Ok(serde_json::json!({ "folders": [{ "id": 2, "title": "Birds", "include": ["-200"], "pinned": [], "exclude": [] }] })),
+                                Some("pinned") => Ok(serde_json::json!({ "lines": [super::more::line_json(&stand_in_lines()[2])] })),
+                                Some("contacts") => Ok(serde_json::json!({ "contacts": [{ "id": "100", "name": "Charles", "phone": "+15550002" }] })),
+                                Some("resolve") => Ok(serde_json::json!({ "chat": { "id": "300", "name": "Grace", "kind": "direct" } })),
+                                Some("press") => Ok(serde_json::json!({ "message": "Booked for four.", "alert": false })),
+                                Some("forward") => Ok(
+                                    serde_json::json!({ "lines": what["to"].as_array().into_iter().flatten().map(|to| serde_json::json!({ "chat": to, "id": format!("w{}", s.asked.lock().unwrap().len()), "from_id": "42", "mine": true, "text": "forwarded", "at": crate::now_ms(), "forwarded": true })).collect::<Vec<_>>() }),
+                                ),
+                                Some("vote") => {
+                                    let mut poll = stand_in_lines()[1].clone();
+                                    poll.media = Some(
+                                        serde_json::json!({ "kind": "poll", "question": "Tea or coffee?", "answers": [{ "text": "Tea", "option": "AA==", "voters": 1, "chosen": what["options"][0] == "AA==" }, { "text": "Coffee", "option": "AQ==", "voters": 1, "chosen": what["options"][0] == "AQ==" }], "total": 2, "voted": !what["options"].as_array().is_none_or(Vec::is_empty) }),
+                                    );
+                                    Ok(serde_json::json!({ "line": super::more::line_json(&poll) }))
+                                }
                                 Some("older") => Ok(
                                     serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "-1", "from_id": "100", "from_name": "Charles", "mine": false, "text": "From long ago.", "at": 100 }] }),
                                 ),
                                 Some("picture") => Ok(serde_json::json!({ "url": null })),
                                 Some("send") => Ok(
-                                    serde_json::json!({ "line": { "chat": what["chat"], "id": format!("f{}", s.asked.lock().unwrap().len()), "from_id": "42", "from_name": "Ada", "mine": true, "text": what["text"], "at": crate::now_ms(), "state": "sent", "media": what["file"]["kind"].as_str().map(|k| serde_json::json!({ "kind": k, "name": what["file"]["name"] })) } }),
+                                    serde_json::json!({ "line": { "chat": what["chat"], "id": format!("f{}", s.asked.lock().unwrap().len()), "from_id": "42", "from_name": "Ada", "mine": true, "text": what["text"], "at": crate::now_ms(), "state": "sent", "media": what["file"]["kind"].as_str().map(|k| serde_json::json!({ "kind": k, "name": what["file"]["name"] })).or_else(|| what["sticker"].as_str().map(|_| serde_json::json!({ "kind": "sticker", "format": "webp", "emoji": "🐦" }))) } }),
                                 ),
                                 _ => Ok(serde_json::json!({})),
                             };
@@ -369,8 +409,10 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
     let mut known = tg::Known::default();
     let mut dialogs = c.client.iter_dialogs();
     let (mut chats, mut lasts) = (Vec::new(), Vec::new());
+    let mut presences = Vec::new();
     while let Some(dialog) = dialogs.next().await.map_err(net)? {
         let chat = tg::chat_of_dialog(&dialog, &mut known);
+        presences.extend(tg::presence_of(dialog.peer()));
         if let Some(m) = &dialog.last_message {
             lasts.push((chat.clone(), tg::line_of(m, me, known.read_out.get(&chat.id).copied().unwrap_or(0))));
         }
@@ -380,6 +422,9 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
         }
     }
     let _ = tx.send(Heard::Chats(chats)).await;
+    for p in presences {
+        let _ = tx.send(p).await;
+    }
     // Each chat's newest, as it was before Demido connected: kept, not counted again.
     for (chat, line) in lasts {
         let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: false }).await;
@@ -394,13 +439,17 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
                     let chat = m.peer().map(chat_of).unwrap_or(NewChat { id: chat_id(m.peer_id()), kind: "direct".into(), ..NewChat::default() });
                     if let Ok(Some(r)) = m.peer_ref().await { known.peers.insert(chat.id.clone(), r); }
                     if let Some(p) = m.peer() { known.whole.insert(chat.id.clone(), p.clone()); }
-                    if let Some(p) = m.sender() { known.whole.entry(chat_id(p.id())).or_insert_with(|| p.clone()); }
+                    if let Some(p) = m.sender() {
+                        known.whole.entry(chat_id(p.id())).or_insert_with(|| p.clone());
+                        if let Some(presence) = tg::presence_of(p) { let _ = tx.send(presence).await; }
+                    }
                     let line = tg::line_of(&m, me, known.read_out.get(&chat.id).copied().unwrap_or(0));
                     let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: true }).await;
                 }
                 Update::MessageEdited(m) => {
                     let line = tg::line_of(&m, me, 0);
                     let _ = tx.send(Heard::Edit { chat: line.chat.clone(), id: line.id.clone(), text: line.text.clone() }).await;
+                    let _ = tx.send(Heard::Changed { chat: line.chat.clone(), id: line.id.clone(), media: line.media.clone(), extra: line.extra.clone() }).await;
                     let _ = tx.send(Heard::Reactions { chat: line.chat, id: line.id, reactions: line.reactions }).await;
                 }
                 Update::MessageDeleted(d) => {
@@ -450,8 +499,22 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
                     let _ = done.send(());
                     return Ok(());
                 }
+                // Files are fetched beside the loop: nothing waits behind a download.
+                Some(Order::Ask { what, done }) if tg::alone(&what) => {
+                    let chat = what["chat"].as_str().unwrap_or_default().to_string();
+                    let who = what["id"].as_str().unwrap_or_default().to_string();
+                    let (client, peer, whole, docs) = (c.client.clone(), known.peers.get(&chat).copied(), known.whole.get(&who).cloned(), known.docs.clone());
+                    tokio::spawn(async move { let _ = done.send(tg::ask_alone(client, peer, whole, docs, what).await); });
+                }
                 Some(Order::Ask { what, done }) => {
                     let _ = done.send(tg::ask(&c.client, &mut known, me, &what).await);
+                }
+                Some(Order::Fetch { what, chunks }) => {
+                    let chat = what["chat"].as_str().unwrap_or_default();
+                    match (known.peers.get(chat).copied(), what["id"].as_str().and_then(|i| i.parse::<i32>().ok())) {
+                        (Some(peer), Some(id)) => { tokio::spawn(tg::fetch(c.client.clone(), peer, id, what["from"].as_u64().unwrap_or(0), chunks)); }
+                        _ => { let _ = chunks.send(Err(Error::Invalid("Demido does not know this chat at Telegram yet.".into()))).await; }
+                    }
                 }
                 None => return Ok(()),
             },
@@ -462,4 +525,45 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
             }
         }
     }
+}
+
+/// A JPEG of one pixel: the stand-in's thumbnails and stickers.
+#[cfg(any(test, debug_assertions))]
+const TINY_JPEG_BYTES: &[u8] = &[
+    0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12, 0x13, 0x0F,
+    0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A, 0x1C, 0x1C, 0x20, 0x24, 0x2E, 0x27, 0x20, 0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29, 0x2C, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27, 0x39, 0x3D,
+    0x38, 0x32, 0x3C, 0x2E, 0x33, 0x34, 0x32, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x2A, 0x9F, 0xFF, 0xD9,
+];
+
+/// What the stand-in's chats hold beside its first message.
+#[cfg(any(test, debug_assertions))]
+fn stand_in_lines() -> Vec<Line> {
+    use serde_json::json;
+    let line = |id: &str, chat: &str, at: i64| Line { chat: chat.into(), id: id.into(), from_id: "100".into(), from_name: "Charles".into(), at, ..Line::default() };
+    vec![
+        Line {
+            text: "The heron, at dawn.".into(),
+            media: Some(json!({ "kind": "video", "mime": "video/mp4", "size": 1_536_000, "seconds": 9, "width": 640, "height": 360, "preview": "m", "streaming": true })),
+            ..line("2", "100", 1_100)
+        },
+        Line {
+            media: Some(
+                json!({ "kind": "poll", "question": "Tea or coffee?", "answers": [{ "text": "Tea", "option": "AA==", "voters": 1 }, { "text": "Coffee", "option": "AQ==", "voters": 0 }], "total": 1 }),
+            ),
+            ..line("3", "100", 1_200)
+        },
+        Line {
+            text: "Bold words and a link: the marsh.".into(),
+            extra: Some(json!({
+                "entities": [{ "kind": "bold", "offset": 0, "length": 10 }, { "kind": "link", "offset": 23, "length": 9, "url": "https://example.org/marsh" }],
+                "link": { "url": "https://example.org/marsh", "site": "Example", "title": "The marsh", "description": "Where the herons are.", "photo": "m" },
+                "buttons": [[{ "text": "Book a walk", "kind": "callback", "data": "Ym9vaw==" }, { "text": "Map", "kind": "url", "url": "https://example.org/map" }]],
+            })),
+            pinned: true,
+            ..line("4", "100", 1_300)
+        },
+        Line { text: "Charles joined the group".into(), extra: Some(json!({ "service": true })), ..line("5", "-200", 1_400) },
+    ]
 }

@@ -1,23 +1,32 @@
-//! Telegram in full (DECISIONS G27): what Telegram's own apps do, through `grammers`, answering the same orders
-//! WhatsApp's helper answers (`linked/whatsapp.rs`), so the window and the models use one way for both.
+//! Telegram in full (DECISIONS G27, G30): what Telegram's own apps do, through `grammers`, answering the same
+//! orders WhatsApp's helper answers (`linked/whatsapp.rs`), so the window and the models use one way for both.
 //!
-//! A message is read with what it carries (photos, videos, GIFs, voice messages with their waveform, audio,
-//! documents, stickers, places, contacts, polls), what it answers, its reactions, and whether it was edited or
-//! forwarded; the person's own say whether they were read. Its file is fetched again by its chat and its id, when
-//! it is asked for. What is done for the person: words, replies, photos, videos and files with a caption, voice
-//! messages, reactions, editing, deleting for everyone, marking a chat read, typing and recording, pinning,
-//! archiving and muting a chat, a chat's older messages, a group's members, someone's about text and picture.
+//! A message is read with what it carries (photos and videos with their thumbnails, GIFs, round videos, voice
+//! messages with their waveform, audio, documents, stickers of every kind, places, contacts, polls with their
+//! votes), what it holds beside (its formatting, a bot's buttons, its link's preview, the album it is in, how many
+//! saw it), what it answers, its reactions, and whether it was edited or forwarded; a service message (someone
+//! joined, a name changed, a call) says what happened. A file is fetched in chunks, several at once and in order,
+//! so a video plays as it comes and from where it is moved to (`fetch`); nothing waits behind a download.
+//!
+//! What is done for the person: words, replies, photos, videos and files with a caption, voice messages, stickers
+//! and GIFs (their own sets, recent and saved), forwarding, reactions, votes, a bot's buttons, editing, deleting
+//! (for everyone or for themselves), pinning messages, marking a chat read or unread, typing and recording,
+//! pinning, archiving, muting, clearing and deleting a chat, blocking, finding a chat by username or number, the
+//! person's folders and contacts, a chat's older messages, a group's members, someone's about text and picture.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
 use grammers_client::Client;
-use grammers_client::media::{Attribute, Media};
+use grammers_client::media::{Attribute, Downloadable, Media, PhotoSize};
 use grammers_client::message::InputMessage;
 use grammers_client::peer::Peer;
 use grammers_client::tl;
 use grammers_session::types::{PeerId, PeerRef};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use super::{Heard, Line, NewChat};
 use crate::{Error, Result};
@@ -69,41 +78,251 @@ fn waveform_in(values: &[u8]) -> Vec<u8> {
     out
 }
 
+/* ───────── files: where one is, and its chunks ───────── */
+
+/// Where a file is at Telegram, how big it is and in which data centre: a message's file, one of its thumbnails,
+/// a sticker or a GIF of the person's sets.
+#[derive(Clone)]
+pub struct Located {
+    location: tl::enums::InputFileLocation,
+    size: Option<usize>,
+    dc: Option<i32>,
+}
+
+impl Downloadable for Located {
+    fn to_raw_input_location(&self) -> Option<tl::enums::InputFileLocation> {
+        Some(self.location.clone())
+    }
+    fn size(&self) -> Option<usize> {
+        self.size
+    }
+    fn dc_id(&self) -> Option<i32> {
+        self.dc
+    }
+}
+
+impl Located {
+    fn of(d: &impl Downloadable) -> Option<Self> {
+        Some(Self { location: d.to_raw_input_location()?, size: d.size(), dc: d.dc_id() })
+    }
+
+    /// A document (a sticker, a GIF), or one of its thumbnails by its type (`m`: 320 pixels).
+    fn document(d: &tl::types::Document, thumb: Option<&str>) -> Self {
+        let location = tl::types::InputDocumentFileLocation { id: d.id, access_hash: d.access_hash, file_reference: d.file_reference.clone(), thumb_size: thumb.unwrap_or("").into() };
+        Self { location: location.into(), size: if thumb.is_none() { Some(d.size as usize) } else { None }, dc: Some(d.dc_id) }
+    }
+}
+
+/// The size of a chunk: Telegram's largest. Several are asked for at once, never more than `CHUNKS` for all files.
+const CHUNK: u64 = 512 * 1024;
+static CHUNKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+/// A file's chunks from the `first` on, four asked for at once and given in order, until the file ends.
+fn chunks(client: &Client, file: &Located, first: u64) -> impl futures_util::Stream<Item = Result<Vec<u8>>> + Send + 'static {
+    let total = file.size.map(|s| (s as u64).div_ceil(CHUNK)).unwrap_or(u64::MAX);
+    let (client, file) = (client.clone(), file.clone());
+    futures_util::stream::iter(first..total)
+        .map(move |k| {
+            let (client, file) = (client.clone(), file.clone());
+            async move {
+                let _turn = CHUNKS.acquire().await.map_err(|e| Error::Other(e.to_string()))?;
+                // Telegram answers "-503 Timeout" when its storage is slow; its own apps ask again, and so does Demido.
+                let mut wait = Duration::from_millis(300);
+                for attempt in 0.. {
+                    let mut part = client.iter_download(&file).skip_chunks(k as i32);
+                    match part.next().await {
+                        Ok(chunk) => return Ok(chunk),
+                        Err(e) if attempt < 4 && (e.to_string().contains("Timeout") || e.to_string().contains("-503")) => {
+                            tokio::time::sleep(wait).await;
+                            wait *= 2;
+                        }
+                        Err(e) => return Err(net(e)),
+                    }
+                }
+                unreachable!()
+            }
+        })
+        .buffered(4)
+        .take_while(|r| std::future::ready(!matches!(r, Ok(None))))
+        .map(|r| r.map(Option::unwrap_or_default))
+}
+
+/// A whole file, written where it is to go.
+async fn save(client: &Client, file: &Located, path: &str) -> Result<u64> {
+    use tokio::io::AsyncWriteExt;
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let mut out = tokio::fs::File::create(path).await?;
+    let mut all = std::pin::pin!(chunks(client, file, 0));
+    let mut written = 0u64;
+    while let Some(chunk) = all.next().await {
+        let chunk = chunk?;
+        out.write_all(&chunk).await?;
+        written += chunk.len() as u64;
+    }
+    out.flush().await?;
+    Ok(written)
+}
+
+/// A message's file from a byte on, as it comes, until the window stops wanting it (`chunks` is dropped).
+pub async fn fetch(client: Client, peer: PeerRef, id: i32, from: u64, out: mpsc::Sender<Result<Vec<u8>>>) {
+    let went = async {
+        let m = client.get_messages_by_id(peer, &[id]).await.map_err(net)?.into_iter().flatten().next().ok_or_else(|| Error::NotFound("Telegram has no such message any more.".into()))?;
+        let media = m.media().ok_or_else(|| Error::NotFound("This message carries no file.".into()))?;
+        let file = Located::of(&media).ok_or_else(|| Error::NotFound("This file cannot be fetched.".into()))?;
+        let mut skip = (from % CHUNK) as usize;
+        let mut all = std::pin::pin!(chunks(&client, &file, from / CHUNK));
+        while let Some(chunk) = all.next().await {
+            let mut chunk = chunk?;
+            if skip > 0 {
+                chunk.drain(..skip.min(chunk.len()));
+                skip = 0;
+            }
+            if out.send(Ok(chunk)).await.is_err() {
+                break;
+            }
+        }
+        Ok::<(), Error>(())
+    }
+    .await;
+    if let Err(e) = went {
+        let _ = out.send(Err(e)).await;
+    }
+}
+
+/* ───────── what a message carries ───────── */
+
+/// A photo's or a document's thumbnails: the tiny one in the message (a JPEG, base64), the type of the one to
+/// show in a bubble (`x` for a photo, 800 pixels; `m` for a document, 320), and the photo's own size.
+fn thumbs_of(sizes: &[PhotoSize], largest: u32) -> (Option<String>, Option<String>, Option<(i32, i32)>) {
+    let tiny = sizes.iter().find(|s| matches!(s, PhotoSize::Stripped(_) | PhotoSize::Cached(_))).and_then(Downloadable::to_data).filter(|d| !d.is_empty()).map(|d| b64(&d));
+    let dims = |s: &PhotoSize| match s {
+        PhotoSize::Size(x) => Some((x.width, x.height)),
+        PhotoSize::Progressive(x) => Some((x.width, x.height)),
+        _ => None,
+    };
+    let sized: Vec<(&PhotoSize, (i32, i32))> = sizes.iter().filter_map(|s| dims(s).map(|d| (s, d))).collect();
+    let full = sized.iter().map(|(_, d)| *d).max_by_key(|(w, h)| (*w as i64) * (*h as i64));
+    let shown = sized
+        .iter()
+        .filter(|(_, (w, h))| (*w).max(*h) as u32 <= largest)
+        .max_by_key(|(_, (w, h))| (*w as i64) * (*h as i64))
+        .or_else(|| sized.iter().min_by_key(|(_, (w, _))| *w))
+        .map(|(s, _)| s.photo_type());
+    (tiny, shown, full)
+}
+
+fn attributes(d: &grammers_client::media::Document) -> Vec<tl::enums::DocumentAttribute> {
+    match &d.raw.document {
+        Some(tl::enums::Document::Document(doc)) => doc.attributes.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// A sticker's or a GIF's own document, as the window lists one to send: its id, what it is, its emoji.
+fn document_json(d: &tl::types::Document) -> Value {
+    let mut emoji = String::new();
+    let (mut w, mut h, mut seconds) = (None, None, None);
+    for a in &d.attributes {
+        match a {
+            tl::enums::DocumentAttribute::Sticker(s) => emoji = s.alt.clone(),
+            tl::enums::DocumentAttribute::ImageSize(s) => (w, h) = (Some(s.w), Some(s.h)),
+            tl::enums::DocumentAttribute::Video(v) => (w, h, seconds) = (Some(v.w), Some(v.h), Some(v.duration.round() as u64)),
+            _ => {}
+        }
+    }
+    let format = match d.mime_type.as_str() {
+        "application/x-tgsticker" => "tgs",
+        "video/webm" => "webm",
+        "video/mp4" => "mp4",
+        _ => "webp",
+    };
+    json!({ "id": d.id.to_string(), "mime": d.mime_type, "size": d.size, "emoji": emoji, "format": format, "width": w, "height": h, "seconds": seconds })
+}
+
+/// A poll: its question, each answer with its votes, who voted for what where Telegram says it.
+fn poll_json(poll: &tl::types::Poll, results: &tl::types::PollResults) -> Value {
+    let text = |t: &tl::enums::TextWithEntities| match t {
+        tl::enums::TextWithEntities::Entities(t) => t.text.clone(),
+    };
+    let counted: HashMap<Vec<u8>, (i32, bool, bool)> =
+        results.results.iter().flatten().map(|tl::enums::PollAnswerVoters::Voters(v)| (v.option.clone(), (v.voters.unwrap_or(0), v.chosen, v.correct))).collect();
+    let answers: Vec<Value> = poll
+        .answers
+        .iter()
+        .filter_map(|a| match a {
+            tl::enums::PollAnswer::Answer(a) => {
+                let (voters, chosen, correct) = counted.get(&a.option).copied().unwrap_or((0, false, false));
+                Some(json!({ "text": text(&a.text), "option": b64(&a.option), "voters": voters, "chosen": chosen, "correct": correct }))
+            }
+            _ => None,
+        })
+        .collect();
+    json!({
+        "kind": "poll", "question": text(&poll.question), "answers": answers, "total": results.total_voters.unwrap_or(0),
+        "closed": poll.closed, "quiz": poll.quiz, "multiple": poll.multiple_choice, "public": poll.public_voters,
+        "voted": counted.values().any(|(_, chosen, _)| *chosen), "solution": results.solution,
+    })
+}
+
 /// What a Telegram message carries, as the window shows it.
-fn media_of(m: &grammers_client::message::Message) -> Option<Value> {
+fn media_of(m: &grammers_client::message::Message, raw: &tl::types::Message) -> Option<Value> {
+    if let Some(tl::enums::MessageMedia::Poll(p)) = &raw.media {
+        let tl::enums::Poll::Poll(poll) = &p.poll;
+        let tl::enums::PollResults::Results(results) = &p.results;
+        return Some(poll_json(poll, results));
+    }
     match m.media()? {
-        Media::Photo(p) => Some(json!({ "kind": "image", "mime": "image/jpeg", "size": p.size() })),
+        Media::Photo(p) => {
+            let (tiny, shown, full) = thumbs_of(&p.thumbs(), 1280);
+            Some(json!({ "kind": "image", "mime": "image/jpeg", "size": p.size(), "width": full.map(|f| f.0), "height": full.map(|f| f.1), "thumb": tiny, "preview": shown }))
+        }
         Media::Sticker(s) => {
             let d = &s.document;
-            Some(json!({ "kind": "sticker", "mime": d.mime_type(), "size": d.size(), "emoji": s.emoji(), "animated": s.is_animated() }))
+            let mime = d.mime_type().unwrap_or("image/webp");
+            let format = match mime {
+                "application/x-tgsticker" => "tgs",
+                "video/webm" => "webm",
+                _ => "webp",
+            };
+            let (w, h) = d.resolution().unzip();
+            let (tiny, _, _) = thumbs_of(&d.thumbs(), 320);
+            Some(json!({ "kind": "sticker", "mime": mime, "size": d.size(), "emoji": s.emoji(), "animated": s.is_animated(), "format": format, "width": w, "height": h, "thumb": tiny }))
         }
         Media::Document(d) => {
-            let raw: Option<&tl::types::Document> = match &d.raw.document {
-                Some(tl::enums::Document::Document(doc)) => Some(doc),
-                _ => None,
-            };
-            let attrs: Vec<&tl::enums::DocumentAttribute> = raw.map(|r| r.attributes.iter().collect()).unwrap_or_default();
+            let attrs = attributes(&d);
             let mime = d.mime_type().unwrap_or_default().to_string();
             let (w, h) = d.resolution().unzip();
             let seconds = d.duration().map(|s| s.round() as u64);
+            let (tiny, shown, _) = thumbs_of(&d.thumbs(), 320);
             for a in &attrs {
                 if let tl::enums::DocumentAttribute::Audio(audio) = a {
                     if audio.voice {
                         return Some(json!({ "kind": "voice", "mime": mime, "size": d.size(), "seconds": audio.duration, "waveform": audio.waveform.as_deref().map(|w| b64(&waveform_out(w))) }));
                     }
-                    return Some(
-                        json!({ "kind": "audio", "mime": mime, "size": d.size(), "seconds": audio.duration, "name": d.name().filter(|n| !n.is_empty()).map(str::to_string).or(audio.title.clone()) }),
-                    );
+                    let name = d.name().filter(|n| !n.is_empty()).map(str::to_string).or(audio.title.clone());
+                    return Some(json!({ "kind": "audio", "mime": mime, "size": d.size(), "seconds": audio.duration, "name": name, "performer": audio.performer, "thumb": tiny, "preview": shown }));
                 }
             }
             let gif = attrs.iter().any(|a| matches!(a, tl::enums::DocumentAttribute::Animated));
+            let (round, streaming) = attrs
+                .iter()
+                .find_map(|a| match a {
+                    tl::enums::DocumentAttribute::Video(v) => Some((v.round_message, v.supports_streaming)),
+                    _ => None,
+                })
+                .unwrap_or((false, false));
             if gif || mime.starts_with("video/") {
-                return Some(json!({ "kind": if gif { "gif" } else { "video" }, "mime": mime, "size": d.size(), "seconds": seconds, "width": w, "height": h }));
+                return Some(json!({
+                    "kind": if gif { "gif" } else { "video" }, "mime": mime, "size": d.size(), "seconds": seconds, "width": w, "height": h,
+                    "thumb": tiny, "preview": shown, "round": round, "streaming": streaming,
+                }));
             }
             if mime.starts_with("image/") && !mime.contains("svg") {
-                return Some(json!({ "kind": "image", "mime": mime, "size": d.size(), "width": w, "height": h, "name": d.name() }));
+                return Some(json!({ "kind": "image", "mime": mime, "size": d.size(), "width": w, "height": h, "name": d.name(), "thumb": tiny, "preview": shown }));
             }
-            Some(json!({ "kind": "document", "mime": mime, "size": d.size(), "name": d.name().filter(|n| !n.is_empty()).unwrap_or("file") }))
+            Some(json!({ "kind": "document", "mime": mime, "size": d.size(), "name": d.name().filter(|n| !n.is_empty()).unwrap_or("file"), "thumb": tiny, "preview": shown }))
         }
         Media::Contact(c) => Some(
             json!({ "kind": "contact", "name": format!("{} {}", c.first_name(), c.last_name()).trim(), "vcard": if c.vcard().is_empty() { format!("TEL:{}", c.phone_number()) } else { c.vcard().to_string() } }),
@@ -115,27 +334,180 @@ fn media_of(m: &grammers_client::message::Message) -> Option<Value> {
     }
 }
 
-/// The words of a poll or a die, which carry none of their own.
+/// The words of a die, which carries none of its own.
 fn words_of(m: &grammers_client::message::Message) -> String {
-    let text = m.text().to_string();
     match m.media() {
-        Some(Media::Poll(p)) => {
-            let question = match p.question() {
-                tl::enums::TextWithEntities::Entities(t) => t.text.clone(),
+        Some(Media::Dice(d)) => format!("{} {}", d.emoji(), d.value()),
+        Some(Media::Poll(_)) => String::new(),
+        _ => m.text().to_string(),
+    }
+}
+
+/// A message's formatting: bold, italic, links behind words, mentions, code, spoilers, quotes (UTF-16 units).
+fn entities_of(entities: &[tl::enums::MessageEntity]) -> Vec<Value> {
+    use tl::enums::MessageEntity as E;
+    entities
+        .iter()
+        .filter_map(|e| {
+            let (kind, offset, length, more) = match e {
+                E::Bold(x) => ("bold", x.offset, x.length, json!({})),
+                E::Italic(x) => ("italic", x.offset, x.length, json!({})),
+                E::Underline(x) => ("underline", x.offset, x.length, json!({})),
+                E::Strike(x) => ("strike", x.offset, x.length, json!({})),
+                E::Code(x) => ("code", x.offset, x.length, json!({})),
+                E::Pre(x) => ("pre", x.offset, x.length, json!({ "language": x.language })),
+                E::Spoiler(x) => ("spoiler", x.offset, x.length, json!({})),
+                E::Blockquote(x) => ("quote", x.offset, x.length, json!({})),
+                E::TextUrl(x) => ("link", x.offset, x.length, json!({ "url": x.url })),
+                E::Url(x) => ("url", x.offset, x.length, json!({})),
+                E::Email(x) => ("email", x.offset, x.length, json!({})),
+                E::Phone(x) => ("phone", x.offset, x.length, json!({})),
+                E::Mention(x) => ("mention", x.offset, x.length, json!({})),
+                E::MentionName(x) => ("mention", x.offset, x.length, json!({ "id": chat_id(PeerId::user_unchecked(x.user_id)) })),
+                E::Hashtag(x) => ("hashtag", x.offset, x.length, json!({})),
+                E::Cashtag(x) => ("hashtag", x.offset, x.length, json!({})),
+                E::BotCommand(x) => ("command", x.offset, x.length, json!({})),
+                _ => return None,
             };
-            let answers: Vec<String> = p
-                .iter_answers()
-                .map(|a| match a {
-                    tl::enums::PollAnswer::Answer(a) => match &a.text {
-                        tl::enums::TextWithEntities::Entities(t) => format!("• {}", t.text),
-                    },
-                    _ => String::new(),
+            let mut v = json!({ "kind": kind, "offset": offset, "length": length });
+            for (k, x) in more.as_object().into_iter().flatten() {
+                v[k] = x.clone();
+            }
+            Some(v)
+        })
+        .collect()
+}
+
+/// A bot's buttons under its message, row by row; and its reply keyboard, which stands in for the keyboard.
+fn buttons_of(markup: &tl::enums::ReplyMarkup) -> (Option<Value>, Option<Value>) {
+    use tl::enums::InlineButtonType as B;
+    match markup {
+        tl::enums::ReplyMarkup::ReplyInlineMarkup(m) => {
+            let rows: Vec<Value> = m
+                .rows
+                .iter()
+                .map(|tl::enums::KeyboardInlineButtonRow::Row(r)| {
+                    Value::from(
+                        r.buttons
+                            .iter()
+                            .map(|tl::enums::KeyboardInlineButton::Button(b)| match &b.r#type {
+                                B::Url(u) => json!({ "text": b.text, "kind": "url", "url": u.url }),
+                                B::UrlAuth(u) => json!({ "text": b.text, "kind": "url", "url": u.url }),
+                                B::WebView(u) => json!({ "text": b.text, "kind": "url", "url": u.url }),
+                                B::Callback(c) => json!({ "text": b.text, "kind": "callback", "data": b64(&c.data), "password": c.requires_password }),
+                                B::Copy(c) => json!({ "text": b.text, "kind": "copy", "copy": c.copy_text }),
+                                B::SwitchInline(s) => json!({ "text": b.text, "kind": "inline", "query": s.query }),
+                                B::Disabled => json!({ "text": b.text, "kind": "disabled" }),
+                                _ => json!({ "text": b.text, "kind": "app" }),
+                            })
+                            .collect::<Vec<_>>(),
+                    )
                 })
                 .collect();
-            format!("📊 {question}\n{}", answers.join("\n"))
+            (Some(Value::from(rows)), None)
         }
-        Some(Media::Dice(d)) => format!("{} {}", d.emoji(), d.value()),
-        _ => text,
+        tl::enums::ReplyMarkup::ReplyKeyboardMarkup(k) => {
+            let rows: Vec<Value> = k
+                .rows
+                .iter()
+                .map(|tl::enums::KeyboardButtonRow::Row(r)| Value::from(r.buttons.iter().map(|tl::enums::KeyboardButton::Button(b)| json!({ "text": b.text })).collect::<Vec<_>>()))
+                .collect();
+            (None, Some(json!({ "rows": rows, "once": k.single_use, "placeholder": k.placeholder })))
+        }
+        tl::enums::ReplyMarkup::ReplyKeyboardHide(_) => (None, Some(json!({ "hide": true }))),
+        _ => (None, None),
+    }
+}
+
+/// A link's preview, as the message shows it under its words.
+fn link_of(media: &tl::enums::MessageMedia) -> Option<Value> {
+    let tl::enums::MessageMedia::WebPage(w) = media else { return None };
+    let tl::enums::WebPage::Page(p) = &w.webpage else { return None };
+    let photo = p.photo.clone().map(grammers_client::media::Photo::from_raw);
+    let (tiny, shown, full) = photo.as_ref().map(|ph| thumbs_of(&ph.thumbs(), 800)).unwrap_or((None, None, None));
+    Some(json!({
+        "url": p.url, "site": p.site_name, "title": p.title, "description": p.description, "kind": p.r#type,
+        "thumb": tiny, "photo": shown, "width": full.map(|f| f.0), "height": full.map(|f| f.1), "large": p.has_large_media || w.force_large_media,
+    }))
+}
+
+/// What a message holds beside its words and its file.
+fn extra_of(raw: &tl::types::Message) -> Value {
+    let mut extra = json!({});
+    if let Some(e) = raw.entities.as_ref().map(|e| entities_of(e)).filter(|e| !e.is_empty()) {
+        extra["entities"] = e.into();
+    }
+    if let Some(markup) = &raw.reply_markup {
+        let (buttons, keyboard) = buttons_of(markup);
+        if let Some(b) = buttons {
+            extra["buttons"] = b;
+        }
+        if let Some(k) = keyboard {
+            extra["keyboard"] = k;
+        }
+    }
+    if let Some(link) = raw.media.as_ref().and_then(link_of) {
+        extra["link"] = link;
+    }
+    if let Some(album) = raw.grouped_id {
+        extra["album"] = album.to_string().into();
+    }
+    if let Some(views) = raw.views {
+        extra["views"] = views.into();
+    }
+    if raw.post {
+        extra["post"] = true.into();
+        if let Some(a) = &raw.post_author {
+            extra["author"] = a.clone().into();
+        }
+    }
+    extra
+}
+
+/// What a service message says happened, as Telegram's apps say it.
+fn service_text(who: &str, sender: Option<PeerId>, s: &tl::types::MessageService) -> String {
+    use tl::enums::MessageAction as A;
+    let me = |id: i64| sender.is_some_and(|p| p == PeerId::user_unchecked(id));
+    let length = |d: Option<i32>| d.filter(|d| *d > 0).map(|d| format!(" ({}:{:02})", d / 60, d % 60)).unwrap_or_default();
+    match &s.action {
+        A::ChatCreate(a) => format!("{who} created the group “{}”", a.title),
+        A::ChatEditTitle(a) => format!("{who} changed the group name to “{}”", a.title),
+        A::ChatEditPhoto(_) => format!("{who} changed the group photo"),
+        A::ChatDeletePhoto => format!("{who} removed the group photo"),
+        A::ChatAddUser(a) if a.users.len() == 1 && me(a.users[0]) => format!("{who} joined the group"),
+        A::ChatAddUser(a) => format!("{who} added {}", if a.users.len() == 1 { "someone".to_string() } else { format!("{} people", a.users.len()) }),
+        A::ChatDeleteUser(a) if me(a.user_id) => format!("{who} left the group"),
+        A::ChatDeleteUser(_) => format!("{who} removed someone"),
+        A::ChatJoinedByLink(_) => format!("{who} joined the group by an invite link"),
+        A::ChatJoinedByRequest => format!("{who} joined the group"),
+        A::ChannelCreate(a) => format!("Channel “{}” created", a.title),
+        A::ChatMigrateTo(_) | A::ChannelMigrateFrom(_) => "The group became a supergroup".into(),
+        A::PinMessage => format!("{who} pinned a message"),
+        A::HistoryClear => "The history was cleared".into(),
+        A::PhoneCall(c) => {
+            let kind = if c.video { "Video call" } else { "Call" };
+            match &c.reason {
+                Some(tl::enums::PhoneCallDiscardReason::Missed) => format!("Missed {}", kind.to_lowercase()),
+                Some(tl::enums::PhoneCallDiscardReason::Busy) => format!("{kind}: busy"),
+                _ => format!("{kind}{}", length(c.duration)),
+            }
+        }
+        A::GroupCall(c) => format!("Voice chat{}", length(c.duration)),
+        A::GroupCallScheduled(_) => "A voice chat was scheduled".into(),
+        A::InviteToGroupCall(_) => format!("{who} invited someone to the voice chat"),
+        A::ScreenshotTaken => format!("{who} took a screenshot"),
+        A::ContactSignUp => format!("{who} joined Telegram"),
+        A::SetMessagesTtl(t) if t.period == 0 => format!("{who} turned off disappearing messages"),
+        A::SetMessagesTtl(t) => {
+            format!("{who} set messages to disappear after {}", if t.period >= 86_400 { format!("{} days", t.period / 86_400) } else { format!("{} hours", (t.period / 3600).max(1)) })
+        }
+        A::CustomAction(a) => a.message.clone(),
+        A::GameScore(g) => format!("{who} scored {}", g.score),
+        A::TopicCreate(t) => format!("{who} created the topic “{}”", t.title),
+        A::SetChatTheme(_) => format!("{who} changed the chat's theme"),
+        A::SetChatWallPaper(_) => format!("{who} changed the chat's wallpaper"),
+        A::BoostApply(_) => format!("{who} boosted the group"),
+        _ => String::new(),
     }
 }
 
@@ -174,52 +546,106 @@ pub fn line_of(m: &grammers_client::message::Message, me: &str, read_up_to: i32)
         Some(p) => (chat_id(p.id()), p.name().unwrap_or("someone").to_string()),
         None => (chat_id(m.peer_id()), m.peer().and_then(Peer::name).unwrap_or("someone").to_string()),
     };
-    let tl::enums::Message::Message(raw) = &m.raw else {
-        return Line { chat: chat_id(m.peer_id()), id: m.id().to_string(), from_id, from_name, mine, at: m.date().as_millisecond(), ..Line::default() };
-    };
-    Line {
-        chat: chat_id(m.peer_id()),
-        id: m.id().to_string(),
-        from_id,
-        from_name,
-        mine,
-        text: words_of(m),
-        at: m.date().as_millisecond(),
-        media: media_of(m),
-        quote: m.reply_to_message_id().map(|id| json!({ "id": id.to_string() })),
-        reactions: reactions_of(raw.reactions.as_ref(), me),
-        edited: raw.edit_date.is_some() && !raw.edit_hide,
-        forwarded: raw.fwd_from.is_some(),
-        state: mine.then(|| if m.id() <= read_up_to { "read" } else { "sent" }.to_string()),
-        ..Line::default()
+    let base = Line { chat: chat_id(m.peer_id()), id: m.id().to_string(), from_id, from_name, mine, at: m.date().as_millisecond(), ..Line::default() };
+    match &m.raw {
+        tl::enums::Message::Message(raw) => Line {
+            text: words_of(m),
+            media: media_of(m, raw),
+            quote: m.reply_to_message_id().map(|id| json!({ "id": id.to_string() })),
+            reactions: reactions_of(raw.reactions.as_ref(), me),
+            edited: raw.edit_date.is_some() && !raw.edit_hide,
+            forwarded: raw.fwd_from.is_some(),
+            state: mine.then(|| if m.id() <= read_up_to { "read" } else { "sent" }.to_string()),
+            extra: Some(extra_of(raw)),
+            pinned: raw.pinned,
+            ..base
+        },
+        tl::enums::Message::Service(s) => {
+            let who = if mine { "You".to_string() } else { base.from_name.clone() };
+            Line { text: service_text(&who, m.sender().map(Peer::id), s), quote: m.reply_to_message_id().map(|id| json!({ "id": id.to_string() })), extra: Some(json!({ "service": true })), ..base }
+        }
+        tl::enums::Message::Empty(_) => base,
     }
 }
 
-/// What Demido knows of the account's chats at Telegram: how to reach each, and how far its own were read.
+/* ───────── chats ───────── */
+
+/// What Demido knows of the account's chats at Telegram: how to reach each, how far its own were read, and the
+/// stickers and GIFs of the person's sets, to send and to show.
 #[derive(Default)]
 pub struct Known {
     pub peers: HashMap<String, PeerRef>,
     pub whole: HashMap<String, Peer>,
     pub read_out: HashMap<String, i32>,
+    pub docs: Arc<Mutex<HashMap<i64, tl::types::Document>>>,
 }
 
 impl Known {
     fn peer(&self, chat: &str) -> Result<PeerRef> {
         self.peers.get(chat).copied().ok_or_else(|| Error::Invalid("Demido does not know this chat at Telegram yet.".into()))
     }
+
+    fn keep_docs(&self, docs: &[tl::enums::Document]) -> Vec<Value> {
+        let mut kept = self.docs.lock().unwrap_or_else(|e| e.into_inner());
+        docs.iter()
+            .filter_map(|d| match d {
+                tl::enums::Document::Document(d) => {
+                    kept.insert(d.id, d.clone());
+                    Some(document_json(d))
+                }
+                _ => None,
+            })
+            .collect()
+    }
 }
 
-/// A chat as a dialog says it: its name, its kind, unread, pinned, archived, muted.
+/// Someone's presence as Telegram says it: online now, or when they last were, or not said.
+pub fn presence_of(peer: &Peer) -> Option<Heard> {
+    let Peer::User(u) = peer else { return None };
+    if u.is_bot() || u.is_self() {
+        return None;
+    }
+    Some(presence(chat_id(u.id()), u.status()))
+}
+
+fn presence(who: String, status: &tl::enums::UserStatus) -> Heard {
+    use tl::enums::UserStatus as S;
+    let (online, last_seen) = match status {
+        S::Online(o) => (i64::from(o.expires) * 1000 > crate::now_ms(), None),
+        S::Offline(o) => (false, Some(i64::from(o.was_online) * 1000)),
+        _ => (false, None),
+    };
+    Heard::Presence { who, online, last_seen }
+}
+
+/// A chat as Telegram names it, with what it says of it beside: a bot, a contact, the person's own.
+pub fn chat_of(peer: &Peer) -> NewChat {
+    let kind = match peer {
+        Peer::User(_) => "direct",
+        Peer::Group(_) => "group",
+        _ => "channel",
+    };
+    let mut chat = NewChat { id: chat_id(peer.id()), name: peer.name().unwrap_or_default().to_string(), kind: kind.into(), ..NewChat::default() };
+    if let Peer::User(u) = peer {
+        if u.is_self() {
+            chat.name = "Saved Messages".into();
+        }
+        chat.extra = Some(json!({ "bot": u.is_bot(), "contact": u.contact(), "own": u.is_self(), "verified": u.verified(), "username": u.username() }));
+    }
+    chat
+}
+
+/// A chat as a dialog says it: its name, its kind, unread, pinned, archived, muted, marked unread.
 pub fn chat_of_dialog(dialog: &grammers_client::peer::Dialog, known: &mut Known) -> NewChat {
     let peer = dialog.peer();
-    let mut chat = super::telegram::chat_of(peer);
+    let mut chat = chat_of(peer);
     if let tl::enums::Dialog::Dialog(d) = &dialog.raw {
         chat.unread = Some(i64::from(d.unread_count));
         chat.pinned = Some(d.pinned);
         chat.archived = Some(d.folder_id == Some(1));
+        chat.marked = Some(d.unread_mark);
         let tl::enums::PeerNotifySettings::Settings(n) = &d.notify_settings;
-        let until = n.mute_until.unwrap_or(0);
-        chat.muted_until = Some(if until > 0 && i64::from(until) * 1000 > crate::now_ms() { if until >= i32::MAX - 1 { -1 } else { i64::from(until) * 1000 } } else { 0 });
+        chat.muted_until = Some(muted_until(n.mute_until));
         known.read_out.insert(chat.id.clone(), d.read_outbox_max_id);
     }
     known.peers.insert(chat.id.clone(), dialog.peer_ref());
@@ -227,12 +653,18 @@ pub fn chat_of_dialog(dialog: &grammers_client::peer::Dialog, known: &mut Known)
     chat
 }
 
-/// A raw update as what the store hears: receipts, reactions, typing, chats read elsewhere, pinned, archived, muted.
+fn muted_until(until: Option<i32>) -> i64 {
+    let until = until.unwrap_or(0);
+    if until > 0 && i64::from(until) * 1000 > crate::now_ms() { if until >= i32::MAX - 1 { -1 } else { i64::from(until) * 1000 } } else { 0 }
+}
+
+/// A raw update as what the store hears: receipts, reactions, typing, presence, polls, pins, chats read
+/// elsewhere, pinned, archived, muted, marked unread.
 pub fn heard_raw(raw: &tl::enums::Update, known: &mut Known, me: &str) -> Vec<Heard> {
     use tl::enums::Update as U;
     let typing = |action: &tl::enums::SendMessageAction| match action {
         tl::enums::SendMessageAction::SendMessageTypingAction => "typing",
-        tl::enums::SendMessageAction::SendMessageRecordAudioAction => "recording",
+        tl::enums::SendMessageAction::SendMessageRecordAudioAction | tl::enums::SendMessageAction::SendMessageRecordRoundAction => "recording",
         tl::enums::SendMessageAction::SendMessageCancelAction => "paused",
         _ => "typing",
     };
@@ -255,10 +687,24 @@ pub fn heard_raw(raw: &tl::enums::Update, known: &mut Known, me: &str) -> Vec<He
         }
         U::ChatUserTyping(u) => vec![Heard::Typing { chat: chat_id(PeerId::chat_unchecked(u.chat_id)), from_id: chat_id(PeerId::from(u.from_id.clone())), state: typing(&u.action).into() }],
         U::ChannelUserTyping(u) => vec![Heard::Typing { chat: chat_id(PeerId::channel_unchecked(u.channel_id)), from_id: chat_id(PeerId::from(u.from_id.clone())), state: typing(&u.action).into() }],
+        U::UserStatus(u) => vec![presence(chat_id(PeerId::user_unchecked(u.user_id)), &u.status)],
         U::MessageReactions(u) => {
             let chat = chat_id(PeerId::from(u.peer.clone()));
             vec![Heard::Reactions { chat, id: u.msg_id.to_string(), reactions: reactions_of(Some(&u.reactions), me) }]
         }
+        U::MessagePoll(u) => match (&u.peer, u.msg_id, &u.poll) {
+            (Some(peer), Some(id), Some(tl::enums::Poll::Poll(poll))) => {
+                let tl::enums::PollResults::Results(results) = &u.results;
+                vec![Heard::Changed { chat: chat_id(PeerId::from(peer.clone())), id: id.to_string(), media: Some(poll_json(poll, results)), extra: None }]
+            }
+            _ => Vec::new(),
+        },
+        U::PinnedMessages(u) => vec![Heard::Pinned { chat: chat_id(PeerId::from(u.peer.clone())), ids: u.messages.iter().map(i32::to_string).collect(), pinned: u.pinned }],
+        U::PinnedChannelMessages(u) => vec![Heard::Pinned { chat: chat_id(PeerId::channel_unchecked(u.channel_id)), ids: u.messages.iter().map(i32::to_string).collect(), pinned: u.pinned }],
+        U::DialogUnreadMark(u) => match &u.peer {
+            tl::enums::DialogPeer::Peer(p) => vec![Heard::Chats(vec![NewChat { id: chat_id(PeerId::from(p.peer.clone())), marked: Some(u.unread), ..NewChat::default() }])],
+            _ => Vec::new(),
+        },
         U::DialogPinned(u) => match &u.peer {
             tl::enums::DialogPeer::Peer(p) => vec![Heard::Chats(vec![NewChat { id: chat_id(PeerId::from(p.peer.clone())), pinned: Some(u.pinned), ..NewChat::default() }])],
             _ => Vec::new(),
@@ -271,9 +717,7 @@ pub fn heard_raw(raw: &tl::enums::Update, known: &mut Known, me: &str) -> Vec<He
         U::NotifySettings(u) => match &u.peer {
             tl::enums::NotifyPeer::Peer(p) => {
                 let tl::enums::PeerNotifySettings::Settings(n) = &u.notify_settings;
-                let until = n.mute_until.unwrap_or(0);
-                let muted = if until > 0 && i64::from(until) * 1000 > crate::now_ms() { if until >= i32::MAX - 1 { -1 } else { i64::from(until) * 1000 } } else { 0 };
-                vec![Heard::Chats(vec![NewChat { id: chat_id(PeerId::from(p.peer.clone())), muted_until: Some(muted), ..NewChat::default() }])]
+                vec![Heard::Chats(vec![NewChat { id: chat_id(PeerId::from(p.peer.clone())), muted_until: Some(muted_until(n.mute_until)), ..NewChat::default() }])]
             }
             _ => Vec::new(),
         },
@@ -285,8 +729,113 @@ fn text(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_string()
 }
 
+fn msg_id(v: &Value) -> Result<i32> {
+    text(v, "id").parse().map_err(|_| Error::Invalid("no such message".into()))
+}
+
 fn input_peer(p: PeerRef) -> tl::enums::InputPeer {
     p.into()
+}
+
+/// A chat named by Telegram's own way of naming one in a folder.
+fn input_peer_id(p: &tl::enums::InputPeer, me: &str) -> Option<String> {
+    use tl::enums::InputPeer as I;
+    Some(match p {
+        I::PeerSelf => me.to_string(),
+        I::User(u) => chat_id(PeerId::user_unchecked(u.user_id)),
+        I::Chat(c) => chat_id(PeerId::chat_unchecked(c.chat_id)),
+        I::Channel(c) => chat_id(PeerId::channel_unchecked(c.channel_id)),
+        _ => return None,
+    })
+}
+
+/// A document of the person's sets, to send.
+fn sticker_media(known: &Known, id: &str) -> Result<tl::types::InputMediaDocument> {
+    let id: i64 = id.parse().map_err(|_| Error::Invalid("no such sticker".into()))?;
+    let docs = known.docs.lock().unwrap_or_else(|e| e.into_inner());
+    let d = docs.get(&id).ok_or_else(|| Error::Invalid("Demido does not have this sticker any more: open the stickers again.".into()))?;
+    Ok(tl::types::InputMediaDocument {
+        spoiler: false,
+        id: tl::types::InputDocument { id: d.id, access_hash: d.access_hash, file_reference: d.file_reference.clone() }.into(),
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+        query: None,
+    })
+}
+
+/// What can be done beside the connection's own loop, so that nothing waits behind it: fetching files.
+pub fn alone(what: &Value) -> bool {
+    matches!(what["do"].as_str(), Some("download" | "thumb" | "picture" | "sticker_file"))
+}
+
+/// Fetches a file beside the connection's loop: a message's file or its thumbnail, a picture, a sticker.
+pub async fn ask_alone(client: Client, peer: Option<PeerRef>, whole: Option<Peer>, docs: Arc<Mutex<HashMap<i64, tl::types::Document>>>, what: Value) -> Result<Value> {
+    let path = text(&what, "path");
+    match what["do"].as_str().unwrap_or_default() {
+        "download" | "thumb" => {
+            let peer = peer.ok_or_else(|| Error::Invalid("Demido does not know this chat at Telegram yet.".into()))?;
+            let id = msg_id(&what)?;
+            let m = client.get_messages_by_id(peer, &[id]).await.map_err(net)?.into_iter().flatten().next().ok_or_else(|| Error::NotFound("Telegram has no such message any more.".into()))?;
+            if what["do"] == "download" {
+                let media = m.media().ok_or_else(|| Error::NotFound("This message carries no file.".into()))?;
+                let file = Located::of(&media).ok_or_else(|| Error::NotFound("This file cannot be fetched.".into()))?;
+                let size = save(&client, &file, &path).await?;
+                return Ok(json!({ "size": size }));
+            }
+            // A thumbnail: the bubble's photo, a video's or a document's picture, a link's preview's photo.
+            let wanted = text(&what, "size");
+            // A thumbnail is kept in its photo's or its document's own data centre, which grammers does not say.
+            let (sizes, dc): (Vec<PhotoSize>, Option<i32>) = match (m.media(), &m.raw) {
+                (Some(Media::Photo(p)), _) => (p.thumbs(), p.dc_id()),
+                (Some(Media::Document(d)), _) => (d.thumbs(), d.dc_id()),
+                (Some(Media::Sticker(s)), _) => (s.document.thumbs(), s.document.dc_id()),
+                (_, tl::enums::Message::Message(raw)) => match &raw.media {
+                    Some(tl::enums::MessageMedia::WebPage(w)) => match &w.webpage {
+                        tl::enums::WebPage::Page(p) => p.photo.clone().map(grammers_client::media::Photo::from_raw).map(|ph| (ph.thumbs(), ph.dc_id())).unwrap_or_default(),
+                        _ => (Vec::new(), None),
+                    },
+                    _ => (Vec::new(), None),
+                },
+                _ => (Vec::new(), None),
+            };
+            let size = sizes
+                .iter()
+                .find(|s| s.photo_type() == wanted && matches!(s, PhotoSize::Size(_) | PhotoSize::Progressive(_)))
+                .or_else(|| sizes.iter().filter(|s| matches!(s, PhotoSize::Size(_) | PhotoSize::Progressive(_))).max_by_key(|s| s.size()))
+                .ok_or_else(|| Error::NotFound("This message has no thumbnail.".into()))?;
+            let mut file = Located::of(size).ok_or_else(|| Error::NotFound("This thumbnail cannot be fetched.".into()))?;
+            file.dc = dc.or(file.dc);
+            if let Err(e) = save(&client, &file, &path).await {
+                let kind = match m.media() {
+                    Some(Media::Photo(_)) => "photo",
+                    Some(Media::Document(_)) => "document",
+                    Some(Media::Sticker(_)) => "sticker",
+                    _ => "web page",
+                };
+                tracing::warn!("A Telegram thumbnail was not fetched: {kind}, size {}, {} bytes, data centre {:?}: {e}", size.photo_type(), size.size(), file.dc);
+                return Err(e);
+            }
+            Ok(json!({}))
+        }
+        "picture" => {
+            let Some(peer) = whole else { return Ok(json!({ "url": null })) };
+            match peer.photo(false).await.map_err(net)? {
+                Some(photo) => {
+                    client.download_media(&photo, &path).await.map_err(net)?;
+                    Ok(json!({ "saved": true }))
+                }
+                None => Ok(json!({ "url": null })),
+            }
+        }
+        "sticker_file" => {
+            let id: i64 = text(&what, "doc").parse().map_err(|_| Error::Invalid("no such sticker".into()))?;
+            let doc = docs.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned().ok_or_else(|| Error::NotFound("Demido does not have this sticker any more.".into()))?;
+            save(&client, &Located::document(&doc, None), &path).await?;
+            Ok(json!({ "mime": doc.mime_type }))
+        }
+        other => Err(Error::Invalid(format!("Telegram does not do \"{other}\" here."))),
+    }
 }
 
 /// Does what the window or a model asks, as WhatsApp's helper does; answers as it does.
@@ -299,54 +848,98 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             if let Some(q) = what["quote"]["id"].as_str().and_then(|q| q.parse::<i32>().ok()) {
                 message = message.reply_to(Some(q));
             }
-            if let Some(f) = what["file"].as_object() {
+            if what["silent"] == true {
+                message = message.silent(true);
+            }
+            if let Some(p) = what["poll"].as_object() {
+                let words = |t: &str| tl::enums::TextWithEntities::from(tl::types::TextWithEntities { text: t.trim().into(), entities: vec![] });
+                let options: Vec<&str> = p.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|o| !o.trim().is_empty()).collect();
+                let question = p.get("question").and_then(Value::as_str).unwrap_or_default();
+                if question.trim().is_empty() || options.len() < 2 {
+                    return Err(Error::Invalid("A poll needs a question and two answers at least.".into()));
+                }
+                let poll = tl::types::Poll {
+                    id: crate::now_ms(),
+                    closed: false,
+                    public_voters: false,
+                    multiple_choice: p.get("multiple") == Some(&Value::Bool(true)),
+                    quiz: false,
+                    open_answers: false,
+                    revoting_disabled: false,
+                    shuffle_answers: false,
+                    hide_results_until_close: false,
+                    creator: false,
+                    subscribers_only: false,
+                    question: words(question),
+                    answers: options.iter().map(|o| tl::types::InputPollAnswer { text: words(o), media: None }.into()).collect(),
+                    close_period: None,
+                    close_date: None,
+                    countries_iso2: None,
+                    hash: 0,
+                };
+                message = message.media(tl::types::InputMediaPoll { poll: poll.into(), correct_answers: None, attached_media: None, solution: None, solution_entities: None, solution_media: None });
+            } else if let Some(sticker) = what["sticker"].as_str() {
+                message = message.media(sticker_media(known, sticker)?);
+            } else if let Some(copy) = what["copy"].as_object() {
+                // What another message carries (a sticker or a GIF seen in a chat), sent again as it is.
+                let from = known.peer(copy.get("chat").and_then(Value::as_str).unwrap_or_default())?;
+                let id: i32 = copy.get("id").and_then(Value::as_str).and_then(|i| i.parse().ok()).ok_or_else(|| Error::Invalid("no such message".into()))?;
+                let m = client.get_messages_by_id(from, &[id]).await.map_err(net)?.into_iter().flatten().next().ok_or_else(|| Error::NotFound("Telegram has no such message any more.".into()))?;
+                let media = m.media().ok_or_else(|| Error::NotFound("That message carries nothing to send.".into()))?;
+                message = message.copy_media(&media);
+            } else if let Some(f) = what["file"].as_object() {
                 let path = f.get("path").and_then(Value::as_str).ok_or_else(|| Error::Invalid("no file".into()))?;
                 let uploaded = client.upload_file(path).await.map_err(|e| Error::Net(format!("The file could not be uploaded ({e}).")))?;
                 let kind = f.get("kind").and_then(Value::as_str).unwrap_or("document");
                 let mime = f.get("mime").and_then(Value::as_str).unwrap_or("application/octet-stream");
                 let seconds = Duration::from_secs(f.get("seconds").and_then(Value::as_u64).unwrap_or(0));
+                let (w, h) = (f.get("width").and_then(Value::as_i64).unwrap_or(0) as i32, f.get("height").and_then(Value::as_i64).unwrap_or(0) as i32);
                 message = match kind {
                     "image" => message.photo(uploaded),
+                    "sticker" => message.document(uploaded).mime_type("image/webp").attribute(Attribute::FileName("sticker.webp".into())),
                     "voice" => {
                         let wave = f.get("waveform").and_then(Value::as_str).and_then(unb64).map(|w| waveform_in(&w));
                         message.document(uploaded).mime_type("audio/ogg").attribute(Attribute::Voice { duration: seconds, waveform: wave })
                     }
-                    "video" | "gif" => {
-                        let (w, h) = (f.get("width").and_then(Value::as_i64).unwrap_or(0) as i32, f.get("height").and_then(Value::as_i64).unwrap_or(0) as i32);
-                        message.document(uploaded).mime_type(mime).attribute(Attribute::Video { round_message: false, supports_streaming: true, duration: seconds, w, h })
-                    }
+                    // A GIF is a silent video Telegram plays over and over: marked animated, which grammers' own
+                    // attributes cannot say.
+                    "gif" => message.media(tl::types::InputMediaUploadedDocument {
+                        nosound_video: true,
+                        force_file: false,
+                        spoiler: false,
+                        file: uploaded.raw,
+                        thumb: None,
+                        mime_type: mime.into(),
+                        attributes: vec![
+                            tl::enums::DocumentAttribute::from(Attribute::Video { round_message: false, supports_streaming: true, duration: seconds, w, h }),
+                            tl::enums::DocumentAttribute::Animated,
+                        ],
+                        stickers: None,
+                        video_cover: None,
+                        video_timestamp: None,
+                        ttl_seconds: None,
+                    }),
+                    "video" => message.document(uploaded).mime_type(mime).attribute(Attribute::Video { round_message: false, supports_streaming: true, duration: seconds, w, h }),
                     "audio" => message.document(uploaded).mime_type(mime).attribute(Attribute::Audio { duration: seconds, title: None, performer: None }),
                     _ => message.document(uploaded).mime_type(mime).attribute(Attribute::FileName(f.get("name").and_then(Value::as_str).unwrap_or("file").to_string())),
                 };
             }
             let sent = client.send_message(peer, message).await.map_err(net)?;
-            let line = line_of(&sent, me, 0);
-            Ok(json!({ "line": super::more::line_json(&line) }))
+            Ok(json!({ "line": super::more::line_json(&line_of(&sent, me, 0)) }))
         }
-        "download" => {
-            let peer = known.peer(&chat)?;
-            let id: i32 = text(what, "id").parse().map_err(|_| Error::Invalid("no such message".into()))?;
-            let found = client.get_messages_by_id(peer, &[id]).await.map_err(net)?;
-            let m = found.into_iter().flatten().next().ok_or_else(|| Error::NotFound("Telegram has no such message any more.".into()))?;
-            let media = m.media().ok_or_else(|| Error::NotFound("This message carries no file.".into()))?;
-            let path = text(what, "path");
-            client.download_media(&media, &path).await.map_err(net)?;
-            Ok(json!({}))
-        }
-        "picture" => {
-            let who = text(what, "id");
-            let Some(peer) = known.whole.get(&who).cloned() else { return Ok(json!({ "url": null })) };
-            match peer.photo(false).await.map_err(net)? {
-                Some(photo) => {
-                    client.download_media(&photo, text(what, "path")).await.map_err(net)?;
-                    Ok(json!({ "saved": true }))
-                }
-                None => Ok(json!({ "url": null })),
+        "forward" => {
+            let from = known.peer(&chat)?;
+            let ids: Vec<i32> = what["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().and_then(|i| i.parse().ok())).collect();
+            let mut lines = Vec::new();
+            for to in what["to"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                let sent = client.forward_messages(known.peer(to)?, &ids, from).await.map_err(net)?;
+                lines.extend(sent.into_iter().flatten().map(|m| super::more::line_json(&line_of(&m, me, 0))));
             }
+            Ok(json!({ "lines": lines }))
         }
         "react" => {
             let peer = known.peer(&chat)?;
-            let id: i32 = text(what, "id").parse().map_err(|_| Error::Invalid("no such message".into()))?;
+            let id = msg_id(what)?;
             let emoji = text(what, "emoji");
             if emoji.is_empty() {
                 client.send_reactions(peer, id, grammers_client::message::InputReactions::remove()).await.map_err(net)?;
@@ -354,6 +947,23 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
                 client.send_reactions(peer, id, emoji.as_str()).await.map_err(net)?;
             }
             Ok(json!({}))
+        }
+        "vote" => {
+            let peer = known.peer(&chat)?;
+            let id = msg_id(what)?;
+            let options: Vec<Vec<u8>> = what["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str().and_then(unb64)).collect();
+            client.invoke(&tl::functions::messages::SendVote { peer: input_peer(peer), msg_id: id, options }).await.map_err(net)?;
+            let m = client.get_messages_by_id(peer, &[id]).await.map_err(net)?.into_iter().flatten().next();
+            Ok(json!({ "line": m.map(|m| super::more::line_json(&line_of(&m, me, 0))) }))
+        }
+        "press" => {
+            let peer = known.peer(&chat)?;
+            let answer = client
+                .invoke(&tl::functions::messages::GetBotCallbackAnswer { game: false, peer: input_peer(peer), msg_id: msg_id(what)?, data: what["data"].as_str().and_then(unb64), password: None })
+                .await
+                .map_err(net)?;
+            let tl::enums::messages::BotCallbackAnswer::Answer(a) = answer;
+            Ok(json!({ "message": a.message, "alert": a.alert, "url": a.url }))
         }
         "read" => {
             client.mark_as_read(known.peer(&chat)?).await.map_err(net)?;
@@ -380,14 +990,58 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             lines.reverse();
             Ok(json!({ "lines": lines }))
         }
+        "pinned" => {
+            let peer = known.peer(&chat)?;
+            let mut found = client.search_messages(peer).filter(tl::enums::MessagesFilter::InputMessagesFilterPinned).limit(20);
+            let up_to = known.read_out.get(&chat).copied().unwrap_or(0);
+            let mut lines = Vec::new();
+            while let Some(m) = found.next().await.map_err(net)? {
+                lines.push(super::more::line_json(&line_of(&m, me, up_to)));
+            }
+            Ok(json!({ "lines": lines }))
+        }
+        "pin" => {
+            let peer = known.peer(&chat)?;
+            client
+                .invoke(&tl::functions::messages::UpdatePinnedMessage { silent: what["silent"] == true, unpin: what["pinned"] == false, pm_oneside: false, peer: input_peer(peer), id: msg_id(what)? })
+                .await
+                .map_err(net)?;
+            Ok(json!({}))
+        }
         "edit" => {
-            let id: i32 = text(what, "id").parse().map_err(|_| Error::Invalid("no such message".into()))?;
-            client.edit_message(known.peer(&chat)?, id, InputMessage::new().text(text(what, "text"))).await.map_err(net)?;
+            client.edit_message(known.peer(&chat)?, msg_id(what)?, InputMessage::new().text(text(what, "text"))).await.map_err(net)?;
             Ok(json!({}))
         }
         "delete" => {
-            let id: i32 = text(what, "id").parse().map_err(|_| Error::Invalid("no such message".into()))?;
-            client.delete_messages(known.peer(&chat)?, &[id]).await.map_err(net)?;
+            let id = msg_id(what)?;
+            if what["for_me"] == true {
+                if chat.starts_with("-100") {
+                    return Err(Error::Invalid("In a channel or a big group, Telegram deletes a message for everyone or not at all.".into()));
+                }
+                client.invoke(&tl::functions::messages::DeleteMessages { revoke: false, id: vec![id] }).await.map_err(net)?;
+            } else {
+                client.delete_messages(known.peer(&chat)?, &[id]).await.map_err(net)?;
+            }
+            Ok(json!({}))
+        }
+        "clear" => {
+            let peer = known.peer(&chat)?;
+            if chat.starts_with("-100") {
+                return Err(Error::Invalid("Telegram clears a channel's or a big group's history only for its admins.".into()));
+            }
+            client
+                .invoke(&tl::functions::messages::DeleteHistory { just_clear: what["delete"] != true, revoke: false, peer: input_peer(peer), max_id: 0, min_date: None, max_date: None })
+                .await
+                .map_err(net)?;
+            Ok(json!({}))
+        }
+        "block" => {
+            let peer = input_peer(known.peer(&text(what, "id"))?);
+            if what["blocked"] == false {
+                client.invoke(&tl::functions::contacts::Unblock { my_stories_from: false, id: peer }).await.map_err(net)?;
+            } else {
+                client.invoke(&tl::functions::contacts::Block { my_stories_from: false, id: peer }).await.map_err(net)?;
+            }
             Ok(json!({}))
         }
         "chat_set" => {
@@ -400,6 +1054,9 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
                     .invoke(&tl::functions::folders::EditPeerFolders { folder_peers: vec![tl::types::InputFolderPeer { peer: peer.clone(), folder_id: i32::from(archived) }.into()] })
                     .await
                     .map_err(net)?;
+            }
+            if let Some(marked) = what["marked"].as_bool() {
+                client.invoke(&tl::functions::messages::MarkDialogUnread { unread: marked, parent_peer: None, peer: tl::types::InputDialogPeer { peer: peer.clone() }.into() }).await.map_err(net)?;
             }
             if let Some(muted) = what["muted"].as_bool() {
                 let settings = tl::types::InputPeerNotifySettings {
@@ -415,6 +1072,98 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             }
             Ok(json!({}))
         }
+        // A chat to start: by a username, or by a number in the person's contacts.
+        "resolve" => {
+            let q = text(what, "q").trim().to_string();
+            let peer = if q.starts_with('+') || q.chars().all(|c| c.is_ascii_digit() || c == ' ') {
+                let phone: String = q.chars().filter(char::is_ascii_digit).collect();
+                let found =
+                    client.invoke(&tl::functions::contacts::ResolvePhone { phone }).await.map_err(|_| Error::NotFound("No one on Telegram has this number, or they do not let it be found.".into()))?;
+                let tl::enums::contacts::ResolvedPeer::Peer(r) = found;
+                r.users.into_iter().next().map(|u| Peer::User(grammers_client::peer::User::from_raw(client, u)))
+            } else {
+                client.resolve_username(q.trim_start_matches('@').trim_start_matches("https://t.me/")).await.map_err(net)?
+            };
+            let peer = peer.ok_or_else(|| Error::NotFound(format!("Telegram has no one called \"{q}\".")))?;
+            let chat = chat_of(&peer);
+            if let Ok(Some(r)) = peer.to_ref().await {
+                known.peers.insert(chat.id.clone(), r);
+            }
+            known.whole.insert(chat.id.clone(), peer);
+            Ok(json!({ "chat": { "id": chat.id, "name": chat.name, "kind": chat.kind, "extra": chat.extra } }))
+        }
+        "contacts" => {
+            let got = client.invoke(&tl::functions::contacts::GetContacts { hash: 0 }).await.map_err(net)?;
+            let tl::enums::contacts::Contacts::Contacts(c) = got else { return Ok(json!({ "contacts": [] })) };
+            let mut out = Vec::new();
+            for u in c.users {
+                let user = grammers_client::peer::User::from_raw(client, u);
+                let peer = Peer::User(user.clone());
+                let id = chat_id(user.id());
+                if let Ok(Some(r)) = peer.to_ref().await {
+                    known.peers.insert(id.clone(), r);
+                }
+                known.whole.insert(id.clone(), peer);
+                out.push(json!({ "id": id, "name": user.full_name(), "phone": user.phone().map(|p| format!("+{p}")), "username": user.username() }));
+            }
+            Ok(json!({ "contacts": out }))
+        }
+        "folders" => {
+            let got = client.invoke(&tl::functions::messages::GetDialogFilters {}).await.map_err(net)?;
+            let tl::enums::messages::DialogFilters::Filters(f) = got;
+            let ids = |peers: &[tl::enums::InputPeer]| peers.iter().filter_map(|p| input_peer_id(p, me)).collect::<Vec<_>>();
+            let title = |t: &tl::enums::TextWithEntities| match t {
+                tl::enums::TextWithEntities::Entities(t) => t.text.clone(),
+            };
+            let folders: Vec<Value> = f
+                .filters
+                .iter()
+                .filter_map(|filter| match filter {
+                    tl::enums::DialogFilter::Filter(f) => Some(json!({
+                        "id": f.id, "title": title(&f.title), "emoji": f.emoticon, "include": ids(&f.include_peers), "pinned": ids(&f.pinned_peers), "exclude": ids(&f.exclude_peers),
+                        "contacts": f.contacts, "non_contacts": f.non_contacts, "groups": f.groups, "channels": f.broadcasts, "bots": f.bots,
+                        "exclude_muted": f.exclude_muted, "exclude_read": f.exclude_read, "exclude_archived": f.exclude_archived,
+                    })),
+                    tl::enums::DialogFilter::Chatlist(f) => {
+                        Some(json!({ "id": f.id, "title": title(&f.title), "emoji": f.emoticon, "include": ids(&f.include_peers), "pinned": ids(&f.pinned_peers), "exclude": [] }))
+                    }
+                    tl::enums::DialogFilter::Default => None,
+                })
+                .collect();
+            Ok(json!({ "folders": folders }))
+        }
+        // The person's stickers: recent, favourites, and their sets (each set's stickers on asking).
+        "stickers" => {
+            let recent = match client.invoke(&tl::functions::messages::GetRecentStickers { attached: false, hash: 0 }).await.map_err(net)? {
+                tl::enums::messages::RecentStickers::Stickers(r) => known.keep_docs(&r.stickers),
+                _ => Vec::new(),
+            };
+            let faved = match client.invoke(&tl::functions::messages::GetFavedStickers { hash: 0 }).await.map_err(net)? {
+                tl::enums::messages::FavedStickers::Stickers(f) => known.keep_docs(&f.stickers),
+                _ => Vec::new(),
+            };
+            let sets = match client.invoke(&tl::functions::messages::GetAllStickers { hash: 0 }).await.map_err(net)? {
+                tl::enums::messages::AllStickers::Stickers(a) => a
+                    .sets
+                    .iter()
+                    .map(|tl::enums::StickerSet::Set(s)| json!({ "id": s.id.to_string(), "hash": s.access_hash.to_string(), "title": s.title, "count": s.count, "cover": s.thumb_document_id.map(|d| d.to_string()) }))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            Ok(json!({ "recent": recent, "faved": faved, "sets": sets }))
+        }
+        "sticker_set" => {
+            let (id, hash): (i64, i64) = (text(what, "set").parse().unwrap_or(0), text(what, "hash").parse().unwrap_or(0));
+            let got = client.invoke(&tl::functions::messages::GetStickerSet { stickerset: tl::types::InputStickerSetId { id, access_hash: hash }.into(), hash: 0 }).await.map_err(net)?;
+            match got {
+                tl::enums::messages::StickerSet::Set(s) => Ok(json!({ "stickers": known.keep_docs(&s.documents) })),
+                _ => Ok(json!({ "stickers": [] })),
+            }
+        }
+        "gifs" => match client.invoke(&tl::functions::messages::GetSavedGifs { hash: 0 }).await.map_err(net)? {
+            tl::enums::messages::SavedGifs::Gifs(g) => Ok(json!({ "gifs": known.keep_docs(&g.gifs) })),
+            _ => Ok(json!({ "gifs": [] })),
+        },
         "info" => {
             let who = text(what, "id");
             let peer = known.whole.get(&who).cloned();
@@ -423,7 +1172,7 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
                     let full = client.invoke(&tl::functions::users::GetFullUser { id: known.peer(&who)?.into() }).await.map_err(net)?;
                     let tl::enums::users::UserFull::Full(f) = full;
                     let tl::enums::UserFull::Full(f) = f.full_user;
-                    Ok(json!({ "about": f.about, "phone": u.phone().map(|p| format!("+{p}")), "username": u.username().map(|n| format!("@{n}")) }))
+                    Ok(json!({ "about": f.about, "phone": u.phone().map(|p| format!("+{p}")), "username": u.username().map(|n| format!("@{n}")), "blocked": f.blocked, "bot": u.is_bot() }))
                 }
                 Some(group) => {
                     let mut members = Vec::new();
@@ -462,5 +1211,67 @@ mod tests {
         for (a, b) in values.iter().zip(back.iter()) {
             assert!(a.abs_diff(*b) <= 4, "{a} became {b}");
         }
+    }
+
+    #[test]
+    fn a_messages_formatting_is_kept_with_its_links_and_mentions() {
+        let e = entities_of(&[
+            tl::types::MessageEntityBold { offset: 0, length: 4 }.into(),
+            tl::types::MessageEntityTextUrl { offset: 5, length: 3, url: "https://example.org".into() }.into(),
+            tl::types::MessageEntityMentionName { offset: 9, length: 2, user_id: 7 }.into(),
+            tl::types::MessageEntityPre { offset: 12, length: 6, language: "rust".into() }.into(),
+        ]);
+        assert_eq!(e[0], json!({ "kind": "bold", "offset": 0, "length": 4 }));
+        assert_eq!(e[1]["url"], "https://example.org");
+        assert_eq!(e[2], json!({ "kind": "mention", "offset": 9, "length": 2, "id": "7" }));
+        assert_eq!(e[3]["language"], "rust");
+    }
+
+    #[test]
+    fn a_polls_answers_carry_their_votes() {
+        let answer = |t: &str, o: u8| {
+            tl::enums::PollAnswer::Answer(tl::types::PollAnswer {
+                text: tl::types::TextWithEntities { text: t.into(), entities: vec![] }.into(),
+                option: vec![o],
+                media: None,
+                added_by: None,
+                date: None,
+            })
+        };
+        let poll = tl::types::Poll {
+            id: 1,
+            closed: false,
+            public_voters: false,
+            multiple_choice: false,
+            quiz: false,
+            open_answers: false,
+            revoting_disabled: false,
+            shuffle_answers: false,
+            hide_results_until_close: false,
+            creator: false,
+            subscribers_only: false,
+            question: tl::types::TextWithEntities { text: "Tea or coffee?".into(), entities: vec![] }.into(),
+            answers: vec![answer("Tea", 0), answer("Coffee", 1)],
+            close_period: None,
+            close_date: None,
+            countries_iso2: None,
+            hash: 0,
+        };
+        let results = tl::types::PollResults {
+            min: false,
+            has_unread_votes: false,
+            can_view_stats: false,
+            results: Some(vec![tl::types::PollAnswerVoters { chosen: true, correct: false, option: vec![1], voters: Some(3), recent_voters: None }.into()]),
+            total_voters: Some(3),
+            recent_voters: None,
+            solution: None,
+            solution_entities: None,
+            solution_media: None,
+        };
+        let p = poll_json(&poll, &results);
+        assert_eq!(p["question"], "Tea or coffee?");
+        assert_eq!(p["answers"][1], json!({ "text": "Coffee", "option": b64(&[1]), "voters": 3, "chosen": true, "correct": false }));
+        assert_eq!(p["answers"][0]["voters"], 0);
+        assert_eq!(p["voted"], true);
     }
 }

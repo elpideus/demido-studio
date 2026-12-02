@@ -1409,15 +1409,9 @@ pub struct LinkedFileQuery {
 
 /// A file kept on disk, as a picture, a video or a sound is shown (with `Range`, so that a video or a voice message
 /// can be moved through), or as a download. Never a page: `nosniff` and a `sandbox` policy.
-async fn kept_file(path: &std::path::Path, mime: &str, name: &str, download: bool, headers: &HeaderMap) -> Result<Response> {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    let size = tokio::fs::metadata(path).await?.len();
-    let Ok(wanted) = crate::folder::range(headers.get(header::RANGE).and_then(|v| v.to_str().ok()), size) else {
-        return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response());
-    };
-    let (start, length) = wanted.unwrap_or((0, size));
-    let mut file = tokio::fs::File::open(path).await?;
-    file.seek(std::io::SeekFrom::Start(start)).await?;
+/// What a file of a linked account is answered with: its type, its length, its part, shown or saved.
+fn file_head(mime: &str, name: &str, download: bool, size: u64, wanted: Option<(u64, u64)>) -> axum::http::response::Builder {
+    let length = wanted.map_or(size, |(_, l)| l);
     let shown = !download && ["image/", "video/", "audio/"].iter().any(|k| mime.starts_with(k));
     // Pages and scripts are never shown: anything else is a download.
     let mime = if mime.contains("html") || mime.contains("javascript") || mime.contains("svg") { "application/octet-stream" } else { mime };
@@ -1434,14 +1428,210 @@ async fn kept_file(path: &std::path::Path, mime: &str, name: &str, download: boo
     if let Some((start, length)) = wanted {
         response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{}/{size}", start + length - 1));
     }
-    response.body(axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file.take(length)))).map_err(|e| Error::Other(e.to_string()))
+    response
+}
+
+async fn kept_file(path: &std::path::Path, mime: &str, name: &str, download: bool, headers: &HeaderMap) -> Result<Response> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let size = tokio::fs::metadata(path).await?.len();
+    let Ok(wanted) = crate::folder::range(headers.get(header::RANGE).and_then(|v| v.to_str().ok()), size) else {
+        return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response());
+    };
+    let (start, length) = wanted.unwrap_or((0, size));
+    let mut file = tokio::fs::File::open(path).await?;
+    file.seek(std::io::SeekFrom::Start(start)).await?;
+    file_head(mime, name, download, size, wanted).body(axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file.take(length)))).map_err(|e| Error::Other(e.to_string()))
+}
+
+/// A file served as it comes: from the part being fetched, or, far ahead of it in a Telegram file, fetched from
+/// there at once (`linked/stream.rs`).
+async fn growing_file(app: &App, (id, chat, msg): (&str, &str, &str), g: std::sync::Arc<crate::linked::stream::Growing>, download: bool, headers: &HeaderMap) -> Result<Response> {
+    use crate::linked::stream::{AHEAD, Grow, growing_body, limited};
+    let size = g.size;
+    let Ok(wanted) = crate::folder::range(headers.get(header::RANGE).and_then(|v| v.to_str().ok()), size) else {
+        return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response());
+    };
+    let (start, length) = wanted.unwrap_or((0, size));
+    let have = match &*g.have.borrow() {
+        Grow::At(n) => *n,
+        Grow::Done => size,
+        Grow::Failed(_) => 0,
+    };
+    let head = file_head(&g.mime, &g.name, download, size, wanted);
+    let body = if g.service == "telegram" && start > have + AHEAD {
+        axum::body::Body::from_stream(limited(app.linked.fetch_from(id, chat, msg, start).await?, length))
+    } else {
+        axum::body::Body::from_stream(growing_body(g.clone(), start, start + length))
+    };
+    head.body(body).map_err(|e| Error::Other(e.to_string()))
 }
 
 /// A message's file: a picture, a video, a voice message, a document. Fetched from the service the first time.
 #[utoipa::path(get, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}/file", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id"), LinkedFileQuery), responses((status = 200, description = "The file"), (status = 206, description = "Part of the file"), (status = 404, body = Problem), (status = 502, body = Problem)))]
 async fn linked_file(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>, Query(q): Query<LinkedFileQuery>, headers: HeaderMap) -> Result<Response> {
-    let (path, mime, name) = app.linked.file(&id, &chat, &msg).await?;
-    kept_file(&path, &mime, &name, q.download.unwrap_or(false), &headers).await
+    let download = q.download.unwrap_or(false);
+    match app.linked.serve(&id, &chat, &msg).await? {
+        crate::linked::stream::Served::Kept { path, mime, name } => kept_file(&path, &mime, &name, download, &headers).await,
+        crate::linked::stream::Served::Growing(g) => growing_file(&app, (&id, &chat, &msg), g, download, &headers).await,
+    }
+}
+
+/// A message's thumbnail as its bubble shows it (a photo's, a video's, a document's, a link preview's). 404 when
+/// it has none to fetch: WhatsApp's are in the message.
+#[utoipa::path(get, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}/thumb", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id")), responses((status = 200, description = "The thumbnail, a JPEG"), (status = 404, body = Problem)))]
+async fn linked_thumb(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>, headers: HeaderMap) -> Result<Response> {
+    match app.linked.thumb(&id, &chat, &msg).await? {
+        Some(path) => kept_file(&path, "image/jpeg", "thumb.jpg", false, &headers).await,
+        None => Err(Error::NotFound("No thumbnail.".into())),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct LinkedForward {
+    /// The chats to forward to, by their ids.
+    pub to: Vec<String>,
+}
+
+/// Forwards a message to other chats, as forwarded. How many arrived.
+#[utoipa::path(post, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}/forward", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id")), request_body = LinkedForward, responses((status = 200, body = usize), (status = 422, body = Problem)))]
+async fn linked_forward(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>, Json(body): Json<LinkedForward>) -> Result<Json<usize>> {
+    Ok(Json(app.linked.forward(&id, &chat, &[msg], &body.to).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct LinkedFlag {
+    pub on: bool,
+}
+
+/// Pins a message in its chat for everyone, or unpins it.
+#[utoipa::path(post, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}/pin", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id")), request_body = LinkedFlag, responses((status = 200, body = bool)))]
+async fn linked_pin(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>, Json(body): Json<LinkedFlag>) -> Result<Json<bool>> {
+    app.linked.pin(&id, &chat, &msg, body.on).await?;
+    Ok(Json(true))
+}
+
+/// Stars a message, or no longer (Telegram: saved to Saved Messages).
+#[utoipa::path(post, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}/star", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id")), request_body = LinkedFlag, responses((status = 200, body = bool)))]
+async fn linked_star(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>, Json(body): Json<LinkedFlag>) -> Result<Json<bool>> {
+    app.linked.star(&id, &chat, &msg, body.on).await?;
+    Ok(Json(true))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct LinkedVote {
+    /// The answers chosen: Telegram's by their `option`, WhatsApp's by their words. None takes the vote back.
+    pub options: Vec<String>,
+}
+
+/// Votes in a poll.
+#[utoipa::path(post, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}/vote", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id")), request_body = LinkedVote, responses((status = 200, body = crate::linked::Line)))]
+async fn linked_vote(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>, Json(body): Json<LinkedVote>) -> Result<Json<crate::linked::Line>> {
+    Ok(Json(app.linked.vote(&id, &chat, &msg, &body.options).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct LinkedPress {
+    /// The button's `data`, as the message holds it.
+    pub data: String,
+}
+
+/// Presses a bot's button under its message: what the bot answered.
+#[utoipa::path(post, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}/press", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id")), request_body = LinkedPress, responses((status = 200, body = Object)))]
+async fn linked_press(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>, Json(body): Json<LinkedPress>) -> Result<Json<Value>> {
+    Ok(Json(app.linked.press(&id, &chat, &msg, &body.data).await?))
+}
+
+/// A chat's pinned messages, the newest first.
+#[utoipa::path(get, path = "/api/v1/linked/{id}/chats/{chat}/pinned", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id")), responses((status = 200, body = Vec<crate::linked::Line>)))]
+async fn linked_pinned(State(app): State<App>, Path((id, chat)): Path<(String, String)>) -> Result<Json<Vec<crate::linked::Line>>> {
+    Ok(Json(app.linked.pinned(&id, &chat).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct LinkedClear {
+    /// The chat itself goes too.
+    #[serde(default)]
+    pub delete: bool,
+}
+
+/// Clears a chat's messages for the person, or deletes the chat.
+#[utoipa::path(post, path = "/api/v1/linked/{id}/chats/{chat}/clear", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id")), request_body = LinkedClear, responses((status = 200, body = bool)))]
+async fn linked_clear(State(app): State<App>, Path((id, chat)): Path<(String, String)>, Json(body): Json<LinkedClear>) -> Result<Json<bool>> {
+    app.linked.clear(&id, &chat, body.delete).await?;
+    Ok(Json(true))
+}
+
+/// Blocks someone, or unblocks them.
+#[utoipa::path(post, path = "/api/v1/linked/{id}/people/{who}/block", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("who" = String, Path, description = "The person's id")), request_body = LinkedFlag, responses((status = 200, body = bool)))]
+async fn linked_block(State(app): State<App>, Path((id, who)): Path<(String, String)>, Json(body): Json<LinkedFlag>) -> Result<Json<bool>> {
+    app.linked.block(&id, &who, body.on).await?;
+    Ok(Json(true))
+}
+
+/// Whether someone is online, or when they last were, as the service says; null when it does not.
+#[utoipa::path(get, path = "/api/v1/linked/{id}/presence/{who}", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("who" = String, Path, description = "The person's id")), responses((status = 200, body = Object)))]
+async fn linked_presence(State(app): State<App>, Path((id, who)): Path<(String, String)>) -> Result<Json<Value>> {
+    Ok(Json(app.linked.watch_presence(&id, &who).await?.unwrap_or(Value::Null)))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct LinkedNewChat {
+    /// A phone number with its country code; on Telegram also a username.
+    pub q: String,
+}
+
+/// Starts a chat with a number or a username: the chat, kept.
+#[utoipa::path(post, path = "/api/v1/linked/{id}/chats", tag = "linked", params(("id" = String, Path, description = "The account's id")), request_body = LinkedNewChat, responses((status = 200, body = crate::linked::Chat), (status = 404, body = Problem)))]
+async fn linked_new_chat(State(app): State<App>, Path(id): Path<String>, Json(body): Json<LinkedNewChat>) -> Result<Json<crate::linked::Chat>> {
+    Ok(Json(app.linked.start_chat(&id, &body.q).await?))
+}
+
+/// The people the person can start a chat with.
+#[utoipa::path(get, path = "/api/v1/linked/{id}/contacts", tag = "linked", params(("id" = String, Path, description = "The account's id")), responses((status = 200, body = Object)))]
+async fn linked_contacts(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(app.linked.contacts(&id).await?))
+}
+
+/// The person's folders of chats (Telegram's).
+#[utoipa::path(get, path = "/api/v1/linked/{id}/folders", tag = "linked", params(("id" = String, Path, description = "The account's id")), responses((status = 200, body = Object)))]
+async fn linked_folders(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(app.linked.folders(&id).await?))
+}
+
+/// The person's stickers: their sets, recent and favourites (Telegram), or those of their chats (WhatsApp).
+#[utoipa::path(get, path = "/api/v1/linked/{id}/stickers", tag = "linked", params(("id" = String, Path, description = "The account's id")), responses((status = 200, body = Object)))]
+async fn linked_stickers(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(app.linked.stickers(&id).await?))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct LinkedSetQuery {
+    pub hash: String,
+}
+
+/// The stickers of one of the person's Telegram sets.
+#[utoipa::path(get, path = "/api/v1/linked/{id}/stickers/sets/{set}", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("set" = String, Path, description = "The set's id"), LinkedSetQuery), responses((status = 200, body = Object)))]
+async fn linked_sticker_set(State(app): State<App>, Path((id, set)): Path<(String, String)>, Query(q): Query<LinkedSetQuery>) -> Result<Json<Value>> {
+    Ok(Json(app.linked.sticker_set(&id, &set, &q.hash).await?))
+}
+
+/// A sticker or a GIF of the person's Telegram sets.
+#[utoipa::path(get, path = "/api/v1/linked/{id}/stickers/{doc}/file", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("doc" = String, Path, description = "The sticker's id")), responses((status = 200, description = "The sticker")))]
+async fn linked_sticker_file(State(app): State<App>, Path((id, doc)): Path<(String, String)>, headers: HeaderMap) -> Result<Response> {
+    let (path, mime) = app.linked.sticker_file(&id, &doc).await?;
+    kept_file(&path, &mime, "sticker", false, &headers).await
+}
+
+/// The person's GIFs: Telegram's saved ones, or those of their chats (WhatsApp).
+#[utoipa::path(get, path = "/api/v1/linked/{id}/gifs", tag = "linked", params(("id" = String, Path, description = "The account's id")), responses((status = 200, body = Object)))]
+async fn linked_gifs(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(app.linked.gifs(&id).await?))
+}
+
+/// The person's starred messages, in every chat, the newest first.
+#[utoipa::path(get, path = "/api/v1/linked/{id}/starred", tag = "linked", params(("id" = String, Path, description = "The account's id")), responses((status = 200, body = Vec<crate::linked::Line>)))]
+async fn linked_starred(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vec<crate::linked::Line>>> {
+    Ok(Json(app.linked.starred(&id)?))
 }
 
 /// Someone's or a group's picture, kept for a day. 404 when they have none, or show it to nobody.
@@ -1476,10 +1666,21 @@ async fn linked_edit(State(app): State<App>, Path((id, chat, msg)): Path<(String
     Ok(Json(app.linked.edit(&id, &chat, &msg, &body.text).await?))
 }
 
-/// Deletes one of the person's own messages, for everyone.
-#[utoipa::path(delete, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id")), responses((status = 200, body = crate::linked::Line), (status = 422, body = Problem)))]
-async fn linked_delete(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>) -> Result<Json<crate::linked::Line>> {
-    Ok(Json(app.linked.delete(&id, &chat, &msg).await?))
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct LinkedDeleteQuery {
+    /// Deleted for the person only: it stays for the others.
+    pub for_me: Option<bool>,
+}
+
+/// Deletes one of the person's own messages for everyone, or any message for the person only (`for_me`).
+#[utoipa::path(delete, path = "/api/v1/linked/{id}/chats/{chat}/messages/{msg}", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id"), ("msg" = String, Path, description = "The message's id"), LinkedDeleteQuery), responses((status = 200, body = bool), (status = 422, body = Problem)))]
+async fn linked_delete(State(app): State<App>, Path((id, chat, msg)): Path<(String, String, String)>, Query(q): Query<LinkedDeleteQuery>) -> Result<Json<bool>> {
+    if q.for_me == Some(true) {
+        app.linked.delete_for_me(&id, &chat, &msg).await?;
+    } else {
+        app.linked.delete(&id, &chat, &msg).await?;
+    }
+    Ok(Json(true))
 }
 
 /// The person opened a chat: none unread, and where the account sends read receipts, the people who wrote are told.
@@ -1507,12 +1708,14 @@ pub struct LinkedChatChange {
     pub pinned: Option<bool>,
     pub archived: Option<bool>,
     pub muted: Option<bool>,
+    /// Marked unread by the person, or no longer.
+    pub marked: Option<bool>,
 }
 
 /// Pins, archives or mutes a chat, at the service and on all the person's devices.
 #[utoipa::path(patch, path = "/api/v1/linked/{id}/chats/{chat}", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id")), request_body = LinkedChatChange, responses((status = 200, body = bool)))]
 async fn linked_chat_change(State(app): State<App>, Path((id, chat)): Path<(String, String)>, Json(body): Json<LinkedChatChange>) -> Result<Json<bool>> {
-    app.linked.set_chat(&id, &chat, body.pinned, body.archived, body.muted).await?;
+    app.linked.set_chat(&id, &chat, body.pinned, body.archived, body.muted, body.marked).await?;
     Ok(Json(true))
 }
 
@@ -1525,12 +1728,14 @@ async fn linked_person(State(app): State<App>, Path((id, who)): Path<(String, St
 #[derive(Deserialize, utoipa::IntoParams)]
 pub struct LinkedSearch {
     pub q: String,
+    /// In this chat only.
+    pub chat: Option<String>,
 }
 
 /// The kept messages of an account that hold some words, the newest first.
 #[utoipa::path(get, path = "/api/v1/linked/{id}/search", tag = "linked", params(("id" = String, Path, description = "The account's id"), LinkedSearch), responses((status = 200, body = Vec<crate::linked::Line>)))]
 async fn linked_search(State(app): State<App>, Path(id): Path<String>, Query(q): Query<LinkedSearch>) -> Result<Json<Vec<crate::linked::Line>>> {
-    Ok(Json(app.linked.search(&id, &q.q)?))
+    Ok(Json(app.linked.search_in(&id, &q.q, q.chat.as_deref())?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -2347,7 +2552,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_answer_now, session_compact, session_permission, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_chats, linked_all_read, linked_lines, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_answer_now, session_compact, session_permission, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_chats, linked_all_read, linked_lines, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -2417,8 +2622,25 @@ pub fn router(app: App) -> Router {
         .route("/linked/{id}/chats/{chat}/messages/{msg}", axum::routing::patch(linked_edit).delete(linked_delete))
         .route("/linked/{id}/chats/{chat}/messages/{msg}/file", get(linked_file))
         .route("/linked/{id}/chats/{chat}/messages/{msg}/react", post(linked_react))
+        .route("/linked/{id}/chats/{chat}/messages/{msg}/thumb", get(linked_thumb))
+        .route("/linked/{id}/chats/{chat}/messages/{msg}/forward", post(linked_forward))
+        .route("/linked/{id}/chats/{chat}/messages/{msg}/pin", post(linked_pin))
+        .route("/linked/{id}/chats/{chat}/messages/{msg}/star", post(linked_star))
+        .route("/linked/{id}/chats/{chat}/messages/{msg}/vote", post(linked_vote))
+        .route("/linked/{id}/chats/{chat}/messages/{msg}/press", post(linked_press))
+        .route("/linked/{id}/chats/{chat}/pinned", get(linked_pinned))
+        .route("/linked/{id}/chats/{chat}/clear", post(linked_clear))
+        .route("/linked/{id}/people/{who}/block", post(linked_block))
+        .route("/linked/{id}/presence/{who}", get(linked_presence))
+        .route("/linked/{id}/contacts", get(linked_contacts))
+        .route("/linked/{id}/folders", get(linked_folders))
+        .route("/linked/{id}/stickers", get(linked_stickers))
+        .route("/linked/{id}/stickers/sets/{set}", get(linked_sticker_set))
+        .route("/linked/{id}/stickers/{doc}/file", get(linked_sticker_file))
+        .route("/linked/{id}/gifs", get(linked_gifs))
+        .route("/linked/{id}/starred", get(linked_starred))
         .route("/linked/{id}/answer", post(linked_answer))
-        .route("/linked/{id}/chats", get(linked_chats))
+        .route("/linked/{id}/chats", get(linked_chats).post(linked_new_chat))
         .route("/linked/{id}/read", post(linked_all_read))
         .route("/linked/{id}/chats/{chat}/messages", get(linked_lines))
         .route("/linked/{id}/chats/{chat}/send", post(linked_send))

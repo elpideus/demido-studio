@@ -261,12 +261,12 @@ async fn a_whatsapp_account_is_linked_by_the_phone_through_the_helper_and_sends_
     let sent = linked.send(&account.id, charles, "Yes.").await.unwrap();
     assert!(sent.mine);
     assert_eq!(s.sent.lock().unwrap()[0], (charles.to_string(), "Yes.".to_string()));
-    let reply = linked.send_full(&account.id, charles, more::Outgoing { text: "At four, then.".into(), quote: Some("m1".into()), file: None }).await.unwrap();
+    let reply = linked.send_full(&account.id, charles, more::Outgoing { text: "At four, then.".into(), quote: Some("m1".into()), ..more::Outgoing::default() }).await.unwrap();
     assert!(reply.mine);
     assert_eq!(s.sent.lock().unwrap()[1], (charles.to_string(), "At four, then.".to_string()));
     let upload = linked.upload(&account.id, b"%PDF-1.4 a menu").await.unwrap();
     let file = more::OutFile { upload, kind: "document".into(), name: Some("menu.pdf".into()), mime: Some("application/pdf".into()), ..more::OutFile::default() };
-    let with_file = linked.send_full(&account.id, charles, more::Outgoing { text: String::new(), quote: None, file: Some(file) }).await.unwrap();
+    let with_file = linked.send_full(&account.id, charles, more::Outgoing { file: Some(file), ..more::Outgoing::default() }).await.unwrap();
     assert!(with_file.file, "what was sent is kept as its file");
     let quoted = s.quoted.lock().unwrap().clone();
     assert_eq!(quoted.iter().filter_map(|q| q["id"].as_str()).collect::<Vec<_>>(), ["m1"], "the reply names what it answers");
@@ -308,7 +308,7 @@ async fn a_whatsapp_account_is_linked_by_the_phone_through_the_helper_and_sends_
     assert!(deleted.deleted && deleted.text.is_empty());
 
     // Archived; a group's members named as Demido knows them; a search; no picture.
-    linked.set_chat(&account.id, charles, None, Some(true), None).await.unwrap();
+    linked.set_chat(&account.id, charles, None, Some(true), None, None).await.unwrap();
     assert!(linked.chats(&account.id).unwrap().iter().find(|c| c.id == charles).unwrap().archived);
     linked.info(&account.id, charles).await.unwrap();
     assert_eq!(linked.chats(&account.id).unwrap().iter().find(|c| c.id == charles).unwrap().kind, "direct", "a person is never made a group");
@@ -353,4 +353,100 @@ async fn whatsapp_by_a_code_on_the_phone_shows_the_code_and_a_qr_code_is_a_pictu
     assert!(qr.show.unwrap().contains("<svg"));
     let Some(Heard::Step(code)) = whatsapp::heard_of(&json!({ "event": "pair_code", "code": "HERO-N123" })) else { panic!("a step") };
     assert_eq!(code.show.as_deref(), Some("HERO-N123"));
+}
+
+/// Reads a file being fetched, all of it, as the window's player would.
+async fn read_growing(g: Arc<stream::Growing>, start: u64, end: u64) -> Vec<u8> {
+    use futures_util::StreamExt as _;
+    let mut body = std::pin::pin!(stream::growing_body(g, start, end));
+    let mut all = Vec::new();
+    while let Some(part) = body.next().await {
+        all.extend(part.unwrap());
+    }
+    all
+}
+
+#[tokio::test]
+async fn a_big_telegram_file_plays_as_it_comes_from_the_start_or_from_far_ahead_and_is_kept_once_whole() {
+    let mut w = world("demido-linked-telegram-stream");
+    let s = Arc::new(telegram::StandIn { code: "12345".into(), rich: true, ..telegram::StandIn::default() });
+    w.linked.telegram = telegram::Way::StandIn(s.clone());
+    let linked = Arc::new(w.linked);
+    let account =
+        linked.link(NewLink { service: "telegram".into(), understood: true, api_id: Some(1), api_hash: Some("h".into()), phone: Some("+15550001".into()), ..NewLink::default() }).await.unwrap();
+    linked.answer(&account.id, Answer { code: Some("12345".into()), password: None }).await.unwrap();
+    until(|| linked.kept(&account.id, "100", None).ok().filter(|l| l.len() >= 4)).await;
+    let pattern = |from: usize, n: usize| (from..from + n).map(|i| (i % 251) as u8).collect::<Vec<u8>>();
+
+    // The video's first ask starts one fetch; what has come is read, and the rest as it comes.
+    let stream::Served::Growing(g) = linked.serve(&account.id, "100", "2").await.unwrap() else { panic!("a big file is served as it comes") };
+    assert_eq!((g.size, g.mime.as_str()), (1_536_000, "video/mp4"));
+    let whole = read_growing(g.clone(), 0, g.size).await;
+    assert_eq!(whole.len(), 1_536_000);
+    assert!(whole == pattern(0, 1_536_000), "every byte where it belongs");
+    // Far ahead, it is fetched from there, the rest of its chunk dropped.
+    let ahead = linked.fetch_from(&account.id, "100", "2", 1_000_000).await.unwrap();
+    use futures_util::StreamExt as _;
+    let got: Vec<u8> = stream::limited(ahead, 1_000).map(|c| c.unwrap()).concat().await;
+    assert!(got == pattern(1_000_000, 1_000), "from the byte asked for");
+    // Once whole, it is kept, and served from disk.
+    until(|| linked.one(&account.id, "100", "2").ok().filter(|l| l.file)).await;
+    assert!(matches!(linked.serve(&account.id, "100", "2").await.unwrap(), stream::Served::Kept { .. }));
+    let fetched = s.asked.lock().unwrap().iter().filter(|v| v["from"].is_u64()).count();
+    assert_eq!(fetched, 2, "one fetch for the whole, one from far ahead");
+
+    // What Telegram's messages hold beside: formatting, a preview, a bot's buttons, a pin, a poll to vote in.
+    let lines = linked.kept(&account.id, "100", None).unwrap();
+    let four = lines.iter().find(|l| l.id == "4").unwrap();
+    let extra = four.extra.as_ref().unwrap();
+    assert_eq!((extra["entities"][1]["url"].as_str(), extra["buttons"][0][0]["kind"].as_str(), four.pinned), (Some("https://example.org/marsh"), Some("callback"), true));
+    assert_eq!(linked.pinned(&account.id, "100").await.unwrap().iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["4"]);
+    assert_eq!(linked.press(&account.id, "100", "4", "Ym9vaw==").await.unwrap()["message"], "Booked for four.");
+    let voted = linked.vote(&account.id, "100", "3", &["AQ==".into()]).await.unwrap();
+    assert_eq!((voted.media.as_ref().unwrap()["answers"][1]["chosen"].as_bool(), voted.media.as_ref().unwrap()["total"].as_i64()), (Some(true), Some(2)));
+    assert!(linked.kept(&account.id, "-200", None).unwrap().iter().any(|l| l.extra.as_ref().is_some_and(|e| e["service"] == true)), "the service message, kept");
+    // Stickers: recent and a set, its stickers on asking, a sticker's file kept; folders; a chat by username.
+    let stickers = linked.stickers(&account.id).await.unwrap();
+    assert_eq!((stickers["sets"][0]["stickers"][0]["doc"].as_str(), stickers["sets"][2]["title"].as_str()), (Some("901"), Some("Herons")));
+    assert_eq!(linked.sticker_set(&account.id, "77", "1").await.unwrap().as_array().unwrap().len(), 2);
+    let (path, mime) = linked.sticker_file(&account.id, "901").await.unwrap();
+    assert!(path.is_file() && mime == "image/webp");
+    assert_eq!(linked.folders(&account.id).await.unwrap()[0]["title"], "Birds");
+    assert_eq!(linked.start_chat(&account.id, "@grace").await.unwrap().name, "Grace");
+    assert_eq!(linked.thumb(&account.id, "100", "2").await.unwrap().map(|p| p.is_file()), Some(true));
+}
+
+#[tokio::test]
+async fn whatsapps_big_file_is_served_as_the_helper_writes_it_and_its_polls_are_counted() {
+    let mut w = world("demido-linked-whatsapp-stream");
+    let s = Arc::new(whatsapp::StandIn { rich: true, ..whatsapp::StandIn::default() });
+    w.linked.whatsapp = whatsapp::Way::StandIn(s.clone());
+    let linked = Arc::new(w.linked);
+    let charles = "15550002@s.whatsapp.net";
+    let account = linked.link(NewLink { service: "whatsapp".into(), understood: true, ..NewLink::default() }).await.unwrap();
+    until(|| linked.kept(&account.id, charles, None).ok().filter(|l| l.iter().any(|l| l.id == "l1" && l.pinned))).await;
+
+    let stream::Served::Growing(g) = linked.serve(&account.id, charles, "v1").await.unwrap() else { panic!("a big file is served as it comes") };
+    let whole = read_growing(g.clone(), 0, g.size).await;
+    assert_eq!(whole.len(), 1_200_000);
+    assert!(whole.chunks(240_000).enumerate().all(|(i, c)| c.iter().all(|b| *b == i as u8)), "in its order");
+    until(|| linked.one(&account.id, charles, "v1").ok().filter(|l| l.file)).await;
+
+    // The vote that came is counted by the helper; the person's own is kept as they gave it.
+    let poll = until(|| linked.one(&account.id, charles, "p1").ok().filter(|l| l.media.as_ref().is_some_and(|m| m["total"] == 1))).await;
+    assert_eq!(poll.media.as_ref().unwrap()["answers"][0]["voters"], 1);
+    let voted = linked.vote(&account.id, charles, "p1", &["Coffee".into()]).await.unwrap();
+    assert_eq!(voted.media.as_ref().unwrap()["answers"][1]["chosen"], true);
+    // A link's preview and a mention; forwarded on; starred; deleted for the person only; a chat by number.
+    let l1 = linked.one(&account.id, charles, "l1").unwrap();
+    assert_eq!(l1.extra.as_ref().unwrap()["link"]["title"], "Herons of the marsh");
+    assert_eq!(linked.forward(&account.id, charles, &["l1".into()], &["15550003@s.whatsapp.net".into()]).await.unwrap(), 1);
+    assert!(linked.kept(&account.id, "15550003@s.whatsapp.net", None).unwrap().iter().any(|l| l.forwarded && l.mine));
+    linked.star(&account.id, charles, "l1", true).await.unwrap();
+    assert_eq!(linked.starred(&account.id).unwrap().len(), 1);
+    linked.delete_for_me(&account.id, charles, "k1").await.unwrap();
+    assert!(linked.one(&account.id, charles, "k1").is_err(), "gone for the person");
+    assert_eq!(linked.start_chat(&account.id, "+1 555 0007").await.unwrap().id, "15550007@s.whatsapp.net");
+    let asked: Vec<String> = s.asked.lock().unwrap().iter().filter_map(|v| v["do"].as_str().map(str::to_string)).collect();
+    assert!(["tally", "vote", "forward", "star", "delete_for_me", "check"].iter().all(|d| asked.iter().any(|a| a == d)), "{asked:?}");
 }

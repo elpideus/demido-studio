@@ -1,0 +1,356 @@
+//! What the person does in a chat app beyond writing (DECISIONS G30), as WhatsApp's and Telegram's own apps let
+//! them: forward, pin, star and delete messages for themselves; vote in polls and press a bot's buttons; mark a
+//! chat unread, clear or delete it; block someone; start a chat with a number or a username; their folders and
+//! contacts; their stickers and GIFs; who is online. Each goes to the service, and what it changed is kept.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::{Chat, Heard, Line, Linked, NewChat};
+use crate::{Error, Result};
+
+impl Linked {
+    /// The service, where it is one of the two that do all of this.
+    fn full_service(&self, id: &str) -> Result<String> {
+        let service = self.get(id)?.service;
+        match service.as_str() {
+            "whatsapp" | "telegram" => Ok(service),
+            _ => Err(Error::Invalid("Not done for Discord yet.".into())),
+        }
+    }
+
+    /// A message's thumbnail as its bubble shows it: Telegram's, fetched once and kept. WhatsApp's are in the
+    /// message itself.
+    pub async fn thumb(&self, id: &str, chat: &str, msg: &str) -> Result<Option<PathBuf>> {
+        if self.full_service(id)? != "telegram" {
+            return Ok(None);
+        }
+        let line = self.one(id, chat, msg)?;
+        let size = line.media.as_ref().and_then(|m| m["preview"].as_str()).or_else(|| line.extra.as_ref().and_then(|e| e["link"]["photo"].as_str())).map(str::to_string);
+        let Some(size) = size else { return Ok(None) };
+        let dir = self.folder(id).join("thumbs");
+        let path = dir.join(format!("{}-{}.jpg", super::more::safe(chat), super::more::safe(msg)));
+        if path.is_file() {
+            return Ok(Some(path));
+        }
+        tokio::fs::create_dir_all(&dir).await?;
+        match self.ask(id, json!({ "do": "thumb", "chat": chat, "id": msg, "size": size, "path": path }), Duration::from_secs(60)).await {
+            Ok(_) => Ok(path.is_file().then_some(path)),
+            // Telegram times out on some of a photo's smaller sizes while its largest comes at once: the photo itself.
+            Err(e) if line.media.as_ref().is_some_and(|m| m["kind"] == "image") => {
+                tracing::info!("A photo's thumbnail did not come ({e}); the photo is served in its place.");
+                Ok(Some(self.file(id, chat, msg).await?.0))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Sends messages on to other chats, as forwarded. How many arrived.
+    pub async fn forward(&self, id: &str, chat: &str, msgs: &[String], to: &[String]) -> Result<usize> {
+        let service = self.full_service(id)?;
+        if msgs.is_empty() || to.is_empty() {
+            return Err(Error::Invalid("Say what to forward, and to which chats.".into()));
+        }
+        let mut lines = Vec::new();
+        if service == "telegram" {
+            let answer = self.ask(id, json!({ "do": "forward", "chat": chat, "ids": msgs, "to": to }), Duration::from_secs(120)).await?;
+            lines.extend(answer["lines"].as_array().cloned().unwrap_or_default());
+        } else {
+            for msg in msgs {
+                let line = self.one(id, chat, msg)?;
+                let raw = line.raw.ok_or_else(|| Error::Invalid("Demido kept no way to forward this message.".into()))?;
+                let answer = self.ask(id, json!({ "do": "forward", "raw": raw, "to": to }), Duration::from_secs(120)).await?;
+                lines.extend(answer["lines"].as_array().cloned().unwrap_or_default());
+            }
+        }
+        for l in &lines {
+            let line = super::whatsapp::line_from(l);
+            self.keep_line(id, &line)?;
+            self.touch(id, &line.chat, &line, false)?;
+            self.events.tell("linked.message", Some(id), json!({ "chat": line.chat, "mine": true }));
+        }
+        self.events.append("linked.forwarded", Some(id), json!({ "messages": msgs.len(), "chats": to.len() }))?;
+        Ok(lines.len())
+    }
+
+    /// Pins a message in its chat for everyone, or unpins it.
+    pub async fn pin(&self, id: &str, chat: &str, msg: &str, pinned: bool) -> Result<()> {
+        self.full_service(id)?;
+        let line = self.one(id, chat, msg)?;
+        self.ask(id, json!({ "do": "pin", "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "pinned": pinned }), Duration::from_secs(30)).await?;
+        self.heard(id, Heard::Pinned { chat: chat.into(), ids: vec![msg.into()], pinned })
+    }
+
+    /// A chat's pinned messages, the newest first: Telegram's asked for, WhatsApp's as they came.
+    pub async fn pinned(&self, id: &str, chat: &str) -> Result<Vec<Line>> {
+        if self.full_service(id)? == "telegram" {
+            let answer = self.ask(id, json!({ "do": "pinned", "chat": chat }), Duration::from_secs(30)).await?;
+            let ids: Vec<String> = answer["lines"].as_array().into_iter().flatten().filter_map(|l| l["id"].as_str().map(str::to_string)).collect();
+            for l in answer["lines"].as_array().into_iter().flatten() {
+                self.keep_line(id, &super::whatsapp::line_from(l))?;
+            }
+            self.db.with(|c| c.execute("UPDATE linked_messages SET pinned = 0 WHERE account = ?1 AND chat = ?2", [id, chat]))?;
+            self.heard(id, Heard::Pinned { chat: chat.into(), ids, pinned: true })?;
+        }
+        self.db.with(|c| {
+            c.prepare(&format!("SELECT {} FROM linked_messages WHERE account = ?1 AND chat = ?2 AND pinned = 1 AND deleted = 0 ORDER BY at DESC", super::LINE_COLUMNS))?
+                .query_map([id, chat], super::line_row)?
+                .collect()
+        })
+    }
+
+    /// Stars a message, or no longer (WhatsApp: on all the person's devices; Telegram has no stars, but Saved
+    /// Messages: a message is forwarded there).
+    pub async fn star(&self, id: &str, chat: &str, msg: &str, starred: bool) -> Result<()> {
+        let (account, me) = self.with_me(id)?;
+        if account.service == "telegram" {
+            if starred {
+                self.forward(id, chat, &[msg.to_string()], &[me]).await?;
+            }
+            return self.heard(id, Heard::Starred { chat: chat.into(), id: msg.into(), starred });
+        }
+        self.full_service(id)?;
+        let line = self.one(id, chat, msg)?;
+        self.ask(id, json!({ "do": "star", "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "starred": starred }), Duration::from_secs(30)).await?;
+        self.heard(id, Heard::Starred { chat: chat.into(), id: msg.into(), starred })
+    }
+
+    /// The person's starred messages, in every chat, the newest first.
+    pub fn starred(&self, id: &str) -> Result<Vec<Line>> {
+        self.get(id)?;
+        self.db.with(|c| {
+            c.prepare(&format!("SELECT {} FROM linked_messages WHERE account = ?1 AND starred = 1 AND deleted = 0 ORDER BY at DESC LIMIT 500", super::LINE_COLUMNS))?
+                .query_map([id], super::line_row)?
+                .collect()
+        })
+    }
+
+    /// Deletes a message for the person only: it stays for the others.
+    pub async fn delete_for_me(&self, id: &str, chat: &str, msg: &str) -> Result<()> {
+        let service = self.full_service(id)?;
+        let line = self.one(id, chat, msg)?;
+        let order = if service == "whatsapp" { "delete_for_me" } else { "delete" };
+        self.ask(id, json!({ "do": order, "for_me": true, "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "at": line.at }), Duration::from_secs(30)).await?;
+        self.heard(id, Heard::Gone4Me { chat: chat.into(), id: msg.into() })
+    }
+
+    /// Votes in a poll: Telegram's answers by their option, WhatsApp's by their words. None takes the vote back.
+    pub async fn vote(&self, id: &str, chat: &str, msg: &str, options: &[String]) -> Result<Line> {
+        let (account, me) = self.with_me(id)?;
+        self.full_service(id)?;
+        let line = self.one(id, chat, msg)?;
+        let media = line.media.clone().filter(|m| m["kind"] == "poll").ok_or_else(|| Error::Invalid("This message is not a poll.".into()))?;
+        if account.service == "telegram" {
+            let answer = self.ask(id, json!({ "do": "vote", "chat": chat, "id": msg, "options": options }), Duration::from_secs(30)).await?;
+            if answer["line"].is_object() {
+                self.keep_line(id, &super::whatsapp::line_from(&answer["line"]))?;
+            }
+        } else {
+            let creator = if line.mine { me } else { line.from_id.clone() };
+            self.ask(id, json!({ "do": "vote", "chat": chat, "id": msg, "raw": line.raw, "creator": creator, "options": options }), Duration::from_secs(30)).await?;
+            // The person's own vote, as it is now; the others' are counted as they come.
+            let mut media = media;
+            let mut answers = media["answers"].as_array().cloned().unwrap_or_default();
+            for a in answers.iter_mut() {
+                let was = a["chosen"] == true;
+                let now = options.iter().any(|o| a["text"].as_str() == Some(o.as_str()));
+                let voters = a["voters"].as_i64().unwrap_or(0) + i64::from(now) - i64::from(was);
+                a["voters"] = json!(voters.max(0));
+                a["chosen"] = json!(now);
+            }
+            media["answers"] = json!(answers);
+            media["voted"] = json!(!options.is_empty());
+            self.heard(id, Heard::Changed { chat: chat.into(), id: msg.into(), media: Some(media), extra: None })?;
+        }
+        self.events.append("linked.voted", Some(id), json!({ "chat": chat }))?;
+        self.one(id, chat, msg)
+    }
+
+    /// Counts a WhatsApp poll's votes kept so far: the helper opens each with the poll's key.
+    pub(crate) async fn tally(&self, id: &str, chat: &str, poll: &str) -> Result<()> {
+        let (_, me) = self.with_me(id)?;
+        let line = self.one(id, chat, poll)?;
+        let Some(mut media) = line.media.clone() else { return Ok(()) };
+        let votes: Vec<Value> = media["votes"].as_object().map(|v| v.values().cloned().collect()).unwrap_or_default();
+        let creator = if line.mine { me } else { line.from_id.clone() };
+        let answer = self.ask(id, json!({ "do": "tally", "raw": line.raw, "id": poll, "creator": creator, "votes": votes }), Duration::from_secs(30)).await?;
+        let mine: Vec<String> = votes.iter().filter(|v| v["mine"] == true).filter_map(|v| v["voter"].as_str().map(str::to_string)).collect();
+        let mut voters = std::collections::HashSet::new();
+        let answers: Vec<Value> = answer["answers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| {
+                let by: Vec<String> = a["by"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_string)).collect();
+                voters.extend(by.iter().cloned());
+                json!({ "text": a["text"], "voters": by.len(), "chosen": by.iter().any(|b| mine.contains(b)) })
+            })
+            .collect();
+        media["voted"] = json!(answers.iter().any(|a| a["chosen"] == true));
+        media["answers"] = json!(answers);
+        media["total"] = json!(voters.len());
+        self.db.with(|c| c.execute("UPDATE linked_messages SET media = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, poll, media.to_string()]))?;
+        self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": poll }));
+        Ok(())
+    }
+
+    /// Presses a bot's button under its message (Telegram): what the bot answered, to show.
+    pub async fn press(&self, id: &str, chat: &str, msg: &str, data: &str) -> Result<Value> {
+        if self.full_service(id)? != "telegram" {
+            return Err(Error::Invalid("WhatsApp's messages have no bot buttons here.".into()));
+        }
+        self.ask(id, json!({ "do": "press", "chat": chat, "id": msg, "data": data }), Duration::from_secs(30)).await.map(|mut a| {
+            a.as_object_mut().map(|o| {
+                o.remove("event");
+                o.remove("n")
+            });
+            a
+        })
+    }
+
+    /// Clears a chat's messages for the person, or deletes the chat.
+    pub async fn clear(&self, id: &str, chat: &str, delete: bool) -> Result<()> {
+        self.full_service(id)?;
+        self.ask(id, json!({ "do": "clear", "chat": chat, "delete": delete }), Duration::from_secs(30)).await?;
+        self.heard(id, Heard::Cleared { chat: chat.into(), delete })
+    }
+
+    /// Blocks someone, or unblocks them.
+    pub async fn block(&self, id: &str, who: &str, blocked: bool) -> Result<()> {
+        self.full_service(id)?;
+        self.ask(id, json!({ "do": "block", "id": who, "blocked": blocked }), Duration::from_secs(30)).await?;
+        let extra = self.chats(id)?.into_iter().find(|c| c.id == who).and_then(|c| c.extra).unwrap_or_else(|| json!({}));
+        let mut extra = extra;
+        extra["blocked"] = json!(blocked);
+        self.heard(id, Heard::Chats(vec![NewChat { id: who.into(), extra: Some(extra), ..NewChat::default() }]))
+    }
+
+    /// A chat to start: WhatsApp by a phone number, Telegram by a username or a number. Kept, and given back.
+    pub async fn start_chat(&self, id: &str, q: &str) -> Result<Chat> {
+        let service = self.full_service(id)?;
+        let q = q.trim();
+        if q.is_empty() {
+            return Err(Error::Invalid(if service == "whatsapp" { "Give a phone number, with its country code." } else { "Give a username or a phone number." }.into()));
+        }
+        let chat = if service == "whatsapp" {
+            let answer = self.ask(id, json!({ "do": "check", "phone": q }), Duration::from_secs(30)).await?;
+            let jid = answer["id"].as_str().ok_or_else(|| Error::NotFound("That number is not on WhatsApp.".into()))?.to_string();
+            let digits: String = q.chars().filter(char::is_ascii_digit).collect();
+            NewChat { id: jid, name: format!("+{digits}"), kind: "direct".into(), weak: true, ..NewChat::default() }
+        } else {
+            let answer = self.ask(id, json!({ "do": "resolve", "q": q }), Duration::from_secs(30)).await?;
+            let c = &answer["chat"];
+            NewChat {
+                id: c["id"].as_str().unwrap_or_default().into(),
+                name: c["name"].as_str().unwrap_or_default().into(),
+                kind: c["kind"].as_str().unwrap_or("direct").into(),
+                extra: Some(c["extra"].clone()).filter(|e| e.is_object()),
+                ..NewChat::default()
+            }
+        };
+        self.heard(id, Heard::Chats(vec![chat.clone()]))?;
+        self.chats(id)?.into_iter().find(|c| c.id == chat.id).ok_or_else(|| Error::NotFound("The chat was not kept.".into()))
+    }
+
+    /// The people the person can start a chat with: Telegram's contacts; WhatsApp's direct chats, as named.
+    pub async fn contacts(&self, id: &str) -> Result<Value> {
+        if self.full_service(id)? == "telegram" {
+            return self.ask(id, json!({ "do": "contacts" }), Duration::from_secs(30)).await.map(|a| a["contacts"].clone());
+        }
+        let people: Vec<Value> = self
+            .chats(id)?
+            .into_iter()
+            .filter(|c| c.kind == "direct" && !super::is_placeholder(&c.name, &c.id))
+            .map(|c| json!({ "id": c.id, "name": c.name, "phone": c.id.strip_suffix("@s.whatsapp.net").map(|n| format!("+{n}")) }))
+            .collect();
+        Ok(json!(people))
+    }
+
+    /// The person's folders of chats (Telegram's), each with the chats it holds and the kinds it takes.
+    pub async fn folders(&self, id: &str) -> Result<Value> {
+        if self.full_service(id)? != "telegram" {
+            return Ok(json!([]));
+        }
+        self.ask(id, json!({ "do": "folders" }), Duration::from_secs(30)).await.map(|a| a["folders"].clone())
+    }
+
+    /// The person's stickers, as a panel lists them. Telegram: recent, favourites, and each of their sets (whose
+    /// stickers come on asking). WhatsApp: the stickers sent and received in their chats, the newest first.
+    pub async fn stickers(&self, id: &str) -> Result<Value> {
+        if self.full_service(id)? == "telegram" {
+            let a = self.ask(id, json!({ "do": "stickers" }), Duration::from_secs(30)).await?;
+            let doc = |s: &Value| json!({ "doc": s["id"], "emoji": s["emoji"], "format": s["format"] });
+            let list = |k: &str| a[k].as_array().into_iter().flatten().map(doc).collect::<Vec<_>>();
+            let mut sets = vec![json!({ "id": "recent", "title": "Recent", "stickers": list("recent") }), json!({ "id": "faved", "title": "Favourites", "stickers": list("faved") })];
+            sets.extend(a["sets"].as_array().into_iter().flatten().map(|s| json!({ "id": s["id"], "hash": s["hash"], "title": s["title"], "count": s["count"], "stickers": null })));
+            return Ok(json!({ "sets": sets }));
+        }
+        Ok(json!({ "sets": [{ "id": "seen", "title": "In your chats", "stickers": self.seen(id, "sticker", 80)? }] }))
+    }
+
+    /// The stickers of one of the person's Telegram sets.
+    pub async fn sticker_set(&self, id: &str, set: &str, hash: &str) -> Result<Value> {
+        let a = self.ask(id, json!({ "do": "sticker_set", "set": set, "hash": hash }), Duration::from_secs(30)).await?;
+        Ok(json!(a["stickers"].as_array().into_iter().flatten().map(|s| json!({ "doc": s["id"], "emoji": s["emoji"], "format": s["format"] })).collect::<Vec<_>>()))
+    }
+
+    /// The person's GIFs: Telegram's saved ones; WhatsApp's sent and received in their chats.
+    pub async fn gifs(&self, id: &str) -> Result<Value> {
+        if self.full_service(id)? == "telegram" {
+            let a = self.ask(id, json!({ "do": "gifs" }), Duration::from_secs(30)).await?;
+            return Ok(json!(a["gifs"].as_array().into_iter().flatten().map(|g| json!({ "doc": g["id"], "format": g["format"], "width": g["width"], "height": g["height"] })).collect::<Vec<_>>()));
+        }
+        Ok(json!(self.seen(id, "gif", 60)?))
+    }
+
+    /// What was sent and received of a kind (stickers, GIFs), one of each file, the newest first.
+    fn seen(&self, id: &str, kind: &str, most: usize) -> Result<Vec<Value>> {
+        let rows: Vec<(String, String, String)> = self.db.with(|c| {
+            c.prepare("SELECT chat, id, media FROM linked_messages WHERE account = ?1 AND deleted = 0 AND raw IS NOT NULL AND json_extract(media, '$.kind') = ?2 ORDER BY at DESC LIMIT 600")?
+                .query_map([id, kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })?;
+        let mut kept = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (chat, msg, media) in rows {
+            let media: Value = serde_json::from_str(&media).unwrap_or_default();
+            let same = media["sha"].as_str().map(str::to_string).unwrap_or_else(|| format!("{}-{}", media["size"], media["width"]));
+            if kept.insert(same) {
+                out.push(json!({ "chat": chat, "msg": msg, "format": media["format"].as_str().unwrap_or("webp"), "width": media["width"], "height": media["height"] }));
+            }
+            if out.len() >= most {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// A sticker or a GIF of the person's Telegram sets, fetched once and kept.
+    pub async fn sticker_file(&self, id: &str, doc: &str) -> Result<(PathBuf, String)> {
+        let doc = super::more::safe(doc);
+        let dir = self.folder(id).join("stickers");
+        for (ext, mime) in [("webp", "image/webp"), ("tgs", "application/x-tgsticker"), ("webm", "video/webm"), ("mp4", "video/mp4")] {
+            let path = dir.join(format!("{doc}.{ext}"));
+            if path.is_file() {
+                return Ok((path, mime.into()));
+            }
+        }
+        tokio::fs::create_dir_all(&dir).await?;
+        let part = dir.join(format!("{doc}.part"));
+        let answer = self.ask(id, json!({ "do": "sticker_file", "doc": doc, "path": part }), Duration::from_secs(60)).await?;
+        let mime = answer["mime"].as_str().unwrap_or("image/webp").to_string();
+        let path = dir.join(format!("{doc}.{}", super::more::ext_of(&mime)));
+        tokio::fs::rename(&part, &path).await?;
+        Ok((path, mime))
+    }
+
+    /// Whether someone is online, as the service last said; WhatsApp is asked to tell as it changes.
+    pub async fn watch_presence(&self, id: &str, who: &str) -> Result<Option<Value>> {
+        if self.full_service(id)? == "whatsapp" && (who.contains("@s.whatsapp.net") || who.contains("@lid")) {
+            let _ = self.ask(id, json!({ "do": "presence", "id": who }), Duration::from_secs(15)).await;
+        }
+        Ok(self.presence(id, who))
+    }
+}
