@@ -422,15 +422,15 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
         return Ok(());
     }
     // The chats, newest first, with each one's last message, pinned, archived and muted as Telegram has them.
-    let mut known = tg::Known::default();
+    let known = tg::Known::default();
     let mut dialogs = c.client.iter_dialogs();
     let (mut chats, mut lasts) = (Vec::new(), Vec::new());
     let mut presences = Vec::new();
     while let Some(dialog) = dialogs.next().await.map_err(net)? {
-        let chat = tg::chat_of_dialog(&dialog, &mut known);
+        let chat = tg::chat_of_dialog(&dialog, &known);
         presences.extend(tg::presence_of(dialog.peer()));
         if let Some(m) = &dialog.last_message {
-            lasts.push((chat.clone(), tg::line_of(m, me, known.read_out.get(&chat.id).copied().unwrap_or(0))));
+            lasts.push((chat.clone(), tg::line_of(m, me, known.read_out(&chat.id))));
         }
         chats.push(chat);
         if chats.len() >= 500 {
@@ -453,13 +453,13 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
             update = stream.next() => match update.map_err(net)? {
                 Update::NewMessage(m) => {
                     let chat = m.peer().map(chat_of).unwrap_or(NewChat { id: chat_id(m.peer_id()), kind: "direct".into(), ..NewChat::default() });
-                    if let Ok(Some(r)) = m.peer_ref().await { known.peers.insert(chat.id.clone(), r); }
-                    if let Some(p) = m.peer() { known.whole.insert(chat.id.clone(), p.clone()); }
+                    if let Ok(Some(r)) = m.peer_ref().await { known.set_peer(chat.id.clone(), r); }
+                    if let Some(p) = m.peer() { known.set_whole(chat.id.clone(), p.clone()); }
                     if let Some(p) = m.sender() {
-                        known.whole.entry(chat_id(p.id())).or_insert_with(|| p.clone());
+                        known.whole_if_absent(chat_id(p.id()), p.clone());
                         if let Some(presence) = tg::presence_of(p) { let _ = tx.send(presence).await; }
                     }
-                    let line = tg::line_of(&m, me, known.read_out.get(&chat.id).copied().unwrap_or(0));
+                    let line = tg::line_of(&m, me, known.read_out(&chat.id));
                     let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: true }).await;
                 }
                 Update::MessageEdited(m) => {
@@ -478,56 +478,64 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
                     }
                 }
                 Update::Raw(raw) => {
-                    for heard in tg::heard_raw(&raw.raw, &mut known, me) {
+                    for heard in tg::heard_raw(&raw.raw, &known, me) {
                         let _ = tx.send(heard).await;
                     }
                 }
                 _ => {}
             },
             order = orders.recv() => match order {
+                // Every order runs on its own, beside the loop (DECISIONS G32): a slow one (a channel's history,
+                // a file Telegram is slow to give) keeps nothing else waiting, and the loop always reads updates.
                 Some(Order::Send { chat, text, done }) => {
-                    let went = match known.peers.get(&chat) {
-                        Some(peer) => c.client.send_message(*peer, text.as_str()).await.map(|m| tg::line_of(&m, me, 0)).map_err(net),
-                        None => Err(Error::Invalid("Demido does not know this chat at Telegram yet.".into())),
-                    };
-                    let _ = done.send(went);
+                    let (client, known, me) = (c.client.clone(), known.clone(), me.to_string());
+                    tokio::spawn(async move {
+                        let went = match known.peer(&chat) {
+                            Ok(peer) => client.send_message(peer, text.as_str()).await.map(|m| tg::line_of(&m, &me, 0)).map_err(net),
+                            Err(e) => Err(e),
+                        };
+                        let _ = done.send(went);
+                    });
                 }
                 Some(Order::History { chat, done }) => {
-                    let went = match known.peers.get(&chat) {
-                        Some(peer) => {
-                            let up_to = known.read_out.get(&chat).copied().unwrap_or(0);
-                            let mut messages = c.client.iter_messages(*peer).limit(50);
-                            let mut lines = Vec::new();
-                            loop {
-                                match messages.next().await {
-                                    Ok(Some(m)) => lines.push(tg::line_of(&m, me, up_to)),
-                                    Ok(None) => break Ok(lines.into_iter().rev().collect()),
-                                    Err(e) => break Err(net(e)),
+                    let (client, known, me) = (c.client.clone(), known.clone(), me.to_string());
+                    tokio::spawn(async move {
+                        let went = match known.peer(&chat) {
+                            Ok(peer) => {
+                                let up_to = known.read_out(&chat);
+                                let mut messages = client.iter_messages(peer).limit(50);
+                                let mut lines = Vec::new();
+                                loop {
+                                    match messages.next().await {
+                                        Ok(Some(m)) => lines.push(tg::line_of(&m, &me, up_to)),
+                                        Ok(None) => break Ok(lines.into_iter().rev().collect()),
+                                        Err(e) => break Err(net(e)),
+                                    }
                                 }
                             }
-                        }
-                        None => Err(Error::Invalid("Demido does not know this chat at Telegram yet.".into())),
-                    };
-                    let _ = done.send(went);
+                            Err(e) => Err(e),
+                        };
+                        let _ = done.send(went);
+                    });
                 }
                 Some(Order::SignOut { done }) => {
                     let _ = c.client.sign_out().await;
                     let _ = done.send(());
                     return Ok(());
                 }
-                // Files are fetched beside the loop: nothing waits behind a download.
                 Some(Order::Ask { what, done }) if tg::alone(&what) => {
                     let chat = what["chat"].as_str().or(what["who"].as_str()).unwrap_or_default().to_string();
                     let who = what["id"].as_str().unwrap_or_default().to_string();
-                    let (client, peer, whole, docs) = (c.client.clone(), known.peers.get(&chat).copied(), known.whole.get(&who).cloned(), known.docs.clone());
+                    let (client, peer, whole, docs) = (c.client.clone(), known.peer_opt(&chat), known.whole(&who), known.docs.clone());
                     tokio::spawn(async move { let _ = done.send(tg::ask_alone(client, peer, whole, docs, what).await); });
                 }
                 Some(Order::Ask { what, done }) => {
-                    let _ = done.send(tg::ask(&c.client, &mut known, me, &what).await);
+                    let (client, known, me) = (c.client.clone(), known.clone(), me.to_string());
+                    tokio::spawn(async move { let _ = done.send(tg::ask(&client, &known, &me, &what).await); });
                 }
                 Some(Order::Fetch { what, chunks }) => {
                     let chat = what["chat"].as_str().unwrap_or_default();
-                    match (known.peers.get(chat).copied(), what["id"].as_str().and_then(|i| i.parse::<i32>().ok())) {
+                    match (known.peer_opt(chat), what["id"].as_str().and_then(|i| i.parse::<i32>().ok())) {
                         (Some(peer), Some(id)) => { tokio::spawn(tg::fetch(c.client.clone(), peer, id, what["from"].as_u64().unwrap_or(0), chunks)); }
                         _ => { let _ = chunks.send(Err(Error::Invalid("Demido does not know this chat at Telegram yet.".into()))).await; }
                     }

@@ -117,8 +117,9 @@ impl Located {
 const CHUNK: u64 = 512 * 1024;
 static CHUNKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
-/// A file's chunks from the `first` on, four asked for at once and given in order, until the file ends.
-fn chunks(client: &Client, file: &Located, first: u64) -> impl futures_util::Stream<Item = Result<Vec<u8>>> + Send + 'static {
+/// A file's chunks from the `first` on, four asked for at once and given in order, until the file ends. Not
+/// `patient` (a thumbnail, which has a smaller stand-in), a chunk Telegram is slow to give is not asked again.
+fn chunks(client: &Client, file: &Located, first: u64, patient: bool) -> impl futures_util::Stream<Item = Result<Vec<u8>>> + Send + 'static {
     let total = file.size.map(|s| (s as u64).div_ceil(CHUNK)).unwrap_or(u64::MAX);
     let (client, file) = (client.clone(), file.clone());
     futures_util::stream::iter(first..total)
@@ -132,7 +133,7 @@ fn chunks(client: &Client, file: &Located, first: u64) -> impl futures_util::Str
                     let mut part = client.iter_download(&file).skip_chunks(k as i32);
                     match part.next().await {
                         Ok(chunk) => return Ok(chunk),
-                        Err(e) if attempt < 4 && (e.to_string().contains("Timeout") || e.to_string().contains("-503")) => {
+                        Err(e) if patient && attempt < 4 && (e.to_string().contains("Timeout") || e.to_string().contains("-503")) => {
                             tokio::time::sleep(wait).await;
                             wait *= 2;
                         }
@@ -148,13 +149,13 @@ fn chunks(client: &Client, file: &Located, first: u64) -> impl futures_util::Str
 }
 
 /// A whole file, written where it is to go.
-async fn save(client: &Client, file: &Located, path: &str) -> Result<u64> {
+async fn save(client: &Client, file: &Located, path: &str, patient: bool) -> Result<u64> {
     use tokio::io::AsyncWriteExt;
     if let Some(dir) = std::path::Path::new(path).parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
     let mut out = tokio::fs::File::create(path).await?;
-    let mut all = std::pin::pin!(chunks(client, file, 0));
+    let mut all = std::pin::pin!(chunks(client, file, 0, patient));
     let mut written = 0u64;
     while let Some(chunk) = all.next().await {
         let chunk = chunk?;
@@ -172,7 +173,7 @@ pub async fn fetch(client: Client, peer: PeerRef, id: i32, from: u64, out: mpsc:
         let media = m.media().ok_or_else(|| Error::NotFound("This message carries no file.".into()))?;
         let file = Located::of(&media).ok_or_else(|| Error::NotFound("This file cannot be fetched.".into()))?;
         let mut skip = (from % CHUNK) as usize;
-        let mut all = std::pin::pin!(chunks(&client, &file, from / CHUNK));
+        let mut all = std::pin::pin!(chunks(&client, &file, from / CHUNK, true));
         while let Some(chunk) = all.next().await {
             let mut chunk = chunk?;
             if skip > 0 {
@@ -576,22 +577,51 @@ pub fn line_of(m: &grammers_client::message::Message, me: &str, read_up_to: i32)
 /* ───────── chats ───────── */
 
 /// What Demido knows of the account's chats at Telegram: how to reach each, how far its own were read, and the
-/// stickers and GIFs of the person's sets, to send and to show.
-#[derive(Default)]
+/// stickers and GIFs of the person's sets, to send and to show. Shared by every order, each running on its own
+/// (DECISIONS G32): a lock is held only to read or to write, never while Telegram is asked.
+#[derive(Clone, Default)]
 pub struct Known {
-    pub peers: HashMap<String, PeerRef>,
-    pub whole: HashMap<String, Peer>,
-    pub read_out: HashMap<String, i32>,
+    peers: Arc<Mutex<HashMap<String, PeerRef>>>,
+    whole: Arc<Mutex<HashMap<String, Peer>>>,
+    read_out: Arc<Mutex<HashMap<String, i32>>>,
     pub docs: Arc<Mutex<HashMap<i64, tl::types::Document>>>,
 }
 
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Known {
-    fn peer(&self, chat: &str) -> Result<PeerRef> {
-        self.peers.get(chat).copied().ok_or_else(|| Error::Invalid("Demido does not know this chat at Telegram yet.".into()))
+    pub fn peer(&self, chat: &str) -> Result<PeerRef> {
+        self.peer_opt(chat).ok_or_else(|| Error::Invalid("Demido does not know this chat at Telegram yet.".into()))
+    }
+    pub fn peer_opt(&self, chat: &str) -> Option<PeerRef> {
+        locked(&self.peers).get(chat).copied()
+    }
+    pub fn has_peer(&self, chat: &str) -> bool {
+        locked(&self.peers).contains_key(chat)
+    }
+    pub fn set_peer(&self, chat: String, peer: PeerRef) {
+        locked(&self.peers).insert(chat, peer);
+    }
+    pub fn whole(&self, who: &str) -> Option<Peer> {
+        locked(&self.whole).get(who).cloned()
+    }
+    pub fn set_whole(&self, who: String, peer: Peer) {
+        locked(&self.whole).insert(who, peer);
+    }
+    pub fn whole_if_absent(&self, who: String, peer: Peer) {
+        locked(&self.whole).entry(who).or_insert(peer);
+    }
+    pub fn read_out(&self, chat: &str) -> i32 {
+        locked(&self.read_out).get(chat).copied().unwrap_or(0)
+    }
+    pub fn set_read_out(&self, chat: String, upto: i32) {
+        locked(&self.read_out).insert(chat, upto);
     }
 
     fn keep_docs(&self, docs: &[tl::enums::Document]) -> Vec<Value> {
-        let mut kept = self.docs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = locked(&self.docs);
         docs.iter()
             .filter_map(|d| match d {
                 tl::enums::Document::Document(d) => {
@@ -641,7 +671,7 @@ pub fn chat_of(peer: &Peer) -> NewChat {
 }
 
 /// A chat as a dialog says it: its name, its kind, unread, pinned, archived, muted, marked unread.
-pub fn chat_of_dialog(dialog: &grammers_client::peer::Dialog, known: &mut Known) -> NewChat {
+pub fn chat_of_dialog(dialog: &grammers_client::peer::Dialog, known: &Known) -> NewChat {
     let peer = dialog.peer();
     let mut chat = chat_of(peer);
     if let tl::enums::Dialog::Dialog(d) = &dialog.raw {
@@ -651,10 +681,10 @@ pub fn chat_of_dialog(dialog: &grammers_client::peer::Dialog, known: &mut Known)
         chat.marked = Some(d.unread_mark);
         let tl::enums::PeerNotifySettings::Settings(n) = &d.notify_settings;
         chat.muted_until = Some(muted_until(n.mute_until));
-        known.read_out.insert(chat.id.clone(), d.read_outbox_max_id);
+        known.set_read_out(chat.id.clone(), d.read_outbox_max_id);
     }
-    known.peers.insert(chat.id.clone(), dialog.peer_ref());
-    known.whole.insert(chat.id.clone(), peer.clone());
+    known.set_peer(chat.id.clone(), dialog.peer_ref());
+    known.set_whole(chat.id.clone(), peer.clone());
     chat
 }
 
@@ -665,7 +695,7 @@ fn muted_until(until: Option<i32>) -> i64 {
 
 /// A raw update as what the store hears: receipts, reactions, typing, presence, polls, pins, chats read
 /// elsewhere, pinned, archived, muted, marked unread.
-pub fn heard_raw(raw: &tl::enums::Update, known: &mut Known, me: &str) -> Vec<Heard> {
+pub fn heard_raw(raw: &tl::enums::Update, known: &Known, me: &str) -> Vec<Heard> {
     use tl::enums::Update as U;
     let typing = |action: &tl::enums::SendMessageAction| match action {
         tl::enums::SendMessageAction::SendMessageTypingAction => "typing",
@@ -676,12 +706,12 @@ pub fn heard_raw(raw: &tl::enums::Update, known: &mut Known, me: &str) -> Vec<He
     match raw {
         U::ReadHistoryOutbox(u) => {
             let chat = chat_id(PeerId::from(u.peer.clone()));
-            known.read_out.insert(chat.clone(), u.max_id);
+            known.set_read_out(chat.clone(), u.max_id);
             vec![Heard::ReadUpTo { chat, upto: i64::from(u.max_id) }]
         }
         U::ReadChannelOutbox(u) => {
             let chat = chat_id(PeerId::channel_unchecked(u.channel_id));
-            known.read_out.insert(chat.clone(), u.max_id);
+            known.set_read_out(chat.clone(), u.max_id);
             vec![Heard::ReadUpTo { chat, upto: i64::from(u.max_id) }]
         }
         U::ReadHistoryInbox(u) if u.still_unread_count == 0 => vec![Heard::ReadElsewhere { chat: chat_id(PeerId::from(u.peer.clone())) }],
@@ -758,7 +788,7 @@ fn input_peer_id(p: &tl::enums::InputPeer, me: &str) -> Option<String> {
 /// A document of the person's sets, to send.
 fn sticker_media(known: &Known, id: &str) -> Result<tl::types::InputMediaDocument> {
     let id: i64 = id.parse().map_err(|_| Error::Invalid("no such sticker".into()))?;
-    let docs = known.docs.lock().unwrap_or_else(|e| e.into_inner());
+    let docs = locked(&known.docs);
     let d = docs.get(&id).ok_or_else(|| Error::Invalid("Demido does not have this sticker any more: open the stickers again.".into()))?;
     Ok(tl::types::InputMediaDocument {
         spoiler: false,
@@ -941,7 +971,7 @@ pub async fn ask_alone(client: Client, peer: Option<PeerRef>, whole: Option<Peer
             if what["do"] == "download" {
                 let media = m.media().ok_or_else(|| Error::NotFound("This message carries no file.".into()))?;
                 let file = Located::of(&media).ok_or_else(|| Error::NotFound("This file cannot be fetched.".into()))?;
-                let size = save(&client, &file, &path).await?;
+                let size = save(&client, &file, &path, true).await?;
                 return Ok(json!({ "size": size }));
             }
             // A thumbnail: the bubble's photo, a video's or a document's picture, a link's preview's photo.
@@ -967,7 +997,7 @@ pub async fn ask_alone(client: Client, peer: Option<PeerRef>, whole: Option<Peer
                 .ok_or_else(|| Error::NotFound("This message has no thumbnail.".into()))?;
             let mut file = Located::of(size).ok_or_else(|| Error::NotFound("This thumbnail cannot be fetched.".into()))?;
             file.dc = dc.or(file.dc);
-            if let Err(e) = save(&client, &file, &path).await {
+            if let Err(e) = save(&client, &file, &path, false).await {
                 let kind = match m.media() {
                     Some(Media::Photo(_)) => "photo",
                     Some(Media::Document(_)) => "document",
@@ -993,13 +1023,13 @@ pub async fn ask_alone(client: Client, peer: Option<PeerRef>, whole: Option<Peer
             let peer = peer.ok_or_else(|| Error::Invalid("Demido does not know who showed this story.".into()))?;
             let media = story_media(&client, peer, msg_id(&what)?).await?;
             let file = Located::of(&media).ok_or_else(|| Error::NotFound("This story's file cannot be fetched.".into()))?;
-            save(&client, &file, &path).await?;
+            save(&client, &file, &path, true).await?;
             Ok(json!({}))
         }
         "sticker_file" => {
             let id: i64 = text(&what, "doc").parse().map_err(|_| Error::Invalid("no such sticker".into()))?;
             let doc = docs.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned().ok_or_else(|| Error::NotFound("Demido does not have this sticker any more.".into()))?;
-            save(&client, &Located::document(&doc, None), &path).await?;
+            save(&client, &Located::document(&doc, None), &path, true).await?;
             Ok(json!({ "mime": doc.mime_type }))
         }
         other => Err(Error::Invalid(format!("Telegram does not do \"{other}\" here."))),
@@ -1007,7 +1037,7 @@ pub async fn ask_alone(client: Client, peer: Option<PeerRef>, whole: Option<Peer
 }
 
 /// Does what the window or a model asks, as WhatsApp's helper does; answers as it does.
-pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> Result<Value> {
+pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Result<Value> {
     let chat = text(what, "chat");
     match what["do"].as_str().unwrap_or_default() {
         "send" => {
@@ -1153,7 +1183,7 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             let peer = known.peer(&chat)?;
             let before: i32 = text(what, "id").parse().unwrap_or(0);
             let mut messages = client.iter_messages(peer).offset_id(before).limit(50);
-            let up_to = known.read_out.get(&chat).copied().unwrap_or(0);
+            let up_to = known.read_out(&chat);
             let mut lines = Vec::new();
             while let Some(m) = messages.next().await.map_err(net)? {
                 lines.push(super::more::line_json(&line_of(&m, me, up_to)));
@@ -1164,7 +1194,7 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
         "pinned" => {
             let peer = known.peer(&chat)?;
             let mut found = client.search_messages(peer).filter(tl::enums::MessagesFilter::InputMessagesFilterPinned).limit(20);
-            let up_to = known.read_out.get(&chat).copied().unwrap_or(0);
+            let up_to = known.read_out(&chat);
             let mut lines = Vec::new();
             while let Some(m) = found.next().await.map_err(net)? {
                 lines.push(super::more::line_json(&line_of(&m, me, up_to)));
@@ -1258,9 +1288,9 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             let peer = peer.ok_or_else(|| Error::NotFound(format!("Telegram has no one called \"{q}\".")))?;
             let chat = chat_of(&peer);
             if let Ok(Some(r)) = peer.to_ref().await {
-                known.peers.insert(chat.id.clone(), r);
+                known.set_peer(chat.id.clone(), r);
             }
-            known.whole.insert(chat.id.clone(), peer);
+            known.set_whole(chat.id.clone(), peer);
             Ok(json!({ "chat": { "id": chat.id, "name": chat.name, "kind": chat.kind, "extra": chat.extra } }))
         }
         "contacts" => {
@@ -1272,9 +1302,9 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
                 let peer = Peer::User(user.clone());
                 let id = chat_id(user.id());
                 if let Ok(Some(r)) = peer.to_ref().await {
-                    known.peers.insert(id.clone(), r);
+                    known.set_peer(id.clone(), r);
                 }
-                known.whole.insert(id.clone(), peer);
+                known.set_whole(id.clone(), peer);
                 out.push(json!({ "id": id, "name": user.full_name(), "phone": user.phone().map(|p| format!("+{p}")), "username": user.username() }));
             }
             Ok(json!({ "contacts": out }))
@@ -1341,7 +1371,7 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
                 let names = names_of(users, chats);
                 for u in users {
                     let user = grammers_client::peer::User::from_raw(client, u.clone());
-                    known.whole.entry(chat_id(user.id())).or_insert(Peer::User(user));
+                    known.whole_if_absent(chat_id(user.id()), Peer::User(user));
                 }
                 for tl::enums::PeerStories::Stories(p) in peers {
                     let who = chat_id(PeerId::from(p.peer.clone()));
@@ -1360,11 +1390,11 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             // Who showed them, to reach them (to fetch a story, to say it was seen).
             let people: Vec<String> = out.iter().filter_map(|s| s["who"].as_str().map(str::to_string)).collect();
             for who in people {
-                if !known.peers.contains_key(&who)
-                    && let Some(p) = known.whole.get(&who).cloned()
+                if !known.has_peer(&who)
+                    && let Some(p) = known.whole(&who)
                     && let Ok(Some(r)) = p.to_ref().await
                 {
-                    known.peers.insert(who, r);
+                    known.set_peer(who, r);
                 }
             }
             for s in out.iter_mut().filter(|s| s["mine"] == true) {
@@ -1472,7 +1502,7 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             Ok(json!({}))
         }
         "group_new" => {
-            let users: Vec<tl::enums::InputUser> = what["members"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|m| known.peers.get(m).copied()).map(Into::into).collect();
+            let users: Vec<tl::enums::InputUser> = what["members"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|m| known.peer_opt(m)).map(Into::into).collect();
             if users.is_empty() {
                 return Err(Error::Invalid("Demido does not know these people at Telegram yet: open a chat with them first.".into()));
             }
@@ -1514,7 +1544,7 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
             {
                 problems.push(format!("the description: {e}"));
             }
-            let them = |key: &str| what[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(|m| (m.to_string(), known.peers.get(m).copied())).collect::<Vec<_>>();
+            let them = |key: &str| what[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(|m| (m.to_string(), known.peer_opt(m))).collect::<Vec<_>>();
             for (who, user) in them("add") {
                 let Some(user) = user else {
                     problems.push(format!("adding {who}: Demido does not know them at Telegram yet"));
@@ -1683,7 +1713,7 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
         }
         "info" => {
             let who = text(what, "id");
-            let peer = known.whole.get(&who).cloned();
+            let peer = known.whole(&who);
             match peer {
                 Some(Peer::User(u)) => {
                     let full = client.invoke(&tl::functions::users::GetFullUser { id: known.peer(&who)?.into() }).await.map_err(net)?;
@@ -1696,9 +1726,9 @@ pub async fn ask(client: &Client, known: &mut Known, me: &str, what: &Value) -> 
                     let mut them = client.iter_participants(known.peer(&who)?);
                     while let Some(p) = them.next().await.map_err(net)? {
                         let id = chat_id(p.user.id());
-                        known.whole.insert(id.clone(), Peer::User(p.user.clone()));
+                        known.set_whole(id.clone(), Peer::User(p.user.clone()));
                         if let Ok(Some(r)) = Peer::User(p.user.clone()).to_ref().await {
-                            known.peers.insert(id.clone(), r);
+                            known.set_peer(id.clone(), r);
                         }
                         let admin = !matches!(p.role, grammers_client::peer::Role::User { .. });
                         members.push(json!({ "id": id, "name": p.user.full_name(), "admin": admin }));

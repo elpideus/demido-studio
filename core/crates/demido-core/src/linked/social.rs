@@ -444,7 +444,12 @@ impl Linked {
     /// A chat's scheduled messages, the soonest first (WhatsApp's own, sent or not, for a day after).
     pub async fn scheduled(&self, id: &str, chat: &str) -> Result<Vec<Scheduled>> {
         if self.both(id)? == "telegram" {
-            let answer = self.ask(id, json!({ "do": "scheduled", "chat": chat }), Duration::from_secs(30)).await?;
+            // Telegram lists a channel's scheduled messages only to its admins: for the others there are none.
+            let answer = match self.ask(id, json!({ "do": "scheduled", "chat": chat }), Duration::from_secs(30)).await {
+                Ok(a) => a,
+                Err(e) if e.to_string().contains("ADMIN_REQUIRED") || e.to_string().contains("CHANNEL_PRIVATE") => return Ok(Vec::new()),
+                Err(e) => return Err(e),
+            };
             let mut out: Vec<Scheduled> = answer["lines"]
                 .as_array()
                 .into_iter()

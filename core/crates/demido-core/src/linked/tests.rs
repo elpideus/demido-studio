@@ -526,3 +526,36 @@ async fn telegrams_stories_are_asked_for_and_its_own_scheduling_is_used() {
     assert_eq!(linked.privacy(&account.id).await.unwrap()[2]["exceptions"], true);
     assert_eq!(linked.new_group(&account.id, social::NewGroup { name: "Marsh".into(), members: vec!["100".into()] }).await.unwrap().id, "-300");
 }
+
+#[tokio::test]
+async fn orders_piling_up_never_stop_what_the_service_says_from_coming_in() {
+    let w = world("demido-linked-no-freeze");
+    let linked = Arc::new(w.linked);
+    let (inbox_tx, mut inbox) = tokio::sync::mpsc::channel::<Order>(16);
+    // A connection busy with something slow: it takes no order at all.
+    let (to, _busy) = tokio::sync::mpsc::channel::<Order>(1);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Heard>(256);
+    let passing = tokio::spawn({
+        let linked = linked.clone();
+        async move { Linked::pass_orders(&linked, "acc", &mut inbox, to, &mut rx).await }
+    });
+    // A channel's photos asked for at once, while the service goes on telling what happens.
+    let orders = tokio::spawn(async move {
+        for _ in 0..200 {
+            let (done, _) = tokio::sync::oneshot::channel();
+            if inbox_tx.send(Order::Ask { what: json!({ "do": "thumb" }), done }).await.is_err() {
+                break;
+            }
+        }
+        inbox_tx
+    });
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        for i in 0..1000 {
+            tx.send(Heard::Typing { chat: format!("c{i}"), from_id: "x".into(), state: "typing".into() }).await.unwrap();
+        }
+    })
+    .await;
+    assert!(told.is_ok(), "what the service says is taken in, however many orders wait");
+    assert!(tokio::time::timeout(Duration::from_secs(5), orders).await.is_ok(), "the orders are queued, not stuck");
+    passing.abort();
+}

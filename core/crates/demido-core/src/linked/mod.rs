@@ -1212,6 +1212,9 @@ impl Linked {
     /// it ended) or the service ended the link (why).
     async fn pass_orders(me: &Arc<Self>, id: &str, inbox: &mut mpsc::Receiver<Order>, to: mpsc::Sender<Order>, rx: &mut mpsc::Receiver<Heard>) -> Option<String> {
         let this = me.as_ref();
+        // Orders wait here, not in the connection's own queue: what the service says is always taken in, so the
+        // connection never waits to tell something while Demido waits to give it an order (DECISIONS G32).
+        let mut waiting: std::collections::VecDeque<Order> = std::collections::VecDeque::new();
         loop {
             tokio::select! {
                 heard = rx.recv() => match heard {
@@ -1225,9 +1228,13 @@ impl Linked {
                     Some(h) => { let _ = this.heard(id, h); }
                     None => return None,
                 },
-                order = inbox.recv() => match order {
-                    Some(order) => { if to.send(order).await.is_err() { return None; } }
+                order = inbox.recv(), if waiting.len() < 4096 => match order {
+                    Some(order) => waiting.push_back(order),
                     None => return Some("The account was removed.".into()),
+                },
+                permit = to.reserve(), if !waiting.is_empty() => match permit {
+                    Ok(permit) => { if let Some(order) = waiting.pop_front() { permit.send(order); } }
+                    Err(_) => return None,
                 },
             }
         }

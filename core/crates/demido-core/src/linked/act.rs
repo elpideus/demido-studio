@@ -35,15 +35,25 @@ impl Linked {
         if path.is_file() {
             return Ok(Some(path));
         }
+        let photo = line.media.as_ref().is_some_and(|m| m["kind"] == "image");
+        // One that did not come is not asked for again for a day: the window shows the tiny one in its place, and a
+        // photo is served itself (DECISIONS G32).
+        let none = dir.join(format!("{}-{}.none", super::more::safe(chat), super::more::safe(msg)));
+        if std::fs::metadata(&none).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(86_400)) {
+            return if photo { Ok(Some(self.file(id, chat, msg).await?.0)) } else { Ok(None) };
+        }
         tokio::fs::create_dir_all(&dir).await?;
-        match self.ask(id, json!({ "do": "thumb", "chat": chat, "id": msg, "size": size, "path": path }), Duration::from_secs(60)).await {
+        match self.ask(id, json!({ "do": "thumb", "chat": chat, "id": msg, "size": size, "path": path }), Duration::from_secs(20)).await {
             Ok(_) => Ok(path.is_file().then_some(path)),
-            // Telegram times out on some of a photo's smaller sizes while its largest comes at once: the photo itself.
-            Err(e) if line.media.as_ref().is_some_and(|m| m["kind"] == "image") => {
-                tracing::info!("A photo's thumbnail did not come ({e}); the photo is served in its place.");
-                Ok(Some(self.file(id, chat, msg).await?.0))
+            Err(e) => {
+                let _ = std::fs::write(&none, b"");
+                // Telegram times out on some of a photo's smaller sizes while its largest comes at once: the photo itself.
+                if photo {
+                    tracing::info!("A photo's thumbnail did not come ({e}); the photo is served in its place.");
+                    return Ok(Some(self.file(id, chat, msg).await?.0));
+                }
+                Err(e)
             }
-            Err(e) => Err(e),
         }
     }
 
