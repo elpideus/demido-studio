@@ -578,7 +578,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                     </span>
                     <span className="d-row__meta wa__meta-list">
                       <span data-unread={c.unread ? '' : undefined}>{listTime(c.last_at)}</span>
-                      <span className="app-row" style={{ gap: 4 }}>{c.muted_until !== 0 && <Icon icon={BellOff} size="sm" label="Muted" />}{c.pinned && <Icon icon={Pin} size="sm" label="Pinned" />}{c.unread ? <span className="d-badge wa__unread">{c.unread}</span> : null}</span>
+                      <span className="app-row" style={{ gap: 4 }}>{c.muted_until !== 0 && <Icon icon={BellOff} size="sm" label="Muted" />}{c.pinned && <Icon icon={Pin} size="sm" label="Pinned" />}{c.unread ? <span className="d-badge wa__unread">{c.unread >= 10_000 ? `${Math.floor(c.unread / 1000)}K` : c.unread >= 1000 ? `${(c.unread / 1000).toFixed(1)}K` : c.unread}</span> : null}</span>
                     </span>
                   </button>
                 </ContextMenu>
