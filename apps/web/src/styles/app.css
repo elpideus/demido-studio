@@ -1127,11 +1127,27 @@
     background: var(--d-color-bg-sunken);
     cursor: zoom-in;
   }
+  /* the tiny picture in the message, once, filling the bubble and blurred, until the photo comes over it */
+  .wa__photo {
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: cover;
+  }
+  .wa__photo::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    backdrop-filter: blur(12px);
+    pointer-events: none;
+  }
+  .wa__photo img,
+  .wa__photo video {
+    position: relative;
+  }
   .wa__photo img {
     width: 100%;
     height: 100%;
     object-fit: cover;
-    background-size: cover;
   }
   /* a photo whose size the service did not say: its own shape, once it has come */
   .wa__photo:not([style*="aspect-ratio"]) img {
@@ -1719,8 +1735,18 @@
     padding: 0;
     overflow: hidden;
     border: 0;
-    background: var(--d-color-bg-sunken) center / cover;
+    background: var(--d-color-bg-sunken) center / cover no-repeat;
     cursor: zoom-in;
+  }
+  .wa__album > button::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    backdrop-filter: blur(12px);
+    pointer-events: none;
+  }
+  .wa__album img {
+    position: relative;
   }
   .wa__album[data-count="3"] > :first-child {
     aspect-ratio: 2;
