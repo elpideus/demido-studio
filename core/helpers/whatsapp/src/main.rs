@@ -329,6 +329,8 @@ async fn main() {
                     }
                     // Delivered, read, played: about the person's own messages. Read on another of the person's
                     // devices: the chat is read there.
+                    // A chat is kept under one of a person's two ids (their number's, or their private one) and WhatsApp
+                    // may name it by the other: what is said of a chat is said under both (DECISIONS G34).
                     Event::Receipt(r) => {
                         let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
                         let state = match &r.r#type {
@@ -336,13 +338,17 @@ async fn main() {
                             ReceiptType::Read => Some("read"),
                             ReceiptType::Played => Some("played"),
                             ReceiptType::ReadSelf | ReceiptType::PlayedSelf => {
-                                say(json!({ "event": "read_elsewhere", "chat": r.source.chat.to_string() }));
+                                for chat in all_ids(&client, &[r.source.chat.to_string()]).await {
+                                    say(json!({ "event": "read_elsewhere", "chat": chat }));
+                                }
                                 None
                             }
                             _ => None,
                         };
                         if let Some(state) = state {
-                            say(json!({ "event": "receipt", "chat": r.source.chat.to_string(), "ids": ids, "state": state }));
+                            for chat in all_ids(&client, &[r.source.chat.to_string()]).await {
+                                say(json!({ "event": "receipt", "chat": chat, "ids": ids, "state": state }));
+                            }
                         }
                     }
                     Event::ChatPresence(p) => {
@@ -358,15 +364,31 @@ async fn main() {
                             say(json!({ "event": "picture", "id": id, "removed": p.removed }));
                         }
                     }
-                    Event::PinUpdate(p) => say(json!({ "event": "chat_state", "id": p.jid.to_string(), "pinned": p.action.pinned.unwrap_or(false) })),
-                    Event::ArchiveUpdate(a) => say(json!({ "event": "chat_state", "id": a.jid.to_string(), "archived": a.action.archived.unwrap_or(false) })),
+                    Event::PinUpdate(p) => {
+                        for id in all_ids(&client, &[p.jid.to_string()]).await {
+                            say(json!({ "event": "chat_state", "id": id, "pinned": p.action.pinned.unwrap_or(false) }));
+                        }
+                    }
+                    Event::ArchiveUpdate(a) => {
+                        for id in all_ids(&client, &[a.jid.to_string()]).await {
+                            say(json!({ "event": "chat_state", "id": id, "archived": a.action.archived.unwrap_or(false) }));
+                        }
+                    }
                     Event::MuteUpdate(m) => {
                         let until = if m.action.muted.unwrap_or(false) { m.action.mute_end_timestamp.unwrap_or(-1) } else { 0 };
-                        say(json!({ "event": "chat_state", "id": m.jid.to_string(), "muted_until": until }))
+                        for id in all_ids(&client, &[m.jid.to_string()]).await {
+                            say(json!({ "event": "chat_state", "id": id, "muted_until": until }));
+                        }
                     }
+                    // Read on the phone (or another device): read here too; marked unread there: marked here too.
                     Event::MarkChatAsReadUpdate(m) => {
-                        if m.action.read.unwrap_or(false) {
-                            say(json!({ "event": "read_elsewhere", "chat": m.jid.to_string() }));
+                        let read = m.action.read.unwrap_or(false);
+                        for id in all_ids(&client, &[m.jid.to_string()]).await {
+                            if read {
+                                say(json!({ "event": "read_elsewhere", "chat": id }));
+                            } else {
+                                say(json!({ "event": "chat_state", "id": id, "marked": true }));
+                            }
                         }
                     }
                     // Online, or last seen: for those the person has a chat open with (`presence` subscribes).

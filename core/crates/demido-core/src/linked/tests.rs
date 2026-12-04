@@ -220,6 +220,28 @@ async fn a_telegram_account_is_linked_with_its_code_and_password_and_then_reads_
     assert!(["download", "read", "react", "older"].iter().all(|d| asked.iter().any(|a| a == d)), "{asked:?}");
     linked.heard(&account.id, Heard::ReadUpTo { chat: "-200".into(), upto: 99 }).unwrap();
 
+    // Read on the phone (DECISIONS G34): in part, then a count looked at again that can only lower it, marked
+    // unread there, then read in full.
+    let unread = |chat: &str| linked.chats(&account.id).unwrap().into_iter().find(|c| c.id == chat).map(|c| (c.unread, c.marked)).unwrap();
+    linked.db.with(|c| c.execute("UPDATE linked_chats SET unread = 5 WHERE id = '-200'", [])).unwrap();
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "-200".into(), unread: 2, marked: None, asked: None }).unwrap();
+    assert_eq!(unread("-200"), (2, false), "read in part on the phone");
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "-200".into(), unread: 7, marked: Some(false), asked: None }).unwrap();
+    assert_eq!(unread("-200"), (2, false), "a count looked at again never raises one");
+    linked.read(&account.id, "100").await.unwrap();
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "100".into(), unread: 3, marked: Some(false), asked: Some(crate::now_ms()) }).unwrap();
+    assert_eq!(unread("100").0, 0, "a chat read in Demido stays read");
+    // A message that came while the counts were being asked for is not counted read by them.
+    linked.db.with(|c| c.execute("UPDATE linked_chats SET unread = 1, last_at = ?1 WHERE id = '100'", [crate::now_ms()])).unwrap();
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "100".into(), unread: 0, marked: Some(false), asked: Some(crate::now_ms() - 2_000) }).unwrap();
+    assert_eq!(unread("100").0, 1, "left for the next look");
+    linked.heard(&account.id, Heard::MarkedIs { chat: "-200".into(), marked: true }).unwrap();
+    assert_eq!(unread("-200"), (2, true), "marked unread on the phone, the count kept");
+    linked.heard(&account.id, Heard::ReadElsewhere { chat: "-200".into() }).unwrap();
+    assert_eq!(unread("-200"), (0, false), "read in full on the phone");
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "-999".into(), unread: 0, marked: Some(true), asked: None }).unwrap();
+    assert!(linked.chats(&account.id).unwrap().iter().all(|c| c.id != "-999"), "a chat Demido does not keep is not made");
+
     linked.unlink(&account.id).await.unwrap();
     assert!(s.signed_out.load(std::sync::atomic::Ordering::Relaxed), "signed out at Telegram before it was forgotten");
 }
@@ -564,4 +586,15 @@ async fn orders_piling_up_never_stop_what_the_service_says_from_coming_in() {
     assert!(told.is_ok(), "what the service says is taken in, however many orders wait");
     assert!(tokio::time::timeout(Duration::from_secs(5), orders).await.is_ok(), "the orders are queued, not stuck");
     passing.abort();
+}
+
+#[test]
+fn whatsapps_reads_and_marks_from_the_phone_are_heard() {
+    // The helper says each under both of a person's ids (their number and their LID): either one Demido keeps is changed.
+    let read = whatsapp::heard_of(&json!({ "event": "read_elsewhere", "chat": "15550002@s.whatsapp.net" }));
+    assert!(matches!(read, Some(Heard::ReadElsewhere { chat }) if chat == "15550002@s.whatsapp.net"));
+    let marked = whatsapp::heard_of(&json!({ "event": "chat_state", "id": "77001@lid", "marked": true }));
+    assert!(matches!(marked, Some(Heard::MarkedIs { chat, marked: true }) if chat == "77001@lid"));
+    let pinned = whatsapp::heard_of(&json!({ "event": "chat_state", "id": "77001@lid", "pinned": true }));
+    assert!(matches!(pinned, Some(Heard::Chats(c)) if c[0].pinned == Some(true) && c[0].marked.is_none()), "a pin changes no count");
 }

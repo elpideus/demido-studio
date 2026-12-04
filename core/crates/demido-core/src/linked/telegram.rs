@@ -450,6 +450,9 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
     let updates = c.updates.take().ok_or_else(|| Error::Other("no updates".into()))?;
     let mut stream = c.client.stream_updates(updates, UpdatesConfiguration { catch_up: true }).await.map_err(net)?;
     let mut keep = tokio::time::interval(Duration::from_secs(30));
+    // Every five minutes the counts are looked at again (the first look comes five minutes in: the chats were just read).
+    let mut recount = tokio::time::interval_at(tokio::time::Instant::now() + RECOUNT, RECOUNT);
+    recount.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             update = stream.next() => match update.map_err(net)? {
@@ -549,9 +552,20 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
                     let _ = tx.send(Heard::Keep(secret)).await;
                 }
             }
+            _ = recount.tick() => {
+                let (client, tx) = (c.client.clone(), tx.clone());
+                tokio::spawn(async move {
+                    for heard in tg::unread_counts(&client, 200).await {
+                        let _ = tx.send(heard).await;
+                    }
+                });
+            }
         }
     }
 }
+
+/// How often the unread counts are looked at again (DECISIONS G34).
+const RECOUNT: Duration = Duration::from_secs(300);
 
 /// A JPEG of one pixel: the stand-in's thumbnails and stickers.
 #[cfg(any(test, debug_assertions))]

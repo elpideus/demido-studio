@@ -331,6 +331,22 @@ pub enum Heard {
     ReadElsewhere {
         chat: String,
     },
+    /// At most this many of a chat's messages are unread, as the service counts them now (read in part on the phone;
+    /// a count looked at again), and whether the person marked it unread. A count only goes down this way: a chat
+    /// read in Demido alone (read receipts off) stays read. Only a chat Demido keeps is changed. `asked`: when a
+    /// count looked at again was asked for; a chat whose newest message came within a minute of it is left for the
+    /// next look (that message may not be in the count).
+    UnreadAtMost {
+        chat: String,
+        unread: i64,
+        marked: Option<bool>,
+        asked: Option<i64>,
+    },
+    /// The person marked a chat unread on the phone, or took the mark away. The count is left as it is.
+    MarkedIs {
+        chat: String,
+        marked: bool,
+    },
     /// The person's own messages in a chat were read, up to this one (Telegram's numbering).
     ReadUpTo {
         chat: String,
@@ -1102,8 +1118,28 @@ impl Linked {
                 self.events.tell("linked.presence", Some(id), said);
             }
             Heard::ReadElsewhere { chat } => {
-                self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, &chat]))?;
-                self.events.tell("linked.chats", Some(id), json!({}));
+                let changed = self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0, marked = 0 WHERE account = ?1 AND id = ?2 AND (unread != 0 OR marked != 0)", [id, &chat]))?;
+                if changed > 0 {
+                    self.events.tell("linked.chats", Some(id), json!({}));
+                }
+            }
+            Heard::UnreadAtMost { chat, unread, marked, asked } => {
+                let changed = self.db.with(|c| {
+                    c.execute(
+                        "UPDATE linked_chats SET unread = MIN(unread, ?3), marked = COALESCE(?4, marked) WHERE account = ?1 AND id = ?2 AND (unread > ?3 OR marked != COALESCE(?4, marked))
+                         AND (?5 IS NULL OR COALESCE(last_at, 0) < ?5 - 60000)",
+                        rusqlite::params![id, chat, unread.max(0), marked, asked],
+                    )
+                })?;
+                if changed > 0 {
+                    self.events.tell("linked.chats", Some(id), json!({}));
+                }
+            }
+            Heard::MarkedIs { chat, marked } => {
+                let changed = self.db.with(|c| c.execute("UPDATE linked_chats SET marked = ?3 WHERE account = ?1 AND id = ?2 AND marked != ?3", rusqlite::params![id, chat, marked]))?;
+                if changed > 0 {
+                    self.events.tell("linked.chats", Some(id), json!({}));
+                }
             }
             Heard::Gone(why) => {
                 self.db.with(|c| c.execute("UPDATE linked_accounts SET state = 'gone' WHERE id = ?1", [id]))?;

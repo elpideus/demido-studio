@@ -693,6 +693,24 @@ fn muted_until(until: Option<i32>) -> i64 {
     if until > 0 && i64::from(until) * 1000 > crate::now_ms() { if until >= i32::MAX - 1 { -1 } else { i64::from(until) * 1000 } } else { 0 }
 }
 
+/// Each of the first chats as Telegram counts them now: how many unread, and whether marked unread. Looked at again
+/// every few minutes, so a read Telegram never told (an update lost while Demido was away or the link was slow) is
+/// still seen.
+pub async fn unread_counts(client: &grammers_client::Client, many: usize) -> Vec<Heard> {
+    let asked = Some(crate::now_ms());
+    let mut dialogs = client.iter_dialogs();
+    let mut heard = Vec::new();
+    while let Ok(Some(dialog)) = dialogs.next().await {
+        if let tl::enums::Dialog::Dialog(d) = &dialog.raw {
+            heard.push(Heard::UnreadAtMost { chat: chat_id(dialog.peer().id()), unread: i64::from(d.unread_count), marked: Some(d.unread_mark), asked });
+        }
+        if heard.len() >= many {
+            break;
+        }
+    }
+    heard
+}
+
 /// A raw update as what the store hears: receipts, reactions, typing, presence, polls, pins, chats read
 /// elsewhere, pinned, archived, muted, marked unread.
 pub fn heard_raw(raw: &tl::enums::Update, known: &Known, me: &str) -> Vec<Heard> {
@@ -714,8 +732,9 @@ pub fn heard_raw(raw: &tl::enums::Update, known: &Known, me: &str) -> Vec<Heard>
             known.set_read_out(chat.clone(), u.max_id);
             vec![Heard::ReadUpTo { chat, upto: i64::from(u.max_id) }]
         }
-        U::ReadHistoryInbox(u) if u.still_unread_count == 0 => vec![Heard::ReadElsewhere { chat: chat_id(PeerId::from(u.peer.clone())) }],
-        U::ReadChannelInbox(u) if u.still_unread_count == 0 => vec![Heard::ReadElsewhere { chat: chat_id(PeerId::channel_unchecked(u.channel_id)) }],
+        // Read on the phone, all of it or part: Telegram says how many are still unread.
+        U::ReadHistoryInbox(u) => vec![Heard::UnreadAtMost { chat: chat_id(PeerId::from(u.peer.clone())), unread: i64::from(u.still_unread_count), marked: None, asked: None }],
+        U::ReadChannelInbox(u) => vec![Heard::UnreadAtMost { chat: chat_id(PeerId::channel_unchecked(u.channel_id)), unread: i64::from(u.still_unread_count), marked: None, asked: None }],
         U::UserTyping(u) => {
             let who = chat_id(PeerId::user_unchecked(u.user_id));
             vec![Heard::Typing { chat: who.clone(), from_id: who, state: typing(&u.action).into() }]

@@ -119,6 +119,8 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
             members: Some(v["members"].clone()).filter(Value::is_array),
             ..NewChat::default()
         }])),
+        // A chat marked unread on the phone: only a chat kept here is marked (one id of the two may name none).
+        "chat_state" if v["marked"].is_boolean() => Some(Heard::MarkedIs { chat: text(v, "id"), marked: v["marked"] == true }),
         "chat_state" => Some(Heard::Chats(vec![NewChat {
             id: text(v, "id"),
             pinned: v["pinned"].as_bool(),
