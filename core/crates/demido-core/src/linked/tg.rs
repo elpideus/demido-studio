@@ -19,11 +19,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use grammers_client::Client;
 use grammers_client::media::{Attribute, Downloadable, Media, PhotoSize};
 use grammers_client::message::InputMessage;
 use grammers_client::peer::Peer;
 use grammers_client::tl;
+use grammers_client::{Client, InvocationError};
 use grammers_session::types::{PeerId, PeerRef};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -1116,7 +1116,30 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
                 let (w, h) = (f.get("width").and_then(Value::as_i64).unwrap_or(0) as i32, f.get("height").and_then(Value::as_i64).unwrap_or(0) as i32);
                 message = match kind {
                     "image" => message.photo(uploaded),
-                    "sticker" => message.document(uploaded).mime_type("image/webp").attribute(Attribute::FileName("sticker.webp".into())),
+                    // A picture made into a sticker: marked a sticker, of no set, so Telegram shows it as one.
+                    "sticker" => message.media(tl::types::InputMediaUploadedDocument {
+                        nosound_video: false,
+                        force_file: false,
+                        spoiler: false,
+                        file: uploaded.raw,
+                        thumb: None,
+                        mime_type: "image/webp".into(),
+                        attributes: vec![
+                            tl::types::DocumentAttributeSticker {
+                                mask: false,
+                                alt: f.get("emoji").and_then(Value::as_str).unwrap_or("🙂").into(),
+                                stickerset: tl::enums::InputStickerSet::Empty,
+                                mask_coords: None,
+                            }
+                            .into(),
+                            tl::types::DocumentAttributeImageSize { w: if w > 0 { w } else { 512 }, h: if h > 0 { h } else { 512 } }.into(),
+                            tl::types::DocumentAttributeFilename { file_name: "sticker.webp".into() }.into(),
+                        ],
+                        stickers: None,
+                        video_cover: None,
+                        video_timestamp: None,
+                        ttl_seconds: None,
+                    }),
                     "voice" => {
                         let wave = f.get("waveform").and_then(Value::as_str).and_then(unb64).map(|w| waveform_in(&w));
                         message.document(uploaded).mime_type("audio/ogg").attribute(Attribute::Voice { duration: seconds, waveform: wave })
@@ -1642,6 +1665,20 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
                     })
                     .await
                     .map_err(net)?;
+            }
+            if let Some(username) = what["username"].as_str() {
+                match client.invoke(&tl::functions::account::UpdateUsername { username: username.trim().trim_start_matches('@').to_string() }).await {
+                    Ok(_) => {}
+                    Err(InvocationError::Rpc(e)) if e.is("USERNAME_NOT_MODIFIED") => {}
+                    Err(InvocationError::Rpc(e)) if e.is("USERNAME_OCCUPIED") => return Err(Error::Busy("That username is taken. Try another.".into())),
+                    Err(InvocationError::Rpc(e)) if e.is("USERNAME_PURCHASE_AVAILABLE") => {
+                        return Err(Error::Busy("That username is for sale on Fragment, Telegram's auction: it is not free to take.".into()));
+                    }
+                    Err(InvocationError::Rpc(e)) if e.is("USERNAME_INVALID") => {
+                        return Err(Error::Invalid("Telegram does not take that username: 5 to 32 letters, digits or underscores, starting with a letter.".into()));
+                    }
+                    Err(e) => return Err(net(e)),
+                }
             }
             match what["picture"].as_str() {
                 Some("") => {

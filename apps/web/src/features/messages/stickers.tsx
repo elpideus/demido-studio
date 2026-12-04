@@ -1,7 +1,7 @@
 /* Stickers and GIFs to send, as the services' own panels offer them (DECISIONS G30). Telegram: the person's
    recent and favourite stickers and each of their sets, and their saved GIFs. WhatsApp: the stickers and GIFs
-   sent and received in their chats, the newest first, and a sticker made from a picture (cut to 512 by 512,
-   WebP, as WhatsApp takes one). */
+   sent and received in their chats, the newest first. Both: a sticker made from a picture (cut to 512 by 512,
+   WebP, as both take one; Telegram is told it is a sticker of no set). */
 import { useEffect, useRef, useState } from 'react'
 import { Popover as BasePopover } from '@base-ui/react/popover'
 import { Clock, ImagePlus, Star, Sticker as StickerIcon } from 'lucide-react'
@@ -113,7 +113,7 @@ function Panel({ account, service, onPick }: { account: string; service: string;
             {set && !set.stickers && <p className="app-empty"><Glyph name="task-running" busy /> Reading the set…</p>}
             {set?.stickers?.length === 0 && <p className="app-empty">{service === 'whatsapp' ? 'No sticker came in your chats yet.' : 'None here yet.'}</p>}
           </div>
-          {service === 'whatsapp' && (
+          {(service === 'whatsapp' || service === 'telegram') && (
             <div className="stk__foot">
               <input ref={picker} type="file" accept="image/*" hidden onChange={(e) => void make(e.target.files?.[0])} />
               <Button size="sm" variant="ghost" disabled={making} onClick={() => picker.current?.click()}><Icon icon={ImagePlus} size="sm" />{making ? 'Making it…' : 'Make a sticker from a picture'}</Button>

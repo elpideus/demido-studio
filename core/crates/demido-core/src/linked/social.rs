@@ -74,6 +74,15 @@ pub struct ProfileChange {
     /// A picture uploaded first (`POST …/uploads`); an empty one takes the picture away.
     #[serde(default)]
     pub picture: Option<String>,
+    /// Telegram's username, without the `@`; an empty one takes it away.
+    #[serde(default)]
+    pub username: Option<String>,
+}
+
+/// Whether a Telegram username is one Telegram can take: 5 to 32 letters (a to z), digits or underscores,
+/// starting with a letter, not ending with an underscore. Empty takes the username away.
+pub fn username_ok(name: &str) -> bool {
+    name.is_empty() || ((5..=32).contains(&name.len()) && name.starts_with(|c: char| c.is_ascii_alphabetic()) && !name.ends_with('_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
 /// A message scheduled for later.
@@ -376,7 +385,25 @@ impl Linked {
             }
             None => None,
         };
-        self.ask(id, json!({ "do": "profile_set", "name": change.name, "last_name": change.last_name, "about": change.about, "picture": picture }), Duration::from_secs(60)).await?;
+        let username = change.username.as_deref().map(|u| u.trim().trim_start_matches('@').to_string());
+        if let Some(u) = &username {
+            if self.get(id)?.service != "telegram" {
+                return Err(Error::Invalid("A username is changed here only for Telegram.".into()));
+            }
+            if !username_ok(u) {
+                return Err(Error::Invalid("A Telegram username is 5 to 32 letters, digits or underscores, starts with a letter and does not end with an underscore.".into()));
+            }
+        }
+        self.ask(id, json!({ "do": "profile_set", "name": change.name, "last_name": change.last_name, "about": change.about, "picture": picture, "username": username }), Duration::from_secs(60))
+            .await?;
+        if let Some(u) = &username {
+            // The account is shown by its username, or by its number without one.
+            let handle = if u.is_empty() { self.ask(id, json!({ "do": "profile" }), Duration::from_secs(30)).await?["phone"].as_str().unwrap_or_default().to_string() } else { format!("@{u}") };
+            if !handle.is_empty() {
+                self.db.with(|c| c.execute("UPDATE linked_accounts SET handle = ?2 WHERE id = ?1", [id, &handle]))?;
+                self.events.tell("linked.changed", Some(id), json!({}));
+            }
+        }
         if let Some(name) = change.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             let full = match change.last_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
                 Some(last) => format!("{name} {last}"),

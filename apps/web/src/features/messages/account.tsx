@@ -29,12 +29,13 @@ export function ProfileDialog({ account, service, onClose }: { account: string; 
   const [name, setName] = useState('')
   const [last, setLast] = useState('')
   const [about, setAbout] = useState('')
+  const [user, setUser] = useState('')
   const [busy, setBusy] = useState(false)
   const [picture, setPicture] = useState(0)
   const pick = useRef<HTMLInputElement>(null)
   const telegram = service === 'telegram'
   useEffect(() => {
-    void coreGet<Profile>(`${base(account)}/profile`).then((p) => { setProfile(p); setName(p.name ?? ''); setLast(p.last_name ?? ''); setAbout(p.about ?? '') }, (e: Error) => { toast(`Your profile could not be read. ${e.message}`, undefined, 'task-failed'); setProfile({}) })
+    void coreGet<Profile>(`${base(account)}/profile`).then((p) => { setProfile(p); setName(p.name ?? ''); setLast(p.last_name ?? ''); setAbout(p.about ?? ''); setUser(p.username ?? '') }, (e: Error) => { toast(`Your profile could not be read. ${e.message}`, undefined, 'task-failed'); setProfile({}) })
     void coreGet<Setting[]>(`${base(account)}/privacy`).then(setPrivacy, () => setPrivacy([]))
   }, [account])
   const save = async (change: Record<string, unknown>, done: string) => {
@@ -54,7 +55,8 @@ export function ProfileDialog({ account, service, onClose }: { account: string; 
   const setOne = async (key: string, value: string) => {
     try { setPrivacy(await coreSend<Setting[]>('PUT', `${base(account)}/privacy/${encodeURIComponent(key)}`, { value })); toast(`${LABELS[key] ?? key}: ${VALUES[value] ?? value}.`) } catch (e) { toast(`Not changed. ${(e as Error).message}`, undefined, 'task-failed') }
   }
-  const changed = name !== (profile?.name ?? '') || about !== (profile?.about ?? '') || (telegram && last !== (profile?.last_name ?? ''))
+  const userOk = !telegram || user === '' || /^[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]$/.test(user)
+  const changed = name !== (profile?.name ?? '') || about !== (profile?.about ?? '') || (telegram && (last !== (profile?.last_name ?? '') || user !== (profile?.username ?? '')))
   return (
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={`Your ${telegram ? 'Telegram' : 'WhatsApp'} profile and privacy`} actions={<Button onClick={onClose}>Close</Button>}>
       {!profile ? <p className="app-empty"><Glyph name="task-running" busy /> Reading your profile…</p> : (
@@ -68,13 +70,19 @@ export function ProfileDialog({ account, service, onClose }: { account: string; 
             </div>
             <span className="d-type-caption d-text-tertiary">{[profile.phone, profile.username && `@${profile.username}`].filter(Boolean).join(' · ')}</span>
           </div>
-          <form className="app-stack" style={{ gap: 'var(--d-space-10)' }} onSubmit={(e) => { e.preventDefault(); void save({ name, last_name: telegram ? last : undefined, about }, 'Your profile is changed.') }}>
+          <form className="app-stack" style={{ gap: 'var(--d-space-10)' }} onSubmit={(e) => { e.preventDefault(); void save({ name, last_name: telegram ? last : undefined, about, username: telegram && user !== (profile?.username ?? '') ? user : undefined }, 'Your profile is changed.') }}>
             <div className={telegram ? 'chr__pair' : undefined}>
               <label className="d-field"><span className="d-field__label">{telegram ? 'First name' : 'Name'}</span><input className="d-input" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} /></label>
               {telegram && <label className="d-field"><span className="d-field__label">Last name</span><input className="d-input" value={last} maxLength={64} onChange={(e) => setLast(e.target.value)} /></label>}
             </div>
             <label className="d-field"><span className="d-field__label">{telegram ? 'Bio' : 'About'} <span className="d-text-tertiary">{about.length}/{telegram ? 70 : 139}</span></span><input className="d-input" value={about} maxLength={telegram ? 70 : 139} onChange={(e) => setAbout(e.target.value)} /></label>
-            <div><Button variant="primary" size="sm" type="submit" disabled={busy || !changed || !name.trim()}>Save</Button></div>
+            {telegram && (
+              <label className="d-field"><span className="d-field__label">Username <span className="d-text-tertiary">people find you by t.me/{user || '…'}; empty takes it away</span></span>
+                <input className="d-input" value={user} maxLength={32} spellCheck={false} autoCapitalize="off" aria-invalid={!userOk} onChange={(e) => setUser(e.target.value.replace(/^@/, '').trim())} />
+                {!userOk && <span className="d-field__error">5 to 32 letters, digits or underscores, starting with a letter, not ending with an underscore.</span>}
+              </label>
+            )}
+            <div><Button variant="primary" size="sm" type="submit" disabled={busy || !changed || !name.trim() || !userOk}>Save</Button></div>
           </form>
           <div className="acc__privacy">
             <p className="d-list__label">Privacy</p>

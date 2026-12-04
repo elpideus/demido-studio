@@ -521,6 +521,8 @@ async fn whatsapps_status_is_kept_as_stories_and_messages_wait_for_their_time() 
     linked.change_group(&account.id, &group.id, social::GroupChange { name: Some("Heron Watchers".into()), promote: vec![charles.into()], ..social::GroupChange::default() }).await.unwrap();
     assert_eq!(linked.invite_link(&account.id, &group.id, false).await.unwrap(), "https://chat.whatsapp.com/HERONWATCH");
     assert_eq!(linked.profile(&account.id).await.unwrap()["about"], "Herons and coffee.");
+    let named = social::ProfileChange { username: Some("heron_watch".into()), ..social::ProfileChange::default() };
+    assert!(linked.set_profile(&account.id, named).await.unwrap_err().to_string().contains("only for Telegram"));
     assert_eq!(linked.privacy(&account.id).await.unwrap()[0]["key"], "last");
     linked.set_privacy(&account.id, "last", "none").await.unwrap();
     assert_eq!(asked("privacy_set")[0]["value"], "none");
@@ -551,6 +553,17 @@ async fn telegrams_stories_are_asked_for_and_its_own_scheduling_is_used() {
     let asked: Vec<String> = s.asked.lock().unwrap().iter().filter_map(|v| v["do"].as_str().map(str::to_string)).collect();
     assert!(["stories", "story_file", "story_read", "send", "scheduled"].iter().all(|d| asked.iter().any(|a| a == d)), "{asked:?}");
     assert_eq!(linked.profile(&account.id).await.unwrap()["username"], "ada");
+    // A new username: checked first, then asked for, and the account shown by it.
+    let named = |u: &str| social::ProfileChange { username: Some(u.into()), ..social::ProfileChange::default() };
+    for bad in ["ada", "1heron", "heron_", "her on", "ağa_lovelace"] {
+        assert!(linked.set_profile(&account.id, named(bad)).await.is_err(), "{bad} is not a username Telegram takes");
+    }
+    linked.set_profile(&account.id, named("@heron_watch")).await.unwrap();
+    let asked_for = s.asked.lock().unwrap().iter().filter(|v| v["do"] == "profile_set").map(|v| v["username"].clone()).collect::<Vec<_>>();
+    assert_eq!(asked_for, [json!("heron_watch")], "the bad ones were never asked for");
+    assert_eq!(linked.get(&account.id).unwrap().handle, "@heron_watch");
+    linked.set_profile(&account.id, named("")).await.unwrap();
+    assert_eq!(linked.get(&account.id).unwrap().handle, "+15550001234", "without one, its number");
     assert_eq!(linked.privacy(&account.id).await.unwrap()[2]["exceptions"], true);
     assert_eq!(linked.new_group(&account.id, social::NewGroup { name: "Marsh".into(), members: vec!["100".into()] }).await.unwrap().id, "-300");
 }
