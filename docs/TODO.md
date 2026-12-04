@@ -32,7 +32,7 @@ Marked **(needs you)**: skipped, and left for the owner.
 - [x] Decide where they go in the ladder of sources (DECISIONS N6) and write it down.
 - [x] Build: a key for each service kept in the vault (U), added from the window and from `demido keys`; a keyed service asked first when it has a key; what it costs shown, as for providers.
 - [x] Test against a stand-in that answers as the service's documentation shows (as `core/dev/providers-stand-in.py` does for providers). No real request.
-- [ ] **(needs you)** The first real search with a key: your key, and maybe money.
+- [ ] **(needs you)** The first real search with a key: your key, and maybe money. *(2026-12-04: not now.)*
 
 ## Item 8: the browser a model drives
 
@@ -42,7 +42,7 @@ Marked **(needs you)**: skipped, and left for the owner.
 - [x] Pages that only show their text after running scripts: reading from the internet (N) falls back to the browser when a page has no text of its own.
 - [x] Tests, with pages served on this computer (as `core/dev/page-frame-trial/`).
 - [x] The way out that stays open in a page a model gave: WebRTC (DECISIONS Q15, IDEAS 142). Measure what can shut it; build it where the webview allows (it may wait for item 10's shell).
-- [ ] **(needs you)** Anything in the person's own logged-in accounts.
+- [ ] **(needs you)** Anything in the person's own logged-in accounts. *(2026-12-04: allow some sites, DECISIONS Z19; which ones still to say.)*
 
 ## Item 9: voice, email, messaging, markets
 
@@ -50,31 +50,31 @@ Voice:
 - [ ] Reading an answer aloud in a session (a speaker on each answer), with voice mode's engine.
 - [ ] Dictation in the message box (the microphone button), with voice mode's engine.
 - [ ] Demido's voice a frame at a time (IDEAS 146): Pocket TTS's parts driven through `ort`, checked against sherpa-onnx's own sound, so the first sound comes sooner.
-- [ ] **(needs you)** The second try with your own voice, and V9 (1.5 s more silence for an unsure judgement) to confirm.
-- [ ] **(needs you)** What a voice interruption does to a running task (IDEAS 42).
+- [ ] **(needs you)** The second try with your own voice, and V9 (1.5 s more silence for an unsure judgement) to confirm. *(2026-12-04: will do.)*
+- [x] **(needs you)** What a voice interruption does to a running task (IDEAS 42). *(Answered 2026-12-04: DECISIONS L25.)*
 
 Email:
 - [x] Build Gmail by app password (DECISIONS Y1, research note 26): the preset, the password kept in the vault, reading by IMAP, sending by SMTP, and the email screen in the window made real. What other people write is data; sending asks first and cannot be undone.
 - [x] Test against a mail server stand-in on this computer. No real mailbox.
-- [ ] **(needs you)** A real mailbox and its app password.
+- [ ] **(needs you)** A real mailbox and its app password. *(2026-12-04: will do.)*
 
 Messaging (WhatsApp, Telegram, Discord):
 - [x] Finish the research owed (DECISIONS G7 started it): the libraries and their licences, the services' terms, what each risks for the account. A research note.
 - [x] Build what needs no phone and no account: the screens made real over a store of chats; Telegram and Discord bots (G4) tested against stand-ins.
-- [ ] **(needs you)** Linking WhatsApp or Telegram as you (codes on your phone; never your phone or its PIN), and making a Discord bot of your own.
+- [ ] **(needs you)** Linking WhatsApp or Telegram as you (codes on your phone; never your phone or its PIN), and making a Discord bot of your own. *(WhatsApp and Telegram linked; the Discord bot: will do, 2026-12-04.)*
 
 Markets:
 - [x] Research price feeds (DECISIONS M7: public exchange feeds first; what there is for stocks and currencies) and the chart (M9: Lightweight Charts, Apache-2.0 with its attribution, or Demido's own). A research note.
 - [x] Build the real Markets screen: Demido's own chart, the indicators worked out on this computer (M2), live prices from a public feed.
 - [x] A Pine-compatible engine of Demido's own (M3, M4, M5): a first part of the language, so that a model can write a script, run it on the chart, read the error and mend it.
-- [ ] **(needs you)** TradingView's sign-in (M10), with an account of yours.
+- [ ] **(needs you)** TradingView's sign-in (M10), with an account of yours. *(2026-12-04: will do.)*
 
 ## Item 7: what is left of agents and schedules
 
 - [x] Messages between sessions, shown in the window.
 - [ ] The two measurements research note 24 owes: a run's report from a small model (with item 9's email, against the stand-in), and injection inside a run.
 - [x] The schedules' desktop notice: done with item 10's shell.
-- [ ] **(needs you)** Agents with a model each: on hold by your decision (O13).
+- [ ] **(needs you)** Agents with a model each: on hold by your decision (O13). *(2026-12-04: you asked what it means; explained in the chat.)*
 
 ## Item 5: tools other people write
 
@@ -88,13 +88,13 @@ Markets:
 ## Item 10: the desktop shell, the installer, the updater, server mode
 
 - [x] The desktop shell: Tauri 2, kept thin (DECISIONS C1 to C3): a window, a tray, starting or joining the core. With it: the schedules' notice (item 7), and echo cancelling tried in its webview (V6). *(Echo cancelling is the box below: trying it plays sound aloud and listens to the room.)*
-- [ ] **(needs you)** Echo cancelling tried in the shell's webview (V6), and the window on your own desktop (note 01's Linux gate: frame times, blur, resizing with the NVIDIA card).
+- [ ] **(needs you)** Echo cancelling tried in the shell's webview (V6), and the window on your own desktop (note 01's Linux gate: frame times, blur, resizing with the NVIDIA card). *(2026-12-04: will do.)*
 - [x] The installer for each system, built by the checks.
 - [x] The updater: what it checks, and an update checked against its signature before anything is replaced.
 - [x] Hardening server mode (research note 05, section 3.5): what may listen where, and never plain HTTP on an address other than this computer's own.
-- [ ] **(needs you)** The key releases are signed with, and publishing a release or pushing a version tag.
-- [ ] **(needs you)** Signing the Windows and macOS builds, which costs money every year (R7).
-- [ ] **(needs you)** Whether the previous Demido checked `elpideus/demido-studio` for updates.
+- [ ] **(needs you)** The key releases are signed with, and publishing a release or pushing a version tag. *(2026-12-04: will do.)*
+- [ ] **(needs you)** Signing the Windows and macOS builds, which costs money every year (R7). *(2026-12-04: not now.)*
+- [x] **(needs you)** Whether the previous Demido checked `elpideus/demido-studio` for updates. *(Answered 2026-12-04: yes. What to do about it before the first release: DECISIONS R13.)*
 
 ## The owner's direction, 2026-11-26 (morning)
 
@@ -106,11 +106,28 @@ Markets:
 
 ## Needs you, and not part of these items
 
-- [ ] **(needs you)** Search: the two things left out on purpose (a browser's name in place of Demido's; Brave's and Bing's pages, N7).
-- [ ] **(needs you)** Claude Code inside Demido: whether the project accepts Anthropic's Commercial Terms, and whether to ask them to confirm the design in writing (U15).
-- [ ] **(needs you)** A first real request to a provider, with your own key.
-- [ ] **(needs you)** A usage policy for the name and logo (A13).
-- [ ] **(needs you)** Whether to run the research sweep again, or go on researching directly.
-- [ ] **(needs you)** The eight items in the brand kit's "For your review".
-- [ ] **(needs you)** Sixteen places in the navigation, or services shown only once connected (IDEAS 58).
-- [ ] **(needs you)** The sandbox on Windows on a real Windows 10 or 11, with Windows's prompt for an administrator (T27).
+- [ ] **(needs you)** Search: the two things left out on purpose (a browser's name in place of Demido's; Brave's and Bing's pages, N7). *(2026-12-04: add them; to confirm what it changes first, DECISIONS N21.)*
+- [x] **(needs you)** Claude Code inside Demido: whether the project accepts Anthropic's Commercial Terms, and whether to ask them to confirm the design in writing (U15). *(Answered 2026-12-04: accepted, not asked in writing: DECISIONS U39.)*
+- [ ] **(needs you)** A first real request to a provider, with your own key. *(2026-12-04: will do.)*
+- [ ] **(needs you)** A usage policy for the name and logo (A13). *(2026-12-04: you asked what it means; explained in the chat.)*
+- [x] **(needs you)** Whether to run the research sweep again, or go on researching directly. *(Answered 2026-12-04: research as we go; no sweep.)*
+- [ ] **(needs you)** The eight items in the brand kit's "For your review". *(2026-12-04: you asked what they are; listed in the chat.)*
+- [ ] **(needs you)** Sixteen places in the navigation, or services shown only once connected (IDEAS 58). *(2026-12-04: you asked what it means; explained in the chat.)*
+- [ ] **(needs you)** The sandbox on Windows on a real Windows 10 or 11, with Windows's prompt for an administrator (T27). *(2026-12-04: not now.)*
+
+## The owner's answers, 2026-12-04 (the "What's left" page)
+
+Every item was answered. What the owner wants built, in their words "Next" unless marked:
+
+- [ ] Messaging: Discord's catch-up (pictures, files, voice, replies, reactions, member list, voice channels); calls; Telegram's comments and secret chats; GIF search and sticker stores; who saw the person's stories and status audiences; Telegram's username and stickers from a picture; a model drafting in a real chat, tried; the WhatsApp helper in the installers and checks.
+- [ ] Parked before, now to build: WhatsApp's communities and channels; Telegram's topics.
+- [ ] Voice: reading an answer aloud; dictation; the first sound sooner.
+- [ ] The chat loop: two tools in a row; a plan shown for the person's yes (IDEAS 99); compaction sized per model; the wording chosen per model (LATER 1); a hand-placed model's source, and what the makers' settings change.
+- [ ] Agents and schedules: note 24's two measurements.
+- [ ] Email: Y15's list.
+- [ ] The browser a model drives: a model's own scripts, the network and console, pictures for models that see (Z11); Z17's list. Windows: later.
+- [ ] Desktop and server: `demido update` and the rest of F13; passkeys, TOTP and pairing (F17); ACME, a LAN authority, the wizard (F18). Starting with the computer: soon. The shell on Windows and macOS: later.
+- [ ] Keys and providers: the locked vault for servers; pictures to a provider's model; OpenCode's leftovers (U25).
+- [ ] Small: deleting a folder (Q9); a picture and a voice for characters (E5); stocks in Markets. The system accent on Windows and macOS: later.
+- [ ] The ideas pile: the owner asked to be shown the best ones.
+- [ ] WhatsApp files kept before G24: the owner will link WhatsApp again.
