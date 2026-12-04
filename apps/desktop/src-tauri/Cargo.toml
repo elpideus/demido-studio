@@ -2,7 +2,7 @@
 name = "demido-desktop"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.100"
 license = "GPL-3.0-or-later"
 description = "Demido Studio's desktop shell: a window on the core it starts or joins, a tray, notices. No product logic (DECISIONS C1 to C3)."
 publish = false

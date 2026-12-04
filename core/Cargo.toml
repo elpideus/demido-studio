@@ -10,7 +10,7 @@ exclude = ["helpers/whatsapp"]
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-rust-version = "1.97"
+rust-version = "1.100"
 
 # Versions and licences were read from crates.io on 2026-11-21 (docs/research/11-core-architecture.md).
 [workspace.dependencies]

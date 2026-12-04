@@ -98,11 +98,13 @@ fn shown(folder: &Path, path: &Path) -> String {
     if text.is_empty() { ".".into() } else { text }
 }
 
-fn sized(bytes: u64) -> String {
+/// A size as people say it: bytes, kB, MB or GB.
+pub(crate) fn sized(bytes: u64) -> String {
     match bytes {
         0..=999 => format!("{bytes} bytes"),
         1_000..=999_999 => format!("{:.1} kB", bytes as f64 / 1e3),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+        1_000_000..=999_999_999 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
     }
 }
 

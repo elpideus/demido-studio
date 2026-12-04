@@ -404,55 +404,138 @@ pub fn rename(folder: &Path, from: &str, to: &str) -> Result<Entry> {
     })
 }
 
-/// A file the person deleted in the window, kept for a while so that it can be put back.
+/// A file or a folder the person deleted in the window, kept for a while so that it can be put back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Deleted {
+    /// Empty when it was deleted for good: nothing is kept.
     pub id: String,
     /// Where it was, from the session's folder.
     pub path: String,
+    /// Its size; a folder's is what all its files hold.
     pub size: u64,
     /// When it was deleted, in milliseconds since 1970.
     pub at: i64,
+    /// `file` or `folder`.
+    #[serde(default = "a_file")]
+    pub kind: String,
+    /// False when the person deleted it for good: there is nothing to put back.
+    #[serde(default = "kept_by_default")]
+    pub kept: bool,
 }
 
-/// How long a deleted file is kept: 30 days.
+fn a_file() -> String {
+    "file".into()
+}
+
+fn kept_by_default() -> bool {
+    true
+}
+
+/// How long a deleted file or folder is kept: 30 days.
 pub const KEPT_DELETED_MS: i64 = 30 * 24 * 3600 * 1000;
 
-/// Moves a file, across disks too: the session's folder and Demido's own may be on different ones.
-fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+/// The most that is copied to be kept when what is deleted is on another disk than Demido's own folder (where
+/// it would otherwise only be moved): 1 GB. Beyond it the person deletes it for good, or moves it themselves.
+pub const KEPT_ACROSS_DISKS: u64 = 1 << 30;
+
+/// What a file or a folder holds, its links not followed.
+fn size_of(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    if !meta.is_dir() {
+        return if meta.file_type().is_symlink() { 0 } else { meta.len() };
+    }
+    std::fs::read_dir(path).map(|entries| entries.filter_map(|e| e.ok()).map(|e| size_of(&e.path())).sum()).unwrap_or(0)
+}
+
+/// Copies a file or a folder with all it holds: a link is copied as a link, never followed; permissions and
+/// the time each last changed (which Files shows) are kept.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(from)?;
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, to);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTypeExt;
+            return if meta.file_type().is_symlink_dir() { std::os::windows::fs::symlink_dir(target, to) } else { std::os::windows::fs::symlink_file(target, to) };
+        }
+    }
+    if meta.is_dir() {
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        std::fs::set_permissions(to, meta.permissions())?;
+    } else {
+        std::fs::copy(from, to)?;
+    }
+    // The time is a nicety: a file system that will not take it does not stop what is being kept.
+    let _ = std::fs::set_times(to, std::fs::FileTimes::new().set_modified(meta.modified()?));
+    Ok(())
+}
+
+/// Removes a file or a folder with all it holds; a link inside is removed, never followed.
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path)?.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+}
+
+/// Moves a file or a folder, across disks too, by copying: the session's folder and Demido's own may be on
+/// different ones. Copying across disks stops at `most` (409); what was half copied is removed.
+fn move_tree(from: &Path, to: &Path, most: Option<u64>) -> Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    std::fs::copy(from, to)?;
-    std::fs::remove_file(from)
+    if let Some(most) = most {
+        let size = size_of(from);
+        if size > most {
+            return Err(Error::Busy(format!(
+                "It holds {} and is on another disk than Demido's own folder: too much to copy there and keep. Delete it for good, or move it out yourself.",
+                crate::tools::files::sized(size)
+            )));
+        }
+    }
+    if let Err(e) = copy_tree(from, to) {
+        let _ = remove_tree(to);
+        return Err(e.into());
+    }
+    remove_tree(from).map_err(Into::into)
 }
 
-/// Deletes a file of the session's folder, as the person asks: it is moved into `kept_in` (Demido's own
-/// place for the session's deleted files) and kept there for 30 days, to be put back. Only a file; not a
-/// folder, and not a link (which would be put back as something else).
-pub fn delete(folder: &Path, path: &str, kept_in: &Path) -> Result<Deleted> {
+/// Deletes a file or a folder of the session's folder, as the person asks: it is moved into `kept_in`
+/// (Demido's own place for the session's deleted files) and kept there for 30 days, to be put back; or,
+/// `for_good`, removed with nothing kept. Not the session's folder itself, and not a link (which would be
+/// put back as something else).
+pub fn delete(folder: &Path, path: &str, kept_in: &Path, for_good: bool) -> Result<Deleted> {
     let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The session's folder cannot be opened: {e}")))?;
-    let file = resolved(folder, path)?;
-    let meta = std::fs::symlink_metadata(&file).map_err(|_| Error::NotFound(format!("There is no file \"{path}\" in the session's folder.")))?;
-    if meta.is_dir() {
-        return Err(Error::Invalid(format!("\"{path}\" is a folder. Only files are deleted here.")));
+    let target = resolved(folder, path)?;
+    if target == base {
+        return Err(Error::Invalid("The session's folder itself is not deleted here.".into()));
     }
+    let meta = std::fs::symlink_metadata(&target).map_err(|_| Error::NotFound(format!("There is nothing named \"{path}\" in the session's folder.")))?;
     if meta.file_type().is_symlink() {
-        return Err(Error::Invalid(format!("\"{path}\" is a link. Only files are deleted here.")));
+        return Err(Error::Invalid(format!("\"{path}\" is a link. Links are not deleted here.")));
     }
-    let deleted = Deleted { id: uuid::Uuid::now_v7().to_string(), path: shown(&base, &file), size: meta.len(), at: crate::now_ms() };
+    let kind = if meta.is_dir() { "folder" } else { "file" };
+    let mut deleted = Deleted { id: uuid::Uuid::now_v7().to_string(), path: shown(&base, &target), size: size_of(&target), at: crate::now_ms(), kind: kind.into(), kept: !for_good };
+    if for_good {
+        remove_tree(&target)?;
+        deleted.id = String::new();
+        return Ok(deleted);
+    }
     let place = kept_in.join(&deleted.id);
     std::fs::create_dir_all(&place)?;
     std::fs::write(place.join("deleted.json"), serde_json::to_vec(&deleted).map_err(|e| Error::Other(e.to_string()))?)?;
-    if let Err(e) = move_file(&file, &place.join("file")) {
+    if let Err(e) = move_tree(&target, &place.join("file"), Some(KEPT_ACROSS_DISKS)) {
         let _ = std::fs::remove_dir_all(&place);
-        return Err(e.into());
+        return Err(e);
     }
     Ok(deleted)
 }
 
-/// The files deleted from a session's folder that are still kept, the most recent first. Those kept longer
-/// than 30 days are let go.
+/// The files and folders deleted from a session's folder that are still kept, the most recent first. Those
+/// kept longer than 30 days are let go.
 pub fn deleted(kept_in: &Path) -> Result<Vec<Deleted>> {
     let Ok(entries) = std::fs::read_dir(kept_in) else { return Ok(Vec::new()) };
     let now = crate::now_ms();
@@ -460,7 +543,7 @@ pub fn deleted(kept_in: &Path) -> Result<Vec<Deleted>> {
     for entry in entries.filter_map(|e| e.ok()) {
         let read = std::fs::read(entry.path().join("deleted.json")).ok().and_then(|b| serde_json::from_slice::<Deleted>(&b).ok());
         match read {
-            Some(d) if now - d.at <= KEPT_DELETED_MS && entry.path().join("file").is_file() => kept.push(d),
+            Some(d) if now - d.at <= KEPT_DELETED_MS && std::fs::symlink_metadata(entry.path().join("file")).is_ok() => kept.push(d),
             _ => {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
@@ -470,31 +553,31 @@ pub fn deleted(kept_in: &Path) -> Result<Vec<Deleted>> {
     Ok(kept)
 }
 
-/// Puts a deleted file back where it was. Never over a file that is there now.
+/// Puts a deleted file or folder back where it was. Never over one that is there now.
 pub fn put_back(folder: &Path, kept_in: &Path, id: &str) -> Result<Entry> {
     let gone = || Error::NotFound("That deleted file is no longer kept.".into());
-    if id.contains(['/', '\\']) || id.contains("..") {
+    if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
         return Err(gone());
     }
     let place = kept_in.join(id);
     let deleted: Deleted = serde_json::from_slice(&std::fs::read(place.join("deleted.json")).map_err(|_| gone())?).map_err(|_| gone())?;
     let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The session's folder cannot be opened: {e}")))?;
-    let file = resolved(folder, &deleted.path)?;
-    if std::fs::symlink_metadata(&file).is_ok() {
-        return Err(Error::Busy(format!("There is a file \"{}\" in the folder now. Rename it first, and put this one back.", deleted.path)));
+    let target = resolved(folder, &deleted.path)?;
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return Err(Error::Busy(format!("There is a \"{}\" in the folder now. Rename it first, and put this one back.", deleted.path)));
     }
-    if let Some(parent) = file.parent() {
+    if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    move_file(&place.join("file"), &file)?;
+    move_tree(&place.join("file"), &target, None)?;
     let _ = std::fs::remove_dir_all(&place);
-    let meta = std::fs::metadata(&file)?;
+    let meta = std::fs::metadata(&target)?;
     Ok(Entry {
-        name: file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        path: shown(&base, &file),
-        kind: "file".into(),
-        shown_as: Some(kind_of(&file).word().to_string()),
-        size: meta.len(),
+        name: target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: shown(&base, &target),
+        kind: if meta.is_dir() { "folder" } else { "file" }.into(),
+        shown_as: (!meta.is_dir()).then(|| kind_of(&target).word().to_string()),
+        size: if meta.is_dir() { 0 } else { meta.len() },
         modified: modified_of(&meta),
     })
 }
@@ -644,7 +727,7 @@ mod tests {
     fn a_deleted_file_is_kept_and_put_back_where_it_was_never_over_another() {
         let dir = folder();
         let kept = crate::testing::TempDir::new("demido-deleted");
-        let gone = delete(&dir, "src/main.rs", &kept).unwrap();
+        let gone = delete(&dir, "src/main.rs", &kept, false).unwrap();
         assert_eq!((gone.path.as_str(), gone.size), ("src/main.rs", 13));
         assert!(!dir.join("src/main.rs").exists());
         assert_eq!(deleted(&kept).unwrap(), vec![gone.clone()]);
@@ -655,15 +738,69 @@ mod tests {
         let back = put_back(&dir, &kept, &gone.id).unwrap();
         assert_eq!((back.path.as_str(), std::fs::read_to_string(dir.join("src/main.rs")).unwrap().as_str()), ("src/main.rs", "fn main() {}\n"));
         assert!(deleted(&kept).unwrap().is_empty(), "put back: no longer kept");
-        // Only files, only inside; a file kept past 30 days is let go.
-        assert!(matches!(delete(&dir, "src", &kept), Err(Error::Invalid(_))));
-        assert!(delete(&dir, "../outside.md", &kept).is_err());
-        let old = delete(&dir, "Makefile", &kept).unwrap();
+        // Only inside, never the folder itself; a file kept past 30 days is let go.
+        assert!(matches!(delete(&dir, "", &kept, false), Err(Error::Invalid(_))));
+        assert!(delete(&dir, "../outside.md", &kept, false).is_err());
+        let old = delete(&dir, "Makefile", &kept, false).unwrap();
         let stale = Deleted { at: crate::now_ms() - KEPT_DELETED_MS - 1, ..old.clone() };
         std::fs::write(kept.join(&old.id).join("deleted.json"), serde_json::to_vec(&stale).unwrap()).unwrap();
         assert!(deleted(&kept).unwrap().is_empty());
         assert!(!kept.join(&old.id).exists(), "let go of");
         assert!(put_back(&dir, &kept, "../../etc").is_err());
+    }
+
+    #[test]
+    fn a_deleted_folder_is_kept_whole_and_put_back_with_its_links_as_links() {
+        let dir = folder();
+        let kept = crate::testing::TempDir::new("demido-deleted-folder");
+        std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+        std::fs::write(dir.join("src/deep/notes.md"), "deep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../README.md", dir.join("src/readme")).unwrap();
+        let gone = delete(&dir, "src", &kept, false).unwrap();
+        assert_eq!((gone.kind.as_str(), gone.kept, gone.size), ("folder", true, 13 + 4));
+        assert!(!dir.join("src").exists());
+        assert!(dir.join("README.md").is_file(), "what a link inside led to is not touched");
+        assert_eq!(deleted(&kept).unwrap(), vec![gone.clone()]);
+        let back = put_back(&dir, &kept, &gone.id).unwrap();
+        assert_eq!((back.kind.as_str(), back.path.as_str()), ("folder", "src"));
+        assert_eq!(std::fs::read_to_string(dir.join("src/deep/notes.md")).unwrap(), "deep");
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_link(dir.join("src/readme")).unwrap(), Path::new("../README.md"), "still a link, as it was");
+        assert!(deleted(&kept).unwrap().is_empty());
+
+        // For good: nothing kept, nothing to put back.
+        let gone = delete(&dir, "src", &kept, true).unwrap();
+        assert!(!gone.kept && gone.id.is_empty() && !dir.join("src").exists());
+        assert!(deleted(&kept).unwrap().is_empty());
+        assert!(put_back(&dir, &kept, "").is_err());
+        // A link is not deleted here, folder or not.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(dir.join("real")).unwrap();
+            std::os::unix::fs::symlink("real", dir.join("alias")).unwrap();
+            assert!(matches!(delete(&dir, "alias", &kept, false), Err(Error::Invalid(_))));
+            assert!(dir.join("real").is_dir());
+        }
+    }
+
+    #[test]
+    fn a_folder_copied_to_be_kept_keeps_its_times_links_and_stops_when_too_big() {
+        let dir = folder();
+        let elsewhere = crate::testing::TempDir::new("demido-copied");
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::set_times(dir.join("src/main.rs"), std::fs::FileTimes::new().set_modified(old)).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("main.rs", dir.join("src/link.rs")).unwrap();
+        copy_tree(&dir.join("src"), &elsewhere.join("src")).unwrap();
+        assert_eq!(std::fs::metadata(elsewhere.join("src/main.rs")).unwrap().modified().unwrap(), old);
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(elsewhere.join("src/link.rs")).unwrap().file_type().is_symlink());
+        // Over the limit, as on another disk: nothing is copied, nothing is lost. (`move_tree` copies only when
+        // a rename fails; a rename into a folder that is not there fails here the same way.)
+        let missing = elsewhere.join("not-there/src");
+        assert!(matches!(move_tree(&dir.join("src"), &missing, Some(5)), Err(Error::Busy(_))));
+        assert!(dir.join("src/main.rs").is_file() && !missing.exists());
     }
 
     #[test]

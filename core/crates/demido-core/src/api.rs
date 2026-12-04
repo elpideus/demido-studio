@@ -781,18 +781,29 @@ async fn session_file_new(State(app): State<App>, Path(id): Path<String>, Json(b
     Ok(Json(made))
 }
 
-/// Deletes a file of the session's folder, as the person asks: it is kept for 30 days, to be put back.
-/// Only a file, not a folder or a link.
-#[utoipa::path(delete, path = "/api/v1/sessions/{id}/files", tag = "sessions", params(("id" = String, Path, description = "The session's id"), FolderQuery), responses((status = 200, body = crate::folder::Deleted), (status = 404, body = Problem), (status = 422, body = Problem)))]
-async fn session_file_delete(State(app): State<App>, Path(id): Path<String>, Query(q): Query<FolderQuery>) -> Result<Json<crate::folder::Deleted>> {
+/// What is deleted from the session's folder, and how.
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct DeleteQuery {
+    /// A file or a folder inside the session's folder, with `/`.
+    pub path: String,
+    /// Removed with nothing kept, as the person asked: for something too big to keep (409 without it).
+    #[serde(default)]
+    pub for_good: bool,
+}
+
+/// Deletes a file or a folder of the session's folder, as the person asks: it is kept for 30 days, to be put
+/// back; or, `for_good`, removed with nothing kept. Not the folder itself, not a link. 409: on another disk
+/// than Demido's own folder and over 1 GB, too much to copy there and keep.
+#[utoipa::path(delete, path = "/api/v1/sessions/{id}/files", tag = "sessions", params(("id" = String, Path, description = "The session's id"), DeleteQuery), responses((status = 200, body = crate::folder::Deleted), (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
+async fn session_file_delete(State(app): State<App>, Path(id): Path<String>, Query(q): Query<DeleteQuery>) -> Result<Json<crate::folder::Deleted>> {
     let folder = folder_of(&app, &id)?;
     let kept_in = app.deleted_in.join(&id);
-    let gone = tokio::task::spawn_blocking(move || crate::folder::delete(&folder, &q.path, &kept_in)).await.map_err(|e| Error::Other(e.to_string()))??;
-    app.events.append("session.file_saved", Some(&id), json!({ "path": gone.path, "deleted": true }))?;
+    let gone = tokio::task::spawn_blocking(move || crate::folder::delete(&folder, &q.path, &kept_in, q.for_good)).await.map_err(|e| Error::Other(e.to_string()))??;
+    app.events.append("session.file_saved", Some(&id), json!({ "path": gone.path, "deleted": true, "kind": gone.kind, "for_good": !gone.kept }))?;
     Ok(Json(gone))
 }
 
-/// The files deleted from the session's folder that are still kept, the most recent first.
+/// The files and folders deleted from the session's folder that are still kept, the most recent first.
 #[utoipa::path(get, path = "/api/v1/sessions/{id}/files/deleted", tag = "sessions", params(("id" = String, Path, description = "The session's id")), responses((status = 200, body = Vec<crate::folder::Deleted>), (status = 404, body = Problem)))]
 async fn session_files_deleted(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vec<crate::folder::Deleted>>> {
     app.sessions.get(&id)?;
@@ -800,7 +811,7 @@ async fn session_files_deleted(State(app): State<App>, Path(id): Path<String>) -
     Ok(Json(tokio::task::spawn_blocking(move || crate::folder::deleted(&kept_in)).await.map_err(|e| Error::Other(e.to_string()))??))
 }
 
-/// Puts a deleted file back where it was; never over a file that is there now (409).
+/// Puts a deleted file or folder back where it was; never over one that is there now (409).
 #[utoipa::path(post, path = "/api/v1/sessions/{id}/files/deleted/{deleted}/put-back", tag = "sessions", params(("id" = String, Path, description = "The session's id"), ("deleted" = String, Path, description = "The deleted file's id")), responses((status = 200, body = crate::folder::Entry), (status = 404, body = Problem), (status = 409, body = Problem)))]
 async fn session_file_put_back(State(app): State<App>, Path((id, deleted)): Path<(String, String)>) -> Result<Json<crate::folder::Entry>> {
     let folder = folder_of(&app, &id)?;

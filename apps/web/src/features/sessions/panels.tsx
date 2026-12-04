@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Copy, ExternalLink, FilePlus, FolderOpen, Gift, Maximize2, Minimize2, MoreHorizontal, Search, X } from 'lucide-react'
 import type { CoreMessage } from '@/data/real-sessions'
-import { CoreProblem, draftKey, newFile, useDrafts, watchFolders, type FolderEntry } from '@/data/session-files'
+import { CoreProblem, draftKey, isUnder, newFile, useDrafts, watchFolders, type FolderEntry } from '@/data/session-files'
 import { toast } from '@/data/store'
 import { Button, ContextMenu, Icon, Menu, Tip, type MenuEntry } from '@/ui'
 import { Branch, DeletedFiles, NameIt, Viewer } from '@/features/files/real'
@@ -141,8 +141,8 @@ export function FolderPanel({ session, folder, focus, wide, onWide, onClose, emp
           )}
           <div className="folder-panel__scroll">
             {folder && <Branch key={session} session={session} path="" depth={0} open={current?.kind === 'file' ? current.entry.path : null} onOpen={openFile} filter={filter}
-              onRenamed={(from, to) => { const was = tabs.find((t) => t.kind === 'file' && t.entry.path === from); if (was) { close(tabKey(was)); openFile(to) } }}
-              onDeleted={(p) => { const was = tabs.find((t) => t.kind === 'file' && t.entry.path === p); if (was) close(tabKey(was)) }} />}
+              onRenamed={(from, to) => { for (const was of tabs) if (was.kind === 'file' && isUnder(was.entry.path, from)) { close(tabKey(was)); openFile(was.entry.path === from ? to : { ...was.entry, path: to.path + was.entry.path.slice(from.length) }) } }}
+              onDeleted={(p) => { for (const was of tabs) if (was.kind === 'file' && isUnder(was.entry.path, p)) close(tabKey(was)) }} />}
             {artifacts && artifacts.length > 0 && <>
               <p className="d-list__label"><Icon icon={Gift} size="sm" /> Given to you</p>
               <ArtifactList artifacts={artifacts} open={current?.kind === 'artifact' ? current.id : null} onOpen={(a) => open({ kind: 'artifact', id: a.id, name: a.name })} />

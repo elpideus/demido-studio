@@ -78,23 +78,35 @@ async function sent<T>(path: string, body: unknown): Promise<T> {
   return res.json() as Promise<T>
 }
 
-/** A file deleted in the window, kept for 30 days to be put back. */
-export interface Deleted { id: string; path: string; size: number; at: number }
+/** A file or folder deleted in the window, kept for 30 days to be put back; `kept` is false when it was
+    deleted for good. */
+export interface Deleted { id: string; path: string; size: number; at: number; kind?: 'file' | 'folder'; kept?: boolean }
 
-/** Deletes a file of the session's folder: it is kept for 30 days, to be put back. An edit not saved goes. */
-export async function deleteFile(session: string, path: string): Promise<Deleted> {
-  const res = await fetch(`/api/v1/sessions/${encodeURIComponent(session)}/files?path=${encodeURIComponent(path)}`, { method: 'DELETE', headers: { accept: 'application/json' } })
+/** The drafts of a file, or of every file inside a folder. */
+function draftsUnder(session: string, path: string): string[] {
+  const own = draftKey(session, path), inside = draftKey(session, `${path}/`)
+  return Object.keys(useDrafts.getState().drafts).filter((k) => k === own || k.startsWith(inside))
+}
+
+/** Deletes a file or a folder of the session's folder: it is kept for 30 days, to be put back; or, `forGood`,
+    removed with nothing kept. Edits not saved inside it go. A 409 says it is too big to keep. */
+export async function deleteFile(session: string, path: string, forGood = false): Promise<Deleted> {
+  const res = await fetch(`/api/v1/sessions/${encodeURIComponent(session)}/files?path=${encodeURIComponent(path)}${forGood ? '&for_good=true' : ''}`, { method: 'DELETE', headers: { accept: 'application/json' } })
   if (!res.ok) throw await problem(res)
-  useDrafts.getState().put(draftKey(session, path), null)
+  const { put } = useDrafts.getState()
+  for (const key of draftsUnder(session, path)) put(key, null)
   return res.json() as Promise<Deleted>
 }
 
-/** The files deleted from the session's folder that are still kept, the most recent first. */
+/** Whether a path is this one, or inside it when it is a folder. */
+export const isUnder = (path: string, under: string) => path === under || path.startsWith(`${under}/`)
+
+/** The files and folders deleted from the session's folder that are still kept, the most recent first. */
 export function listDeleted(session: string): Promise<Deleted[]> {
   return coreGet<Deleted[]>(`/sessions/${encodeURIComponent(session)}/files/deleted`)
 }
 
-/** Puts a deleted file back where it was; never over a file that is there now (409). */
+/** Puts a deleted file or folder back where it was; never over one that is there now (409). */
 export function putBack(session: string, id: string): Promise<FolderEntry> {
   return sent(`/sessions/${encodeURIComponent(session)}/files/deleted/${encodeURIComponent(id)}/put-back`, {})
 }
@@ -109,10 +121,10 @@ export function newFile(session: string, path: string): Promise<FolderEntry> {
 export async function renameFile(session: string, from: string, to: string): Promise<FolderEntry> {
   const moved = await sent<FolderEntry>(`/sessions/${encodeURIComponent(session)}/files/rename`, { from, to })
   const { drafts, put } = useDrafts.getState()
-  const draft = drafts[draftKey(session, from)]
-  if (draft) {
-    put(draftKey(session, moved.path), draft)
-    put(draftKey(session, from), null)
+  const prefix = draftKey(session, from)
+  for (const key of draftsUnder(session, from)) {
+    put(draftKey(session, moved.path) + key.slice(prefix.length), drafts[key])
+    put(key, null)
   }
   return moved
 }

@@ -12,8 +12,8 @@ import { ChevronDown, ChevronRight, Copy, File, FileCode, FilePlus, FileText, Fi
 import type { LucideIcon } from 'lucide-react'
 import { useFilesFocus } from '@/data/artifacts'
 import { useReal } from '@/data/real-sessions'
-import { compareText, CoreProblem, deleteFile, draftKey, fileUrl, listDeleted, listFolder, MOST_TEXT, newFile, putBack, readText, renameFile, saveText, useDrafts, useFolderTicks, watchFolders, type Deleted, type FolderEntry, type Listing, type Opened, type ShownAs } from '@/data/session-files'
-import { Button, ContextMenu, Dialog, Glyph, Icon, NotBuilt, Segmented, Select, Signal, Tip, type MenuEntry } from '@/ui'
+import { compareText, CoreProblem, deleteFile, draftKey, fileUrl, isUnder, listDeleted, listFolder, MOST_TEXT, newFile, putBack, readText, renameFile, saveText, useDrafts, useFolderTicks, watchFolders, type Deleted, type FolderEntry, type Listing, type Opened, type ShownAs } from '@/data/session-files'
+import { Button, ContextMenu, Dialog, Glyph, Icon, Segmented, Select, Signal, Tip, type MenuEntry } from '@/ui'
 import { toast } from '@/data/store'
 import { Prose } from '@/ui/prose'
 import { ArtifactList, ArtifactView, useArtifacts } from './artifact'
@@ -68,17 +68,40 @@ function Rename({ session, entry, onRenamed }: { session: string; entry: FolderE
   )
 }
 
+/** Asks before something too big to keep is deleted for good: it cannot be put back. */
+function ForGood({ session, entry, why, onDone, onClose }: { session: string; entry: FolderEntry; why: string; onDone: () => void; onClose: () => void }) {
+  const [problem, setProblem] = useState<string | null>(null)
+  const go = async () => {
+    try {
+      await deleteFile(session, entry.path, true)
+      toast(`${entry.name} deleted for good.`, undefined, 'task-done')
+      onDone()
+    } catch (e) {
+      setProblem((e as Error).message)
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={`Delete ${entry.name} for good?`}
+      text={`${why} Deleted for good, it cannot be put back, by Demido or from your system's trash.`}
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="danger" onClick={() => void go()}>Delete for good</Button></>}>
+      {problem && <Signal level="caution">{problem}</Signal>}
+    </Dialog>
+  )
+}
+
 /** Deletes the open file, as the person asks: it is kept in Demido for 30 days, to be put back. */
 function Delete({ session, entry, onDeleted }: { session: string; entry: FolderEntry; onDeleted: () => void }) {
   const [open, setOpen] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const [tooBig, setTooBig] = useState<string | null>(null)
   const go = async () => {
     try {
       await deleteFile(session, entry.path)
       setOpen(false)
       onDeleted()
     } catch (e) {
-      setProblem((e as Error).message)
+      if (e instanceof CoreProblem && e.status === 409) { setOpen(false); setTooBig(e.message) }
+      else setProblem((e as Error).message)
     }
   }
   return (
@@ -91,11 +114,13 @@ function Delete({ session, entry, onDeleted }: { session: string; entry: FolderE
           {problem && <Signal level="caution">{problem}</Signal>}
         </Dialog>
       )}
+      {tooBig && <ForGood session={session} entry={entry} why={tooBig} onDone={() => { setTooBig(null); onDeleted() }} onClose={() => setTooBig(null)} />}
     </>
   )
 }
 
-/** The files deleted from the folder that are still kept, each to be put back. Read again when the folder changes. */
+/** The files and folders deleted from the folder that are still kept, each to be put back. Read again when the
+    folder changes. A file put back is opened; a folder is shown in the tree. */
 export function DeletedFiles({ session, onBack }: { session: string; onBack: (e: FolderEntry) => void }) {
   const tick = useFolderTicks((s) => s.ticks[session] ?? 0)
   const [kept, setKept] = useState<Deleted[]>([])
@@ -108,7 +133,8 @@ export function DeletedFiles({ session, onBack }: { session: string; onBack: (e:
   if (!kept.length) return null
   const back = async (d: Deleted) => {
     try {
-      onBack(await putBack(session, d.id))
+      const back = await putBack(session, d.id)
+      if (back.kind === 'file') onBack(back)
       setProblem(null)
     } catch (e) {
       setProblem((e as Error).message)
@@ -120,6 +146,7 @@ export function DeletedFiles({ session, onBack }: { session: string; onBack: (e:
       <ul className="d-list">
         {kept.map((d) => (
           <li key={d.id} className="d-row d-row--compact files__deleted">
+            <span className="d-row__lead"><Icon icon={d.kind === 'folder' ? Folder : File} size="sm" /></span>
             <span className="d-row__text"><span className="d-row__title d-text-secondary">{d.path}</span></span>
             <Button size="sm" variant="ghost" onClick={() => void back(d)}>Put back</Button>
           </li>
@@ -134,6 +161,7 @@ export function DeletedFiles({ session, onBack }: { session: string; onBack: (e:
 /** What a right click on a file or a folder in the tree offers. */
 function useEntryMenu(session: string, onOpen: (e: FolderEntry) => void, onRenamed?: (from: string, to: FolderEntry) => void, onDeleted?: (path: string) => void) {
   const [naming, setNaming] = useState<{ kind: 'rename' | 'new'; entry: FolderEntry } | null>(null)
+  const [tooBig, setTooBig] = useState<{ entry: FolderEntry; why: string } | null>(null)
   const bump = useFolderTicks((s) => s.bump)
   const copyPath = (p: string) => void navigator.clipboard.writeText(p).then(() => toast('Copied.'), () => toast('Not copied.', undefined, 'task-failed'))
   const remove = async (e: FolderEntry) => {
@@ -142,14 +170,19 @@ function useEntryMenu(session: string, onOpen: (e: FolderEntry) => void, onRenam
       bump(session)
       onDeleted?.(e.path)
       toast(`${e.name} deleted.`, { label: 'Put back', run: () => void putBack(session, gone.id).then(() => bump(session)) }, 'task-done')
-    } catch (err) { toast(`Not deleted. ${(err as Error).message}`, undefined, 'task-failed') }
+    } catch (err) {
+      if (err instanceof CoreProblem && err.status === 409) setTooBig({ entry: e, why: err.message })
+      else toast(`Not deleted. ${(err as Error).message}`, undefined, 'task-failed')
+    }
   }
   const items = (e: FolderEntry, toggle: () => void, out: boolean): MenuEntry[] => e.kind === 'folder'
     ? [
         { label: out ? 'Fold' : 'Unfold', lead: <Icon icon={out ? Folder : FolderOpen} size="sm" />, onSelect: toggle },
         { label: 'New file here…', lead: <Icon icon={FilePlus} size="sm" />, onSelect: () => setNaming({ kind: 'new', entry: e }) },
-        { kind: 'sep' },
+        { label: 'Rename…', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => setNaming({ kind: 'rename', entry: e }) },
         { label: 'Copy the path', lead: <Icon icon={Copy} size="sm" />, onSelect: () => copyPath(e.path) },
+        { kind: 'sep' },
+        { label: 'Delete', hint: 'can be put back', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => void remove(e) },
       ]
     : [
         { label: 'Open', lead: <Icon icon={File} size="sm" />, onSelect: () => onOpen(e) },
@@ -163,7 +196,9 @@ function useEntryMenu(session: string, onOpen: (e: FolderEntry) => void, onRenam
         done={async (to) => { try { const moved = await renameFile(session, naming.entry.path, to); bump(session); onRenamed?.(naming.entry.path, moved); return null } catch (err) { return err instanceof CoreProblem && err.status === 409 ? `${to} is there already.` : (err as Error).message } }} />
     : <NameIt title="New file" text={`In ${naming.entry.path}.`} initial={`${naming.entry.path}/notes.md`} action="Make it" onClose={() => setNaming(null)}
         done={async (p) => { try { const made = await newFile(session, p); bump(session); onOpen(made); return null } catch (err) { return err instanceof CoreProblem && err.status === 409 ? `${p} is there already.` : (err as Error).message } }} />)
-  return { items, dialog }
+  const forGood = tooBig && <ForGood session={session} entry={tooBig.entry} why={tooBig.why} onClose={() => setTooBig(null)}
+    onDone={() => { const path = tooBig.entry.path; setTooBig(null); bump(session); onDeleted?.(path) }} />
+  return { items, dialog: <>{dialog}{forGood}</> }
 }
 
 export function Branch({ session, path, depth, open, onOpen, filter = '', onRenamed, onDeleted }: { session: string; path: string; depth: number; open: string | null; onOpen: (e: FolderEntry) => void; filter?: string; onRenamed?: (from: string, to: FolderEntry) => void; onDeleted?: (path: string) => void }) {
@@ -436,7 +471,9 @@ export function RealFiles() {
                   <span><Icon icon={Folder} size="sm" /> {session.folder.split(/[\\/]/).filter(Boolean).at(-1)}</span>
                   <Button size="sm" variant="ghost" onClick={() => setMaking(true)}>New file</Button>
                 </p>
-                <Branch key={session.id} session={session.id} path="" depth={0} open={open?.kind === 'file' ? open.entry.path : null} onOpen={openFile} />
+                <Branch key={session.id} session={session.id} path="" depth={0} open={open?.kind === 'file' ? open.entry.path : null} onOpen={openFile}
+                  onDeleted={(p) => { if (open?.kind === 'file' && isUnder(open.entry.path, p)) setState({ session: session.id, open: null }) }}
+                  onRenamed={(from, to) => { if (open?.kind === 'file' && isUnder(open.entry.path, from)) openFile({ ...open.entry, path: to.path + open.entry.path.slice(from.length) }) }} />
                 <DeletedFiles session={session.id} onBack={openFile} />
               </>}
             </div>
@@ -449,7 +486,6 @@ export function RealFiles() {
         : session && open?.kind === 'artifact' ? <ArtifactView key={`${open.id}:${open.n ?? 'last'}`} session={session.id} id={open.id} n={open.n} folder={session.folder ?? null} onPut={openFile} />
         : <section className="chat" aria-label="File"><div className="files__preview app-stack">
           <p className="app-empty">{session ? 'Pick a file on the left.' : 'The files of a session with a folder, and the files models gave you, are shown here.'}</p>
-          <NotBuilt block>Deleting a folder here.</NotBuilt>
         </div></section>}
     </div>
   )
