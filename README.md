@@ -98,5 +98,5 @@ window and no installer yet, and the builds are not signed. The note inside each
 
 GPL-3.0-or-later. See `LICENSE`. Bundled fonts and icons keep their own licences (`brand/fonts`, `brand/icons/ui`).
 
-The Demido name and logo are the owner's. A usage policy for them is not written yet; until it is, do not
-assume the GPL covers them.
+The Demido name and logo are the owner's, and the GPL does not cover them. A usage policy is drafted in
+`brand/NAME-AND-LOGO.md` and waits for the owner's yes; until then, do not assume the GPL covers them.

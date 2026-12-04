@@ -42,7 +42,7 @@ Marked **(needs you)**: skipped, and left for the owner.
 - [x] Pages that only show their text after running scripts: reading from the internet (N) falls back to the browser when a page has no text of its own.
 - [x] Tests, with pages served on this computer (as `core/dev/page-frame-trial/`).
 - [x] The way out that stays open in a page a model gave: WebRTC (DECISIONS Q15, IDEAS 142). Measure what can shut it; build it where the webview allows (it may wait for item 10's shell).
-- [ ] **(needs you)** Anything in the person's own logged-in accounts. *(2026-12-04: allow some sites, DECISIONS Z19; which ones still to say.)*
+- [x] **(needs you)** Anything in the person's own logged-in accounts. *(2026-12-04: a model asks the person to sign in when a site needs it, or uses the sign-ins without asking when told so: DECISIONS Z19.)*
 
 ## Item 9: voice, email, messaging, markets
 
@@ -74,7 +74,7 @@ Markets:
 - [x] Messages between sessions, shown in the window.
 - [ ] The two measurements research note 24 owes: a run's report from a small model (with item 9's email, against the stand-in), and injection inside a run.
 - [x] The schedules' desktop notice: done with item 10's shell.
-- [ ] **(needs you)** Agents with a model each: on hold by your decision (O13). *(2026-12-04: you asked what it means; explained in the chat.)*
+- [x] **(needs you)** Agents with a model each: on hold by your decision (O13). *(2026-12-04: build it all, DECISIONS O15.)*
 
 ## Item 5: tools other people write
 
@@ -106,13 +106,13 @@ Markets:
 
 ## Needs you, and not part of these items
 
-- [ ] **(needs you)** Search: the two things left out on purpose (a browser's name in place of Demido's; Brave's and Bing's pages, N7). *(2026-12-04: add them; to confirm what it changes first, DECISIONS N21.)*
+- [x] **(needs you)** Search: the two things left out on purpose (a browser's name in place of Demido's; Brave's and Bing's pages, N7). *(2026-12-04: add them, confirmed after being told what it changes: DECISIONS N21.)*
 - [x] **(needs you)** Claude Code inside Demido: whether the project accepts Anthropic's Commercial Terms, and whether to ask them to confirm the design in writing (U15). *(Answered 2026-12-04: accepted, not asked in writing: DECISIONS U39.)*
 - [ ] **(needs you)** A first real request to a provider, with your own key. *(2026-12-04: will do.)*
-- [ ] **(needs you)** A usage policy for the name and logo (A13). *(2026-12-04: you asked what it means; explained in the chat.)*
+- [ ] **(needs you)** A usage policy for the name and logo (A13). *(2026-12-04: drafted at your request, `brand/NAME-AND-LOGO.md`; it waits for your yes.)*
 - [x] **(needs you)** Whether to run the research sweep again, or go on researching directly. *(Answered 2026-12-04: research as we go; no sweep.)*
-- [ ] **(needs you)** The eight items in the brand kit's "For your review". *(2026-12-04: you asked what they are; listed in the chat.)*
-- [ ] **(needs you)** Sixteen places in the navigation, or services shown only once connected (IDEAS 58). *(2026-12-04: you asked what it means; explained in the chat.)*
+- [x] **(needs you)** The eight items in the brand kit's "For your review". *(Answered 2026-12-04: DECISIONS A20.)*
+- [x] **(needs you)** Sixteen places in the navigation, or services shown only once connected (IDEAS 58). *(Answered 2026-12-04: keep every place.)*
 - [ ] **(needs you)** The sandbox on Windows on a real Windows 10 or 11, with Windows's prompt for an administrator (T27). *(2026-12-04: not now.)*
 
 ## The owner's answers, 2026-12-04 (the "What's left" page)
@@ -129,5 +129,18 @@ Every item was answered. What the owner wants built, in their words "Next" unles
 - [ ] Desktop and server: `demido update` and the rest of F13; passkeys, TOTP and pairing (F17); ACME, a LAN authority, the wizard (F18). Starting with the computer: soon. The shell on Windows and macOS: later.
 - [ ] Keys and providers: the locked vault for servers; pictures to a provider's model; OpenCode's leftovers (U25).
 - [ ] Small: deleting a folder (Q9); a picture and a voice for characters (E5); stocks in Markets. The system accent on Windows and macOS: later.
-- [ ] The ideas pile: the owner asked to be shown the best ones.
-- [ ] WhatsApp files kept before G24: the owner will link WhatsApp again.
+- [ ] Agents with a model each, all of section O (DECISIONS O15), O14's fresh context first.
+- [ ] Search: a browser's name, and Brave's and Bing's pages (DECISIONS N21).
+- [ ] The model's browser asks for a sign-in when it needs one, or uses them when told (DECISIONS Z19).
+- [ ] The brand kit's final lockup files with outlined letters (DECISIONS A20).
+- [ ] Ideas the owner wants: 41 (small sounds), 43 (voice mode in a session), 57 (a human pace), 66 (one ask panel), 68 (find it in the chat), 86 (models folders of the person's choosing, several), 96 (pin a message), 100 (do a failed task again), 120 (models by Demido's measurements, popularity as a second sort), 123 (limits per provider and per answer).
+- [ ] WhatsApp files kept before G24: the owner links WhatsApp again (2026-12-05).
+
+The order the owner agreed on (2026-12-04, "Go in this order"):
+
+1. Small things: Telegram's username and stickers from a picture; deleting a folder; compaction sized per model; a model drafting in a real chat, tried (nothing sent).
+2. Felt every day: reading aloud and dictation; the plan shown for a yes; two tools in a row; pictures to a provider's model; starting with the computer.
+3. Messaging: Discord's catch-up; WhatsApp's communities and channels; Telegram's topics and comments; GIFs and sticker stores; who saw the person's stories. Then calls and Telegram's secret chats, researched first.
+4. The rest, then what the owner marked "Later": the browser on Windows, the shell on Windows and macOS, the system accent on Windows and macOS.
+
+Added in the second round, placed here: ideas 41 and 43 go with wave 2's voice work; ideas 57 and 68 with wave 3; agents, search, sign-ins, the lockup files and the other ideas with wave 4.
