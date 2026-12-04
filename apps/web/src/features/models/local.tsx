@@ -214,9 +214,9 @@ export function LocalDetail({ id }: { id: string | null }) {
               ['Can hold in mind', m.context_length !== null ? `${m.context_length.toLocaleString()} tokens` : 'not known yet', m.context_length !== null ? 'As it says itself.' : 'Known once the runtime has looked at it.'],
               ['Loaded with room for', <span className="app-row" style={{ gap: 'var(--d-space-8)', flexWrap: 'wrap' }}>
                 <Select label={`What ${m.id} is loaded with room for`} value={m.own_context ? String(m.context) : 'default'} onChange={(v) => void setContext(m.id, v === 'default' ? null : Number(v))}
-                  options={[{ value: 'default', label: `${e.context.toLocaleString()} tokens, as every model (Settings)` },
-                    ...[2048, 4096, 8192, 16384, 32768, 65536, 131072].filter((c) => m.context_length === null || c <= m.context_length).filter((c) => c !== e.context || m.own_context).map((c) => ({ value: String(c), label: `${c.toLocaleString()} tokens, its own` }))]} />
-                <span className="d-type-caption d-text-tertiary">More holds a longer conversation and needs more memory. Changing it starts the runtime again, unless an answer is being written.</span>
+                  options={[{ value: 'default', label: e.automatic ? (m.own_context ? 'Worked out for it (Automatic, Settings)' : `${m.context.toLocaleString()} tokens, worked out for it (Automatic, Settings)`) : `${e.context.toLocaleString()} tokens, as every model (Settings)` },
+                    ...[2048, 4096, 8192, 16384, 32768, 65536, 131072].filter((c) => m.context_length === null || c <= m.context_length).filter((c) => m.own_context || c !== (e.automatic ? m.context : e.context)).map((c) => ({ value: String(c), label: `${c.toLocaleString()} tokens, its own` }))]} />
+                <span className="d-type-caption d-text-tertiary">More holds a longer conversation and needs more memory. {e.automatic && !m.own_context ? 'Worked out from what it takes on your graphics card, once it has been loaded; a new figure is used when the runtime next starts. ' : ''}Changing it starts the runtime again, unless an answer is being written.</span>
               </span>],
             ]} />
           </div></div>
@@ -227,7 +227,7 @@ export function LocalDetail({ id }: { id: string | null }) {
         <p className="d-list__label" style={{ paddingInline: 0 }}>How models are run here</p>
         <Facts rows={[
           ['Runtime', e.runtime ? `${e.runtime} · ${e.running ? 'running' : 'stopped'}` : 'none installed', e.runtime && !e.running ? 'It starts when a model is loaded.' : undefined],
-          ['Context', `${e.context.toLocaleString()} tokens`, 'For every model: Settings › Models and memory.'],
+          ['Context', e.automatic ? 'Worked out for each model' : `${e.context.toLocaleString()} tokens`, e.automatic ? `From what each takes on the graphics card, up to 32k; ${e.context.toLocaleString()} tokens until a model has been loaded once. Settings › Models and memory.` : 'For every model: Settings › Models and memory.'],
           ['Memory kept free', gb(e.margin_mb), 'Of graphics memory. When a model would not fit beside what is loaded, the one used longest ago is unloaded first.'],
           ['When idle', idleRule, e.idle_unload_min === null ? 'A loaded model stays loaded until you unload it.' : `A loaded model that is not used for ${e.idle_unload_min} min is unloaded.`],
           ['Folder', list.folder],

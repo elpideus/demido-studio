@@ -54,6 +54,14 @@ pub(super) struct Facts {
     /// What it needs on the graphics card, in MiB. True only for the context and the runtime it was measured with.
     needs_mb: Option<u64>,
     measured_with: Option<(u64, String)>,
+    /// What one token of context takes on the graphics card, in bytes, as the runtime measured it.
+    #[serde(default)]
+    pub kv_per_token: Option<f64>,
+    /// What it takes there besides its context, in MiB, and that card's whole memory: the room it leaves.
+    #[serde(default)]
+    pub fixed_mb: Option<u64>,
+    #[serde(default)]
+    pub card_mb: Option<u64>,
 }
 
 impl Facts {
@@ -89,6 +97,19 @@ impl Known {
         let before = self.about(id, file).and_then(|f| f.per_second);
         let now = before.map_or(per_second, |old| old * 0.7 + per_second * 0.3);
         self.learn_with(id, file, |facts| facts.per_second = Some((now * 10.0).round() / 10.0));
+    }
+
+    /// Writes down what the model takes on the graphics card, per token of context and besides.
+    pub fn learn_memory(&self, id: &str, file: Identity, kv_per_token: Option<f64>, fixed_mb: Option<u64>, card_mb: Option<u64>) {
+        let (Some(kv), Some(fixed), Some(card)) = (kv_per_token, fixed_mb, card_mb) else { return };
+        if self.about(id, file).is_some_and(|f| f.kv_per_token == Some(kv) && f.fixed_mb == Some(fixed) && f.card_mb == Some(card)) {
+            return;
+        }
+        self.learn_with(id, file, |facts| {
+            facts.kv_per_token = Some(kv);
+            facts.fixed_mb = Some(fixed);
+            facts.card_mb = Some(card);
+        });
     }
 
     /// Writes down what the runtime said the model can do.

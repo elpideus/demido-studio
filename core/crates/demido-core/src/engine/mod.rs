@@ -46,6 +46,13 @@ const ROUTER_IDLES_FOR: Duration = Duration::from_secs(300);
 /// How long a model may take to load before Demido gives up on it. Large models on a slow disk take minutes.
 const LOAD_MAY_TAKE: Duration = Duration::from_secs(900);
 
+/// Automatic contexts (DECISIONS K35): a model not measured yet gets this; a worked-out one goes in steps of
+/// this many tokens, and at most to 32k, past which a model on this kind of computer reads slowly and small
+/// models lose track of what they were given (research note 38). The person may give a model more on its page.
+const AUTO_UNMEASURED: u64 = 8192;
+const AUTO_STEP: u64 = 4096;
+const AUTO_MOST: u64 = 32_768;
+
 /// A model on this computer.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub struct LocalModel {
@@ -88,8 +95,10 @@ pub struct EngineStatus {
     pub running: bool,
     /// The runtime in use, for example `llama.cpp · CUDA 13.5 (b12359)`. `null` when none is installed.
     pub runtime: Option<String>,
-    /// The context every model is loaded with, in tokens.
+    /// The context every model is loaded with, in tokens; with `automatic`, the one for a model not measured yet.
     pub context: u64,
+    /// Whether each model's context is worked out for it (Automatic, the default), not one size for all.
+    pub automatic: bool,
     /// Graphics memory kept free, in MiB.
     pub margin_mb: u64,
     /// Minutes without use after which a model is unloaded. `null` means never.
@@ -130,6 +139,9 @@ pub struct Engine {
     /// What each model's file says of itself, read once for each state of the file.
     headers: std::sync::Mutex<HashMap<String, (known::Identity, Option<gguf::Header>)>>,
     live: Mutex<Option<Live>>,
+    /// The context each model was given, worked out, when the running runtime started (`None` while none
+    /// runs): what it holds until it starts again, whatever was learned since.
+    given: std::sync::Mutex<Option<HashMap<String, u64>>>,
     /// How long a router with nothing loaded is kept. Shortened in tests.
     router_idles_for: Duration,
     /// Tests only: stands in for the "Idle unload" setting, whose shortest choice is a minute.
@@ -153,6 +165,7 @@ impl Engine {
             yours,
             headers: std::sync::Mutex::default(),
             live: Mutex::new(None),
+            given: std::sync::Mutex::default(),
             router_idles_for: ROUTER_IDLES_FOR,
             idle_for_tests: None,
         }
@@ -254,13 +267,44 @@ impl Engine {
         self
     }
 
+    /// The context for every model: the one the person chose, or, Automatic, the one for a model not
+    /// measured yet.
     fn context(&self) -> u64 {
-        self.settings.value::<String>("models.context").ok().and_then(|v| v.parse().ok()).unwrap_or(8192)
+        self.settings.value::<String>("models.context").ok().and_then(|v| v.parse().ok()).unwrap_or(AUTO_UNMEASURED)
     }
 
-    /// What a model is loaded with room for: its own context, where the person set one, or the one for every model.
+    /// Whether each model's context is worked out (the default), not one size for all.
+    fn automatic(&self) -> bool {
+        self.settings.value::<String>("models.context").map_or(true, |v| v == "auto")
+    }
+
+    /// A model's context worked out from what the runtime measured (DECISIONS K35): the most whose memory fits
+    /// in half the room its weights leave on the card, so another model or an agent's fits beside it; in steps
+    /// of 4096, from 4096 up to 32k or what the model itself can hold. Not measured yet, or without a
+    /// graphics card: 8192.
+    fn worked_out(&self, m: &LocalModel) -> u64 {
+        let Some(f) = self.known.about(&m.id, self.identity(m)) else { return AUTO_UNMEASURED };
+        let (Some(per), Some(fixed), Some(card)) = (f.kv_per_token, f.fixed_mb, f.card_mb) else { return AUTO_UNMEASURED };
+        let room = card.saturating_sub(self.margin_mb()).saturating_sub(fixed);
+        let tokens = (room / 2) as f64 * router::MIB as f64 / per;
+        let most = f.context_length.unwrap_or(AUTO_MOST).min(AUTO_MOST);
+        ((tokens as u64) / AUTO_STEP * AUTO_STEP).clamp(AUTO_STEP.min(most), most)
+    }
+
+    /// What a model is loaded with room for: its own context, where the person set one; else the one for
+    /// every model, or, Automatic, its own worked out: as the running runtime was given it, or as the next
+    /// start will give it.
     pub fn context_of(&self, id: &str) -> u64 {
-        self.yours.of(id).context.unwrap_or_else(|| self.context())
+        if let Some(own) = self.yours.of(id).context {
+            return own;
+        }
+        if !self.automatic() {
+            return self.context();
+        }
+        if let Some(given) = &*self.given.lock().unwrap_or_else(|e| e.into_inner()) {
+            return given.get(id).copied().unwrap_or(AUTO_UNMEASURED);
+        }
+        self.on_disk().into_iter().find(|m| m.id == id).map_or(AUTO_UNMEASURED, |m| self.worked_out(&m))
     }
 
     /// The runtime's presets: the context for every model, and each model's own (`--models-preset`). The
@@ -268,15 +312,29 @@ impl Engine {
     fn write_presets(&self) -> Result<PathBuf> {
         std::fs::create_dir_all(&self.work)?;
         let mut ini = format!("version = 1\n\n[*]\nc = {}\n", self.context());
-        for (model, context) in self.yours.contexts() {
+        let own = self.yours.contexts();
+        // Automatic: each model measured gets its own, worked out now and held while this runtime runs.
+        let mut given = HashMap::new();
+        if self.automatic() {
+            for m in self.on_disk() {
+                if !own.iter().any(|(id, _)| *id == m.id) {
+                    given.insert(m.id.clone(), self.worked_out(&m));
+                }
+            }
+        }
+        let mut sections: Vec<(String, u64)> = own.into_iter().chain(given.iter().filter(|(_, c)| **c != AUTO_UNMEASURED).map(|(id, c)| (id.clone(), *c))).collect();
+        sections.sort();
+        for (model, context) in sections {
             // A name that would break the file's sections is left at the context for every model.
             if model.contains([']', '[', '\n', '\r', ';', '=']) {
+                given.insert(model, AUTO_UNMEASURED);
                 continue;
             }
             ini.push_str(&format!("\n[{model}]\nc = {context}\n"));
         }
         let path = self.work.join("presets.ini");
         std::fs::write(&path, ini)?;
+        *self.given.lock().unwrap_or_else(|e| e.into_inner()) = Some(given);
         Ok(path)
     }
 
@@ -326,7 +384,7 @@ impl Engine {
 
     fn status_with(&self, running: bool) -> EngineStatus {
         let runtime = self.runtimes.installed().into_iter().find(|r| r.version.is_some()).map(|r| format!("{} ({})", r.name, r.build));
-        EngineStatus { running, runtime, context: self.context(), margin_mb: self.margin_mb(), idle_unload_min: self.idle_unload().map(|d| d.as_secs() / 60) }
+        EngineStatus { running, runtime, context: self.context(), automatic: self.automatic(), margin_mb: self.margin_mb(), idle_unload_min: self.idle_unload().map(|d| d.as_secs() / 60) }
     }
 
     /// Every model in the models folder, as the folder shows it: nothing is asked of the runtime.
@@ -386,6 +444,7 @@ impl Engine {
                 m.state = seen.state.clone();
                 m.context_length = seen.context_length;
                 m.needs_mb = seen.needs_mb;
+                self.known.learn_memory(&m.id, self.identity(m), seen.kv_per_token, seen.fixed_mb, seen.device_total_mb);
                 if m.state == "loaded" {
                     let since = live.used.get(&m.id).map(|t| t.elapsed()).unwrap_or_default();
                     m.idle_for_s = Some(since.as_secs());
@@ -448,6 +507,7 @@ impl Engine {
     /// the handle is for a caller that needs to wait until it is really gone.
     fn gone(&self, live: &mut Option<Live>, unexpected: bool) -> Option<tokio::task::JoinHandle<()>> {
         let l = live.take()?;
+        *self.given.lock().unwrap_or_else(|e| e.into_inner()) = None;
         l.news.abort();
         let _ = self.events.append("engine.stopped", None, json!({ "unexpected": unexpected }));
         let router = l.router;

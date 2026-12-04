@@ -128,6 +128,36 @@ async fn a_model_can_have_a_context_of_its_own_and_the_runtime_starts_again_for_
 }
 
 #[tokio::test]
+async fn each_models_context_is_worked_out_from_what_it_takes_and_held_while_the_runtime_runs() {
+    let w = world("auto-context", false);
+    // Qwen3 4B's figures: 2.4 GB besides its context, 144 KiB a token, on a 12 GB card.
+    w.stand.needs_mb.lock().unwrap().insert("small".into(), 2_400);
+    *w.stand.kv_per_token.lock().unwrap() = 147_456;
+    assert_eq!(w.engine.context_of("small"), 8192, "not measured yet");
+    w.engine.load("small").await.unwrap();
+    w.engine.list().await.unwrap();
+    assert_eq!(w.engine.context_of("small"), 8192, "the running runtime was started with 8k: it keeps it");
+    // Started again, it is given its own: half of what is left of 12,000 MiB after 922 kept free and its
+    // 2,400, at 144 KiB a token, down to a step of 4096.
+    w.engine.unload("small", "asked").await.unwrap();
+    w.engine.shutdown().await;
+    let worked = ((12_000 - 922 - 2_400) / 2) * 1024 * 1024 / 147_456 / 4096 * 4096;
+    assert_eq!(worked, 28_672);
+    assert_eq!(w.engine.context_of("small"), worked, "as the next start will give it");
+    w.engine.load("small").await.unwrap();
+    assert_eq!(std::fs::read_to_string(w.home.join("engine/presets.ini")).unwrap(), format!("version = 1\n\n[*]\nc = 8192\n\n[small]\nc = {worked}\n"));
+    assert_eq!(w.engine.context_of("Big"), 8192, "another not measured keeps 8k");
+    // Never past 32k, nor past what the model can hold; one size for all when the person chooses one.
+    *w.stand.kv_per_token.lock().unwrap() = 1_024;
+    w.engine.list().await.unwrap();
+    w.engine.shutdown().await;
+    assert_eq!(w.engine.context_of("small"), 32_768);
+    w.settings.set("models.context", json!("16384")).unwrap();
+    assert_eq!(w.engine.context_of("small"), 16_384);
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
+#[tokio::test]
 async fn a_model_is_loaded_and_unloaded_and_the_runtime_is_started_once() {
     let w = world("load", false);
     let loaded = w.engine.load("small").await.unwrap();

@@ -38,6 +38,8 @@ pub(crate) struct Stand {
     /// What each model "needs" on the card, in MiB. The card has `total_mb`.
     pub(crate) needs_mb: StdMutex<HashMap<String, u64>>,
     pub(crate) total_mb: u64,
+    /// What a token of context takes, in bytes, in what the stand-in measures. 0: it says the context takes nothing.
+    pub(crate) kv_per_token: StdMutex<u64>,
     pub(crate) args: StdMutex<Vec<String>>,
     /// What the stand-in "model" says, word by word.
     pub(crate) reply: StdMutex<String>,
@@ -84,6 +86,7 @@ impl Stand {
             current: StdMutex::default(),
             needs_mb: StdMutex::default(),
             total_mb: 12_000,
+            kv_per_token: StdMutex::new(0),
             args: StdMutex::default(),
             reply: StdMutex::new("Red, blue and yellow are the three primary colours of paint.".into()),
             decisions: StdMutex::default(),
@@ -127,12 +130,13 @@ async fn models(State(stand): State<Arc<Stand>>, headers: HeaderMap) -> Response
     }
     let states = stand.states.lock().unwrap().clone();
     let needs = stand.needs_mb.lock().unwrap().clone();
+    let kv = *stand.kv_per_token.lock().unwrap();
     let mut data = Vec::new();
     for entry in std::fs::read_dir(&stand.models_dir).unwrap().filter_map(|e| e.ok()) {
         let id = entry.path().file_stem().unwrap().to_string_lossy().into_owned();
         let mut m = json!({ "id": id, "status": { "value": states.get(&id).cloned().unwrap_or("unloaded".into()) }, "context_length": 40960 });
         if let Some(n) = needs.get(&id) {
-            m["memory"] = json!({ "status": "measured", "min": { "n_ctx": 8192, "devices": [{ "kind": "device", "name": "CUDA0", "model": n * MIB, "context": 0, "compute": 0, "total": stand.total_mb * MIB }] } });
+            m["memory"] = json!({ "status": "measured", "min": { "n_ctx": 8192, "devices": [{ "kind": "device", "name": "CUDA0", "model": n * MIB, "context": kv * 8192, "compute": 0, "total": stand.total_mb * MIB }] } });
         }
         data.push(m);
     }

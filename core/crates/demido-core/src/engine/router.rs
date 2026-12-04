@@ -16,7 +16,7 @@ use crate::{Error, Result, now_ms};
 
 /// The note that says a router is running, so that a later Demido can end one that was left behind.
 const NOTE: &str = "router.json";
-const MIB: u64 = 1024 * 1024;
+pub(super) const MIB: u64 = 1024 * 1024;
 
 /// Everything needed to start the runtime's serving program.
 pub struct Launch {
@@ -144,6 +144,10 @@ pub(super) struct Seen {
     pub needs_mb: Option<u64>,
     /// That device's whole memory, in MiB.
     pub device_total_mb: Option<u64>,
+    /// What one token of context takes on that device, in bytes: the context's share of the measure.
+    pub kv_per_token: Option<f64>,
+    /// What the model takes there besides its context (its weights and the runtime's working space), in MiB.
+    pub fixed_mb: Option<u64>,
 }
 
 fn seen_in(listing: &Value) -> Vec<Seen> {
@@ -160,6 +164,8 @@ fn seen_in(listing: &Value) -> Vec<Seen> {
                 context_length: m["context_length"].as_u64(),
                 needs_mb: device.map(|d| (bytes(d, "model") + bytes(d, "context") + bytes(d, "compute")).div_ceil(MIB)),
                 device_total_mb: device.and_then(|d| d["total"].as_u64()).map(|b| b / MIB),
+                kv_per_token: device.zip(m["memory"]["min"]["n_ctx"].as_u64().filter(|n| *n > 0)).map(|(d, n)| bytes(d, "context") as f64 / n as f64).filter(|b| *b > 0.0),
+                fixed_mb: device.map(|d| (bytes(d, "model") + bytes(d, "compute")).div_ceil(MIB)),
             })
         })
         .collect()
@@ -445,7 +451,19 @@ mod tests {
         ] });
         let seen = seen_in(&listing);
         assert_eq!(seen.len(), 2, "an entry without a name is not a model");
-        assert_eq!(seen[0], Seen { id: "Qwen3-0.6B-Q8_0".into(), state: "loaded".into(), context_length: Some(40960), needs_mb: Some(1361), device_total_mb: Some(11908) });
+        assert_eq!(
+            seen[0],
+            Seen {
+                id: "Qwen3-0.6B-Q8_0".into(),
+                state: "loaded".into(),
+                context_length: Some(40960),
+                needs_mb: Some(1361),
+                device_total_mb: Some(11908),
+                // 28 layers, 8 heads of 128 for its keys and as many for its values, two bytes each: 112 KiB a token.
+                kv_per_token: Some(114_688.0),
+                fixed_mb: Some(913),
+            }
+        );
         // Not measured yet: no numbers, and that is not an error.
         assert_eq!((seen[1].state.as_str(), seen[1].needs_mb, seen[1].device_total_mb), ("unloaded", None, None));
         assert!(seen_in(&json!({})).is_empty());

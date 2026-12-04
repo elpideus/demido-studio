@@ -300,7 +300,7 @@ enum ModelsCommand {
         /// Its name, as `demido models` shows it.
         id: String,
     },
-    /// Give a model its own context, in tokens, or `default` for the one every model has.
+    /// Give a model its own context, in tokens, or `default` for the one Settings gives it (worked out, by default).
     Context {
         /// Its name, as `demido models` shows it.
         id: String,
@@ -2083,9 +2083,9 @@ fn print_models(list: &Value) {
     let idle = e["idle_unload_min"].as_u64().map_or("never unloaded for being idle".to_string(), |m| format!("unloaded after {m} min idle"));
     match e["runtime"].as_str() {
         Some(name) => println!(
-            "\nRuntime: {name}, {}. Context {} tokens · {} MiB of graphics memory kept free · models {idle}.",
+            "\nRuntime: {name}, {}. Context {} · {} MiB of graphics memory kept free · models {idle}.",
             if e["running"] == true { "running" } else { "not running (it starts when a model is loaded)" },
-            e["context"],
+            if e["automatic"] == true { format!("worked out for each model ({} tokens until one has been loaded)", e["context"]) } else { format!("{} tokens", e["context"]) },
             e["margin_mb"]
         ),
         None => println!("\nNo model runtime is installed, so nothing can be loaded. Install one with: demido runtime install"),
@@ -2128,7 +2128,11 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
                 Some(s) => s.send("PUT", &format!("/api/v1/models/{id}/context"), Some(&json!({ "context": wanted })))?,
                 None => serde_json::to_value(Core::open(paths)?.engine.set_context(&id, wanted).await?)?,
             };
-            println!("{id} is loaded with room for {} tokens{}.", m["context"].as_u64().unwrap_or(0), if m["own_context"] == true { ", its own" } else { ", the context every model has" });
+            println!(
+                "{id} is loaded with room for {} tokens{}.",
+                m["context"].as_u64().unwrap_or(0),
+                if m["own_context"] == true { ", its own" } else { ", as Settings gives it (worked out for it, unless one size is chosen for all)" }
+            );
         }
         (Some(ModelsCommand::Delete { id }), server) => {
             let gone = match server {

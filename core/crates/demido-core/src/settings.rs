@@ -163,10 +163,10 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Context size",
             "How much a model can hold in mind at once, in tokens. Larger needs more memory.",
             Some(
-                "Default 8192. Demido sets this for every model: left alone, a model takes all the memory it can find (a 610 MB model took 5.3 GB when tried). A model can have its own instead, on its page under Models. Takes effect the next time the model runtime starts.",
+                "Default Automatic: worked out for each model from what the runtime measured, the most whose memory fits in half the room the model leaves on your graphics card (so another fits beside it), from 4k up to 32k or what the model can hold. A model not loaded yet, or a computer without a graphics card, gets 8k. One size for every model instead: 4k to 32k. Never left to the runtime: a model then takes all the memory it can find (a 610 MB model took 5.3 GB when tried). A model can have its own, on its page under Models. Takes effect the next time the model runtime starts.",
             ),
-            choices(&[("4096", "4k"), ("8192", "8k"), ("16384", "16k"), ("32768", "32k")]),
-            json!("8192"),
+            choices(&[("auto", "Automatic"), ("4096", "4k"), ("8192", "8k"), ("16384", "16k"), ("32768", "32k")]),
+            json!("auto"),
             true,
         ),
         def(
