@@ -128,7 +128,7 @@ Every item was answered. What the owner wants built, in their words "Next" unles
 - [ ] The browser a model drives: a model's own scripts, the network and console, pictures for models that see (Z11); Z17's list. Windows: later.
 - [ ] Desktop and server: `demido update` and the rest of F13; passkeys, TOTP and pairing (F17); ACME, a LAN authority, the wizard (F18). Starting with the computer: soon. The shell on Windows and macOS: later.
 - [ ] Keys and providers: the locked vault for servers; pictures to a provider's model; OpenCode's leftovers (U25).
-- [ ] Small: deleting a folder (Q9); a picture and a voice for characters (E5); stocks in Markets. The system accent on Windows and macOS: later.
+- [ ] Small: ~~deleting a folder (Q9)~~ done; a picture and a voice for characters (E5); stocks in Markets. The system accent on Windows and macOS: already built (K33).
 - [ ] Agents with a model each, all of section O (DECISIONS O15), O14's fresh context first.
 - [ ] Search: a browser's name, and Brave's and Bing's pages (DECISIONS N21).
 - [ ] The model's browser asks for a sign-in when it needs one, or uses them when told (DECISIONS Z19).
@@ -138,9 +138,9 @@ Every item was answered. What the owner wants built, in their words "Next" unles
 
 The order the owner agreed on (2026-12-04, "Go in this order"):
 
-1. Small things: Telegram's username and stickers from a picture; deleting a folder; compaction sized per model; a model drafting in a real chat, tried (nothing sent).
+1. Small things: ~~Telegram's username and stickers from a picture~~ (done 2026-12-04, G35); ~~deleting a folder~~ (done, Q9); ~~compaction sized per model~~ (done, K35: each model's context worked out); a model drafting in a real chat, tried (nothing sent): waits for the owner, who must judge drafts made from their own private chats.
 2. Felt every day: reading aloud and dictation; the plan shown for a yes; two tools in a row; pictures to a provider's model; starting with the computer.
 3. Messaging: Discord's catch-up; WhatsApp's communities and channels; Telegram's topics and comments; GIFs and sticker stores; who saw the person's stories. Then calls and Telegram's secret chats, researched first.
-4. The rest, then what the owner marked "Later": the browser on Windows, the shell on Windows and macOS, the system accent on Windows and macOS.
+4. The rest, then what the owner marked "Later": the browser on Windows, the shell on Windows and macOS. (The system accent on Windows and macOS was already built: DECISIONS K33.)
 
 Added in the second round, placed here: ideas 41 and 43 go with wave 2's voice work; ideas 57 and 68 with wave 3; agents, search, sign-ins, the lockup files and the other ideas with wave 4.

@@ -96,7 +96,7 @@ Windows, and tools other people write.
    Done on 2026-11-21 (DECISIONS, section R). The old repository is now `demido-studio-fourth`.
 2. Core skeleton: daemon, API, storage, settings system, event log, CLI. Includes the Accent setting and
    reading the system accent (Linux portal first).
-   Done on 2026-11-21 (DECISIONS, section K). Left open inside it: the system accent on Windows and macOS.
+   Done on 2026-11-21 (DECISIONS, section K). The system accent on Windows and macOS came later (K33).
 3. Local inference: runtime install, hardware detection, load / unload, memory budget.
    Hardware detection and the installer are built (DECISIONS K8, K9, K15 to K21), and the real runtime is
    installed on the owner's computer (CUDA 13.5, 170 MB; it starts and sees the card). Loading, unloading
@@ -109,7 +109,7 @@ Windows, and tools other people write.
    goes round. Measured on four models and tried on them for real (note 13): 4, 5, 6 and 7 of 8 everyday
    requests came out right. Left open inside it: the wording of the tool question chosen per model (no
    one wording suits two families; set aside by the owner, `docs/LATER.md`); chains of two tools, which did not once come about by themselves; a
-   check that an account is a good one; a default compaction size worked out per model; showing a plan
+   check that an account is a good one; a default compaction size worked out per model (done 2026-12-04: K35); showing a plan
    for approval before it is walked.
 5. Tools system, permission levels, sandbox, injection defence.
    First part built on 2026-11-21 (DECISIONS T, research note 14): a folder for a session, tools that read
