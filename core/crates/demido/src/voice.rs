@@ -38,6 +38,31 @@ const TURN_AT_MOST_S: usize = 60;
 const SURE: f32 = 0.8;
 const UNSURE: f32 = 0.5;
 const MAYBE_WAIT_S: f32 = 1.5;
+/// Speaking over Demido stops it only when it is words (IDEAS 41): a cough, a door or an "mm-hm" does not.
+/// What was said is written down after `OVER_CHECK_S` of speech, and again each `OVER_CHECK_S` after; a word that
+/// is not a backchannel stops Demido, and so does speech that lasts `OVER_SURE_S` whatever it is. The detector
+/// says speech began a quarter of a second late (`min_speech_duration`): `OVER_BEFORE_S` before it is heard too.
+const OVER_CHECK_S: f32 = 0.35;
+const OVER_SURE_S: f32 = 1.2;
+const OVER_BEFORE_S: f32 = 0.3;
+/// What is kept of the sound just heard, to write down the start of speech over Demido.
+const RECENT_S: f32 = 4.0;
+
+/// The sounds people make while listening, which do not take the floor, in the languages Parakeet writes most:
+/// English and Italian first. Lowercase, as words are compared.
+const BACKCHANNELS: &[&str] = &[
+    "mm", "mmm", "mhm", "hm", "hmm", "uh", "um", "umm", "uhm", "ah", "oh", "eh", "er", "erm", "huh", "uh-huh", "mm-hmm", "mm-hm", "yeah", "yep", "yup", "yes", "okay", "ok", "right", "sure", "cool",
+    "nice", "wow", "aha", "ha", "haha", "sì", "si", "già", "certo", "vero", "ecco", "beh", "boh", "mah", "ehm",
+];
+
+/// Whether what was written down of speech over Demido has a word in it that takes the floor: anything but
+/// backchannels, as Parakeet writes them (with their punctuation, any case).
+fn takes_the_floor(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || c == ',' || c == '.' || c == '!' || c == '?' || c == '…')
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-').to_lowercase())
+        .filter(|w| !w.is_empty())
+        .any(|w| !BACKCHANNELS.contains(&w.as_str()) && !w.split('-').all(|part| BACKCHANNELS.contains(&part)))
+}
 
 /// Where the engine's files are, as the core downloaded them (`demido_core::voice::Files`).
 pub struct Paths {
@@ -180,6 +205,12 @@ fn hear(paths: &Paths, sounds: mpsc::Receiver<Hear>, out: mpsc::Sender<Out>, pla
     let mut pending: Vec<f32> = Vec::new();
     let mut said: Vec<f32> = Vec::new();
     let mut speaking = false;
+    // The sound just heard, and speech over Demido not judged yet: how long it has lasted, and when it is next
+    // written down to judge it. A backchannel's segment is let go of, not taken for a turn.
+    let mut recent: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
+    let mut over: Option<(usize, usize)> = None;
+    let mut let_go = false;
+    let secs = |s: f32| (s * RATE as f32) as usize;
     // Samples of silence since the last speech, and whether a judgement in the middle band waits on them.
     let mut silence: usize = 0;
     let mut maybe = false;
@@ -216,6 +247,11 @@ fn hear(paths: &Paths, sounds: mpsc::Receiver<Hear>, out: mpsc::Sender<Out>, pla
                 if vad.detected() {
                     vad.flush();
                     while let Some(segment) = vad.front() {
+                        if let_go {
+                            let_go = false;
+                            vad.pop();
+                            continue;
+                        }
                         said.extend_from_slice(segment.samples());
                         vad.pop();
                     }
@@ -226,11 +262,39 @@ fn hear(paths: &Paths, sounds: mpsc::Receiver<Hear>, out: mpsc::Sender<Out>, pla
                 pending.extend(samples);
                 while pending.len() >= 512 {
                     let window: Vec<f32> = pending.drain(..512).collect();
+                    recent.extend(window.iter().copied());
+                    while recent.len() > secs(RECENT_S) {
+                        recent.pop_front();
+                    }
                     vad.accept_waveform(&window);
                     let now = vad.detected();
                     if now && !speaking {
-                        let over = playing.load(Ordering::Relaxed);
-                        let _ = out.send(Out::Event(json!({ "event": "speech", "over_demido": over })));
+                        if playing.load(Ordering::Relaxed) {
+                            // Over Demido: judged once it is words (IDEAS 41).
+                            over = Some((window.len(), secs(OVER_CHECK_S)));
+                        } else {
+                            let _ = out.send(Out::Event(json!({ "event": "speech", "over_demido": false })));
+                        }
+                    } else if now && let Some((spoken, check_at)) = over.as_mut() {
+                        *spoken += window.len();
+                        if *spoken >= *check_at {
+                            let from = recent.len().saturating_sub(*spoken + secs(OVER_BEFORE_S));
+                            let heard: Vec<f32> = recent.range(from..).copied().collect();
+                            let words = takes_the_floor(&transcribe(&parakeet, &heard));
+                            if words || *spoken >= secs(OVER_SURE_S) {
+                                let _ = out.send(Out::Event(json!({ "event": "speech", "over_demido": true, "words": words, "seconds": *spoken as f32 / RATE as f32 })));
+                                over = None;
+                            } else {
+                                *check_at += secs(OVER_CHECK_S);
+                            }
+                        }
+                    } else if !now
+                        && speaking
+                        && let Some((spoken, _)) = over.take()
+                    {
+                        // It ended as a sound, not words: Demido goes on, and the sound is no turn of the person's.
+                        let_go = true;
+                        let _ = out.send(Out::Event(json!({ "event": "not_over", "seconds": spoken as f32 / RATE as f32 })));
                     }
                     speaking = now;
                     if now {
@@ -246,6 +310,11 @@ fn hear(paths: &Paths, sounds: mpsc::Receiver<Hear>, out: mpsc::Sender<Out>, pla
                         }
                     }
                     while let Some(segment) = vad.front() {
+                        if let_go {
+                            let_go = false;
+                            vad.pop();
+                            continue;
+                        }
                         said.extend_from_slice(segment.samples());
                         vad.pop();
                         let keep = TURN_AT_MOST_S * RATE as usize;
@@ -429,4 +498,19 @@ pub fn run(paths: Paths) -> Result<()> {
     drop(out_tx);
     let _ = writer.join();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::takes_the_floor;
+
+    #[test]
+    fn only_words_take_the_floor_over_demido_not_the_sounds_of_listening() {
+        for sound in ["", "Mm-hmm.", "Uh-huh", "mhm", "Yeah.", "Okay, okay.", "Hmm?", "Sì, sì.", "Ah… ok", "MM HMM", "Mm-hm, yes."] {
+            assert!(!takes_the_floor(sound), "{sound:?} is a sound of listening");
+        }
+        for words in ["Wait.", "No, stop", "Yeah, but what about the price?", "Aspetta", "Okay, and the second one?", "Stop!"] {
+            assert!(takes_the_floor(words), "{words:?} takes the floor");
+        }
+    }
 }

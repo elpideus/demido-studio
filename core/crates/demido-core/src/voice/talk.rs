@@ -250,6 +250,8 @@ pub async fn run(mut socket: WebSocket, voice: Arc<Voice>, chat: Arc<Chat>, sess
                         tell(&mut socket, json!({ "type": "finished" })).await;
                     }
                     "heard_nothing" => { tell(&mut socket, json!({ "type": "heard_nothing" })).await; }
+                    // A sound over Demido that was no words (IDEAS 41): it went on. Kept in the log, to tune by.
+                    "not_over" => { let _ = events.append("voice.not_over", Some(&session.id), json!({ "seconds": e["seconds"] })); }
                     "speaking" => { tell(&mut socket, json!({ "type": "speaking", "sentence": e["sentence"], "first_ms": e["first_ms"] })).await; }
                     "said" => {
                         let n = e["sentence"].as_u64().unwrap_or(0) as u32;
