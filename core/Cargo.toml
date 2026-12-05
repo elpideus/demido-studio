@@ -86,8 +86,16 @@ grammers-session = { version = "0.12", default-features = false, features = ["se
 # Apache-2.0, read from crates.io on 2026-11-26; only its SVG drawing, no image library.
 qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
 # The MD5 Google's storage gives with a file of Chrome for Testing, which publishes no checksum (browser/copy.rs).
-# md-5 0.10.6, MIT OR Apache-2.0, RustCrypto's; already in the build through other crates. Read 2026-11-24.
-md5 = { package = "md-5", version = "0.10" }
+# md-5, MIT OR Apache-2.0, RustCrypto's: 0.11, its newest (read 2026-12-05). Also a secret chat's file fingerprint.
+md5 = { package = "md-5", version = "0.11" }
+# Telegram's secret chats (linked/secret.rs, DECISIONS G45), all already in the build through grammers, at their
+# newest (read 2026-12-05): grammers-crypto 0.12 (MIT OR Apache-2.0; AES-IGE and Telegram's safe-prime check),
+# num-bigint 0.5 (MIT OR Apache-2.0; the key's arithmetic), sha1 0.11 (MIT OR Apache-2.0; a key's id), getrandom
+# 0.4 (MIT OR Apache-2.0; the system's randomness).
+grammers-crypto = "0.12"
+num-bigint = "0.5"
+sha1 = "0.11"
+getrandom = "0.4"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Rpc", "Win32_UI_Shell"] }
 nvml-wrapper = "0.13"
 # rustls with the system's own list of trusted certificates. No OpenSSL.

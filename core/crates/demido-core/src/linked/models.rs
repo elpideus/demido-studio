@@ -104,7 +104,8 @@ impl Linked {
             if service.as_deref().is_some_and(|s| s != account.service) {
                 continue;
             }
-            for chat in self.chats(&account.id)? {
+            // A secret chat is never a model's (G45): it stays on this computer, and a model may not.
+            for chat in self.chats(&account.id)?.into_iter().filter(|c| c.kind != "secret") {
                 if chat.id == name || chat.name.eq_ignore_ascii_case(name) {
                     found.push((account.clone(), chat));
                 }
@@ -116,7 +117,8 @@ impl Linked {
                 if service.as_deref().is_some_and(|s| s != account.service) {
                     continue;
                 }
-                for chat in self.chats(&account.id)? {
+                // A secret chat is never a model's (G45): it stays on this computer, and a model may not.
+                for chat in self.chats(&account.id)?.into_iter().filter(|c| c.kind != "secret") {
                     if chat.name.to_lowercase().contains(&name.to_lowercase()) {
                         found.push((account.clone(), chat));
                     }
@@ -141,7 +143,7 @@ impl Linked {
         }
         let mut all: Vec<(Account, Chat)> = Vec::new();
         for a in &accounts {
-            all.extend(self.chats(&a.id)?.into_iter().filter(|c| !c.archived).map(|c| (a.clone(), c)));
+            all.extend(self.chats(&a.id)?.into_iter().filter(|c| !c.archived && c.kind != "secret").map(|c| (a.clone(), c)));
         }
         all.sort_by_key(|(_, c)| (c.unread == 0, std::cmp::Reverse(c.last_at.unwrap_or(0))));
         let unread: i64 = all.iter().map(|(_, c)| c.unread).sum();
@@ -194,7 +196,7 @@ impl Linked {
         let mut n = 0;
         for a in self.usable()? {
             let chats = self.chats(&a.id)?;
-            for l in self.search(&a.id, words)?.into_iter().take(30) {
+            for l in self.search(&a.id, words)?.into_iter().filter(|l| !l.chat.starts_with("secret:")).take(30) {
                 let chat = chats.iter().find(|c| c.id == l.chat).cloned().unwrap_or_else(|| Chat { name: l.chat.clone(), ..Chat::default() });
                 out.push_str(&format!("{}:{} {}\n", a.service, chat.name, line_for_model(&l, &chat)));
                 n += 1;
@@ -237,7 +239,7 @@ impl Linked {
             let chats = self.chats(&a.id)?;
             let lines: Vec<Line> = self.db.with(|c| {
                 c.prepare(&format!(
-                    "SELECT {} FROM linked_messages WHERE account = ?1 AND deleted = 0 AND (?2 IS NULL OR chat = ?2) AND at >= ?3 AND at < ?4
+                    "SELECT {} FROM linked_messages WHERE account = ?1 AND deleted = 0 AND chat NOT LIKE 'secret:%' AND (?2 IS NULL OR chat = ?2) AND at >= ?3 AND at < ?4
                        AND (media IS NOT NULL OR text LIKE '%http%' OR json_extract(extra, '$.link') IS NOT NULL) ORDER BY at DESC LIMIT 3000",
                     super::LINE_COLUMNS
                 ))?

@@ -177,6 +177,9 @@ pub struct StandIn {
     pub asked: Mutex<Vec<serde_json::Value>>,
     /// Also a video, a poll, formatting with a preview and buttons, a service message (the window's trial).
     pub rich: bool,
+    /// Charles asks for a secret chat after linking, and writes in it once it is accepted (the window's trial, G45).
+    pub secret_ring: bool,
+    pub secret_a: Mutex<Option<Vec<u8>>>,
 }
 
 #[derive(Clone)]
@@ -316,6 +319,13 @@ impl Way {
                     let forum = NewChat { id: "-400".into(), name: "Birders".into(), kind: "group".into(), extra: Some(json!({ "forum": true })), ..NewChat::default() };
                     let channel = NewChat { id: "-500".into(), name: "Heron Daily".into(), kind: "channel".into(), ..NewChat::default() };
                     let _ = tx.send(Heard::Chats(vec![forum.clone(), channel.clone()])).await;
+                    if s.secret_ring {
+                        use base64::Engine;
+                        let (a, g_a) = super::secret::stand_in_group().half(&[]);
+                        *s.secret_a.lock().unwrap() = Some(a);
+                        let requested = json!({ "chat": { "kind": "requested", "id": 902, "access_hash": "79", "admin": "100", "participant": "42", "g_a": base64::engine::general_purpose::STANDARD.encode(g_a) } });
+                        let _ = tx.send(Heard::Secret(requested)).await;
+                    }
                     let said = |chat: &str, id: &str, text: &str, at: i64, extra: serde_json::Value| Line {
                         chat: chat.into(),
                         id: id.into(),
@@ -372,6 +382,30 @@ impl Way {
                             }
                         }
                         Order::Ask { what, done } => {
+                            // Charles's phone, when the person accepts his secret chat: the key, and a first message.
+                            if what["do"] == "secret_accept"
+                                && what["chat"] == 902
+                                && let Some(a) = s.secret_a.lock().unwrap().clone()
+                            {
+                                use super::secret::{Layered, Message, Secret};
+                                use base64::Engine;
+                                let g_b = what["g_b"].as_str().and_then(|g| base64::engine::general_purpose::STANDARD.decode(g).ok()).unwrap_or_default();
+                                if let Ok(key) = super::secret::stand_in_group().key(&a, &g_b) {
+                                    let tx = tx.clone();
+                                    tokio::spawn(async move {
+                                        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                                        let hello = Layered {
+                                            layer: super::secret::LAYER,
+                                            in_seq: 2,
+                                            out_seq: 1,
+                                            message: Secret::Message(Box::new(Message { random_id: 990, text: "Hello from a secret chat.".into(), ..Message::default() })),
+                                        };
+                                        let bytes = super::secret::encrypt(&key, true, &hello.to_bytes());
+                                        let news = serde_json::json!({ "message": { "service": false, "random_id": "990", "chat": 902, "date": crate::now_ms() / 1000, "bytes": base64::engine::general_purpose::STANDARD.encode(bytes) }, "qts": 1 });
+                                        let _ = tx.send(Heard::Secret(news)).await;
+                                    });
+                                }
+                            }
                             s.asked.lock().unwrap().push(what.clone());
                             let answer = match what["do"].as_str() {
                                 Some("download") => std::fs::write(what["path"].as_str().unwrap_or_default(), b"photo").map(|_| serde_json::json!({})).map_err(Error::from),
@@ -426,6 +460,16 @@ impl Way {
                                 } else {
                                     serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "18", "from_id": "100", "from_name": "Charles", "mine": false, "text": "An old sighting.", "at": 900 }] })
                                 }),
+                                // Secret chats (G45): Telegram's side only; the other phone is played by the test.
+                                Some("secret_dh") => {
+                                    use base64::Engine;
+                                    let p: Vec<u8> =
+                                        (0..super::secret::STAND_IN_PRIME.len()).step_by(2).map(|i| u8::from_str_radix(&super::secret::STAND_IN_PRIME[i..i + 2], 16).unwrap_or(0)).collect();
+                                    Ok(serde_json::json!({ "g": 3, "p": base64::engine::general_purpose::STANDARD.encode(p), "random": base64::engine::general_purpose::STANDARD.encode([0u8; 256]) }))
+                                }
+                                Some("secret_request") => Ok(serde_json::json!({ "chat": { "kind": "waiting", "id": 900, "access_hash": "77", "admin": "42", "participant": what["user"] } })),
+                                Some("secret_accept") => Ok(serde_json::json!({ "chat": { "kind": "ready", "id": what["chat"], "access_hash": what["access_hash"] } })),
+                                Some("secret_send") => Ok(serde_json::json!({ "date": crate::now_ms() / 1000 })),
                                 Some("story_views") => Ok(serde_json::json!({ "count": 2, "reactions": 1, "views": [
                                     { "who": "100", "name": "Charles", "at": crate::now_ms() - 60_000, "reaction": "❤️" },
                                     { "who": "300", "name": "Grace", "at": crate::now_ms() - 30_000, "reaction": null },

@@ -50,7 +50,7 @@ fn unb64(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Telegram's waveform: 5-bit values, packed. Out as 0 to 100, as the window draws them.
-fn waveform_out(packed: &[u8]) -> Vec<u8> {
+pub(super) fn waveform_out(packed: &[u8]) -> Vec<u8> {
     let count = packed.len() * 8 / 5;
     (0..count)
         .map(|i| {
@@ -63,7 +63,7 @@ fn waveform_out(packed: &[u8]) -> Vec<u8> {
 }
 
 /// Values from 0 to 100, packed as Telegram's 5-bit waveform.
-fn waveform_in(values: &[u8]) -> Vec<u8> {
+pub(super) fn waveform_in(values: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; (values.len() * 5).div_ceil(8) + 1];
     for (i, v) in values.iter().enumerate() {
         let five = (u32::from(*v).min(100) * 31 / 100) as u16;
@@ -856,6 +856,11 @@ pub fn heard_raw(raw: &tl::enums::Update, known: &Known, me: &str) -> Vec<Heard>
             let chat = chat_id(PeerId::from(u.peer.clone()));
             vec![Heard::Reactions { chat, id: u.msg_id.to_string(), reactions: reactions_of(Some(&u.reactions), me) }]
         }
+        // Secret chats (G45): their state, their messages (encrypted; the core decrypts them), typing, reading.
+        U::Encryption(u) => vec![Heard::Secret(json!({ "chat": encrypted_chat_json(&u.chat) }))],
+        U::NewEncryptedMessage(u) => vec![Heard::Secret(json!({ "message": encrypted_message_json(&u.message), "qts": u.qts }))],
+        U::EncryptedChatTyping(u) => vec![Heard::Secret(json!({ "typing": u.chat_id }))],
+        U::EncryptedMessagesRead(u) => vec![Heard::Secret(json!({ "read": u.chat_id, "max_date": u.max_date }))],
         U::MessagePoll(u) => match (&u.peer, u.msg_id, &u.poll) {
             (Some(peer), Some(id), Some(tl::enums::Poll::Poll(poll))) => {
                 let tl::enums::PollResults::Results(results) = &u.results;
@@ -930,7 +935,7 @@ fn sticker_media(known: &Known, id: &str) -> Result<tl::types::InputMediaDocumen
 
 /// What can be done beside the connection's own loop, so that nothing waits behind it: fetching files.
 pub fn alone(what: &Value) -> bool {
-    matches!(what["do"].as_str(), Some("download" | "thumb" | "picture" | "sticker_file" | "story_file"))
+    matches!(what["do"].as_str(), Some("download" | "thumb" | "picture" | "sticker_file" | "story_file" | "secret_file"))
 }
 
 /* ───────── stories ───────── */
@@ -1178,6 +1183,15 @@ pub async fn ask_alone(client: Client, peer: Option<PeerRef>, whole: Option<Peer
             save(&client, &file, &path, true).await?;
             Ok(json!({}))
         }
+        // A secret chat's file, as Telegram keeps it: encrypted; the core decrypts it (`secrets.rs`, G45).
+        "secret_file" => {
+            let id: i64 = text(&what, "id").parse().map_err(|_| Error::Invalid("no such file".into()))?;
+            let access_hash: i64 = text(&what, "access_hash").parse().map_err(|_| Error::Invalid("no such file".into()))?;
+            let file =
+                Located { location: tl::types::InputEncryptedFileLocation { id, access_hash }.into(), size: what["size"].as_u64().map(|s| s as usize), dc: what["dc"].as_i64().map(|d| d as i32) };
+            let size = save(&client, &file, &path, true).await?;
+            Ok(json!({ "size": size }))
+        }
         "sticker_file" => {
             let id: i64 = text(&what, "doc").parse().map_err(|_| Error::Invalid("no such sticker".into()))?;
             let doc = docs.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned().ok_or_else(|| Error::NotFound("Demido does not have this sticker any more.".into()))?;
@@ -1188,8 +1202,121 @@ pub async fn ask_alone(client: Client, peer: Option<PeerRef>, whole: Option<Peer
     }
 }
 
+/* ───────── secret chats (G45): Telegram's side; the encryption is the core's (`secret.rs`) ───────── */
+
+/// A secret chat as Telegram says it is.
+fn encrypted_chat_json(c: &tl::enums::EncryptedChat) -> Value {
+    use tl::enums::EncryptedChat as E;
+    match c {
+        E::Empty(x) => json!({ "kind": "empty", "id": x.id }),
+        E::Waiting(x) => json!({ "kind": "waiting", "id": x.id, "access_hash": x.access_hash.to_string(), "admin": x.admin_id.to_string(), "participant": x.participant_id.to_string() }),
+        E::Requested(x) => {
+            json!({ "kind": "requested", "id": x.id, "access_hash": x.access_hash.to_string(), "admin": x.admin_id.to_string(), "participant": x.participant_id.to_string(), "g_a": b64(&x.g_a), "date": x.date })
+        }
+        E::Chat(x) => json!({
+            "kind": "ready", "id": x.id, "access_hash": x.access_hash.to_string(), "admin": x.admin_id.to_string(), "participant": x.participant_id.to_string(),
+            "g_a_or_b": b64(&x.g_a_or_b), "fingerprint": x.key_fingerprint.to_string(),
+        }),
+        E::Discarded(x) => json!({ "kind": "discarded", "id": x.id, "history_deleted": x.history_deleted }),
+    }
+}
+
+fn encrypted_file_json(f: &tl::enums::EncryptedFile) -> Value {
+    match f {
+        tl::enums::EncryptedFile::File(f) => json!({ "id": f.id.to_string(), "access_hash": f.access_hash.to_string(), "size": f.size, "dc": f.dc_id, "fingerprint": f.key_fingerprint }),
+        tl::enums::EncryptedFile::Empty => Value::Null,
+    }
+}
+
+fn encrypted_message_json(m: &tl::enums::EncryptedMessage) -> Value {
+    match m {
+        tl::enums::EncryptedMessage::Message(m) => {
+            json!({ "service": false, "random_id": m.random_id.to_string(), "chat": m.chat_id, "date": m.date, "bytes": b64(&m.bytes), "file": encrypted_file_json(&m.file) })
+        }
+        tl::enums::EncryptedMessage::Service(m) => json!({ "service": true, "random_id": m.random_id.to_string(), "chat": m.chat_id, "date": m.date, "bytes": b64(&m.bytes) }),
+    }
+}
+
+fn input_encrypted(what: &Value) -> Result<tl::enums::InputEncryptedChat> {
+    let chat_id = what["chat"].as_i64().ok_or_else(|| Error::Invalid("no such secret chat".into()))? as i32;
+    let access_hash: i64 = what["access_hash"].as_str().and_then(|a| a.parse().ok()).ok_or_else(|| Error::Invalid("no such secret chat".into()))?;
+    Ok(tl::types::InputEncryptedChat { chat_id, access_hash }.into())
+}
+
+fn bytes_of(what: &Value, key: &str) -> Result<Vec<u8>> {
+    what[key].as_str().and_then(unb64).ok_or_else(|| Error::Invalid(format!("no {key}")))
+}
+
+/// What the core asks of Telegram for a secret chat.
+async fn ask_secret(client: &Client, known: &Known, what: &Value) -> Result<Value> {
+    use tl::functions::messages as m;
+    match what["do"].as_str().unwrap_or_default() {
+        "secret_dh" => match client.invoke(&m::GetDhConfig { version: 0, random_length: 256 }).await.map_err(net)? {
+            tl::enums::messages::DhConfig::Config(c) => Ok(json!({ "g": c.g, "p": b64(&c.p), "random": b64(&c.random) })),
+            tl::enums::messages::DhConfig::NotModified(c) => Ok(json!({ "random": b64(&c.random) })),
+        },
+        "secret_request" => {
+            let user: tl::enums::InputUser = (&known.peer(&text(what, "user"))?).into();
+            let random_id = what["random_id"].as_i64().unwrap_or(1) as i32;
+            let chat = client.invoke(&m::RequestEncryption { user_id: user, random_id, g_a: bytes_of(what, "g_a")? }).await.map_err(net)?;
+            Ok(json!({ "chat": encrypted_chat_json(&chat) }))
+        }
+        "secret_accept" => {
+            let fingerprint: i64 = text(what, "fingerprint").parse().map_err(|_| Error::Invalid("no fingerprint".into()))?;
+            let chat = client.invoke(&m::AcceptEncryption { peer: input_encrypted(what)?, g_b: bytes_of(what, "g_b")?, key_fingerprint: fingerprint }).await.map_err(net)?;
+            Ok(json!({ "chat": encrypted_chat_json(&chat) }))
+        }
+        "secret_discard" => {
+            let chat_id = what["chat"].as_i64().unwrap_or(0) as i32;
+            client.invoke(&m::DiscardEncryption { delete_history: what["delete"] == true, chat_id }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        "secret_send" => {
+            let peer = input_encrypted(what)?;
+            let random_id: i64 = text(what, "random_id").parse().map_err(|_| Error::Invalid("no random id".into()))?;
+            let data = bytes_of(what, "data")?;
+            let silent = what["silent"] == true;
+            let sent = if what["service"] == true {
+                client.invoke(&m::SendEncryptedService { peer, random_id, data }).await.map_err(net)?
+            } else if let Some(path) = what["file"]["path"].as_str() {
+                // The file is already encrypted by the core; Telegram is told its fingerprint, never its key.
+                let uploaded = client.upload_file(path).await.map_err(|e| Error::Net(format!("The file could not be uploaded ({e}).")))?;
+                let key_fingerprint = what["file"]["fingerprint"].as_i64().unwrap_or(0) as i32;
+                let file: tl::enums::InputEncryptedFile = match uploaded.raw {
+                    tl::enums::InputFile::File(f) => tl::types::InputEncryptedFileUploaded { id: f.id, parts: f.parts, md5_checksum: f.md5_checksum, key_fingerprint }.into(),
+                    tl::enums::InputFile::Big(f) => tl::types::InputEncryptedFileBigUploaded { id: f.id, parts: f.parts, key_fingerprint }.into(),
+                    tl::enums::InputFile::StoryDocument(_) => return Err(Error::Invalid("not a file to send".into())),
+                };
+                client.invoke(&m::SendEncryptedFile { silent, peer, random_id, data, file }).await.map_err(net)?
+            } else {
+                client.invoke(&m::SendEncrypted { silent, peer, random_id, data }).await.map_err(net)?
+            };
+            Ok(match sent {
+                tl::enums::messages::SentEncryptedMessage::Message(s) => json!({ "date": s.date }),
+                tl::enums::messages::SentEncryptedMessage::SentEncryptedFile(s) => json!({ "date": s.date, "file": encrypted_file_json(&s.file) }),
+            })
+        }
+        "secret_read" => {
+            client.invoke(&m::ReadEncryptedHistory { peer: input_encrypted(what)?, max_date: what["max_date"].as_i64().unwrap_or(0) as i32 }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        "secret_typing" => {
+            client.invoke(&m::SetEncryptedTyping { peer: input_encrypted(what)?, typing: what["state"] != "paused" }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        "secret_ack" => {
+            client.invoke(&m::ReceivedQueue { max_qts: what["qts"].as_i64().unwrap_or(0) as i32 }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        other => Err(Error::Invalid(format!("Telegram does not do \"{other}\" here."))),
+    }
+}
+
 /// Does what the window or a model asks, as WhatsApp's helper does; answers as it does.
 pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Result<Value> {
+    if what["do"].as_str().is_some_and(|d| d.starts_with("secret_")) {
+        return ask_secret(client, known, what).await;
+    }
     let chat = text(what, "chat");
     match what["do"].as_str().unwrap_or_default() {
         "send" => {

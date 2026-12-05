@@ -206,6 +206,9 @@ impl Linked {
 
     /// Sends a message as the person: words, a reply, a file, a voice message.
     pub async fn send_full(&self, id: &str, chat: &str, mut out: Outgoing) -> Result<Line> {
+        if chat.starts_with("secret:") {
+            return self.secret_send(id, chat, out).await;
+        }
         // A GIF a search found, sent as each service sends one (G40): Telegram's by its document, Discord's as its
         // link, WhatsApp's as a GIF file.
         if let Some(pick) = out.gif.take() {
@@ -333,6 +336,14 @@ impl Linked {
             }
         }
         self.any_service(id)?;
+        // A secret chat's file: fetched encrypted, and decrypted here (G45).
+        if chat.starts_with("secret:") {
+            let file = format!("{}.{}", safe(msg), ext_of(&mime));
+            tokio::fs::create_dir_all(&dir).await?;
+            self.secret_file(id, &line, &dir.join(&file)).await?;
+            self.db.with(|c| c.execute("UPDATE linked_messages SET file = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, file]))?;
+            return Ok((dir.join(file), mime, name));
+        }
         // WhatsApp's file is fetched by the message kept; Telegram's by its chat and its id.
         let raw = line.raw.clone();
         if raw.is_none() && matches!(self.service_of(id)?.as_str(), "whatsapp" | "discord") {
@@ -439,6 +450,11 @@ impl Linked {
     pub async fn delete(&self, id: &str, chat: &str, msg: &str) -> Result<Line> {
         self.any_service(id)?;
         let line = self.one(id, chat, msg)?;
+        // In a secret chat, any message is deleted on both sides, as Telegram's apps do (G45).
+        if chat.starts_with("secret:") {
+            self.secret_delete(id, chat, &[msg.to_string()]).await?;
+            return Ok(Line { deleted: true, ..line });
+        }
         if !line.mine {
             return Err(Error::Invalid("Only your own messages can be deleted for everyone.".into()));
         }
@@ -450,6 +466,11 @@ impl Linked {
     /// The person opened a chat: none unread; and, where the account sends read receipts, the people who wrote
     /// are told, and the chat is read on the person's other devices too.
     pub async fn read(&self, id: &str, chat: &str) -> Result<()> {
+        if chat.starts_with("secret:") {
+            self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, chat]))?;
+            self.events.tell("linked.chats", Some(id), json!({}));
+            return self.secret_read(id, chat).await;
+        }
         let account = self.get(id)?;
         let unread: i64 = self.db.with(|c| c.query_row("SELECT unread FROM linked_chats WHERE account = ?1 AND id = ?2", [id, chat], |r| r.get(0)).or(Ok(0)))?;
         self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, chat]))?;
@@ -475,6 +496,9 @@ impl Linked {
 
     /// The person is typing or recording in a chat, or stopped (`paused`).
     pub async fn typing(&self, id: &str, chat: &str, state: &str) -> Result<()> {
+        if chat.starts_with("secret:") {
+            return self.secret_typing(id, chat, state).await;
+        }
         self.any_service(id)?;
         let state = if matches!(state, "typing" | "recording" | "paused") { state } else { "paused" };
         self.ask(id, json!({ "do": "typing", "chat": chat, "state": state }), Duration::from_secs(15)).await.map(|_| ())
@@ -484,7 +508,7 @@ impl Linked {
     /// for 50 more, which come as they arrive.
     pub async fn older(&self, id: &str, chat: &str, before: i64) -> Result<Vec<Line>> {
         let kept = self.kept(id, chat, Some(before))?;
-        if kept.is_empty() {
+        if kept.is_empty() && !chat.starts_with("secret:") {
             let oldest = self.kept(id, chat, None)?.into_iter().next();
             if let Some(o) = oldest {
                 let answer = self.ask(id, json!({ "do": "older", "chat": chat, "id": o.id, "mine": o.mine, "at": o.at }), Duration::from_secs(60)).await?;

@@ -717,6 +717,127 @@ async fn gifs_are_searched_as_each_service_searches_whatsapp_through_telegram_an
 }
 
 #[tokio::test]
+async fn telegrams_secret_chats_agree_keys_carry_messages_in_order_renew_keys_and_end() {
+    use base64::Engine;
+    use secret::{Action, Key, Layered, Message, Secret, Seq};
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let unb64 = |s: &str| base64::engine::general_purpose::STANDARD.decode(s).unwrap();
+    let mut w = world("demido-linked-telegram-secret");
+    let s = Arc::new(telegram::StandIn { code: "12345".into(), ..telegram::StandIn::default() });
+    w.linked.telegram = telegram::Way::StandIn(s.clone());
+    let linked = Arc::new(w.linked);
+    let account =
+        linked.link(NewLink { service: "telegram".into(), understood: true, api_id: Some(1), api_hash: Some("h".into()), phone: Some("+15550001".into()), ..NewLink::default() }).await.unwrap();
+    linked.answer(&account.id, Answer { code: Some("12345".into()), password: None }).await.unwrap();
+    let id = account.id.clone();
+    until(|| linked.chats(&id).ok().filter(|c| c.iter().any(|c| c.id == "100"))).await;
+    let group = secret::stand_in_group();
+    let asked = |what: &str| s.asked.lock().unwrap().iter().filter(|v| v["do"] == what).cloned().collect::<Vec<_>>();
+    let state = |chat: &str| linked.chats(&id).ok().and_then(|c| c.into_iter().find(|c| c.id == chat)).and_then(|c| c.extra).map(|e| e["secret"]["state"].as_str().unwrap_or_default().to_string());
+    // What Demido sent last, as the other phone reads it.
+    let last_sent = |key: &Key| Layered::from_bytes(&secret::decrypt(&[key], false, &unb64(asked("secret_send").last().unwrap()["data"].as_str().unwrap())).unwrap().1).unwrap();
+
+    // The person starts one with Charles; his phone answers with its half; both sides hold one key.
+    assert!(linked.secret_start(&id, "-200").await.is_err(), "with a person only");
+    let chat = linked.secret_start(&id, "100").await.unwrap();
+    assert_eq!((chat.as_str(), state(&chat).as_deref()), ("secret:900", Some("asked")));
+    let g_a = unb64(asked("secret_request")[0]["g_a"].as_str().unwrap());
+    let (b, g_b) = group.half(&[]);
+    let key = group.key(&b, &g_a).unwrap();
+    linked.secret_queued(&id, json!({ "chat": { "kind": "ready", "id": 900, "access_hash": "77", "admin": "42", "participant": "100", "g_a_or_b": b64(&g_b), "fingerprint": key.id.to_string() } }));
+    until(|| state(&chat).filter(|s| s == "ready")).await;
+    let hello = until(|| asked("secret_send").last().cloned()).await;
+    assert_eq!(hello["service"], true);
+    assert_eq!(
+        last_sent(&key).message,
+        Secret::Service {
+            random_id: match last_sent(&key).message {
+                Secret::Service { random_id, .. } => random_id,
+                _ => 0,
+            },
+            action: Action::Layer(secret::LAYER)
+        },
+        "Demido says its layer first"
+    );
+
+    // Charles writes twice; the second comes first: kept until the first, which is asked for again.
+    let mut his = Seq::default();
+    his.took(0, 1);
+    let say = |his: &mut Seq, key: &Key, message: Secret| {
+        let (in_seq, out_seq) = his.next_out();
+        b64(&secret::encrypt(key, false, &Layered { layer: secret::LAYER, in_seq, out_seq, message }.to_bytes()))
+    };
+    let text = |random_id: i64, words: &str| Secret::Message(Box::new(Message { random_id, text: words.into(), ..Message::default() }));
+    let first = say(&mut his, &key, text(555, "Hello in secret"));
+    let second = say(&mut his, &key, text(556, "Are you there?"));
+    linked.secret_queued(&id, json!({ "message": { "service": false, "random_id": "556", "chat": 900, "date": 2, "bytes": second }, "qts": 2 }));
+    let resend = until(|| asked("secret_send").into_iter().find(|v| v["service"] == true && matches!(last_sent(&key).message, Secret::Service { action: Action::Resend { .. }, .. }))).await;
+    assert!(resend["service"] == true);
+    let asked_again = last_sent(&key);
+    assert!(matches!(asked_again.message, Secret::Service { action: Action::Resend { from: 0, to: 0 }, .. }), "the first of his, asked for again");
+    his.took(asked_again.in_seq, asked_again.out_seq);
+    assert!(linked.one(&id, &chat, "556").is_err(), "not before its turn");
+    linked.secret_queued(&id, json!({ "message": { "service": false, "random_id": "555", "chat": 900, "date": 1, "bytes": first }, "qts": 1 }));
+    let lines = until(|| linked.kept(&id, &chat, None).ok().filter(|l| l.iter().filter(|l| !l.mine && l.extra.as_ref().is_none_or(|e| e["service"] != true)).count() == 2)).await;
+    let theirs: Vec<&str> = lines.iter().filter(|l| !l.mine && l.extra.as_ref().is_none_or(|e| e["service"] != true)).map(|l| l.text.as_str()).collect();
+    assert_eq!(theirs, ["Hello in secret", "Are you there?"], "in their order");
+    assert_eq!(asked("secret_ack").last().unwrap()["qts"], 1, "each taken is told to Telegram");
+
+    // The person answers; Charles reads it as written, numbered after his two.
+    linked.send_full(&id, &chat, more::Outgoing { text: "Yes, here.".into(), quote: Some("556".into()), ..more::Outgoing::default() }).await.unwrap();
+    let mine = last_sent(&key);
+    assert_eq!(
+        match &mine.message {
+            Secret::Message(m) => (m.text.as_str(), m.reply_to),
+            _ => ("", None),
+        },
+        ("Yes, here.", Some(556))
+    );
+    assert_eq!(his.check(mine.in_seq, mine.out_seq), secret::Check::Next);
+    his.took(mine.in_seq, mine.out_seq);
+
+    // Charles sets a timer, then asks for a new key; Demido accepts; he commits; his next message is under it.
+    let timer = say(&mut his, &key, Secret::Service { random_id: 1, action: Action::Ttl(30) });
+    linked.secret_queued(&id, json!({ "message": { "service": true, "random_id": "1", "chat": 900, "date": 3, "bytes": timer }, "qts": 3 }));
+    until(|| linked.chats(&id).ok().and_then(|c| c.into_iter().find(|c| c.id == chat)).filter(|c| c.extra.as_ref().is_some_and(|e| e["secret"]["ttl"] == 30))).await;
+    let (b2, g_b2) = group.half(&[]);
+    let ask = say(&mut his, &key, Secret::Service { random_id: 2, action: Action::RequestKey { exchange: 9, g_a: g_b2.clone() } });
+    linked.secret_queued(&id, json!({ "message": { "service": true, "random_id": "2", "chat": 900, "date": 4, "bytes": ask }, "qts": 4 }));
+    let accepted = until(|| asked("secret_send").last().map(|_| last_sent(&key)).filter(|l| matches!(l.message, Secret::Service { action: Action::AcceptKey { .. }, .. }))).await;
+    let Secret::Service { action: Action::AcceptKey { exchange, g_b: their_half, fingerprint }, .. } = accepted.message else { unreachable!() };
+    let new_key = group.key(&b2, &their_half).unwrap();
+    assert_eq!((exchange, fingerprint), (9, new_key.id), "one new key on both sides");
+    his.took(accepted.in_seq, accepted.out_seq);
+    let commit = say(&mut his, &key, Secret::Service { random_id: 3, action: Action::CommitKey { exchange: 9, fingerprint: new_key.id } });
+    linked.secret_queued(&id, json!({ "message": { "service": true, "random_id": "3", "chat": 900, "date": 5, "bytes": commit }, "qts": 5 }));
+    let after = say(&mut his, &new_key, text(557, "Under the new key"));
+    linked.secret_queued(&id, json!({ "message": { "service": false, "random_id": "557", "chat": 900, "date": 6, "bytes": after }, "qts": 6 }));
+    let line = until(|| linked.one(&id, &chat, "557").ok()).await;
+    assert_eq!(line.text, "Under the new key");
+    linked.send_full(&id, &chat, more::Outgoing { text: "Got it.".into(), ..more::Outgoing::default() }).await.unwrap();
+    assert!(secret::decrypt(&[&new_key], false, &unb64(asked("secret_send").last().unwrap()["data"].as_str().unwrap())).is_ok(), "Demido writes under the new key too");
+
+    // Charles deletes his first message; then ends the chat.
+    let gone = say(&mut his, &new_key, Secret::Service { random_id: 4, action: Action::Delete(vec![555]) });
+    linked.secret_queued(&id, json!({ "message": { "service": true, "random_id": "4", "chat": 900, "date": 7, "bytes": gone }, "qts": 7 }));
+    until(|| linked.one(&id, &chat, "555").is_err().then_some(())).await;
+    linked.secret_queued(&id, json!({ "chat": { "kind": "discarded", "id": 900, "history_deleted": false } }));
+    until(|| state(&chat).filter(|s| s == "closed")).await;
+    assert!(linked.send_full(&id, &chat, more::Outgoing { text: "Hello?".into(), ..more::Outgoing::default() }).await.unwrap_err().to_string().contains("ended"));
+
+    // Charles asks for another: shown, never accepted by Demido on its own; the person accepts it here.
+    let (a3, g_a3) = group.half(&[]);
+    linked.secret_queued(&id, json!({ "chat": { "kind": "requested", "id": 901, "access_hash": "78", "admin": "100", "participant": "42", "g_a": b64(&g_a3) } }));
+    until(|| state("secret:901").filter(|s| s == "requested")).await;
+    assert!(asked("secret_accept").is_empty(), "not accepted by Demido on its own");
+    linked.secret_accept(&id, "secret:901").await.unwrap();
+    let accept = asked("secret_accept").pop().unwrap();
+    let ours = group.key(&a3, &unb64(accept["g_b"].as_str().unwrap())).unwrap();
+    assert_eq!(accept["fingerprint"].as_str(), Some(ours.id.to_string().as_str()));
+    assert_eq!(state("secret:901").as_deref(), Some("ready"));
+}
+
+#[tokio::test]
 async fn a_big_telegram_file_plays_as_it_comes_from_the_start_or_from_far_ahead_and_is_kept_once_whole() {
     let mut w = world("demido-linked-telegram-stream");
     let s = Arc::new(telegram::StandIn { code: "12345".into(), rich: true, ..telegram::StandIn::default() });

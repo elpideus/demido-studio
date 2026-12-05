@@ -13,7 +13,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Archive, ArchiveRestore, ArrowDown, BadgeCheck, BarChart3, BellOff, Ban, Check, CheckCheck, ChevronDown, Clock, Copy, Download, Eye, UserCog, Users, Volume2, FileText, Forward, Hash, ImageIcon, Info, MessageSquarePlus, MessagesSquare,
-  Lock, Megaphone, MessageCircle, Mic, Paperclip, Phone, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Star, StarOff, Trash2, X,
+  Lock, Megaphone, MessageCircle, Mic, Paperclip, Phone, Timer, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Star, StarOff, Trash2, X,
 } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
@@ -37,8 +37,8 @@ import type { LinkedAccount } from './linked'
 
 export type { Media } from './carried'
 interface Button_ { text: string; kind: string; url?: string; data?: string; copy?: string }
-interface Extra { counts?: { emoji: string; count: number }[]; topic?: string; comments?: { count: number; group: string }; entities?: Entity[]; buttons?: Button_[][]; keyboard?: { rows?: { text: string }[][]; hide?: boolean; placeholder?: string }; link?: Link; album?: string; service?: boolean; views?: number; post?: boolean; author?: string; mentions?: string[] }
-export interface Chat { account: string; id: string; name: string; kind: 'direct' | 'group' | 'channel' | 'voice' | 'community'; place: string | null; last_at: number | null; last_text: string; unread: number; pinned: boolean; archived: boolean; muted_until: number; about: string | null; members: { id: string; name?: string | null; admin?: boolean }[] | null; marked: boolean; extra: { bot?: boolean; contact?: boolean; own?: boolean; blocked?: boolean; username?: string | null; community?: string | null; announcements?: boolean; general?: boolean; followers?: number | null; verified?: boolean; role?: string | null; forum?: boolean } | null }
+interface Extra { ttl?: number; expires?: number; counts?: { emoji: string; count: number }[]; topic?: string; comments?: { count: number; group: string }; entities?: Entity[]; buttons?: Button_[][]; keyboard?: { rows?: { text: string }[][]; hide?: boolean; placeholder?: string }; link?: Link; album?: string; service?: boolean; views?: number; post?: boolean; author?: string; mentions?: string[] }
+export interface Chat { account: string; id: string; name: string; kind: 'direct' | 'group' | 'channel' | 'voice' | 'community' | 'secret'; place: string | null; last_at: number | null; last_text: string; unread: number; pinned: boolean; archived: boolean; muted_until: number; about: string | null; members: { id: string; name?: string | null; admin?: boolean }[] | null; marked: boolean; extra: { bot?: boolean; contact?: boolean; own?: boolean; blocked?: boolean; username?: string | null; community?: string | null; announcements?: boolean; general?: boolean; followers?: number | null; verified?: boolean; role?: string | null; forum?: boolean; secret?: { state: 'asked' | 'requested' | 'ready' | 'closed' | 'elsewhere'; peer: string; ttl: number; creator: boolean } } | null }
 export interface Line { chat: string; id: string; from_id: string; from_name: string; mine: boolean; text: string; at: number; media: Media | null; file: boolean; quote: { id: string; from_id?: string | null; text?: string } | null; reactions: { from_id: string; from_name?: string; mine?: boolean; emoji: string }[]; edited: boolean; deleted: boolean; forwarded: boolean; state: string | null; extra: Extra | null; starred: boolean; pinned: boolean }
 /** A Telegram forum's topic, as Telegram lists it (G39). */
 interface Topic { id: string; title: string; color: number; emoji?: string | null; closed: boolean; pinned: boolean; hidden: boolean; unread: number; top: string }
@@ -65,6 +65,12 @@ const seenAt = (p: Presence | null) => {
   const d = daysAgo(p.last_seen)
   return `last seen ${d === 0 ? 'today' : d === 1 ? 'yesterday' : new Date(p.last_seen).toLocaleDateString()} at ${clock(p.last_seen)}`
 }
+/** A secret chat's timer, as a person says it; and the timers offered, as Telegram's apps offer them. */
+const lasting = (s: number) => {
+  const [n, unit] = s < 60 ? [s, 'second'] : s < 3600 ? [Math.round(s / 60), 'minute'] : s < 86400 ? [Math.round(s / 3600), 'hour'] : s < 604800 ? [Math.round(s / 86400), 'day'] : [Math.round(s / 604800), 'week']
+  return `${n} ${unit}${n === 1 ? '' : 's'}`
+}
+const TIMERS = [0, 5, 30, 60, 3600, 86400, 604800]
 const count = (n: number) => (n >= 10_000 ? `${Math.floor(n / 1000)}K` : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : `${n}`)
 const toB64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
 const visual = (l: Line) => !!l.media && ['image', 'video'].includes(l.media.kind) && !l.media.round && !l.deleted
@@ -165,7 +171,7 @@ function Details({ account, service, chat, lines, version, presence, onClose, on
         </div>
         {(info?.about ?? chat.about) && <p className="wa__details-about" style={{ whiteSpace: 'pre-wrap' }}><Words text={(info?.about ?? chat.about) as string} service="plain" /></p>}
         {/* Muting, pinning and archiving a chat, its group, clearing, blocking: WhatsApp's and Telegram's (G36). */}
-        {service !== 'discord' && <div className="wa__details-actions">
+        {service !== 'discord' && chat.kind !== 'secret' && <div className="wa__details-actions">
           <Button size="sm" variant="ghost" onClick={() => onSet({ muted: !muted })}><Icon icon={BellOff} size="sm" />{muted ? 'Unmute' : 'Mute'}</Button>
           <Button size="sm" variant="ghost" onClick={() => onSet({ pinned: !chat.pinned })}><Icon icon={chat.pinned ? PinOff : Pin} size="sm" />{chat.pinned ? 'Unpin' : 'Pin'}</Button>
           <Button size="sm" variant="ghost" onClick={() => onSet({ archived: !chat.archived })}><Icon icon={chat.archived ? ArchiveRestore : Archive} size="sm" />{chat.archived ? 'Unarchive' : 'Archive'}</Button>
@@ -199,7 +205,7 @@ function Details({ account, service, chat, lines, version, presence, onClose, on
           {waChannel && <Button size="sm" variant="ghost" onClick={() => onAsk('unfollow')}><Icon icon={Trash2} size="sm" />Unfollow {nameOf(chat)}</Button>}
           {!waChannel && !(service === 'telegram' && chat.id.startsWith('-100')) && <Button size="sm" variant="ghost" onClick={() => onAsk('clear')}><Icon icon={Trash2} size="sm" />Clear chat</Button>}
           {chat.kind === 'direct' && !chat.extra?.own && <Button size="sm" variant="ghost" onClick={() => onAsk(blocked ? 'unblock' : 'block')}><Icon icon={Ban} size="sm" />{blocked ? 'Unblock' : 'Block'} {nameOf(chat)}</Button>}
-          {!waChannel && !(service === 'telegram' && chat.id.startsWith('-100')) && <Button size="sm" variant="ghost" onClick={() => onAsk('delete')}><Icon icon={Trash2} size="sm" />Delete chat</Button>}
+          {!waChannel && !(service === 'telegram' && chat.id.startsWith('-100')) && <Button size="sm" variant="ghost" onClick={() => onAsk('delete')}><Icon icon={Trash2} size="sm" />{chat.kind === 'secret' ? 'End the secret chat and delete it' : 'Delete chat'}</Button>}
         </div>}
       </div>
     </aside>
@@ -250,6 +256,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const [topic, setTopic] = useState<string | null>(null)
   const topicRef = useRef<string | null>(null)
   const [commentsOn, setCommentsOn] = useState<Line | null>(null)
+  const [secretAsk, setSecretAsk] = useState(false)
   const [typing, setTyping] = useState<Record<string, { state: string; who: string; until: number }>>({})
   const [pictures, setPictures] = useState(0)
   const [older, setOlder] = useState<'idle' | 'loading' | 'asked' | 'none'>('idle')
@@ -568,6 +575,9 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   // A WhatsApp channel shows its posts' reactions as counts, and only its owner and admins post there (G38).
   const waChannel = svc.id === 'whatsapp' && chat?.kind === 'channel'
   const readOnly = waChannel && !['owner', 'admin'].includes(chat?.extra?.role ?? '')
+  // A Telegram secret chat (G45): read here only; written in only once it is going.
+  const secretChat = chat?.kind === 'secret'
+  const secretState = chat?.extra?.secret?.state
   const byId = useMemo(() => new Map(lines.map((l) => [l.id, l])), [lines])
   const me = lines.find((l) => l.mine)?.from_id
   const nameFor = (id?: string | null) => (!id ? '' : id === me || (!!account.handle && id.split('@')[0] === account.handle.replace(/\D/g, '')) ? account.name : chats.find((c) => c.id === id)?.name ?? lines.find((l) => l.from_id === id && l.from_name)?.from_name ?? id.split('@')[0])
@@ -587,15 +597,15 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   ]
   const lineMenu = (l: Line): MenuEntry[] => l.extra?.service ? [] : [
     ...(!l.deleted && !waChannel ? [{ label: 'Reply', lead: <Icon icon={Reply} size="sm" />, onSelect: () => { setReplyTo(l); setEditing(null) } }] : []),
-    ...(full && !l.deleted ? [{ label: 'Forward…', lead: <Icon icon={Forward} size="sm" />, onSelect: () => setForwarding(l) }] : []),
+    ...(full && !l.deleted && !secretChat ? [{ label: 'Forward…', lead: <Icon icon={Forward} size="sm" />, onSelect: () => setForwarding(l) }] : []),
     ...(l.text ? [{ label: 'Copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(l.text).then(() => toast('Copied.')) }] : []),
-    ...(!l.deleted && !waChannel ? [{ label: l.pinned ? 'Unpin' : 'Pin', lead: <Icon icon={l.pinned ? PinOff : Pin} size="sm" />, onSelect: () => pin(l) }] : []),
-    ...(full && !l.deleted && !waChannel ? [{ label: telegram ? 'Save to Saved Messages' : l.starred ? 'Unstar' : 'Star', lead: <Icon icon={l.starred ? StarOff : Star} size="sm" />, onSelect: () => star(l) }] : []),
+    ...(!l.deleted && !waChannel && !secretChat ? [{ label: l.pinned ? 'Unpin' : 'Pin', lead: <Icon icon={l.pinned ? PinOff : Pin} size="sm" />, onSelect: () => pin(l) }] : []),
+    ...(full && !l.deleted && !waChannel && !secretChat ? [{ label: telegram ? 'Save to Saved Messages' : l.starred ? 'Unstar' : 'Star', lead: <Icon icon={l.starred ? StarOff : Star} size="sm" />, onSelect: () => star(l) }] : []),
     ...(l.media && !['location', 'contact', 'poll'].includes(l.media.kind) ? [{ label: 'Save', lead: <Icon icon={Download} size="sm" />, onSelect: () => window.open(fileUrl(account.id, l.chat, l.id, true), '_blank', 'noopener') }] : []),
-    ...(l.mine && !l.deleted && !l.media && (discord || Date.now() - l.at < (telegram ? 48 * 3600_000 : 15 * 60_000)) ? [{ label: 'Edit', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => { setEditing(l); setReplyTo(null); setText(l.text) } }] : []),
+    ...(l.mine && !l.deleted && !l.media && !secretChat && (discord || Date.now() - l.at < (telegram ? 48 * 3600_000 : 15 * 60_000)) ? [{ label: 'Edit', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => { setEditing(l); setReplyTo(null); setText(l.text) } }] : []),
     { kind: 'sep' as const },
     ...(full && !waChannel && !(telegram && l.chat.startsWith('-100')) ? [{ label: 'Delete for me', lead: <Icon icon={Trash2} size="sm" />, onSelect: () => forget(l) }] : []),
-    ...(l.mine && !l.deleted ? [{ label: 'Delete for everyone…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setDeleting(l) }] : []),
+    ...((l.mine || secretChat) && !l.deleted ? [{ label: secretChat ? 'Delete on both sides…' : 'Delete for everyone…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setDeleting(l) }] : []),
   ]
 
   /* the conversation, day by day; photos and videos sent together as an album */
@@ -657,11 +667,12 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 {extra.views != null && <span className="wa__views"><Icon icon={Eye} size="sm" />{count(extra.views)}</span>}
                 {extra.author && `${extra.author} · `}
                 {topicTitle(l) && <span className="wa__topic-tag">{topicTitle(l)} · </span>}
+                {extra.ttl ? <span className="wa__views" title={extra.expires ? 'Disappears soon' : `Disappears ${extra.ttl} seconds after it is seen`}><Icon icon={Timer} size="sm" />{extra.ttl < 60 ? `${extra.ttl}s` : extra.ttl < 3600 ? `${Math.round(extra.ttl / 60)}m` : extra.ttl < 86400 ? `${Math.round(extra.ttl / 3600)}h` : `${Math.round(extra.ttl / 86400)}d`}</span> : null}
                 {last.edited && !last.deleted && 'Edited · '}{clock(last.at)}{last.mine && <Ticks state={last.state} />}
               </span>
               {!l.deleted && (
                 <span className="wa__actions">
-                  <ReactionButton align={l.mine ? 'end' : 'start'} trigger={<Icon icon={Smile} size="sm" />} chosen={l.reactions.find((r) => r.mine)?.emoji} onPick={(e) => react(l, e)} />
+                  {!secretChat && <ReactionButton align={l.mine ? 'end' : 'start'} trigger={<Icon icon={Smile} size="sm" />} chosen={l.reactions.find((r) => r.mine)?.emoji} onPick={(e) => react(l, e)} />}
                   {!waChannel && <button type="button" className="wa__action" aria-label="Reply" onClick={() => { setReplyTo(l); setEditing(null) }}><Icon icon={Reply} size="sm" /></button>}
                   <Menu align={l.mine ? 'end' : 'start'} trigger={<button type="button" className="wa__action" aria-label="More"><Icon icon={ChevronDown} size="sm" /></button>} items={lineMenu(l)} />
                 </span>
@@ -705,12 +716,12 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     const place = !discord && c.place && filter !== 'communities' ? c.place : ''
     return (
       <li key={c.id}>
-        <ContextMenu items={full ? menuFor(c) : null}>
+        <ContextMenu items={full && c.kind !== 'secret' ? menuFor(c) : null}>
           <button type="button" className="d-row" aria-current={c.id === open} onClick={() => openChat(c.id)}>
-            <span className="d-row__lead">{c.kind === 'voice' ? <Icon icon={Volume2} /> : c.kind === 'channel' && discord ? <Icon icon={Hash} /> : <Picture account={account.id} who={c.id} name={nameOf(c)} group={c.kind !== 'direct'} version={pictures} />}</span>
+            <span className="d-row__lead">{c.kind === 'voice' ? <Icon icon={Volume2} /> : c.kind === 'channel' && discord ? <Icon icon={Hash} /> : <Picture account={account.id} who={c.extra?.secret?.peer ?? c.id} name={nameOf(c)} group={c.kind !== 'direct' && c.kind !== 'secret'} version={pictures} />}</span>
             <span className="d-row__text">
               <span className="d-row__title" style={{ fontWeight: c.unread || c.marked ? 'var(--d-font-weight-semibold)' : undefined }}>
-                {c.extra?.announcements && <Icon icon={Megaphone} size="sm" label="Announcements" />}{nameOf(c)}{c.extra?.verified && <Icon icon={BadgeCheck} size="sm" label="Verified" />}
+                {c.kind === 'secret' && <Icon icon={Lock} size="sm" label="Secret chat" />}{c.extra?.announcements && <Icon icon={Megaphone} size="sm" label="Announcements" />}{nameOf(c)}{c.extra?.verified && <Icon icon={BadgeCheck} size="sm" label="Verified" />}
               </span>
               <span className="d-row__sub" data-typing={typingIn(c.id) ? '' : undefined}>{typingIn(c.id) ?? (draft ? <><span className="wa__draft">Draft:</span> {draft}</> : c.kind === 'voice' && c.members?.length ? `In it now: ${c.members.map((m) => m.name ?? m.id).join(', ')}` : [place, c.last_text].filter(Boolean).join(' · '))}</span>
             </span>
@@ -725,7 +736,8 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   }
   const pinnedNow = pinnedLines[pinnedAt % Math.max(1, pinnedLines.length)]
   const preview = (l: Line) => l.text.replace(/([*_~`])(\S(?:.*?\S)?)\1/g, '$2') || (l.media ? (l.media.kind === 'poll' ? `📊 ${l.media.question ?? 'Poll'}` : l.media.kind === 'sticker' ? `${l.media.emoji ?? ''} Sticker` : `[${l.media.kind}]`) : '')
-  const head = chat && (typingIn(chat.id) ?? ((chat.place && (discord ? chat.place : `${chat.place} community`)) || (chat.kind === 'group' ? (chat.members?.length ? chat.members.map((m) => m.name ?? '').filter(Boolean).slice(0, 6).join(', ') || `${chat.members.length} members` : 'a group') : chat.kind === 'channel' ? (chat.extra?.followers != null ? `${count(chat.extra.followers)} followers` : 'a channel') : chat.extra?.bot ? 'bot' : seenAt(presence) ?? 'Click for contact info')))
+  const secretSaid = chat?.kind === 'secret' ? `Secret chat · read in Demido only${chat.extra?.secret?.ttl ? ` · disappears ${lasting(chat.extra.secret.ttl)} after seen` : ''}` : null
+  const head = chat && (typingIn(chat.id) ?? secretSaid ?? ((chat.place && (discord ? chat.place : `${chat.place} community`)) || (chat.kind === 'group' ? (chat.members?.length ? chat.members.map((m) => m.name ?? '').filter(Boolean).slice(0, 6).join(', ') || `${chat.members.length} members` : 'a group') : chat.kind === 'channel' ? (chat.extra?.followers != null ? `${count(chat.extra.followers)} followers` : 'a channel') : chat.extra?.bot ? 'bot' : seenAt(presence) ?? 'Click for contact info')))
 
   return (
     <div className="msgs__body wa" data-layout={discord ? 'discord' : 'chat'} data-details={(details || commentsOn) && chat ? '' : undefined}>
@@ -807,20 +819,25 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
           <>
             <header className="chat__head">
               <button type="button" className="msgs__title" onClick={() => setDetails(!details)}>
-                {(!discord || chat.kind !== 'channel') && <Picture account={account.id} who={chat.id} name={nameOf(chat)} group={chat.kind !== 'direct'} version={pictures} />}
+                {(!discord || chat.kind !== 'channel') && <Picture account={account.id} who={chat.extra?.secret?.peer ?? chat.id} name={nameOf(chat)} group={chat.kind !== 'direct' && chat.kind !== 'secret'} version={pictures} />}
                 <span className="msgs__title-text"><span className="chat__title">{nameOf(chat)}</span>
                   <span className="d-type-caption d-text-tertiary" data-typing={typingIn(chat.id) ? '' : undefined} data-online={presence?.online && !typingIn(chat.id) ? '' : undefined}>{head}</span>
                 </span>
               </button>
               <span className="app-spacer" />
-              <Menu align="end" trigger={<Button size="sm" variant="ghost"><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button>} items={[
+              {!secretChat && <Menu align="end" trigger={<Button size="sm" variant="ghost"><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button>} items={[
                 { kind: 'label', label: 'In a session of its own' },
                 { label: 'What needs my answer here?', onSelect: () => void askDemido('What in this chat needs my answer?') },
                 { label: 'Sum it up', onSelect: () => void askDemido('Sum up this chat: what was said, and what is open.') },
                 { label: 'Draft a reply', onSelect: () => void askDemido('Draft a reply to the newest messages, for me to look at. Do not send it.') },
                 { label: 'Answer it for me', onSelect: () => void askDemido('Answer the newest messages in this chat for me, as I would, and mark the chat read.') },
-              ]} />
+              ]} />}
               {full && scheduled.some((x) => x.state === 'waiting') && <Tip label="Scheduled messages" side="bottom"><Button size="sm" variant="ghost" onClick={() => setScheduledOpen(true)}><Icon icon={Clock} size="sm" />{scheduled.filter((x) => x.state === 'waiting').length}</Button></Tip>}
+              {telegram && chat.kind === 'direct' && !chat.extra?.own && !chat.extra?.bot && <Tip label="Start a secret chat, read in Demido only" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Start a secret chat" onClick={() => setSecretAsk(true)}><Icon icon={Lock} size="sm" /></Button></Tip>}
+              {secretChat && secretState === 'ready' && <Menu align="end" trigger={<Button size="sm" variant="ghost" aria-label="Disappearing messages"><Icon icon={Timer} size="sm" />{chat.extra?.secret?.ttl ? lasting(chat.extra.secret.ttl) : 'Off'}</Button>} items={[
+                { kind: 'label', label: 'Messages disappear after they are seen' },
+                ...TIMERS.map((t) => ({ label: t ? lasting(t) : 'Off', onSelect: () => void coreSend('PUT', `${chatBase(chat.id)}/secret/timer`, { seconds: t }).catch(failed('Not set.')) })),
+              ]} />}
               {svc.id === 'whatsapp' && chat.kind === 'direct' && !chat.extra?.own && <Tip label={`Call ${nameOf(chat)}, voice only`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label={`Call ${nameOf(chat)}`} onClick={() => void startCall(account.id, chat.id)}><Icon icon={Phone} size="sm" /></Button></Tip>}
               <Tip label="Search in this chat" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={finding !== null} aria-label="Search in this chat" onClick={() => setFinding(finding === null ? '' : null)}><Icon icon={Search} size="sm" /></Button></Tip>
               <Tip label={`Ask ${svc.name} for the newest`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void readLines(chat.id, true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
@@ -877,7 +894,19 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 <Icon icon={ArrowDown} />{below > 0 && <span className="d-badge wa__unread">{count(below)}</span>}
               </button>
             )}
-            {readOnly ? <p className="wa__readonly">Only the channel’s owner and admins post here. React to a post to answer it.</p> : <div className="wa__compose">
+            {secretChat && secretState !== 'ready' ? (
+              <div className="wa__secret">
+                {secretState === 'requested' ? (
+                  <>
+                    <p><strong>{nameOf(chat)} asks for a secret chat.</strong> Accepted here, it is read in Demido only, not on your phone or your other devices. Accepted on your phone, it is read there only.</p>
+                    <span className="app-row" style={{ gap: 'var(--d-space-6)' }}>
+                      <Button size="sm" onClick={() => void coreSend('POST', `${chatBase(chat.id)}/secret/close`, { delete: false }).catch(failed('Not declined.'))}>Decline</Button>
+                      <Button size="sm" variant="primary" onClick={() => void coreSend('POST', `${chatBase(chat.id)}/secret/accept`).catch(failed('Not accepted.'))}><Icon icon={Lock} size="sm" />Accept here</Button>
+                    </span>
+                  </>
+                ) : <p>{secretState === 'asked' ? `Waiting for ${nameOf(chat)}’s phone to answer. The secret chat starts when it does.` : secretState === 'elsewhere' ? 'Accepted on another of your devices: this secret chat is read there only.' : 'This secret chat has ended.'}</p>}
+              </div>
+            ) : readOnly ? <p className="wa__readonly">Only the channel’s owner and admins post here. React to a post to answer it.</p> : <div className="wa__compose">
               {(replyTo || editing) && (
                 <div className="wa__replying">
                   <div className="wa__quote"><strong>{editing ? 'Editing your message' : replyTo!.mine ? 'You' : replyTo!.from_name || nameFor(replyTo!.from_id)}</strong><span>{preview((editing ?? replyTo)!)}</span></div>
@@ -918,13 +947,13 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                     {(
                       <>
                         <EmojiButton trigger={<Icon icon={Smile} />} onPick={(e) => setText((t) => t + e)} />
-                        {!waChannel && <StickerButton account={account.id} service={svc.id} onPick={(c) => void sendChosen(c)} />}
+                        {!waChannel && !secretChat && <StickerButton account={account.id} service={svc.id} onPick={(c) => void sendChosen(c)} />}
                         <input ref={files} type="file" multiple hidden onChange={(e) => void attach(e.target.files)} />
                         {/* Demido posts words to a WhatsApp channel; files, polls and voice there are not built (G38). */}
                         {!waChannel && <Menu side="top" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Attach"><Icon icon={Paperclip} /></Button>} items={[
                           { label: 'Photos and videos', lead: <Icon icon={ImageIcon} size="sm" />, onSelect: () => { if (files.current) { files.current.accept = 'image/*,video/*'; files.current.click() } } },
                           { label: 'Document', lead: <Icon icon={FileText} size="sm" />, onSelect: () => { if (files.current) { files.current.accept = ''; files.current.click() } } },
-                          ...(full ? [{ label: 'Poll', lead: <Icon icon={BarChart3} size="sm" />, onSelect: () => setPolling(true) }] : []),
+                          ...(full && !secretChat ? [{ label: 'Poll', lead: <Icon icon={BarChart3} size="sm" />, onSelect: () => setPolling(true) }] : []),
                         ]} />}
                       </>
                     )}
@@ -934,7 +963,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                     ) : (
                       <span className="app-row" style={{ gap: 2 }}>
                         <Button variant="primary" size="sm" type="submit" disabled={busy || (!text.trim() && !pending.length)}><Icon icon={editing ? Check : SendHorizontal} size="sm" />{busy ? 'Sending…' : editing ? 'Save' : 'Send'}</Button>
-                        {full && !editing && <Menu side="top" align="end" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Send options"><Icon icon={ChevronDown} size="sm" /></Button>} items={[
+                        {full && !editing && !secretChat && <Menu side="top" align="end" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Send options"><Icon icon={ChevronDown} size="sm" /></Button>} items={[
                           { label: 'Send later…', lead: <Icon icon={Clock} size="sm" />, onSelect: () => setScheduling(true) },
                           ...(telegram ? [{ label: 'Send without sound', lead: <Icon icon={BellOff} size="sm" />, onSelect: () => void send(null, true) }] : []),
                         ]} />}
@@ -950,7 +979,10 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
       {commentsOn && chat && <Comments account={account.id} post={commentsOn} onClose={() => setCommentsOn(null)} onOpen={(src, kind) => setViewing({ src, kind })} onCommented={() => void readLines(commentsOn.chat)} />}
       {details && chat && !commentsOn && <Details account={account.id} service={svc.id} chat={chat} lines={lines} version={pictures} presence={seenAt(presence)} onClose={() => setDetails(false)} onOpen={(src, kind) => setViewing({ src, kind })} onSet={(c) => setChat(chat, c)} onAsk={setAsking} onLeft={() => { setDetails(false); void readChats() }} />}
       {viewing && <Lightbox src={viewing.src} kind={viewing.kind} onClose={() => setViewing(null)} />}
-      {deleting && <Dialog open onOpenChange={(o) => !o && setDeleting(null)} title="Delete for everyone?" text="It is taken out of the chat on every phone. Those who saw it may remember it."
+      {secretAsk && chat && <Dialog open onOpenChange={(o) => !o && setSecretAsk(false)} title={`A secret chat with ${nameOf(chat)}?`}
+        text="It is encrypted from end to end, between Demido and their phone. It lives in Demido only: you will not see it on your phone or your other devices, and if Demido's data is lost, so is the chat."
+        actions={<><Button onClick={() => setSecretAsk(false)}>Cancel</Button><Button variant="primary" onClick={() => { setSecretAsk(false); void coreSend<string>('POST', `${base(account.id)}/secret`, { user: chat.id }).then((c) => { void readChats().then(() => openChat(c)) }, failed('Not started.')) }}><Icon icon={Lock} size="sm" />Start it</Button></>} />}
+      {deleting && <Dialog open onOpenChange={(o) => !o && setDeleting(null)} title={secretChat ? 'Delete on both sides?' : 'Delete for everyone?'} text="It is taken out of the chat on every phone. Those who saw it may remember it."
         actions={<><Button onClick={() => setDeleting(null)}>Keep it</Button><Button variant="danger" onClick={() => void remove(deleting)}>Delete for everyone</Button></>} />}
       {asking && chat && <Dialog open onOpenChange={(o) => !o && setAsking(null)}
         title={asking === 'unfollow' ? `Unfollow ${nameOf(chat)}?` : asking === 'clear' ? `Clear the chat with ${nameOf(chat)}?` : asking === 'delete' ? `Delete the chat with ${nameOf(chat)}?` : asking === 'block' ? `Block ${nameOf(chat)}?` : `Unblock ${nameOf(chat)}?`}

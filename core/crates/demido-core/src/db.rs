@@ -382,6 +382,43 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX linked_scheduled_by_time ON linked_scheduled (state, at);",
     // 23: the pictures a person's message carries (DECISIONS L27): what each is; the files are in `pictures/`.
     "ALTER TABLE messages ADD COLUMN pictures TEXT;",
+    // 24: Telegram's secret chats (DECISIONS G45): where each stands (its keys are in the vault, never here), what
+    // was sent in it, kept encrypted to send again when the other side asks, and what came before its turn.
+    "CREATE TABLE linked_secret (
+        account TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        access_hash TEXT NOT NULL,
+        peer TEXT NOT NULL,
+        creator INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        layer INTEGER NOT NULL DEFAULT 46,
+        my_in INTEGER NOT NULL DEFAULT 0,
+        my_out INTEGER NOT NULL DEFAULT 0,
+        his_in INTEGER NOT NULL DEFAULT 0,
+        ttl INTEGER NOT NULL DEFAULT 0,
+        keyed_count INTEGER NOT NULL DEFAULT 0,
+        keyed_at INTEGER NOT NULL DEFAULT 0,
+        pfs TEXT,
+        g_a TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (account, id)
+     ) STRICT;
+     CREATE TABLE linked_secret_out (
+        account TEXT NOT NULL,
+        chat INTEGER NOT NULL,
+        out_seq INTEGER NOT NULL,
+        random_id TEXT NOT NULL,
+        data BLOB NOT NULL,
+        service INTEGER NOT NULL,
+        PRIMARY KEY (account, chat, out_seq)
+     ) STRICT;
+     CREATE TABLE linked_secret_waiting (
+        account TEXT NOT NULL,
+        chat INTEGER NOT NULL,
+        out_seq INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (account, chat, out_seq)
+     ) STRICT;",
 ];
 
 pub struct Db {

@@ -1016,6 +1016,23 @@
     gap: var(--d-space-8);
     font-size: var(--d-type-caption-size);
   }
+  /* A Telegram secret chat that is not going: asked for, waiting, ended (G45). */
+  .wa__secret {
+    display: grid;
+    gap: var(--d-space-8);
+    justify-items: center;
+    padding: var(--d-space-12) var(--d-space-16);
+    border-top: var(--d-stroke-hairline) solid var(--d-color-border-default);
+    color: var(--d-color-text-secondary);
+    text-align: center;
+  }
+  .wa__secret p {
+    margin: 0;
+    max-width: 36rem;
+  }
+  .wa__secret strong {
+    color: var(--d-color-text-primary);
+  }
   .wa__readonly {
     margin: 0;
     padding: var(--d-space-12) var(--d-space-16);

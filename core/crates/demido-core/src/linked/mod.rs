@@ -414,6 +414,8 @@ pub enum Heard {
         call: String,
         pcm: Vec<u8>,
     },
+    /// A secret chat's news from Telegram, as `tg.rs` says it (G45): its state, an encrypted message, typing, read.
+    Secret(serde_json::Value),
     /// Someone saw one of the person's own stories (WhatsApp's receipts; DECISIONS G41): every id they go by, and
     /// when.
     StoryViewed {
@@ -514,6 +516,10 @@ pub struct Linked {
     model_sent: Mutex<Vec<models::Sent>>,
     /// How long a person's pace takes, as a share of its real length (a test makes it short).
     pub(crate) pace_scale: f64,
+    /// Telegram's secret chats (`secrets.rs`): one at a time, each account's news in its order, its group checked once.
+    secret_lock: tokio::sync::Mutex<()>,
+    secret_queues: Mutex<HashMap<String, mpsc::UnboundedSender<serde_json::Value>>>,
+    secret_groups: Mutex<HashMap<String, secret::Group>>,
 }
 
 const COLUMNS: &str = "id, service, name, handle, me, state, created_at, send_read";
@@ -532,6 +538,9 @@ impl Linked {
             calls: Mutex::default(),
             model_sent: Mutex::default(),
             pace_scale: 1.0,
+            secret_lock: tokio::sync::Mutex::const_new(()),
+            secret_queues: Mutex::default(),
+            secret_groups: Mutex::default(),
             fetching: Mutex::default(),
             thumbing: Mutex::default(),
             discord_at: crate::bots::discord::API.into(),
@@ -543,7 +552,7 @@ impl Linked {
         #[cfg(debug_assertions)]
         if std::env::var("DEMIDO_DEV_LINKED").as_deref() == Ok("stand-in") {
             tracing::warn!("Development build: Telegram and WhatsApp are stand-ins (code 12345, password heron).");
-            me.telegram = telegram::Way::StandIn(Arc::new(telegram::StandIn { code: "12345".into(), password: Some("heron".into()), rich: true, ..telegram::StandIn::default() }));
+            me.telegram = telegram::Way::StandIn(Arc::new(telegram::StandIn { code: "12345".into(), password: Some("heron".into()), rich: true, secret_ring: true, ..telegram::StandIn::default() }));
             me.whatsapp = whatsapp::Way::StandIn(Arc::new(whatsapp::StandIn { rich: true, ring: true, ..whatsapp::StandIn::default() }));
         }
         me
@@ -783,7 +792,8 @@ impl Linked {
     /// A chat's messages, the oldest first: what was kept, or with `fresh` the newest from the service too.
     pub async fn lines(&self, id: &str, chat: &str, fresh: bool) -> Result<Vec<Line>> {
         let (account, me) = self.with_me(id)?;
-        if fresh {
+        // A secret chat has no history at Telegram: what came is all there is (G45).
+        if fresh && !chat.starts_with("secret:") {
             let got = match account.service.as_str() {
                 "discord" => discord::Client::new(&self.discord_at, &self.secret(id)?).history(chat, &me).await?,
                 // A WhatsApp channel's posts are WhatsApp's to give, not the phone's (G38).
@@ -808,6 +818,9 @@ impl Linked {
 
     /// Sends a message as the person, as they wrote it in the window.
     pub async fn send(&self, id: &str, chat: &str, text: &str) -> Result<Line> {
+        if chat.starts_with("secret:") {
+            return self.secret_send(id, chat, more::Outgoing { text: text.into(), ..more::Outgoing::default() }).await;
+        }
         let (account, me) = self.with_me(id)?;
         let text = text.trim();
         if text.is_empty() {
@@ -1177,6 +1190,8 @@ impl Linked {
                 self.events.tell("linked.story", Some(id), json!({ "who": who }));
             }
             Heard::Call { call, said } => self.call_said(id, &call, said)?,
+            // Taken by the account's worker (`pass_orders`), never here.
+            Heard::Secret(_) => {}
             Heard::CallVoice { call, pcm } => self.call_heard_voice(id, &call, pcm),
             Heard::Presence { who, online, last_seen } => {
                 let said = json!({ "who": who, "online": online, "last_seen": last_seen });
@@ -1308,6 +1323,8 @@ impl Linked {
                         let (me, id) = (me.clone(), id.to_string());
                         tokio::spawn(async move { let _ = me.tally(&id, &chat, &poll).await; });
                     }
+                    // A secret chat's news: taken in its order by the account's worker (G45).
+                    Some(Heard::Secret(news)) => me.secret_queued(id, news),
                     Some(h) => { let _ = this.heard(id, h); }
                     None => return None,
                 },
@@ -1381,6 +1398,8 @@ pub mod gifs;
 pub mod models;
 pub mod more;
 pub mod ogg;
+pub mod secret;
+pub mod secrets;
 pub mod social;
 pub mod stream;
 pub mod tg;

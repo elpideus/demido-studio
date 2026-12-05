@@ -143,6 +143,9 @@ impl Linked {
 
     /// A chat's pinned messages, the newest first: Telegram's asked for, WhatsApp's as they came.
     pub async fn pinned(&self, id: &str, chat: &str) -> Result<Vec<Line>> {
+        if chat.starts_with("secret:") {
+            return Ok(Vec::new());
+        }
         // Telegram and Discord are asked; WhatsApp's are as they came.
         if self.any_service(id)? != "whatsapp" {
             let answer = self.ask(id, json!({ "do": "pinned", "chat": chat }), Duration::from_secs(30)).await?;
@@ -188,6 +191,9 @@ impl Linked {
 
     /// Deletes a message for the person only: it stays for the others.
     pub async fn delete_for_me(&self, id: &str, chat: &str, msg: &str) -> Result<()> {
+        if chat.starts_with("secret:") {
+            return self.secret_drop_lines(id, chat, &[msg.to_string()]);
+        }
         let service = self.full_service(id)?;
         let line = self.one(id, chat, msg)?;
         let order = if service == "whatsapp" { "delete_for_me" } else { "delete" };
@@ -272,6 +278,13 @@ impl Linked {
     /// Clears a chat's messages for the person, or deletes the chat.
     pub async fn clear(&self, id: &str, chat: &str, delete: bool) -> Result<()> {
         self.full_service(id)?;
+        // A secret chat: cleared here only, or ended at Telegram and on both sides (G45).
+        if chat.starts_with("secret:") {
+            if delete {
+                return self.secret_close(id, chat, true).await;
+            }
+            return self.heard(id, Heard::Cleared { chat: chat.into(), delete: false });
+        }
         self.ask(id, json!({ "do": "clear", "chat": chat, "delete": delete }), Duration::from_secs(30)).await?;
         self.heard(id, Heard::Cleared { chat: chat.into(), delete })
     }
