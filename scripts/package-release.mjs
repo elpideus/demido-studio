@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-/* Puts one release together: the program, the web UI beside it, the licence, and a short note.
+/* Puts one release together: the program, WhatsApp's helper and the web UI beside it, the licence, and a short
+   note.
 
    The release workflow runs this once per platform. It runs the same way on this computer:
 
      node scripts/package-release.mjs --version 0.1.0 --platform linux-x64 \
-       --program core/target/release/demido --ui apps/web/dist --out release
+       --program core/target/release/demido --helper core/helpers/whatsapp/target/release/demido-whatsapp \
+       --ui apps/web/dist --out release
 
    What comes out: release/demido-studio-0.1.0-linux-x64.tar.gz (a .zip on Windows), holding one folder.
    Nothing here needs a package from npm. */
@@ -21,6 +23,7 @@ const { values: given } = parseArgs({
     version: { type: 'string' },
     platform: { type: 'string' },
     program: { type: 'string' },
+    helper: { type: 'string' },
     ui: { type: 'string' },
     out: { type: 'string', default: 'release' },
   },
@@ -31,7 +34,7 @@ function stop(message) {
   process.exit(1)
 }
 
-for (const name of ['version', 'platform', 'program', 'ui']) if (!given[name]) stop(`--${name} is missing.`)
+for (const name of ['version', 'platform', 'program', 'helper', 'ui']) if (!given[name]) stop(`--${name} is missing.`)
 
 const PLATFORMS = ['linux-x64', 'linux-arm64', 'windows-x64', 'windows-arm64', 'macos-arm64', 'macos-x64']
 if (!PLATFORMS.includes(given.platform)) stop(`--platform must be one of: ${PLATFORMS.join(', ')}.`)
@@ -39,7 +42,10 @@ if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(given.version))
 
 const program = resolve(given.program)
 const ui = resolve(given.ui)
+const helper = resolve(given.helper)
 if (!existsSync(program) || !statSync(program).isFile()) stop(`the program is not at ${program}. Build it first.`)
+// WhatsApp's helper (DECISIONS G20, G47): a program of its own, which the core looks for beside itself.
+if (!existsSync(helper) || !statSync(helper).isFile()) stop(`WhatsApp's helper is not at ${helper}. Build it first (core/helpers/whatsapp).`)
 if (!existsSync(join(ui, 'index.html'))) stop(`the web UI is not at ${ui} (no index.html). Build it first.`)
 
 const windows = given.platform.startsWith('windows')
@@ -48,12 +54,14 @@ const name = `demido-studio-${given.version}-${given.platform}`
 const out = resolve(given.out)
 const folder = join(out, name)
 const programName = windows ? 'demido.exe' : 'demido'
+const helperName = windows ? 'demido-whatsapp.exe' : 'demido-whatsapp'
 const start = windows ? '.\\demido.exe' : './demido'
 
 rmSync(folder, { recursive: true, force: true })
 mkdirSync(folder, { recursive: true })
 cpSync(program, join(folder, programName))
-if (!windows) chmodSync(join(folder, programName), 0o755)
+cpSync(helper, join(folder, helperName))
+if (!windows) for (const one of [programName, helperName]) chmodSync(join(folder, one), 0o755)
 cpSync(ui, join(folder, 'ui'), { recursive: true })
 cpSync(join(root, 'LICENSE'), join(folder, 'LICENSE.txt'))
 
@@ -100,9 +108,11 @@ as the core reads it.
     ${start} system      shows what this computer has.
 ${unsigned}
 WHAT IS IN THIS FOLDER
-    ${programName.padEnd(12)} the program: server and command line
-    ui/          the web UI. The program looks for it right here, beside itself.
-    LICENSE.txt  GPL-3.0-or-later
+    ${programName.padEnd(20)} the program: server and command line
+    ${helperName.padEnd(20)} WhatsApp as a linked device; the program starts it
+    ${'ui/'.padEnd(20)} the web UI
+    ${'LICENSE.txt'.padEnd(20)} GPL-3.0-or-later
+The program looks for the helper and the web UI right here, beside itself.
 
 WHERE IT KEEPS ITS FILES
 Run "${start} status". It prints the folder. Set DEMIDO_HOME to choose another.

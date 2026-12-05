@@ -16,7 +16,8 @@
     "license": "GPL-3.0-or-later",
     "homepage": "https://github.com/elpideus/demido-studio",
     "externalBin": [
-      "binaries/demido"
+      "binaries/demido",
+      "binaries/demido-whatsapp"
     ],
     "resources": {
       "../../web/dist/": "ui/"

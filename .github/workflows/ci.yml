@@ -1,5 +1,5 @@
 # Checks every change: the web UI builds, the core is tidy, and its tests pass on Linux, Windows and macOS;
-# so do the desktop shell's.
+# so do WhatsApp's helper's and the desktop shell's.
 #
 # Actions are pinned to an exact commit (the version is in the comment beside it). Versions and runner
 # names were read from their official sources on 2026-11-21.
@@ -130,6 +130,36 @@ jobs:
         run: cargo test --manifest-path core/Cargo.toml --locked
       - name: It runs and reads this computer
         run: cargo run --manifest-path core/Cargo.toml --locked -- system
+
+  whatsapp:
+    # WhatsApp's helper (core/helpers/whatsapp, DECISIONS G20, G47): a Cargo workspace of its own, which the core
+    # starts and every release carries beside it. Here it is checked on each system it ships for.
+    name: WhatsApp helper (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, runner: ubuntu-24.04, tidy: true }
+          - { name: Windows, runner: windows-2025, tidy: false }
+          - { name: macOS, runner: macos-15, tidy: false }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core/helpers/whatsapp
+      - name: Formatting
+        if: matrix.tidy
+        run: cargo fmt --manifest-path core/helpers/whatsapp/Cargo.toml --all --check
+      - name: Lints
+        run: cargo clippy --manifest-path core/helpers/whatsapp/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --manifest-path core/helpers/whatsapp/Cargo.toml --locked
+      - name: It runs and says its version
+        run: cargo run --manifest-path core/helpers/whatsapp/Cargo.toml --locked -- --version
 
   desktop:
     # The desktop shell (apps/desktop, DECISIONS F): a Cargo workspace of its own, which links the system's

@@ -532,7 +532,13 @@ const COLUMNS: &str = "id, service, name, handle, me, state, created_at, send_re
 
 impl Linked {
     pub fn new(db: Arc<Db>, vault: Arc<Vault>, events: Arc<EventLog>, home: PathBuf) -> Self {
-        let helper = whatsapp::Way::Helper(whatsapp::helper_beside(std::env::current_exe().ok()));
+        let found = whatsapp::helper_beside(std::env::current_exe().ok());
+        // Said once in the log, so an install without it is plain (it travels beside the core: DECISIONS G47).
+        match &found {
+            Some(path) => tracing::info!("WhatsApp's helper: {}", path.display()),
+            None => tracing::info!("WhatsApp's helper is not beside this program: WhatsApp cannot be linked"),
+        }
+        let helper = whatsapp::Way::Helper(found);
         #[allow(unused_mut)]
         let mut me = Self {
             db,

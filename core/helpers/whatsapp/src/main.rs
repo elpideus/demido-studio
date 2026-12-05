@@ -253,6 +253,11 @@ async fn channels(client: &Client) {
 async fn main() {
     let _ = log::set_logger(&Log).map(|()| log::set_max_level(log::LevelFilter::Info));
     let args: Vec<String> = std::env::args().collect();
+    // Which build this is: the release's version, stamped as the core's is, so the two that travel together say so.
+    if args.iter().any(|a| a == "--version") {
+        println!("demido-whatsapp {}", option_env!("DEMIDO_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
+        return;
+    }
     let Some(store) = arg(&args, "--store") else {
         eprintln!("demido-whatsapp: give --store <file>");
         std::process::exit(2);

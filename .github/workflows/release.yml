@@ -13,10 +13,10 @@
 # The version comes from the tag, and the program is stamped with it. A tag that is not a version stops
 # the run with a message that says so.
 #
-# What a release holds: the core (server and command line) and the web UI, as one archive per platform;
-# and the desktop app (apps/desktop: the window and the tray, with the core and the web UI inside) as an
-# installer per platform: .deb, .rpm and .AppImage on Linux, a setup .exe on Windows, a .dmg on macOS
-# (DECISIONS F9). The builds are not signed: signing for Windows and macOS costs money, and that is the
+# What a release holds: the core (server and command line), WhatsApp's helper (core/helpers/whatsapp, a program of
+# its own that the core starts, DECISIONS G20 and G47) and the web UI, as one archive per platform; and the desktop
+# app (apps/desktop: the window and the tray, with the core, the helper and the web UI inside) as an installer per
+# platform: .deb, .rpm and .AppImage on Linux, a setup .exe on Windows, a .dmg on macOS (DECISIONS F9). The builds are not signed: signing for Windows and macOS costs money, and that is the
 # owner's decision.
 #
 # Actions are pinned to an exact commit (the version is in the comment beside it). Versions and runner
@@ -122,6 +122,7 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       PROGRAM: core/target/release/demido${{ startsWith(matrix.platform, 'windows') && '.exe' || '' }}
+      HELPER: core/helpers/whatsapp/target/release/demido-whatsapp${{ startsWith(matrix.platform, 'windows') && '.exe' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,7 +138,12 @@ jobs:
           DEMIDO_VERSION: ${{ needs.plan.outputs.version }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: cargo build --release --locked --manifest-path core/Cargo.toml
-      - name: It runs, says its version, and reads this computer
+      - name: WhatsApp's helper
+        env:
+          DEMIDO_VERSION: ${{ needs.plan.outputs.version }}
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: cargo build --release --locked --manifest-path core/helpers/whatsapp/Cargo.toml
+      - name: It runs, says its version, and reads this computer; so does the helper
         shell: bash
         run: |
           said=$("$PROGRAM" --version)
@@ -147,9 +153,15 @@ jobs:
             exit 1
           fi
           "$PROGRAM" system
+          said=$("$HELPER" --version)
+          echo "$said"
+          if [ "$said" != "demido-whatsapp $VERSION" ]; then
+            echo "::error::WhatsApp's helper says \"$said\". It should say \"demido-whatsapp $VERSION\"."
+            exit 1
+          fi
       - name: Package
         shell: bash
-        run: node scripts/package-release.mjs --version "$VERSION" --platform "${{ matrix.platform }}" --program "$PROGRAM" --ui ui-dist --out release
+        run: node scripts/package-release.mjs --version "$VERSION" --platform "${{ matrix.platform }}" --program "$PROGRAM" --helper "$HELPER" --ui ui-dist --out release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: demido-studio-${{ matrix.platform }}
@@ -179,12 +191,14 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          # The core just built goes inside, beside the window, as Tauri's "sidecar", named for its target.
+          # The core and WhatsApp's helper just built go inside, beside the window, as Tauri's "sidecars", named for
+          # their target; installed, they sit side by side, where the core looks for the helper.
           triple=$(rustc -vV | sed -n 's/^host: //p')
           ext=""
           case "$PLATFORM" in windows-*) ext=".exe" ;; esac
           mkdir -p apps/desktop/src-tauri/binaries
           cp "$PROGRAM" "apps/desktop/src-tauri/binaries/demido-$triple$ext"
+          cp "$HELPER" "apps/desktop/src-tauri/binaries/demido-whatsapp-$triple$ext"
           # The web UI goes inside as a resource (tauri.bundle.json: apps/web/dist becomes ui/).
           rm -rf apps/web/dist
           cp -r ui-dist apps/web/dist
