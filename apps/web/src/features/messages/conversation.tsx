@@ -12,7 +12,7 @@
    blocks someone. What others write is shown as data, and links in it open in the person's own browser. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Archive, ArchiveRestore, ArrowDown, BarChart3, BellOff, Ban, Check, CheckCheck, ChevronDown, Clock, Copy, Download, Eye, UserCog, Users, FileText, Forward, Hash, ImageIcon, Info, MessageSquarePlus, MessagesSquare,
+  Archive, ArchiveRestore, ArrowDown, BarChart3, BellOff, Ban, Check, CheckCheck, ChevronDown, Clock, Copy, Download, Eye, UserCog, Users, Volume2, FileText, Forward, Hash, ImageIcon, Info, MessageSquarePlus, MessagesSquare,
   Mic, Paperclip, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Star, StarOff, Trash2, X,
 } from 'lucide-react'
 import { useNavigate } from 'react-router'
@@ -36,7 +36,7 @@ import type { LinkedAccount } from './linked'
 export type { Media } from './carried'
 interface Button_ { text: string; kind: string; url?: string; data?: string; copy?: string }
 interface Extra { entities?: Entity[]; buttons?: Button_[][]; keyboard?: { rows?: { text: string }[][]; hide?: boolean; placeholder?: string }; link?: Link; album?: string; service?: boolean; views?: number; post?: boolean; author?: string; mentions?: string[] }
-export interface Chat { account: string; id: string; name: string; kind: 'direct' | 'group' | 'channel'; place: string | null; last_at: number | null; last_text: string; unread: number; pinned: boolean; archived: boolean; muted_until: number; about: string | null; members: { id: string; name?: string | null; admin?: boolean }[] | null; marked: boolean; extra: { bot?: boolean; contact?: boolean; own?: boolean; blocked?: boolean; username?: string | null } | null }
+export interface Chat { account: string; id: string; name: string; kind: 'direct' | 'group' | 'channel' | 'voice'; place: string | null; last_at: number | null; last_text: string; unread: number; pinned: boolean; archived: boolean; muted_until: number; about: string | null; members: { id: string; name?: string | null; admin?: boolean }[] | null; marked: boolean; extra: { bot?: boolean; contact?: boolean; own?: boolean; blocked?: boolean; username?: string | null } | null }
 export interface Line { chat: string; id: string; from_id: string; from_name: string; mine: boolean; text: string; at: number; media: Media | null; file: boolean; quote: { id: string; from_id?: string | null; text?: string } | null; reactions: { from_id: string; from_name?: string; mine?: boolean; emoji: string }[]; edited: boolean; deleted: boolean; forwarded: boolean; state: string | null; extra: Extra | null; starred: boolean; pinned: boolean }
 interface Folder { id: number; title: string; emoji?: string | null; include: string[]; pinned: string[]; exclude: string[]; contacts?: boolean; non_contacts?: boolean; groups?: boolean; channels?: boolean; bots?: boolean; exclude_muted?: boolean; exclude_read?: boolean; exclude_archived?: boolean }
 interface Presence { online: boolean; last_seen: number | null }
@@ -705,10 +705,10 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                   <li key={c.id}>
                     <ContextMenu items={full ? menuFor(c) : null}>
                       <button type="button" className="d-row" aria-current={c.id === open} onClick={() => openChat(c.id)}>
-                        <span className="d-row__lead">{c.kind === 'channel' && discord ? <Icon icon={Hash} /> : <Picture account={account.id} who={c.id} name={nameOf(c)} group={c.kind !== 'direct'} version={pictures} />}</span>
+                        <span className="d-row__lead">{c.kind === 'voice' ? <Icon icon={Volume2} /> : c.kind === 'channel' && discord ? <Icon icon={Hash} /> : <Picture account={account.id} who={c.id} name={nameOf(c)} group={c.kind !== 'direct'} version={pictures} />}</span>
                         <span className="d-row__text">
                           <span className="d-row__title" style={{ fontWeight: c.unread || c.marked ? 'var(--d-font-weight-semibold)' : undefined }}>{nameOf(c)}</span>
-                          <span className="d-row__sub" data-typing={typingIn(c.id) ? '' : undefined}>{typingIn(c.id) ?? (draft ? <><span className="wa__draft">Draft:</span> {draft}</> : c.last_text)}</span>
+                          <span className="d-row__sub" data-typing={typingIn(c.id) ? '' : undefined}>{typingIn(c.id) ?? (draft ? <><span className="wa__draft">Draft:</span> {draft}</> : c.kind === 'voice' && c.members?.length ? `In it now: ${c.members.map((m) => m.name ?? m.id).join(', ')}` : c.last_text)}</span>
                         </span>
                         <span className="d-row__meta wa__meta-list">
                           <span data-unread={c.unread || c.marked ? '' : undefined}>{listTime(c.last_at)}</span>

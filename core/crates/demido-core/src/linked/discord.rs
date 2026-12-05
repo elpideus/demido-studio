@@ -433,14 +433,39 @@ pub(crate) fn chats_of(ready: &Value) -> Vec<NewChat> {
     }
     for g in ready["guilds"].as_array().into_iter().flatten() {
         let place = g["name"].as_str().or_else(|| g.pointer("/properties/name").and_then(Value::as_str)).unwrap_or("A server").to_string();
-        let mut channels: Vec<&Value> = g["channels"].as_array().into_iter().flatten().filter(|c| matches!(c["type"].as_u64(), Some(0 | 5))).collect();
-        channels.sort_by_key(|c| c["position"].as_i64().unwrap_or(0));
+        // Text and announcement channels; voice and stage channels too (G37), with who is in each now. Their own
+        // chat is a channel's like any other.
+        let mut channels: Vec<&Value> = g["channels"].as_array().into_iter().flatten().filter(|c| matches!(c["type"].as_u64(), Some(0 | 5 | 2 | 13))).collect();
+        channels.sort_by_key(|c| (matches!(c["type"].as_u64(), Some(2 | 13)), c["position"].as_i64().unwrap_or(0)));
+        let in_voice = voice_of(g, &users);
         for c in channels {
             let Some(id) = c["id"].as_str() else { continue };
-            out.push(NewChat { id: id.into(), name: format!("#{}", c["name"].as_str().unwrap_or("channel")), kind: "channel".into(), place: Some(place.clone()), ..NewChat::default() });
+            let name = c["name"].as_str().unwrap_or("channel");
+            if matches!(c["type"].as_u64(), Some(2 | 13)) {
+                let here: Vec<Value> = in_voice.iter().filter(|(_, (channel, _))| channel == id).map(|(who, (_, name))| json!({ "id": who, "name": name })).collect();
+                out.push(NewChat { id: id.into(), name: name.into(), kind: "voice".into(), place: Some(place.clone()), members: Some(json!(here)), ..NewChat::default() });
+            } else {
+                out.push(NewChat { id: id.into(), name: format!("#{name}"), kind: "channel".into(), place: Some(place.clone()), ..NewChat::default() });
+            }
         }
     }
     out
+}
+
+/// Who is in a server's voice channels now, as READY gives it: each person's channel and name.
+fn voice_of(guild: &Value, users: &HashMap<&str, String>) -> HashMap<String, (String, String)> {
+    let members: HashMap<&str, String> = guild["members"].as_array().into_iter().flatten().filter_map(|m| Some((m["user"]["id"].as_str()?, name_of(&m["user"])))).collect();
+    guild["voice_states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            let (who, channel) = (v["user_id"].as_str()?, v["channel_id"].as_str()?);
+            let name =
+                v["member"]["user"].as_object().map(|_| name_of(&v["member"]["user"])).or_else(|| members.get(who).cloned()).or_else(|| users.get(who).cloned()).unwrap_or_else(|| who.to_string());
+            Some((who.to_string(), (channel.to_string(), name)))
+        })
+        .collect()
 }
 
 /// The person's account on Discord: what the Gateway tells, kept, and the window's orders, done by REST beside it
@@ -505,6 +530,8 @@ async fn listen(gateway: String, client: Client, token: String, me: String, to: 
     let mut beat = tokio::time::interval(every);
     beat.tick().await;
     let mut last_seq = Value::Null;
+    // Who is in which voice channel, and their names: the channels' people are told again when someone comes or goes.
+    let mut in_voice: HashMap<String, (String, String)> = HashMap::new();
     loop {
         tokio::select! {
             _ = beat.tick() => {
@@ -528,7 +555,30 @@ async fn listen(gateway: String, client: Client, token: String, me: String, to: 
                 let d = &e["d"];
                 let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
                 let heard: Vec<Heard> = match (e["op"].as_u64(), e["t"].as_str()) {
-                    (Some(0), Some("READY")) => vec![Heard::Chats(chats_of(d))],
+                    (Some(0), Some("READY")) => {
+                        let users: HashMap<&str, String> = d["users"].as_array().into_iter().flatten().filter_map(|u| Some((u["id"].as_str()?, name_of(u)))).collect();
+                        in_voice = d["guilds"].as_array().into_iter().flatten().flat_map(|g| voice_of(g, &users)).collect();
+                        vec![Heard::Chats(chats_of(d))]
+                    }
+                    (Some(0), Some("VOICE_STATE_UPDATE")) if d["guild_id"].is_string() => {
+                        let who = s("user_id");
+                        let before = in_voice.get(&who).map(|(c, _)| c.clone());
+                        let name = d["member"]["user"].as_object().map(|_| name_of(&d["member"]["user"])).or_else(|| in_voice.get(&who).map(|(_, n)| n.clone())).unwrap_or_else(|| who.clone());
+                        match d["channel_id"].as_str() {
+                            Some(channel) => { in_voice.insert(who, (channel.to_string(), name)); }
+                            None => { in_voice.remove(&who); }
+                        }
+                        let after = d["channel_id"].as_str().map(str::to_string);
+                        let changed: Vec<String> = [before, after].into_iter().flatten().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                        let chats = changed
+                            .into_iter()
+                            .map(|channel| {
+                                let here: Vec<Value> = in_voice.iter().filter(|(_, (c, _))| *c == channel).map(|(who, (_, name))| json!({ "id": who, "name": name })).collect();
+                                NewChat { id: channel, kind: "voice".into(), members: Some(json!(here)), ..NewChat::default() }
+                            })
+                            .collect();
+                        vec![Heard::Chats(chats)]
+                    }
                     (Some(0), Some("MESSAGE_CREATE")) => {
                         let line = line_of(d, &me);
                         // A new direct message from someone not in the list yet: named after them.
