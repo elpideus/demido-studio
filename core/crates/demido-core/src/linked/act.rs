@@ -33,7 +33,20 @@ impl Linked {
     /// and the tiny one the message carries is served meanwhile, never an error; the window is told when the real
     /// one has come (`linked.thumb`, DECISIONS G33).
     pub async fn thumb(self: &Arc<Self>, id: &str, chat: &str, msg: &str) -> Result<Option<Thumb>> {
-        if self.full_service(id)? != "telegram" {
+        let service = self.any_service(id)?;
+        // Discord's is made by its own proxy and comes at once; it is kept as Telegram's is (G36).
+        if service == "discord" {
+            let line = self.one(id, chat, msg)?;
+            if line.media.as_ref().and_then(|m| m["preview"].as_str()) != Some("discord") {
+                return Ok(None);
+            }
+            let path = self.folder(id).join("thumbs").join(format!("{}-{}.jpg", super::more::safe(chat), super::more::safe(msg)));
+            if !path.is_file() {
+                self.ask(id, json!({ "do": "thumb", "raw": line.raw, "path": path }), Duration::from_secs(30)).await?;
+            }
+            return Ok(Some(Thumb::Kept(path)));
+        }
+        if service != "telegram" {
             return Ok(None);
         }
         let line = self.one(id, chat, msg)?;
@@ -122,7 +135,7 @@ impl Linked {
 
     /// Pins a message in its chat for everyone, or unpins it.
     pub async fn pin(&self, id: &str, chat: &str, msg: &str, pinned: bool) -> Result<()> {
-        self.full_service(id)?;
+        self.any_service(id)?;
         let line = self.one(id, chat, msg)?;
         self.ask(id, json!({ "do": "pin", "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "pinned": pinned }), Duration::from_secs(30)).await?;
         self.heard(id, Heard::Pinned { chat: chat.into(), ids: vec![msg.into()], pinned })
@@ -130,7 +143,8 @@ impl Linked {
 
     /// A chat's pinned messages, the newest first: Telegram's asked for, WhatsApp's as they came.
     pub async fn pinned(&self, id: &str, chat: &str) -> Result<Vec<Line>> {
-        if self.full_service(id)? == "telegram" {
+        // Telegram and Discord are asked; WhatsApp's are as they came.
+        if self.any_service(id)? != "whatsapp" {
             let answer = self.ask(id, json!({ "do": "pinned", "chat": chat }), Duration::from_secs(30)).await?;
             let ids: Vec<String> = answer["lines"].as_array().into_iter().flatten().filter_map(|l| l["id"].as_str().map(str::to_string)).collect();
             for l in answer["lines"].as_array().into_iter().flatten() {

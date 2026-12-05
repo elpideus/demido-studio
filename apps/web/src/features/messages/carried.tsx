@@ -284,7 +284,8 @@ export function Carried({ line, account, service, onOpen, onVote }: { line: Carr
   const src = fileUrl(account, line.chat, line.id)
   const tiny = tinyUrl(m.thumb)
   // Telegram's bubble-sized picture is fetched apart; WhatsApp's thumbnail is in the message.
-  const shown = service === 'telegram' && m.preview ? thumbUrl(account, line.chat, line.id) : undefined
+  // Telegram's and Discord's smaller ones are fetched by the core (Discord's from its own proxy, G36).
+  const shown = (service === 'telegram' || service === 'discord') && m.preview ? thumbUrl(account, line.chat, line.id) : undefined
   const ratio = m.width && m.height ? `${m.width} / ${m.height}` : undefined
   switch (m.kind) {
     case 'image':
@@ -344,7 +345,7 @@ export function Album({ lines, account, service, onOpen }: { lines: Carrier[]; a
       {shown.map((l, i) => {
         const m = l.media!
         const src = fileUrl(account, l.chat, l.id)
-        const pic = service === 'telegram' && m.preview ? thumbUrl(account, l.chat, l.id) : m.kind === 'image' && service !== 'telegram' ? src : tinyUrl(m.thumb)
+        const pic = (service === 'telegram' || service === 'discord') && m.preview ? thumbUrl(account, l.chat, l.id) : m.kind === 'image' && service !== 'telegram' ? src : tinyUrl(m.thumb)
         return (
           <button key={l.id} type="button" style={{ backgroundImage: m.thumb ? `url(${tinyUrl(m.thumb)})` : undefined }} onClick={() => onOpen(src, m.kind === 'image' ? 'image' : 'video')}>
             {pic && <img src={pic} alt="" loading="lazy" />}

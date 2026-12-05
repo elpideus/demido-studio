@@ -157,17 +157,18 @@ function Details({ account, service, chat, lines, version, presence, onClose, on
           {presence && <span className="d-type-caption d-text-tertiary">{presence}</span>}
         </div>
         {(info?.about ?? chat.about) && <p className="wa__details-about" style={{ whiteSpace: 'pre-wrap' }}><Words text={(info?.about ?? chat.about) as string} service="plain" /></p>}
-        <div className="wa__details-actions">
+        {/* Muting, pinning and archiving a chat, its group, clearing, blocking: WhatsApp's and Telegram's (G36). */}
+        {service !== 'discord' && <div className="wa__details-actions">
           <Button size="sm" variant="ghost" onClick={() => onSet({ muted: !muted })}><Icon icon={BellOff} size="sm" />{muted ? 'Unmute' : 'Mute'}</Button>
           <Button size="sm" variant="ghost" onClick={() => onSet({ pinned: !chat.pinned })}><Icon icon={chat.pinned ? PinOff : Pin} size="sm" />{chat.pinned ? 'Unpin' : 'Pin'}</Button>
           <Button size="sm" variant="ghost" onClick={() => onSet({ archived: !chat.archived })}><Icon icon={chat.archived ? ArchiveRestore : Archive} size="sm" />{chat.archived ? 'Unarchive' : 'Archive'}</Button>
-        </div>
-        {chat.kind === 'group' && <GroupManage account={account} chat={chat.id} name={chat.name} about={info?.about ?? chat.about} members={info?.members ?? chat.members ?? []} onChanged={() => setAgain((v) => v + 1)} onLeft={onLeft} />}
+        </div>}
+        {chat.kind === 'group' && service !== 'discord' && <GroupManage account={account} chat={chat.id} name={chat.name} about={info?.about ?? chat.about} members={info?.members ?? chat.members ?? []} onChanged={() => setAgain((v) => v + 1)} onLeft={onLeft} />}
         <div className="wa__tabs" role="tablist">
           {(['media', 'docs', 'links'] as const).map((t) => <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{t === 'media' ? `Media ${media.length}` : t === 'docs' ? `Docs ${docs.length}` : `Links ${links.length}`}</button>)}
         </div>
         {tab === 'media' && <div className="wa__grid">{media.map((l) => {
-          const pic = service === 'telegram' && l.media!.preview ? thumbUrl(account, l.chat, l.id) : l.media!.kind === 'image' ? fileUrl(account, l.chat, l.id) : l.media!.thumb ? `data:image/jpeg;base64,${l.media!.thumb}` : null
+          const pic = (service === 'telegram' || service === 'discord') && l.media!.preview ? thumbUrl(account, l.chat, l.id) : l.media!.kind === 'image' ? fileUrl(account, l.chat, l.id) : l.media!.thumb ? `data:image/jpeg;base64,${l.media!.thumb}` : null
           return <button key={l.id} type="button" onClick={() => onOpen(fileUrl(account, l.chat, l.id), l.media!.kind === 'image' ? 'image' : 'video')}>{pic ? <img src={pic} alt="" loading="lazy" /> : <span className="wa__grid-video"><Icon icon={Play} /></span>}</button>
         })}{!media.length && <p className="app-empty">No photos or videos here.</p>}</div>}
         {tab === 'docs' && <div className="app-stack">{docs.map((l) => <Carried key={l.id} line={l} account={account} service={service} onOpen={onOpen} />)}{!docs.length && <p className="app-empty">No documents here.</p>}</div>}
@@ -187,11 +188,11 @@ function Details({ account, service, chat, lines, version, presence, onClose, on
             </ul>
           </>
         )}
-        <div className="wa__details-danger">
+        {service !== 'discord' && <div className="wa__details-danger">
           {!(service === 'telegram' && chat.id.startsWith('-100')) && <Button size="sm" variant="ghost" onClick={() => onAsk('clear')}><Icon icon={Trash2} size="sm" />Clear chat</Button>}
           {chat.kind === 'direct' && !chat.extra?.own && <Button size="sm" variant="ghost" onClick={() => onAsk(blocked ? 'unblock' : 'block')}><Icon icon={Ban} size="sm" />{blocked ? 'Unblock' : 'Block'} {nameOf(chat)}</Button>}
           {!(service === 'telegram' && chat.id.startsWith('-100')) && <Button size="sm" variant="ghost" onClick={() => onAsk('delete')}><Icon icon={Trash2} size="sm" />Delete chat</Button>}
-        </div>
+        </div>}
       </div>
     </aside>
   )
@@ -213,6 +214,9 @@ function inFolder(f: Folder, c: Chat) {
 
 /** The chats and the open one, as the service lays them out. */
 export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc: Service; onRemove: () => void }) {
+  // WhatsApp and Telegram do everything here; Discord (G36) carries files and voice, replies, reactions, edits,
+  // deletions, pins, typing and older messages too, but has no stories, polls, stickers to send, stars,
+  // forwarding, scheduling, chat folders or profile settings here.
   const full = svc.id !== 'discord'
   const discord = svc.id === 'discord'
   const telegram = svc.id === 'telegram'
@@ -322,9 +326,9 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     })
     markRead(open)
     if (c?.marked) void coreSend('PATCH', chatBase(open), { marked: false }).catch(() => {})
-    if (full) {
-      readPinned(open)
-      void readScheduled(open)
+    readPinned(open)
+    if (full) void readScheduled(open)
+    {
       if (c?.kind === 'direct') void coreGet<Presence | null>(`${base(account.id)}/presence/${encodeURIComponent(open)}`).then(setPresence, () => {})
     }
     const offs = [
@@ -357,7 +361,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   useEffect(() => { if (atBottom.current) thread.current?.scrollTo({ top: thread.current.scrollHeight }) }, [lines.length, open])
 
   useEffect(() => {
-    if (!q.trim() || !full) { setFound(null); return }
+    if (!q.trim()) { setFound(null); return }
     const t = window.setTimeout(() => void coreGet<Line[]>(`${base(account.id)}/search?q=${encodeURIComponent(q.trim())}`).then(setFound, () => setFound([])), 300)
     return () => window.clearTimeout(t)
   }, [q])
@@ -386,12 +390,12 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
         setLines((l) => [...got.filter((g) => !l.some((x) => x.id === g.id)), ...l])
         requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - before })
         setOlder('idle')
-      } else setOlder(full ? 'asked' : 'none')
+      } else setOlder('asked')
     } catch { setOlder('idle') }
   }
 
   const tellTyping = (state: 'typing' | 'recording' | 'paused') => {
-    if (!full || !open) return
+    if (!open) return
     if (state === 'typing' && Date.now() - lastTyping.current < 4000) return
     lastTyping.current = state === 'typing' ? Date.now() : 0
     void coreSend('POST', `${chatBase(open)}/typing`, { state }).catch(() => {})
@@ -542,16 +546,16 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
       : { label: 'Mark as unread', lead: <Icon icon={CheckCheck} size="sm" />, onSelect: () => setChat(c, { marked: true }) },
   ]
   const lineMenu = (l: Line): MenuEntry[] => l.extra?.service ? [] : [
-    ...(full && !l.deleted ? [{ label: 'Reply', lead: <Icon icon={Reply} size="sm" />, onSelect: () => { setReplyTo(l); setEditing(null) } }] : []),
+    ...(!l.deleted ? [{ label: 'Reply', lead: <Icon icon={Reply} size="sm" />, onSelect: () => { setReplyTo(l); setEditing(null) } }] : []),
     ...(full && !l.deleted ? [{ label: 'Forward…', lead: <Icon icon={Forward} size="sm" />, onSelect: () => setForwarding(l) }] : []),
     ...(l.text ? [{ label: 'Copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(l.text).then(() => toast('Copied.')) }] : []),
-    ...(full && !l.deleted ? [{ label: l.pinned ? 'Unpin' : 'Pin', lead: <Icon icon={l.pinned ? PinOff : Pin} size="sm" />, onSelect: () => pin(l) }] : []),
+    ...(!l.deleted ? [{ label: l.pinned ? 'Unpin' : 'Pin', lead: <Icon icon={l.pinned ? PinOff : Pin} size="sm" />, onSelect: () => pin(l) }] : []),
     ...(full && !l.deleted ? [{ label: telegram ? 'Save to Saved Messages' : l.starred ? 'Unstar' : 'Star', lead: <Icon icon={l.starred ? StarOff : Star} size="sm" />, onSelect: () => star(l) }] : []),
-    ...(full && l.media && !['location', 'contact', 'poll'].includes(l.media.kind) ? [{ label: 'Save', lead: <Icon icon={Download} size="sm" />, onSelect: () => window.open(fileUrl(account.id, l.chat, l.id, true), '_blank', 'noopener') }] : []),
-    ...(full && l.mine && !l.deleted && !l.media && Date.now() - l.at < (telegram ? 48 * 3600_000 : 15 * 60_000) ? [{ label: 'Edit', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => { setEditing(l); setReplyTo(null); setText(l.text) } }] : []),
-    ...(full ? [{ kind: 'sep' as const }] : []),
+    ...(l.media && !['location', 'contact', 'poll'].includes(l.media.kind) ? [{ label: 'Save', lead: <Icon icon={Download} size="sm" />, onSelect: () => window.open(fileUrl(account.id, l.chat, l.id, true), '_blank', 'noopener') }] : []),
+    ...(l.mine && !l.deleted && !l.media && (discord || Date.now() - l.at < (telegram ? 48 * 3600_000 : 15 * 60_000)) ? [{ label: 'Edit', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => { setEditing(l); setReplyTo(null); setText(l.text) } }] : []),
+    { kind: 'sep' as const },
     ...(full && !(telegram && l.chat.startsWith('-100')) ? [{ label: 'Delete for me', lead: <Icon icon={Trash2} size="sm" />, onSelect: () => forget(l) }] : []),
-    ...(full && l.mine && !l.deleted ? [{ label: 'Delete for everyone…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setDeleting(l) }] : []),
+    ...(l.mine && !l.deleted ? [{ label: 'Delete for everyone…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setDeleting(l) }] : []),
   ]
 
   /* the conversation, day by day; photos and videos sent together as an album */
@@ -600,7 +604,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
               )}
               {l.deleted ? <p className="wa__deleted">{l.mine ? 'You deleted this message.' : 'This message was deleted.'}</p> : (
                 <>
-                  {album.length ? <Album lines={album as Carrier[]} account={account.id} service={svc.id} onOpen={(src, kind) => setViewing({ src, kind })} /> : full ? <Carried line={l} account={account.id} service={svc.id} onOpen={(src, kind) => setViewing({ src, kind })} onVote={vote(l)} /> : null}
+                  {album.length ? <Album lines={album as Carrier[]} account={account.id} service={svc.id} onOpen={(src, kind) => setViewing({ src, kind })} /> : <Carried line={l} account={account.id} service={svc.id} onOpen={(src, kind) => setViewing({ src, kind })} onVote={vote(l)} />}
                   {/^\[(a picture|a video|a voice message|a file|a sticker|a picture or a file)\]$/.test(l.text) && !l.media
                     ? <p className="wa__deleted">{l.text.slice(1, -1).replace(/^a /, 'A ')}, kept before Demido kept files: open it on your phone.</p>
                     : caption?.text && <p className="wa__text"><Words text={caption.text} entities={caption.extra?.entities} mentions={caption.extra?.mentions} nameFor={nameFor} service={svc.id} /></p>}
@@ -614,7 +618,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 {extra.author && `${extra.author} · `}
                 {last.edited && !last.deleted && 'Edited · '}{clock(last.at)}{last.mine && <Ticks state={last.state} />}
               </span>
-              {full && !l.deleted && (
+              {!l.deleted && (
                 <span className="wa__actions">
                   <ReactionButton align={l.mine ? 'end' : 'start'} trigger={<Icon icon={Smile} size="sm" />} chosen={l.reactions.find((r) => r.mine)?.emoji} onPick={(e) => react(l, e)} />
                   <button type="button" className="wa__action" aria-label="Reply" onClick={() => { setReplyTo(l); setEditing(null) }}><Icon icon={Reply} size="sm" /></button>
@@ -664,13 +668,13 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
           <Menu align="end" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="More"><Icon icon={ChevronDown} size="sm" /></Button>} items={[
             ...(full ? [{ label: 'Profile and privacy…', lead: <Icon icon={UserCog} size="sm" />, onSelect: () => setProfileOpen(true) }] : []),
             ...(full ? [{ label: 'Starred messages', lead: <Icon icon={Star} size="sm" />, onSelect: () => void coreGet<Line[]>(`${base(account.id)}/starred`).then(setStarredView, failed('Not read.')) }] : []),
-            ...(full ? [{ label: <span className="app-row" style={{ gap: 'var(--d-space-8)' }}><Switch label="Send read receipts" checked={account.send_read} onChange={() => {}} />Send read receipts</span>, onSelect: () => void coreSend('PATCH', base(account.id), { send_read: !account.send_read }).then(() => toast(account.send_read ? 'Opening a chat no longer tells people you read it.' : `Opening a chat tells people you read it, as ${svc.name} does.`)) }] : []),
+            { label: <span className="app-row" style={{ gap: 'var(--d-space-8)' }}><Switch label="Send read receipts" checked={account.send_read} onChange={() => {}} />Send read receipts</span>, onSelect: () => void coreSend('PATCH', base(account.id), { send_read: !account.send_read }).then(() => toast(account.send_read ? 'Opening a chat no longer tells people you read it.' : `Opening a chat tells people you read it, as ${svc.name} does.`)) },
             { label: 'Set every chat as read in Demido', lead: <Icon icon={CheckCheck} size="sm" />, onSelect: () => void coreSend('POST', `${base(account.id)}/read`).then(() => readChats()) },
             { kind: 'sep' },
             { label: 'Remove the account…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: onRemove },
           ]} />
         </div>
-        <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" type="search" placeholder={full ? 'Search chats and messages' : 'Search chats'} aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+        <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" type="search" placeholder="Search chats and messages" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} /></label>
         {full && !starredView && (
           <div className="wa__filters" role="tablist" aria-label="Show">
             {[{ id: 'all', label: 'All' }, { id: 'unread', label: 'Unread' }, { id: 'groups', label: 'Groups' }, ...folders.map((f) => ({ id: `f:${f.id}`, label: `${f.emoji ? `${f.emoji} ` : ''}${f.title}` }))].map((f) => (
@@ -701,7 +705,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                   <li key={c.id}>
                     <ContextMenu items={full ? menuFor(c) : null}>
                       <button type="button" className="d-row" aria-current={c.id === open} onClick={() => openChat(c.id)}>
-                        <span className="d-row__lead">{c.kind === 'channel' && discord ? <Icon icon={Hash} /> : full ? <Picture account={account.id} who={c.id} name={nameOf(c)} group={c.kind !== 'direct'} version={pictures} /> : <Avatar name={nameOf(c)} group={c.kind === 'group'} />}</span>
+                        <span className="d-row__lead">{c.kind === 'channel' && discord ? <Icon icon={Hash} /> : <Picture account={account.id} who={c.id} name={nameOf(c)} group={c.kind !== 'direct'} version={pictures} />}</span>
                         <span className="d-row__text">
                           <span className="d-row__title" style={{ fontWeight: c.unread || c.marked ? 'var(--d-font-weight-semibold)' : undefined }}>{nameOf(c)}</span>
                           <span className="d-row__sub" data-typing={typingIn(c.id) ? '' : undefined}>{typingIn(c.id) ?? (draft ? <><span className="wa__draft">Draft:</span> {draft}</> : c.last_text)}</span>
@@ -732,14 +736,14 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
             </>
           )}
         </div>
-        <p className="app-side__foot">{account.handle} · {account.running ? 'connected' : 'not connected'}{full ? (account.send_read ? ' · read receipts on' : ' · read receipts off') : ''}</p>
+        <p className="app-side__foot">{account.handle} · {account.running ? 'connected' : 'not connected'}{account.send_read ? ' · read receipts on' : ' · read receipts off'}</p>
       </aside>
-      <section className="chat" aria-label="Conversation" onDragOver={(e) => full && e.preventDefault()} onDrop={(e) => { if (!full) return; e.preventDefault(); void attach(e.dataTransfer.files) }}>
+      <section className="chat" aria-label="Conversation" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void attach(e.dataTransfer.files) }}>
         {chat ? (
           <>
             <header className="chat__head">
-              <button type="button" className="msgs__title" onClick={() => full && setDetails(!details)}>
-                {full && <Picture account={account.id} who={chat.id} name={nameOf(chat)} group={chat.kind !== 'direct'} version={pictures} />}
+              <button type="button" className="msgs__title" onClick={() => setDetails(!details)}>
+                {(!discord || chat.kind !== 'channel') && <Picture account={account.id} who={chat.id} name={nameOf(chat)} group={chat.kind !== 'direct'} version={pictures} />}
                 <span className="msgs__title-text"><span className="chat__title">{nameOf(chat)}</span>
                   <span className="d-type-caption d-text-tertiary" data-typing={typingIn(chat.id) ? '' : undefined} data-online={presence?.online && !typingIn(chat.id) ? '' : undefined}>{head}</span>
                 </span>
@@ -753,9 +757,9 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 { label: 'Answer it for me', onSelect: () => void askDemido('Answer the newest messages in this chat for me, as I would, and mark the chat read.') },
               ]} />
               {full && scheduled.some((x) => x.state === 'waiting') && <Tip label="Scheduled messages" side="bottom"><Button size="sm" variant="ghost" onClick={() => setScheduledOpen(true)}><Icon icon={Clock} size="sm" />{scheduled.filter((x) => x.state === 'waiting').length}</Button></Tip>}
-              {full && <Tip label="Search in this chat" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={finding !== null} aria-label="Search in this chat" onClick={() => setFinding(finding === null ? '' : null)}><Icon icon={Search} size="sm" /></Button></Tip>}
+              <Tip label="Search in this chat" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={finding !== null} aria-label="Search in this chat" onClick={() => setFinding(finding === null ? '' : null)}><Icon icon={Search} size="sm" /></Button></Tip>
               <Tip label={`Ask ${svc.name} for the newest`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void readLines(chat.id, true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
-              {full && <Tip label="Details" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={details} aria-label="Details" onClick={() => setDetails(!details)}><Icon icon={Info} size="sm" /></Button></Tip>}
+              <Tip label="Details" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={details} aria-label="Details" onClick={() => setDetails(!details)}><Icon icon={Info} size="sm" /></Button></Tip>
             </header>
             {finding !== null && (
               <div className="wa__find">
@@ -831,23 +835,23 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 <form className="d-composer chat__composer" onSubmit={(e) => { e.preventDefault(); void send() }}>
                   <textarea className="d-composer__input" rows={1} maxLength={svc.id === 'discord' ? 2000 : telegram ? 4096 : 65536} placeholder={pending.length ? 'Add a caption' : keyboard?.placeholder ?? `Write to ${nameOf(chat)}, as yourself`} aria-label="Message" value={text}
                     onChange={(e) => { setText(e.target.value); if (e.target.value) tellTyping('typing') }}
-                    onPaste={(e) => { if (full && e.clipboardData.files.length) { e.preventDefault(); void attach(e.clipboardData.files) } }}
+                    onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void attach(e.clipboardData.files) } }}
                     onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } if (e.key === 'Escape') { setReplyTo(null); if (editing) { setEditing(null); setText('') } } }} />
                   <div className="d-composer__bar">
-                    {full && (
+                    {(
                       <>
                         <EmojiButton trigger={<Icon icon={Smile} />} onPick={(e) => setText((t) => t + e)} />
-                        <StickerButton account={account.id} service={svc.id} onPick={(c) => void sendChosen(c)} />
+                        {full && <StickerButton account={account.id} service={svc.id} onPick={(c) => void sendChosen(c)} />}
                         <input ref={files} type="file" multiple hidden onChange={(e) => void attach(e.target.files)} />
                         <Menu side="top" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Attach"><Icon icon={Paperclip} /></Button>} items={[
                           { label: 'Photos and videos', lead: <Icon icon={ImageIcon} size="sm" />, onSelect: () => { if (files.current) { files.current.accept = 'image/*,video/*'; files.current.click() } } },
                           { label: 'Document', lead: <Icon icon={FileText} size="sm" />, onSelect: () => { if (files.current) { files.current.accept = ''; files.current.click() } } },
-                          { label: 'Poll', lead: <Icon icon={BarChart3} size="sm" />, onSelect: () => setPolling(true) },
+                          ...(full ? [{ label: 'Poll', lead: <Icon icon={BarChart3} size="sm" />, onSelect: () => setPolling(true) }] : []),
                         ]} />
                       </>
                     )}
                     <span className="d-composer__spacer" />
-                    {full && !text.trim() && !editing && !pending.length ? (
+                    {!text.trim() && !editing && !pending.length ? (
                       <Tip label="Record a voice message"><Button variant="primary" size="sm" iconOnly aria-label="Record a voice message" onClick={() => void recorder.start().then(() => tellTyping('recording'), (e: Error) => toast(`The microphone could not be used. ${e.message}`, undefined, 'task-failed'))}><Icon icon={Mic} /></Button></Tip>
                     ) : (
                       <span className="app-row" style={{ gap: 2 }}>
@@ -865,7 +869,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
           </>
         ) : <Empty icon={MessagesSquare} title="No chat open" text="Pick one in the list." />}
       </section>
-      {details && chat && full && <Details account={account.id} service={svc.id} chat={chat} lines={lines} version={pictures} presence={seenAt(presence)} onClose={() => setDetails(false)} onOpen={(src, kind) => setViewing({ src, kind })} onSet={(c) => setChat(chat, c)} onAsk={setAsking} onLeft={() => { setDetails(false); void readChats() }} />}
+      {details && chat && <Details account={account.id} service={svc.id} chat={chat} lines={lines} version={pictures} presence={seenAt(presence)} onClose={() => setDetails(false)} onOpen={(src, kind) => setViewing({ src, kind })} onSet={(c) => setChat(chat, c)} onAsk={setAsking} onLeft={() => { setDetails(false); void readChats() }} />}
       {viewing && <Lightbox src={viewing.src} kind={viewing.kind} onClose={() => setViewing(null)} />}
       {deleting && <Dialog open onOpenChange={(o) => !o && setDeleting(null)} title="Delete for everyone?" text="It is taken out of the chat on every phone. Those who saw it may remember it."
         actions={<><Button onClick={() => setDeleting(null)}>Keep it</Button><Button variant="danger" onClick={() => void remove(deleting)}>Delete for everyone</Button></>} />}

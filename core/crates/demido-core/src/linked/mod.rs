@@ -1210,41 +1210,19 @@ impl Linked {
     async fn run(self: &Arc<Self>, id: &str, inbox: &mut mpsc::Receiver<Order>, phone: Option<String>) -> Result<()> {
         let (account, me) = self.with_me(id)?;
         let (tx, mut rx) = mpsc::channel::<Heard>(256);
-        let listening = match account.service.as_str() {
-            "discord" => tokio::spawn(discord::listen(self.discord_gateway.clone(), self.secret(id)?, me, tx)),
-            "telegram" | "whatsapp" => {
-                let (to, from_window) = mpsc::channel::<Order>(16);
-                let task = if account.service == "telegram" {
-                    tokio::spawn(self.telegram.clone().run(self.secret(id)?, me, tx, from_window))
-                } else {
-                    tokio::spawn(self.whatsapp.clone().run(self.folder(id), phone, tx, from_window))
-                };
-                if let Some(why) = Self::pass_orders(self, id, inbox, to, &mut rx).await {
-                    task.abort();
-                    return Err(Error::Invalid(why));
-                }
-                return task.await.map_err(|e| Error::Other(e.to_string()))?;
-            }
+        let (to, from_window) = mpsc::channel::<Order>(16);
+        // Each service's connection takes the window's orders as the others do (Discord's by REST: G36).
+        let task = match account.service.as_str() {
+            "discord" => tokio::spawn(discord::run(self.discord_gateway.clone(), self.discord_at.clone(), self.secret(id)?, me, tx, from_window)),
+            "telegram" => tokio::spawn(self.telegram.clone().run(self.secret(id)?, me, tx, from_window)),
+            "whatsapp" => tokio::spawn(self.whatsapp.clone().run(self.folder(id), phone, tx, from_window)),
             other => return Err(Error::Invalid(format!("unknown service {other}"))),
         };
-        // Discord: everything heard is kept; the window's orders go by REST, not through here.
-        loop {
-            tokio::select! {
-                heard = rx.recv() => match heard {
-                    Some(h) => { let _ = self.heard(id, h); }
-                    None => break,
-                },
-                order = inbox.recv() => match order {
-                    Some(Order::SignOut { done }) => { let _ = done.send(()); }
-                    Some(Order::Send { done, .. }) => { let _ = done.send(Err(Error::Other("sent by REST".into()))); }
-                    Some(Order::History { done, .. }) => { let _ = done.send(Err(Error::Other("read by REST".into()))); }
-                    Some(Order::Ask { done, .. }) => { let _ = done.send(Err(Error::Invalid("Not done for Discord yet.".into()))); }
-                    Some(Order::Fetch { chunks, .. }) => { let _ = chunks.send(Err(Error::Invalid("Not done for Discord yet.".into()))).await; }
-                    None => break,
-                },
-            }
+        if let Some(why) = Self::pass_orders(self, id, inbox, to, &mut rx).await {
+            task.abort();
+            return Err(Error::Invalid(why));
         }
-        listening.await.map_err(|e| Error::Other(e.to_string()))?
+        task.await.map_err(|e| Error::Other(e.to_string()))?
     }
 
     /// Keeps what a connection hears, and passes the window's orders on to it, until it ends (`None`: look at how

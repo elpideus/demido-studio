@@ -150,7 +150,13 @@ impl Linked {
         self.order_within(id, within, |done| Order::Ask { what, done }).await
     }
 
-    /// WhatsApp and Telegram do all of it; Discord reads and sends words.
+    /// What all three services do (Discord since G36): files, replies, reactions, changing and deleting one's own,
+    /// typing, pictures, a person's profile, pins.
+    pub(super) fn any_service(&self, id: &str) -> Result<String> {
+        self.service_of(id)
+    }
+
+    /// WhatsApp and Telegram do all of it; Discord much of it (`any_service`).
     fn whatsapp_only(&self, id: &str) -> Result<()> {
         match self.service_of(id)?.as_str() {
             "whatsapp" | "telegram" => Ok(()),
@@ -160,7 +166,7 @@ impl Linked {
 
     /// A file to send, kept until it is sent: what to send it by.
     pub async fn upload(&self, id: &str, bytes: &[u8]) -> Result<String> {
-        self.whatsapp_only(id)?;
+        self.any_service(id)?;
         if bytes.is_empty() {
             return Err(Error::Invalid("The file is empty.".into()));
         }
@@ -180,7 +186,7 @@ impl Linked {
         if !carries && out.quote.is_none() && !out.silent {
             return self.send(id, chat, &out.text).await;
         }
-        self.whatsapp_only(id)?;
+        self.any_service(id)?;
         let service = self.service_of(id)?;
         let text = out.text.trim().to_string();
         if !carries && text.is_empty() {
@@ -188,6 +194,9 @@ impl Linked {
         }
         if out.sticker.is_some() && service != "telegram" {
             return Err(Error::Invalid("WhatsApp's stickers are sent again from a chat, or made from a picture.".into()));
+        }
+        if service == "discord" && (out.sticker.is_some() || out.poll.is_some() || out.again.is_some()) {
+            return Err(Error::Invalid("From Demido, Discord takes words, a reply, a file or a voice message.".into()));
         }
         // A sticker or a GIF seen in a chat: Telegram fetches it by its message; WhatsApp sends its file again.
         let again = match &out.again {
@@ -280,10 +289,10 @@ impl Linked {
                 return Ok((path, mime, name));
             }
         }
-        self.whatsapp_only(id)?;
+        self.any_service(id)?;
         // WhatsApp's file is fetched by the message kept; Telegram's by its chat and its id.
         let raw = line.raw.clone();
-        if raw.is_none() && self.service_of(id)? == "whatsapp" {
+        if raw.is_none() && matches!(self.service_of(id)?.as_str(), "whatsapp" | "discord") {
             return Err(Error::NotFound("Demido kept no way to fetch this file.".into()));
         }
         let file = format!("{}.{}", safe(msg), ext_of(&mime));
@@ -297,7 +306,7 @@ impl Linked {
     /// Someone's or a group's picture: kept for a day, then asked for again. `None`: they have none, or show it
     /// to nobody.
     pub async fn picture(&self, id: &str, who: &str) -> Result<Option<PathBuf>> {
-        self.whatsapp_only(id)?;
+        self.any_service(id)?;
         let dir = self.folder(id).join("pictures");
         let kept: Option<(Option<String>, i64)> = self.db.with(|c| {
             c.query_row("SELECT file, asked_at FROM linked_pictures WHERE account = ?1 AND who = ?2", [id, who], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -354,7 +363,7 @@ impl Linked {
 
     /// Reacts to a message as the person; an empty emoji takes their reaction away.
     pub async fn react(&self, id: &str, chat: &str, msg: &str, emoji: &str) -> Result<Line> {
-        self.whatsapp_only(id)?;
+        self.any_service(id)?;
         let line = self.one(id, chat, msg)?;
         self.ask(id, json!({ "do": "react", "chat": chat, "id": msg, "from_id": line.from_id, "mine": line.mine, "emoji": emoji }), Duration::from_secs(30)).await?;
         let (_, me) = self.with_me(id)?;
@@ -364,7 +373,7 @@ impl Linked {
 
     /// Changes the words of one of the person's own messages, for everyone.
     pub async fn edit(&self, id: &str, chat: &str, msg: &str, text: &str) -> Result<Line> {
-        self.whatsapp_only(id)?;
+        self.any_service(id)?;
         let line = self.one(id, chat, msg)?;
         let text = text.trim();
         if !line.mine {
@@ -380,7 +389,7 @@ impl Linked {
 
     /// Deletes one of the person's own messages, for everyone.
     pub async fn delete(&self, id: &str, chat: &str, msg: &str) -> Result<Line> {
-        self.whatsapp_only(id)?;
+        self.any_service(id)?;
         let line = self.one(id, chat, msg)?;
         if !line.mine {
             return Err(Error::Invalid("Only your own messages can be deleted for everyone.".into()));
@@ -397,11 +406,16 @@ impl Linked {
         let unread: i64 = self.db.with(|c| c.query_row("SELECT unread FROM linked_chats WHERE account = ?1 AND id = ?2", [id, chat], |r| r.get(0)).or(Ok(0)))?;
         self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, chat]))?;
         self.events.tell("linked.chats", Some(id), json!({}));
-        if !account.send_read || unread <= 0 || account.service == "discord" {
+        if !account.send_read || unread <= 0 {
             return Ok(());
         }
         if account.service == "telegram" {
             return self.ask(id, json!({ "do": "read", "chat": chat }), Duration::from_secs(30)).await.map(|_| ());
+        }
+        // Discord: read up to the newest, on the person's other devices too.
+        if account.service == "discord" {
+            let Some(newest) = self.kept(id, chat, None)?.into_iter().rev().find(|l| !l.deleted) else { return Ok(()) };
+            return self.ask(id, json!({ "do": "read", "chat": chat, "id": newest.id }), Duration::from_secs(30)).await.map(|_| ());
         }
         let theirs: Vec<Value> =
             self.kept(id, chat, None)?.into_iter().rev().filter(|l| !l.mine && !l.deleted).take(unread.min(100) as usize).map(|l| json!({ "id": l.id, "from_id": l.from_id })).collect();
@@ -413,7 +427,7 @@ impl Linked {
 
     /// The person is typing or recording in a chat, or stopped (`paused`).
     pub async fn typing(&self, id: &str, chat: &str, state: &str) -> Result<()> {
-        self.whatsapp_only(id)?;
+        self.any_service(id)?;
         let state = if matches!(state, "typing" | "recording" | "paused") { state } else { "paused" };
         self.ask(id, json!({ "do": "typing", "chat": chat, "state": state }), Duration::from_secs(15)).await.map(|_| ())
     }
@@ -422,8 +436,7 @@ impl Linked {
     /// for 50 more, which come as they arrive.
     pub async fn older(&self, id: &str, chat: &str, before: i64) -> Result<Vec<Line>> {
         let kept = self.kept(id, chat, Some(before))?;
-        let service = self.service_of(id)?;
-        if kept.is_empty() && service != "discord" {
+        if kept.is_empty() {
             let oldest = self.kept(id, chat, None)?.into_iter().next();
             if let Some(o) = oldest {
                 let answer = self.ask(id, json!({ "do": "older", "chat": chat, "id": o.id, "mine": o.mine, "at": o.at }), Duration::from_secs(60)).await?;
@@ -449,7 +462,7 @@ impl Linked {
     /// Who someone is (their about text, their number), or a group's description and its members, each named as
     /// Demido knows them.
     pub async fn info(&self, id: &str, who: &str) -> Result<Value> {
-        self.whatsapp_only(id)?;
+        self.any_service(id)?;
         let mut answer = self.ask(id, json!({ "do": "info", "id": who }), Duration::from_secs(30)).await?;
         if let Some(members) = answer["members"].as_array_mut().filter(|_| who.ends_with("@g.us")) {
             for m in members.iter_mut() {
