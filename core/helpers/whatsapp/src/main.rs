@@ -43,7 +43,13 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 }
 
 fn kind_of(chat: &str) -> &'static str {
-    if chat.ends_with("@g.us") { "group" } else { "direct" }
+    if chat.ends_with("@g.us") {
+        "group"
+    } else if chat.ends_with("@newsletter") {
+        "channel"
+    } else {
+        "direct"
+    }
 }
 
 /// How many names came, and how many could be told by both of their ids: for the log, which keeps no name.
@@ -186,9 +192,12 @@ fn heard(ctx: &MessageContext) {
     if !shown(&d) {
         return;
     }
+    // A channel's post is known by its server id, as its history and its reactions know it (G38).
+    let channel = chat.ends_with("@newsletter");
+    let id = if channel && ctx.info.server_id > 0 { ctx.info.server_id.to_string() } else { ctx.info.id.to_string() };
     let fields = json!({
-        "event": "message", "chat": chat, "chat_name": if s.is_group || s.is_from_me { String::new() } else { ctx.info.push_name.clone() },
-        "kind": if s.is_group { "group" } else { "direct" }, "id": ctx.info.id.to_string(), "from_id": s.sender.to_string(),
+        "event": "message", "chat": chat, "chat_name": if s.is_group || s.is_from_me || channel { String::new() } else { ctx.info.push_name.clone() },
+        "kind": kind_of(&chat), "id": id, "from_id": s.sender.to_string(),
         "from_name": ctx.info.push_name.clone(), "mine": s.is_from_me, "at": ctx.info.timestamp.timestamp_millis(),
         "state": if s.is_from_me { Some("sent") } else { None },
     });
@@ -213,12 +222,29 @@ impl log::Log for Log {
     fn flush(&self) {}
 }
 
-/// Every group the person is in, with its name and members: one question, at each connection.
+/// Every group the person is in, with its name and members, and the community it is part of (DECISIONS G38): one
+/// question, at each connection. A community itself is said as one, not as a chat.
 async fn groups(client: &Client) {
     let Ok(all) = client.groups().get_participating().await else { return };
+    let names: std::collections::HashMap<String, String> = all.iter().map(|(id, g)| (id.to_string(), g.subject.clone())).collect();
     for (id, g) in all {
         let members: Vec<Value> = g.participants.iter().map(|p| json!({ "id": p.jid.to_string(), "phone": p.phone_number.as_ref().map(|j| j.to_string()), "lid": p.lid.as_ref().map(|j| j.to_string()), "admin": format!("{:?}", p.participant_type) != "Member" })).collect();
-        say(json!({ "event": "chat", "id": id.to_string(), "name": g.subject, "kind": "group", "about": g.description, "members": members }));
+        let community = g.parent_group_jid.as_ref().map(|p| p.to_string());
+        let community_name = community.as_ref().and_then(|c| names.get(c)).cloned();
+        let extra = json!({ "community": community, "announcements": g.is_default_sub_group, "general": g.is_general_chat });
+        let kind = if g.is_parent_group { "community" } else { "group" };
+        say(json!({ "event": "chat", "id": id.to_string(), "name": g.subject, "kind": kind, "about": g.description, "members": members, "place": community_name, "extra": extra }));
+    }
+}
+
+/// The channels the person follows (G38): each as a chat, with how many follow it, whether WhatsApp verified it,
+/// and the person's role in it.
+async fn channels(client: &Client) {
+    let Ok(all) = client.newsletter().list_subscribed().await else { return };
+    for c in all {
+        let role = c.role.map(|r| format!("{r:?}").to_lowercase());
+        let extra = json!({ "followers": c.subscriber_count, "verified": format!("{:?}", c.verification) == "Verified", "role": role, "picture_url": c.picture_url });
+        say(json!({ "event": "chat", "id": c.jid.to_string(), "name": c.name, "kind": "channel", "about": c.description, "extra": extra }));
     }
 }
 
@@ -281,6 +307,7 @@ async fn main() {
                             say(json!({ "event": "linked", "id": pn.to_string(), "name": client.push_name(), "phone": format!("+{}", pn.user) }));
                         }
                         groups(&client).await;
+                        channels(&client).await;
                         // The names of the person's address book come with the contacts collection, synced in full at
                         // linking. An account linked before Demido read them has them asked for once more, once.
                         if !names_read.exists() {
@@ -404,7 +431,22 @@ async fn main() {
                     Event::ClearChatUpdate(u) => say(json!({ "event": "cleared", "chat": u.jid.to_string(), "delete": false })),
                     Event::GroupUpdate(g) => {
                         if let Ok(meta) = client.groups().get_metadata(&g.group_jid).await {
-                            say(json!({ "event": "chat", "id": g.group_jid.to_string(), "name": meta.subject, "kind": "group", "about": meta.description }));
+                            let kind = if meta.is_parent_group { "community" } else { "group" };
+                            let mut chat = json!({ "event": "chat", "id": g.group_jid.to_string(), "name": meta.subject, "kind": kind, "about": meta.description });
+                            if let Some(parent) = &meta.parent_group_jid {
+                                chat["extra"] = json!({ "community": parent.to_string(), "announcements": meta.is_default_sub_group, "general": meta.is_general_chat });
+                                if let Ok(p) = client.groups().get_metadata(parent).await {
+                                    chat["place"] = json!(p.subject);
+                                }
+                            }
+                            say(chat);
+                        }
+                    }
+                    // A channel open in the window: its posts' reaction counts as they change (G38).
+                    Event::NewsletterLiveUpdate(u) => {
+                        for m in &u.messages {
+                            let counts: Vec<Value> = m.reactions.iter().map(|r| json!({ "emoji": r.code, "count": r.count })).collect();
+                            say(json!({ "event": "changed", "chat": u.newsletter_jid.to_string(), "id": m.server_id.to_string(), "extra": { "counts": counts } }));
                         }
                     }
                     _ => {}

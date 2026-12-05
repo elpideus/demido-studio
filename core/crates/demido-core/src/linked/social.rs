@@ -341,7 +341,11 @@ impl Linked {
                 Duration::from_secs(60),
             )
             .await?;
-        if change.leave {
+        if change.leave && chat.ends_with("@newsletter") {
+            // A channel unfollowed is gone from the person's list, as in WhatsApp (G38).
+            self.heard(id, Heard::Cleared { chat: chat.into(), delete: true })?;
+            return Ok(json!({ "problems": [] }));
+        } else if change.leave {
             self.heard(id, Heard::Chats(vec![NewChat { id: chat.into(), archived: Some(true), ..NewChat::default() }]))?;
         } else if change.name.is_some() || change.about.is_some() {
             self.heard(id, Heard::Chats(vec![NewChat { id: chat.into(), name: change.name.clone().unwrap_or_default(), about: change.about.clone(), ..NewChat::default() }]))?;

@@ -117,6 +117,9 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
             muted_until: v["muted_until"].as_i64().map(|t| if t > 0 { t * 1000 } else { t }),
             about: v["about"].as_str().map(str::to_string),
             members: Some(v["members"].clone()).filter(Value::is_array),
+            // A community's group says its community; a channel says its followers and the person's role in it (G38).
+            place: v["place"].as_str().filter(|p| !p.is_empty()).map(str::to_string),
+            extra: Some(v["extra"].clone()).filter(Value::is_object),
             ..NewChat::default()
         }])),
         // A chat marked unread on the phone: only a chat kept here is marked (one id of the two may name none).
@@ -133,6 +136,8 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
         }
         "edit" => Some(Heard::Edit { chat: text(v, "chat"), id: text(v, "id"), text: text(v, "text") }),
         "deleted" => Some(Heard::Deleted { chat: text(v, "chat"), id: text(v, "id") }),
+        // A channel's post: its reaction counts as they are now (G38).
+        "changed" => Some(Heard::Changed { chat: text(v, "chat"), id: text(v, "id"), media: None, extra: Some(v["extra"].clone()).filter(Value::is_object) }),
         "receipt" => Some(Heard::Receipt { chat: text(v, "chat"), ids: v["ids"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect(), state: text(v, "state") }),
         "typing" => Some(Heard::Typing { chat: text(v, "chat"), from_id: text(v, "from_id"), state: text(v, "state") }),
         "picture" => Some(Heard::Picture { id: text(v, "id") }),
@@ -295,6 +300,14 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                "text": "Herons at the north pool today", "extra": { "background": 0xFF1E_6E4Fu32, "font": 0 } }),
         json!({ "event": "message", "chat": "status@broadcast", "kind": "direct", "id": "st-b", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "at": crate::now_ms() - 1_800_000, "raw": "cmF3",
                "text": "The nest", "media": { "kind": "image", "mime": "image/jpeg", "size": 6 } }),
+        // A community, its announcements and a group of its own; a channel the person follows (G38).
+        json!({ "event": "chat", "id": "120363000000000100@g.us", "name": "Marsh Friends", "kind": "community", "about": "Everyone at the marsh." }),
+        json!({ "event": "chat", "id": "120363000000000101@g.us", "name": "Marsh Friends", "kind": "group", "place": "Marsh Friends",
+               "extra": { "community": "120363000000000100@g.us", "announcements": true, "general": false } }),
+        json!({ "event": "chat", "id": "120363000000000102@g.us", "name": "Night walks", "kind": "group", "place": "Marsh Friends",
+               "extra": { "community": "120363000000000100@g.us", "announcements": false, "general": false } }),
+        json!({ "event": "chat", "id": "120363000000000200@newsletter", "name": "Heron News", "kind": "channel", "about": "News of herons.",
+               "extra": { "followers": 1_250, "verified": true, "role": "subscriber" } }),
     ]
     .into_iter()
     .enumerate()
@@ -374,9 +387,23 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                         answer["members"] = json!([{ "id": "15550002@s.whatsapp.net", "admin": true }, { "id": "15550009@s.whatsapp.net", "admin": false }]);
                     }
                     "edit" if text(&v, "text") == "fail" => answer["error"] = json!("refused"),
+                    // A channel's newest posts, by server id, with their reactions counted; then 50 before one.
+                    "channel_posts" => {
+                        let post = |id: u64, text: &str, at: i64, counts: Value| json!({ "chat": v["chat"], "id": id.to_string(), "from_id": v["chat"], "mine": false, "text": text, "at": at, "raw": "cmF3", "extra": { "counts": counts } });
+                        answer["lines"] = json!([post(101, "Herons nest early this year.", 5_000, json!([{ "emoji": "👍", "count": 40 }])), post(102, "A grey heron at dawn.", 6_000, json!([]))]);
+                    }
+                    "older" if text(&v, "chat").ends_with("@newsletter") => {
+                        answer["lines"] = json!([{ "chat": v["chat"], "id": "100", "from_id": v["chat"], "mine": false, "text": "Welcome to Heron News.", "at": 4_000 }]);
+                    }
                     _ => {}
                 }
                 let _ = write.write_all(out(answer).as_bytes()).await;
+                // A channel open: WhatsApp tells its posts' reaction counts as they change.
+                if what == "channel_posts" {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    let changed = json!({ "event": "changed", "chat": v["chat"], "id": "102", "extra": { "counts": [{ "emoji": "❤️", "count": 7 }] } });
+                    let _ = write.write_all(out(changed).as_bytes()).await;
+                }
                 // What a receipt says of a message the person sent.
                 if what == "read" {
                     let ids = s.sent_ids.lock().unwrap().clone();

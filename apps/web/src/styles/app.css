@@ -890,6 +890,26 @@
     width: 2.25rem;
     height: 2.25rem;
   }
+  /* A community's announcements, a channel WhatsApp verified (G38). */
+  .wa .d-row__title {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-4);
+  }
+  .wa .d-row__title .d-icon {
+    flex: none;
+    color: var(--d-color-text-tertiary);
+  }
+  .wa .d-row__title .d-icon[aria-label="Verified"] {
+    color: var(--d-color-success-base);
+  }
+  .wa__readonly {
+    margin: 0;
+    padding: var(--d-space-12) var(--d-space-16);
+    border-top: var(--d-stroke-hairline) solid var(--d-color-border-default);
+    color: var(--d-color-text-secondary);
+    text-align: center;
+  }
   .wa .d-row__sub[data-typing],
   .wa [data-typing] {
     color: var(--d-color-success-base);

@@ -756,10 +756,21 @@ impl Linked {
         if fresh {
             let got = match account.service.as_str() {
                 "discord" => discord::Client::new(&self.discord_at, &self.secret(id)?).history(chat, &me).await?,
+                // A WhatsApp channel's posts are WhatsApp's to give, not the phone's (G38).
+                "whatsapp" if chat.ends_with("@newsletter") => {
+                    let answer = self.ask(id, json!({ "do": "channel_posts", "chat": chat }), Duration::from_secs(60)).await?;
+                    answer["lines"].as_array().map(|l| l.iter().map(whatsapp::line_from).collect()).unwrap_or_default()
+                }
                 _ => self.order(id, |done| Order::History { chat: chat.into(), done }).await?,
             };
             for line in &got {
                 self.keep_line(id, line)?;
+            }
+            // A channel's newest post names it in the list, as WhatsApp's own apps show it (not counted unread).
+            if chat.ends_with("@newsletter")
+                && let Some(newest) = got.iter().max_by_key(|l| l.at)
+            {
+                self.touch(id, chat, newest, false)?;
             }
         }
         self.kept(id, chat, None)

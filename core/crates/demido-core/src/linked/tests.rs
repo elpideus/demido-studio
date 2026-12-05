@@ -148,7 +148,8 @@ async fn a_discord_account_is_linked_by_its_token_its_chats_and_messages_kept_an
     assert!(named.contains(&("mary, Percy", "group", None)), "{named:?}");
     assert!(named.contains(&("#general", "channel", Some("Heron Watch"))), "{named:?}");
     assert!(named.contains(&("Talk", "voice", Some("Heron Watch"))), "a voice channel, with who is in it (G37)");
-    let talk = until(|| linked.chats(&account.id).ok().and_then(|c| c.into_iter().find(|c| c.id == "c-voice")).filter(|c| c.members.as_ref().and_then(Value::as_array).is_some_and(|m| m.len() == 2))).await;
+    let talk =
+        until(|| linked.chats(&account.id).ok().and_then(|c| c.into_iter().find(|c| c.id == "c-voice")).filter(|c| c.members.as_ref().and_then(Value::as_array).is_some_and(|m| m.len() == 2))).await;
     let here: Vec<&str> = talk.members.as_ref().and_then(Value::as_array).unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
     assert!(here.contains(&"mary") && here.contains(&"Percy"), "{here:?}");
     assert_eq!(chats[0].name, "Charles", "the newest first");
@@ -679,6 +680,43 @@ async fn whatsapps_big_file_is_served_as_the_helper_writes_it_and_its_polls_are_
     assert_eq!(linked.start_chat(&account.id, "+1 555 0007").await.unwrap().id, "15550007@s.whatsapp.net");
     let asked: Vec<String> = s.asked.lock().unwrap().iter().filter_map(|v| v["do"].as_str().map(str::to_string)).collect();
     assert!(["tally", "vote", "forward", "star", "delete_for_me", "check"].iter().all(|d| asked.iter().any(|a| a == d)), "{asked:?}");
+}
+
+#[tokio::test]
+async fn whatsapps_communities_and_channels_are_kept_and_a_channels_posts_come_from_whatsapp() {
+    let mut w = world("demido-linked-whatsapp-channels");
+    let s = Arc::new(whatsapp::StandIn { rich: true, ..whatsapp::StandIn::default() });
+    w.linked.whatsapp = whatsapp::Way::StandIn(s.clone());
+    let linked = Arc::new(w.linked);
+    let channel = "120363000000000200@newsletter";
+    let account = linked.link(NewLink { service: "whatsapp".into(), understood: true, ..NewLink::default() }).await.unwrap();
+    let chats = until(|| linked.chats(&account.id).ok().filter(|c| c.iter().any(|c| c.id == channel))).await;
+    // A community, and its groups named with it; a channel with its followers and the person's role.
+    let of = |id: &str| chats.iter().find(|c| c.id == id).unwrap().clone();
+    assert_eq!(of("120363000000000100@g.us").kind, "community");
+    let night = of("120363000000000102@g.us");
+    assert_eq!((night.kind.as_str(), night.place.as_deref()), ("group", Some("Marsh Friends")));
+    assert_eq!(night.extra.as_ref().unwrap()["community"], "120363000000000100@g.us");
+    let news = of(channel);
+    assert_eq!((news.kind.as_str(), news.extra.as_ref().unwrap()["followers"].as_i64(), news.extra.as_ref().unwrap()["role"].as_str()), ("channel", Some(1_250), Some("subscriber")));
+
+    // Opened: its posts are asked of WhatsApp, kept by server id with their counts; a count changed live.
+    let posts = linked.lines(&account.id, channel, true).await.unwrap();
+    assert_eq!(posts.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["101", "102"]);
+    assert_eq!(posts[0].extra.as_ref().unwrap()["counts"][0]["count"], 40);
+    let live = until(|| linked.one(&account.id, channel, "102").ok().filter(|l| l.extra.as_ref().is_some_and(|e| e["counts"][0]["count"] == 7))).await;
+    assert_eq!(live.extra.as_ref().unwrap()["counts"][0]["emoji"], "❤️");
+    // The person's reaction moves the counts at once: one more, then moved to another emoji.
+    let liked = linked.react(&account.id, channel, "101", "👍").await.unwrap();
+    assert_eq!(liked.extra.as_ref().unwrap()["counts"], json!([{ "emoji": "👍", "count": 41 }]));
+    let moved = linked.react(&account.id, channel, "101", "🔥").await.unwrap();
+    assert_eq!(moved.extra.as_ref().unwrap()["counts"], json!([{ "emoji": "👍", "count": 40 }, { "emoji": "🔥", "count": 1 }]));
+    // Older posts, from before the oldest kept.
+    let older = linked.older(&account.id, channel, 5_000).await.unwrap();
+    assert_eq!(older.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Welcome to Heron News."]);
+    let asked = |what: &str| s.asked.lock().unwrap().iter().filter(|v| v["do"] == what).cloned().collect::<Vec<_>>();
+    assert_eq!(asked("channel_posts").len(), 1);
+    assert_eq!(asked("older")[0]["id"], "101", "the oldest kept names where to go on");
 }
 
 #[tokio::test]

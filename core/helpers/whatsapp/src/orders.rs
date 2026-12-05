@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use whatsapp_rust::download::{DownloadParams, MediaType};
+use whatsapp_rust::download::{DownloadParams, Downloadable, MediaType};
 use whatsapp_rust::media::{AudioOptions, DocumentOptions, ImageOptions, VideoOptions};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::upload::UploadOptions;
@@ -175,25 +175,30 @@ async fn download(client: &Client, v: &Value) -> Result<Value, String> {
     let message = unraw(v["raw"].as_str().unwrap_or_default()).ok_or("the message could not be read")?;
     let path = text(v, "path");
     let m = message.get_base_message();
-    let (params, media_key) = if let Some(x) = m.image_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Image), x.media_key.clone())
+    let (params, media_key, item): (_, _, &dyn Downloadable) = if let Some(x) = m.image_message.as_option() {
+        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Image), x.media_key.clone(), x)
     } else if let Some(x) = m.video_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Video), x.media_key.clone())
+        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Video), x.media_key.clone(), x)
     } else if let Some(x) = m.audio_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Audio), x.media_key.clone())
+        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Audio), x.media_key.clone(), x)
     } else if let Some(x) = m.document_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Document), x.media_key.clone())
+        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Document), x.media_key.clone(), x)
     } else if let Some(x) = m.sticker_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Sticker), x.media_key.clone())
+        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Sticker), x.media_key.clone(), x)
     } else {
         return Err("this message carries no file".into());
     };
-    let mut params = params.ok_or("WhatsApp gave no way to fetch this file")?;
     if let Some(dir) = std::path::Path::new(&path).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     // Decrypted into its place as it downloads: the core serves it as it comes.
     let open = || std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path).map_err(|e| format!("it could not be kept ({e})"));
+    // A channel's files are not encrypted: fetched as they are, from where WhatsApp says (G38).
+    if media_key.is_none() {
+        let f = client.download_to_writer(item, open()?).await.map_err(|e| format!("it could not be fetched ({e})"))?;
+        return Ok(json!({ "size": f.metadata().map(|m| m.len()).unwrap_or(0) }));
+    }
+    let mut params = params.ok_or("WhatsApp gave no way to fetch this file")?;
     let size = match client.download_from_params_to_writer(&params, open()?).await {
         Ok(f) => f.metadata().map(|m| m.len()).unwrap_or(0),
         Err(first) => {
@@ -235,6 +240,12 @@ async fn picture(client: &Client, v: &Value) -> Result<Value, String> {
 /// A group's name, its description and its members, or someone's about text.
 async fn info(client: &Client, v: &Value) -> Result<Value, String> {
     let who = jid(v, "id")?;
+    // A channel: what it says of itself, how many follow it, and the person's role there (G38).
+    if who.is_newsletter() {
+        let c = client.newsletter().get_metadata(&who).await.map_err(|e| e.to_string())?;
+        let role = c.role.map(|r| format!("{r:?}").to_lowercase());
+        return Ok(json!({ "name": c.name, "about": c.description, "followers": c.subscriber_count, "verified": format!("{:?}", c.verification) == "Verified", "role": role }));
+    }
     if who.is_group() {
         let g = client.groups().get_metadata(&who).await.map_err(|e| e.to_string())?;
         let members: Vec<Value> = g
@@ -362,6 +373,9 @@ fn members(v: &Value, key: &str) -> Vec<Jid> {
 async fn group_set(client: &Client, v: &Value) -> Result<Value, String> {
     let chat = jid(v, "chat")?;
     let g = client.groups();
+    if v["leave"] == true && chat.is_newsletter() {
+        return client.newsletter().leave(&chat).await.map(|_| json!({})).map_err(|e| e.to_string());
+    }
     if v["leave"] == true {
         return g.leave(chat).await.map(|_| json!({})).map_err(|e| e.to_string());
     }
@@ -418,9 +432,75 @@ async fn privacy(client: &Client) -> Result<Value, String> {
     Ok(json!({ "settings": settings }))
 }
 
+/// A channel's posts as lines (G38): by their server ids, with what each carries, and their reactions as counts
+/// (a channel's can be thousands; who reacted is not told).
+async fn channel_posts(client: &Client, v: &Value, before: Option<u64>) -> Result<Value, String> {
+    let chat = jid(v, "chat")?;
+    let posts = client.newsletter().get_messages(chat.clone(), 50, before).await.map_err(|e| e.to_string())?;
+    // Opened now: WhatsApp tells the reaction counts as they change, for a few minutes.
+    if before.is_none() {
+        let _ = client.newsletter().subscribe_live_updates(chat.clone()).await;
+    }
+    let lines: Vec<Value> = posts
+        .iter()
+        .filter_map(|p| {
+            let mut d = crate::describe::describe(p.message.as_ref()?);
+            if !crate::describe::shown(&d) {
+                return None;
+            }
+            for (k, x) in [
+                ("chat", json!(chat.to_string())),
+                ("id", json!(p.server_id.to_string())),
+                ("from_id", json!(chat.to_string())),
+                ("mine", json!(p.is_sender)),
+                ("at", json!(p.timestamp as i64 * 1000)),
+            ] {
+                d[k] = x;
+            }
+            if !p.reactions.is_empty() {
+                if !d["extra"].is_object() {
+                    d["extra"] = json!({});
+                }
+                d["extra"]["counts"] = json!(p.reactions.iter().map(|r| json!({ "emoji": r.code, "count": r.count })).collect::<Vec<_>>());
+            }
+            Some(d)
+        })
+        .collect();
+    Ok(json!({ "lines": lines }))
+}
+
+/// A channel post's message id, which edits and deletions name; its server id names it everywhere else (G38).
+async fn post_id(client: &Client, chat: &Jid, server_id: &str) -> Result<String, String> {
+    let n: u64 = server_id.parse().map_err(|_| "that post has no server id")?;
+    let got = client.newsletter().get_messages(chat.clone(), 1, Some(n + 1)).await.map_err(|e| e.to_string())?;
+    got.into_iter().find(|p| p.server_id == n).map(|p| p.message_id).filter(|m| !m.is_empty()).ok_or_else(|| "WhatsApp no longer has that post".into())
+}
+
+/// Words posted to a channel the person owns or runs (G38), kept by the server id WhatsApp gives the post.
+async fn post_to_channel(client: &Client, v: &Value) -> Result<Value, String> {
+    if v["file"].is_object() || v["poll"].is_object() || v["copy"].is_object() {
+        return Err("Demido posts words to a channel; a file, a poll or a sticker is not built for channels yet (post it from WhatsApp's app)".into());
+    }
+    let chat = jid(v, "chat")?;
+    let mut answer = send(client, &json!({ "chat": chat.to_string(), "text": text(v, "text") })).await?;
+    let sent = answer["line"]["id"].as_str().unwrap_or_default().to_string();
+    for wait in [300, 1200] {
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+        if let Ok(posts) = client.newsletter().get_messages(chat.clone(), 10, None).await
+            && let Some(p) = posts.iter().find(|p| p.message_id == sent)
+        {
+            answer["line"]["id"] = json!(p.server_id.to_string());
+            answer["line"]["from_id"] = json!(chat.to_string());
+            break;
+        }
+    }
+    Ok(answer)
+}
+
 pub async fn handle(client: Arc<Client>, v: Value) {
     let n = v["n"].clone();
     let went: Result<Value, String> = match v["do"].as_str().unwrap_or_default() {
+        "send" if text(&v, "chat").ends_with("@newsletter") => post_to_channel(&client, &v).await,
         "send" => send(&client, &v).await,
         "download" => download(&client, &v).await,
         "picture" => picture(&client, &v).await,
@@ -584,11 +664,22 @@ pub async fn handle(client: Arc<Client>, v: Value) {
             }
         }
         "info" => info(&client, &v).await,
+        // A channel's post is reacted to by its server id (G38).
+        "react" if text(&v, "chat").ends_with("@newsletter") => match (jid(&v, "chat"), text(&v, "id").parse::<u64>()) {
+            (Ok(chat), Ok(server_id)) => client.newsletter().send_reaction(&chat, server_id, &text(&v, "emoji")).await.map(|_| json!({})).map_err(|e| e.to_string()),
+            (Err(e), _) => Err(e),
+            (_, Err(_)) => Err("that post has no server id".into()),
+        },
         "react" => match jid(&v, "chat") {
             Ok(chat) => client.send_reaction(chat, key(&v), &text(&v, "emoji")).await.map(|_| json!({})).map_err(|e| e.to_string()),
             Err(e) => Err(e),
         },
+        // A channel's newest posts, or the 50 before one (G38): asked of WhatsApp, not of the phone.
+        "channel_posts" => channel_posts(&client, &v, None).await,
+        "older" if text(&v, "chat").ends_with("@newsletter") => channel_posts(&client, &v, text(&v, "id").parse::<u64>().ok()).await,
         // Read receipts to the people who wrote, and the chat read on the person's other devices.
+        // A channel's posts are not read by receipt here: WhatsApp counts a channel's views its own way.
+        "read" | "typing" if text(&v, "chat").ends_with("@newsletter") => Ok(json!({})),
         "read" => match jid(&v, "chat") {
             Ok(chat) => {
                 let mut by: std::collections::BTreeMap<String, Vec<String>> = Default::default();
@@ -627,6 +718,14 @@ pub async fn handle(client: Arc<Client>, v: Value) {
             Ok(chat) => {
                 client.fetch_message_history(&chat, &text(&v, "id"), v["mine"].as_bool().unwrap_or(false), v["at"].as_i64().unwrap_or(0), 50).await.map(|_| json!({})).map_err(|e| e.to_string())
             }
+            Err(e) => Err(e),
+        },
+        "edit" | "delete" if text(&v, "chat").ends_with("@newsletter") => match jid(&v, "chat") {
+            Ok(chat) => match post_id(&client, &chat, &text(&v, "id")).await {
+                Ok(id) if v["do"] == "edit" => client.newsletter().edit_message(&chat, id, wa::Message::text(text(&v, "text").as_str())).await.map(|_| json!({})).map_err(|e| e.to_string()),
+                Ok(id) => client.newsletter().revoke_message(&chat, id).await.map(|_| json!({})).map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         },
         "edit" => match jid(&v, "chat") {

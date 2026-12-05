@@ -135,6 +135,24 @@ pub(super) fn mime_of(media: &Value) -> String {
     .into()
 }
 
+/// A channel post's reaction counts after the person's own reaction moved from `before` (if any) to `now` (none
+/// when empty): one fewer of the old, one more of the new, and an emoji no one is left on gone.
+pub(super) fn recount(counts: &[Value], before: Option<&str>, now: &str) -> Vec<Value> {
+    let mut all: Vec<(String, i64)> = counts.iter().filter_map(|c| Some((c["emoji"].as_str()?.to_string(), c["count"].as_i64().unwrap_or(0)))).collect();
+    if let Some(b) = before.filter(|b| !b.is_empty())
+        && let Some(c) = all.iter_mut().find(|(e, _)| e == b)
+    {
+        c.1 -= 1;
+    }
+    if !now.is_empty() {
+        match all.iter_mut().find(|(e, _)| e == now) {
+            Some(c) => c.1 += 1,
+            None => all.push((now.to_string(), 1)),
+        }
+    }
+    all.into_iter().filter(|(_, n)| *n > 0).map(|(emoji, count)| json!({ "emoji": emoji, "count": count })).collect()
+}
+
 /// A message as the window and the helpers say one, in JSON.
 pub fn line_json(line: &Line) -> Value {
     serde_json::to_value(line).unwrap_or(Value::Null)
@@ -366,6 +384,11 @@ impl Linked {
         self.any_service(id)?;
         let line = self.one(id, chat, msg)?;
         self.ask(id, json!({ "do": "react", "chat": chat, "id": msg, "from_id": line.from_id, "mine": line.mine, "emoji": emoji }), Duration::from_secs(30)).await?;
+        // A WhatsApp channel's post shows its reactions as counts: the person's own moves them at once (G38).
+        if let Some(counts) = line.extra.as_ref().and_then(|e| e["counts"].as_array()) {
+            let before = line.reactions.iter().find(|r| r["mine"] == true).and_then(|r| r["emoji"].as_str());
+            self.heard(id, Heard::Changed { chat: chat.into(), id: msg.into(), media: None, extra: Some(json!({ "counts": recount(counts, before, emoji) })) })?;
+        }
         let (_, me) = self.with_me(id)?;
         self.heard(id, Heard::Reaction { chat: chat.into(), id: msg.into(), from_id: me, from_name: String::new(), mine: true, emoji: emoji.into() })?;
         self.one(id, chat, msg)
