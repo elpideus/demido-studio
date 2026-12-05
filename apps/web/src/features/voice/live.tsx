@@ -1,9 +1,10 @@
 /* Voice mode, for real (DECISIONS V1 to V7): the same screen as the preview's, driven by a conversation with
    the core instead of a script. The microphone is open while the screen is; Demido answers when your sentence
-   is finished, and stops when you speak over it. */
+   is finished, and stops when you speak over it. A talk is a session (IDEAS 43): opened from a session it goes
+   on in it, opened on its own it is a new one, and either can be carried on by typing. */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useNavigate } from 'react-router'
-import { ArrowLeft, CornerDownLeft, Mic, MicOff, ScrollText, Square } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router'
+import { ArrowLeft, CornerDownLeft, Keyboard, Mic, MicOff, ScrollText, Square } from 'lucide-react'
 import { useSetting } from '@/data/store'
 import { Conversation, type Snapshot } from '@/data/voice'
 import { Button, Glyph, Icon, Signal, Tip } from '@/ui'
@@ -27,7 +28,9 @@ export function LiveVoiceMode() {
   const voice = useSetting<string>('voice.real', '2181')
   const bargeIn = useSetting('voice.bargeIn', true)
   const model = useSetting<string>('voice.model', '')
-  const talk = useMemo(() => new Conversation({ voice, bargeIn, model: model || undefined }), [voice, bargeIn, model])
+  const [params] = useSearchParams()
+  const inSession = params.get('session') ?? undefined
+  const talk = useMemo(() => new Conversation({ voice, bargeIn, model: model || undefined, session: inSession }), [voice, bargeIn, model, inSession])
   const s = useSyncExternalStore(talk.subscribe, talk.getSnapshot)
   const [log, setLog] = useState(false)
   const mark = useRef<SVGGElement>(null)
@@ -103,6 +106,7 @@ export function LiveVoiceMode() {
         <span className="d-type-headline">Voice mode</span>
         {s.model && <span className="talk__who"><Glyph name="model-loaded" tone="live" label="Model" />{s.model} · voice {voice}</span>}
         <span className="app-spacer" />
+        {s.session && <Tip label="Open this talk as a session, to go on by typing" side="bottom"><Button variant="ghost" size="sm" onClick={() => navigate(`/sessions/${encodeURIComponent(s.session ?? '')}`, { replace: true })}><Icon icon={Keyboard} size="sm" />Continue by typing</Button></Tip>}
         <Button variant="ghost" size="sm" pressed={log} onClick={() => setLog(!log)}><Icon icon={ScrollText} size="sm" />Transcript</Button>
       </header>
 

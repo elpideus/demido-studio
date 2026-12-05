@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
-import { UserRound, ArrowDown, ArrowUp, Brain, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
+import { UserRound, ArrowDown, ArrowUp, AudioLines, Brain, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
 import { Dictation, ReadAloud } from '@/data/voice'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
@@ -768,6 +768,7 @@ function Chat() {
           {character && <Tip label={character.about || 'The character this session is'}><span className="d-badge d-badge--outline"><Icon icon={UserRound} size="sm" /> {character.name}</span></Tip>}
           {session.schedule_id && <Tip label="A schedule's session: it runs on its own, with every tool, and asks nothing."><span className="d-badge d-badge--outline"><Icon icon={CalendarClock} size="sm" /> Runs on its own</span></Tip>}
           <span className="app-spacer" />
+          {!session.schedule_id && <Tip label="Voice mode, in this session"><Button variant="ghost" size="sm" iconOnly aria-label="Voice mode" onClick={() => navigate(`/voice/talk?session=${encodeURIComponent(session.id)}`)}><Icon icon={AudioLines} size="sm" /></Button></Tip>}
           <Tip label="Browser"><Button variant="ghost" size="sm" iconOnly aria-label="Browser" pressed={panel === 'browser'} onClick={() => toggle('browser')}><Icon icon={Globe} size="sm" />{shots.length > 0 && <span className="chat__dot" />}</Button></Tip>
           <Tip label={session.folder ? folderName(session.folder) : 'Files'}><Button variant="ghost" size="sm" iconOnly aria-label="Files" pressed={panel === 'files'} onClick={() => toggle('files')}><Icon icon={session.folder ? FolderOpen : Folder} size="sm" /></Button></Tip>
           <Menu align="end" trigger={<Button variant="ghost" size="sm" iconOnly aria-label="More"><Icon icon={MoreHorizontal} size="sm" /></Button>} items={[

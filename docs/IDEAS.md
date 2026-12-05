@@ -64,7 +64,7 @@ Status: **Done** (built), **Proposed** (built as a proposal or waiting for a yes
 | 40 | **No ceiling on waiting.** You asked that Demido never talks into a thinking pause, so it waits for as long as it takes. An optional quiet nudge on the screen after a long silence (never spoken) could be added. | Raised |
 | 41 | **Small sounds should not stop Demido.** "Mm-hm", a cough, a door. Stopping should need a real word or about a third of a second of speech. Otherwise it will stop all the time. | Built, 2026-12-04/05: DECISIONS V12 |
 | 42 | **What happens to a running task when you interrupt.** The preview cancels it. I think the better rule is: speech stops at once, the task keeps running unless you say stop. | Answered by the owner, 2026-12-04: DECISIONS L25 |
-| 43 | **Voice mode should belong to a session.** The talk is saved as a session and can be continued by typing. In the preview it opens from Voice and from the message box but is not saved. | Wanted by the owner, 2026-12-04; not built |
+| 43 | **Voice mode should belong to a session.** The talk is saved as a session and can be continued by typing. In the preview it opens from Voice and from the message box but is not saved. | Built, 2026-12-05: DECISIONS V13 |
 | 44 | **A model's indicator work is shown step by step**: wrote it, test run failed on line 5, fixed it, test run passed. The failure is not hidden. | Done in the preview (scripted) |
 | 45 | **Every indicator has a row on the chart** with its value, hide and remove. Pine scripts carry a "Pine · local" badge. | Done in the preview |
 | 46 | **A compatibility report for Pine scripts**: which functions a script uses that Demido's engine does not have yet, before you rely on the result. | Raised |
