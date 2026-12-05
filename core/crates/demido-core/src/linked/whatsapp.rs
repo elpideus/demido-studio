@@ -103,6 +103,11 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
             })))
         }
         "deleted" if status => Some(Heard::StoryGone { who: text(v, "from_id"), id: text(v, "id") }),
+        "story_viewed" => Some(Heard::StoryViewed {
+            ids: v["ids"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            who: v["who"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            at: v["at"].as_i64().unwrap_or_else(crate::now_ms),
+        }),
         "receipt" | "reaction" | "edit" | "typing" if status => None,
         "qr" => Some(Heard::Step(Step { kind: "qr".into(), hint: None, show: qr_svg(v["code"].as_str()?), problem: None })),
         "pair_code" => Some(Heard::Step(Step { kind: "pair_code".into(), hint: None, show: Some(text(v, "code")), problem: None })),
@@ -398,6 +403,12 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                     _ => {}
                 }
                 let _ = write.write_all(out(answer).as_bytes()).await;
+                // A status of the person's seen by Charles, as his phone's receipt says (G41).
+                if what == "status_post" {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    let viewed = json!({ "event": "story_viewed", "ids": [format!("my-{}", v["n"])], "who": ["999@lid", "15550002@s.whatsapp.net"], "at": crate::now_ms() });
+                    let _ = write.write_all(out(viewed).as_bytes()).await;
+                }
                 // A channel open: WhatsApp tells its posts' reaction counts as they change.
                 if what == "channel_posts" {
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;

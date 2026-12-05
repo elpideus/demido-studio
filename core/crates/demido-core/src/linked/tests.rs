@@ -836,11 +836,22 @@ async fn whatsapps_status_is_kept_as_stories_and_messages_wait_for_their_time() 
     // The person's own: to their contacts, then taken back from the same people.
     let mine = linked.post_story(&account.id, social::StoryPost { text: "At the marsh".into(), background: Some(0xFF00_5C4B), ..social::StoryPost::default() }).await.unwrap();
     assert!(mine.mine);
+    // Who saw it, from the receipts their phones sent, named as Demido knows them (G41).
+    let seen_by = until(|| futures_util::FutureExt::now_or_never(linked.story_viewers(&account.id, &mine.id)).and_then(Result::ok).filter(|v| v["count"] == 1)).await;
+    assert_eq!(seen_by["views"][0]["name"], "Charles");
     linked.delete_story(&account.id, &mine.id).await.unwrap();
     let asked = |what: &str| s.asked.lock().unwrap().iter().filter(|v| v["do"] == what).cloned().collect::<Vec<_>>();
     assert_eq!(asked("status_post")[0]["to"], json!([charles, "15550003@s.whatsapp.net"]), "to the contacts Demido knows");
     assert_eq!(asked("status_revoke")[0]["to"], json!([charles, "15550003@s.whatsapp.net"]));
     assert_eq!(asked("status_seen").len(), 1);
+    // For some people only, and for all contacts but some (G41).
+    let some = |audience: &str| social::StoryPost { text: "Nest".into(), audience: Some(audience.into()), people: vec![charles.into()], ..social::StoryPost::default() };
+    linked.post_story(&account.id, some("only")).await.unwrap();
+    linked.post_story(&account.id, some("except")).await.unwrap();
+    let posts = asked("status_post");
+    assert_eq!((posts[1]["audience"].as_str(), posts[1]["to"].clone()), (Some("only"), json!([charles])));
+    assert_eq!((posts[2]["audience"].as_str(), posts[2]["to"].clone()), (Some("except"), json!(["15550003@s.whatsapp.net"])));
+    assert!(linked.post_story(&account.id, some("close")).await.is_err(), "close friends are Telegram's");
     assert_eq!(s.quoted.lock().unwrap().last().unwrap()["status"], true, "an answer to a status says so");
 
     // A message scheduled waits; sent now, it is sent; one taken back is not.
@@ -884,6 +895,19 @@ async fn telegrams_stories_are_asked_for_and_its_own_scheduling_is_used() {
     linked.see_story(&account.id, "100", "7").await.unwrap();
     let posted = linked.post_story(&account.id, social::StoryPost { text: "x".into(), ..social::StoryPost::default() }).await;
     assert!(posted.unwrap_err().to_string().contains("photo or a video"), "Telegram's stories carry a picture");
+    // For close friends only; who saw it, those who reacted first (G41).
+    let photo = || more::OutFile { upload: String::new(), kind: "image".into(), mime: Some("image/jpeg".into()), ..more::OutFile::default() };
+    let upload = linked.upload(&account.id, b"jpg").await.unwrap();
+    let close = social::StoryPost { file: Some(more::OutFile { upload, ..photo() }), audience: Some("close".into()), ..social::StoryPost::default() };
+    let mine = linked.post_story(&account.id, close).await.unwrap();
+    assert_eq!(mine.extra.as_ref().unwrap()["audience"]["kind"], "close");
+    let upload = linked.upload(&account.id, b"jpg").await.unwrap();
+    let nobody = social::StoryPost { file: Some(more::OutFile { upload, ..photo() }), audience: Some("only".into()), ..social::StoryPost::default() };
+    assert!(linked.post_story(&account.id, nobody).await.unwrap_err().to_string().contains("Choose the people"));
+    let viewers = linked.story_viewers(&account.id, &mine.id).await.unwrap();
+    assert_eq!((viewers["count"].as_i64(), viewers["views"][0]["name"].as_str(), viewers["views"][0]["reaction"].as_str()), (Some(2), Some("Charles"), Some("❤️")));
+    let story_post = s.asked.lock().unwrap().iter().find(|v| v["do"] == "story_post").cloned().unwrap();
+    assert_eq!(story_post["audience"], "close");
     // Telegram keeps and sends its own scheduled messages.
     let at = crate::now_ms() + 7_200_000;
     linked.schedule(&account.id, "100", at, more::Outgoing { text: "Later, then.".into(), ..more::Outgoing::default() }).await.unwrap();

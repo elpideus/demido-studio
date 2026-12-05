@@ -538,7 +538,7 @@ impl Linked {
     }
 
     /// The name Demido knows someone by, from any of their ids: their direct chat's, or the name on their messages.
-    fn name_of(&self, id: &str, ids: &[String]) -> Result<Option<String>> {
+    pub(super) fn name_of(&self, id: &str, ids: &[String]) -> Result<Option<String>> {
         self.db.with(|c| {
             for who in ids {
                 let chat: Option<String> = c.query_row("SELECT name FROM linked_chats WHERE account = ?1 AND id = ?2", [id, who], |r| r.get(0)).ok();

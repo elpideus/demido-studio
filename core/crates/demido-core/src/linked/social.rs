@@ -32,6 +32,13 @@ pub struct StoryPost {
     pub font: Option<i32>,
     #[serde(default)]
     pub file: Option<super::more::OutFile>,
+    /// Who it is for (DECISIONS G41): `contacts` (the default), `only` (some people), `except` (contacts but some);
+    /// on Telegram also `everyone` and `close` (close friends).
+    #[serde(default)]
+    pub audience: Option<String>,
+    /// The people `only` and `except` name, by their ids.
+    #[serde(default)]
+    pub people: Vec<String>,
 }
 
 /// A group to make: its name and its first members.
@@ -137,7 +144,10 @@ impl Linked {
                 &format!(
                     "INSERT INTO linked_stories ({STORY_COLUMNS}, account) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12)
                      ON CONFLICT (account, who, id) DO UPDATE SET who_name = CASE WHEN excluded.who_name = '' THEN linked_stories.who_name ELSE excluded.who_name END,
-                        text = excluded.text, media = COALESCE(excluded.media, linked_stories.media), extra = COALESCE(excluded.extra, linked_stories.extra),
+                        text = excluded.text, media = COALESCE(excluded.media, linked_stories.media),
+                        extra = CASE WHEN excluded.extra IS NULL THEN linked_stories.extra
+                          WHEN json_extract(linked_stories.extra, '$.viewers') IS NULL THEN excluded.extra
+                          ELSE json_set(excluded.extra, '$.viewers', json(json_extract(linked_stories.extra, '$.viewers'))) END,
                         raw = COALESCE(excluded.raw, linked_stories.raw), expires = excluded.expires, seen = MAX(linked_stories.seen, excluded.seen)"
                 ),
                 rusqlite::params![
@@ -278,14 +288,28 @@ impl Linked {
             None if post.text.trim().is_empty() => return Err(Error::Invalid("Write something, or add a photo or a video.".into())),
             None => None,
         };
+        let audience = post.audience.clone().unwrap_or_else(|| "contacts".into());
+        let allowed: &[&str] = if account.service == "telegram" { &["everyone", "contacts", "close", "only", "except"] } else { &["contacts", "only", "except"] };
+        if !allowed.contains(&audience.as_str()) {
+            return Err(Error::Invalid(format!("\"{audience}\" is not who a story can be for here.")));
+        }
+        if matches!(audience.as_str(), "only" | "except") && post.people.is_empty() {
+            return Err(Error::Invalid("Choose the people.".into()));
+        }
+        // Whom a status goes to: WhatsApp's status is sent to each who may see it.
+        let to: Vec<String> = match audience.as_str() {
+            "only" => post.people.clone(),
+            "except" => self.status_recipients(id)?.into_iter().filter(|c| !post.people.contains(c)).collect(),
+            _ => self.status_recipients(id)?,
+        };
         let answer = if account.service == "telegram" {
-            self.ask(id, json!({ "do": "story_post", "file": file, "text": post.text }), Duration::from_secs(300)).await?
+            self.ask(id, json!({ "do": "story_post", "file": file, "text": post.text, "audience": audience, "people": post.people }), Duration::from_secs(300)).await?
         } else {
-            let to = self.status_recipients(id)?;
             if to.is_empty() {
                 return Err(Error::Invalid("A status goes to your contacts, and Demido knows none of them yet.".into()));
             }
-            self.ask(id, json!({ "do": "status_post", "text": post.text, "background": post.background, "font": post.font, "file": file, "to": to }), Duration::from_secs(300)).await?
+            self.ask(id, json!({ "do": "status_post", "text": post.text, "background": post.background, "font": post.font, "file": file, "to": to, "audience": audience }), Duration::from_secs(300))
+                .await?
         };
         let mut story: Story = serde_json::from_value(answer["story"].clone()).map_err(|e| Error::Other(format!("the story came back unread ({e})")))?;
         story.who = me;
@@ -293,11 +317,30 @@ impl Linked {
         story.seen = true;
         if account.service == "whatsapp" {
             // Whom it went to, to take it back from the same people.
-            story.raw = Some(json!({ "raw": answer["story"]["raw"], "to": self.status_recipients(id)? }).to_string());
+            story.raw = Some(json!({ "raw": answer["story"]["raw"], "to": to }).to_string());
         }
+        // Who it is for, to say it beside it.
+        story.extra.get_or_insert_with(|| json!({}))["audience"] = json!({ "kind": audience, "people": post.people.len() });
         self.keep_story(id, &story)?;
         self.events.append("linked.story_posted", Some(id), json!({ "file": post.file.as_ref().map(|f| f.kind.clone()) }))?;
         self.one_story(id, &story.who, &story.id)
+    }
+
+    /// Who saw one of the person's own stories, the first to see it first (DECISIONS G41): Telegram's list, with
+    /// how each reacted; WhatsApp's from the receipts its contacts' phones sent, each named as Demido knows them.
+    pub async fn story_viewers(&self, id: &str, story: &str) -> Result<Value> {
+        let (account, me) = self.with_me(id)?;
+        let s = self.one_story(id, &me, story)?;
+        if account.service == "telegram" {
+            return self.ask(id, json!({ "do": "story_views", "id": story }), Duration::from_secs(30)).await;
+        }
+        let mut views: Vec<Value> = s.extra.as_ref().and_then(|e| e["viewers"].as_array().cloned()).unwrap_or_default();
+        for v in views.iter_mut() {
+            let ids: Vec<String> = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+            v["name"] = json!(self.name_of(id, &ids)?);
+        }
+        views.sort_by_key(|v| v["at"].as_i64().unwrap_or(0));
+        Ok(json!({ "count": views.len(), "views": views }))
     }
 
     /// Takes one of the person's stories away.

@@ -358,6 +358,14 @@ async fn main() {
                     // devices: the chat is read there.
                     // A chat is kept under one of a person's two ids (their number's, or their private one) and WhatsApp
                     // may name it by the other: what is said of a chat is said under both (DECISIONS G34).
+                    // Someone saw one of the person's statuses: who, and when (DECISIONS G41).
+                    Event::Receipt(r) if r.source.chat.to_string() == "status@broadcast" => {
+                        if matches!(r.r#type, ReceiptType::Read | ReceiptType::Played) && !r.source.is_from_me {
+                            let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
+                            let who = all_ids(&client, &[r.source.sender.to_non_ad().to_string()]).await;
+                            say(json!({ "event": "story_viewed", "ids": ids, "who": who, "at": r.timestamp.timestamp_millis() }));
+                        }
+                    }
                     Event::Receipt(r) => {
                         let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
                         let state = match &r.r#type {

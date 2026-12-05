@@ -404,6 +404,13 @@ pub enum Heard {
         who: String,
         ids: Vec<String>,
     },
+    /// Someone saw one of the person's own stories (WhatsApp's receipts; DECISIONS G41): every id they go by, and
+    /// when.
+    StoryViewed {
+        ids: Vec<String>,
+        who: Vec<String>,
+        at: i64,
+    },
     /// A story taken away by the one who showed it.
     StoryGone {
         who: String,
@@ -1118,6 +1125,29 @@ impl Linked {
                     Ok(())
                 })?;
                 self.events.tell("linked.story", Some(id), json!({ "who": who }));
+            }
+            Heard::StoryViewed { ids, who, at } => {
+                // One viewer once, by any of their ids; the first time they saw it.
+                let Some(first) = who.iter().find(|w| w.ends_with("@s.whatsapp.net")).or(who.first()).cloned() else { return Ok(()) };
+                self.db.with(|c| {
+                    for story in &ids {
+                        let Ok(extra) = c.query_row("SELECT extra FROM linked_stories WHERE account = ?1 AND mine = 1 AND id = ?2", [id, story], |r| r.get::<_, Option<String>>(0)) else { continue };
+                        let mut extra: serde_json::Value = extra.and_then(|e| serde_json::from_str(&e).ok()).filter(serde_json::Value::is_object).unwrap_or_else(|| json!({}));
+                        let seen = extra["viewers"].as_array().is_some_and(|v| v.iter().any(|x| x["ids"].as_array().is_some_and(|i| i.iter().any(|i| who.iter().any(|w| i == w)))));
+                        if seen {
+                            continue;
+                        }
+                        if !extra["viewers"].is_array() {
+                            extra["viewers"] = json!([]);
+                        }
+                        if let Some(v) = extra["viewers"].as_array_mut() {
+                            v.push(json!({ "who": first, "ids": who, "at": at }));
+                        }
+                        c.execute("UPDATE linked_stories SET extra = ?3 WHERE account = ?1 AND id = ?2 AND mine = 1", rusqlite::params![id, story, extra.to_string()])?;
+                    }
+                    Ok(())
+                })?;
+                self.events.tell("linked.story", Some(id), json!({ "viewed": ids }));
             }
             Heard::StoryGone { who, id: story } => {
                 self.db.with(|c| c.execute("DELETE FROM linked_stories WHERE account = ?1 AND who = ?2 AND id = ?3", [id, &who, &story]))?;

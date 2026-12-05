@@ -2274,6 +2274,98 @@
     inset-inline-end: 0;
     justify-items: end;
   }
+  /* One's own story: who saw it, and whom it is for (G41). */
+  .sty__mine {
+    position: absolute;
+    inset: auto var(--d-space-12) var(--d-space-12);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-12);
+    color: white;
+  }
+  .sty__mine .d-button {
+    color: white;
+  }
+  .sty__audience {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--d-space-4);
+    font-size: var(--d-type-caption-size);
+    opacity: 0.85;
+  }
+  .sty__views {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 3;
+    display: grid;
+    gap: var(--d-space-8);
+    max-height: 60%;
+    padding: var(--d-space-12);
+    border-radius: var(--d-radius-lg, 12px) var(--d-radius-lg, 12px) 0 0;
+    background: var(--d-color-bg-raised);
+    color: var(--d-color-text-primary);
+    overflow-y: auto;
+  }
+  .sty__views-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sty__views-list {
+    display: grid;
+    gap: var(--d-space-8);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .sty__views-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--d-space-8);
+  }
+  .sty__views-at {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--d-space-6);
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+  }
+  .sty__views-reaction {
+    font-size: 1rem;
+  }
+  .sty__compose-who {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--d-space-8);
+  }
+  .sty__people {
+    display: grid;
+    gap: var(--d-space-6);
+  }
+  .sty__people-list {
+    display: grid;
+    max-height: 12rem;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+  .sty__person {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-8);
+    padding: var(--d-space-4) var(--d-space-2);
+    cursor: pointer;
+  }
+  .sty__people-count {
+    margin: 0;
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+  }
   .sty__reply {
     position: absolute;
     inset: auto var(--d-space-12) var(--d-space-12);

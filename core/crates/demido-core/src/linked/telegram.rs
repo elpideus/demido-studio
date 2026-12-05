@@ -425,6 +425,10 @@ impl Way {
                                 } else {
                                     serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "18", "from_id": "100", "from_name": "Charles", "mine": false, "text": "An old sighting.", "at": 900 }] })
                                 }),
+                                Some("story_views") => Ok(serde_json::json!({ "count": 2, "reactions": 1, "views": [
+                                    { "who": "100", "name": "Charles", "at": crate::now_ms() - 60_000, "reaction": "❤️" },
+                                    { "who": "300", "name": "Grace", "at": crate::now_ms() - 30_000, "reaction": null },
+                                ] })),
                                 Some("gif_search") => Ok(serde_json::json!({ "gifs": [{ "id": "801", "format": "mp4", "width": 320, "height": 240 }], "next": "10" })),
                                 Some("sticker_store") => Ok(
                                     serde_json::json!({ "sets": [{ "id": "55", "hash": "9", "title": "Marsh Birds", "count": 12, "installed": false, "covers": [{ "id": "904", "emoji": "🦩", "format": "webp" }] }] }),

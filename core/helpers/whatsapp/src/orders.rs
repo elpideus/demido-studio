@@ -356,7 +356,14 @@ async fn status_post(client: &Client, v: &Value) -> Result<Value, String> {
         },
     };
     let described = describe(&message);
-    let sent = client.status().send_raw(message, &to, whatsapp_rust::StatusSendOptions::default()).await.map_err(|e| e.to_string())?;
+    // Who it is for, as WhatsApp's app says it: the person's contacts, some of them only, or all but some (G41).
+    let privacy = match v["audience"].as_str() {
+        Some("only") => whatsapp_rust::StatusPrivacySetting::AllowList,
+        Some("except") => whatsapp_rust::StatusPrivacySetting::DenyList,
+        _ => whatsapp_rust::StatusPrivacySetting::Contacts,
+    };
+    let options = whatsapp_rust::StatusSendOptions { privacy, ..Default::default() };
+    let sent = client.status().send_raw(message, &to, options).await.map_err(|e| e.to_string())?;
     let at = now_ms();
     Ok(
         json!({ "story": { "who": "", "who_name": client.push_name(), "id": sent.message_id.to_string(), "at": at, "expires": at + 86_400_000, "text": described["text"], "media": described["media"], "extra": described["extra"], "seen": true, "mine": true, "raw": described["raw"] } }),

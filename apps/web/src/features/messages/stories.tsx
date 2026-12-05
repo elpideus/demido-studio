@@ -1,18 +1,19 @@
 /* Stories (Telegram) and status (WhatsApp), as their own apps show them (DECISIONS G31): a row of the people who
    posted in the last day above the chats, a ring around those not yet seen; opened, each fills the window, one
    after the other, five seconds a photo and a video its own length, with a line to answer it. The person's own
-   are first: posted as words on a colour (WhatsApp) or a photo or a video with a caption, and taken back. Seeing
-   one tells its poster only where the account sends read receipts. */
+   are first: posted as words on a colour (WhatsApp) or a photo or a video with a caption, for the audience the
+   person chooses, and taken back; who saw each, and who reacted (G41). Seeing one tells its poster only where the
+   account sends read receipts. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, ImagePlus, Pause, Play, Plus, SendHorizontal, Trash2, Type, X } from 'lucide-react'
-import { coreSend } from '@/data/core'
+import { ChevronLeft, ChevronRight, Eye, ImagePlus, Pause, Play, Plus, Search, SendHorizontal, Trash2, Type, Users, X } from 'lucide-react'
+import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/store'
-import { Button, Dialog, Icon, Segmented } from '@/ui'
+import { Button, Dialog, Glyph, Icon, Segmented, Select } from '@/ui'
 import { api, type Media } from './carried'
 import { prepare, type Pending } from './files'
 import { Words, type Entity } from './words'
 
-export interface Story { who: string; who_name: string; id: string; at: number; expires: number; text: string; media: Media | null; extra: { background?: number; font?: number; entities?: Entity[] } | null; seen: boolean; mine: boolean; file: boolean }
+export interface Story { who: string; who_name: string; id: string; at: number; expires: number; text: string; media: Media | null; extra: { background?: number; font?: number; entities?: Entity[]; views?: number; reactions?: number; viewers?: unknown[]; audience?: { kind: string; people: number } } | null; seen: boolean; mine: boolean; file: boolean }
 export interface Poster { who: string; name: string; mine: boolean; stories: Story[]; unseen: boolean }
 
 const base = (id: string) => `/linked/${encodeURIComponent(id)}`
@@ -27,6 +28,11 @@ const FONTS: Record<number, { family: string; weight?: number; label: string }> 
   10: { family: '"Courier New", monospace', weight: 700, label: 'Typewriter' },
 }
 const BACKGROUNDS = [0xff1e6e4f, 0xff005c4b, 0xff7e57c2, 0xffc2185b, 0xff5d4037, 0xff283593, 0xffef6c00, 0xff37474f]
+/** Who a story is for, as the services' apps say it. */
+const AUDIENCES: Record<string, string> = { everyone: 'Everyone', contacts: 'My contacts', close: 'Close friends', only: 'Only share with…', except: 'My contacts except…' }
+const audienceSaid = (a?: { kind: string; people: number }) =>
+  !a ? null : a.kind === 'only' ? `Only ${a.people} ${a.people === 1 ? 'person' : 'people'}` : a.kind === 'except' ? `My contacts except ${a.people}` : AUDIENCES[a.kind]
+interface View { who: string; name?: string | null; at: number; reaction?: string | null }
 const ago = (ms: number) => {
   const m = Math.max(1, Math.round((Date.now() - ms) / 60_000))
   return m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`
@@ -77,6 +83,7 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
   const [paused, setPaused] = useState(false)
   const [progress, setProgress] = useState(0)
   const [reply, setReply] = useState('')
+  const [views, setViews] = useState<{ count: number; views: View[] } | null | 'open'>(null)
   const video = useRef<HTMLVideoElement>(null)
   const s = p?.stories[si]
   const next = () => {
@@ -93,6 +100,7 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
   useEffect(() => {
     if (!s) return
     setProgress(0)
+    setViews(null)
     if (!s.seen && !s.mine) void coreSend('POST', `${base(account)}/stories/${encodeURIComponent(s.who)}/${encodeURIComponent(s.id)}/seen`).then(onChanged, () => {})
   }, [s?.who, s?.id])
   useEffect(() => {
@@ -103,7 +111,7 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') { if (views) { setViews(null); setPaused(false) } else onClose() }
       else if (e.key === 'ArrowRight') next()
       else if (e.key === 'ArrowLeft') back()
       else if (e.key === ' ') { e.preventDefault(); setPaused((v) => !v) }
@@ -118,6 +126,11 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
     if (!text) return
     try { await coreSend('POST', `${base(account)}/stories/${encodeURIComponent(s.who)}/${encodeURIComponent(s.id)}/reply`, { text }); setReply(''); toast(`Sent to ${p.name}.`) } catch (e) { toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed') }
   }
+  const showViews = async () => {
+    setPaused(true); setViews('open')
+    try { setViews(await coreGet<{ count: number; views: View[] }>(`${base(account)}/stories/${encodeURIComponent(s.id)}/viewers`)) } catch (e) { toast(`Not read. ${(e as Error).message}`, undefined, 'task-failed'); setViews(null); setPaused(false) }
+  }
+  const seenCount = s.extra?.views ?? s.extra?.viewers?.length ?? 0
   const remove = async () => {
     try { await coreSend('DELETE', `${base(account)}/stories/${encodeURIComponent(s.id)}`); onChanged(); if (p.stories.length === 1) onClose(); else next() } catch (e) { toast(`Not taken away. ${(e as Error).message}`, undefined, 'task-failed') }
   }
@@ -142,6 +155,23 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
         {s.media && s.text && <p className="sty__caption"><Words text={s.text} entities={s.extra?.entities} service={s.extra?.entities ? 'telegram' : 'whatsapp'} /></p>}
         <button type="button" className="sty__nav sty__nav--back" aria-label="Back" onPointerDown={(e) => e.stopPropagation()} onClick={back}><Icon icon={ChevronLeft} /></button>
         <button type="button" className="sty__nav sty__nav--next" aria-label="Next" onPointerDown={(e) => e.stopPropagation()} onClick={next}><Icon icon={ChevronRight} /></button>
+        {s.mine && (
+          <div className="sty__mine" onPointerDown={(e) => e.stopPropagation()}>
+            <Button size="sm" variant="ghost" onClick={() => void showViews()}><Icon icon={Eye} size="sm" />{seenCount ? `Seen by ${seenCount}` : 'No views yet'}</Button>
+            {audienceSaid(s.extra?.audience) && <span className="sty__audience"><Icon icon={Users} size="sm" />{audienceSaid(s.extra?.audience)}</span>}
+          </div>
+        )}
+        {s.mine && views && (
+          <div className="sty__views" role="dialog" aria-label="Who saw it" onPointerDown={(e) => e.stopPropagation()}>
+            <div className="sty__views-head"><strong>{views === 'open' ? 'Who saw it' : `Seen by ${views.count}`}</strong><Button size="sm" variant="ghost" iconOnly aria-label="Close" onClick={() => { setViews(null); setPaused(false) }}><Icon icon={X} /></Button></div>
+            {views === 'open' ? <p className="app-empty"><Glyph name="task-running" busy /> Reading…</p> : (
+              <ul className="sty__views-list">
+                {views.views.map((v) => <li key={v.who}><span className="sty__views-who">{v.name || 'Someone not in your contacts'}</span><span className="sty__views-at">{v.reaction && <span className="sty__views-reaction">{v.reaction}</span>}{ago(v.at)}</span></li>)}
+                {!views.views.length && <li className="app-empty">No one has seen it yet.</li>}
+              </ul>
+            )}
+          </div>
+        )}
         {!s.mine && (
           <form className="sty__reply" onPointerDown={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); void send() }}>
             <input className="d-input" placeholder={`Answer ${p.name}`} value={reply} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)} onChange={(e) => setReply(e.target.value)} />
@@ -162,6 +192,15 @@ export function StoryComposer({ account, service, onPosted, onClose }: { account
   const [font, setFont] = useState(0)
   const [file, setFile] = useState<Pending | null>(null)
   const [busy, setBusy] = useState(false)
+  // Who it is for: the last choice, for this account (G41).
+  const remembered = `demido.story-audience.${account}`
+  const choices = whatsapp ? ['contacts', 'except', 'only'] : ['everyone', 'contacts', 'close', 'except', 'only']
+  const [audience, setAudience] = useState(() => { try { const a = localStorage.getItem(remembered); return a && choices.includes(a) ? a : 'contacts' } catch { return 'contacts' } })
+  const [people, setPeople] = useState<string[]>([])
+  const [contacts, setContacts] = useState<{ id: string; name: string; phone?: string | null }[] | null>(null)
+  const [q, setQ] = useState('')
+  const some = audience === 'only' || audience === 'except'
+  useEffect(() => { if (some && !contacts) void coreGet<{ id: string; name: string; phone?: string | null }[]>(`${base(account)}/contacts`).then(setContacts, () => setContacts([])) }, [some])
   const pick = useRef<HTMLInputElement>(null)
   const choose = async (f?: File) => {
     if (pick.current) pick.current.value = ''
@@ -181,17 +220,36 @@ export function StoryComposer({ account, service, onPosted, onClose }: { account
         if (!res.ok) throw new Error(answer?.error?.message ?? `The core answered ${res.status}.`)
         out = { text, file: { upload: answer.upload, kind: file.kind, name: file.file.name, mime: file.file.type, width: file.width, height: file.height, seconds: file.seconds, thumb: file.thumb } }
       } else out = { text, background, font }
-      await coreSend('POST', `${base(account)}/stories`, out)
+      await coreSend('POST', `${base(account)}/stories`, { ...out, audience, people: some ? people : [] })
+      try { localStorage.setItem(remembered, audience) } catch { /* a convenience only */ }
       onPosted()
       onClose()
     } catch (e) { toast(`Not posted. ${(e as Error).message}`, undefined, 'task-failed') }
     setBusy(false)
   }
-  const ready = kind === 'text' ? !!text.trim() : !!file
+  const ready = (kind === 'text' ? !!text.trim() : !!file) && (!some || people.length > 0)
+  const shown = (contacts ?? []).filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase()) || c.phone?.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '§'))
+  const forWhom = audience === 'everyone' ? 'Everyone sees it for a day.' : audience === 'close' ? 'Your close friends see it for a day.' : audience === 'only' ? 'Only the people you choose see it, for a day.' : audience === 'except' ? 'Your contacts but those you choose see it, for a day.' : 'Your contacts see it for a day.'
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={whatsapp ? 'New status' : 'New story'} text={whatsapp ? 'Your contacts see it for a day.' : 'Your contacts see it for a day.'}
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={whatsapp ? 'New status' : 'New story'} text={forWhom}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !ready} onClick={() => void post()}>{busy ? 'Posting…' : 'Post'}</Button></>}>
-      {whatsapp && <Segmented small value={kind} onChange={setKind} label="What it is" options={[{ value: 'text', label: 'Words' }, { value: 'media', label: 'Photo or video' }]} />}
+      <div className="sty__compose-who">
+        {whatsapp && <Segmented small value={kind} onChange={setKind} label="What it is" options={[{ value: 'text', label: 'Words' }, { value: 'media', label: 'Photo or video' }]} />}
+        <Select value={audience} onChange={(a) => { setAudience(a); setPeople([]) }} label="Who sees it" options={choices.map((c) => ({ value: c, label: AUDIENCES[c] }))} />
+      </div>
+      {some && (
+        <div className="sty__people">
+          <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" type="search" placeholder={audience === 'only' ? 'Find who sees it' : 'Find who does not'} aria-label="Find people" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+          <ul className="sty__people-list">
+            {contacts === null && <li className="app-empty"><Glyph name="task-running" busy /> Reading your contacts…</li>}
+            {contacts?.length === 0 && <li className="app-empty">Demido knows none of your contacts yet.</li>}
+            {shown.slice(0, 200).map((c) => (
+              <li key={c.id}><label className="sty__person"><input type="checkbox" aria-label={c.name} checked={people.includes(c.id)} onChange={(e) => setPeople((p) => (e.target.checked ? [...p, c.id] : p.filter((x) => x !== c.id)))} /><span>{c.name}</span>{c.phone && <span className="d-text-tertiary">{c.phone}</span>}</label></li>
+            ))}
+          </ul>
+          <p className="sty__people-count">{people.length ? `${people.length} chosen` : audience === 'only' ? 'Choose who sees it.' : 'Choose who does not see it.'}</p>
+        </div>
+      )}
       {kind === 'text' ? (
         <>
           <div className="sty__compose-text" style={{ background: colour(background), fontFamily: FONTS[font].family, fontWeight: FONTS[font].weight }}>

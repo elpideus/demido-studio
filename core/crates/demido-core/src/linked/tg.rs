@@ -961,10 +961,34 @@ fn names_of(users: &[tl::enums::User], chats: &[tl::enums::Chat]) -> HashMap<Str
 /// A story as Demido keeps one (`linked::Story`).
 fn story_json(item: &tl::types::StoryItem, who: &str, who_name: &str, max_read: i32) -> Value {
     let entities = item.entities.as_ref().map(|e| entities_of(e)).filter(|e| !e.is_empty());
+    let mut extra = json!({});
+    if let Some(e) = entities {
+        extra["entities"] = e.into();
+    }
+    // How many saw one's own, as Telegram counts them (DECISIONS G41).
+    if let Some(tl::enums::StoryViews::Views(v)) = &item.views {
+        extra["views"] = v.views_count.into();
+        extra["reactions"] = v.reactions_count.unwrap_or(0).into();
+    }
     json!({
         "who": who, "who_name": who_name, "id": item.id.to_string(), "at": i64::from(item.date) * 1000, "expires": i64::from(item.expire_date) * 1000,
         "text": item.caption.clone().unwrap_or_default(), "media": Media::from_raw(item.media.clone()).and_then(media_json),
-        "extra": entities.map(|e| json!({ "entities": e })), "seen": item.out || item.id <= max_read, "mine": item.out,
+        "extra": extra.as_object().is_some_and(|o| !o.is_empty()).then_some(extra), "seen": item.out || item.id <= max_read, "mine": item.out,
+    })
+}
+
+/// Who a story is for, as Telegram's app offers it (DECISIONS G41): everyone, the person's contacts, their close
+/// friends, some people only, or their contacts but some.
+fn story_audience(known: &Known, what: &Value) -> Result<Vec<tl::enums::InputPrivacyRule>> {
+    use tl::enums::InputPrivacyRule as R;
+    let people: Vec<tl::enums::InputUser> = what["people"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|p| known.peer_opt(p)).map(|p| (&p).into()).collect();
+    Ok(match what["audience"].as_str().unwrap_or("contacts") {
+        "everyone" => vec![R::InputPrivacyValueAllowAll],
+        "close" => vec![R::InputPrivacyValueAllowCloseFriends],
+        "only" if people.is_empty() => return Err(Error::Invalid("Choose who sees it.".into())),
+        "only" => vec![tl::types::InputPrivacyValueAllowUsers { users: people }.into()],
+        "except" => vec![R::InputPrivacyValueAllowContacts, tl::types::InputPrivacyValueDisallowUsers { users: people }.into()],
+        _ => vec![R::InputPrivacyValueAllowContacts],
     })
 }
 
@@ -1659,6 +1683,37 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
                 .collect();
             Ok(json!({ "sets": sets }))
         }
+        // Who saw one of the person's stories, and how they reacted, those who reacted first (DECISIONS G41).
+        "story_views" => {
+            let ask = tl::functions::stories::GetStoryViewsList {
+                just_contacts: false,
+                reactions_first: true,
+                forwards_first: false,
+                peer: tl::enums::InputPeer::PeerSelf,
+                q: None,
+                id: msg_id(what)?,
+                offset: text(what, "next"),
+                limit: 100,
+            };
+            let tl::enums::stories::StoryViewsList::List(got) = client.invoke(&ask).await.map_err(net)?;
+            let names = names_of(&got.users, &got.chats);
+            let views: Vec<Value> = got
+                .views
+                .iter()
+                .filter_map(|v| match v {
+                    tl::enums::StoryView::View(v) => {
+                        let who = chat_id(PeerId::user_unchecked(v.user_id));
+                        let reaction = match &v.reaction {
+                            Some(tl::enums::Reaction::Emoji(e)) => Some(e.emoticon.clone()),
+                            _ => None,
+                        };
+                        Some(json!({ "who": who, "name": names.get(&who), "at": i64::from(v.date) * 1000, "reaction": reaction }))
+                    }
+                    _ => None,
+                })
+                .collect();
+            Ok(json!({ "count": got.views_count, "reactions": got.reactions_count, "views": views, "next": got.next_offset }))
+        }
         // A set added to the person's stickers, or taken away.
         "sticker_set_add" => {
             let (id, hash): (i64, i64) = (text(what, "set").parse().unwrap_or(0), text(what, "hash").parse().unwrap_or(0));
@@ -1751,7 +1806,7 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
                     media_areas: None,
                     caption: (!caption.trim().is_empty()).then_some(caption),
                     entities: None,
-                    privacy_rules: vec![tl::enums::InputPrivacyRule::InputPrivacyValueAllowContacts],
+                    privacy_rules: story_audience(known, what)?,
                     random_id: crate::now_ms(),
                     period: None,
                     fwd_from_id: None,
