@@ -903,6 +903,45 @@
   .wa .d-row__title .d-icon[aria-label="Verified"] {
     color: var(--d-color-success-base);
   }
+  /* A call (G42): over every screen, at the top, until it ends. */
+  .call {
+    position: fixed;
+    inset-block-start: var(--d-space-12);
+    inset-inline-start: 50%;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-16);
+    min-width: min(22rem, calc(100vw - 2rem));
+    padding: var(--d-space-10) var(--d-space-12) var(--d-space-10) var(--d-space-16);
+    border: var(--d-stroke-hairline) solid var(--d-color-border-default);
+    border-radius: var(--d-radius-lg, 12px);
+    background: var(--d-color-bg-raised);
+    box-shadow: var(--d-shadow-lg, 0 8px 32px rgb(0 0 0 / 0.25));
+    transform: translateX(-50%);
+  }
+  .call[data-state="ringing"] {
+    border-color: var(--d-color-success-base);
+  }
+  .call__who {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+  .call__who strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .call__who span {
+    color: var(--d-color-text-secondary);
+    font-size: var(--d-type-caption-size);
+    font-variant-numeric: tabular-nums;
+  }
+  .call__acts {
+    display: flex;
+    gap: var(--d-space-6);
+  }
   /* A Telegram forum's topics, a strip under the chat's head; a message's topic when all are shown (G39). */
   .wa__topics {
     display: flex;

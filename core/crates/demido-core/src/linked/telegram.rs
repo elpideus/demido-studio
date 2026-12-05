@@ -354,6 +354,7 @@ impl Way {
                                 ..Line::default()
                             }]));
                         }
+                        Order::Tell { .. } => {}
                         Order::SignOut { done } => {
                             s.signed_out.store(true, std::sync::atomic::Ordering::Relaxed);
                             let _ = done.send(());
@@ -574,6 +575,7 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
                         let _ = done.send(went);
                     });
                 }
+                Some(Order::Tell { .. }) => {}
                 Some(Order::SignOut { done }) => {
                     let _ = c.client.sign_out().await;
                     let _ = done.send(());

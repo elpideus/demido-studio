@@ -404,6 +404,16 @@ pub enum Heard {
         who: String,
         ids: Vec<String>,
     },
+    /// What the helper said of a call (G42).
+    Call {
+        call: String,
+        said: calls::Said,
+    },
+    /// The other side's voice in a call, 16 kHz mono 16-bit PCM: carried, never kept.
+    CallVoice {
+        call: String,
+        pcm: Vec<u8>,
+    },
     /// Someone saw one of the person's own stories (WhatsApp's receipts; DECISIONS G41): every id they go by, and
     /// when.
     StoryViewed {
@@ -444,6 +454,10 @@ pub enum Order {
     Ask {
         what: serde_json::Value,
         done: oneshot::Sender<Result<serde_json::Value>>,
+    },
+    /// Something for the connection that waits for no answer (a frame of the person's voice in a call).
+    Tell {
+        what: serde_json::Value,
     },
     /// A message's file from a byte on, as it comes (`{ chat, id, from }`): Telegram's, chunk by chunk, until the
     /// one who asked stops wanting it.
@@ -494,6 +508,8 @@ pub struct Linked {
     pub(crate) discord_gateway: String,
     pub(crate) telegram: telegram::Way,
     pub(crate) whatsapp: whatsapp::Way,
+    /// The calls ringing or going, by account and call (`calls.rs`).
+    calls: Mutex<HashMap<(String, String), calls::Going>>,
 }
 
 const COLUMNS: &str = "id, service, name, handle, me, state, created_at, send_read";
@@ -509,6 +525,7 @@ impl Linked {
             home,
             running: Mutex::default(),
             presence: Mutex::default(),
+            calls: Mutex::default(),
             fetching: Mutex::default(),
             thumbing: Mutex::default(),
             discord_at: crate::bots::discord::API.into(),
@@ -521,7 +538,7 @@ impl Linked {
         if std::env::var("DEMIDO_DEV_LINKED").as_deref() == Ok("stand-in") {
             tracing::warn!("Development build: Telegram and WhatsApp are stand-ins (code 12345, password heron).");
             me.telegram = telegram::Way::StandIn(Arc::new(telegram::StandIn { code: "12345".into(), password: Some("heron".into()), rich: true, ..telegram::StandIn::default() }));
-            me.whatsapp = whatsapp::Way::StandIn(Arc::new(whatsapp::StandIn { rich: true, ..whatsapp::StandIn::default() }));
+            me.whatsapp = whatsapp::Way::StandIn(Arc::new(whatsapp::StandIn { rich: true, ring: true, ..whatsapp::StandIn::default() }));
         }
         me
     }
@@ -1153,6 +1170,8 @@ impl Linked {
                 self.db.with(|c| c.execute("DELETE FROM linked_stories WHERE account = ?1 AND who = ?2 AND id = ?3", [id, &who, &story]))?;
                 self.events.tell("linked.story", Some(id), json!({ "who": who }));
             }
+            Heard::Call { call, said } => self.call_said(id, &call, said)?,
+            Heard::CallVoice { call, pcm } => self.call_heard_voice(id, &call, pcm),
             Heard::Presence { who, online, last_seen } => {
                 let said = json!({ "who": who, "online": online, "last_seen": last_seen });
                 self.presence.lock().unwrap_or_else(|e| e.into_inner()).insert((id.to_string(), who), said.clone());
@@ -1351,6 +1370,7 @@ fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
 }
 
 pub mod act;
+pub mod calls;
 pub mod gifs;
 pub mod models;
 pub mod more;

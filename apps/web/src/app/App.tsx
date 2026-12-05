@@ -8,6 +8,7 @@ import { unloadLocal, useLocal } from '@/data/local-models'
 import { applyAppearance, dismissToast, memoryBudget, startCore, useStore } from '@/data/store'
 import { Budget, Button, Glyph, MODEL_STATE_LABEL, Signal, Tip, TooltipProvider } from '@/ui'
 import { allFeatures, GROUPS } from './registry'
+import { CallLayer } from '@/features/messages/calls'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 
 export function App() {
@@ -86,6 +87,7 @@ export function App() {
           </div>
         </main>
         <Toasts />
+        {!locked && <CallLayer />}
       </div>
     </TooltipProvider>
   )

@@ -81,6 +81,10 @@ pub(super) fn line_from(v: &Value) -> Line {
 
 /// What the helper said, as the store hears it. `None`: nothing for the store.
 pub(super) fn heard_of(v: &Value) -> Option<Heard> {
+    // A call: ringing, answered, ended, its voice (G42).
+    if v["event"].as_str().is_some_and(|e| e.starts_with("call_")) {
+        return super::calls::heard_of(v);
+    }
     // A status is not a chat: it is someone's for a day (DECISIONS G31).
     let status = v["chat"] == "status@broadcast" || v["id"] == "status@broadcast";
     match v["event"].as_str()? {
@@ -229,6 +233,12 @@ async fn talk<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(read: R, mut write
                     }
                     waiting.insert(n, Waiting::Value(done));
                 }
+                Some(Order::Tell { what }) => {
+                    let said = what.to_string() + "\n";
+                    if write.write_all(said.as_bytes()).await.is_err() || write.flush().await.is_err() {
+                        return Err(Error::Net("WhatsApp's helper stopped.".into()));
+                    }
+                }
                 // WhatsApp gives no history on demand: what was kept is all there is.
                 Some(Order::History { done, .. }) => { let _ = done.send(Ok(Vec::new())); }
                 // A file is fetched whole into its place by the helper, which writes it as it comes (`stream.rs`).
@@ -261,6 +271,8 @@ pub struct StandIn {
     pub files: std::sync::Mutex<Vec<Value>>,
     /// Also a poll with a vote, a big video, a sticker, a link's preview and a pinned message (the window's trial).
     pub rich: bool,
+    /// Charles calls a few seconds after linking (the window's trial of calls, G42).
+    pub ring: bool,
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -321,11 +333,39 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
     {
         let _ = write.write_all(out(v).as_bytes()).await;
     }
+    // A call, ringing on its own a few seconds after linking (the window's trial), or when a test asks.
+    let ring = |call: &str| out(json!({ "event": "call_incoming", "call": call, "from": ["999@lid", "15550002@s.whatsapp.net"], "name": "Charles", "video": false, "at": crate::now_ms() }));
+    let (rang_tx, mut rang) = tokio::sync::mpsc::channel::<String>(4);
+    if s.ring {
+        let rang_tx = rang_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            let _ = rang_tx.send("c-window".into()).await;
+        });
+    }
     let read = tokio::io::BufReader::new(read);
     let mut lines = read.lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = tokio::select! {
+            got = lines.next_line() => match got { Ok(Some(line)) => line, _ => break },
+            Some(call) = rang.recv() => {
+                let _ = write.write_all(ring(&call).as_bytes()).await;
+                continue;
+            }
+        };
         let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
         match v["do"].as_str() {
+            // A frame of the person's voice in a call: kept to be looked at, unanswered.
+            Some("call_audio") => s.asked.lock().unwrap().push(v.clone()),
+            Some("stand_in_ring") => {
+                let _ = write.write_all(ring(v["call"].as_str().unwrap_or("c-in")).as_bytes()).await;
+                let _ = write.write_all(out(json!({ "event": "answer", "n": v["n"] })).as_bytes()).await;
+            }
+            Some("stand_in_miss") => {
+                let missed = json!({ "event": "call_missed", "call": v["call"], "from": ["15550002@s.whatsapp.net"] });
+                let _ = write.write_all(out(missed).as_bytes()).await;
+                let _ = write.write_all(out(json!({ "event": "answer", "n": v["n"] })).as_bytes()).await;
+            }
             Some("send") => {
                 s.sent.lock().unwrap().push((text(&v, "chat"), text(&v, "text")));
                 s.sent_ids.lock().unwrap().push(format!("s{}", v["n"]));
@@ -392,6 +432,7 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                         answer["members"] = json!([{ "id": "15550002@s.whatsapp.net", "admin": true }, { "id": "15550009@s.whatsapp.net", "admin": false }]);
                     }
                     "edit" if text(&v, "text") == "fail" => answer["error"] = json!("refused"),
+                    "call" => answer["call"] = json!("c-out"),
                     // A channel's newest posts, by server id, with their reactions counted; then 50 before one.
                     "channel_posts" => {
                         let post = |id: u64, text: &str, at: i64, counts: Value| json!({ "chat": v["chat"], "id": id.to_string(), "from_id": v["chat"], "mine": false, "text": text, "at": at, "raw": "cmF3", "extra": { "counts": counts } });
@@ -403,6 +444,27 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                     _ => {}
                 }
                 let _ = write.write_all(out(answer).as_bytes()).await;
+                // Calls (G42): answered at the other end a moment later, with a frame of its voice; answered,
+                // declined or hung up here.
+                let call = v["call"].as_str().unwrap_or("c-out").to_string();
+                let state = |state: &str, why: Option<&str>| out(json!({ "event": "call_state", "call": call, "state": state, "why": why }));
+                match what {
+                    "call" | "call_accept" => {
+                        if what == "call" {
+                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        }
+                        let _ = write.write_all(state("connected", None).as_bytes()).await;
+                        let voice = json!({ "event": "call_audio", "call": call, "pcm": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [7u8; 1920]) });
+                        let _ = write.write_all(out(voice).as_bytes()).await;
+                    }
+                    "call_decline" => {
+                        let _ = write.write_all(state("ended", Some("declined")).as_bytes()).await;
+                    }
+                    "call_hangup" => {
+                        let _ = write.write_all(state("ended", Some("you hung up")).as_bytes()).await;
+                    }
+                    _ => {}
+                }
                 // A status of the person's seen by Charles, as his phone's receipt says (G41).
                 if what == "status_post" {
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;

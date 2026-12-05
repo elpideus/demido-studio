@@ -508,6 +508,7 @@ pub async fn run(gateway: String, api: String, token: String, me: String, to: mp
             Order::Fetch { chunks, .. } => {
                 let _ = chunks.send(Err(Error::Invalid("Discord's files are fetched whole.".into()))).await;
             }
+            Order::Tell { .. } => {}
             Order::SignOut { done } => {
                 let _ = done.send(());
                 break;

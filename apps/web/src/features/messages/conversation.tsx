@@ -13,7 +13,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Archive, ArchiveRestore, ArrowDown, BadgeCheck, BarChart3, BellOff, Ban, Check, CheckCheck, ChevronDown, Clock, Copy, Download, Eye, UserCog, Users, Volume2, FileText, Forward, Hash, ImageIcon, Info, MessageSquarePlus, MessagesSquare,
-  Lock, Megaphone, MessageCircle, Mic, Paperclip, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Star, StarOff, Trash2, X,
+  Lock, Megaphone, MessageCircle, Mic, Paperclip, Phone, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Star, StarOff, Trash2, X,
 } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
@@ -31,6 +31,7 @@ import { posters, StoriesRow, StoryComposer, StoryViewer, type Story } from './s
 import { StickerButton, type Chosen } from './stickers'
 import { Words, type Entity } from './words'
 import { Comments } from './comments'
+import { startCall } from './calls'
 import type { Service } from './data'
 import type { LinkedAccount } from './linked'
 
@@ -820,6 +821,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 { label: 'Answer it for me', onSelect: () => void askDemido('Answer the newest messages in this chat for me, as I would, and mark the chat read.') },
               ]} />
               {full && scheduled.some((x) => x.state === 'waiting') && <Tip label="Scheduled messages" side="bottom"><Button size="sm" variant="ghost" onClick={() => setScheduledOpen(true)}><Icon icon={Clock} size="sm" />{scheduled.filter((x) => x.state === 'waiting').length}</Button></Tip>}
+              {svc.id === 'whatsapp' && chat.kind === 'direct' && !chat.extra?.own && <Tip label={`Call ${nameOf(chat)}, voice only`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label={`Call ${nameOf(chat)}`} onClick={() => void startCall(account.id, chat.id)}><Icon icon={Phone} size="sm" /></Button></Tip>}
               <Tip label="Search in this chat" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={finding !== null} aria-label="Search in this chat" onClick={() => setFinding(finding === null ? '' : null)}><Icon icon={Search} size="sm" /></Button></Tip>
               <Tip label={`Ask ${svc.name} for the newest`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void readLines(chat.id, true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
               <Tip label="Details" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={details && !commentsOn} aria-label="Details" onClick={() => { setDetails(commentsOn ? true : !details); setCommentsOn(null) }}><Icon icon={Info} size="sm" /></Button></Tip>

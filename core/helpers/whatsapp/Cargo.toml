@@ -14,7 +14,11 @@ publish = false
 [dependencies]
 # whatsapp-rust 0.7.0, MIT, read from crates.io on 2026-11-26: a Rust port of whatsmeow. Its defaults: the SQLite
 # store, Tokio's WebSocket, ureq for media, Tokio itself; not its `simd`, which needs a nightly compiler.
-whatsapp-rust = { version = "0.7", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client"] }
+# `voip-mlow`: calls, with WhatsApp's own codec in pure Rust (16 kHz PCM in and out; research note 40, G42). It
+# brings webrtc-rs's DTLS, SCTP and data channels (0.12 and 0.17, MIT/Apache-2.0) for WhatsApp's relay.
+whatsapp-rust = { version = "0.7", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "voip-mlow"] }
+# The audio of a call, frame by frame, as the library takes and gives it: async-channel 2, MIT OR Apache-2.0.
+async-channel = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time"] }
 serde_json = "1"
 # The library's own log, written to the helper's log file (standard error). log 0.4, MIT OR Apache-2.0.

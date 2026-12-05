@@ -15,6 +15,7 @@
 //! pinning and starring messages, pinning, archiving, muting, clearing and deleting chats, blocking, and finding
 //! whether a number is on WhatsApp.
 
+mod calls;
 mod describe;
 mod orders;
 
@@ -58,7 +59,7 @@ static BOTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::ne
 
 /// Every id someone goes by: WhatsApp names a person by their number (`…@s.whatsapp.net`) or by a private id
 /// (`…@lid`), and a chat may be under either. The map between them is the library's.
-async fn all_ids(client: &Client, ids: &[String]) -> Vec<String> {
+pub(crate) async fn all_ids(client: &Client, ids: &[String]) -> Vec<String> {
     let mut all: Vec<String> = ids.iter().filter(|i| !i.is_empty()).cloned().collect();
     for id in ids {
         if let Ok(jid) = id.parse::<Jid>()
@@ -450,6 +451,10 @@ async fn main() {
                             say(chat);
                         }
                     }
+                    // Calls (G42): someone rings, a call is answered or ends; missed; taken on another device.
+                    Event::IncomingCall(c) => calls::heard(&client, c).await,
+                    Event::MissedCall(m) => calls::missed(&client, &m.call_id, &m.from).await,
+                    Event::CallEndedElsewhere(e) => calls::elsewhere(&e.call_id),
                     // A channel open in the window: its posts' reaction counts as they change (G38).
                     Event::NewsletterLiveUpdate(u) => {
                         for m in &u.messages {
@@ -481,6 +486,11 @@ async fn main() {
             client.logout().await;
             say(json!({ "event": "gone", "why": "Unlinked from Demido." }));
             break;
+        }
+        // A frame of the person's voice in a call: in its order, at once, unanswered.
+        if v["do"] == "call_audio" {
+            calls::audio(&v);
+            continue;
         }
         tokio::spawn(orders::handle(client.clone(), v));
     }

@@ -819,6 +819,58 @@ async fn whatsapps_communities_and_channels_are_kept_and_a_channels_posts_come_f
 }
 
 #[tokio::test]
+async fn whatsapp_calls_ring_are_answered_carry_both_voices_and_leave_a_line_in_the_chat() {
+    let mut w = world("demido-linked-whatsapp-calls");
+    let s = Arc::new(whatsapp::StandIn::default());
+    w.linked.whatsapp = whatsapp::Way::StandIn(s.clone());
+    let linked = Arc::new(w.linked);
+    let charles = "15550002@s.whatsapp.net";
+    let account = linked.link(NewLink { service: "whatsapp".into(), understood: true, ..NewLink::default() }).await.unwrap();
+    let id = account.id.clone();
+    until(|| linked.chats(&id).ok().filter(|c| c.iter().any(|c| c.id == charles))).await;
+    let voice = |call: &str| linked.calls.lock().unwrap().get(&(id.clone(), call.to_string())).map(|g| g.voice.subscribe());
+
+    // The person calls Charles; he answers; his voice comes; the person's goes, 60 ms a frame; hung up.
+    let c = linked.call(&id, charles).await.unwrap();
+    assert_eq!((c.id.as_str(), c.state.as_str(), c.name.as_str()), ("c-out", "calling", "Charles"));
+    assert!(linked.call(&id, charles).await.is_err(), "one call at a time");
+    let mut his = voice("c-out").unwrap();
+    until(|| linked.calls_now().into_iter().find(|c| c.state == "connected")).await;
+    let heard = tokio::time::timeout(Duration::from_secs(5), his.recv()).await.unwrap().unwrap();
+    assert_eq!(heard, vec![7u8; calls::FRAME_BYTES]);
+    linked.call_say(&id, "c-out", &[1u8; calls::FRAME_BYTES]).await.unwrap();
+    let said = until(|| s.asked.lock().unwrap().iter().find(|v| v["do"] == "call_audio").cloned()).await;
+    assert_eq!((said["call"].as_str(), said["pcm"].as_str().map(str::len)), (Some("c-out"), Some(2_560)));
+    linked.mute_call(&id, "c-out", true).await.unwrap();
+    linked.hang_up(&id, "c-out").await.unwrap();
+    assert!(linked.calls_now().is_empty());
+    let line = linked.one(&id, charles, "call-c-out").unwrap();
+    assert!(line.text.starts_with("Voice call · ") && line.mine, "{}", line.text);
+
+    // Charles calls; it rings, by his chat and name; answered and hung up.
+    linked.ask(&id, json!({ "do": "stand_in_ring", "call": "c-in" }), Duration::from_secs(5)).await.unwrap();
+    let ringing = until(|| linked.calls_now().into_iter().find(|c| c.id == "c-in")).await;
+    assert_eq!((ringing.chat.as_str(), ringing.name.as_str(), ringing.state.as_str(), ringing.incoming), (charles, "Charles", "ringing", true));
+    linked.answer_call(&id, "c-in").await.unwrap();
+    until(|| linked.calls_now().into_iter().find(|c| c.id == "c-in" && c.state == "connected")).await;
+    linked.hang_up(&id, "c-in").await.unwrap();
+    // Another, declined; another, missed: a missed call is unread in its chat.
+    linked.ask(&id, json!({ "do": "stand_in_ring", "call": "c-no" }), Duration::from_secs(5)).await.unwrap();
+    until(|| linked.calls_now().into_iter().find(|c| c.id == "c-no")).await;
+    linked.decline_call(&id, "c-no").await.unwrap();
+    until(|| linked.one(&id, charles, "call-c-no").ok()).await;
+    let unread = linked.chats(&id).unwrap().into_iter().find(|c| c.id == charles).unwrap().unread;
+    linked.ask(&id, json!({ "do": "stand_in_ring", "call": "c-miss" }), Duration::from_secs(5)).await.unwrap();
+    until(|| linked.calls_now().into_iter().find(|c| c.id == "c-miss")).await;
+    linked.ask(&id, json!({ "do": "stand_in_miss", "call": "c-miss" }), Duration::from_secs(5)).await.unwrap();
+    let missed = until(|| linked.one(&id, charles, "call-c-miss").ok()).await;
+    assert_eq!(missed.text, "Missed voice call");
+    assert_eq!(linked.one(&id, charles, "call-c-no").unwrap().text, "Voice call declined");
+    assert_eq!(linked.chats(&id).unwrap().into_iter().find(|c| c.id == charles).unwrap().unread, unread + 1);
+    assert!(linked.calls_now().is_empty());
+}
+
+#[tokio::test]
 async fn whatsapps_status_is_kept_as_stories_and_messages_wait_for_their_time() {
     let mut w = world("demido-linked-whatsapp-social");
     let s = Arc::new(whatsapp::StandIn { rich: true, ..whatsapp::StandIn::default() });
