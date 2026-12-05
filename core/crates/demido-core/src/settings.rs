@@ -214,6 +214,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "tools.planForYes",
+            "Show a plan for my yes before it runs",
+            "When work is split into tasks, the list is shown first: cross a task out, reword one or add one, then Go.",
+            Some(
+                "Default on. Only when you are there to answer, in the window: a plan made for the command line or a schedule runs as it is. Cancel stops the answer before anything was done. Off: a plan runs as soon as it is made.",
+            ),
+            Kind::Switch,
+            json!(true),
+            true,
+        ),
+        def(
             "tools.artifacts",
             "Let models give you files to keep",
             "A model can write a document, a page or code as a file of its own, shown beside the conversation, with every version kept.",

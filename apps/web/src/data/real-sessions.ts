@@ -15,6 +15,9 @@ export interface CoreTimings { reused: number; read: number; written: number; pe
 export interface CoreStep { tool: string; args: Record<string, unknown>; result: string; state: 'running' | 'waiting' | 'done' | 'failed' | 'refused'; took_ms: number; change?: string | null; output?: string | null; artifact?: { id: string; name: string; n: number } | null; model_chose?: 'go' | 'ask' | null; picture?: string | null; page?: { address: string; title: string } | null }
 export type Level = 'cautious' | 'balanced' | 'smart' | 'autonomous'
 /** A use of a tool that is waiting for the person's yes. Every word of it is made by the core from the request, none by the model. */
+/** A plan waiting for the person's yes (DECISIONS L26): its tasks, to Go with as they are left, or cancel. */
+export interface PlanProposal { session_id: string; message_id: string; steps: string[]; asked_at: number }
+
 export interface PermissionRequest { id: string; session_id: string; message_id: string; tool: string; args: Record<string, unknown>; reach: 'nothing' | 'reads' | 'changes' | 'runs' | 'network' | 'mail' | 'sends' | 'schedules'; what: string; why: string; once_only?: boolean; asked_at: number }
 /** A change a tool made to a file in the session's folder. `created`: the change made the file, so undoing removes it.
     `whole_folder`: it is everything a program did; the folder was saved before the program ran, and undoing puts the whole folder back. */
@@ -33,7 +36,7 @@ export interface CoreSummary { id: string; session_id: string; upto_seq: number;
 export interface ContextUse { used: number; limit: number; compact_at: number; auto: boolean }
 /** `thinking_choices`: what thinking can be set to besides off. Empty: the model does not think. null: not known until it has been loaded once. */
 /** `tasks` and `tools_told` are missing when the core is older than this window: a window may be newer than the server it talks to. */
-export interface SessionDetail { session: CoreSession; messages: CoreMessage[]; instructions: string; answering: boolean; thinking_choices: string[] | null; summaries: CoreSummary[]; context: ContextUse; tasks?: CoreTask[]; tools_told?: string | null; asking?: PermissionRequest | null; need_not_ask?: string[]; changes?: CoreChange[]; sandbox?: Sandbox }
+export interface SessionDetail { session: CoreSession; messages: CoreMessage[]; instructions: string; answering: boolean; thinking_choices: string[] | null; summaries: CoreSummary[]; context: ContextUse; tasks?: CoreTask[]; tools_told?: string | null; asking?: PermissionRequest | null; plan?: PlanProposal | null; need_not_ask?: string[]; changes?: CoreChange[]; sandbox?: Sandbox }
 
 interface Real {
   /** `null` until the core has answered. */
@@ -93,7 +96,8 @@ export async function newSession(model?: string, character?: string): Promise<st
     `plan`: the model first lists the steps of the request, and then does them one at a time, as tasks. */
 export async function say(id: string, content: string, plan = false): Promise<boolean> {
   try {
-    const turn = await coreSend<{ said: CoreMessage; answer: CoreMessage }>('POST', `/sessions/${id}/messages`, { content, plan })
+    // Said from the window, where the person is there to say yes to a plan.
+    const turn = await coreSend<{ said: CoreMessage; answer: CoreMessage }>('POST', `/sessions/${id}/messages`, { content, plan, watched: true })
     const at = get().open[id]
     // Shown at once, without waiting for the news to come round.
     if (at && !at.messages.some((m) => m.id === turn.said.id)) set({ open: { ...get().open, [id]: { ...at, answering: true, messages: [...at.messages, turn.said, turn.answer] } } })
@@ -140,6 +144,18 @@ export async function answerNow(id: string) {
 }
 
 /** The person's answer to a use of a tool that is waiting: yes this once, yes for the rest of the session, or no. */
+/** Answers the plan waiting in a session: Go with its tasks as they are left, or (`null`) cancel the answer. */
+export async function answerPlan(id: string, steps: string[] | null): Promise<boolean> {
+  try {
+    await coreSend('POST', `/sessions/${id}/plan`, { steps })
+    await readSession(id)
+    return true
+  } catch (e) {
+    toast((e as Error).message, undefined, 'task-failed')
+    return false
+  }
+}
+
 export async function answerPermission(id: string, request: string, said: 'once' | 'session' | 'no') {
   try {
     await coreSend('POST', `/sessions/${id}/permissions/${request}`, { said })
@@ -227,7 +243,7 @@ export function startSessions() {
     const at = e.subject ? get().open[e.subject] : undefined
     if (e.subject && at) set({ open: { ...get().open, [e.subject]: { ...at, asking: e.data as unknown as PermissionRequest } } })
   })
-  for (const kind of ['permission.answered', 'change.undone', 'session.message']) onCoreEvent(kind, (e) => { if (e.subject && get().open[e.subject]) void readSession(e.subject) })
+  for (const kind of ['permission.answered', 'plan.proposed', 'plan.answered', 'change.undone', 'session.message']) onCoreEvent(kind, (e) => { if (e.subject && get().open[e.subject]) void readSession(e.subject) })
   // Something was said, or an answer ended: the stored conversation is the truth again.
   // The older part of a session is being written up (by itself, before an answer, or because someone asked).
   onCoreEvent('session.compacting', (e) => { if (e.subject) set({ shortening: { ...get().shortening, [e.subject]: true } }) })

@@ -1083,6 +1083,29 @@ impl Chat {
         Ok(said)
     }
 
+    /// Shows a plan and waits for the person: the tasks to do (as they left them), or `None` when they
+    /// cancelled it or the answer was stopped meanwhile.
+    async fn plan_for_yes(&self, session: &Session, answer_id: &str, titles: &[String], stop: &AtomicBool) -> Result<Option<Vec<String>>> {
+        let proposal = super::PlanProposal { session_id: session.id.clone(), message_id: answer_id.to_string(), steps: titles.to_vec(), asked_at: crate::now_ms() };
+        let (answer, mut answered) = tokio::sync::oneshot::channel();
+        self.plans().insert(session.id.clone(), super::PlanWaiting { proposal: proposal.clone(), answer: Some(answer) });
+        self.events.append("plan.proposed", Some(&session.id), serde_json::to_value(&proposal)?)?;
+        let agreed = loop {
+            tokio::select! {
+                said = &mut answered => break said.unwrap_or(None),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                    if stop.load(Ordering::Relaxed) {
+                        break None;
+                    }
+                }
+            }
+        };
+        self.plans().remove(&session.id);
+        let changed = agreed.as_ref().is_some_and(|a| a.as_slice() != titles);
+        self.events.append("plan.answered", Some(&session.id), json!({ "message": answer_id, "go": agreed.is_some(), "changed": changed, "steps": agreed }))?;
+        Ok(agreed)
+    }
+
     /// Asks the model directly for the steps of a request. `Some` when it listed more than one. `at_least`
     /// is 2 when the person asked for a plan: then there is to be one.
     async fn split(&self, session: &Session, before: &[Value], request: &str, at_least: usize, stop: &AtomicBool) -> Result<Option<Vec<String>>> {
@@ -1184,7 +1207,7 @@ impl Chat {
 
     /// Everything a turn does before its answer is written. What it did is kept with the answer (its steps,
     /// its tasks), and the answer is then asked for with that in view.
-    pub(super) async fn work(&self, session: &Session, answer_id: &str, plan_first: bool, stop: &AtomicBool) -> Result<()> {
+    pub(super) async fn work(&self, session: &Session, answer_id: &str, plan_first: bool, watched: bool, stop: &AtomicBool) -> Result<()> {
         let (before, request) = self.before(session, answer_id)?;
         let mut steps: Vec<Step> = Vec::new();
         let shown = |steps: &[Step]| {
@@ -1197,7 +1220,25 @@ impl Chat {
         if planned.is_none() {
             planned = self.use_tools(session, answer_id, &before, &request, &Words::request(&request), &self.offer(session, true), &mut steps, stop, &shown).await?;
         }
-        let Some(titles) = planned else { return Ok(()) };
+        let Some(mut titles) = planned else { return Ok(()) };
+        // Shown for the person's yes first, where they are there to give it (DECISIONS L26).
+        if watched && self.settings.value::<bool>("tools.planForYes").unwrap_or(true) {
+            match self.plan_for_yes(session, answer_id, &titles, stop).await? {
+                Some(agreed) => titles = agreed,
+                None => {
+                    steps.push(Step {
+                        tool: tools::PLAN.into(),
+                        args: json!({ "steps": titles }),
+                        state: "stopped".into(),
+                        result: "Not carried out: the plan was cancelled.".into(),
+                        ..Step::default()
+                    });
+                    shown(&steps);
+                    stop.store(true, Ordering::Relaxed);
+                    return Ok(());
+                }
+            }
+        }
         let started = Instant::now();
         steps.push(Step { tool: tools::PLAN.into(), args: json!({ "steps": titles }), state: "running".into(), ..Step::default() });
         shown(&steps);

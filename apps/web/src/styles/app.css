@@ -4628,6 +4628,10 @@
    instruction a model wrote: it may be long, and here it is read, so it wraps. */
 .chat__task-gave { display: grid; gap: var(--d-space-4); margin-block: var(--d-space-2) var(--d-space-6); margin-inline-start: calc(var(--d-size-icon-md) + var(--d-space-8)); min-width: 0; }
 .chat__task-gave > p { margin: 0; }
+.chat__plan-steps { list-style: none; display: grid; gap: var(--d-space-4); margin: 0; padding: 0; counter-reset: plan-step; }
+.chat__plan-step { display: flex; align-items: center; gap: var(--d-space-6); min-width: 0; counter-increment: plan-step; }
+.chat__plan-step::before { content: counter(plan-step) "."; min-width: 1.5em; text-align: end; color: var(--d-color-text-tertiary); font-variant-numeric: tabular-nums; }
+.chat__plan-step .d-input { flex: 1; min-width: 0; }
 .chat__blocks .d-task__row { align-items: flex-start; }
 .chat__blocks .d-task__row > .d-glyph { margin-block-start: 0.2rem; }
 .chat__blocks .d-task__label { white-space: normal; overflow: visible; }

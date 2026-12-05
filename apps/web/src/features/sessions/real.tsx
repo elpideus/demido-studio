@@ -12,7 +12,7 @@ import { Dictation, ReadAloud } from '@/data/voice'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, changeDiff, changeSession, deleteSession, makeShorter, newSession, readSession, say, sayAgain, setUpSandbox, stopAnswer, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest } from '@/data/real-sessions'
+import { answerNow, answerPermission, answerPlan, changeDiff, changeSession, deleteSession, makeShorter, newSession, readSession, say, sayAgain, setUpSandbox, stopAnswer, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton } from '@/ui'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
@@ -253,6 +253,40 @@ function Asking({ request }: { request: PermissionRequest }) {
   )
 }
 
+/** A plan shown for the person's yes before it runs (DECISIONS L26): each task a line to reword or cross
+    out, a line to add, then Go; Cancel stops the answer with nothing done. */
+function PlanForYes({ proposal }: { proposal: PlanProposal }) {
+  const [steps, setSteps] = useState<string[]>(proposal.steps)
+  const [busy, setBusy] = useState(false)
+  const card = useRef<HTMLElement>(null)
+  // It waits for the person: brought into view, not left below the message box.
+  useEffect(() => { card.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [])
+  const kept = steps.map((s) => s.trim()).filter(Boolean)
+  const changed = kept.length !== proposal.steps.length || kept.some((s, i) => s !== proposal.steps[i])
+  const send = async (answer: string[] | null) => { setBusy(true); if (!(await answerPlan(proposal.session_id, answer))) setBusy(false) }
+  return (
+    <section ref={card} className="d-permission chat__plan" data-risk="low" aria-label="The plan, for your yes">
+      <header className="d-permission__head"><span className="d-permission__risk">The plan, before it runs</span></header>
+      <ol className="chat__plan-steps">
+        {steps.map((step, i) => (
+          <li key={i} className="chat__plan-step">
+            <input className="d-input" value={step} maxLength={300} aria-label={`Task ${i + 1}`} disabled={busy}
+              onChange={(e) => setSteps(steps.map((s, j) => (j === i ? e.target.value : s)))}
+              onKeyDown={(e) => { if (e.key === 'Enter' && kept.length) { e.preventDefault(); void send(kept) } }} />
+            <Tip label="Cross it out"><Button variant="ghost" size="sm" iconOnly aria-label={`Cross out task ${i + 1}`} disabled={busy || steps.length === 1} onClick={() => setSteps(steps.filter((_, j) => j !== i))}><Icon icon={Trash2} size="sm" /></Button></Tip>
+          </li>
+        ))}
+      </ol>
+      <div className="d-permission__actions">
+        <Button variant="ghost" size="sm" disabled={busy || steps.length >= 8} onClick={() => setSteps([...steps, ''])}><Icon icon={Plus} size="sm" />Add a task</Button>
+        <span className="app-spacer" />
+        <Button disabled={busy} onClick={() => void send(null)}>Cancel</Button>
+        <Button variant="primary" disabled={busy || !kept.length} onClick={() => void send(kept)}>{changed ? 'Go with my changes' : 'Go'}</Button>
+      </div>
+    </section>
+  )
+}
+
 const TASK_SAID: Record<CoreTask['state'], [string, string]> = { pending: ['pending', 'Pending'], running: ['running', 'In progress'], done: ['done', 'Done'], failed: ['failed', 'Failed'], stopped: ['skipped', 'Stopped'] }
 
 /** The tasks a piece of work was split into: a checklist, each task with what it gave and the tools it used. */
@@ -346,6 +380,8 @@ interface MessageProps {
   tasks: CoreTask[]
   changes: CoreChange[]
   asking?: PermissionRequest | null
+  /** A plan of this answer waiting for the person's yes. */
+  proposal?: PlanProposal | null
   folder: boolean
   /** Whether the session is being answered: nothing is said again meanwhile. */
   answering: boolean
@@ -401,7 +437,7 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
   )
 }
 
-function MessageView({ m, live, doing, tasks, changes, asking, folder, answering, after, request, onPage }: MessageProps) {
+function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder, answering, after, request, onPage }: MessageProps) {
   const loading = useLocal((s) => s.list?.models.find((x) => x.id === m.model)?.state === 'loading')
   const at = useProviders(() => elsewhere(m.model))
   const [again, setAgain] = useState(false)
@@ -446,6 +482,7 @@ function MessageView({ m, live, doing, tasks, changes, asking, folder, answering
         {steps.map((step, i) => <ToolUse key={i} step={step} at={`${m.id}-${i}`} change={changes.find((c) => c.id === step.change)} session={m.session_id} program={byProgram(m.model)} />)}
         {page && <BrowserCard session={m.session_id} shot={page} onOpen={() => onPage(page)} />}
         {split.length > 0 && <TaskList tasks={split} changes={changes} />}
+        {writing && proposal && <PlanForYes key={proposal.asked_at} proposal={proposal} />}
         {writing && asking && <Asking request={asking} />}
         {thought && (
           // Open while it is being thought, so it can be watched. Folded away once the answer has begun.
@@ -798,7 +835,7 @@ function Chat() {
               <div key={m.id} className="chat__blocks" style={m.seq <= covered ? { opacity: 0.55 } : undefined}>
                 {account && m.seq === covered + 1 && <Cut account={account} />}
                 <MessageView m={m} live={writing[m.id]} doing={working[m.id]} tasks={(detail.tasks ?? []).filter((t) => t.message_id === m.id)} changes={detail.changes ?? []}
-                  asking={detail.asking && detail.asking.message_id === m.id ? detail.asking : null} folder={Boolean(session.folder)} answering={answering}
+                  asking={detail.asking && detail.asking.message_id === m.id ? detail.asking : null} proposal={detail.plan && detail.plan.message_id === m.id ? detail.plan : null} folder={Boolean(session.folder)} answering={answering}
                   after={messages.length - i - 1} request={m.role === 'assistant' ? messages.slice(0, i).reverse().find((x) => x.role === 'user') : undefined} onPage={openPage} />
               </div>
             ))}

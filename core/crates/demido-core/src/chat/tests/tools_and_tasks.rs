@@ -298,6 +298,61 @@ async fn one_step_is_no_plan_and_always_is_a_setting() {
 }
 
 #[tokio::test]
+async fn a_plan_waits_for_the_persons_yes_where_they_can_give_it_and_is_done_as_they_left_it() {
+    let w = with_tools("plan-yes", &[r#"{"steps": ["Read the notes", "Count the herons", "Write it up"]}"#], &["done"]);
+    // Waits a little for something, or fails: never for ever.
+    let until = async |what: &str, test: &dyn Fn() -> bool| {
+        for _ in 0..500 {
+            if test() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{what} did not come");
+    };
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    w.engine.load("small").await.unwrap();
+    let turn = w.chat.say_watched(&session.id, "Do the heron count.", true, true).unwrap();
+    until("the plan", &|| w.chat.plan_waiting(&session.id).is_some()).await;
+    let proposal = w.chat.plan_waiting(&session.id).unwrap();
+    assert_eq!((proposal.message_id.as_str(), proposal.steps.len()), (turn.answer.id.as_str(), 3));
+    assert!(w.sessions.tasks_of(&turn.answer.id).unwrap().is_empty(), "nothing is done before the yes");
+    // Crossed out, reworded, added to: what is done is what the person left.
+    assert!(w.chat.answer_plan(&session.id, Some(vec!["  ".into()])).is_err(), "an empty plan is no plan");
+    w.chat.answer_plan(&session.id, Some(vec!["Count the grey herons".into(), "Write it up".into(), " Send  it to Ada ".into()])).unwrap();
+    let answer = w.answered(&session.id).await;
+    let titles: Vec<String> = w.sessions.tasks_of(&answer.id).unwrap().into_iter().map(|t| t.title).collect();
+    assert_eq!(titles, ["Count the grey herons", "Write it up", "Send it to Ada"]);
+    assert!(w.chat.plan_waiting(&session.id).is_none());
+    assert!(w.chat.answer_plan(&session.id, None).is_err(), "nothing waits any more");
+
+    // Cancelled: the answer stops, nothing done, and the step says so.
+    w.stand.decisions.lock().unwrap().clear();
+    w.stand.decisions.lock().unwrap().extend([r#"{"steps": ["A", "B"]}"#.to_string()]);
+    let turn = w.chat.say_watched(&session.id, "Do A and B.", true, true).unwrap();
+    until("the second plan", &|| w.chat.plan_waiting(&session.id).is_some()).await;
+    w.chat.answer_plan(&session.id, None).unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!((answer.id.as_str(), answer.state.as_str()), (turn.answer.id.as_str(), "stopped"));
+    assert!(w.sessions.tasks_of(&answer.id).unwrap().is_empty());
+    assert_eq!(answer.steps.last().map(|s| s.state.as_str()), Some("stopped"));
+
+    // Said where nobody can answer (the command line), or with the setting off: it runs as it is made.
+    w.stand.decisions.lock().unwrap().clear();
+    w.stand.decisions.lock().unwrap().extend([r#"{"steps": ["One", "Two"]}"#.to_string()]);
+    w.chat.say_with(&session.id, "Do one, then two.", true).unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!(w.sessions.tasks_of(&answer.id).unwrap().len(), 2);
+    w.settings.set("tools.planForYes", json!(false)).unwrap();
+    w.stand.decisions.lock().unwrap().clear();
+    w.stand.decisions.lock().unwrap().extend([r#"{"steps": ["Three", "Four"]}"#.to_string()]);
+    w.chat.say_watched(&session.id, "Do three, then four.", true, true).unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!(w.sessions.tasks_of(&answer.id).unwrap().len(), 2);
+    w.end().await;
+}
+
+#[tokio::test]
 async fn stopping_ends_the_walk_and_says_where_it_stood() {
     let w = with_tools("stop-walk", &[r#"{"steps": ["First", "Second", "Third"]}"#], &["one two three four five six seven eight nine ten eleven twelve"]);
     let session = w.chat.start(None, Some("small")).await.unwrap();

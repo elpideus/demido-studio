@@ -111,6 +111,8 @@ pub struct Chat {
     turns: Mutex<HashMap<String, Running>>,
     /// The uses of a tool that are waiting for the person's yes, by session. One at a time in a session.
     asking: Mutex<HashMap<String, Waiting>>,
+    /// The plans waiting for the person's yes, by session.
+    plans: Mutex<HashMap<String, PlanWaiting>>,
     /// The tools the person said need not ask again, by session. Kept while Demido runs, and no longer.
     granted: Mutex<HashMap<String, HashSet<String>>>,
     /// The sandbox this computer has for running programs, found once.
@@ -155,6 +157,23 @@ const OUTPUTS_KEPT: usize = 50;
 /// longer be undone.
 const SAVED_FOLDERS_KEPT: usize = 10;
 
+/// A plan waiting for the person's yes (DECISIONS L26): its tasks, as the model listed them.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct PlanProposal {
+    pub session_id: String,
+    /// The answer that will carry it out.
+    pub message_id: String,
+    pub steps: Vec<String>,
+    /// When it was shown, in milliseconds since 1970.
+    pub asked_at: i64,
+}
+
+/// A plan that is waiting, and the way to answer it: the tasks to do, or nothing to stop.
+struct PlanWaiting {
+    proposal: PlanProposal,
+    answer: Option<tokio::sync::oneshot::Sender<Option<Vec<String>>>>,
+}
+
 /// A use of a tool that is waiting, and the way to answer it.
 struct Waiting {
     request: permissions::Request,
@@ -182,6 +201,7 @@ impl Chat {
             clock: tools::here,
             turns: Mutex::default(),
             asking: Mutex::default(),
+            plans: Mutex::default(),
             granted: Mutex::default(),
             // Looked for where the server starts, once (`with_sandbox`): looking starts a program.
             sandbox: std::sync::RwLock::new(crate::sandbox::Sandbox::not_looked_for()),
@@ -799,6 +819,12 @@ impl Chat {
     /// The same. With `plan`, the model is first asked for the steps of the request, and Demido then has it
     /// do them one at a time.
     pub fn say_with(self: &Arc<Self>, session_id: &str, text: &str, plan: bool) -> Result<Turn> {
+        self.say_watched(session_id, text, plan, false)
+    }
+
+    /// The same, said where the person can answer (the window): with `watched`, a plan waits for their yes
+    /// first, as the setting says (DECISIONS L26). Not from the command line or a schedule, where nobody would.
+    pub fn say_watched(self: &Arc<Self>, session_id: &str, text: &str, plan: bool, watched: bool) -> Result<Turn> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("Nothing was written.".into()));
@@ -834,7 +860,7 @@ impl Chat {
             }
         };
         let (me, answer_id) = (self.clone(), turn.answer.id.clone());
-        tokio::spawn(async move { me.write_answer(session, answer_id, running, plan).await });
+        tokio::spawn(async move { me.write_answer(session, answer_id, running, plan, watched).await });
         Ok(turn)
     }
 
@@ -868,6 +894,44 @@ impl Chat {
 
     fn granted(&self, session_id: &str, tool: &str) -> bool {
         self.granted_in().get(session_id).is_some_and(|tools| tools.contains(tool))
+    }
+
+    fn plans(&self) -> std::sync::MutexGuard<'_, HashMap<String, PlanWaiting>> {
+        self.plans.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The plan waiting for the person's yes in a session, if one is.
+    pub fn plan_waiting(&self, session_id: &str) -> Option<PlanProposal> {
+        self.plans().get(session_id).map(|w| w.proposal.clone())
+    }
+
+    /// Answers the plan waiting in a session: its tasks as the person left them, to be done in that order, or
+    /// `None` to stop the answer with nothing done. A task is one line; empty ones are let go.
+    pub fn answer_plan(&self, session_id: &str, steps: Option<Vec<String>>) -> Result<()> {
+        let steps = match steps {
+            Some(steps) => {
+                let kept: Vec<String> = steps.iter().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty()).collect();
+                if kept.is_empty() {
+                    return Err(Error::Invalid("A plan needs at least one task. Cancel stops the answer instead.".into()));
+                }
+                if kept.len() > tools::MOST_STEPS_IN_A_PLAN {
+                    return Err(Error::Invalid(format!("A plan has at most {} tasks.", tools::MOST_STEPS_IN_A_PLAN)));
+                }
+                if kept.iter().any(|s| s.chars().count() > 300) {
+                    return Err(Error::Invalid("A task is a line of at most 300 characters.".into()));
+                }
+                Some(kept)
+            }
+            None => None,
+        };
+        let sender = self.plans().get_mut(session_id).and_then(|w| w.answer.take());
+        match sender {
+            Some(answer) => {
+                let _ = answer.send(steps);
+                Ok(())
+            }
+            None => Err(Error::NotFound("No plan is waiting in this session.".into())),
+        }
     }
 
     /// The use of a tool that is waiting for the person's yes in a session, if one is.
@@ -1112,7 +1176,7 @@ impl Chat {
         Ok(messages)
     }
 
-    async fn write_answer(self: Arc<Self>, session: Session, answer_id: String, running: Running, plan: bool) {
+    async fn write_answer(self: Arc<Self>, session: Session, answer_id: String, running: Running, plan: bool, watched: bool) {
         // Gathered as they arrive, told every few tens of milliseconds.
         let mut waiting = (String::new(), String::new());
         let mut last_told = Instant::now();
@@ -1152,7 +1216,7 @@ impl Chat {
             }
             // What the model needs before it can answer: a tool, or the work split into tasks and done.
             if self.settings.value::<bool>("tools.use").unwrap_or(true) {
-                self.work(&session, &answer_id, plan, &running.stop).await?;
+                self.work(&session, &answer_id, plan, watched, &running.stop).await?;
             }
             if running.stop.load(Ordering::Relaxed) {
                 return Ok(Answer { stopped: true, ..Answer::default() });
