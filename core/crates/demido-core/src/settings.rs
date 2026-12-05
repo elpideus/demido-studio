@@ -114,6 +114,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         section("server", "Server and remote use", Some("How this computer offers Demido to its own window, to browsers and to other devices.")),
         section("events", "The log of what happened", None),
         section("updates", "Updates", None),
+        section("desktop", "The desktop app", Some("The window and tray of Demido on this computer. A server on its own has neither.")),
     ];
     let defs = vec![
         def("appearance.theme", "Theme", "Dark, light, or whatever your system is set to.", None, choices(&[("system", "System"), ("dark", "Dark"), ("light", "Light")]), json!("system"), true),
@@ -485,6 +486,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             ),
             Kind::Switch,
             json!(true),
+            true,
+        ),
+        def(
+            "desktop.startWithComputer",
+            "Start with the computer",
+            "The desktop app starts when you sign in to the computer, in the tray, without its window.",
+            Some(
+                "Default off. On: the app puts itself among what the system starts at sign-in (a login item on macOS, the Run key in the registry on Windows, an entry in ~/.config/autostart on Linux), and takes itself out again when it is turned off. Started that way it opens no window: the core runs, schedules and bots work, and the tray opens Demido. Only the desktop app does this; a server started on its own is not touched.",
+            ),
+            Kind::Switch,
+            json!(false),
             true,
         ),
         def("updates.auto", "Install updates automatically", "Installs when no session is running.", None, Kind::Switch, json!(false), false),

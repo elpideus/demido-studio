@@ -177,11 +177,38 @@ fn join_the_core(app: AppHandle, shell: Arc<Shell>) {
                 if let Some(w) = app.get_webview_window(MAIN) {
                     let _ = w.navigate(url);
                 }
+                // The core answers: whether the app starts with the computer is its setting.
+                start_with_computer(&app, &shell);
                 follow_the_news(&app, &shell);
             }
             Err(why) => say(&app, &why),
         }
     });
+}
+
+/// The setting that has the app start with the computer (DECISIONS F19).
+const START_WITH_COMPUTER: &str = "desktop.startWithComputer";
+
+/// Puts the app among what the system starts at sign-in, or takes it out, as the setting says: when the app
+/// starts, and when the setting is changed. Started that way, it opens only in the tray (`--hidden`).
+fn start_with_computer(app: &AppHandle, shell: &Shell) {
+    use tauri_plugin_autostart::ManagerExt;
+    let Ok(out) = command(&shell.core).args(["settings", "get", START_WITH_COMPUTER, "--json"]).stderr(Stdio::null()).output() else { return };
+    let wanted = String::from_utf8_lossy(&out.stdout).trim() == "true";
+    let launch = app.autolaunch();
+    match (wanted, launch.is_enabled().unwrap_or(false)) {
+        (true, false) => {
+            if let Err(e) = launch.enable() {
+                eprintln!("demido-desktop: could not start with the computer: {e}");
+            }
+        }
+        (false, true) => {
+            if let Err(e) = launch.disable() {
+                eprintln!("demido-desktop: could not stop starting with the computer: {e}");
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The core's news, as `demido events --follow` prints it, for the notices. Listens again when it stops.
@@ -191,6 +218,9 @@ fn follow_the_news(app: &AppHandle, shell: &Arc<Shell>) {
             if let Some(out) = child.stdout.take() {
                 for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                     if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                        if event["kind"] == "setting.changed" && event["subject"] == START_WITH_COMPUTER {
+                            start_with_computer(app, shell);
+                        }
                         notice(app, shell, &event);
                     }
                 }
@@ -293,6 +323,8 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        // Started with the computer, it opens in the tray only (`--hidden`, as below).
+        .plugin(tauri_plugin_autostart::Builder::new().args(["--hidden"]).build())
         .setup({
             let shell = shell.clone();
             move |app| {

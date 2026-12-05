@@ -7,9 +7,11 @@
 # is kept, and what reached the listeners is printed. With `notice`, the shell is given one run of a schedule
 # in its news (a canned `schedule.ran`, through a stand-in for `demido events --follow`: a real run needs a
 # model), a stand-in notification server (core/dev/notices-stand-in.py) writes down the notice and clicks it,
-# and the window's address afterwards says whether the click opened the run's session.
+# and the window's address afterwards says whether the click opened the run's session. With `autostart`, the
+# setting "Start with the computer" is on when the shell starts and turned off while it runs (DECISIONS F19):
+# its entry among what the system starts at sign-in is looked for, in a home of the scratch's own.
 # Needs: cargo build (core), cargo build (apps/desktop/src-tauri), pnpm app:build, Xvfb, dbus-run-session, import.
-# Usage: core/dev/desktop-trial.sh [window|probe|notice] [picture.png]
+# Usage: core/dev/desktop-trial.sh [window|probe|notice|autostart] [picture.png]
 #   WEBRTC=on   a development build of the shell with WebRTC on: the control, to show the probe would see it.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,6 +26,14 @@ PICTURE="${PICTURE:-$SCRATCH/window.png}"
 mkdir "$SCRATCH/home"
 export DEMIDO_HOME="$SCRATCH/home" DEMIDO_VAULT=file DEMIDO_CORE="$D"
 "$D" settings set server.address 127.0.0.1:7399 >/dev/null
+if [ "$MODE" = autostart ]; then
+  # Never the person's own ~/.config/autostart: the library that writes the entry goes by $HOME alone (not
+  # XDG_CONFIG_HOME), so the shell is given a home of the scratch's own. Tried without it once (2026-12-05):
+  # the entry was written into the person's folder and taken out again three seconds later.
+  SHELL_HOME="$SCRATCH/shell-home"
+  mkdir -p "$SHELL_HOME"
+  "$D" settings set desktop.startWithComputer true >/dev/null
+fi
 if [ "$MODE" = probe ]; then
   cp -r "$REPO/apps/web/dist" "$SCRATCH/ui"
   # After signing in the window goes to "/", which is then the probe's parent page.
@@ -66,7 +76,7 @@ unset WAYLAND_DISPLAY
 cat > "$SCRATCH/in-the-bus.sh" <<RUN
 #!/usr/bin/env bash
 if [ "$MODE" = notice ]; then python3 -I "$HERE/notices-stand-in.py" "$SCRATCH/notices.log" & sleep 1; fi
-DEMIDO_CORE="$SHELL_CORE" DEMIDO_DESKTOP_WEBRTC="${WEBRTC:-off}" exec "$SHELL_BIN" $( [ "$MODE" = notice ] && echo --hidden )
+${SHELL_HOME:+HOME="$SHELL_HOME" XDG_CONFIG_HOME="$SHELL_HOME/.config"} DEMIDO_CORE="$SHELL_CORE" DEMIDO_DESKTOP_WEBRTC="${WEBRTC:-off}" exec "$SHELL_BIN" $( [ "$MODE" = notice ] && echo --hidden )
 RUN
 chmod +x "$SCRATCH/in-the-bus.sh"
 dbus-run-session -- "$SCRATCH/in-the-bus.sh" > "$SCRATCH/shell.log" 2>&1 &
@@ -81,6 +91,14 @@ if [ "$MODE" = notice ]; then
   echo "--- the notification server was given:"
   cat "$SCRATCH/notices.log" 2>/dev/null || echo "nothing"
   grep "^demido-desktop: opened" "$SCRATCH/shell.log" || echo "no session opened"
+fi
+if [ "$MODE" = autostart ]; then
+  echo "--- started with the computer, the setting on:"
+  ls "$SHELL_HOME/.config/autostart" 2>/dev/null && grep -h "^Exec=" "$SHELL_HOME/.config/autostart/"* || echo "no entry"
+  "$D" settings set desktop.startWithComputer false >/dev/null
+  sleep 3
+  echo "--- and turned off while it runs:"
+  ls "$SHELL_HOME/.config/autostart" 2>/dev/null | grep . || echo "no entry"
 fi
 if [ "$MODE" = probe ]; then
   echo "--- reached the listeners:"
