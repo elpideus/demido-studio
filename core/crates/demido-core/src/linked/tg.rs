@@ -1609,6 +1609,67 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
                 _ => Ok(json!({ "stickers": [] })),
             }
         }
+        // GIFs searched as Telegram's own apps search them: through the GIF bot Telegram names in its settings
+        // (DECISIONS G40). An empty search is the bot's trending ones.
+        "gif_search" => {
+            let name = match client.invoke(&tl::functions::help::GetConfig {}).await {
+                Ok(tl::enums::Config::Config(c)) => c.gif_search_username.unwrap_or_else(|| "gif".into()),
+                Err(_) => "gif".into(),
+            };
+            let bot = client.resolve_username(&name).await.map_err(net)?.ok_or_else(|| Error::NotFound("Telegram's GIF search is not there now.".into()))?;
+            let bot = bot.to_ref().await.map_err(|e| Error::Net(e.to_string()))?.ok_or_else(|| Error::NotFound("Telegram's GIF search is not there now.".into()))?;
+            let ask = tl::functions::messages::GetInlineBotResults { bot: (&bot).into(), peer: tl::enums::InputPeer::PeerSelf, geo_point: None, query: text(what, "q"), offset: text(what, "next") };
+            let tl::enums::messages::BotResults::Results(got) = client.invoke(&ask).await.map_err(net)?;
+            let docs: Vec<tl::enums::Document> = got
+                .results
+                .into_iter()
+                .filter_map(|r| match r {
+                    tl::enums::BotInlineResult::BotInlineMediaResult(m) => m.document,
+                    _ => None,
+                })
+                .collect();
+            Ok(json!({ "gifs": known.keep_docs(&docs), "next": got.next_offset.filter(|n| !n.is_empty()) }))
+        }
+        // Telegram's sticker store: the sets it features, or the sets a search finds; each with its cover and
+        // whether the person has it (DECISIONS G40).
+        "sticker_store" => {
+            let covered = if text(what, "q").trim().is_empty() {
+                match client.invoke(&tl::functions::messages::GetFeaturedStickers { hash: 0 }).await.map_err(net)? {
+                    tl::enums::messages::FeaturedStickers::Stickers(f) => f.sets,
+                    tl::enums::messages::FeaturedStickers::NotModified(_) => Vec::new(),
+                }
+            } else {
+                match client.invoke(&tl::functions::messages::SearchStickerSets { exclude_featured: false, q: text(what, "q"), hash: 0 }).await.map_err(net)? {
+                    tl::enums::messages::FoundStickerSets::Sets(f) => f.sets,
+                    tl::enums::messages::FoundStickerSets::NotModified => Vec::new(),
+                }
+            };
+            let sets: Vec<Value> = covered
+                .into_iter()
+                .map(|c| {
+                    let (set, covers) = match c {
+                        tl::enums::StickerSetCovered::Covered(c) => (c.set, vec![c.cover]),
+                        tl::enums::StickerSetCovered::StickerSetMultiCovered(c) => (c.set, c.covers),
+                        tl::enums::StickerSetCovered::StickerSetFullCovered(c) => (c.set, c.documents.into_iter().take(5).collect()),
+                        tl::enums::StickerSetCovered::StickerSetNoCovered(c) => (c.set, Vec::new()),
+                    };
+                    let tl::enums::StickerSet::Set(set) = set;
+                    json!({ "id": set.id.to_string(), "hash": set.access_hash.to_string(), "title": set.title, "count": set.count, "installed": set.installed_date.is_some() && !set.archived, "covers": known.keep_docs(&covers) })
+                })
+                .collect();
+            Ok(json!({ "sets": sets }))
+        }
+        // A set added to the person's stickers, or taken away.
+        "sticker_set_add" => {
+            let (id, hash): (i64, i64) = (text(what, "set").parse().unwrap_or(0), text(what, "hash").parse().unwrap_or(0));
+            let set: tl::enums::InputStickerSet = tl::types::InputStickerSetId { id, access_hash: hash }.into();
+            if what["on"] == false {
+                client.invoke(&tl::functions::messages::UninstallStickerSet { stickerset: set }).await.map_err(net)?;
+            } else {
+                client.invoke(&tl::functions::messages::InstallStickerSet { stickerset: set, archived: false }).await.map_err(net)?;
+            }
+            Ok(json!({}))
+        }
         "gifs" => match client.invoke(&tl::functions::messages::GetSavedGifs { hash: 0 }).await.map_err(net)? {
             tl::enums::messages::SavedGifs::Gifs(g) => Ok(json!({ "gifs": known.keep_docs(&g.gifs) })),
             _ => Ok(json!({ "gifs": [] })),

@@ -383,6 +383,20 @@ async fn answer(client: &Client, me: &str, what: &Value) -> Result<Value> {
         "typing" if what["state"] == "typing" => client.ask(client.http.post(client.url(&format!("/channels/{chat}/typing")))).await.map(|_| json!({})),
         "typing" => Ok(json!({})),
         "older" => Ok(json!({ "lines": client.page(&chat, Some(&id), me).await?.iter().map(out).collect::<Vec<_>>() })),
+        // GIFs as Discord's own app searches them (Tenor's, through Discord; DECISIONS G40), or what is trending
+        // when nothing is searched. Each is sent as its link, which Discord shows as the GIF.
+        "gif_search" => {
+            let q = what["q"].as_str().unwrap_or_default().trim();
+            let path = if q.is_empty() {
+                "/gifs/trending-gifs?media_format=mp4&limit=50".to_string()
+            } else {
+                format!("/gifs/search?q={}&media_format=mp4&limit=50", url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>())
+            };
+            let got = client.ask(client.http.get(client.url(&path))).await?;
+            let gifs: Vec<Value> =
+                got.as_array().into_iter().flatten().filter_map(|g| Some(json!({ "src": g["src"].as_str()?, "url": g["url"].as_str()?, "width": g["width"], "height": g["height"] }))).collect();
+            Ok(json!({ "gifs": gifs }))
+        }
         "pin" => {
             let url = client.url(&format!("/channels/{chat}/pins/{id}"));
             client.ask(if what["pinned"] == true { client.http.put(url) } else { client.http.delete(url) }).await.map(|_| json!({}))

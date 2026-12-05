@@ -255,6 +255,12 @@ async fn discord_rich_stand_in() -> (String, String, Arc<Mutex<Rich>>) {
                 }
                 ("POST", ["channels", _, "messages", _, "ack"]) => axum::Json(json!({ "token": null })).into_response(),
                 ("GET", ["channels", _, "pins"]) => axum::Json(json!([picture("20", "Look")])).into_response(),
+                // Tenor's GIFs, as Discord's search gives them.
+                ("GET", ["gifs", "search" | "trending-gifs"]) => axum::Json(json!([{
+                    "id": "123", "title": "", "url": "https://tenor.com/view/heron-gif-123", "src": "https://media.tenor.com/abc/heron.mp4",
+                    "gif_src": "https://media.tenor.com/abc/heron.gif", "width": 220, "height": 180, "preview": "https://media.tenor.com/abc/heron.png"
+                }]))
+                .into_response(),
                 _ => axum::http::StatusCode::NO_CONTENT.into_response(),
             }
         }
@@ -372,6 +378,14 @@ async fn a_discord_account_does_what_whatsapp_and_telegram_do_files_replies_reac
     let gone = until(|| linked.kept(&id, "dm-1", None).ok().filter(|k| k.iter().any(|l| l.id == "22" && l.deleted))).await;
     assert!(gone.iter().any(|l| l.id == "20" && l.edited && l.text == "Look again"));
     until(|| linked.chats(&id).ok().filter(|c| c.iter().any(|c| c.id == "dm-1" && c.unread == 0))).await;
+    // GIFs as Discord's app finds them (Tenor's), sent as their link; only Tenor's files are fetched for the window.
+    let found = linked.gif_search(&id, "heron", None).await.unwrap();
+    assert_eq!(found["gifs"][0]["url"], "https://tenor.com/view/heron-gif-123");
+    assert!(asked("GET", "/gifs/search?q=heron").len() == 1);
+    let pick = gifs::GifPick { url: Some("https://tenor.com/view/heron-gif-123".into()), src: found["gifs"][0]["src"].as_str().map(str::to_string), ..gifs::GifPick::default() };
+    linked.send_full(&id, "dm-1", more::Outgoing { gif: Some(pick), ..more::Outgoing::default() }).await.unwrap();
+    assert!(asked("POST", "/channels/dm-1/messages").iter().filter_map(|b| serde_json::from_str::<Value>(b).ok()).any(|b| b["content"] == "https://tenor.com/view/heron-gif-123"));
+    assert!(linked.tenor_file(&id, "https://example.org/heron.mp4").await.unwrap_err().to_string().contains("Tenor only"));
     linked.unlink(&id).await.unwrap();
 }
 
@@ -632,6 +646,48 @@ async fn telegrams_forum_topics_have_their_own_history_and_reading_and_a_channel
     assert_eq!(asked("comment")[0]["quote"]["id"], "42");
     assert_eq!(linked.one(&account.id, "-500", "30").unwrap().extra.unwrap()["comments"]["count"], 3);
     assert!(linked.one(&account.id, "-501", "41").is_ok(), "a comment is kept, so what it carries opens");
+}
+
+#[tokio::test]
+async fn gifs_are_searched_as_each_service_searches_whatsapp_through_telegram_and_telegrams_sticker_store_adds_sets() {
+    let mut w = world("demido-linked-gifs");
+    let tg = Arc::new(telegram::StandIn { code: "12345".into(), ..telegram::StandIn::default() });
+    let wa = Arc::new(whatsapp::StandIn::default());
+    w.linked.telegram = telegram::Way::StandIn(tg.clone());
+    w.linked.whatsapp = whatsapp::Way::StandIn(wa.clone());
+    let linked = Arc::new(w.linked);
+    let whatsapp = linked.link(NewLink { service: "whatsapp".into(), understood: true, ..NewLink::default() }).await.unwrap();
+    until(|| linked.chats(&whatsapp.id).ok().filter(|c| !c.is_empty())).await;
+    // No Telegram or Discord yet: WhatsApp has no search of its own, and says so.
+    assert!(linked.gif_search(&whatsapp.id, "heron", None).await.unwrap_err().to_string().contains("Link a Telegram or Discord account"));
+    let telegram =
+        linked.link(NewLink { service: "telegram".into(), understood: true, api_id: Some(1), api_hash: Some("h".into()), phone: Some("+15550001".into()), ..NewLink::default() }).await.unwrap();
+    linked.answer(&telegram.id, Answer { code: Some("12345".into()), password: None }).await.unwrap();
+    until(|| linked.get(&telegram.id).ok().filter(|a| a.running)).await;
+
+    // Telegram's through its GIF bot: a document, sent as one.
+    let found = linked.gif_search(&telegram.id, "heron", None).await.unwrap();
+    assert_eq!((found["gifs"][0]["doc"].as_str(), found["next"].as_str()), (Some("801"), Some("10")));
+    linked.send_full(&telegram.id, "100", more::Outgoing { gif: Some(gifs::GifPick { doc: Some("801".into()), ..gifs::GifPick::default() }), ..more::Outgoing::default() }).await.unwrap();
+    let asked = |what: &str| tg.asked.lock().unwrap().iter().filter(|v| v["do"] == what).cloned().collect::<Vec<_>>();
+    assert_eq!(asked("send").last().unwrap()["sticker"], "801");
+    // WhatsApp's through Telegram, which the answer names; sent to WhatsApp as a GIF file.
+    let through = linked.gif_search(&whatsapp.id, "heron", None).await.unwrap();
+    assert_eq!((through["gifs"][0]["via"].as_str(), through["via"]["service"].as_str()), (Some(telegram.id.as_str()), Some("telegram")));
+    let pick = gifs::GifPick { via: Some(telegram.id.clone()), doc: Some("801".into()), width: Some(320), height: Some(240), ..gifs::GifPick::default() };
+    linked.send_full(&whatsapp.id, "15550002@s.whatsapp.net", more::Outgoing { gif: Some(pick), ..more::Outgoing::default() }).await.unwrap();
+    let sent = wa.files.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((sent["kind"].as_str(), sent["mime"].as_str(), sent["width"].as_u64()), (Some("gif"), Some("video/mp4"), Some(320)));
+
+    // Telegram's sticker store: what it features, a search, a set added and taken away.
+    let store = linked.sticker_store(&telegram.id, "").await.unwrap();
+    assert_eq!((store["sets"][0]["title"].as_str(), store["sets"][0]["covers"][0]["doc"].as_str()), (Some("Marsh Birds"), Some("904")));
+    linked.sticker_store(&telegram.id, "flamingo").await.unwrap();
+    linked.sticker_set_add(&telegram.id, "55", "9", true).await.unwrap();
+    linked.sticker_set_add(&telegram.id, "55", "9", false).await.unwrap();
+    assert_eq!(asked("sticker_store").last().unwrap()["q"], "flamingo");
+    assert_eq!(asked("sticker_set_add").iter().map(|v| v["on"].as_bool()).collect::<Vec<_>>(), [Some(true), Some(false)]);
+    assert!(linked.sticker_store(&whatsapp.id, "").await.is_err(), "the store is Telegram's");
 }
 
 #[tokio::test]

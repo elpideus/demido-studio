@@ -473,7 +473,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     if (!open) return
     try {
       if (c.file) await coreSend('POST', `${chatBase(open)}/send`, { quote: replyTo?.id, topic: topicRef.current ?? undefined, file: { upload: await upload(c.file), kind: 'sticker', name: 'sticker.webp', mime: 'image/webp', width: 512, height: 512 } })
-      else await coreSend('POST', `${chatBase(open)}/send`, { quote: replyTo?.id, topic: topicRef.current ?? undefined, sticker: c.sticker, again: c.again })
+      else await coreSend('POST', `${chatBase(open)}/send`, { quote: replyTo?.id, topic: topicRef.current ?? undefined, sticker: c.sticker, again: c.again, gif: c.gif })
       setReplyTo(null)
       sent()
     } catch (e) { toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed') }
@@ -916,7 +916,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                     {(
                       <>
                         <EmojiButton trigger={<Icon icon={Smile} />} onPick={(e) => setText((t) => t + e)} />
-                        {full && !waChannel && <StickerButton account={account.id} service={svc.id} onPick={(c) => void sendChosen(c)} />}
+                        {!waChannel && <StickerButton account={account.id} service={svc.id} onPick={(c) => void sendChosen(c)} />}
                         <input ref={files} type="file" multiple hidden onChange={(e) => void attach(e.target.files)} />
                         {/* Demido posts words to a WhatsApp channel; files, polls and voice there are not built (G38). */}
                         {!waChannel && <Menu side="top" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Attach"><Icon icon={Paperclip} /></Button>} items={[

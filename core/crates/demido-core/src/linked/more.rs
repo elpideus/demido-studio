@@ -46,6 +46,9 @@ pub struct Outgoing {
     /// Into a Telegram forum's topic, by its id (DECISIONS G39); none is the General topic.
     #[serde(default)]
     pub topic: Option<String>,
+    /// A GIF a search found (DECISIONS G40).
+    #[serde(default)]
+    pub gif: Option<super::gifs::GifPick>,
 }
 
 /// A message whose sticker or GIF is sent again.
@@ -202,7 +205,20 @@ impl Linked {
     }
 
     /// Sends a message as the person: words, a reply, a file, a voice message.
-    pub async fn send_full(&self, id: &str, chat: &str, out: Outgoing) -> Result<Line> {
+    pub async fn send_full(&self, id: &str, chat: &str, mut out: Outgoing) -> Result<Line> {
+        // A GIF a search found, sent as each service sends one (G40): Telegram's by its document, Discord's as its
+        // link, WhatsApp's as a GIF file.
+        if let Some(pick) = out.gif.take() {
+            match self.get(id)?.service.as_str() {
+                "telegram" if pick.via.is_none() => out.sticker = Some(pick.doc.ok_or_else(|| Error::Invalid("No GIF was chosen.".into()))?),
+                "discord" if pick.via.is_none() => out.text = pick.url.ok_or_else(|| Error::Invalid("No GIF was chosen.".into()))?,
+                "whatsapp" => {
+                    let upload = self.gif_upload(id, &pick).await?;
+                    out.file = Some(OutFile { upload, kind: "gif".into(), name: Some("gif.mp4".into()), mime: Some("video/mp4".into()), width: pick.width, height: pick.height, ..OutFile::default() });
+                }
+                _ => return Err(Error::Invalid("That GIF was found for another account.".into())),
+            }
+        }
         let carries = out.file.is_some() || out.sticker.is_some() || out.again.is_some() || out.poll.is_some();
         if !carries && out.quote.is_none() && !out.silent && out.topic.is_none() {
             return self.send(id, chat, &out.text).await;

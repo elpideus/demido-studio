@@ -2011,6 +2011,81 @@
     height: 100%;
     object-fit: cover;
   }
+  /* A GIF search, and Telegram's sticker store (G40). */
+  .stk__search {
+    margin: 0;
+  }
+  .stk__via {
+    margin: 0;
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+  }
+  .stk__more {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+  .stk__store {
+    display: grid;
+    align-content: start;
+    gap: var(--d-space-4);
+    height: 18rem;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+  .stk__store-set {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-8);
+  }
+  .stk__store-open {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    gap: var(--d-space-4);
+    padding: var(--d-space-6);
+    border: 0;
+    border-radius: var(--d-radius-sm);
+    background: transparent;
+    text-align: start;
+    cursor: pointer;
+  }
+  .stk__store-open:hover {
+    background: var(--d-color-fill-hover);
+  }
+  .stk__store-title {
+    display: flex;
+    align-items: baseline;
+    gap: var(--d-space-6);
+    min-width: 0;
+  }
+  .stk__store-title strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .stk__store-covers {
+    display: flex;
+    gap: var(--d-space-4);
+  }
+  .stk__store-pic {
+    width: 2.5rem;
+    height: 2.5rem;
+    object-fit: contain;
+  }
+  .stk__store-head {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-8);
+  }
+  .stk__store-head strong {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .stk__foot {
     display: flex;
     justify-content: center;

@@ -1321,6 +1321,7 @@ fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
 }
 
 pub mod act;
+pub mod gifs;
 pub mod models;
 pub mod more;
 pub mod ogg;
