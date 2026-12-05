@@ -309,6 +309,32 @@ impl Way {
                         })
                         .await;
                 }
+                // A forum group, a message in its General topic and one in a topic; a channel's post with comments
+                // (DECISIONS G39).
+                if s.rich {
+                    use serde_json::json;
+                    let forum = NewChat { id: "-400".into(), name: "Birders".into(), kind: "group".into(), extra: Some(json!({ "forum": true })), ..NewChat::default() };
+                    let channel = NewChat { id: "-500".into(), name: "Heron Daily".into(), kind: "channel".into(), ..NewChat::default() };
+                    let _ = tx.send(Heard::Chats(vec![forum.clone(), channel.clone()])).await;
+                    let said = |chat: &str, id: &str, text: &str, at: i64, extra: serde_json::Value| Line {
+                        chat: chat.into(),
+                        id: id.into(),
+                        from_id: if chat == "-500" { "-500".into() } else { "100".into() },
+                        from_name: if chat == "-500" { "Heron Daily".into() } else { "Charles".into() },
+                        text: text.into(),
+                        at,
+                        extra: Some(extra),
+                        ..Line::default()
+                    };
+                    for (chat, line) in [
+                        (&forum, said("-400", "20", "Welcome, birders.", 1_500, json!({}))),
+                        (&forum, said("-400", "21", "Charles created the topic “Sightings”", 1_550, json!({ "service": true, "topic": "21" }))),
+                        (&forum, said("-400", "22", "A heron at the north pool.", 1_600, json!({ "topic": "21" }))),
+                        (&channel, said("-500", "30", "Herons are back.", 1_700, json!({ "post": true, "views": 120, "comments": { "count": 2, "group": "-501" } }))),
+                    ] {
+                        let _ = tx.send(Heard::Said { chat: chat.clone(), line: Box::new(line), count: false }).await;
+                    }
+                }
                 while let Some(order) = orders.recv().await {
                     match order {
                         Order::Send { chat, text, done } => {
@@ -389,6 +415,23 @@ impl Way {
                                     );
                                     Ok(serde_json::json!({ "line": super::more::line_json(&poll) }))
                                 }
+                                Some("topics") => Ok(serde_json::json!({ "topics": [
+                                    { "id": "1", "title": "General", "color": 0, "closed": false, "pinned": false, "hidden": false, "unread": 0, "top": "20" },
+                                    { "id": "21", "title": "Sightings", "color": 7_322_096, "closed": false, "pinned": true, "hidden": false, "unread": 2, "top": "22" },
+                                ] })),
+                                // A topic's newest, then one from before, which says no topic of its own.
+                                Some("older") if what["topic"].is_string() => Ok(if what["id"].is_null() {
+                                    serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "23", "from_id": "100", "from_name": "Charles", "mine": false, "text": "Two egrets too.", "at": 1_650, "extra": { "topic": what["topic"] } }] })
+                                } else {
+                                    serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "18", "from_id": "100", "from_name": "Charles", "mine": false, "text": "An old sighting.", "at": 900 }] })
+                                }),
+                                Some("comments") => Ok(serde_json::json!({ "lines": [
+                                    { "chat": "-501", "id": "41", "from_id": "100", "from_name": "Charles", "mine": false, "text": "Lovely!", "at": 1_800 },
+                                    { "chat": "-501", "id": "42", "from_id": "300", "from_name": "Grace", "mine": false, "text": "Where was this?", "at": 1_850, "quote": { "id": "41" } },
+                                ] })),
+                                Some("comment") => Ok(
+                                    serde_json::json!({ "line": { "chat": "-501", "id": "43", "from_id": "42", "from_name": "Ada", "mine": true, "text": what["text"], "at": crate::now_ms(), "quote": what["quote"] } }),
+                                ),
                                 Some("older") => Ok(
                                     serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "-1", "from_id": "100", "from_name": "Charles", "mine": false, "text": "From long ago.", "at": 100 }] }),
                                 ),

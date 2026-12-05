@@ -1327,6 +1327,7 @@ pub mod ogg;
 pub mod social;
 pub mod stream;
 pub mod tg;
+pub mod threads;
 
 #[cfg(test)]
 mod tests;

@@ -903,6 +903,80 @@
   .wa .d-row__title .d-icon[aria-label="Verified"] {
     color: var(--d-color-success-base);
   }
+  /* A Telegram forum's topics, a strip under the chat's head; a message's topic when all are shown (G39). */
+  .wa__topics {
+    display: flex;
+    gap: var(--d-space-4);
+    padding: var(--d-space-6) var(--d-space-12);
+    overflow-x: auto;
+    border-bottom: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+    scrollbar-width: none;
+  }
+  .wa__topic {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--d-space-4);
+    flex: none;
+  }
+  .wa__topic-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 999px;
+  }
+  .wa__topic-tag {
+    color: var(--d-color-text-secondary);
+  }
+  /* A channel post's comments: the way in under the post, and the panel (G39). */
+  .wa__comments-open {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--d-space-4);
+    margin-block-start: var(--d-space-2);
+    padding: var(--d-space-4) var(--d-space-8);
+    border: 0;
+    border-radius: var(--d-radius-8, 8px);
+    background: var(--d-color-fill-control);
+    color: var(--d-color-accent-text, var(--d-color-accent-base));
+    font-size: var(--d-type-caption-size);
+    cursor: pointer;
+  }
+  .wa__comments-open:hover {
+    background: var(--d-color-fill-control-hover, var(--d-color-fill-control));
+  }
+  .wa__comments {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+  .wa__comments-post {
+    margin: 0;
+    padding: var(--d-space-8) var(--d-space-12);
+    border-inline-start: 3px solid var(--d-color-accent-base);
+    background: var(--d-color-fill-control);
+    border-radius: var(--d-radius-4, 4px);
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .wa__comments-list {
+    display: grid;
+    gap: var(--d-space-12);
+  }
+  .wa__comment {
+    display: grid;
+    gap: var(--d-space-2);
+  }
+  .wa__comment-quote {
+    padding-inline-start: var(--d-space-8);
+    border-inline-start: 2px solid var(--d-color-border-strong);
+    color: var(--d-color-text-secondary);
+    font-size: var(--d-type-caption-size);
+  }
+  .wa__comment-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-8);
+    font-size: var(--d-type-caption-size);
+  }
   .wa__readonly {
     margin: 0;
     padding: var(--d-space-12) var(--d-space-16);

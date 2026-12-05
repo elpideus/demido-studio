@@ -43,6 +43,9 @@ pub struct Outgoing {
     /// Sent without a sound (Telegram).
     #[serde(default)]
     pub silent: bool,
+    /// Into a Telegram forum's topic, by its id (DECISIONS G39); none is the General topic.
+    #[serde(default)]
+    pub topic: Option<String>,
 }
 
 /// A message whose sticker or GIF is sent again.
@@ -201,7 +204,7 @@ impl Linked {
     /// Sends a message as the person: words, a reply, a file, a voice message.
     pub async fn send_full(&self, id: &str, chat: &str, out: Outgoing) -> Result<Line> {
         let carries = out.file.is_some() || out.sticker.is_some() || out.again.is_some() || out.poll.is_some();
-        if !carries && out.quote.is_none() && !out.silent {
+        if !carries && out.quote.is_none() && !out.silent && out.topic.is_none() {
             return self.send(id, chat, &out.text).await;
         }
         self.any_service(id)?;
@@ -263,11 +266,17 @@ impl Linked {
         let answer = self
             .ask(
                 id,
-                json!({ "do": "send", "chat": chat, "text": text, "quote": quote, "file": file, "sticker": out.sticker, "copy": again, "poll": poll, "silent": out.silent }),
+                json!({ "do": "send", "chat": chat, "text": text, "quote": quote, "file": file, "sticker": out.sticker, "copy": again, "poll": poll, "silent": out.silent, "topic": out.topic }),
                 Duration::from_secs(300),
             )
             .await?;
-        let line = super::whatsapp::line_from(&answer["line"]);
+        let mut line = super::whatsapp::line_from(&answer["line"]);
+        // Sent into a forum's topic: kept as the topic's, whatever Telegram's answer says (G39).
+        if let Some(topic) = out.topic.as_deref().filter(|t| *t != "1")
+            && line.extra.as_ref().is_none_or(|e| e["topic"].is_null())
+        {
+            line.extra.get_or_insert_with(|| json!({}))["topic"] = json!(topic);
+        }
         self.keep_line(id, &line)?;
         // What was sent is kept as its file: it need not be fetched back.
         if let Some((path, mime)) = sent_file {

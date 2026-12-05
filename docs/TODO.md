@@ -140,7 +140,7 @@ The order the owner agreed on (2026-12-04, "Go in this order"):
 
 1. Small things: ~~Telegram's username and stickers from a picture~~ (done 2026-12-04, G35); ~~deleting a folder~~ (done, Q9); ~~compaction sized per model~~ (done, K35: each model's context worked out); a model drafting in a real chat, tried (nothing sent): waits for the owner, who must judge drafts made from their own private chats.
 2. Felt every day: reading aloud and dictation; the plan shown for a yes; two tools in a row; pictures to a provider's model; starting with the computer.
-3. Messaging: ~~Discord's catch-up~~ (done, G36; voice channels G37; the member list is not built, G37 says why); ~~WhatsApp's communities and channels~~ (done, G38); Telegram's topics and comments; GIFs and sticker stores; who saw the person's stories. Then calls and Telegram's secret chats, researched first.
+3. Messaging: ~~Discord's catch-up~~ (done, G36; voice channels G37; the member list is not built, G37 says why); ~~WhatsApp's communities and channels~~ (done, G38); ~~Telegram's topics and comments~~ (done, G39); GIFs and sticker stores; who saw the person's stories. Then calls and Telegram's secret chats, researched first.
 4. The rest, then what the owner marked "Later": the browser on Windows, the shell on Windows and macOS. (The system accent on Windows and macOS was already built: DECISIONS K33.)
 
 Added in the second round, placed here: ideas 41 and 43 go with wave 2's voice work; ideas 57 and 68 with wave 3; agents, search, sign-ins, the lockup files and the other ideas with wave 4.

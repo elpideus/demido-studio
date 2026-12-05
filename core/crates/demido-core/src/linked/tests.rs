@@ -592,6 +592,49 @@ async fn read_growing(g: Arc<stream::Growing>, start: u64, end: u64) -> Vec<u8> 
 }
 
 #[tokio::test]
+async fn telegrams_forum_topics_have_their_own_history_and_reading_and_a_channels_posts_their_comments() {
+    let mut w = world("demido-linked-telegram-threads");
+    let s = Arc::new(telegram::StandIn { code: "12345".into(), rich: true, ..telegram::StandIn::default() });
+    w.linked.telegram = telegram::Way::StandIn(s.clone());
+    let linked = Arc::new(w.linked);
+    let account =
+        linked.link(NewLink { service: "telegram".into(), understood: true, api_id: Some(1), api_hash: Some("h".into()), phone: Some("+15550001".into()), ..NewLink::default() }).await.unwrap();
+    linked.answer(&account.id, Answer { code: Some("12345".into()), password: None }).await.unwrap();
+    until(|| linked.kept(&account.id, "-500", None).ok().filter(|l| !l.is_empty())).await;
+    let forum = linked.chats(&account.id).unwrap().into_iter().find(|c| c.id == "-400").unwrap();
+    assert_eq!(forum.extra.as_ref().unwrap()["forum"], true);
+
+    // The topics as Telegram lists them; each topic's messages apart, the General topic's being those in no other.
+    let topics = linked.topics(&account.id, "-400").await.unwrap();
+    assert_eq!(topics.as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap()).collect::<Vec<_>>(), ["General", "Sightings"]);
+    let general = linked.topic_lines(&account.id, "-400", "1", false).await.unwrap();
+    assert_eq!(general.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["20"]);
+    let sightings = linked.topic_lines(&account.id, "-400", "21", true).await.unwrap();
+    assert_eq!(sightings.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["21", "22", "23"], "the topic's first message, then the newest asked of Telegram");
+    // Older, from Telegram: kept as the topic's though it says none.
+    let older = linked.topic_older(&account.id, "-400", "21", 1_550).await.unwrap();
+    assert_eq!((older.len(), older[0].id.as_str()), (1, "18"));
+    assert_eq!(linked.topic_lines(&account.id, "-400", "21", false).await.unwrap().len(), 4);
+    assert_eq!(linked.topic_lines(&account.id, "-400", "1", false).await.unwrap().len(), 1);
+    // Sent into the topic; the topic read up to its newest from someone else.
+    linked.send_full(&account.id, "-400", more::Outgoing { text: "Seen it too.".into(), topic: Some("21".into()), ..more::Outgoing::default() }).await.unwrap();
+    linked.read_topic(&account.id, "-400", "21").await.unwrap();
+    let asked = |what: &str| s.asked.lock().unwrap().iter().filter(|v| v["do"] == what).cloned().collect::<Vec<_>>();
+    assert_eq!(asked("send").last().unwrap()["topic"], "21");
+    let read = asked("read").into_iter().find(|v| v["topic"] == "21").unwrap();
+    assert_eq!(read["id"], "23", "up to the topic's newest from someone else");
+
+    // A post's comments, from the discussion group; a comment, and the post's count one more.
+    let comments = linked.comments(&account.id, "-500", "30", None).await.unwrap();
+    assert_eq!(comments.iter().map(|l| (l.chat.as_str(), l.text.as_str())).collect::<Vec<_>>(), [("-501", "Lovely!"), ("-501", "Where was this?")]);
+    let mine = linked.comment(&account.id, "-500", "30", threads::Comment { text: "At the north pool.".into(), quote: Some("42".into()) }).await.unwrap();
+    assert!(mine.mine);
+    assert_eq!(asked("comment")[0]["quote"]["id"], "42");
+    assert_eq!(linked.one(&account.id, "-500", "30").unwrap().extra.unwrap()["comments"]["count"], 3);
+    assert!(linked.one(&account.id, "-501", "41").is_ok(), "a comment is kept, so what it carries opens");
+}
+
+#[tokio::test]
 async fn a_big_telegram_file_plays_as_it_comes_from_the_start_or_from_far_ahead_and_is_kept_once_whole() {
     let mut w = world("demido-linked-telegram-stream");
     let s = Arc::new(telegram::StandIn { code: "12345".into(), rich: true, ..telegram::StandIn::default() });
