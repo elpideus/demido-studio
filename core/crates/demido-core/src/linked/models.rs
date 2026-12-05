@@ -10,6 +10,24 @@ use serde_json::Value;
 use super::{Account, Chat, Line, Linked};
 use crate::{Error, Result};
 
+/// A message a model wrote in the person's name, kept a day to keep a person's pace (DECISIONS G43).
+pub(super) struct Sent {
+    account: String,
+    chat: String,
+    words: String,
+    at: i64,
+}
+
+/// Words as they are compared: the same words, whatever their case, spaces and closing marks.
+fn alike(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().trim_end_matches(['.', '!', '?', ' ']).to_string()
+}
+
+/// A number from 0 to 1, different each time.
+fn chance() -> f64 {
+    f64::from(uuid::Uuid::new_v4().as_bytes()[0]) / 255.0
+}
+
 /// How many chats a list gives a model, and how many messages a read.
 const LISTED: usize = 40;
 const READ: usize = 40;
@@ -185,12 +203,174 @@ impl Linked {
         Ok(if n == 0 { format!("No message holds \"{words}\".") } else { format!("{n} messages hold \"{words}\", newest first:\n{out}") })
     }
 
+    /// What was sent in the person's chats (DECISIONS G43, IDEAS 68): photos, videos, documents, voice messages and
+    /// links, the newest first, narrowed by chat, kind, words (a file's name, a caption, a link), who sent it, and
+    /// dates (`2026-10-01`, or a month, `2026-10`).
+    pub fn find_for_model(&self, chat: &str, kind: &str, words: &str, from: &str, after: &str, before: &str) -> Result<String> {
+        let chat_named = chat.trim();
+        let accounts: Vec<(Account, Option<Chat>)> = if chat_named.is_empty() {
+            self.usable()?.into_iter().map(|a| (a, None)).collect()
+        } else {
+            let (a, c) = self.find_chat(chat_named)?;
+            vec![(a, Some(c))]
+        };
+        let day = |s: &str, end: bool| -> Result<Option<i64>> {
+            let s = s.trim();
+            if s.is_empty() {
+                return Ok(None);
+            }
+            let (date, month) = match s.len() {
+                7 => (format!("{s}-01"), true),
+                _ => (s.to_string(), false),
+            };
+            let d: jiff::civil::Date = date.parse().map_err(|_| Error::Invalid(format!("\"{s}\" is not a date: write 2026-10-01, or 2026-10 for a month.")))?;
+            let d = if end { if month { d.checked_add(jiff::Span::new().months(1)) } else { d.checked_add(jiff::Span::new().days(1)) }.unwrap_or(d) } else { d };
+            Ok(jiff::tz::TimeZone::system().to_timestamp(d.to_datetime(jiff::civil::Time::midnight())).ok().map(|t| t.as_millisecond()))
+        };
+        let (from_at, until_at) = (day(after, false)?.unwrap_or(0), day(before, true)?.unwrap_or(i64::MAX));
+        // A month alone, given as "after", is that month.
+        let until_at = if before.trim().is_empty() && after.trim().len() == 7 { day(after, true)?.unwrap_or(i64::MAX) } else { until_at };
+        let kind = kind.trim().to_lowercase();
+        let (words, from) = (words.trim().to_lowercase(), from.trim().to_lowercase());
+        let mut found: Vec<(i64, String)> = Vec::new();
+        for (a, only) in accounts {
+            let chats = self.chats(&a.id)?;
+            let lines: Vec<Line> = self.db.with(|c| {
+                c.prepare(&format!(
+                    "SELECT {} FROM linked_messages WHERE account = ?1 AND deleted = 0 AND (?2 IS NULL OR chat = ?2) AND at >= ?3 AND at < ?4
+                       AND (media IS NOT NULL OR text LIKE '%http%' OR json_extract(extra, '$.link') IS NOT NULL) ORDER BY at DESC LIMIT 3000",
+                    super::LINE_COLUMNS
+                ))?
+                .query_map(rusqlite::params![a.id, only.as_ref().map(|c| c.id.clone()), from_at, until_at], super::line_row)?
+                .collect()
+            })?;
+            for l in lines {
+                let media = l.media.clone().unwrap_or(Value::Null);
+                let m = media["kind"].as_str().unwrap_or("");
+                let link = l.extra.as_ref().map(|e| e["link"].clone()).filter(|x| x.is_object());
+                let has_link = link.is_some() || l.text.contains("http");
+                let name = media["name"].as_str().unwrap_or("").to_lowercase();
+                let pdf = name.ends_with(".pdf") || media["mime"].as_str().is_some_and(|x| x.contains("pdf"));
+                let fits = match kind.as_str() {
+                    "" | "any" | "all" => true,
+                    "photo" | "photos" | "image" | "picture" => m == "image",
+                    "video" | "videos" => matches!(m, "video" | "gif"),
+                    "gif" => m == "gif",
+                    "document" | "documents" | "file" | "files" => m == "document",
+                    "pdf" => pdf,
+                    "voice" | "audio" => matches!(m, "voice" | "audio"),
+                    "sticker" => m == "sticker",
+                    "link" | "links" => has_link,
+                    _ => m == kind,
+                };
+                if !fits {
+                    continue;
+                }
+                let chat = only.clone().or_else(|| chats.iter().find(|c| c.id == l.chat).cloned()).unwrap_or_else(|| Chat { name: l.chat.clone(), ..Chat::default() });
+                let who = if l.mine {
+                    "me".to_string()
+                } else if l.from_name.trim().is_empty() {
+                    chat.name.clone()
+                } else {
+                    l.from_name.clone()
+                };
+                if !from.is_empty() && !(who.to_lowercase().contains(&from) || (l.mine && matches!(from.as_str(), "me" | "i" | "you" | "the person"))) {
+                    continue;
+                }
+                let haystack = format!(
+                    "{name} {} {} {}",
+                    l.text.to_lowercase(),
+                    link.as_ref().and_then(|x| x["url"].as_str()).unwrap_or("").to_lowercase(),
+                    link.as_ref().and_then(|x| x["title"].as_str()).unwrap_or("").to_lowercase()
+                );
+                if !words.is_empty() && !words.split_whitespace().all(|w| haystack.contains(w) || (w == "pdf" && pdf)) {
+                    continue;
+                }
+                let size = media["size"].as_u64().map(|b| format!(", {}", crate::tools::files::sized(b))).unwrap_or_default();
+                let what = if l.media.is_some() { format!("{}{size}", carried(&media).trim_end_matches(']')) + "]" } else { "[a link]".into() };
+                let link_said = link.as_ref().and_then(|x| x["url"].as_str()).map(|u| format!(" {u}")).unwrap_or_default();
+                found.push((l.at, format!("{}:{} [{}] {} {who}: {what} {}{link_said}", a.service, chat.name, l.id, when(l.at), l.text.replace('\n', " ").chars().take(160).collect::<String>())));
+            }
+        }
+        found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let n = found.len();
+        Ok(if n == 0 {
+            "Nothing like that was sent in the chats Demido keeps (older messages may not be kept yet: read_chat brings a chat's newest).".into()
+        } else {
+            format!("{n} found, newest first{}:\n{}", if n > 30 { ", the first 30" } else { "" }, found.into_iter().take(30).map(|(_, s)| s).collect::<Vec<_>>().join("\n"))
+        })
+    }
+
+    /// The file a chat message carries, fetched and saved in the session's folder under `from-chats/` (G43).
+    pub async fn save_for_model(&self, said: &str, msg: &str, folder: &std::path::Path) -> Result<(String, crate::tools::files::Changed)> {
+        let (account, chat) = self.find_chat(said)?;
+        let (path, _, name) = self.file(&account.id, &chat.id, msg.trim()).await?;
+        let size = tokio::fs::metadata(&path).await?.len();
+        if size > 200 * 1024 * 1024 {
+            return Err(Error::Invalid("That file is over 200 MB: open it from the chat instead.".into()));
+        }
+        let bytes = tokio::fs::read(&path).await?;
+        let safe: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
+        let (said, changed) = crate::tools::files::keep(folder, &format!("from-chats/{}", safe.trim_start_matches('.')), &bytes).map_err(Error::Invalid)?;
+        Ok((format!("{said} From {}:{} (message {msg}). The person sees it in this session's files.", account.service, chat.name), changed))
+    }
+
     /// Writes in a chat in the person's name, perhaps in answer to one message.
-    pub async fn send_for_model(&self, said: &str, text: &str, reply_to: Option<&str>) -> Result<String> {
+    pub async fn send_for_model(&self, said: &str, text: &str, reply_to: Option<&str>, pace: bool) -> Result<String> {
         let (account, chat) = self.find_chat(said)?;
         let reply = reply_to.map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
+        if pace {
+            self.keep_pace(&account.id, &chat.id, &chat.name, text).await?;
+        }
         let line = self.send_full(&account.id, &chat.id, super::more::Outgoing { text: text.into(), quote: reply.clone(), ..super::more::Outgoing::default() }).await?;
+        let words = alike(text);
+        let mut sent = self.model_sent.lock().unwrap_or_else(|e| e.into_inner());
+        sent.push(Sent { account: account.id.clone(), chat: chat.id.clone(), words, at: crate::now_ms() });
         Ok(format!("Sent to {}:{} as the person{}: \"{}\" (id {}).", account.service, chat.name, reply.map(|r| format!(", answering {r}")).unwrap_or_default(), line.text, line.id))
+    }
+
+    /// A person's pace (DECISIONS G43, IDEAS 57): never the same words twice nor many messages at once; a few seconds
+    /// after the last message; typing shown for as long as a person would take to write it.
+    async fn keep_pace(&self, account: &str, chat: &str, name: &str, text: &str) -> Result<()> {
+        let now = crate::now_ms();
+        let words = alike(text);
+        let last = {
+            let mut sent = self.model_sent.lock().unwrap_or_else(|e| e.into_inner());
+            sent.retain(|s| now - s.at < 24 * 3_600_000);
+            if sent.iter().any(|s| s.account == account && s.chat == chat && s.words == words) {
+                return Err(Error::Invalid(format!("Those words already went to {name} today; a person would not send them twice. Write something else, or nothing.")));
+            }
+            if sent.iter().filter(|s| s.words == words && now - s.at < 3_600_000).count() >= 2 {
+                return Err(Error::Invalid(
+                    "Those words already went to two chats in the last hour: the same message to many people is how spam looks. Write to each in their own words, or not at all.".into(),
+                ));
+            }
+            if sent.iter().filter(|s| s.account == account && s.chat == chat && now - s.at < 600_000).count() >= 4 {
+                return Err(Error::Invalid(format!("Four messages already went to {name} in the last ten minutes. Wait for an answer before writing more.")));
+            }
+            if sent.iter().filter(|s| s.account == account && now - s.at < 3_600_000).count() >= 20 {
+                return Err(Error::Invalid("Twenty messages already went from this account in the last hour. That is more than a person writes: wait.".into()));
+            }
+            sent.iter().filter(|s| s.account == account).map(|s| s.at).max()
+        };
+        let scaled = |ms: f64| std::time::Duration::from_millis((ms * self.pace_scale).max(0.0) as u64);
+        // A pause after the last message, as between two a person writes: three to eight seconds.
+        if let Some(last) = last {
+            let gap = 3_000.0 + chance() * 5_000.0;
+            let waited = (now - last) as f64;
+            if waited < gap {
+                tokio::time::sleep(scaled(gap - waited)).await;
+            }
+        }
+        // Typing, about 45 ms a character (some 260 a minute), from a second and a half to eight seconds, a little
+        // more or less each time; told again every four seconds, as the services forget it after five.
+        let typing = (text.chars().count() as f64 * 45.0).clamp(1_500.0, 8_000.0) * (0.85 + chance() * 0.3);
+        let until = std::time::Instant::now() + scaled(typing);
+        while std::time::Instant::now() < until {
+            let _ = self.typing(account, chat, "typing").await;
+            tokio::time::sleep(scaled(4_000.0).min(until.saturating_duration_since(std::time::Instant::now()))).await;
+        }
+        Ok(())
     }
 
     /// Reacts to a message in the person's name (an empty emoji takes it away).

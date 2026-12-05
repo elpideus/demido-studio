@@ -462,8 +462,11 @@ impl Chat {
         // The person's chats, after the mail tools, where they linked an account (G28).
         if self.linked().is_some() {
             let at = all.iter().position(|t| t.name == tools::SCHEDULE || t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
-            let chats: Vec<&'static tools::Tool> =
-                [tools::LIST_CHATS, tools::READ_CHAT, tools::SEARCH_CHATS, tools::SEND_CHAT, tools::REACT_CHAT, tools::MARK_CHAT_READ].iter().filter_map(|n| tools::named(n)).collect();
+            let chats: Vec<&'static tools::Tool> = [tools::LIST_CHATS, tools::READ_CHAT, tools::SEARCH_CHATS, tools::FIND_IN_CHATS, tools::SEND_CHAT, tools::REACT_CHAT, tools::MARK_CHAT_READ]
+                .iter()
+                .chain(has_folder.then_some(&tools::SAVE_CHAT_FILE))
+                .filter_map(|n| tools::named(n))
+                .collect();
             all.splice(at..at, chats);
         }
         if let Some(p) = &self.packages {

@@ -58,6 +58,8 @@ pub const SEARCH_CHATS: &str = "search_chats";
 pub const SEND_CHAT: &str = "send_chat";
 pub const REACT_CHAT: &str = "react_chat";
 pub const MARK_CHAT_READ: &str = "mark_chat_read";
+pub const FIND_IN_CHATS: &str = "find_in_chats";
+pub const SAVE_CHAT_FILE: &str = "save_chat_file";
 /// Makes a schedule (DECISIONS J13).
 pub const SCHEDULE: &str = "make_schedule";
 /// The browser a model drives (DECISIONS Z6).
@@ -213,7 +215,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: SEARCH_CHATS, does: "The messages in all the person's chats that hold some words.", args: &[arg("words", Kind::Text)], reach: Reach::Chats },
     Tool {
         name: SEND_CHAT,
-        does: "Writes in a chat in the person's name: the chat, the id of a message it answers (or nothing), and the text, which you write next. It cannot be taken back.",
+        does: "Writes in a chat in the person's name: the chat, the id of a message it answers (or nothing), and the text, which you write next. It cannot be taken back. It goes at a person's pace: typing shows first, a few seconds pass between messages, and the same words twice, or many messages at once, are refused.",
         args: &[arg("chat", Kind::Text), arg("reply_to", Kind::Text), later("text")],
         reach: Reach::Sends,
     },
@@ -224,6 +226,18 @@ const TOOLS: &[Tool] = &[
         reach: Reach::Sends,
     },
     Tool { name: MARK_CHAT_READ, does: "Marks a chat read, as the person opening it would: the people in it see it was read.", args: &[arg("chat", Kind::Text)], reach: Reach::Sends },
+    Tool {
+        name: FIND_IN_CHATS,
+        does: "Finds what was sent in the person's chats: photos, videos, documents, voice messages, links. Narrow it by chat, kind (photo, video, document, voice, link), words (in a file's name, a caption or a link), who sent it (a name, or me), and dates (after, before: 2026-10-01 or 2026-10). Each comes with its message id.",
+        args: &[maybe("chat", Kind::Text), maybe("kind", Kind::Text), maybe("words", Kind::Text), maybe("from", Kind::Text), maybe("after", Kind::Text), maybe("before", Kind::Text)],
+        reach: Reach::Chats,
+    },
+    Tool {
+        name: SAVE_CHAT_FILE,
+        does: "Saves the file a chat message carries into this session's folder, under from-chats/, where the person can open it, and you can read it if it is text: by the chat and the message's id.",
+        args: &[arg("chat", Kind::Text), arg("message", Kind::Text)],
+        reach: Reach::Changes,
+    },
     Tool {
         name: SCHEDULE,
         does: "Makes a schedule: Demido does something on its own at a time, again and again (every day at 8am, on weekdays at 9, every 2 hours) or once (tomorrow at 9). Its answer each time comes to the person. Say what to do, and when, in the person's words.",
@@ -269,7 +283,7 @@ pub fn without_plan() -> Vec<&'static Tool> {
 
 /// Whether a tool is one of the person's chats' (G28).
 pub fn of_the_chats(name: &str) -> bool {
-    matches!(name, LIST_CHATS | READ_CHAT | SEARCH_CHATS | SEND_CHAT | REACT_CHAT | MARK_CHAT_READ)
+    matches!(name, LIST_CHATS | READ_CHAT | SEARCH_CHATS | SEND_CHAT | REACT_CHAT | MARK_CHAT_READ | FIND_IN_CHATS)
 }
 
 /// Whether a tool is one of the browser's (Z6).
@@ -307,6 +321,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
         .filter(|t| may_plan || t.name != PLAN)
         .filter(|t| artifacts || t.name != GIVE)
         .filter(|t| others || t.name != MESSAGE_SESSION)
+        // Offered by the conversation with the chat tools, where a folder is (`Chat::offer`, G43).
+        .filter(|t| t.name != SAVE_CHAT_FILE)
         // Only after a command whose output was shortened (`chat`): offered before that, a model would ask for it.
         .filter(|t| t.name != READ_OUTPUT)
         .map(|t| if has_folder && t.name == GIVE { &GIVE_BESIDE_A_FOLDER } else { t })
@@ -916,7 +932,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, make_schedule, read_output, give_file, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

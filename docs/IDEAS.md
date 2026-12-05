@@ -83,7 +83,7 @@ Status: **Done** (built), **Proposed** (built as a proposal or waiting for a yes
 | 54 | **Every tool file says who reads it**: models always, models after picking the tool, people, or Demido. That is what an edit costs. | Done in the preview |
 | 55 | **The model card says what the model is bad at on this computer**, not only what it is good at. | Done in the preview |
 | 56 | **A report dialog for chats** can become a schedule ("every morning"). | Raised |
-| 57 | **A human pace.** When a model sends through your account, it should send like a person: one message, a pause, never many alike. Good manners, and the thing the services watch for. | Wanted by the owner, 2026-12-04; not built |
+| 57 | **A human pace.** When a model sends through your account, it should send like a person: one message, a pause, never many alike. Good manners, and the thing the services watch for. | Built 2026-12-05 (DECISIONS G43) |
 | 58 | **Connected-only navigation.** Sixteen places is a lot. A service you never connect could stay out of the navigation until you do, and any place could be hidden. | Answered by the owner, 2026-12-04: keep every place in the navigation |
 | 59 | **`@` for more than files**: sessions, tools, people. | Raised |
 | 60 | **Per-part updates need a quiet moment**: the model runtime can only be replaced when no model is loaded. | Raised |
@@ -94,7 +94,7 @@ Status: **Done** (built), **Proposed** (built as a proposal or waiting for a yes
 | 65 | **Tones could be yours.** Save an instruction you use often ("short, no greeting, sign with J.") as a tone of your own. | Raised |
 | 66 | **One ask panel everywhere.** The panel beside a chat and the one beside a mail are the same part. Files, a web page in the browser and a chart in Markets could get it too: ask about the thing in front of you without leaving it. | Wanted by the owner, 2026-12-04; not built |
 | 67 | **Images per sender.** Between "ask each time" and "always": "always for this sender". Most of the benefit, little of the tracking. | Raised |
-| 68 | **"Find it in the chat".** With media, links and files listed, the model could be asked "find the PDF she sent in October" and open it. | Wanted by the owner, 2026-12-04; not built |
+| 68 | **"Find it in the chat".** With media, links and files listed, the model could be asked "find the PDF she sent in October" and open it. | Built 2026-12-05 (DECISIONS G43): found and saved; a PDF's text for a model is not built |
 
 ## 2026-11-21, the core
 

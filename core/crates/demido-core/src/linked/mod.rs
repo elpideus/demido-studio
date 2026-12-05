@@ -510,6 +510,10 @@ pub struct Linked {
     pub(crate) whatsapp: whatsapp::Way,
     /// The calls ringing or going, by account and call (`calls.rs`).
     calls: Mutex<HashMap<(String, String), calls::Going>>,
+    /// What models wrote in the person's name lately, to keep a person's pace (`models.rs`).
+    model_sent: Mutex<Vec<models::Sent>>,
+    /// How long a person's pace takes, as a share of its real length (a test makes it short).
+    pub(crate) pace_scale: f64,
 }
 
 const COLUMNS: &str = "id, service, name, handle, me, state, created_at, send_read";
@@ -526,6 +530,8 @@ impl Linked {
             running: Mutex::default(),
             presence: Mutex::default(),
             calls: Mutex::default(),
+            model_sent: Mutex::default(),
+            pace_scale: 1.0,
             fetching: Mutex::default(),
             thumbing: Mutex::default(),
             discord_at: crate::bots::discord::API.into(),

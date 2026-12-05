@@ -279,6 +279,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "linked.humanPace",
+            "A model writes at a person's pace",
+            "When a model writes in your name, it shows typing for as long as you would take, waits between messages, and never sends the same words twice or many at once.",
+            Some(
+                "Default on (IDEAS 57). Typing shows for about as long as typing the message by hand would take (from a second and a half to eight seconds); a few seconds pass between two messages on one account; the same words go to one chat once a day, and to at most two chats in an hour; four messages to one chat in ten minutes, and twenty on one account in an hour, are the most. Good manners, and what the services watch for. Off, a model's message goes at once.",
+            ),
+            Kind::Switch,
+            json!(true),
+            true,
+        ),
+        def(
             "web.browser",
             "Let models use Demido's browser",
             "A model can open a page in a browser that runs its scripts, press its links and buttons, and type into its boxes.",

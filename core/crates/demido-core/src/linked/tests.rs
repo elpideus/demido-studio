@@ -468,6 +468,7 @@ async fn a_whatsapp_account_is_linked_by_the_phone_through_the_helper_and_sends_
     let mut w = world("demido-linked-whatsapp");
     let s = Arc::new(whatsapp::StandIn::default());
     w.linked.whatsapp = whatsapp::Way::StandIn(s.clone());
+    w.linked.pace_scale = 0.001;
     let linked = Arc::new(w.linked);
     let charles = "15550002@s.whatsapp.net";
 
@@ -569,8 +570,33 @@ async fn a_whatsapp_account_is_linked_by_the_phone_through_the_helper_and_sends_
     assert!(read.contains("[m1]") && read.contains("Charles: Tea at four?") && read.contains("[a voice message, 0:04]"), "{read}");
     assert!(read.contains("(answering m1)"), "{read}");
     assert!(linked.search_for_model("tea").unwrap().contains("whatsapp:Charles [m1]"));
-    let said = linked.send_for_model("whatsapp:charles", "See you at four.", Some("m1")).await.unwrap();
+    let said = linked.send_for_model("whatsapp:charles", "See you at four.", Some("m1"), true).await.unwrap();
     assert!(said.starts_with("Sent to whatsapp:Charles as the person, answering m1"), "{said}");
+    // At a person's pace (G43): typing shown first; the same words never twice to one chat; four to one chat in ten
+    // minutes at most.
+    assert!(s.asked.lock().unwrap().iter().any(|v| v["do"] == "typing" && v["state"] == "typing"), "typing before writing");
+    let twice = linked.send_for_model("Charles", "see you at four", None, true).await.unwrap_err().to_string();
+    assert!(twice.contains("would not send them twice"), "{twice}");
+    for n in 0..3 {
+        linked.send_for_model("Charles", &format!("Note {n}"), None, true).await.unwrap();
+    }
+    assert!(linked.send_for_model("Charles", "One more.", None, true).await.unwrap_err().to_string().contains("Four messages"));
+    assert!(linked.send_for_model("Mary", "See you at four.", None, true).await.is_ok(), "the same words, once, to another chat");
+    // What was sent, found by kind, by who and by dates; saved into a session's folder (G43, IDEAS 68).
+    let found = linked.find_for_model("", "voice", "", "charles", "", "").unwrap();
+    assert!(found.contains("whatsapp:Charles [m2]") && found.contains("a voice message"), "{found}");
+    assert!(linked.find_for_model("Charles", "document", "", "", "", "").unwrap().starts_with("Nothing like that"));
+    assert!(linked.find_for_model("", "voice", "", "", "2026-01", "").unwrap().starts_with("Nothing like that"), "not sent in that month");
+    assert!(linked.find_for_model("", "voice", "", "", "1970-01", "").unwrap().contains("[m2]"));
+    assert!(linked.find_for_model("", "", "", "", "October", "").is_err(), "a date it can read");
+    let folder = std::env::temp_dir().join(format!("demido-save-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (saved, changed) = linked.save_for_model("Charles", "m2", &folder).await.unwrap();
+    assert!(saved.starts_with("Saved from-chats/") && changed.before.is_none(), "{saved}");
+    assert_eq!(std::fs::read(folder.join(&changed.path)).unwrap(), b"OggS..");
+    let (again, _) = linked.save_for_model("Charles", "m2", &folder).await.unwrap();
+    assert!(again.contains(" (2)"), "never over a file that is there: {again}");
+    let _ = std::fs::remove_dir_all(&folder);
     assert!(linked.react_for_model("Charles", "m1", "🙏").await.unwrap().contains("Reacted 🙏"));
     assert!(linked.find_chat("Nobody").unwrap_err().to_string().contains("list_chats"));
     assert!(linked.mark_read_for_model("Mary").await.unwrap().contains("Read receipts are off"), "the account's own switch is kept");

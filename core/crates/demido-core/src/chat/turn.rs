@@ -929,6 +929,20 @@ impl Chat {
                                 }
                             }
                         }
+                    } else if tool == tools::SAVE_CHAT_FILE {
+                        // A file from the person's chats, into the session's folder (G43): kept like a file written.
+                        match (self.linked(), session.folder.as_deref()) {
+                            (None, _) => Err("the person has linked no chat account in Demido, or does not let models use their chats".to_string()),
+                            (_, None) => Err("this session has no folder to save it in".to_string()),
+                            (Some(linked), Some(folder)) => {
+                                let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+                                linked
+                                    .save_for_model(&arg("chat"), &arg("message"), std::path::Path::new(folder))
+                                    .await
+                                    .map_err(|e| e.to_string())
+                                    .map(|(gave, changed)| tools::Done { gave, changed: Some(changed) })
+                            }
+                        }
                     } else if tools::of_the_chats(&tool) {
                         // The person's chats. What other people wrote is text from outside, like mail's.
                         match self.linked() {
@@ -939,7 +953,10 @@ impl Chat {
                                     tools::LIST_CHATS => linked.listed_for_model(),
                                     tools::READ_CHAT => linked.read_for_model(&arg("chat")).await,
                                     tools::SEARCH_CHATS => linked.search_for_model(&arg("words")),
-                                    tools::SEND_CHAT => linked.send_for_model(&arg("chat"), &arg("text"), Some(&arg("reply_to"))).await,
+                                    tools::FIND_IN_CHATS => linked.find_for_model(&arg("chat"), &arg("kind"), &arg("words"), &arg("from"), &arg("after"), &arg("before")),
+                                    tools::SEND_CHAT => {
+                                        linked.send_for_model(&arg("chat"), &arg("text"), Some(&arg("reply_to")), self.settings.value::<bool>("linked.humanPace").unwrap_or(true)).await
+                                    }
                                     tools::REACT_CHAT => linked.react_for_model(&arg("chat"), &arg("message"), &arg("emoji")).await,
                                     _ => linked.mark_read_for_model(&arg("chat")).await,
                                 };

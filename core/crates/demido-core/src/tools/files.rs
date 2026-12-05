@@ -294,6 +294,28 @@ pub fn write(folder: &Path, named: &str, content: &str, seen: &[String]) -> Resu
     Ok((said, Changed { path: name, before }))
 }
 
+/// Keeps bytes as a new file, never over one that is there: "name (2).ext" then. Folders on the way are made.
+pub fn keep(folder: &Path, named: &str, bytes: &[u8]) -> Result<(String, Changed), String> {
+    let mut path = inside(folder, named)?;
+    let (stem, ext) = {
+        let p = Path::new(named);
+        (p.file_stem().and_then(|s| s.to_str()).unwrap_or("file").to_string(), p.extension().and_then(|e| e.to_str()).map(|e| format!(".{e}")).unwrap_or_default())
+    };
+    let parent = Path::new(named).parent().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty());
+    let mut n = 2;
+    while path.exists() {
+        let again = format!("{stem} ({n}){ext}");
+        path = inside(folder, &parent.as_ref().map(|p| format!("{p}/{again}")).unwrap_or(again))?;
+        n += 1;
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("the folder for \"{named}\" cannot be made: {e}"))?;
+    }
+    fs::write(&path, bytes).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
+    let name = shown(folder, &path);
+    Ok((format!("Saved {name} ({}).", sized(bytes.len() as u64)), Changed { path: name, before: None }))
+}
+
 /// Adds text at the end of a file, on a line of its own. A file that is not there is made.
 pub fn add(folder: &Path, named: &str, text: &str) -> Result<(String, Changed), String> {
     let path = inside(folder, named)?;
