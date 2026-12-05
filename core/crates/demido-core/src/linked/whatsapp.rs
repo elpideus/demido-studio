@@ -334,7 +334,12 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
         let _ = write.write_all(out(v).as_bytes()).await;
     }
     // A call, ringing on its own a few seconds after linking (the window's trial), or when a test asks.
-    let ring = |call: &str| out(json!({ "event": "call_incoming", "call": call, "from": ["999@lid", "15550002@s.whatsapp.net"], "name": "Charles", "video": false, "at": crate::now_ms() }));
+    let ring =
+        |call: &str, video: bool| out(json!({ "event": "call_incoming", "call": call, "from": ["999@lid", "15550002@s.whatsapp.net"], "name": "Charles", "video": video, "at": crate::now_ms() }));
+    // A picture of Charles's camera (G46): not real H.264, only bytes to carry.
+    let picture = |call: &str| {
+        out(json!({ "event": "call_video", "call": call, "au": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0u8, 0, 0, 1, 0x65, 9]), "key": true, "orientation": 1 }))
+    };
     let (rang_tx, mut rang) = tokio::sync::mpsc::channel::<String>(4);
     if s.ring {
         let rang_tx = rang_tx.clone();
@@ -349,7 +354,7 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
         let line = tokio::select! {
             got = lines.next_line() => match got { Ok(Some(line)) => line, _ => break },
             Some(call) = rang.recv() => {
-                let _ = write.write_all(ring(&call).as_bytes()).await;
+                let _ = write.write_all(ring(&call, false).as_bytes()).await;
                 continue;
             }
         };
@@ -357,8 +362,21 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
         match v["do"].as_str() {
             // A frame of the person's voice in a call: kept to be looked at, unanswered.
             Some("call_audio") => s.asked.lock().unwrap().push(v.clone()),
+            // A picture of the person's camera: kept, and shown back as Charles's, so a window's trial sees its own
+            // pictures go all the way round (G46).
+            Some("call_video") => {
+                s.asked.lock().unwrap().push(v.clone());
+                let back = json!({ "event": "call_video", "call": v["call"], "au": v["au"], "key": v["key"], "orientation": 0 });
+                let _ = write.write_all(out(back).as_bytes()).await;
+            }
             Some("stand_in_ring") => {
-                let _ = write.write_all(ring(v["call"].as_str().unwrap_or("c-in")).as_bytes()).await;
+                let _ = write.write_all(ring(v["call"].as_str().unwrap_or("c-in"), v["video"] == true).as_bytes()).await;
+                let _ = write.write_all(out(json!({ "event": "answer", "n": v["n"] })).as_bytes()).await;
+            }
+            // Charles asks to turn a voice call to video.
+            Some("stand_in_ask_video") => {
+                let asked = json!({ "event": "call_video_state", "call": v["call"], "state": "asked" });
+                let _ = write.write_all(out(asked).as_bytes()).await;
                 let _ = write.write_all(out(json!({ "event": "answer", "n": v["n"] })).as_bytes()).await;
             }
             Some("stand_in_miss") => {
@@ -456,6 +474,16 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                         let _ = write.write_all(state("connected", None).as_bytes()).await;
                         let voice = json!({ "event": "call_audio", "call": call, "pcm": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [7u8; 1920]) });
                         let _ = write.write_all(out(voice).as_bytes()).await;
+                        if v["video"] == true {
+                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                            let _ = write.write_all(out(json!({ "event": "call_video_state", "call": call, "state": "on" })).as_bytes()).await;
+                            let _ = write.write_all(picture(&call).as_bytes()).await;
+                        }
+                    }
+                    // The person's camera on: Charles's comes on too, with a picture.
+                    "call_camera" if v["on"] == true => {
+                        let _ = write.write_all(out(json!({ "event": "call_video_state", "call": call, "state": "on" })).as_bytes()).await;
+                        let _ = write.write_all(picture(&call).as_bytes()).await;
                     }
                     "call_decline" => {
                         let _ = write.write_all(state("ended", Some("declined")).as_bytes()).await;

@@ -492,6 +492,10 @@ async fn main() {
             calls::audio(&v);
             continue;
         }
+        if v["do"] == "call_video" {
+            calls::video(&v);
+            continue;
+        }
         tokio::spawn(orders::handle(client.clone(), v));
     }
     handle.shutdown().await;

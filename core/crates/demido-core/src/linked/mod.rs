@@ -414,6 +414,12 @@ pub enum Heard {
         call: String,
         pcm: Vec<u8>,
     },
+    /// A picture of the other side's camera in a video call (G46): `[keyframe][orientation]` then one H.264 access
+    /// unit. Carried, never kept.
+    CallPicture {
+        call: String,
+        picture: Vec<u8>,
+    },
     /// A secret chat's news from Telegram, as `tg.rs` says it (G45): its state, an encrypted message, typing, read.
     Secret(serde_json::Value),
     /// Someone saw one of the person's own stories (WhatsApp's receipts; DECISIONS G41): every id they go by, and
@@ -1193,6 +1199,7 @@ impl Linked {
             // Taken by the account's worker (`pass_orders`), never here.
             Heard::Secret(_) => {}
             Heard::CallVoice { call, pcm } => self.call_heard_voice(id, &call, pcm),
+            Heard::CallPicture { call, picture } => self.call_heard_picture(id, &call, picture),
             Heard::Presence { who, online, last_seen } => {
                 let said = json!({ "who": who, "online": online, "last_seen": last_seen });
                 self.presence.lock().unwrap_or_else(|e| e.into_inner()).insert((id.to_string(), who), said.clone());

@@ -356,11 +356,12 @@ fn main() {
                         }
                         NewWindowResponse::Deny
                     })
-                    // The microphone for the core's own page (voice mode, dictation); nothing else, for nobody (F6).
+                    // The microphone and the camera for the core's own page (voice mode, dictation, calls; G46);
+                    // nothing else, for nobody (F6).
                     .on_permission_request(move |webview, kind| {
                         let ours = webview.url().is_ok_and(|u| u.scheme() != "tauri" && may_show(&asks, &u));
                         match kind {
-                            PermissionKind::Microphone if ours => PermissionResponse::Allow,
+                            PermissionKind::Microphone | PermissionKind::Camera if ours => PermissionResponse::Allow,
                             _ => PermissionResponse::Deny,
                         }
                     });

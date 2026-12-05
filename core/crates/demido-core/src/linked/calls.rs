@@ -3,6 +3,10 @@
 //! tells every window (`linked.call`), and carries the voices between the helper and the window that answered:
 //! the person's microphone in and the other side out, as 16 kHz mono 16-bit PCM over a WebSocket, 60 ms a frame
 //! toward WhatsApp. A call that ends leaves a line in its chat, as WhatsApp's apps show one.
+//!
+//! Video (DECISIONS G46): WhatsApp's pictures are H.264 Constrained Baseline, which the helper carries untouched.
+//! The window encodes the person's camera and decodes the other side's (WebCodecs); the core carries each picture
+//! between them over a second WebSocket, as it carries the voices.
 
 use std::time::Duration;
 
@@ -29,28 +33,79 @@ pub struct Call {
     /// `ringing` (someone calls the person), `calling` (the person calls), `connected`, `ended`.
     pub state: String,
     pub incoming: bool,
-    /// The other side asked for video; Demido answers with voice only.
+    /// A video call: asked for as one, by either side, or turned into one.
     pub video: bool,
     pub at: i64,
     pub connected_at: Option<i64>,
     pub muted: bool,
+    /// The person's camera is on.
+    pub camera: bool,
+    /// The other side's camera: `off`, `on`, `paused`, `asked` (they ask to turn the call to video) or `declined`
+    /// (they said no to the person's asking).
+    pub their_camera: String,
+    /// What went wrong while the call went on, if something did: its connection failing.
+    pub problem: Option<String>,
     /// Why it ended: declined, hung up, missed, taken on another device.
     pub why: Option<String>,
 }
 
-/// A call Demido knows, and the other side's voice, for the window that carries it.
+impl Call {
+    /// A call that rings (someone calls the person) or that the person makes.
+    fn new(account: &str, id: &str, chat: String, name: String, incoming: bool, video: bool, at: i64) -> Call {
+        Call {
+            account: account.into(),
+            id: id.into(),
+            chat,
+            name,
+            state: if incoming { "ringing" } else { "calling" }.into(),
+            incoming,
+            video,
+            at,
+            connected_at: None,
+            muted: false,
+            camera: false,
+            their_camera: if video && incoming { "on".into() } else { "off".into() },
+            problem: None,
+            why: None,
+        }
+    }
+}
+
+/// A call Demido knows, and the other side's voice and pictures, for the window that carries it.
 pub(crate) struct Going {
     pub call: Call,
     pub voice: broadcast::Sender<Vec<u8>>,
+    /// Each picture as `[keyframe 0 or 1][orientation 0 to 3]` then one H.264 access unit, Annex B.
+    pub pictures: broadcast::Sender<Vec<u8>>,
+}
+
+impl Going {
+    fn new(call: Call) -> Going {
+        Going { call, voice: broadcast::channel(64).0, pictures: broadcast::channel(32).0 }
+    }
 }
 
 /// What the helper said of a call.
 #[derive(Debug)]
 pub enum Said {
-    Ringing { from: Vec<String>, name: Option<String>, video: bool, at: i64 },
-    State { state: String, why: Option<String> },
-    Missed { from: Vec<String> },
+    Ringing {
+        from: Vec<String>,
+        name: Option<String>,
+        video: bool,
+        at: i64,
+    },
+    State {
+        state: String,
+        why: Option<String>,
+    },
+    Missed {
+        from: Vec<String>,
+    },
     Elsewhere,
+    /// The other side's camera: on, off, paused, asked, declined.
+    Video(String),
+    /// Something went wrong with the call's connection.
+    Problem(String),
 }
 
 impl Linked {
@@ -86,8 +141,8 @@ impl Linked {
         self.events.tell("linked.call", Some(id), serde_json::to_value(call).unwrap_or_default());
     }
 
-    /// The person calls someone, by their chat.
-    pub async fn call(&self, id: &str, chat: &str) -> Result<Call> {
+    /// The person calls someone, by their chat; with the camera on, a video call.
+    pub async fn call(&self, id: &str, chat: &str, video: bool) -> Result<Call> {
         self.whatsapp_calls(id)?;
         if !chat.ends_with("@s.whatsapp.net") && !chat.ends_with("@lid") {
             return Err(Error::Invalid("Only a person is called from here, not a group.".into()));
@@ -95,37 +150,56 @@ impl Linked {
         if !self.calls_now().is_empty() {
             return Err(Error::Invalid("There is a call already: end it first.".into()));
         }
-        let answer = self.ask(id, json!({ "do": "call", "chat": chat }), Duration::from_secs(30)).await?;
+        let answer = self.ask(id, json!({ "do": "call", "chat": chat, "video": video }), Duration::from_secs(30)).await?;
         let call_id = answer["call"].as_str().ok_or_else(|| Error::Net("WhatsApp gave the call no id.".into()))?.to_string();
         let name = self.name_of(id, &[chat.to_string()])?.unwrap_or_else(|| chat.split('@').next().unwrap_or(chat).to_string());
-        let call = Call {
-            account: id.into(),
-            id: call_id.clone(),
-            chat: chat.into(),
-            name,
-            state: "calling".into(),
-            incoming: false,
-            video: false,
-            at: now_ms(),
-            connected_at: None,
-            muted: false,
-            why: None,
-        };
-        let (voice, _) = broadcast::channel(64);
-        self.calls_held().insert((id.into(), call_id), Going { call: call.clone(), voice });
+        let mut call = Call::new(id, &call_id, chat.into(), name, false, video, now_ms());
+        call.camera = video;
+        self.calls_held().insert((id.into(), call_id), Going::new(call.clone()));
         self.events.append("linked.called", Some(id), json!({ "incoming": false }))?;
         self.told(id, &call);
         Ok(call)
     }
 
-    /// The person answers a call ringing.
-    pub async fn answer_call(&self, id: &str, call: &str) -> Result<Call> {
+    /// The person answers a call ringing; a video call with their camera on, or with voice only.
+    pub async fn answer_call(&self, id: &str, call: &str, video: bool) -> Result<Call> {
         let c = self.call_of(id, call)?;
         if c.state != "ringing" {
             return Err(Error::Invalid("That call is not ringing.".into()));
         }
-        self.ask(id, json!({ "do": "call_accept", "call": call }), Duration::from_secs(30)).await?;
-        self.call_of(id, call)
+        let camera = video && c.video;
+        self.ask(id, json!({ "do": "call_accept", "call": call, "video": camera }), Duration::from_secs(30)).await?;
+        self.changed(id, call, |c| c.camera = camera)
+    }
+
+    /// The person's camera on in a call going, or off. On in a voice call asks the other side to turn it to video,
+    /// or says yes to their asking.
+    pub async fn camera(&self, id: &str, call: &str, on: bool) -> Result<Call> {
+        let c = self.call_of(id, call)?;
+        if c.state != "connected" && c.state != "calling" {
+            return Err(Error::Invalid("The camera goes on in a call going.".into()));
+        }
+        self.ask(id, json!({ "do": "call_camera", "call": call, "on": on }), Duration::from_secs(20)).await?;
+        self.changed(id, call, |c| {
+            c.camera = on;
+            if on {
+                c.video = true;
+                if c.their_camera == "asked" {
+                    c.their_camera = "on".into();
+                }
+            }
+        })
+    }
+
+    /// A call changed here, and every window told.
+    fn changed(&self, id: &str, call: &str, change: impl FnOnce(&mut Call)) -> Result<Call> {
+        let mut held = self.calls_held();
+        let going = held.get_mut(&(id.to_string(), call.to_string())).ok_or_else(|| Error::NotFound("There is no such call now.".into()))?;
+        change(&mut going.call);
+        let c = going.call.clone();
+        drop(held);
+        self.told(id, &c);
+        Ok(c)
     }
 
     /// The person declines a call ringing.
@@ -147,13 +221,7 @@ impl Linked {
     pub async fn mute_call(&self, id: &str, call: &str, muted: bool) -> Result<Call> {
         self.call_of(id, call)?;
         self.ask(id, json!({ "do": "call_mute", "call": call, "muted": muted }), Duration::from_secs(10)).await?;
-        let mut held = self.calls_held();
-        let going = held.get_mut(&(id.to_string(), call.to_string())).ok_or_else(|| Error::NotFound("There is no such call now.".into()))?;
-        going.call.muted = muted;
-        let c = going.call.clone();
-        drop(held);
-        self.told(id, &c);
-        Ok(c)
+        self.changed(id, call, |c| c.muted = muted)
     }
 
     /// What the helper said of a call (`heard`).
@@ -164,9 +232,8 @@ impl Linked {
             Said::Ringing { from, name, video, at } => {
                 let chat = self.chat_of_ids(id, &from)?;
                 let name = self.name_of(id, &from)?.or(name.filter(|n| !n.trim().is_empty())).unwrap_or_else(|| chat.split('@').next().unwrap_or(&chat).to_string());
-                let call = Call { account: id.into(), id: call.into(), chat, name, state: "ringing".into(), incoming: true, video, at, connected_at: None, muted: false, why: None };
-                let (voice, _) = broadcast::channel(64);
-                self.calls_held().insert(key.clone(), Going { call: call.clone(), voice });
+                let call = Call::new(id, call, chat, name, true, video, at);
+                self.calls_held().insert(key.clone(), Going::new(call.clone()));
                 self.events.append("linked.called", Some(id), json!({ "incoming": true }))?;
                 Some(call)
             }
@@ -189,7 +256,7 @@ impl Linked {
                     None => {
                         let chat = self.chat_of_ids(id, &from)?;
                         let name = self.name_of(id, &from)?.unwrap_or_default();
-                        Call { account: id.into(), id: call.into(), chat, name, state: "ringing".into(), incoming: true, video: false, at: now, connected_at: None, muted: false, why: None }
+                        Call::new(id, call, chat, name, true, false, now)
                     }
                 };
                 c.state = "ended".into();
@@ -201,6 +268,21 @@ impl Linked {
                 let Some(going) = held.get_mut(&key) else { return Ok(()) };
                 going.call.state = "ended".into();
                 going.call.why = Some("taken on another device".into());
+                Some(going.call.clone())
+            }
+            Said::Video(state) => {
+                let mut held = self.calls_held();
+                let Some(going) = held.get_mut(&key) else { return Ok(()) };
+                if state == "on" || state == "asked" {
+                    going.call.video = true;
+                }
+                going.call.their_camera = state;
+                Some(going.call.clone())
+            }
+            Said::Problem(text) => {
+                let mut held = self.calls_held();
+                let Some(going) = held.get_mut(&key) else { return Ok(()) };
+                going.call.problem = Some(text);
                 Some(going.call.clone())
             }
         };
@@ -221,12 +303,13 @@ impl Linked {
         }
         let seconds = c.connected_at.map(|t| (now - t).max(0) / 1000);
         let missed = c.incoming && seconds.is_none() && c.why.as_deref() != Some("taken on another device");
+        let (kind, lower) = if c.video { ("Video call", "video call") } else { ("Voice call", "voice call") };
         let text = match (seconds, c.incoming, c.why.as_deref()) {
-            (Some(s), _, _) => format!("Voice call · {}", if s < 60 { format!("{s} s") } else { format!("{} min", (s + 30) / 60) }),
-            (None, true, Some("declined")) => "Voice call declined".to_string(),
-            (None, true, Some("taken on another device")) => "Voice call, answered on another device".to_string(),
-            (None, true, _) => "Missed voice call".to_string(),
-            (None, false, _) => "Voice call, not answered".to_string(),
+            (Some(s), _, _) => format!("{kind} · {}", if s < 60 { format!("{s} s") } else { format!("{} min", (s + 30) / 60) }),
+            (None, true, Some("declined")) => format!("{kind} declined"),
+            (None, true, Some("taken on another device")) => format!("{kind}, answered on another device"),
+            (None, true, _) => format!("Missed {lower}"),
+            (None, false, _) => format!("{kind}, not answered"),
         };
         let line = Line {
             chat: c.chat.clone(),
@@ -249,12 +332,33 @@ impl Linked {
         }
     }
 
+    /// A picture of the other side's camera, as the helper heard it, for the window that carries the call.
+    pub(super) fn call_heard_picture(&self, id: &str, call: &str, picture: Vec<u8>) {
+        if let Some(going) = self.calls_held().get(&(id.to_string(), call.to_string())) {
+            let _ = going.pictures.send(picture);
+        }
+    }
+
+    /// Something said to the helper about a call going, unanswered.
+    async fn call_tell(&self, id: &str, what: Value) -> Result<()> {
+        let orders = self.lock().orders.get(id).cloned().ok_or_else(|| Error::Invalid("The account is not connected now.".into()))?;
+        orders.send(Order::Tell { what }).await.map_err(|_| Error::Invalid("The account is not connected now.".into()))
+    }
+
     /// A frame of the person's voice for a call going, unanswered.
     pub(super) async fn call_say(&self, id: &str, call: &str, frame: &[u8]) -> Result<()> {
         use base64::Engine;
-        let orders = self.lock().orders.get(id).cloned().ok_or_else(|| Error::Invalid("The account is not connected now.".into()))?;
         let pcm = base64::engine::general_purpose::STANDARD.encode(frame);
-        orders.send(Order::Tell { what: json!({ "do": "call_audio", "call": call, "pcm": pcm }) }).await.map_err(|_| Error::Invalid("The account is not connected now.".into()))
+        self.call_tell(id, json!({ "do": "call_audio", "call": call, "pcm": pcm })).await
+    }
+
+    /// A picture of the person's camera for a call going, as the window sends it (`[keyframe 0 or 1]` then one
+    /// access unit), unanswered.
+    pub(super) async fn call_show(&self, id: &str, call: &str, picture: &[u8]) -> Result<()> {
+        use base64::Engine;
+        let Some((key, au)) = picture.split_first() else { return Ok(()) };
+        let au = base64::engine::general_purpose::STANDARD.encode(au);
+        self.call_tell(id, json!({ "do": "call_video", "call": call, "au": au, "key": *key == 1 })).await
     }
 
     /// The window that carries a call: the person's microphone in (16 kHz mono 16-bit PCM, any length a
@@ -296,6 +400,41 @@ impl Linked {
             }
         }
     }
+
+    /// The window that carries a video call's pictures: the person's camera in (each message `[keyframe 0 or 1]`
+    /// then one H.264 access unit, Annex B), the other side's out (`[keyframe][orientation]` then the access unit),
+    /// until the call ends or the window goes. A window that falls behind skips pictures, never the call.
+    pub async fn call_pictures(&self, mut socket: WebSocket, id: String, call: String) {
+        let Some(mut pictures) = self.calls_held().get(&(id.clone(), call.clone())).map(|g| g.pictures.subscribe()) else {
+            let _ = socket.send(Message::Text(json!({ "type": "ended" }).to_string().into())).await;
+            return;
+        };
+        loop {
+            tokio::select! {
+                from_window = socket.recv() => match from_window {
+                    Some(Ok(Message::Binary(picture))) => {
+                        if self.call_show(&id, &call, &picture).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                },
+                heard = pictures.recv() => match heard {
+                    Ok(picture) => {
+                        if socket.send(Message::Binary(picture.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => {
+                        let _ = socket.send(Message::Text(json!({ "type": "ended" }).to_string().into())).await;
+                        break;
+                    }
+                },
+            }
+        }
+    }
 }
 
 /// The helper's words for a call, as the store hears them.
@@ -307,6 +446,17 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
         "call_state" => Said::State { state: v["state"].as_str()?.to_string(), why: v["why"].as_str().map(str::to_string) },
         "call_missed" => Said::Missed { from: ids("from") },
         "call_elsewhere" => Said::Elsewhere,
+        "call_video_state" => Said::Video(v["state"].as_str()?.to_string()),
+        "call_problem" => Said::Problem(v["text"].as_str().unwrap_or("the call's connection failed").to_string()),
+        "call_video" => {
+            use base64::Engine;
+            let au = base64::engine::general_purpose::STANDARD.decode(v["au"].as_str()?).ok()?;
+            let mut picture = Vec::with_capacity(au.len() + 2);
+            picture.push(u8::from(v["key"] == true));
+            picture.push(v["orientation"].as_u64().unwrap_or(0).min(3) as u8);
+            picture.extend_from_slice(&au);
+            return Some(Heard::CallPicture { call, picture });
+        }
         "call_audio" => {
             use base64::Engine;
             let pcm = base64::engine::general_purpose::STANDARD.decode(v["pcm"].as_str()?).ok()?;

@@ -677,6 +677,7 @@ pub async fn handle(client: Arc<Client>, v: Value) {
         "call_decline" => crate::calls::decline(&client, &v).await,
         "call_hangup" => crate::calls::hangup(&client, &v).await,
         "call_mute" => crate::calls::mute(&v),
+        "call_camera" => crate::calls::camera(&v).await,
         // A channel's post is reacted to by its server id (G38).
         "react" if text(&v, "chat").ends_with("@newsletter") => match (jid(&v, "chat"), text(&v, "id").parse::<u64>()) {
             (Ok(chat), Ok(server_id)) => client.newsletter().send_reaction(&chat, server_id, &text(&v, "emoji")).await.map(|_| json!({})).map_err(|e| e.to_string()),
