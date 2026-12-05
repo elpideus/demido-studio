@@ -291,6 +291,13 @@ impl Engine {
         ((tokens as u64) / AUTO_STEP * AUTO_STEP).clamp(AUTO_STEP.min(most), most)
     }
 
+    /// What a model on this computer takes in besides text (`images`, `sound`), as the runtime said when it
+    /// was last loaded. `None` until it has been loaded once, or when there is no such model.
+    pub fn takes(&self, id: &str) -> Option<Vec<String>> {
+        let m = self.on_disk().into_iter().find(|m| m.id == id)?;
+        self.known.about(id, self.identity(&m)).and_then(|f| f.takes)
+    }
+
     /// What a model is loaded with room for: its own context, where the person set one; else the one for
     /// every model, or, Automatic, its own worked out: as the running runtime was given it, or as the next
     /// start will give it.

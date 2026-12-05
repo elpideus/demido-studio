@@ -82,6 +82,7 @@ fn world_where(name: &str, idle_after: Option<Duration>) -> World {
             .with_clock(CLOCK)
             .keeping_in(home.join("saved-folders"))
             .keeping_outputs_in(home.join("outputs"))
+            .keeping_pictures_in(home.join("pictures"))
             .with_providers(providers),
     );
     World { chat, sessions, engine, events, stand, home, settings: kept_settings, vault, db }
@@ -526,5 +527,48 @@ async fn an_answer_is_asked_with_the_models_own_settings_thinking_or_not() {
     // A file that says nothing of itself is asked with nothing: the runtime's own settings apply.
     assert_eq!(w.engine.model_settings("big").unwrap().plain.from, "runtime");
     assert!(w.engine.sampling_for("big", false).is_empty());
+    w.end().await;
+}
+
+#[tokio::test]
+async fn a_picture_given_with_a_message_is_kept_and_goes_to_the_model_with_it() {
+    let w = world("pictures");
+    w.stand.sees.store(true, Ordering::Relaxed);
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    // Only a picture, by its bytes, and not too big.
+    assert!(matches!(w.chat.keep_picture(&session.id, b"<svg></svg>"), Err(Error::Invalid(_))));
+    assert!(matches!(w.chat.keep_picture(&session.id, &[0x89, b'P', b'N', b'G'].repeat(2 * 1024 * 1024)), Err(Error::Invalid(_))));
+    let png = [&[0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..], &[7u8; 64]].concat();
+    let picture = w.chat.keep_picture(&session.id, &png).unwrap();
+    assert_eq!((picture.mime.as_str(), picture.size), ("image/png", 72));
+    assert_eq!(w.chat.picture(&session.id, &picture.id).unwrap().0, png);
+    assert!(w.chat.picture(&session.id, "../../etc").is_err());
+    assert!(w.chat.say_watched(&session.id, "What is this?", false, true, &["0123abcd".into()]).is_err(), "a picture that is not kept");
+
+    w.chat.say_watched(&session.id, "What is this?", false, true, std::slice::from_ref(&picture.id)).unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!(answer.state, "done");
+    let said = w.sessions.messages(&session.id).unwrap().into_iter().find(|m| m.role == "user").unwrap();
+    assert_eq!(said.pictures, vec![picture.clone()]);
+    // The answer's prompt carries it, as the runtime takes a picture: the text, then the picture by a data: address.
+    let asked = w.stand.asked.lock().unwrap().iter().rev().find(|a| a["messages"].as_array().is_some_and(|m| m.iter().any(|m| m["content"].is_array()))).cloned().expect("a prompt with the picture");
+    let parts = asked["messages"].as_array().unwrap().iter().find(|m| m["content"].is_array()).unwrap()["content"].clone();
+    assert_eq!(parts[0]["text"], "What is this?");
+    assert!(parts[1]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,iVBORw0KGgo"));
+    // A model known not to read pictures (the session moved to it): one is refused, and those given before
+    // reach it as a word.
+    w.stand.sees.store(false, Ordering::Relaxed);
+    w.engine.load("big").await.unwrap();
+    w.chat.change(&session.id, None, Some("big"), None).await.unwrap();
+    let again = w.chat.keep_picture(&session.id, &png).unwrap();
+    let refused = w.chat.say_watched(&session.id, "And this?", false, true, std::slice::from_ref(&again.id));
+    assert!(refused.unwrap_err().to_string().contains("does not read pictures"));
+    w.chat.say(&session.id, "Say it again.").unwrap();
+    w.answered(&session.id).await;
+    let last = w.stand.asked.lock().unwrap().last().cloned().unwrap();
+    assert!(last["messages"].as_array().unwrap().iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("which you cannot see"))), "{last}");
+    // Deleted with the session.
+    w.chat.forget_pictures(&session.id);
+    assert!(w.chat.picture(&session.id, &picture.id).is_err());
     w.end().await;
 }

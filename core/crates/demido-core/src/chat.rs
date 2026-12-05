@@ -136,6 +136,8 @@ pub struct Chat {
     packages: Option<Arc<crate::packages::Packages>>,
     /// Where the whole of what programs printed is kept, a folder for each session.
     outputs: std::path::PathBuf,
+    /// Where the pictures people give with their messages are kept, a folder for each session (L27).
+    pictures: std::path::PathBuf,
     /// Models elsewhere, and the keys for them. `None` in a test that has none.
     providers: Option<Arc<crate::providers::Providers>>,
     /// Where this server answers, for a program's approval tool. Set when the server starts.
@@ -149,6 +151,38 @@ pub struct Chat {
 /// A conversation with a model elsewhere is given at most this many tokens of it, however much the model
 /// can hold: each turn sends the whole of it again, and is paid for.
 const REMOTE_MOST_IN_VIEW: u64 = 200_000;
+
+/// About what a picture takes of a model's room, in tokens (Anthropic's own reckoning for a picture of about a
+/// million pixels is 1,334; local models take 256 to 1,000): enough to make a conversation shorter in time.
+const PICTURE_TOKENS: u64 = 1_200;
+
+/// The most a picture given with a message may be: what Anthropic takes for one, the strictest provider.
+const PICTURE_AT_MOST: usize = 5 * 1024 * 1024;
+
+/// What a picture is, by its first bytes: never by what the window says it is.
+fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// A message's text with its pictures, as models take them (the OpenAI form, which the runtime, OpenRouter and
+/// Gemini read; Anthropic's is made from it): the text first, then each picture as a `data:` address.
+fn with_pictures(text: Value, pictures: &[(String, Vec<u8>)]) -> Value {
+    use base64::Engine;
+    if pictures.is_empty() {
+        return text;
+    }
+    let mut parts = vec![json!({ "type": "text", "text": text })];
+    for (mime, bytes) in pictures {
+        parts.push(json!({ "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)) } }));
+    }
+    Value::Array(parts)
+}
 
 /// Of the outputs a session's programs printed, the newest this many are kept.
 const OUTPUTS_KEPT: usize = 50;
@@ -215,6 +249,7 @@ impl Chat {
             characters: None,
             packages: None,
             outputs: std::env::temp_dir().join("demido-outputs"),
+            pictures: std::env::temp_dir().join("demido-pictures"),
             providers: None,
             address: std::sync::OnceLock::new(),
             programs_live: Mutex::default(),
@@ -277,6 +312,58 @@ impl Chat {
             return Ok(self.providers()?.chosen_one(model)?.map(|m| m.thinking));
         }
         Ok(self.engine.list().await?.models.into_iter().find(|m| m.id == model).and_then(|m| m.thinking))
+    }
+
+    /// The same, keeping the pictures people give with their messages under `place`.
+    pub fn keeping_pictures_in(mut self, place: std::path::PathBuf) -> Self {
+        self.pictures = place;
+        self
+    }
+
+    /// Keeps a picture a person gives a session, before the message it goes with is sent (L27). Only a PNG,
+    /// JPEG, WebP or GIF, by what its bytes say it is, and at most 5 MB, as every provider takes.
+    pub fn keep_picture(&self, session_id: &str, bytes: &[u8]) -> Result<crate::sessions::Picture> {
+        self.sessions.get(session_id)?;
+        let mime = picture_kind(bytes).ok_or_else(|| Error::Invalid("Only a PNG, JPEG, WebP or GIF picture can be given here.".into()))?;
+        if bytes.len() > PICTURE_AT_MOST {
+            return Err(Error::Invalid(format!("A picture can be at most 5 MB; this one is {:.1} MB.", bytes.len() as f64 / 1e6)));
+        }
+        let picture = crate::sessions::Picture { id: uuid::Uuid::now_v7().simple().to_string(), mime: mime.into(), size: bytes.len() as u64 };
+        let folder = self.pictures.join(session_id);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join(&picture.id), bytes)?;
+        Ok(picture)
+    }
+
+    /// A kept picture of a session: its bytes and what it is.
+    pub fn picture(&self, session_id: &str, id: &str) -> Result<(Vec<u8>, &'static str)> {
+        let gone = || Error::NotFound("There is no such picture in this session.".into());
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(gone());
+        }
+        let bytes = std::fs::read(self.pictures.join(session_id).join(id)).map_err(|_| gone())?;
+        let mime = picture_kind(&bytes).ok_or_else(gone)?;
+        Ok((bytes, mime))
+    }
+
+    /// Lets go of a session's pictures: when it is deleted.
+    pub fn forget_pictures(&self, session_id: &str) {
+        if !session_id.is_empty() && !session_id.contains(['/', '\\', '.']) {
+            let _ = std::fs::remove_dir_all(self.pictures.join(session_id));
+        }
+    }
+
+    /// Whether a session's model reads pictures: `Some(false)` when it is known not to, `None` when it is not
+    /// known yet (a model on this computer never loaded).
+    fn reads_pictures(&self, session: &Session) -> Option<bool> {
+        if let Some((d, _)) = crate::providers::split(&session.model) {
+            if d.program {
+                return Some(false);
+            }
+            let model = self.providers.as_ref().and_then(|p| p.chosen_one(&session.model).ok().flatten())?;
+            return Some(model.takes.iter().any(|t| t == "images"));
+        }
+        self.engine.takes(&session.model).map(|t| t.iter().any(|x| x == "images"))
     }
 
     /// The same, keeping the whole of what programs printed under `place`.
@@ -600,9 +687,11 @@ impl Chat {
         match counted {
             Some(at) => {
                 let t = messages[at].timings.as_ref().expect("just found");
-                t.reused + t.read + t.written + messages[at + 1..].iter().map(|m| roughly(&m.content) + 4).sum::<u64>()
+                t.reused + t.read + t.written + messages[at + 1..].iter().map(|m| roughly(&m.content) + 4 + m.pictures.len() as u64 * PICTURE_TOKENS).sum::<u64>()
             }
-            None => roughly(INSTRUCTIONS) + account.as_ref().map_or(0, |a| roughly(&a.content)) + messages.iter().map(|m| roughly(&m.content) + 4).sum::<u64>(),
+            None => {
+                roughly(INSTRUCTIONS) + account.as_ref().map_or(0, |a| roughly(&a.content)) + messages.iter().map(|m| roughly(&m.content) + 4 + m.pictures.len() as u64 * PICTURE_TOKENS).sum::<u64>()
+            }
         }
     }
 
@@ -808,7 +897,9 @@ impl Chat {
         let text = content.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&message.content).to_string();
         let gone = self.sessions.rewind(session_id, i64::from(message.seq))?;
         self.events.append("session.rewound", Some(session_id), json!({ "from": message.seq, "messages": gone, "edited": text != message.content }))?;
-        self.say_with(session_id, &text, plan)
+        // Its pictures go with it again (L27).
+        let pictures: Vec<String> = message.pictures.iter().map(|p| p.id.clone()).collect();
+        self.say_watched(session_id, &text, plan, false, &pictures)
     }
 
     /// Writes down what the person said and starts the answer. Returns at once; the answer follows as news.
@@ -819,17 +910,26 @@ impl Chat {
     /// The same. With `plan`, the model is first asked for the steps of the request, and Demido then has it
     /// do them one at a time.
     pub fn say_with(self: &Arc<Self>, session_id: &str, text: &str, plan: bool) -> Result<Turn> {
-        self.say_watched(session_id, text, plan, false)
+        self.say_watched(session_id, text, plan, false, &[])
     }
 
     /// The same, said where the person can answer (the window): with `watched`, a plan waits for their yes
     /// first, as the setting says (DECISIONS L26). Not from the command line or a schedule, where nobody would.
-    pub fn say_watched(self: &Arc<Self>, session_id: &str, text: &str, plan: bool, watched: bool) -> Result<Turn> {
+    /// `pictures`: kept first (`keep_picture`), by their ids; they go with the message to a model that reads them.
+    pub fn say_watched(self: &Arc<Self>, session_id: &str, text: &str, plan: bool, watched: bool, pictures: &[String]) -> Result<Turn> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("Nothing was written.".into()));
         }
         let session = self.sessions.get(session_id)?;
+        let mut given = Vec::new();
+        for id in pictures {
+            let (bytes, mime) = self.picture(session_id, id)?;
+            given.push(crate::sessions::Picture { id: id.clone(), mime: mime.into(), size: bytes.len() as u64 });
+        }
+        if !given.is_empty() && self.reads_pictures(&session) == Some(false) {
+            return Err(Error::Invalid(format!("{} does not read pictures. Choose a model that does for this session, or send the words alone.", session.model)));
+        }
         let running = Running { stop: Arc::new(AtomicBool::new(false)), named: Arc::default(), answer: None };
         {
             let mut turns = self.turns();
@@ -840,6 +940,12 @@ impl Chat {
         }
         let written = (|| -> Result<Turn> {
             let said = self.sessions.add(session_id, "user", text, "done", None)?;
+            let said = if given.is_empty() {
+                said
+            } else {
+                self.sessions.set_pictures(&said.id, &given)?;
+                self.sessions.message(&said.id)?
+            };
             if session.messages == 0 && session.title == "New session" {
                 self.sessions.change(session_id, Some(&title_from(text)), None, None)?;
             }
@@ -1162,18 +1268,46 @@ impl Chat {
             } else {
                 asked = dated(m);
                 let with_others = format!("{}{asked}", std::mem::take(&mut from_others));
-                messages.push(json!({ "role": m.role, "content": with_others }));
+                messages.push(json!({ "role": m.role, "content": self.as_seen(session, with_others, m) }));
             }
         }
         Ok((messages, request_at.map(|i| format!("{before_request}{}", dated(&in_view[i]))).unwrap_or_default()))
     }
 
-    /// The prompt for the answer itself: everything before, the request, and the tools used for it.
+    /// The prompt for the answer itself: everything before, the request, and the tools used for it. The
+    /// request's pictures go with it (L27), in the first message after what came before.
     fn prompt(&self, session: &Session, answer_id: &str) -> Result<Vec<Value>> {
         let (mut messages, request) = self.before(session, answer_id)?;
         let steps = self.sessions.message(answer_id)?.steps;
+        let from = messages.len();
         messages.extend(turn::request_messages(&request, &steps, &turn::End::Answer, &turn::Words::request(&request)));
+        let (_, in_view) = self.in_view(&session.id)?;
+        let upto = in_view.iter().position(|m| m.id == answer_id).unwrap_or(in_view.len());
+        if let Some(asked) = in_view[..upto].iter().rev().find(|m| m.role == "user")
+            && let Some(first) = messages.get_mut(from)
+        {
+            let text = first["content"].as_str().unwrap_or_default().to_string();
+            first["content"] = self.as_seen(session, text, asked);
+        }
         Ok(messages)
+    }
+
+    /// A person's message as the session's model is given it: with its pictures where the model reads them;
+    /// where it is known not to (the session's model was changed since), a word that one was there.
+    fn as_seen(&self, session: &Session, text: String, m: &Message) -> Value {
+        if m.pictures.is_empty() {
+            return json!(text);
+        }
+        if self.reads_pictures(session) == Some(false) {
+            let n = m.pictures.len();
+            return json!(format!("{text}\n\n(The person gave {} here, which you cannot see.)", if n == 1 { "a picture".to_string() } else { format!("{n} pictures") }));
+        }
+        with_pictures(json!(text), &self.pictures_of(m))
+    }
+
+    /// The pictures a message carries, read from where they are kept. One that is gone is left out.
+    fn pictures_of(&self, m: &Message) -> Vec<(String, Vec<u8>)> {
+        m.pictures.iter().filter_map(|p| self.picture(&m.session_id, &p.id).ok().map(|(bytes, mime)| (mime.to_string(), bytes))).collect()
     }
 
     async fn write_answer(self: Arc<Self>, session: Session, answer_id: String, running: Running, plan: bool, watched: bool) {

@@ -380,6 +380,8 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account, id)
      ) STRICT;
      CREATE INDEX linked_scheduled_by_time ON linked_scheduled (state, at);",
+    // 23: the pictures a person's message carries (DECISIONS L27): what each is; the files are in `pictures/`.
+    "ALTER TABLE messages ADD COLUMN pictures TEXT;",
 ];
 
 pub struct Db {

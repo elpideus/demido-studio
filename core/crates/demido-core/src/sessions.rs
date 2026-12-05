@@ -115,7 +115,19 @@ pub struct Message {
     pub timings: Option<Timings>,
     /// The tools this answer used before it was written, in order. Empty for most messages.
     pub steps: Vec<Step>,
+    /// The pictures the person's message carries (DECISIONS L27), in order. Empty for most messages.
+    #[serde(default)]
+    pub pictures: Vec<Picture>,
     pub created_at: i64,
+}
+
+/// A picture a person gave with a message: its file is kept in Demido's folder, by session, under its id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Picture {
+    pub id: String,
+    /// `image/png`, `image/jpeg`, `image/webp` or `image/gif`.
+    pub mime: String,
+    pub size: u64,
 }
 
 /// One task of a piece of work that was split into steps. Demido keeps the list and walks it; the model
@@ -208,6 +220,7 @@ fn message_from(r: &rusqlite::Row) -> rusqlite::Result<Message> {
         timings: timings.and_then(|t| serde_json::from_str(&t).ok()),
         created_at: r.get(10)?,
         steps: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
+        pictures: r.get::<_, Option<String>>(12)?.and_then(|p| serde_json::from_str(&p).ok()).unwrap_or_default(),
     })
 }
 
@@ -242,7 +255,7 @@ fn task_from(r: &rusqlite::Row) -> rusqlite::Result<Task> {
 }
 
 const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id FROM sessions s";
-const MESSAGE: &str = "SELECT id, session_id, seq, role, content, thought, state, problem, model, timings, created_at, steps FROM messages";
+const MESSAGE: &str = "SELECT id, session_id, seq, role, content, thought, state, problem, model, timings, created_at, steps, pictures FROM messages";
 const TASK: &str = "SELECT id, session_id, message_id, parent_id, position, title, state, result, steps, created_at, updated_at FROM tasks";
 
 /// A title from the first thing said: its first line, cut at a word.
@@ -526,6 +539,13 @@ impl Sessions {
     }
 
     /// Writes down the tools an answer has used so far.
+    /// Writes down the pictures a message carries.
+    pub fn set_pictures(&self, message_id: &str, pictures: &[Picture]) -> Result<()> {
+        let pictures = serde_json::to_string(pictures)?;
+        self.db.with(|c| c.execute("UPDATE messages SET pictures = ?2 WHERE id = ?1", rusqlite::params![message_id, pictures]))?;
+        Ok(())
+    }
+
     pub fn set_steps(&self, message_id: &str, steps: &[Step]) -> Result<()> {
         let steps = serde_json::to_string(steps)?;
         self.db.with(|c| c.execute("UPDATE messages SET steps = ?2 WHERE id = ?1", rusqlite::params![message_id, steps]))?;

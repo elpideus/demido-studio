@@ -104,35 +104,66 @@ pub(super) fn closed(shape: &Value) -> Option<Value> {
     }
 }
 
+/// A message's content as Demido writes it (a text, or the OpenAI form's parts: text and `data:` pictures), as
+/// its text and Anthropic's picture blocks.
+fn text_and_pictures(content: &Value) -> (String, Vec<Value>) {
+    let Some(parts) = content.as_array() else { return (content.as_str().unwrap_or_default().to_string(), Vec::new()) };
+    let mut text = Vec::new();
+    let mut pictures = Vec::new();
+    for part in parts {
+        match part["type"].as_str() {
+            Some("text") => text.push(part["text"].as_str().unwrap_or_default().to_string()),
+            Some("image_url") => {
+                let url = part["image_url"]["url"].as_str().unwrap_or_default();
+                if let Some((mime, data)) = url.strip_prefix("data:").and_then(|u| u.split_once(";base64,")) {
+                    pictures.push(json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } }));
+                }
+            }
+            _ => {}
+        }
+    }
+    (text.join("\n\n"), pictures)
+}
+
+/// A turn's blocks as Anthropic takes them: text alone stays a plain text, as it always was (the cache
+/// keeps it); text beside a picture is a list of blocks. Texts in a row are one text.
+fn joined(blocks: &[Value]) -> Value {
+    if blocks.iter().all(|b| b["type"] == "text") {
+        return json!(blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n\n"));
+    }
+    json!(blocks)
+}
+
 /// The request as Anthropic takes it.
 pub(super) fn request(ask: &Ask) -> Value {
     let (name, body, plain) = (ask.name, ask.body, ask.plain);
     // What the model is told first, then the conversation with each side's messages in a row as one.
     let mut system: Vec<String> = Vec::new();
-    let mut turns: Vec<(String, String)> = Vec::new();
+    // Each side's messages in a row become one turn of blocks: text, and the pictures a person gave (L27).
+    let mut turns: Vec<(String, Vec<Value>)> = Vec::new();
     for m in body["messages"].as_array().into_iter().flatten() {
-        let (role, text) = (m["role"].as_str().unwrap_or("user"), m["content"].as_str().unwrap_or_default());
-        let text = if text.trim().is_empty() { "(nothing)" } else { text };
+        let role = m["role"].as_str().unwrap_or("user");
+        let (text, pictures) = text_and_pictures(&m["content"]);
+        let text = if text.trim().is_empty() { "(nothing)".to_string() } else { text };
         match role {
-            "system" => system.push(text.to_string()),
+            "system" => system.push(text),
             _ => {
                 let role = if role == "assistant" { "assistant" } else { "user" };
+                let mut blocks = pictures;
+                blocks.push(json!({ "type": "text", "text": text }));
                 match turns.last_mut() {
-                    Some((last, said)) if last == role => {
-                        said.push_str("\n\n");
-                        said.push_str(text);
-                    }
-                    _ => turns.push((role.to_string(), text.to_string())),
+                    Some((last, said)) if last == role => said.extend(blocks),
+                    _ => turns.push((role.to_string(), blocks)),
                 }
             }
         }
     }
     // Anthropic wants the person first, and the person last (a reply cannot be begun for the model).
     if turns.first().is_none_or(|(role, _)| role != "user") {
-        turns.insert(0, ("user".into(), "(The conversation begins.)".into()));
+        turns.insert(0, ("user".into(), vec![json!({ "type": "text", "text": "(The conversation begins.)" })]));
     }
     if turns.last().is_some_and(|(role, _)| role == "assistant") {
-        turns.push(("user".into(), "Go on.".into()));
+        turns.push(("user".into(), vec![json!({ "type": "text", "text": "Go on." })]));
     }
     let quiet = body["max_tokens"].is_u64();
     let budget_thinking = ask.facts.thinking == ["on"];
@@ -152,7 +183,7 @@ pub(super) fn request(ask: &Ask) -> Value {
         "model": name,
         "max_tokens": most,
         "stream": true,
-        "messages": turns.iter().map(|(role, text)| json!({ "role": role, "content": text })).collect::<Vec<_>>(),
+        "messages": turns.iter().map(|(role, blocks)| json!({ "role": role, "content": joined(blocks) })).collect::<Vec<_>>(),
         // The beginning of a conversation does not change from turn to turn (DECISIONS L4): read from the cache.
         "cache_control": { "type": "ephemeral" },
     });

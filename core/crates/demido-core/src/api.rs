@@ -105,6 +105,7 @@ impl Core {
                 .keeping_programs_in(paths.home().join("programs").join("sessions"))
                 .keeping_in(paths.home().join("saved-folders"))
                 .keeping_outputs_in(paths.home().join("outputs"))
+                .keeping_pictures_in(paths.home().join("pictures"))
                 .with_sandbox(crate::sandbox::Sandbox::find_for(paths.home(), std::env::current_exe().ok()))
                 .with_web(web.clone())
                 .with_browser(browser.clone())
@@ -2213,6 +2214,8 @@ async fn session_delete(State(app): State<App>, Path(id): Path<String>) -> Resul
     // The files deleted from its folder, kept to be put back, go with it; so do its page in the browser and its pictures.
     let _ = std::fs::remove_dir_all(app.deleted_in.join(&gone.id));
     app.browser.forget(&gone.id).await;
+    // And the pictures given with its messages (L27).
+    app.chat.forget_pictures(&gone.id);
     Ok(Json(gone))
 }
 
@@ -2228,6 +2231,23 @@ pub struct Said {
     /// says. Left out or false (the command line, a program): it runs as it is made.
     #[serde(default)]
     pub watched: bool,
+    /// Pictures that go with it, kept first (`POST /sessions/{id}/pictures`), by their ids (DECISIONS L27).
+    #[serde(default)]
+    pub pictures: Vec<String>,
+}
+
+/// Keeps a picture for the next message of a session (DECISIONS L27): the picture's bytes as the body, a PNG,
+/// JPEG, WebP or GIF of at most 5 MB. It is sent with the message that names it.
+#[utoipa::path(post, path = "/api/v1/sessions/{id}/pictures", tag = "sessions", params(("id" = String, Path, description = "The session's id")), request_body(content = Vec<u8>, content_type = "application/octet-stream"), responses((status = 200, body = crate::sessions::Picture), (status = 404, body = Problem), (status = 422, body = Problem)))]
+async fn session_picture_new(State(app): State<App>, Path(id): Path<String>, body: axum::body::Bytes) -> Result<Json<crate::sessions::Picture>> {
+    Ok(Json(app.chat.keep_picture(&id, &body)?))
+}
+
+/// A picture given with a message of the session.
+#[utoipa::path(get, path = "/api/v1/sessions/{id}/pictures/{picture}", tag = "sessions", params(("id" = String, Path, description = "The session's id"), ("picture" = String, Path, description = "The picture's id")), responses((status = 200, content_type = "image/*"), (status = 404, body = Problem)))]
+async fn session_picture(State(app): State<App>, Path((id, picture)): Path<(String, String)>) -> Result<Response> {
+    let (bytes, mime) = app.chat.picture(&id, &picture)?;
+    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=31536000, immutable")], bytes).into_response())
 }
 
 /// Says something in a session. Answers at once with what was said and the answer that is now being
@@ -2236,7 +2256,7 @@ pub struct Said {
 /// The session's model is loaded first if it is not. One answer at a time in a session.
 #[utoipa::path(post, path = "/api/v1/sessions/{id}/messages", tag = "sessions", params(("id" = String, Path, description = "The session's id")), request_body = Said, responses((status = 202, body = Turn), (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
 async fn session_say(State(app): State<App>, Path(id): Path<String>, Json(body): Json<Said>) -> Result<Response> {
-    Ok((StatusCode::ACCEPTED, Json(app.chat.say_watched(&id, &body.content, body.plan, body.watched)?)).into_response())
+    Ok((StatusCode::ACCEPTED, Json(app.chat.say_watched(&id, &body.content, body.plan, body.watched, &body.pictures)?)).into_response())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -2734,7 +2754,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_answer_now, session_compact, session_permission, session_plan, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_chats, linked_all_read, linked_lines, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_chats, linked_all_read, linked_lines, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -2871,6 +2891,8 @@ pub fn router(app: App) -> Router {
         .route("/sessions/{id}/compact", post(session_compact))
         .route("/sessions/{id}/permissions/{request}", post(session_permission))
         .route("/sessions/{id}/plan", post(session_plan))
+        .route("/sessions/{id}/pictures", post(session_picture_new).layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024)))
+        .route("/sessions/{id}/pictures/{picture}", get(session_picture))
         .route("/sessions/{id}/changes/{change}/undo", post(session_undo))
         .route("/sessions/{id}/changes/{change}/diff", get(session_diff))
         .route("/sessions/{id}/outputs/{output}", get(session_output))

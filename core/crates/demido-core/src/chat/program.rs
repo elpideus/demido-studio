@@ -436,6 +436,7 @@ mod tests {
             model: None,
             timings: None,
             steps: vec![],
+            pictures: vec![],
             created_at: 0,
         }
     }

@@ -312,7 +312,7 @@ async fn a_plan_waits_for_the_persons_yes_where_they_can_give_it_and_is_done_as_
     };
     let session = w.chat.start(None, Some("small")).await.unwrap();
     w.engine.load("small").await.unwrap();
-    let turn = w.chat.say_watched(&session.id, "Do the heron count.", true, true).unwrap();
+    let turn = w.chat.say_watched(&session.id, "Do the heron count.", true, true, &[]).unwrap();
     until("the plan", &|| w.chat.plan_waiting(&session.id).is_some()).await;
     let proposal = w.chat.plan_waiting(&session.id).unwrap();
     assert_eq!((proposal.message_id.as_str(), proposal.steps.len()), (turn.answer.id.as_str(), 3));
@@ -329,7 +329,7 @@ async fn a_plan_waits_for_the_persons_yes_where_they_can_give_it_and_is_done_as_
     // Cancelled: the answer stops, nothing done, and the step says so.
     w.stand.decisions.lock().unwrap().clear();
     w.stand.decisions.lock().unwrap().extend([r#"{"steps": ["A", "B"]}"#.to_string()]);
-    let turn = w.chat.say_watched(&session.id, "Do A and B.", true, true).unwrap();
+    let turn = w.chat.say_watched(&session.id, "Do A and B.", true, true, &[]).unwrap();
     until("the second plan", &|| w.chat.plan_waiting(&session.id).is_some()).await;
     w.chat.answer_plan(&session.id, None).unwrap();
     let answer = w.answered(&session.id).await;
@@ -346,7 +346,7 @@ async fn a_plan_waits_for_the_persons_yes_where_they_can_give_it_and_is_done_as_
     w.settings.set("tools.planForYes", json!(false)).unwrap();
     w.stand.decisions.lock().unwrap().clear();
     w.stand.decisions.lock().unwrap().extend([r#"{"steps": ["Three", "Four"]}"#.to_string()]);
-    w.chat.say_watched(&session.id, "Do three, then four.", true, true).unwrap();
+    w.chat.say_watched(&session.id, "Do three, then four.", true, true, &[]).unwrap();
     let answer = w.answered(&session.id).await;
     assert_eq!(w.sessions.tasks_of(&answer.id).unwrap().len(), 2);
     w.end().await;

@@ -4628,6 +4628,12 @@
    instruction a model wrote: it may be long, and here it is read, so it wraps. */
 .chat__task-gave { display: grid; gap: var(--d-space-4); margin-block: var(--d-space-2) var(--d-space-6); margin-inline-start: calc(var(--d-size-icon-md) + var(--d-space-8)); min-width: 0; }
 .chat__task-gave > p { margin: 0; }
+.chat__pictures { display: flex; flex-wrap: wrap; gap: var(--d-space-6); padding: var(--d-space-6) var(--d-space-8) 0; }
+.chat__pictures--sent { justify-content: flex-end; padding: 0 0 var(--d-space-4); }
+.chat__picture { position: relative; display: grid; place-items: center; inline-size: 4.5rem; block-size: 4.5rem; border-radius: var(--d-radius-md); overflow: hidden; background: var(--d-color-bg-sunken); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
+.chat__pictures--sent .chat__picture { inline-size: 9rem; block-size: 9rem; }
+.chat__picture img { inline-size: 100%; block-size: 100%; object-fit: cover; }
+.chat__picture .d-button { position: absolute; inset-block-start: 2px; inset-inline-end: 2px; background: var(--d-color-bg-overlay, var(--d-color-bg-raised)); }
 .chat__plan-steps { list-style: none; display: grid; gap: var(--d-space-4); margin: 0; padding: 0; counter-reset: plan-step; }
 .chat__plan-step { display: flex; align-items: center; gap: var(--d-space-6); min-width: 0; counter-increment: plan-step; }
 .chat__plan-step::before { content: counter(plan-step) "."; min-width: 1.5em; text-align: end; color: var(--d-color-text-tertiary); font-variant-numeric: tabular-nums; }

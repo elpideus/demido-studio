@@ -26,7 +26,9 @@ export interface CoreChange { id: string; session_id: string; message_id: string
 export interface Sandbox { kind: string; program: string | null; why_not: string | null; can_set_up?: boolean }
 /** One task of work that was split into steps. `parent_id` is set for a sub-task. */
 export interface CoreTask { id: string; session_id: string; message_id: string; parent_id: string | null; position: number; title: string; state: 'pending' | 'running' | 'done' | 'failed' | 'stopped'; result: string | null; steps: CoreStep[]; created_at: number; updated_at: number }
-export interface CoreMessage { id: string; session_id: string; seq: number; role: 'user' | 'assistant' | 'session'; content: string; thought: string | null; state: 'done' | 'answering' | 'stopped' | 'failed'; problem: string | null; model: string | null; timings: CoreTimings | null; steps: CoreStep[]; created_at: number }
+/** A picture a person gave with a message (DECISIONS L27). */
+export interface CorePicture { id: string; mime: string; size: number }
+export interface CoreMessage { id: string; session_id: string; seq: number; role: 'user' | 'assistant' | 'session'; content: string; thought: string | null; state: 'done' | 'answering' | 'stopped' | 'failed'; problem: string | null; model: string | null; timings: CoreTimings | null; steps: CoreStep[]; pictures?: CorePicture[]; created_at: number }
 /** `thinking`: off, on, or one of the model's own levels. */
 /** `account`: the account at its model's provider it goes through; null or missing, the provider's default. */
 export interface CoreSession { id: string; title: string; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null }
@@ -94,10 +96,10 @@ export async function newSession(model?: string, character?: string): Promise<st
 
 /** Says something in a session. The answer follows as news. Returns false, with the reason shown, when it was refused.
     `plan`: the model first lists the steps of the request, and then does them one at a time, as tasks. */
-export async function say(id: string, content: string, plan = false): Promise<boolean> {
+export async function say(id: string, content: string, plan = false, pictures: string[] = []): Promise<boolean> {
   try {
     // Said from the window, where the person is there to say yes to a plan.
-    const turn = await coreSend<{ said: CoreMessage; answer: CoreMessage }>('POST', `/sessions/${id}/messages`, { content, plan, watched: true })
+    const turn = await coreSend<{ said: CoreMessage; answer: CoreMessage }>('POST', `/sessions/${id}/messages`, { content, plan, watched: true, pictures })
     const at = get().open[id]
     // Shown at once, without waiting for the news to come round.
     if (at && !at.messages.some((m) => m.id === turn.said.id)) set({ open: { ...get().open, [id]: { ...at, answering: true, messages: [...at.messages, turn.said, turn.answer] } } })
@@ -144,6 +146,18 @@ export async function answerNow(id: string) {
 }
 
 /** The person's answer to a use of a tool that is waiting: yes this once, yes for the rest of the session, or no. */
+/** Keeps a picture for the next message of a session (DECISIONS L27): a PNG, JPEG, WebP or GIF of at most 5 MB.
+    Throws with the core's own words when it refuses. */
+export async function keepPicture(id: string, file: Blob): Promise<CorePicture> {
+  const res = await fetch(`/api/v1/sessions/${encodeURIComponent(id)}/pictures`, { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/octet-stream' }, body: file })
+  const answer = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(answer?.error?.message ?? `The core answered ${res.status}.`)
+  return answer as CorePicture
+}
+
+/** Where a picture given with a message of a session is served. */
+export const pictureUrl = (session: string, picture: string) => `/api/v1/sessions/${encodeURIComponent(session)}/pictures/${encodeURIComponent(picture)}`
+
 /** Answers the plan waiting in a session: Go with its tasks as they are left, or (`null`) cancel the answer. */
 export async function answerPlan(id: string, steps: string[] | null): Promise<boolean> {
   try {

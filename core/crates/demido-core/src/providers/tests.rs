@@ -162,6 +162,27 @@ fn anthropic_request(name: &str, body: &Value, think: Think, thinking: &[&str]) 
 }
 
 #[test]
+fn a_picture_a_person_gave_goes_to_anthropic_as_its_own_block() {
+    let body = json!({
+        "model": "x", "stream": true,
+        "messages": [
+            { "role": "system", "content": "Today's date: Saturday 5 December 2026." },
+            { "role": "user", "content": [{ "type": "text", "text": "What bird is this?" }, { "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBORw0K" } }] },
+            { "role": "user", "content": "Its colours too." },
+        ],
+    });
+    let req = anthropic_request("claude-sonnet-5-5", &body, Think::Off, &["low"]);
+    let turn = &req["messages"][0];
+    assert_eq!(req["messages"].as_array().unwrap().len(), 1, "the person's two messages in a row are one turn");
+    assert_eq!(turn["content"][0], json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0K" } }));
+    assert_eq!(turn["content"][1], json!({ "type": "text", "text": "What bird is this?" }));
+    assert_eq!(turn["content"][2], json!({ "type": "text", "text": "Its colours too." }));
+    // Without a picture, a turn stays one plain text, as before (and as the cache keeps it).
+    let plain = json!({ "messages": [{ "role": "user", "content": "Hello." }] });
+    assert_eq!(anthropic_request("claude-sonnet-5-5", &plain, Think::Off, &["low"])["messages"][0]["content"], "Hello.");
+}
+
+#[test]
 fn a_request_becomes_anthropics_own() {
     let body = json!({
         "model": "x", "stream": true, "temperature": 0, "max_tokens": 200,

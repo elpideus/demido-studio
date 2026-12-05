@@ -7,12 +7,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
-import { UserRound, ArrowDown, ArrowUp, AudioLines, Brain, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
+import { UserRound, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
 import { Dictation, ReadAloud } from '@/data/voice'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, answerPlan, changeDiff, changeSession, deleteSession, makeShorter, newSession, readSession, say, sayAgain, setUpSandbox, stopAnswer, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal } from '@/data/real-sessions'
+import { answerNow, answerPermission, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, readSession, say, sayAgain, setUpSandbox, stopAnswer, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton } from '@/ui'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
@@ -425,6 +425,11 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
       { label: 'Send again', lead: <Icon icon={RotateCcw} size="sm" />, disabled: answering, onSelect: () => go(null) },
     ]}>
     <article className="d-message" data-from="user" ref={mine}>
+      {m.pictures && m.pictures.length > 0 && (
+        <div className="chat__pictures chat__pictures--sent">
+          {m.pictures.map((p) => <a key={p.id} className="chat__picture" href={pictureUrl(m.session_id, p.id)} target="_blank" rel="noreferrer"><img src={pictureUrl(m.session_id, p.id)} alt="A picture you gave" loading="lazy" /></a>)}
+        </div>
+      )}
       <div className="d-message__body">{m.content}</div>
       <div className="d-message__actions">
         <Tip label="Copy"><Button variant="ghost" size="sm" iconOnly aria-label="Copy" onClick={() => copy(m.content)}><Icon icon={Copy} size="sm" /></Button></Tip>
@@ -619,18 +624,46 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
     )
     void dictation.current.start()
   }
+  // Pictures for the next message (DECISIONS L27): kept in the core as they are added, sent with the message.
+  const [pictures, setPictures] = useState<CorePicture[]>([])
+  const [adding, setAdding] = useState(0)
+  const picker = useRef<HTMLInputElement>(null)
+  useEffect(() => { setPictures([]) }, [id])
+  const addPictures = async (files: File[]) => {
+    for (const file of files.filter((f) => f.type.startsWith('image/'))) {
+      setAdding((n) => n + 1)
+      try { const kept = await keepPicture(id, file); setPictures((p) => [...p, kept]) } catch (e) { toast(`The picture was not added. ${(e as Error).message}`, undefined, 'task-failed') }
+      setAdding((n) => n - 1)
+    }
+  }
   const send = async () => {
     const mine = text.trim()
-    if (!mine || answering) return
+    if (!mine || answering || adding) return
     setText('')
+    const given = pictures
+    setPictures([])
     // "Plan first" is for the one message it was pressed for.
-    if (await say(id, mine, plan && tools)) setPlan(false)
-    else setText(mine)
+    if (await say(id, mine, plan && tools, given.map((p) => p.id))) setPlan(false)
+    else { setText(mine); setPictures(given) }
   }
   return (
     <div className="chat__input">
-      <form className="d-composer" onSubmit={(e) => { e.preventDefault(); void send() }}>
+      <form className="d-composer" onSubmit={(e) => { e.preventDefault(); void send() }}
+        onDragOver={(e) => { if (!program && [...e.dataTransfer.types].includes('Files')) e.preventDefault() }}
+        onDrop={(e) => { if (program) return; const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')); if (files.length) { e.preventDefault(); void addPictures(files) } }}>
+        {(pictures.length > 0 || adding > 0) && (
+          <div className="chat__pictures" aria-label="Pictures to send">
+            {pictures.map((p) => (
+              <span key={p.id} className="chat__picture">
+                <img src={pictureUrl(id, p.id)} alt="A picture to send" />
+                <Tip label="Take it away"><Button variant="ghost" size="sm" iconOnly aria-label="Take the picture away" onClick={() => setPictures(pictures.filter((x) => x.id !== p.id))}><Icon icon={X} size="sm" /></Button></Tip>
+              </span>
+            ))}
+            {adding > 0 && <span className="chat__picture chat__picture--adding"><Glyph name="task-running" busy /></span>}
+          </div>
+        )}
         <textarea ref={input} className="d-composer__input" rows={1} placeholder="Ask something" aria-label="Message" value={text} onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => { if (program) return; const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/')); if (files.length) { if (!e.clipboardData.getData('text/plain').trim()) e.preventDefault(); void addPictures(files) } }}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }} />
         <div className="d-composer__bar">
           {/* A program keeps its own conversation and plans its own way. */}
@@ -639,6 +672,13 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
               <Button variant="ghost" size="sm" iconOnly aria-label="Plan first" pressed={plan && tools} disabled={!tools} onClick={() => setPlan(!plan)}><Icon icon={ListChecks} size="sm" /></Button>
             </Tip>
           )}
+          {/* A program keeps its own conversation: pictures go to the models Demido talks to itself. */}
+          {!program && (
+            <Tip label="Add a picture: or paste or drop one here">
+              <Button variant="ghost" size="sm" iconOnly aria-label="Add a picture" onClick={() => picker.current?.click()}><Icon icon={ImagePlus} size="sm" /></Button>
+            </Tip>
+          )}
+          <input ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => { void addPictures([...(e.target.files ?? [])]); e.target.value = '' }} />
           <span className="d-composer__spacer" />
           {dictating === 'waiting' && <Tip label="Write it down now"><Button variant="ghost" size="sm" onClick={() => dictation.current?.done()}>Done</Button></Tip>}
           <Tip label={dictating === 'off' ? 'Dictate' : 'Stop dictating'}>
@@ -646,7 +686,7 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
           </Tip>
           {answering
             ? <Tip label="Stop"><Button variant="primary" iconOnly aria-label="Stop" onClick={() => void stopAnswer(id)}><Icon icon={Square} size="sm" /></Button></Tip>
-            : <Tip label="Send"><Button variant="primary" iconOnly aria-label="Send" type="submit" disabled={!text.trim()}><Icon icon={ArrowUp} /></Button></Tip>}
+            : <Tip label="Send"><Button variant="primary" iconOnly aria-label="Send" type="submit" disabled={!text.trim() || adding > 0}><Icon icon={ArrowUp} /></Button></Tip>}
         </div>
       </form>
       <div className="chat__controls">{children}</div>

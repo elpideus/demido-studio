@@ -40,6 +40,8 @@ pub(crate) struct Stand {
     pub(crate) total_mb: u64,
     /// What a token of context takes, in bytes, in what the stand-in measures. 0: it says the context takes nothing.
     pub(crate) kv_per_token: StdMutex<u64>,
+    /// Whether the stand-in "model" says it reads pictures.
+    pub(crate) sees: std::sync::atomic::AtomicBool,
     pub(crate) args: StdMutex<Vec<String>>,
     /// What the stand-in "model" says, word by word.
     pub(crate) reply: StdMutex<String>,
@@ -87,6 +89,7 @@ impl Stand {
             needs_mb: StdMutex::default(),
             total_mb: 12_000,
             kv_per_token: StdMutex::new(0),
+            sees: std::sync::atomic::AtomicBool::new(false),
             args: StdMutex::default(),
             reply: StdMutex::new("Red, blue and yellow are the three primary colours of paint.".into()),
             decisions: StdMutex::default(),
@@ -226,7 +229,7 @@ async fn props(State(stand): State<Arc<Stand>>) -> Json<Value> {
     Json(json!({
         "chat_template": if thinks { "{% if enable_thinking %}…{% endif %}" } else { "plain" },
         "chat_template_caps": { "supports_tool_calls": true, "reasoning_effort_levels": [] },
-        "modalities": { "vision": false, "audio": false, "video": false },
+        "modalities": { "vision": stand.sees.load(std::sync::atomic::Ordering::Relaxed), "audio": false, "video": false },
     }))
 }
 
