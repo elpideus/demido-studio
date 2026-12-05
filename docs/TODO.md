@@ -47,8 +47,8 @@ Marked **(needs you)**: skipped, and left for the owner.
 ## Item 9: voice, email, messaging, markets
 
 Voice:
-- [ ] Reading an answer aloud in a session (a speaker on each answer), with voice mode's engine.
-- [ ] Dictation in the message box (the microphone button), with voice mode's engine.
+- [x] Reading an answer aloud in a session (a speaker on each answer), with voice mode's engine. *(Built 2026-11-24, tried 2026-12-05: V11.)*
+- [x] Dictation in the message box (the microphone button), with voice mode's engine. *(Built 2026-11-24, tried 2026-12-05: V11.)*
 - [ ] Demido's voice a frame at a time (IDEAS 146): Pocket TTS's parts driven through `ort`, checked against sherpa-onnx's own sound, so the first sound comes sooner.
 - [ ] **(needs you)** The second try with your own voice, and V9 (1.5 s more silence for an unsure judgement) to confirm. *(2026-12-04: will do.)*
 - [x] **(needs you)** What a voice interruption does to a running task (IDEAS 42). *(Answered 2026-12-04: DECISIONS L25.)*
