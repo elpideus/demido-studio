@@ -95,6 +95,24 @@ pub struct Timings {
     pub cost_exact: Option<bool>,
 }
 
+/// Something the person sent while the model was working (DECISIONS L25). It waits, oldest first, and is said when
+/// the answer ends; with `now`, as soon as the answer has stopped.
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct Queued {
+    pub id: String,
+    pub session_id: String,
+    pub content: String,
+    /// The model lists the steps first ("Plan first").
+    pub plan: bool,
+    /// The pictures it carries, kept already, by their ids.
+    pub pictures: Vec<String>,
+    /// The person asked for it at once: the answer is being stopped for it.
+    pub now: bool,
+    /// It waits for the person: the answer before it was stopped or failed, so it goes only when they say.
+    pub held: bool,
+    pub created_at: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub struct Message {
     pub id: String,
@@ -493,6 +511,74 @@ impl Sessions {
             c.execute("UPDATE sessions SET updated_at = ?2 WHERE id = ?1", rusqlite::params![session_id, now])
         })?;
         self.message(&id)
+    }
+
+    /// Keeps something the person sent while the model was working, after what waits already.
+    pub fn queue(&self, session_id: &str, content: &str, plan: bool, pictures: &[String]) -> Result<Queued> {
+        let (id, now) = (uuid::Uuid::now_v7().to_string(), now_ms());
+        let pictures_json = serde_json::to_string(pictures)?;
+        self.db.with(|c| {
+            c.execute("INSERT INTO queued (id, session_id, content, plan, pictures, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", rusqlite::params![id, session_id, content, plan, pictures_json, now])
+        })?;
+        Ok(Queued { id, session_id: session_id.into(), content: content.into(), plan, pictures: pictures.to_vec(), now: false, held: false, created_at: now })
+    }
+
+    /// What waits in a session, in the order it will be said: one asked for at once first, then oldest first.
+    pub fn queued(&self, session_id: &str) -> Result<Vec<Queued>> {
+        self.db.with(|c| {
+            c.prepare("SELECT id, session_id, content, plan, pictures, now, held, created_at FROM queued WHERE session_id = ?1 ORDER BY now DESC, created_at, id")?
+                .query_map([session_id], |r| {
+                    let pictures: String = r.get(4)?;
+                    Ok(Queued {
+                        id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        content: r.get(2)?,
+                        plan: r.get(3)?,
+                        pictures: serde_json::from_str(&pictures).unwrap_or_default(),
+                        now: r.get(5)?,
+                        held: r.get(6)?,
+                        created_at: r.get(7)?,
+                    })
+                })?
+                .collect()
+        })
+    }
+
+    /// Holds what waits in a session for the person, but what they asked for at once.
+    pub fn hold_queued(&self, session_id: &str) -> Result<()> {
+        self.db.with(|c| c.execute("UPDATE queued SET held = 1 WHERE session_id = ?1 AND now = 0", [session_id]))?;
+        Ok(())
+    }
+
+    /// Marks one that waits to be said as soon as the answer has stopped.
+    pub fn queued_now(&self, session_id: &str, id: &str) -> Result<()> {
+        let marked = self.db.with(|c| c.execute("UPDATE queued SET now = 1 WHERE id = ?1 AND session_id = ?2", [id, session_id]))?;
+        if marked == 0 {
+            return Err(Error::NotFound("Nothing like that waits to be sent.".into()));
+        }
+        Ok(())
+    }
+
+    /// Takes one that waits out of the queue, and gives it back.
+    pub fn unqueue(&self, session_id: &str, id: &str) -> Result<Queued> {
+        let taken = self.queued(session_id)?.into_iter().find(|q| q.id == id).ok_or_else(|| Error::NotFound("Nothing like that waits to be sent.".into()))?;
+        // Taken by someone else meanwhile: it is theirs.
+        if self.db.with(|c| c.execute("DELETE FROM queued WHERE id = ?1", [id]))? == 0 {
+            return Err(Error::NotFound("Nothing like that waits to be sent.".into()));
+        }
+        Ok(taken)
+    }
+
+    /// Puts one taken out back where it was: it could not be said after all.
+    pub fn requeue(&self, q: &Queued) -> Result<()> {
+        let pictures = serde_json::to_string(&q.pictures)?;
+        self.db.with(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO queued (id, session_id, content, plan, pictures, now, held, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![q.id, q.session_id, q.content, q.plan, pictures, q.now, q.held, q.created_at],
+            )
+        })?;
+        Ok(())
     }
 
     /// Writes down how an answer ended: what it says, what the model thought, and how it went.

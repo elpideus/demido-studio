@@ -8,7 +8,8 @@ computer: to try Demido's providers and searches with a key without a key or mon
 
 Only a development build listens to DEMIDO_DEV_PROVIDERS. DEMIDO_VAULT=file keeps the trial's keys out of
 the system keyring. Any key works here, and a key that starts with "bad" is refused, as a real provider
-refuses one it does not know. Each answer says what it was asked, so a trial shows what Demido sent.
+refuses one it does not know. Each answer says what it was asked, so a trial shows what Demido sent. An answer to
+something asked "slowly" comes a word every 0.3 s.
 
 The shapes are the ones the providers' own documentation shows (docs/research/18-keys-and-providers.md, and
 docs/research/30-search-with-a-key.md for the search services). Their results point at pages that do not
@@ -94,7 +95,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def stream(self, events):
+    def stream(self, events, pace=0.03):
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("transfer-encoding", "chunked")
@@ -104,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
             chunk = line.encode()
             self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
             self.wfile.flush()
-            time.sleep(0.03)
+            time.sleep(pace)
         self.wfile.write(b"0\r\n\r\n")
 
     def refuse_bad_key(self, provider):
@@ -162,6 +163,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "results": [{"title": h["title"], "url": h["url"], "content": h["passage"], "score": 0.8, "published_date": "Tue, 17 Nov 2026 17:00:00 GMT"} for h in hits]})
         text = reply_for(body)
         words = [w + " " for w in text.split(" ")]
+        # "slowly" in what the person asked: a word every 0.3 s, so that a trial can send something while it answers
+        # (DECISIONS L25). A decision is never slow.
+        pace = 0.3 if "slowly" in asked_about(body).lower() and not text.startswith("{") else 0.03
         if self.path == "/anthropic/v1/messages":
             thinks = body.get("thinking", {}).get("type") in ("adaptive", "enabled")
             events = [("message_start", {"type": "message_start", "message": {"id": "msg_stand_in", "usage": {"input_tokens": 1200, "cache_creation_input_tokens": 300, "cache_read_input_tokens": 0, "output_tokens": 1}}})]
@@ -170,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
                            ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "(Stand-in thinking.) "}})]
             events += [("content_block_delta", {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": w}}) for w in words]
             events += [("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 40 + len(words)}}), ("message_stop", {"type": "message_stop"})]
-            return self.stream(events)
+            return self.stream(events, pace)
         if self.path in ("/openrouter/chat/completions", "/gemini/chat/completions"):
             free = str(body.get("model", "")).endswith(":free")
             cost = None if provider == "gemini" or free else round(0.00002 * (40 + len(words)), 6)
@@ -178,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
             events += [(None, {"id": "gen-stand-in", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
                        (None, {"id": "gen-stand-in", "choices": [], "usage": {"prompt_tokens": 1500, "completion_tokens": 40 + len(words), "total_tokens": 1540 + len(words), "cost": cost, "prompt_tokens_details": {"cached_tokens": 0}}}),
                        (None, "[DONE]")]
-            return self.stream(events)
+            return self.stream(events, pace)
         self.send_json(404, {"error": {"message": f"nothing at {self.path}"}})
 
 

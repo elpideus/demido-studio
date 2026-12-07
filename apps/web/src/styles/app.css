@@ -5006,6 +5006,12 @@
 .chat__task-gave { display: grid; gap: var(--d-space-4); margin-block: var(--d-space-2) var(--d-space-6); margin-inline-start: calc(var(--d-size-icon-md) + var(--d-space-8)); min-width: 0; }
 .chat__task-gave > p { margin: 0; }
 .chat__pictures { display: flex; flex-wrap: wrap; gap: var(--d-space-6); padding: var(--d-space-6) var(--d-space-8) 0; }
+/* What was sent while the model worked (DECISIONS L25): waiting above the box, each with Send now and Take back. */
+.chat__queued { list-style: none; display: grid; gap: var(--d-space-4); margin: 0 0 var(--d-space-6); padding: 0; }
+.chat__queued-item { display: flex; align-items: center; gap: var(--d-space-6); min-width: 0; padding: var(--d-space-4) var(--d-space-6) var(--d-space-4) var(--d-space-12); border-radius: var(--d-radius-md); background: var(--d-color-bg-sunken); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
+.chat__queued-item[data-held] { box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default); }
+.chat__queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat__queued-when { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
 .chat__pictures--sent { justify-content: flex-end; padding: 0 0 var(--d-space-4); }
 .chat__picture { position: relative; display: grid; place-items: center; inline-size: 4.5rem; block-size: 4.5rem; border-radius: var(--d-radius-md); overflow: hidden; background: var(--d-color-bg-sunken); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
 .chat__pictures--sent .chat__picture { inline-size: 9rem; block-size: 9rem; }

@@ -12,7 +12,7 @@ import { Dictation, ReadAloud } from '@/data/voice'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, readSession, say, sayAgain, setUpSandbox, stopAnswer, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture } from '@/data/real-sessions'
+import { answerNow, answerPermission, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton } from '@/ui'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
@@ -636,18 +636,45 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
       setAdding((n) => n - 1)
     }
   }
+  // What was sent while the model worked, waiting to be said (DECISIONS L25).
+  const queued = useReal((s) => s.open[id]?.queued) ?? []
   const send = async () => {
     const mine = text.trim()
-    if (!mine || answering || adding) return
+    if (!mine || adding) return
     setText('')
     const given = pictures
     setPictures([])
-    // "Plan first" is for the one message it was pressed for.
-    if (await say(id, mine, plan && tools, given.map((p) => p.id))) setPlan(false)
+    // "Plan first" is for the one message it was pressed for. While the model works, the message waits for its answer.
+    const sent = answering ? await queueMessage(id, mine, plan && tools, given.map((p) => p.id)) : await say(id, mine, plan && tools, given.map((p) => p.id))
+    if (sent) setPlan(false)
     else { setText(mine); setPictures(given) }
+  }
+  // Taken back, unsent: its words, pictures and "Plan first" go back in the box.
+  const back = async (q: string) => {
+    const taken = await takeBack(id, q)
+    if (!taken) return
+    setText((t) => (t.trim() ? `${t.trimEnd()}\n\n${taken.content}` : taken.content))
+    setPictures((p) => [...p, ...taken.pictures.filter((x) => !p.some((y) => y.id === x)).map((x) => ({ id: x, mime: '', size: 0 }))])
+    if (taken.plan) setPlan(true)
+    input.current?.focus()
   }
   return (
     <div className="chat__input">
+      {queued.length > 0 && (
+        <ul className="chat__queued" aria-label="Waiting to be sent">
+          {queued.map((q) => (
+            <li key={q.id} className="chat__queued-item" data-held={q.held || undefined}>
+              <span className="chat__queued-text">{q.content}</span>
+              <span className="chat__queued-when">
+                {q.now ? 'Sending now…' : q.held ? 'Waiting for you' : answering ? 'After this answer' : 'Next'}
+                {q.pictures.length > 0 ? ` · ${q.pictures.length === 1 ? '1 picture' : `${q.pictures.length} pictures`}` : ''}
+              </span>
+              {!q.now && <Tip label={answering ? 'Stop the answer where it is, and send this' : 'Send it'}><Button size="sm" variant="ghost" onClick={() => void sendNow(id, q.id)}>Send now</Button></Tip>}
+              {!q.now && <Tip label="Put it back in the box, unsent"><Button size="sm" variant="ghost" onClick={() => void back(q.id)}>Take back</Button></Tip>}
+            </li>
+          ))}
+        </ul>
+      )}
       <form className="d-composer" onSubmit={(e) => { e.preventDefault(); void send() }}
         onDragOver={(e) => { if (!program && [...e.dataTransfer.types].includes('Files')) e.preventDefault() }}
         onDrop={(e) => { if (program) return; const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')); if (files.length) { e.preventDefault(); void addPictures(files) } }}>
@@ -684,6 +711,7 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
           <Tip label={dictating === 'off' ? 'Dictate' : 'Stop dictating'}>
             <Button variant="ghost" iconOnly pressed={dictating !== 'off'} aria-label={dictating === 'off' ? 'Dictate' : 'Stop dictating'} onClick={dictate}><Icon icon={dictating === 'off' ? Mic : dictating === 'starting' ? Loader : MicOff} size="sm" /></Button>
           </Tip>
+          {answering && text.trim() && <Tip label="Send when this answer ends"><Button variant="ghost" iconOnly aria-label="Send when this answer ends" type="submit" disabled={adding > 0}><Icon icon={ArrowUp} /></Button></Tip>}
           {answering
             ? <Tip label="Stop"><Button variant="primary" iconOnly aria-label="Stop" onClick={() => void stopAnswer(id)}><Icon icon={Square} size="sm" /></Button></Tip>
             : <Tip label="Send"><Button variant="primary" iconOnly aria-label="Send" type="submit" disabled={!text.trim() || adding > 0}><Icon icon={ArrowUp} /></Button></Tip>}

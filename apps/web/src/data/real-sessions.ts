@@ -38,7 +38,10 @@ export interface CoreSummary { id: string; session_id: string; upto_seq: number;
 export interface ContextUse { used: number; limit: number; compact_at: number; auto: boolean }
 /** `thinking_choices`: what thinking can be set to besides off. Empty: the model does not think. null: not known until it has been loaded once. */
 /** `tasks` and `tools_told` are missing when the core is older than this window: a window may be newer than the server it talks to. */
-export interface SessionDetail { session: CoreSession; messages: CoreMessage[]; instructions: string; answering: boolean; thinking_choices: string[] | null; summaries: CoreSummary[]; context: ContextUse; tasks?: CoreTask[]; tools_told?: string | null; asking?: PermissionRequest | null; plan?: PlanProposal | null; need_not_ask?: string[]; changes?: CoreChange[]; sandbox?: Sandbox }
+/** What the person sent while the model worked (DECISIONS L25), waiting to be said. `now`: asked for at once, the
+    answer is being stopped for it. `held`: the answer before it was stopped or failed, so it waits for the person. */
+export interface CoreQueued { id: string; session_id: string; content: string; plan: boolean; pictures: string[]; now: boolean; held: boolean; created_at: number }
+export interface SessionDetail { session: CoreSession; messages: CoreMessage[]; instructions: string; answering: boolean; thinking_choices: string[] | null; summaries: CoreSummary[]; context: ContextUse; tasks?: CoreTask[]; tools_told?: string | null; asking?: PermissionRequest | null; plan?: PlanProposal | null; need_not_ask?: string[]; changes?: CoreChange[]; sandbox?: Sandbox; queued?: CoreQueued[] }
 
 interface Real {
   /** `null` until the core has answered. */
@@ -107,6 +110,35 @@ export async function say(id: string, content: string, plan = false, pictures: s
   } catch (e) {
     toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed')
     return false
+  }
+}
+
+/** Sends something while the model works (DECISIONS L25): it waits under the answer and is said when the answer comes
+    to its end. Returns false, with the reason shown, when it was refused. */
+export async function queueMessage(id: string, content: string, plan = false, pictures: string[] = []): Promise<boolean> {
+  try {
+    const kept = await coreSend<CoreQueued>('POST', `/sessions/${id}/queued`, { content, plan, pictures })
+    const at = get().open[id]
+    if (at && !(at.queued ?? []).some((q) => q.id === kept.id)) set({ open: { ...get().open, [id]: { ...at, queued: [...(at.queued ?? []), kept] } } })
+    return true
+  } catch (e) {
+    toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed')
+    return false
+  }
+}
+
+/** Sends one that waits at once: the answer being written stops where it is, and this is said next. */
+export async function sendNow(id: string, queued: string) {
+  await coreSend('POST', `/sessions/${id}/queued/${queued}/now`).catch((e: Error) => toast(`Not sent. ${e.message}`, undefined, 'task-failed'))
+}
+
+/** Takes one that waits back, unsent: its words are given back, to put in the box again. */
+export async function takeBack(id: string, queued: string): Promise<CoreQueued | null> {
+  try {
+    return await coreSend<CoreQueued>('DELETE', `/sessions/${id}/queued/${queued}`)
+  } catch (e) {
+    toast(`It could not be taken back. ${(e as Error).message}`, undefined, 'task-failed')
+    return null
   }
 }
 
@@ -257,6 +289,12 @@ export function startSessions() {
     const at = e.subject ? get().open[e.subject] : undefined
     if (e.subject && at) set({ open: { ...get().open, [e.subject]: { ...at, asking: e.data as unknown as PermissionRequest } } })
   })
+  // What waits to be said changed: sent, taken back, held, or a new one.
+  onCoreEvent('message.queued', (e) => {
+    const at = e.subject ? get().open[e.subject] : undefined
+    if (e.subject && at) set({ open: { ...get().open, [e.subject]: { ...at, queued: e.data.queued as CoreQueued[] } } })
+  })
+  onCoreEvent('message.queue_failed', (e) => toast(`A message waiting to be sent could not be sent. ${String(e.data.problem ?? '')} It waits for you.`, undefined, 'task-failed'))
   for (const kind of ['permission.answered', 'plan.proposed', 'plan.answered', 'change.undone', 'session.message']) onCoreEvent(kind, (e) => { if (e.subject && get().open[e.subject]) void readSession(e.subject) })
   // Something was said, or an answer ended: the stored conversation is the truth again.
   // The older part of a session is being written up (by itself, before an answer, or because someone asked).

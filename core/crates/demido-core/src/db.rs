@@ -419,6 +419,20 @@ const MIGRATIONS: &[&str] = &[
         data BLOB NOT NULL,
         PRIMARY KEY (account, chat, out_seq)
      ) STRICT;",
+    // 25: what the person sent while the model was working (DECISIONS L25): each waits, oldest first, until the answer
+    // ends, or goes at once when the person says so (`now`); after an answer stopped or failed, it waits for them
+    // (`held`). Its pictures are kept already, by their ids.
+    "CREATE TABLE queued (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        content TEXT NOT NULL,
+        plan INTEGER NOT NULL,
+        pictures TEXT NOT NULL,
+        now INTEGER NOT NULL DEFAULT 0,
+        held INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX queued_by_session ON queued (session_id, created_at);",
 ];
 
 pub struct Db {

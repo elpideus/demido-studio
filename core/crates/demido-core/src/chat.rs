@@ -973,6 +973,80 @@ impl Chat {
         Ok(turn)
     }
 
+    /// Keeps what the person sent while the model works (DECISIONS L25): it waits under the answer, and is said when
+    /// the answer comes to its end. With no answer being written it is said at once. Every window is told.
+    pub fn queue(self: &Arc<Self>, session_id: &str, text: &str, plan: bool, pictures: &[String]) -> Result<crate::sessions::Queued> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Error::Invalid("Nothing was written.".into()));
+        }
+        let session = self.sessions.get(session_id)?;
+        for id in pictures {
+            self.picture(session_id, id)?;
+        }
+        if !pictures.is_empty() && self.reads_pictures(&session) == Some(false) {
+            return Err(Error::Invalid(format!("{} does not read pictures. Choose a model that does for this session, or send the words alone.", session.model)));
+        }
+        let queued = self.sessions.queue(session_id, text, plan, pictures)?;
+        self.tell_queued(session_id);
+        if !self.answering(session_id) {
+            self.say_queued(session_id, false);
+        }
+        Ok(queued)
+    }
+
+    /// What waits in a session, in the order it will be said.
+    pub fn queued(&self, session_id: &str) -> Result<Vec<crate::sessions::Queued>> {
+        self.sessions.queued(session_id)
+    }
+
+    /// Sends one that waits at once: the answer being written is stopped where it is, what it wrote stays, and this
+    /// is said next, with that answer before it.
+    pub fn send_now(self: &Arc<Self>, session_id: &str, id: &str) -> Result<()> {
+        self.sessions.queued_now(session_id, id)?;
+        self.tell_queued(session_id);
+        if !self.stop(session_id) {
+            self.say_queued(session_id, true);
+        }
+        Ok(())
+    }
+
+    /// Takes one that waits back, unsent, and gives it back (the window puts its words in the box again).
+    pub fn unqueue(&self, session_id: &str, id: &str) -> Result<crate::sessions::Queued> {
+        let taken = self.sessions.unqueue(session_id, id)?;
+        self.tell_queued(session_id);
+        Ok(taken)
+    }
+
+    fn tell_queued(&self, session_id: &str) {
+        let queued = self.sessions.queued(session_id).unwrap_or_default();
+        self.events.tell("message.queued", Some(session_id), json!({ "queued": queued }));
+    }
+
+    /// Says the first that waits, if any: one the person asked for at once, or, unless `only_now`, the oldest that
+    /// is not held for them. It is taken out first, so that no two answers' ends say it twice, and put back when it
+    /// cannot be said now.
+    fn say_queued(self: &Arc<Self>, session_id: &str, only_now: bool) {
+        let waiting = self.sessions.queued(session_id).unwrap_or_default();
+        let Some(next) = waiting.into_iter().find(|q| q.now || (!only_now && !q.held)) else { return };
+        // Taken by another end already.
+        if self.sessions.unqueue(session_id, &next.id).is_err() {
+            return;
+        }
+        match self.say_watched(session_id, &next.content, next.plan, true, &next.pictures) {
+            Ok(_) => self.tell_queued(session_id),
+            Err(e) => {
+                let _ = self.sessions.requeue(&next);
+                self.tell_queued(session_id);
+                // Busy: another answer began meanwhile, and this goes after it. Anything else, the person is told,
+                // and it waits for them (its pictures are gone, the model does not read them).
+                if !matches!(e, Error::Busy(_)) {
+                    self.events.tell("message.queue_failed", Some(session_id), json!({ "queued": next.id, "problem": e.to_string() }));
+                }
+            }
+        }
+    }
+
     /// What the model of a session is told first, word for word: what day it is, and how to answer. A model
     /// does not know the date, and does not know that it does not: asked how long until Christmas, one made
     /// a date up and counted from that. The day is the day the session started, so these words never
@@ -1504,16 +1578,29 @@ impl Chat {
             }
             Err(why) => self.sessions.finish(&answer_id, "", None, "failed", Some(&why.to_string()), None).map(|_| ("message.failed", json!({ "message": answer_id, "problem": why.to_string() }))),
         };
-        match ended {
+        let finished = match ended {
             Ok((kind, data)) => {
                 let _ = self.events.append(kind, Some(&session.id), data);
+                Some(kind)
             }
             // The session was deleted while its answer was being written: there is nowhere to write it.
-            Err(e) => tracing::debug!("An answer could not be stored: {e}"),
-        }
+            Err(e) => {
+                tracing::debug!("An answer could not be stored: {e}");
+                None
+            }
+        };
         // The other sessions in this folder are told which files this turn changed (S5).
         if let Ok(done) = self.sessions.message(&answer_id) {
             self.tell_others_of_changes(&session, &done.steps);
+        }
+        // What the person sent meanwhile is said now (DECISIONS L25): after an answer that came to its end, or after one
+        // stopped for what they asked for at once, which goes first. After a plain stop or a failure, what waits is
+        // held for them, to send or take back.
+        let stopped_for_one = self.sessions.queued(&session.id).is_ok_and(|q| q.iter().any(|q| q.now));
+        if finished == Some("message.done") || stopped_for_one {
+            self.say_queued(&session.id, false);
+        } else if self.sessions.hold_queued(&session.id).is_ok() {
+            self.tell_queued(&session.id);
         }
     }
 }

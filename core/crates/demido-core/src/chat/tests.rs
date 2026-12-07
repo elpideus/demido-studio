@@ -171,6 +171,84 @@ async fn the_beginning_of_the_prompt_never_changes() {
     w.end().await;
 }
 
+/// The person's messages in a session, in order, once it has `n` messages and nothing is being answered.
+async fn settled(w: &World, session_id: &str, n: usize) -> Vec<Message> {
+    for _ in 0..1000 {
+        let all = w.sessions.messages(session_id).unwrap();
+        if all.len() >= n && !w.chat.answering(session_id) {
+            return all;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the session never had {n} messages");
+}
+
+#[tokio::test]
+async fn what_is_sent_while_the_model_works_waits_and_goes_after_or_at_once() {
+    let w = world("queued");
+    w.stand.word_every_ms.store(30, Ordering::Relaxed);
+    let mut ear = w.events.listen();
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    let said = |all: &[Message]| all.iter().filter(|m| m.role == "user").map(|m| m.content.clone()).collect::<Vec<_>>();
+
+    // Sent while it answers: it waits, and every window is told. When the answer comes to its end, it is said.
+    w.chat.say(&session.id, "Name three primary colours.").unwrap();
+    let waiting = w.chat.queue(&session.id, "  And three secondary ones?  ", false, &[]).unwrap();
+    assert_eq!((waiting.content.as_str(), waiting.now, waiting.held), ("And three secondary ones?", false, false));
+    assert_eq!(w.chat.queued(&session.id).unwrap(), std::slice::from_ref(&waiting));
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(5), ear.recv()).await.expect("windows are told").unwrap();
+        if e.kind == "message.queued" {
+            assert_eq!(e.data["queued"][0]["id"], waiting.id.as_str());
+            break;
+        }
+    }
+    let all = settled(&w, &session.id, 4).await;
+    assert_eq!(said(&all), ["Name three primary colours.", "And three secondary ones?"]);
+    assert_eq!(all[3].state, "done");
+    assert!(w.chat.queued(&session.id).unwrap().is_empty());
+
+    // A plain stop: what waits is held for the person, and nothing more is said.
+    w.chat.say(&session.id, "Count to twenty.").unwrap();
+    let held = w.chat.queue(&session.id, "Thanks.", false, &[]).unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(w.chat.stop(&session.id));
+    let all = settled(&w, &session.id, 6).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(w.sessions.messages(&session.id).unwrap().len(), 6, "nothing was said after the stop");
+    assert_eq!(all[5].state, "stopped");
+    assert!(w.chat.queued(&session.id).unwrap()[0].held);
+    // Sent now, with nothing being answered, it is said at once.
+    w.chat.send_now(&session.id, &held.id).unwrap();
+    let all = settled(&w, &session.id, 8).await;
+    assert_eq!(said(&all).last().unwrap(), "Thanks.");
+    assert!(w.chat.queued(&session.id).unwrap().is_empty());
+
+    // "Send now" while it answers: the answer stops where it is, that one is said next, and what waited before it
+    // goes after it.
+    w.chat.say(&session.id, "Count slowly.").unwrap();
+    w.chat.queue(&session.id, "Later, this.", false, &[]).unwrap();
+    let urgent = w.chat.queue(&session.id, "Stop, and do this.", false, &[]).unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    w.chat.send_now(&session.id, &urgent.id).unwrap();
+    let all = settled(&w, &session.id, 14).await;
+    assert_eq!(&said(&all)[4..], ["Count slowly.", "Stop, and do this.", "Later, this."]);
+    assert_eq!((all[9].state.as_str(), all[11].state.as_str(), all[13].state.as_str()), ("stopped", "done", "done"));
+
+    // Taken back: given back whole, and never said.
+    w.chat.say(&session.id, "One more.").unwrap();
+    let back = w.chat.queue(&session.id, "Never mind.", true, &[]).unwrap();
+    let taken = w.chat.unqueue(&session.id, &back.id).unwrap();
+    assert_eq!((taken.content.as_str(), taken.plan), ("Never mind.", true));
+    assert!(w.chat.unqueue(&session.id, &back.id).is_err(), "taken once");
+    let all = settled(&w, &session.id, 16).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(w.sessions.messages(&session.id).unwrap().len(), 16);
+    assert!(!said(&all).contains(&"Never mind.".to_string()));
+    assert!(matches!(w.chat.queue(&session.id, "   ", false, &[]), Err(Error::Invalid(_))));
+    w.end().await;
+}
+
 #[tokio::test]
 async fn an_answer_can_be_stopped_and_what_was_written_is_kept() {
     let w = world("stop");
