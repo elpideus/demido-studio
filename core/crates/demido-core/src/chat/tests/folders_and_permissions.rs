@@ -39,6 +39,28 @@ async fn waiting(w: &World, session_id: &str) -> crate::permissions::Request {
 }
 
 #[tokio::test]
+async fn an_account_of_the_older_part_says_which_files_were_read_and_changed() {
+    let (w, session, _folder) = with_folder(
+        "files-in-account",
+        &[
+            r#"{"tool": "read_file", "args": {"path": "todo.txt"}}"#,
+            r#"{"tool": "write_file", "args": {"path": "notes/done.md", "content": "Stamps bought.\n"}}"#,
+            r#"{"tool": "edit_file", "args": {"path": "todo.txt", "find": "Buy stamps.\n", "replace": ""}}"#,
+            NONE,
+        ],
+        &["Done: one thing ticked off."],
+    )
+    .await;
+    let first = turn(&w, &session.id, "Tick off the stamps and note it in notes/done.md.").await;
+    turn(&w, &session.id, "Thanks.").await;
+    // The note is taken back: a change undone is not counted.
+    w.chat.undo(&session.id, first.steps[1].change.as_deref().unwrap()).unwrap();
+    let summary = w.chat.compact(&session.id, "asked").await.unwrap();
+    assert!(summary.content.ends_with("\n\nFiles read: todo.txt.\nFiles changed: todo.txt."), "{}", summary.content);
+    w.end().await;
+}
+
+#[tokio::test]
 async fn a_session_with_a_folder_reads_and_changes_files_in_it_and_a_change_can_be_undone() {
     let (w, session, folder) = with_folder(
         "folder",

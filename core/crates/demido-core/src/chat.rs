@@ -732,6 +732,46 @@ impl Chat {
         self.account_of(&session, why, None).await
     }
 
+    /// The files read and changed in a session up to a message, from the tools' own record, as lines for an
+    /// account (research note 42, from pi's compaction): the model goes on knowing which files it touched. A change
+    /// undone since is not counted. `None` when there were none.
+    fn files_of(&self, session_id: &str, upto_seq: u32) -> Option<String> {
+        let answers: Vec<Message> = self.sessions.messages(session_id).ok()?.into_iter().filter(|m| m.seq <= upto_seq && m.role == "assistant").collect();
+        let ids: HashSet<&str> = answers.iter().map(|m| m.id.as_str()).collect();
+        let tasks = self.sessions.tasks(session_id).unwrap_or_default();
+        let steps = answers.iter().flat_map(|m| m.steps.iter()).chain(tasks.iter().filter(|t| ids.contains(t.message_id.as_str())).flat_map(|t| t.steps.iter()));
+        let mut read: Vec<String> = Vec::new();
+        for step in steps.filter(|s| s.tool == "read_file" && s.state == "done") {
+            if let Some(path) = step.args["path"].as_str().map(str::trim).filter(|p| !p.is_empty())
+                && !read.iter().any(|r| r == path)
+            {
+                read.push(path.to_string());
+            }
+        }
+        let (mut changed, mut programs): (Vec<String>, bool) = (Vec::new(), false);
+        for change in self.sessions.changes(session_id).unwrap_or_default().into_iter().filter(|c| c.undone_at.is_none() && ids.contains(c.message_id.as_str())) {
+            if change.whole_folder {
+                programs = true;
+                continue;
+            }
+            let named = if change.created { format!("{} (made)", change.path) } else { change.path.clone() };
+            if !changed.iter().any(|c| c == &named || c.strip_suffix(" (made)") == Some(change.path.as_str())) {
+                changed.push(named);
+            }
+        }
+        let listed = |what: &str, names: &[String]| -> Option<String> {
+            const MOST: usize = 40;
+            (!names.is_empty()).then(|| {
+                let more = names.len().saturating_sub(MOST);
+                let shown = names.iter().take(MOST).cloned().collect::<Vec<_>>().join(", ");
+                if more > 0 { format!("{what}: {shown}, and {more} more.") } else { format!("{what}: {shown}.") }
+            })
+        };
+        let lines: Vec<String> =
+            [listed("Files read", &read), listed("Files changed", &changed), programs.then(|| "Programs were run in the folder and changed it.".to_string())].into_iter().flatten().collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     /// Writes the account. `still_to_answer` is the answer about to be written, when this happens inside a turn.
     async fn account_of(&self, session: &Session, why: &str, still_to_answer: Option<&str>) -> Result<Summary> {
         let (before, messages) = self.in_view(&session.id)?;
@@ -798,7 +838,12 @@ impl Chat {
         if account.is_empty() {
             return Err(Error::Other("The model wrote nothing when asked for an account of the conversation, so nothing was made shorter.".into()));
         }
-        let summary = self.sessions.summarise(&session.id, last_covered.seq, account, why, tokens_before)?;
+        // Which files were read and changed is not left to the model's notes: it is in the tools' own record.
+        let account = match self.files_of(&session.id, last_covered.seq) {
+            Some(files) => format!("{account}\n\n{files}"),
+            None => account.to_string(),
+        };
+        let summary = self.sessions.summarise(&session.id, last_covered.seq, &account, why, tokens_before)?;
         self.events.append(
             "session.compacted",
             Some(&session.id),
