@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -303,6 +303,10 @@ fn set_up_the_webview(window: &WebviewWindow) {
                 let on = cfg!(debug_assertions) && std::env::var("DEMIDO_DESKTOP_WEBRTC").as_deref() == Ok("on");
                 settings.set_enable_webrtc(on);
                 settings.set_enable_media_stream(true);
+                // The page may open a window without a press just before (DECISIONS I5): its windows that were out
+                // of Demido come back by themselves after a restart, where they were. The only window the shell
+                // opens is an empty one of Demido's own (`on_new_window`): a link still goes to the person's browser.
+                settings.set_javascript_can_open_windows_automatically(true);
                 #[cfg(debug_assertions)]
                 eprintln!("demido-desktop: WebRTC {}, MediaStream {}", settings.enables_webrtc(), settings.enables_media_stream());
             }
@@ -342,15 +346,36 @@ fn main() {
                         }
                     })?;
                 }
-                let (guard, opener, asks) = (shell.clone(), handle.clone(), shell.clone());
+                let (guard, opener, asks, out) = (shell.clone(), handle.clone(), shell.clone(), handle.clone());
                 let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
                     .title("Demido Studio")
                     .inner_size(1280.0, 840.0)
                     .min_inner_size(720.0, 480.0)
                     .initialization_script(IN_THE_SHELL)
                     .on_navigation(move |url| may_show(&guard, url))
-                    // A link to elsewhere opens in the person's own browser; nothing opens in a window of the shell.
-                    .on_new_window(move |url, _| {
+                    // A link to elsewhere opens in the person's own browser. The one window the shell opens is a
+                    // window of Demido's own taken out of its desktop (DECISIONS I5): an empty one, tied to the page
+                    // that asked for it (it shares the page's scripts, and the page draws into it), at the place and
+                    // size the page asked for on the screens. Nothing else opens in a window of the shell.
+                    .on_new_window(move |url, features| {
+                        if url.as_str() == "about:blank" {
+                            static OUT: AtomicUsize = AtomicUsize::new(0);
+                            let label = format!("out-{}", OUT.fetch_add(1, Ordering::Relaxed));
+                            let built = "about:blank".parse().map_err(|_| ()).and_then(|blank| {
+                                WebviewWindowBuilder::new(&out, label, WebviewUrl::External(blank))
+                                    .window_features(features)
+                                    .title("Demido Studio")
+                                    .on_document_title_changed(|window, title| {
+                                        let _ = window.set_title(&title);
+                                    })
+                                    .build()
+                                    .map_err(|_| ())
+                            });
+                            return match built {
+                                Ok(window) => NewWindowResponse::Create { window },
+                                Err(()) => NewWindowResponse::Deny,
+                            };
+                        }
                         if matches!(url.scheme(), "http" | "https") {
                             let _ = opener.opener().open_url(url.as_str(), None::<&str>);
                         }

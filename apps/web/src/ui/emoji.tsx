@@ -4,6 +4,7 @@
 import { useState, type ReactNode } from 'react'
 import { Popover as BasePopover } from '@base-ui/react/popover'
 import { EmojiPicker } from 'frimousse'
+import { useLayer } from './index'
 
 const KEPT = 'demido.emoji.recent'
 const recentOnes = (): string[] => {
@@ -59,10 +60,11 @@ export function EmojiPanel({ onPick }: { onPick: (emoji: string) => void }) {
 
 /** The picker, opened by a button: stays open to pick several, closes on Escape or outside. */
 export function EmojiButton({ trigger, onPick, side = 'top' }: { trigger: ReactNode; onPick: (emoji: string) => void; side?: 'top' | 'bottom' }) {
+  const layer = useLayer()
   return (
     <BasePopover.Root>
       <BasePopover.Trigger className="d-button d-button--ghost d-button--sm d-button--icon" aria-label="Emoji">{trigger}</BasePopover.Trigger>
-      <BasePopover.Portal>
+      <BasePopover.Portal container={layer}>
         <BasePopover.Positioner side={side} align="start" sideOffset={8} className="app-layer">
           <BasePopover.Popup className="d-menu app-pop emoji__pop">
             <EmojiPanel onPick={onPick} />
@@ -75,6 +77,7 @@ export function EmojiButton({ trigger, onPick, side = 'top' }: { trigger: ReactN
 
 /** A reaction: six at hand, and every emoji behind "+". */
 export function ReactionButton({ trigger, chosen, onPick, align = 'start' }: { trigger: ReactNode; chosen?: string; onPick: (emoji: string) => void; align?: 'start' | 'end' }) {
+  const layer = useLayer()
   const [open, setOpen] = useState(false)
   const [all, setAll] = useState(false)
   const pick = (e: string) => {
@@ -85,7 +88,7 @@ export function ReactionButton({ trigger, chosen, onPick, align = 'start' }: { t
   return (
     <BasePopover.Root open={open} onOpenChange={(o) => { setOpen(o); if (!o) setAll(false) }}>
       <BasePopover.Trigger className="wa__action" aria-label="React">{trigger}</BasePopover.Trigger>
-      <BasePopover.Portal>
+      <BasePopover.Portal container={layer}>
         <BasePopover.Positioner side="top" align={align} sideOffset={6} className="app-layer">
           <BasePopover.Popup className={`d-menu app-pop ${all ? 'emoji__pop' : 'emoji__quick'}`}>
             {all ? (

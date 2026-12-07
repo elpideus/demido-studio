@@ -191,6 +191,38 @@
   /* A snapped window has its desktop's edges, square where it meets them. */
   .win[data-snap='max'] { box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
 
+  /* Dragged past the edge of the main window: it will go out of Demido where it is let go. */
+  .win[data-leaving] { opacity: 0.55; scale: 0.97; }
+
+  /* ───────── a window out of Demido (DECISIONS I5) ───────── */
+  .out {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    background: var(--d-color-bg-canvas);
+    color: var(--d-color-text-primary);
+  }
+  .out__bar { padding-inline-end: var(--d-space-6); }
+  .out__bar .win__acts { opacity: 1; }
+  .desk__held {
+    position: absolute;
+    inset-block-end: var(--desk-gap);
+    inset-inline-start: 50%;
+    z-index: 300000;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--d-space-8);
+    max-inline-size: calc(100% - var(--d-space-32));
+    padding: var(--d-space-8) var(--d-space-12);
+    border-radius: var(--d-radius-lg);
+    background: var(--d-color-bg-raised);
+    box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 0.75rem 2.5rem rgb(0 0 0 / 0.4);
+    translate: -50% 0;
+    font-size: var(--d-type-caption-size);
+  }
+
   /* ───────── where a dragged window will snap ───────── */
   .desk__preview {
     position: absolute;

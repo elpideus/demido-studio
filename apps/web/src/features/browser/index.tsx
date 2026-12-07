@@ -14,7 +14,7 @@ import { AppWindow, ArrowLeft, ArrowRight, ArrowUpRight, Eraser, Highlighter, Ma
 import type { LucideIcon } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { toast, useSetting, useStore } from '@/data/store'
-import { Button, Facts, Glyph, Icon, Menu, NotBuilt, Segmented, Switch, Tip, cx, Brief } from '@/ui'
+import { Button, Facts, Glyph, Icon, Menu, NotBuilt, Segmented, Switch, Tip, cx, Brief, useLayer } from '@/ui'
 
 const SITE = 'shop.example'
 const NETWORK = [['GET', '/merino-crew-navy', '200', '18 KB'], ['GET', '/assets/app.js', '200', '212 KB'], ['GET', '/api/price?sku=4471', '200', '0.2 KB'], ['GET', 'pricewidget.example/embed.js', 'allowed for this site', '9 KB'], ['GET', 'ads.adnet.example/banner.js', 'blocked', ''], ['GET', 'metrics.tracker.example/t.gif', 'blocked', ''], ['GET', '/track.gif', 'blocked', '']]
@@ -70,6 +70,7 @@ function MarkShape({ m, erase, onErase }: { m: Mark; erase: boolean; onErase: ()
 }
 
 function PreviewBrowser() {
+  const host = useLayer()
   const sessions = useStore((s) => s.sessions)
   const [tab, setTab] = useState(0)
   const [panel, setPanel] = useState<'actions' | 'marks' | 'blocker' | 'network' | 'console'>('actions')
@@ -149,7 +150,7 @@ function PreviewBrowser() {
               <Icon icon={blocking ? ShieldCheck : ShieldOff} size="sm" /><span className="d-mono">{blocking ? total : 'off'}</span>
             </Popover.Trigger>
           </Tip>
-          <Popover.Portal>
+          <Popover.Portal container={host}>
             <Popover.Positioner side="bottom" align="end" sideOffset={8} className="app-layer">
               <Popover.Popup className="d-menu app-pop browser__shield">
                 <Popover.Title className="d-type-headline">Ad blocker</Popover.Title>

@@ -11,7 +11,7 @@ import { Popover as BasePopover } from '@base-ui/react/popover'
 import { Check, Clock, ImagePlus, Plus, Search, ShoppingBag, Star, Sticker as StickerIcon } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/store'
-import { Button, Glyph, Icon, Segmented } from '@/ui'
+import { Button, Glyph, Icon, Segmented, useLayer } from '@/ui'
 import { api, fileUrl, Sticker, stickerUrl, useSeen } from './carried'
 
 /** A sticker or a GIF in the panel: of the person's sets, seen in a chat, or found by a search (`src`: Tenor's
@@ -256,12 +256,13 @@ function Panel({ account, service, onPick }: { account: string; service: string;
 
 /** The stickers and GIFs button of the message box (GIFs only, for Discord). */
 export function StickerButton({ account, service, onPick }: { account: string; service: string; onPick: (c: Chosen) => void }) {
+  const layer = useLayer()
   const [open, setOpen] = useState(false)
   const label = service === 'discord' ? 'GIFs' : 'Stickers and GIFs'
   return (
     <BasePopover.Root open={open} onOpenChange={setOpen}>
       <BasePopover.Trigger className="d-button d-button--ghost d-button--sm d-button--icon" aria-label={label}><Icon icon={StickerIcon} /></BasePopover.Trigger>
-      <BasePopover.Portal>
+      <BasePopover.Portal container={layer}>
         <BasePopover.Positioner side="top" align="start" sideOffset={8} className="app-layer">
           <BasePopover.Popup className="d-menu app-pop stk__pop">
             <Panel account={account} service={service} onPick={(c) => { setOpen(false); onPick(c) }} />

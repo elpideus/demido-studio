@@ -13,7 +13,7 @@ import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
 import { answerNow, answerPermission, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture } from '@/data/real-sessions'
-import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton } from '@/ui'
+import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton, useLayer } from '@/ui'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
 import { toast, useSetting } from '@/data/store'
@@ -564,13 +564,14 @@ export function FolderForm({ id, folder, sandbox, onDone }: { id: string; folder
 }
 
 function FolderChip({ id, folder, sandbox, disabled }: { id: string; folder: string | null; sandbox?: { kind: string; why_not?: string | null; can_set_up?: boolean } | null; disabled?: boolean }) {
+  const layer = useLayer()
   const [open, setOpen] = useState(false)
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger render={<button type="button" className="chat__chip" data-tone={folder ? 'set' : undefined} disabled={disabled} title="The session's folder" aria-label={`Folder: ${folder ?? 'none'}`} />}>
         <Icon icon={folder ? FolderOpen : Folder} size="sm" /><span className="chat__chip-label">{folder ? folderName(folder) : 'No folder'}</span><Icon icon={ChevronDown} size="sm" />
       </Popover.Trigger>
-      <Popover.Portal>
+      <Popover.Portal container={layer}>
         <Popover.Positioner side="top" align="start" sideOffset={8} className="app-layer">
           <Popover.Popup className="d-menu app-pop chat__folder-pop">
             <FolderForm id={id} folder={folder} sandbox={sandbox} onDone={() => setOpen(false)} />

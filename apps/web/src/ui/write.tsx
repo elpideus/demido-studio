@@ -9,7 +9,7 @@ import { useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { SpellCheck, Undo2 } from 'lucide-react'
 import { toast } from '@/data/store'
-import { Button, Icon } from './index'
+import { Button, Icon, useLayer } from './index'
 
 export type Tone = 'fix' | 'shorter' | 'formal' | 'friendly' | 'happy' | 'angry' | 'sorry' | 'custom'
 export const TONES: { value: Exclude<Tone, 'custom'>; label: string; hint: string }[] = [
@@ -80,6 +80,7 @@ export function continueFrom(typed: string, draft: string): string {
 
 /** "Improve": the tones, your own instruction, and a way back to what you typed. */
 export function ImproveButton({ text, to, medium, onText, disabled }: { text: string; to?: string; medium: 'chat' | 'mail'; onText: (t: string) => void; disabled?: boolean }) {
+  const layer = useLayer()
   const [open, setOpen] = useState(false)
   const [how, setHow] = useState('')
   const [mine, setMine] = useState<string | null>(null)
@@ -96,7 +97,7 @@ export function ImproveButton({ text, to, medium, onText, disabled }: { text: st
     <>
       <Popover.Root open={open} onOpenChange={setOpen}>
         <Popover.Trigger render={<Button variant="ghost" size="sm" disabled={disabled || !text.trim()} />}><Icon icon={SpellCheck} size="sm" />Improve</Popover.Trigger>
-        <Popover.Portal>
+        <Popover.Portal container={layer}>
           <Popover.Positioner side="top" align="start" sideOffset={8} className="app-layer">
             <Popover.Popup className="d-menu app-pop app-improve">
               <p className="d-menu__label">Rewrite what I typed</p>

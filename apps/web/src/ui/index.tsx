@@ -1,6 +1,6 @@
 /* Thin React wrappers around the brand components (brand/css/components). They add no styles of their own:
    the look lives in the brand kit, so the kit page and the app cannot drift apart. */
-import { type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { createContext, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu'
@@ -10,6 +10,13 @@ import { Info, PanelRight, PanelRightClose } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { memoryBudget, setSetting, useSetting, useStore } from '@/data/store'
 import type { Model, SignalLevel, Step, Task } from '@/data/types'
+
+/** Where menus, tooltips, popovers and dialogs open: the body of the document their window is in. A window taken out
+    of Demido is a document of its own (DECISIONS I5); everywhere else it is this one's. */
+export const LayerContext = createContext<HTMLElement | null>(null)
+export function useLayer(): HTMLElement | undefined {
+  return useContext(LayerContext) ?? undefined
+}
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ')
 
@@ -80,10 +87,11 @@ export function Button({ variant, size, iconOnly, pressed, className, type = 'bu
 
 // ───────────── tooltip ─────────────
 export function Tip({ label, children, side = 'top' }: { label: ReactNode; children: React.ReactElement; side?: 'top' | 'right' | 'bottom' | 'left' }) {
+  const layer = useLayer()
   return (
     <BaseTooltip.Root>
       <BaseTooltip.Trigger render={children} />
-      <BaseTooltip.Portal>
+      <BaseTooltip.Portal container={layer}>
         <BaseTooltip.Positioner side={side} sideOffset={6}>
           <BaseTooltip.Popup className="d-tooltip app-pop">{label}</BaseTooltip.Popup>
         </BaseTooltip.Positioner>
@@ -116,10 +124,11 @@ function MenuItems({ items }: { items: MenuEntry[] }) {
 }
 
 export function Menu({ trigger, items, align = 'start', side = 'bottom' }: { trigger: React.ReactElement; items: MenuEntry[]; align?: 'start' | 'center' | 'end'; side?: 'top' | 'bottom' }) {
+  const layer = useLayer()
   return (
     <BaseMenu.Root>
       <BaseMenu.Trigger render={trigger} />
-      <BaseMenu.Portal>
+      <BaseMenu.Portal container={layer}>
         <BaseMenu.Positioner align={align} side={side} sideOffset={6} className="app-layer">
           <BaseMenu.Popup className="d-menu app-pop">
             <MenuItems items={items} />
@@ -133,11 +142,12 @@ export function Menu({ trigger, items, align = 'start', side = 'bottom' }: { tri
 /** What a right click on `children` offers: a menu at the pointer, with the same entries and look as `Menu`.
     With no entries, the right click does what it would do anyway. */
 export function ContextMenu({ items, children }: { items: MenuEntry[] | null | undefined; children: React.ReactElement }) {
+  const layer = useLayer()
   if (!items || items.length === 0) return children
   return (
     <BaseContextMenu.Root>
       <BaseContextMenu.Trigger render={children} />
-      <BaseContextMenu.Portal>
+      <BaseContextMenu.Portal container={layer}>
         <BaseContextMenu.Positioner className="app-layer">
           <BaseContextMenu.Popup className="d-menu app-pop">
             <MenuItems items={items} />
@@ -157,9 +167,10 @@ export function selectedWithin(el: Element | null): string {
 
 // ───────────── dialog ─────────────
 export function Dialog({ open, onOpenChange, title, text, children, actions, wide }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; text?: ReactNode; children?: ReactNode; actions?: ReactNode; wide?: boolean }) {
+  const layer = useLayer()
   return (
     <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
-      <BaseDialog.Portal>
+      <BaseDialog.Portal container={layer}>
         <BaseDialog.Backdrop className="app-scrim" />
         <BaseDialog.Popup className={cx('d-dialog app-dialog', wide && 'app-dialog--wide')}>
           <BaseDialog.Title className="d-dialog__title">{title}</BaseDialog.Title>
@@ -364,12 +375,13 @@ export function InspectorToggle({ open, onToggle }: { open: boolean; onToggle: (
 
 /** More about something, one press away: an ⓘ that opens a short read. Keeps screens to a line each. */
 export function About({ children, label = 'About this', side = 'bottom' }: { children: ReactNode; label?: string; side?: 'top' | 'bottom' | 'right' | 'left' }) {
+  const layer = useLayer()
   return (
     <BasePopover.Root>
       <BasePopover.Trigger className="d-button d-button--ghost d-button--sm d-button--icon d-about__button" aria-label={label}>
         <Icon icon={Info} size="sm" />
       </BasePopover.Trigger>
-      <BasePopover.Portal>
+      <BasePopover.Portal container={layer}>
         <BasePopover.Positioner side={side} align="start" sideOffset={6} className="app-layer">
           <BasePopover.Popup className="d-menu app-pop d-about">{children}</BasePopover.Popup>
         </BasePopover.Positioner>

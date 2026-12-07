@@ -2,18 +2,19 @@
    the desktop's ground. A window runs its screen under a router of its own, so a screen works in a window as it did
    on its own; a link from one screen to another opens (or brings forward) the other's window instead. */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { create } from 'zustand'
-import { Maximize2, Minimize2, Minus, Pin, PinOff, X } from 'lucide-react'
+import { AppWindow, Maximize2, Minimize2, Minus, Pin, PinOff, Undo2, X } from 'lucide-react'
 import { allFeatures, GROUPS, type Feature } from '@/app/registry'
 import { Fallen, Now, Toasts, useAppManners } from '@/app/App'
 import { CallLayer } from '@/features/messages/calls'
 import { useCore } from '@/data/core'
 import { newSession, useReal } from '@/data/real-sessions'
 import { firstModel } from '@/features/sessions/real'
-import { Button, ContextMenu, Icon, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
+import { Button, ContextMenu, Icon, LayerContext, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
-import { appOf, close, focus, fresh, GAP, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setPath, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
+import { appOf, close, focus, fresh, GAP, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
 import './desktop.css'
 
 const featureOf = (id: string) => allFeatures().find((f) => f.id === id)
@@ -105,6 +106,8 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
     let grab = { x: e.clientX - desk.left - win.x, y: e.clientY - desk.top - win.y }
     let started = false
     let ended = false
+    // Past the edge of the main window: let go there, it goes out of Demido, where it was let go.
+    let outside: { left: number; top: number } | null = null
     const el = box.current!
     const move = (ev: PointerEvent) => {
       if (!started) {
@@ -124,7 +127,10 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
       const y = Math.max(0, ev.clientY - desk.top - grab.y)
       at = { ...at, x, y }
       el.style.translate = `${x}px ${y}px`
-      usePreview.setState({ at: snapAt(ev.clientX - desk.left, ev.clientY - desk.top, { w: desk.width, h: desk.height }) })
+      const past = ev.clientX < 0 || ev.clientY < 0 || ev.clientX > window.innerWidth || ev.clientY > window.innerHeight
+      outside = past ? { left: Math.round(ev.screenX - grab.x), top: Math.round(ev.screenY - grab.y) } : null
+      el.toggleAttribute('data-leaving', past)
+      usePreview.setState({ at: past ? null : snapAt(ev.clientX - desk.left, ev.clientY - desk.top, { w: desk.width, h: desk.height }) })
     }
     const up = () => {
       if (ended) return
@@ -137,6 +143,12 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
       usePreview.setState({ at: null })
       setMoving(null)
       if (!started) return
+      el.removeAttribute('data-leaving')
+      if (outside) {
+        settle(el, win.id)
+        setOut(win.id, { ...outside, width: at.w, height: at.h })
+        return
+      }
       if (where) {
         if (win.snap && win.restore) unsnap(win.id)
         reshape(win.id, { ...at })
@@ -206,6 +218,7 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
           <Tip label={win.pinned ? 'Unpin: it can be moved again, and goes back among the others' : 'Pin: above the others, and held where it is'}>
             <Button variant="ghost" size="sm" iconOnly pressed={win.pinned} aria-label={win.pinned ? 'Unpin' : 'Pin'} onClick={() => togglePin(win.id)}><Icon icon={win.pinned ? PinOff : Pin} size="sm" /></Button>
           </Tip>
+          <Tip label="Out of Demido: a window of its own, for another screen. Dragging it past the edge does the same"><Button variant="ghost" size="sm" iconOnly aria-label="Out of Demido" onClick={() => takeOut(win, area.current)}><Icon icon={AppWindow} size="sm" /></Button></Tip>
           <Tip label="Minimize to the dock"><Button variant="ghost" size="sm" iconOnly aria-label="Minimize" onClick={() => minimize(win.id)}><Icon icon={Minus} size="sm" /></Button></Tip>
           <Tip label={win.snap === 'max' ? 'Back to its own size' : 'Maximize'}><Button variant="ghost" size="sm" iconOnly aria-label={win.snap === 'max' ? 'Restore' : 'Maximize'} disabled={win.pinned} onClick={() => toggleMax(win.id)}><Icon icon={win.snap === 'max' ? Minimize2 : Maximize2} size="sm" /></Button></Tip>
           <Tip label="Close"><Button variant="ghost" size="sm" iconOnly aria-label="Close" className="win__close" onClick={() => close(win.id)}><Icon icon={X} size="sm" /></Button></Tip>
@@ -255,6 +268,126 @@ function InWindow({ win, feature }: { win: Win; feature: Feature }) {
         <Route path={`${feature.path}/*`} element={<feature.Page />} />
         <Route path="*" element={null} />
       </Routes>
+    </div>
+  )
+}
+
+/* ───────── out of Demido (DECISIONS I5) ───────── */
+
+/** Takes a window out of Demido at the place it has on the screens now. The page knows its own place on them only
+    roughly (a browser's own bars are above it), so the window may come out a little lower. */
+function takeOut(win: Win, area: HTMLElement | null) {
+  const desk = area?.getBoundingClientRect()
+  const chrome = Math.max(0, window.outerHeight - window.innerHeight)
+  setOut(win.id, { left: Math.round(window.screenX + (desk?.left ?? 0) + win.x), top: Math.round(window.screenY + chrome + (desk?.top ?? 0) + win.y), width: win.w, height: win.h })
+}
+
+/** Windows out of Demido that the browser would not open without a press: after a restart, a browser blocks a window
+    no press opened. The desktop app opens them by itself. */
+const useHeld = create<{ held: string[]; tries: Record<string, number> }>(() => ({ held: [], tries: {} }))
+/** The page is going (a reload, Demido closing): its windows out of Demido close with it and are kept as out. */
+let leaving = false
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { leaving = true })
+
+/** A window out of Demido: a window of the system, drawn by this page into a document of its own, with this page's
+    styles and theme. Its place and size on the screens are followed and kept; closed, it comes back to the desktop. */
+function OutWindow({ win }: { win: Win }) {
+  const [host, setHost] = useState<{ pop: Window; root: HTMLElement } | null>(null)
+  // A press on its own "Open" asks again; another window's press leaves this one as it is.
+  const tries = useHeld((s) => s.tries[win.id] ?? 0)
+  const title = useTitle(win)
+  useEffect(() => {
+    const o = win.out
+    if (!o) return
+    const pop = window.open('', `demido-${win.id}`, `popup=yes,left=${o.left},top=${o.top},width=${o.width},height=${o.height}`)
+    if (!pop) {
+      useHeld.setState((s) => ({ held: s.held.includes(win.id) ? s.held : [...s.held, win.id] }))
+      return
+    }
+    useHeld.setState((s) => ({ held: s.held.filter((x) => x !== win.id) }))
+    const d = pop.document
+    // The same styles and theme as this page; the theme followed when it changes here.
+    d.head.querySelectorAll('[data-demido]').forEach((n) => n.remove())
+    for (const node of document.head.querySelectorAll('link[rel="stylesheet"], style')) {
+      const copy = d.importNode(node, true) as HTMLElement
+      copy.dataset.demido = ''
+      d.head.appendChild(copy)
+    }
+    const theme = () => { for (const a of document.documentElement.attributes) d.documentElement.setAttribute(a.name, a.value) }
+    theme()
+    const follow = new MutationObserver(theme)
+    follow.observe(document.documentElement, { attributes: true })
+    d.body.style.margin = '0'
+    let root = d.getElementById('demido-out')
+    if (!root) {
+      root = d.createElement('div')
+      root.id = 'demido-out'
+      d.body.appendChild(root)
+    }
+    setHost({ pop, root })
+    // Where it is on the screens, as the person moves and sizes it; closed by them, it comes back in.
+    const watch = window.setInterval(() => {
+      if (pop.closed) {
+        window.clearInterval(watch)
+        if (!leaving) setOut(win.id, null)
+        return
+      }
+      const now = { left: pop.screenX, top: pop.screenY, width: pop.innerWidth, height: pop.innerHeight }
+      const was = useDesk.getState().wins.find((w) => w.id === win.id)?.out
+      if (was && (was.left !== now.left || was.top !== now.top || was.width !== now.width || was.height !== now.height)) setOut(win.id, now)
+    }, 600)
+    const going = () => { leaving = true; pop.close() }
+    window.addEventListener('pagehide', going)
+    return () => {
+      window.clearInterval(watch)
+      window.removeEventListener('pagehide', going)
+      follow.disconnect()
+      setHost(null)
+      if (!pop.closed) pop.close()
+    }
+    // Opened once for each time it goes out (and each press that asks again), not for each move it makes.
+  }, [win.id, Boolean(win.out), tries])
+  useEffect(() => { if (host) host.pop.document.title = `${title} · Demido Studio` }, [host, title])
+  if (!host) return null
+  const f = featureOf(win.app)!
+  return createPortal(
+    <LayerContext.Provider value={host.root.ownerDocument.body}>
+      <TooltipProvider delay={500} closeDelay={0}>
+        <div className="out">
+          <header className="win__bar out__bar">
+            <span className="win__icon" aria-hidden="true"><f.icon /></span>
+            <span className="win__title">{title}</span>
+            <span className="win__acts">
+              <Tip label="Back in Demido, where it was"><Button variant="ghost" size="sm" onClick={() => setOut(win.id, null)}><Icon icon={Undo2} size="sm" />Back in Demido</Button></Tip>
+              <Tip label="Close"><Button variant="ghost" size="sm" iconOnly aria-label="Close" className="win__close" onClick={() => close(win.id)}><Icon icon={X} size="sm" /></Button></Tip>
+            </span>
+          </header>
+          <div className="win__body app-main">
+            <Fallen at={win.path}>
+              <MemoryRouter initialEntries={[win.path]}>
+                <InWindow win={win} feature={f} />
+              </MemoryRouter>
+            </Fallen>
+          </div>
+        </div>
+      </TooltipProvider>
+    </LayerContext.Provider>,
+    host.root,
+  )
+}
+
+/** Windows out of Demido a browser would not open by itself: one press each opens it again, or all come back in. */
+function Held() {
+  const held = useHeld((s) => s.held)
+  const wins = useDesk((s) => s.wins)
+  const sessions = useReal((s) => s.list)
+  const shown = wins.filter((w) => held.includes(w.id) && w.out)
+  if (!shown.length) return null
+  return (
+    <div className="desk__held" role="status">
+      <span>{shown.length === 1 ? 'A window out of Demido did not open' : `${shown.length} windows out of Demido did not open`}: a browser opens one only when you press, and may block pop-ups for Demido.</span>
+      {shown.map((w) => <Button key={w.id} size="sm" onClick={() => useHeld.setState((s) => ({ tries: { ...s.tries, [w.id]: (s.tries[w.id] ?? 0) + 1 } }))}>Open {titleOf(w, sessions)}</Button>)}
+      <Button size="sm" variant="ghost" onClick={() => { shown.forEach((w) => setOut(w.id, null)); useHeld.setState({ held: [] }) }}>Bring {shown.length === 1 ? 'it' : 'them'} back in</Button>
     </div>
   )
 }
@@ -441,7 +574,9 @@ export function Desktop() {
           )}
           {ready && wins.filter((w) => !w.out).map((w) => <Window key={w.id} win={w} front={front?.id === w.id} area={area} />)}
           <SnapPreview />
+          <Held />
         </main>
+        {ready && wins.filter((w) => w.out).map((w) => <OutWindow key={w.id} win={w} />)}
         <Bridge>
           <Toasts />
           {core.state !== 'locked' && <CallLayer />}
