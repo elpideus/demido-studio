@@ -101,7 +101,7 @@ impl Core {
         let schedules = Arc::new(crate::schedules::Schedules::new(db.clone()));
         let characters = Arc::new(crate::characters::Characters::new(db.clone()));
         let web = Arc::new(crate::web::Web::new(Some(paths.home().join("cache").join("web"))).reading_pdfs_apart(std::env::current_exe().ok()));
-        let browser = Arc::new(crate::browser::Browser::new(paths.home(), web.clone(), events.clone()));
+        let browser = Arc::new(crate::browser::Browser::new(paths.home(), web.clone(), events.clone()).with_profiles(db.clone(), settings.clone()));
         let mail = Arc::new(crate::email::Mail::new(db.clone(), vault.clone(), events.clone()));
         let bots_db = db.clone();
         let packages = Arc::new(crate::packages::Packages::new(paths.home(), events.clone()));
@@ -1209,6 +1209,138 @@ async fn browser_stop(State(app): State<App>) -> Json<bool> {
 async fn browser_remove(State(app): State<App>) -> Result<Json<crate::browser::copy::Kept>> {
     app.browser.end().await;
     Ok(Json(app.browser.copy().remove()?))
+}
+
+/// The person's sets of sign-ins in Demido's browser (DECISIONS Z20): Mine first, the others, then Private; and the
+/// one new sessions use.
+#[derive(Serialize, ToSchema)]
+pub struct ProfilesListed {
+    pub profiles: Vec<crate::browser::profiles::Profile>,
+    pub default: String,
+}
+
+#[utoipa::path(get, path = "/api/v1/browser/profiles", tag = "browser", responses((status = 200, body = ProfilesListed)))]
+async fn browser_profiles(State(app): State<App>) -> Result<Json<ProfilesListed>> {
+    let profiles = app.browser.profiles().ok_or_else(|| Error::NotFound("There are no sets of sign-ins here.".into()))?;
+    Ok(Json(ProfilesListed { profiles: profiles.list()?, default: app.settings.value::<String>("browser.profile").unwrap_or_else(|_| "mine".into()) }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ProfileNamed {
+    pub name: String,
+}
+
+/// A new set of sign-ins, empty: signed in to from the Browser window, in a tab of the person's own in it.
+#[utoipa::path(post, path = "/api/v1/browser/profiles", tag = "browser", request_body = ProfileNamed, responses((status = 200, body = crate::browser::profiles::Profile), (status = 409, body = Problem), (status = 422, body = Problem)))]
+async fn browser_profile_add(State(app): State<App>, Json(body): Json<ProfileNamed>) -> Result<Json<crate::browser::profiles::Profile>> {
+    let profiles = app.browser.profiles().ok_or_else(|| Error::NotFound("There are no sets of sign-ins here.".into()))?;
+    let made = profiles.add(&body.name)?;
+    app.events.append("browser.profile_added", None, json!({ "profile": made.id, "name": made.name }))?;
+    Ok(Json(made))
+}
+
+#[utoipa::path(patch, path = "/api/v1/browser/profiles/{id}", tag = "browser", params(("id" = String, Path, description = "The profile's id")), request_body = ProfileNamed, responses((status = 200, body = crate::browser::profiles::Profile), (status = 404, body = Problem), (status = 422, body = Problem)))]
+async fn browser_profile_rename(State(app): State<App>, Path(id): Path<String>, Json(body): Json<ProfileNamed>) -> Result<Json<crate::browser::profiles::Profile>> {
+    let profiles = app.browser.profiles().ok_or_else(|| Error::NotFound("There are no sets of sign-ins here.".into()))?;
+    Ok(Json(profiles.rename(&id, &body.name)?))
+}
+
+/// Deletes a set of sign-ins, for good: its browser is stopped, and its folder (cookies, storage, history) deleted.
+/// The sessions that used it use the one Settings names from then on.
+#[utoipa::path(delete, path = "/api/v1/browser/profiles/{id}", tag = "browser", params(("id" = String, Path, description = "The profile's id")), responses((status = 200, body = crate::browser::profiles::Profile), (status = 404, body = Problem), (status = 422, body = Problem)))]
+async fn browser_profile_remove(State(app): State<App>, Path(id): Path<String>) -> Result<Json<crate::browser::profiles::Profile>> {
+    let profiles = app.browser.profiles().ok_or_else(|| Error::NotFound("There are no sets of sign-ins here.".into()))?.clone();
+    profiles.get(&id)?;
+    app.browser.stop_profile(&id).await;
+    let gone = profiles.remove(&id)?;
+    app.events.append("browser.profile_removed", None, json!({ "profile": id, "name": gone.name }))?;
+    Ok(Json(gone))
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct SessionProfile {
+    /// A set of sign-ins' id, or `private`.
+    pub profile: String,
+}
+
+/// The set of sign-ins a session's browser uses.
+#[utoipa::path(get, path = "/api/v1/sessions/{id}/browser/profile", tag = "browser", params(("id" = String, Path, description = "The session's id")), responses((status = 200, body = SessionProfile)))]
+async fn session_browser_profile(State(app): State<App>, Path(id): Path<String>) -> Result<Json<SessionProfile>> {
+    app.sessions.get(&id)?;
+    Ok(Json(SessionProfile { profile: app.browser.profile_of(&id) }))
+}
+
+/// Gives a session's browser another set of sign-ins (or Private): its tabs in the one it used are closed.
+#[utoipa::path(put, path = "/api/v1/sessions/{id}/browser/profile", tag = "browser", params(("id" = String, Path, description = "The session's id")), request_body = SessionProfile, responses((status = 200, body = SessionProfile), (status = 404, body = Problem)))]
+async fn session_browser_profile_set(State(app): State<App>, Path(id): Path<String>, Json(body): Json<SessionProfile>) -> Result<Json<SessionProfile>> {
+    app.sessions.get(&id)?;
+    app.browser.use_profile(&id, &body.profile).await.map_err(Error::Invalid)?;
+    Ok(Json(SessionProfile { profile: app.browser.profile_of(&id) }))
+}
+
+/// Every group of tabs open in Demido's browser, every profile's (DECISIONS Z21): each session's, and the person's
+/// own.
+#[utoipa::path(get, path = "/api/v1/browser/tabs", tag = "browser", responses((status = 200, body = Vec<crate::browser::Group>)))]
+async fn browser_tabs(State(app): State<App>) -> Json<Vec<crate::browser::Group>> {
+    Json(app.browser.groups().await)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct TabChosen {
+    pub tab: String,
+}
+
+/// Puts a tab of a place in front: a session's, or the person's own (`person:` and a profile).
+#[utoipa::path(post, path = "/api/v1/browser/places/{owner}/front", tag = "browser", params(("owner" = String, Path, description = "A session's id, or person: and a profile")), request_body = TabChosen, responses((status = 200, body = bool)))]
+async fn browser_place_front(State(app): State<App>, Path(owner): Path<String>, Json(body): Json<TabChosen>) -> Result<Json<bool>> {
+    place_owner(&app, &owner)?;
+    Ok(Json(app.browser.activate(&owner, &body.tab).await))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct TabOpened {
+    /// An address, or words to search for. Left out: an empty tab.
+    #[serde(default)]
+    pub address: Option<String>,
+}
+
+/// Opens a tab in a place, in front: the person's own, or a session's.
+#[utoipa::path(post, path = "/api/v1/browser/places/{owner}/tabs", tag = "browser", params(("owner" = String, Path, description = "A session's id, or person: and a profile")), request_body = TabOpened, responses((status = 200, body = bool), (status = 422, body = Problem)))]
+async fn browser_place_tab_new(State(app): State<App>, Path(owner): Path<String>, Json(body): Json<TabOpened>) -> Result<Json<bool>> {
+    place_owner(&app, &owner)?;
+    app.browser.open_tab(&owner, body.address.as_deref().filter(|a| !a.trim().is_empty())).await.map_err(Error::Invalid)?;
+    Ok(Json(true))
+}
+
+/// Closes a tab of a place; the last closes the place (in Private, with its cookies).
+#[utoipa::path(delete, path = "/api/v1/browser/places/{owner}/tabs/{tab}", tag = "browser", params(("owner" = String, Path, description = "A session's id, or person: and a profile"), ("tab" = String, Path, description = "The tab's id")), responses((status = 200, body = bool)))]
+async fn browser_place_tab_close(State(app): State<App>, Path((owner, tab)): Path<(String, String)>) -> Result<Json<bool>> {
+    place_owner(&app, &owner)?;
+    app.browser.close_tab(&owner, &tab).await;
+    Ok(Json(true))
+}
+
+/// Whose a place is: a session that is there, or the person's own in a set of sign-ins that is there.
+fn place_owner(app: &App, owner: &str) -> Result<()> {
+    match owner.strip_prefix(crate::browser::PERSON) {
+        Some(profile) => app.browser.profiles().ok_or_else(|| Error::NotFound("There are no sets of sign-ins here.".into()))?.get(profile).map(|_| ()),
+        None => app.sessions.get(owner).map(|_| ()),
+    }
+}
+
+/// The window's view of a place of Demido's browser, as a session's (`/sessions/{id}/browser/live`): the person's
+/// own tabs (`person:` and a profile) or a session's. Refused unless it comes from Demido's own page.
+async fn browser_place_live(State(app): State<App>, Path(owner): Path<String>, headers: HeaderMap, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
+    let ours = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).is_none_or(|o| o.split("://").nth(1).is_some_and(|o| o.eq_ignore_ascii_case(host)));
+    if !ours {
+        return problem(StatusCode::FORBIDDEN, "wrong_origin", "The browser is driven only from Demido's own pages.");
+    }
+    if let Err(e) = place_owner(&app, &owner) {
+        return e.into_response();
+    }
+    let browser = app.browser.clone();
+    upgrade.on_upgrade(move |socket| crate::browser::live::serve(socket, browser, owner))
 }
 
 /// Closes a session's page in the browser, and forgets its cookies.
@@ -3104,7 +3236,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -3242,6 +3374,14 @@ pub fn router(app: App) -> Router {
         // Up to 25 MB of files, in base64 (Y13).
         .route("/email/accounts/{id}/send", post(email_send).layer(axum::extract::DefaultBodyLimit::max(40_000_000)))
         .route("/browser", get(browser_status).post(browser_install).delete(browser_remove))
+        .route("/browser/profiles", get(browser_profiles).post(browser_profile_add))
+        .route("/browser/profiles/{id}", axum::routing::patch(browser_profile_rename).delete(browser_profile_remove))
+        .route("/browser/tabs", get(browser_tabs))
+        .route("/browser/places/{owner}/front", post(browser_place_front))
+        .route("/browser/places/{owner}/tabs", post(browser_place_tab_new))
+        .route("/browser/places/{owner}/tabs/{tab}", axum::routing::delete(browser_place_tab_close))
+        .route("/browser/places/{owner}/live", get(browser_place_live))
+        .route("/sessions/{id}/browser/profile", get(session_browser_profile).put(session_browser_profile_set))
         .route("/browser/latest", get(browser_latest))
         .route("/browser/download", axum::routing::delete(browser_stop))
         .route("/sessions/{id}/browser", axum::routing::delete(session_browser_close))

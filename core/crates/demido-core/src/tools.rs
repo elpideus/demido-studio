@@ -66,6 +66,9 @@ pub const SCHEDULE: &str = "make_schedule";
 pub const OPEN_PAGE: &str = "open_page";
 pub const PRESS: &str = "press";
 pub const TYPE_TEXT: &str = "type_text";
+/// A page opened for the person, not read (Z21); and the person's sets of sign-ins used (Z20).
+pub const SHOW_PAGE: &str = "show_page";
+pub const USE_SIGN_INS: &str = "use_sign_ins";
 /// The tool that reads on in what a command printed. Run by `chat`, which keeps the whole of it. Offered
 /// only after a command whose output was shortened, in the same request.
 pub const READ_OUTPUT: &str = "read_output";
@@ -141,6 +144,9 @@ pub enum Reach {
     Chats,
     /// Makes a schedule: work that runs later on its own, with every tool, until the person stops it (J13).
     Schedules,
+    /// Uses one of the person's sets of sign-ins in a session's browser (Z20): what they signed in to there, the
+    /// model can then act in.
+    SignIns,
     /// Changes how Demido looks: adds a theme and uses it (I7). Undone with one press in Settings; a theme's own CSS
     /// is asked for each time, at every level.
     Looks,
@@ -204,6 +210,18 @@ const TOOLS: &[Tool] = &[
         does: "Types text into a box on the page open in the browser, by its number in that list. In a form's only box, such as a search, it is sent at once.",
         args: &[arg("number", Kind::Whole), arg("text", Kind::Text)],
         reach: Reach::Network,
+    },
+    Tool {
+        name: SHOW_PAGE,
+        does: "Opens a page for the person to see, in this session's browser beside the conversation: when they ask to see it, or when a site needs them to sign in (say so, and they sign in there themselves). You are not given the page: open_page reads one.",
+        args: &[arg("url", Kind::Text)],
+        reach: Reach::Network,
+    },
+    Tool {
+        name: USE_SIGN_INS,
+        does: "Uses one of the person's sets of sign-ins in this session's browser, by its name, only when they ask you to: Mine is theirs; Private has none of theirs.",
+        args: &[arg("name", Kind::Text)],
+        reach: Reach::SignIns,
     },
     Tool {
         name: MESSAGE_SESSION,
@@ -332,7 +350,7 @@ pub fn of_the_notes(name: &str) -> bool {
 
 /// Whether a tool is one of the browser's (Z6).
 pub fn of_the_browser(name: &str) -> bool {
-    matches!(name, OPEN_PAGE | PRESS | TYPE_TEXT)
+    matches!(name, OPEN_PAGE | PRESS | TYPE_TEXT | SHOW_PAGE | USE_SIGN_INS)
 }
 
 /// The tools a session is offered. Those that reach into a folder are there only when the session has one;
@@ -354,6 +372,7 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
         .filter(|t| match t.reach {
             Reach::Nothing => true,
             Reach::Network if of_the_browser(t.name) => internet && browser,
+            Reach::SignIns => internet && browser,
             Reach::Network => internet,
             Reach::Mail | Reach::Sends => mail && !of_the_chats(t.name),
             // Offered by the conversation when the person has linked a chat account (`Chat::offer`, G28).
@@ -980,7 +999,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

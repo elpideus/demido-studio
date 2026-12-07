@@ -252,7 +252,15 @@ impl Copy {
     /// Deletes Demido's copy of the browser. Its profile (empty of anything of the person's) goes with it.
     pub fn remove(&self) -> Result<Kept> {
         let kept = self.kept().ok_or_else(|| Error::NotFound("Demido keeps no copy of its browser.".into()))?;
-        std::fs::remove_dir_all(&self.dir)?;
+        // The program goes, and its empty profile; the person's sets of sign-ins stay, deleted only one by one, as
+        // they ask (DECISIONS Z20).
+        for entry in std::fs::read_dir(&self.dir)?.flatten() {
+            if entry.file_name() == "profiles" {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() { std::fs::remove_dir_all(&path)? } else { std::fs::remove_file(&path)? }
+        }
         let _ = self.events.append("browser.removed", None, json!({ "version": kept.version }));
         Ok(kept)
     }
@@ -260,6 +268,11 @@ impl Copy {
     /// Where the browser's profile is: empty of anything of the person's (Z3).
     pub fn profile(&self) -> PathBuf {
         self.dir.join("profile")
+    }
+
+    /// Where the person's sets of sign-ins are, each a profile folder of its own (DECISIONS Z20).
+    pub fn profiles_dir(&self) -> PathBuf {
+        self.dir.join("profiles")
     }
 }
 

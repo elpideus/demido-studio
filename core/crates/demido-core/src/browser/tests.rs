@@ -224,9 +224,9 @@ async fn the_person_has_tabs_goes_to_public_addresses_and_a_point_is_described()
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // The empty tab the place was made with, and the one opened: the second is in front.
+    // Opened in the empty tab the place was made with: one tab, in front.
     let (tabs, front) = browser.tabs("p1").await;
-    assert_eq!((tabs.len(), front.as_deref()), (2, Some(first.as_str())));
+    assert_eq!((tabs.len(), front.as_deref()), (1, Some(first.as_str())));
 
     // What is at a point, and what holds a box, in words.
     let button = Browser::describe(&cdp, &page_session, 100.0, 60.0, 0.0, 0.0).await.unwrap();
@@ -245,10 +245,14 @@ async fn the_person_has_tabs_goes_to_public_addresses_and_a_point_is_described()
     assert_eq!(cursor(50.0, 310.0).await, json!("text"));
     assert_eq!(cursor(900.0, 700.0).await, json!("default"));
 
-    // Tabs: another in front, the first again, and one closed.
-    let other = tabs[0].id.clone();
-    assert!(browser.activate("p1", &other).await);
-    assert_eq!(browser.tabs("p1").await.1.as_deref(), Some(other.as_str()));
+    // Tabs: a new empty one, in front, beside it; the first in front again; the new one closed.
+    browser.open_tab("p1", None).await.unwrap();
+    let (tabs, front) = browser.tabs("p1").await;
+    let other = front.unwrap();
+    assert_eq!(tabs.len(), 2);
+    assert_ne!(other, first);
+    assert!(browser.activate("p1", &first).await);
+    assert_eq!(browser.tabs("p1").await.1.as_deref(), Some(first.as_str()));
     browser.close_tab("p1", &other).await;
     let (tabs, front) = browser.tabs("p1").await;
     assert_eq!((tabs.len(), front.as_deref()), (1, Some(first.as_str())));
@@ -339,4 +343,88 @@ Promise.all([navigator.userAgentData.getHighEntropyValues(['platformVersion', 'f
     assert!(ordinary(said["agent"].as_str().unwrap()) && ordinary(said["worker"].as_str().unwrap()), "{said}");
     let brands: Vec<&str> = said["brands"].as_array().unwrap().iter().filter_map(|b| b["brand"].as_str()).collect();
     assert!(brands.contains(&"Google Chrome") && brands.contains(&"Chromium") && !brands.iter().any(|b| b.contains("Headless")), "{said}");
+}
+
+/// What `/who` says to a session's browser.
+async fn who(browser: &Browser, at: std::net::SocketAddr, session: &str) -> String {
+    browser.open(session, &format!("http://{at}/who"), "", &GO_ON).await.unwrap().gave
+}
+
+/// A site that signs in: `/sign-in` sets a cookie that lasts a day, `/who` says whether it came back.
+async fn signs_in(request: Request) -> Response {
+    let html = |body: &str| ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body.to_string()).into_response();
+    let signed = request.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("signed=yes"));
+    match request.uri().path() {
+        "/robots.txt" => ([(header::CONTENT_TYPE, "text/plain")], "User-agent: *\nAllow: /\n").into_response(),
+        "/sign-in" => (
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::SET_COOKIE, "signed=yes; Max-Age=86400; Path=/; SameSite=Lax")],
+            "<html><head><title>Signed in</title></head><body><p>You are signed in.</p></body></html>",
+        )
+            .into_response(),
+        "/who" => html(if signed {
+            "<html><head><title>Who</title></head><body><p>Signed in as Ada.</p></body></html>"
+        } else {
+            "<html><head><title>Who</title></head><body><p>Nobody is signed in.</p></body></html>"
+        }),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// One browser for every session (DECISIONS Z20, Z21): a set of sign-ins kept between restarts, Private apart from
+/// it, the person's own tabs a group of their own that comes back, a page opened for the person, and a session moved
+/// to another set.
+#[tokio::test]
+async fn sign_ins_are_kept_between_restarts_and_every_group_of_tabs_is_listed() {
+    let Some(program) = shell() else {
+        eprintln!("Skipped: DEMIDO_TRY_BROWSER does not name a headless shell.");
+        return;
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, Router::new().fallback(signs_in)).await.unwrap() });
+    let home = crate::testing::TempDir::new("demido-browser-sign-ins");
+    let db = Arc::new(crate::db::Db::memory().unwrap());
+    let events = Arc::new(EventLog::new(db.clone()));
+    let settings = Arc::new(crate::settings::Settings::load(db.clone(), events.clone()).unwrap());
+    let stand_ins = vec![at.to_string()];
+    let made = || {
+        let web = Arc::new(Web::with(None, crate::web::Sources::default(), stand_ins.clone()));
+        Browser::new(&home, web, events.clone()).for_a_test(program.clone(), stand_ins.clone()).with_profiles(db.clone(), settings.clone())
+    };
+
+    let browser = made();
+    assert_eq!(browser.profile_of("s1"), profiles::MINE, "a session uses Mine unless Settings says otherwise");
+    browser.open("s1", &format!("http://{at}/sign-in"), "", &GO_ON).await.unwrap();
+    assert!(who(&browser, at, "s1").await.contains("Signed in as Ada"));
+    // Another session in Mine shares the sign-in; one in Private has nothing of it.
+    assert!(who(&browser, at, "s2").await.contains("Signed in as Ada"));
+    browser.profiles().unwrap().choose("s3", profiles::PRIVATE).unwrap();
+    assert!(who(&browser, at, "s3").await.contains("Nobody is signed in"), "Private holds nothing of the person's");
+    // The person's own tabs, in Mine.
+    browser.open_tab("person:mine", Some(&format!("http://{at}/who"))).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let (tabs, _) = browser.tabs("person:mine").await;
+    let address = format!("http://{at}/who");
+    browser.heard(&tabs.last().unwrap().id, &address, "Who").await;
+    let groups = browser.groups().await;
+    let owners: Vec<(&str, &str)> = groups.iter().map(|g| (g.owner.as_str(), g.profile.as_str())).collect();
+    assert_eq!(owners, [("person:mine", "mine"), ("s1", "mine"), ("s2", "mine"), ("s3", "private")], "the person's own first, then each session's");
+    // A page opened for the person by a session's model: in front, in that session's tabs.
+    let shown = browser.show("s1", &format!("http://{at}/sign-in")).await.unwrap();
+    assert!(shown.ends_with("/sign-in"));
+    assert_eq!(browser.tabs("s1").await.0.len(), 2, "beside the page the model read");
+
+    // Demido stops, and starts again: the sign-in is still there, and the person's tab comes back.
+    browser.end().await;
+    let browser = made();
+    assert!(who(&browser, at, "s1").await.contains("Signed in as Ada"), "kept between restarts");
+    browser.front("person:mine").await.unwrap();
+    let (tabs, _) = browser.tabs("person:mine").await;
+    assert_eq!(tabs.len(), 1, "the person's tab came back, and no empty one beside it: {tabs:?}");
+    assert!(tabs[0].address.ends_with("/who"), "{tabs:?}");
+    // A session moved to Private: its tabs in Mine are closed, and its next page has nothing of the person's.
+    browser.use_profile("s1", profiles::PRIVATE).await.unwrap();
+    assert!(!browser.groups().await.iter().any(|g| g.owner == "s1"));
+    assert!(who(&browser, at, "s1").await.contains("Nobody is signed in"));
+    browser.end().await;
 }

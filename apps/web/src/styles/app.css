@@ -483,7 +483,7 @@
     gap: var(--d-space-12);
     padding-block: var(--d-space-48) var(--d-space-16);
   }
-  .chat__welcome svg {
+  .chat__welcome > span > svg {
     width: 3rem;
     height: 3rem;
   }
@@ -5214,6 +5214,51 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .lb__tools-sep { width: var(--d-stroke-hairline); height: 1.25rem; margin-inline: var(--d-space-4); background: var(--d-color-border-default); }
 .lb__problem { position: absolute; inset-block-start: 6.5rem; inset-inline: var(--d-space-16); z-index: 3; margin: 0; padding: var(--d-space-8) var(--d-space-12); border-radius: var(--d-radius-md); background: var(--d-color-bg-raised); box-shadow: var(--d-shadow-2); font-size: var(--d-type-caption-size); animation: lb-problem 6s var(--d-ease-standard) forwards; }
 @keyframes lb-problem { 0%, 85% { opacity: 1; } 100% { opacity: 0; } }
+.lb[data-bare] { grid-template-rows: auto minmax(0, 1fr); border-inline-start: 0; animation: none; }
+.lb[data-bare] .lb__note { inset-block-start: 3rem; }
+.lb[data-bare] .lb__problem { inset-block-start: 3.75rem; }
+/* Which set of sign-ins a place is in: chosen for a session, named for the person's own. */
+.lb__profile { flex: none; max-width: 12rem; height: var(--d-size-control-sm); padding-inline: var(--d-space-8); overflow: hidden; border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-full); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); line-height: calc(var(--d-size-control-sm) - 2px); text-overflow: ellipsis; white-space: nowrap; }
+.lb__profile--choose { padding-inline-end: var(--d-space-4); cursor: pointer; }
+.lb__profile--choose:hover { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
+.lb__profile--choose:focus-visible { outline: var(--d-stroke-focus) solid var(--d-color-focus); outline-offset: 1px; }
+
+/* ───────── the Browser: every group of tabs, the person's own and each session's ───────── */
+.bw > .app-side > .d-select { display: block; padding-inline: var(--d-space-4); }
+.bw > .app-side > .d-select > .d-input { width: 100%; height: var(--d-size-control-sm); font-size: var(--d-type-caption-size); }
+.bw__groups { display: grid; gap: var(--d-space-2); margin: 0 0 var(--d-space-12); padding: 0; list-style: none; }
+.bw__group { --group: var(--d-color-text-secondary); display: grid; gap: var(--d-space-2); }
+.bw__group-head { display: flex; align-items: center; gap: var(--d-space-2); min-width: 0; border-radius: var(--d-radius-md); }
+.bw__group-head[data-shown] { background: color-mix(in oklab, var(--group) 14%, transparent); }
+.bw__fold { display: grid; flex: none; place-items: center; width: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: var(--d-radius-sm); background: none; color: var(--d-color-text-tertiary); cursor: pointer; }
+.bw__fold:hover { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
+.bw__group-name { display: grid; flex: 1; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: var(--d-space-8); min-width: 0; padding: var(--d-space-6) var(--d-space-4); border: 0; border-radius: var(--d-radius-md); background: none; color: var(--d-color-text-primary); font: inherit; text-align: start; cursor: pointer; }
+.bw__group-name:hover { background: var(--d-color-fill-hover); }
+.bw__group-name:focus-visible, .bw__fold:focus-visible, .bw__tab-name:focus-visible, .bw__tab-close:focus-visible { outline: var(--d-stroke-focus) solid var(--d-color-focus); outline-offset: -2px; }
+.bw__dot { grid-row: span 2; width: 0.625rem; height: 0.625rem; border-radius: var(--d-radius-full); background: var(--group); box-shadow: 0 0 0 3px color-mix(in oklab, var(--group) 22%, transparent); }
+.bw__group-title { overflow: hidden; font-weight: var(--d-font-weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.bw__group-profile { overflow: hidden; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.bw__tabs { display: grid; gap: 1px; margin: 0 0 0 calc(1.5rem + var(--d-space-2) + 0.3rem); padding: 0 0 0 var(--d-space-8); border-inline-start: 2px solid color-mix(in oklab, var(--group) 55%, transparent); list-style: none; }
+.bw__tab { display: flex; align-items: center; min-width: 0; height: var(--d-size-control-sm); border-radius: var(--d-radius-md); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+.bw__tab:hover { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
+.bw__tab[aria-current="true"] { background: var(--d-color-fill-selected); color: var(--d-color-text-primary); }
+.bw__tab-name { display: inline-flex; flex: 1; align-items: center; gap: var(--d-space-6); min-width: 0; height: 100%; padding: 0 var(--d-space-6); border: 0; border-radius: inherit; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.bw__tab-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bw__tab-name > svg { flex: none; opacity: 0.7; }
+.bw__tab-close { display: grid; flex: none; place-items: center; width: 1.5rem; height: 1.5rem; margin-inline-end: var(--d-space-2); padding: 0; border: 0; border-radius: var(--d-radius-sm); background: none; color: inherit; opacity: 0; cursor: pointer; }
+.bw__tab:hover .bw__tab-close, .bw__tab[aria-current="true"] .bw__tab-close, .bw__tab-close:focus-visible { opacity: 0.6; }
+.bw__tab-close:hover { background: var(--d-color-fill-hover); opacity: 1; }
+.bw__tab-close > svg { width: 0.8rem; height: 0.8rem; }
+@media (hover: none) { .bw__tab-close { opacity: 0.6; } }
+.bw__profiles { margin: 0 0 var(--d-space-12); }
+.bw__profile { gap: var(--d-space-4); }
+.bw__rename { flex: 1; min-width: 0; }
+.bw__rename > .d-input { width: 100%; height: var(--d-size-control-sm); }
+.bw__new-profile { display: flex; gap: var(--d-space-8); margin-block-end: var(--d-space-16); }
+.bw__new-profile > .d-input { flex: 1; min-width: 0; }
+.bw__default { display: flex; align-items: center; justify-content: space-between; gap: var(--d-space-12); margin-block-end: var(--d-space-12); color: var(--d-color-text-secondary); }
+.bw__default > .d-select { flex: 0 1 16rem; }
+.bw__default .d-input { width: 100%; }
 
 /* ───────── motion and press (the owner's direction, 2026-11-26; the curves are brand/tokens' springs) ─────────
    Things enter on a critically damped spring and leave on the same path, faster. Small controls answer the press

@@ -761,6 +761,9 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
   )
 }
 
+/** The pages shown to the person (show_page) already told of, by event. */
+const toldShown = new Set<string>()
+
 /** At the top of a schedule's session: what it does, when it runs next, and a run now. */
 function ScheduleStrip({ id }: { id: string }) {
   const [s, setS] = useState<{ schedule: Schedule; running: boolean } | null>(null)
@@ -856,6 +859,17 @@ function Chat() {
     if (focus && focus.session === id) { setArtifact({ id: focus.artifact, n: focus.n }); setPanel('files'); useFilesFocus.getState().clear() }
   }, [focus, id])
   useEffect(() => { setTold(false); setSure(false); setPanel(null); setWide(false); setArtifact(null); setResumeAt(undefined) }, [id])
+  // A page the model opened for the person (show_page, DECISIONS Z21) is put in front of them, beside the conversation.
+  useEffect(() => onCoreEvent('browser.shown', (e) => {
+    if (e.subject !== id) return
+    setPanel('browser')
+    let host = String(e.data.address ?? '')
+    try { host = new URL(host).host } catch { /* as written */ }
+    // Told once, however many windows show the session.
+    if (toldShown.has(e.id)) return
+    toldShown.add(e.id)
+    toast(`The model opened ${host || 'a page'} for you, in this session's browser.`, undefined, 'task-done')
+  }), [id])
   // Only a session the list knows is asked for: the address may still name one that is gone, or one of the preview's.
   useEffect(() => { if (known) void readSession(id) }, [id, known])
   // Follow the answer down as it is written.

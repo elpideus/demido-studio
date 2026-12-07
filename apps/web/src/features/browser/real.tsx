@@ -1,9 +1,6 @@
-/* The Browser, for real: Demido's own browser, which a model drives (DECISIONS Z).
-
-   It is Demido's own copy of Chrome for Testing's headless shell, downloaded from Google's storage when the
-   person asks. Its profile holds nothing of theirs, each session has its own cookies, and everything it loads
-   goes through Demido, which lets it reach only the public internet. What a model saw is shown under each step
-   of its session; here are the pages open now, with their last picture, and what the browser was let through. */
+/* Demido's browser, the program (DECISIONS Z): its own copy of Chrome for Testing's headless shell, downloaded from
+   Google's storage when the person asks, and what it is doing. The Browser window itself is `app.tsx`; this is the
+   card it shows when the program is not downloaded, and from its menu. */
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AppWindow, Download, ExternalLink, RefreshCw, Trash2, X } from 'lucide-react'
@@ -19,7 +16,7 @@ interface Latest { version: string; url: string; size: number | null }
 
 const mb = (n: number) => `${Math.round(n / 1_000_000)} MB`
 
-export function RealBrowser() {
+export function Program({ onBack }: { onBack?: () => void }) {
   const navigate = useNavigate()
   const [status, setStatus] = useState<Status | null>(null)
   const [latest, setLatest] = useState<Latest | null>(null)
@@ -67,7 +64,8 @@ export function RealBrowser() {
 
   const going = progress ?? status?.downloading ?? null
   return (
-    <Page title="Browser" lead="The browser a model drives, and you beside it." about="It opens a page, runs its scripts, and can press its links and buttons and type into its boxes. What it saw is shown under each step in the session that used it, and live beside the conversation.">
+    <Page title="Demido's browser" lead="The program behind the Browser: every session's tabs, and yours." about="It opens a page, runs its scripts, and can press its links and buttons and type into its boxes. What it saw is shown under each step in the session that used it, and live beside the conversation.">
+      {onBack && <div><Button size="sm" variant="ghost" onClick={onBack}>Back to the tabs</Button></div>}
       {error && <Signal level="caution">The core did not say. {error}</Signal>}
       {!status && !error && <p className="app-empty"><Glyph name="task-running" busy /> Reading the browser…</p>}
       {status && !status.offered && <Signal level="note">Demido's browser is built for Linux and macOS. On this system it is not offered yet.</Signal>}
@@ -92,7 +90,7 @@ export function RealBrowser() {
             </header>
             <div className="d-card__body app-stack">
               {going && going.total && <div className="d-meter" role="meter" aria-valuenow={Math.round((going.done / going.total) * 100)} aria-valuemin={0} aria-valuemax={100} aria-label="Downloaded"><span style={{ '--d-meter': `${(going.done / going.total) * 100}%` } as React.CSSProperties} /></div>}
-              <Brief className="d-text-secondary" text={"Its profile is empty: none of your sign-ins, passwords or history, and each session's cookies are its own, gone when its page is closed. Everything it loads goes through Demido, which lets it reach only the public internet, never this computer or your network; it says it is Demido. WebRTC is shut in it. Opening an address asks as reading a page does, pressing asks only at Cautious, typing the model's own words asks at Balanced, and it never types into a password box."} />
+              <Brief className="d-text-secondary" text={"Each session uses one of your sets of sign-ins, kept between restarts, or Private, which has nothing of yours and forgets its cookies with its tabs. Everything it loads goes through Demido, which lets it reach only the public internet, never this computer or your network. WebRTC is shut in it. Opening an address asks as reading a page does, pressing asks only at Cautious, typing the model's own words asks at Balanced, using your sign-ins asks you, and it never types into a password box."} />
               {status.kept && <p className="d-type-caption d-text-secondary">Checked by {status.kept.checked}. Kept in <span className="d-mono">{status.kept.path}</span>.</p>}
               {!status.kept && <Brief className="d-type-caption d-text-secondary" text={"Chrome for Testing publishes no checksum: Demido checks the download against its size and the MD5 Google's storage gives with it, which proves it arrived whole; that it is Google's rests on the connection to Google's storage."} />}
             </div>
@@ -100,7 +98,7 @@ export function RealBrowser() {
         </Section>
       )}
       {status && status.kept && (
-        <Section title="Pages open now" hint="One for each session that is using the browser. A page left alone for ten minutes is closed, with its cookies, and the browser with the last one.">
+        <Section title="Pages open now" hint="The page in front of each session's tabs. A session's tabs left alone for ten minutes are closed (in Private with its cookies), and a set of sign-ins' browser with the last of them; your own tabs stay until you close them.">
           <div><Button size="sm" variant="ghost" onClick={() => void read()}><Icon icon={RefreshCw} size="sm" />Read again</Button></div>
           {status.pages.length === 0
             ? <Empty compact icon={AppWindow} title="No page is open" text="A model opens one in a session, and you can beside it." />
@@ -123,8 +121,8 @@ export function RealBrowser() {
             )}
         </Section>
       )}
-      <NotBuilt block>You driving the browser from this window, several tabs, a model's own scripts in a page, the network and console for a model, pictures for a model that reads them, the ad blocker and marking up a page (shown in the preview), and Windows.</NotBuilt>
-      {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(false)} title="Delete Demido's browser?" text="Its pages are closed and its profile goes with it. It can be downloaded again." actions={<><Button onClick={() => setRemoving(false)}>Cancel</Button><Button variant="danger" onClick={() => void remove()}>Delete</Button></>} />}
+      <NotBuilt block>A model's own scripts in a page, the network and console for a model, pictures for a model that reads them, the ad blocker (shown in the preview), and Windows.</NotBuilt>
+      {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(false)} title="Delete Demido's browser?" text="Its pages are closed and the program deleted. Your sets of sign-ins stay, to be used when it is downloaded again: each is deleted on its own, in Sets of sign-ins." actions={<><Button onClick={() => setRemoving(false)}>Cancel</Button><Button variant="danger" onClick={() => void remove()}>Delete</Button></>} />}
     </Page>
   )
 }

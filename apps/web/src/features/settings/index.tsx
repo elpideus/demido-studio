@@ -7,6 +7,7 @@ import { Button, Icon, NotBuilt, Page, Segmented, Select, SettingRow, Slider, Sw
 import type { SettingDef, SettingsSection } from './schema'
 import { ThemePicker } from './look'
 import { readPlaces, usePlaces } from '@/data/places'
+import { readProfiles, useBrowser, watchBrowser } from '@/data/browser'
 
 // ───────────── the accent control: the one setting with a shape of its own ─────────────
 function AccentControl() {
@@ -141,7 +142,7 @@ function Row({ def, preview }: { def: SettingDef; preview: boolean }) {
 
 // ───────────── settings the core declares: drawn from the core's own description ─────────────
 /** Controls with a shape of their own, by setting id. Everything else is drawn from the setting's kind. */
-const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault }
+const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile }
 
 /** Which vault models keep notes in (DECISIONS I11): one of the vaults, or none. */
 function NotesVault() {
@@ -152,6 +153,15 @@ function NotesVault() {
   const options = [...vaults.map((v) => ({ value: v.id, label: v.name })), { value: '', label: 'None: no note tools' }]
   if (chosen && !vaults.some((v) => v.id === chosen)) options.unshift({ value: chosen, label: places ? 'A vault no longer in Files' : 'Reading the vaults…' })
   return <Select label="Notes for models" value={chosen} onChange={(v) => setSetting('notes.vault', v)} options={options} />
+}
+/** The sign-ins a new session's browser uses (DECISIONS Z20): one of the person's sets, or Private. */
+function BrowserProfile() {
+  const chosen = useSetting<string>('browser.profile', 'mine')
+  const profiles = useBrowser((s) => s.profiles)
+  useEffect(() => { watchBrowser(); if (!profiles) void readProfiles() }, [profiles])
+  const options = (profiles ?? []).map((p) => ({ value: p.id, label: p.private ? 'Private: nothing of yours' : p.name }))
+  if (!options.some((o) => o.value === chosen)) options.unshift({ value: chosen, label: profiles ? 'A set since deleted: Mine is used' : 'Reading the sets…' })
+  return <Select label="Sign-ins for new sessions" value={chosen} onChange={(v) => setSetting('browser.profile', v)} options={options} />
 }
 /** Controls that take the row's whole width, under its words. */
 const FULL = new Set(['appearance.look'])

@@ -168,6 +168,14 @@ async fn step(cdp: &Cdp, page: &str, by: i64) -> Result<(), String> {
 }
 
 /// The window's view of a session's browser, until it closes.
+/// Asks a page where it is and what it is called, for its tab. Whether it answered.
+async fn where_it_is(browser: &Browser, cdp: &Cdp, page: &str, target: &str) -> bool {
+    let Ok(v) = cdp.call("Runtime.evaluate", json!({ "expression": "[location.href, document.title]", "returnByValue": true }), Some(page)).await else { return false };
+    let (address, title) = (v.pointer("/result/value/0").and_then(Value::as_str).unwrap_or_default(), v.pointer("/result/value/1").and_then(Value::as_str).unwrap_or_default());
+    browser.heard(target, address, title).await;
+    true
+}
+
 pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String) {
     let (mut cdp, mut page, mut target) = match browser.front(&session).await {
         Ok(front) => front,
@@ -179,6 +187,8 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
     let mut news = cdp.listen();
     let (mut size, mut scale) = ((1280u32, 800u32), 1.0f64);
     let mut watching = false;
+    // The page in front may have loaded while no view was open: what it is is asked now.
+    where_it_is(&browser, &cdp, &page, &target).await;
     let _ = socket.send(tabs_said(&browser, &session).await).await;
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut last_word = std::time::Instant::now();
@@ -291,9 +301,7 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                     "Target.targetDestroyed" => { let _ = socket.send(tabs_said(&browser, &session).await).await; }
                     // A page that loaded says its title then, which its tab's news does not always carry.
                     "Page.domContentEventFired" | "Page.loadEventFired" if heard.session.as_deref() == Some(page.as_str()) => {
-                        if let Ok(v) = cdp.call("Runtime.evaluate", json!({ "expression": "[location.href, document.title]", "returnByValue": true }), Some(&page)).await {
-                            let (address, title) = (v.pointer("/result/value/0").and_then(Value::as_str).unwrap_or_default(), v.pointer("/result/value/1").and_then(Value::as_str).unwrap_or_default());
-                            browser.heard(&target, address, title).await;
+                        if where_it_is(&browser, &cdp, &page, &target).await {
                             let _ = socket.send(tabs_said(&browser, &session).await).await;
                         }
                     }
@@ -321,6 +329,7 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                     Some((now_page, now_target)) if now_target != target => {
                         let _ = cdp.call("Page.stopScreencast", json!({}), Some(&page)).await;
                         (page, target) = (now_page, now_target);
+                        where_it_is(&browser, &cdp, &page, &target).await;
                         if watching { watch(&cdp, &page, size, scale).await; }
                         let _ = socket.send(tabs_said(&browser, &session).await).await;
                     }

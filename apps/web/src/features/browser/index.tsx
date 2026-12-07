@@ -7,7 +7,7 @@
      page breaks because of it. Every change is listed with who made it and why, and can be undone. */
 import { useRef, useState } from 'react'
 import { useCore } from '@/data/core'
-import { RealBrowser } from './real'
+import { BrowserApp as RealBrowser } from './app'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { AppWindow, ArrowLeft, ArrowRight, ArrowUpRight, Eraser, Highlighter, MapPin, PenLine, Pencil, Plus, RotateCw, Send, ShieldCheck, ShieldOff, Square, Trash2, Undo2, X } from 'lucide-react'
@@ -284,8 +284,7 @@ function BrowserPage() {
 
 export const feature: Feature = {
   id: 'browser', title: 'Browser', icon: AppWindow, group: 'connect', order: 0, path: 'browser', Page: BrowserPage,
-  // No place in the rail: a session's browser opens beside it (its globe button, and the card of each page).
-  nav: [],
+  // In the dock since wave D (DECISIONS Z21): one browser for every session's tabs, and the person's own.
   settings: [
     {
       id: 'browser', title: 'Browser', order: 6.5,

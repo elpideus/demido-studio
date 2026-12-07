@@ -144,6 +144,8 @@ pub fn answers(level: Level, reach: Reach, around: Around) -> Answers {
     match (asks(level, reach, around), level) {
         (false, _) => Answers::Nobody,
         (true, Level::Smart) if reach == Reach::Runs && !around.held.shut_in => Answers::ThePerson,
+        // The person's own accounts: theirs to open to a model, never the model's to decide (Z20).
+        (true, Level::Smart) if reach == Reach::SignIns => Answers::ThePerson,
         (true, Level::Smart) => Answers::TheModel,
         (true, _) => Answers::ThePerson,
     }
@@ -161,6 +163,8 @@ pub fn asks(level: Level, reach: Reach, around: Around) -> bool {
         // A schedule keeps running on its own (J2): after the internet, a page could have asked for one, and it
         // would go on. So then it is asked for even at Autonomous (J13).
         (Reach::Schedules, Level::Autonomous) => around.after_the_internet,
+        // So with the person's sign-ins: after the internet, a page could be what asked for them (Z20).
+        (Reach::SignIns, Level::Autonomous) => around.after_the_internet,
         (_, Level::Autonomous) => false,
         (_, Level::Cautious) => true,
         (Reach::Reads | Reach::Mail | Reach::Chats, _) => false,
@@ -173,6 +177,8 @@ pub fn asks(level: Level, reach: Reach, around: Around) -> bool {
         // Always, however well the program is held: the owner's decision. What holds it is said in the request.
         (Reach::Runs, Level::Balanced | Level::Smart) => true,
         (Reach::Schedules, Level::Balanced | Level::Smart) => true,
+        // The person's sign-ins: their own accounts, which a model then acts in. Always their yes, but at Autonomous.
+        (Reach::SignIns, Level::Balanced | Level::Smart) => true,
         // A theme without CSS of its own is colours and a layout, checked, and one press in Settings undoes it: as a
         // change to a file, it waits only once text from outside may be what asked for it. With CSS of its own it is
         // asked for at every level (`THEME_CSS`), whatever this says.
@@ -198,6 +204,8 @@ pub fn why(level: Level, reach: Reach, around: Around, no_sandbox_because: Optio
         (Level::Autonomous, Reach::Schedules) => "This session has read from the internet, and a page can tell a model to set up work that keeps going. So a schedule is asked for even at Autonomous. It runs on its own, with every tool, until you pause or delete it on the Schedules screen.".into(),
         (_, Reach::Schedules) => "A schedule runs on its own later, again and again, with every tool and without asking, until you pause or delete it on the Schedules screen. Look at what it will do and when.".into(),
         (_, Reach::Sends) => "Sending cannot be undone: once it has gone, they have it. Look at whom it goes to and all that it says.".into(),
+        (Level::Autonomous, Reach::SignIns) => "This session has read from the internet, and a page can tell a model to use your accounts. So your sign-ins are asked for even at Autonomous. What you signed in to there, the model can then do as you.".into(),
+        (_, Reach::SignIns) => "What you signed in to there, the model can then do as you in this session's browser: read your pages, press, and type its own words. It never types a password.".into(),
         (_, Reach::Changes) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to a file is asked for. It can be undone afterwards.".into(),
         (_, Reach::Looks) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to how Demido looks is asked for. Choosing another theme in Settings undoes it.".into(),
         _ => "This could do something that cannot be undone.".into(),
@@ -270,6 +278,8 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         // When, as Demido's own reading of it says (`when_read`), never the model's words alone.
         "make_schedule" => format!("Make a schedule: \"{}\", {}", short(text("what")), if text("when_read").is_empty() { text("when") } else { text("when_read") }),
         // Its name and where it came from, as Demido read them; its CSS, when it has some, is shown whole beside.
+        "show_page" => format!("Open {} for you, in this session's browser", text("url")),
+        "use_sign_ins" => format!("Use your sign-ins in \"{}\" in this session's browser", short(text("name"))),
         "search_notes" => format!("Search your notes for \"{}\"", short(text("words"))),
         "read_note" => format!("Read your note {}", text("note")),
         "write_note" => format!("Write your note {} ({} characters)", text("note"), text("text").chars().count()),
@@ -292,6 +302,18 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_persons_sign_ins_are_theirs_to_open_to_a_model() {
+        use Level::*;
+        let after = Around { after_the_internet: true, ..Around::PLAIN };
+        for level in [Cautious, Balanced, Smart] {
+            assert_eq!(answers(level, Reach::SignIns, Around::PLAIN), Answers::ThePerson, "{level:?}: the person says, never the model");
+        }
+        assert_eq!(answers(Autonomous, Reach::SignIns, Around::PLAIN), Answers::Nobody);
+        assert_eq!(answers(Autonomous, Reach::SignIns, after), Answers::ThePerson, "a page could be what asked for them");
+        assert!(why(Balanced, Reach::SignIns, Around::PLAIN, None).starts_with("What you signed in to there"));
+    }
 
     #[test]
     fn what_asks_follows_from_the_reach_and_the_level_and_nothing_else() {

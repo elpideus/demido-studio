@@ -335,10 +335,21 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Let models use Demido's browser",
             "A model can open a page in a browser that runs its scripts, press its links and buttons, and type into its boxes.",
             Some(
-                "Default on, once the browser is downloaded (Browser screen). Demido's browser is its own copy of Chrome for Testing's headless shell, with an empty profile: none of your sign-ins, passwords or history, and each session's cookies apart. Everything it loads goes through Demido, which lets it reach only the public internet; it says it is Demido. Opening an address asks as reading a page does; pressing asks only at Cautious; typing the model's own words asks at Balanced (your own words do not), and it never types into a password box. A page that has almost no text until its scripts run is read in it too. A picture of the page is kept with each step, for you; the model is given the page's text. Not built: a model's own scripts in a page, several tabs, and Windows.",
+                "Default on, once the browser is downloaded (Browser screen). Demido's browser is its own copy of Chrome for Testing's headless shell. Each session uses one of your sets of sign-ins (DECISIONS Z20), kept between restarts, or Private, where nothing of yours is and its cookies are its own. Everything it loads goes through Demido, which lets it reach only the public internet. Opening an address asks as reading a page does; pressing asks only at Cautious; typing the model's own words asks at Balanced (your own words do not), and it never types into a password box. A page that has almost no text until its scripts run is read in it too, always in Private. A picture of the page is kept with each step, for you; the model is given the page's text. Not built: a model's own scripts in a page, and Windows.",
             ),
             Kind::Switch,
             json!(true),
+            true,
+        ),
+        def(
+            "browser.profile",
+            "Sign-ins for new sessions",
+            "The set of sign-ins a new session's browser uses: yours (Mine), another you made, or Private.",
+            Some(
+                "Default Mine (DECISIONS Z20). A model's browser then uses what you signed in to there, and tells you when a site needs you to sign in; Private has nothing of yours, and each session's cookies go with its browser. Each session can be given another in its browser. Sets of sign-ins are made, renamed and deleted in the Browser window.",
+            ),
+            Kind::Text { secret: false, code: false },
+            json!("mine"),
             true,
         ),
         def(

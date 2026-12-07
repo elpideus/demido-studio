@@ -734,7 +734,7 @@ impl Chat {
                         let so_far = self.so_far(session, steps)?;
                         // Text from outside can tell a model what to do. Once it is there, a change waits too.
                         after_the_internet = so_far.read_the_internet;
-                        if (tool == tools::READ_PAGE || tool == tools::OPEN_PAGE)
+                        if (tool == tools::READ_PAGE || tool == tools::OPEN_PAGE || tool == tools::SHOW_PAGE)
                             && let Ok(url) = guard::address(args.get("url").and_then(Value::as_str).unwrap_or_default())
                         {
                             let same = guard::same_as(&url);
@@ -753,7 +753,15 @@ impl Chat {
                     let once_only = matches!(address, Address::Written | Address::Typed) || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules) || theme_css;
                     let around = Around { held, address, after_the_internet };
                     let granted = self.granted(&session.id, &tool) && !once_only;
-                    let answers = if theme_css { permissions::Answers::ThePerson } else { permissions::answers(level, reach, around) };
+                    // Private holds nothing of the person's: moving to it needs no yes (Z20).
+                    let to_private = tool == tools::USE_SIGN_INS && args.get("name").and_then(Value::as_str).is_some_and(|n| n.trim().trim_matches(['"', '\'']).eq_ignore_ascii_case("private"));
+                    let answers = if theme_css {
+                        permissions::Answers::ThePerson
+                    } else if to_private {
+                        permissions::Answers::Nobody
+                    } else {
+                        permissions::answers(level, reach, around)
+                    };
                     // At Smart the model that acts says whether the person is asked: the owner's direction
                     // (DECISIONS T6). Everything else holds as at Balanced: the folder, the sandbox, Undo.
                     let mut model_chose = None;
@@ -1060,6 +1068,31 @@ impl Chat {
                                     gave: if tool == tools::SEND_CHAT || tool == tools::REACT_CHAT || tool == tools::MARK_CHAT_READ { text } else { tools::clean(&self.hide(&text)) },
                                     changed: None,
                                 })
+                            }
+                        }
+                    } else if tool == tools::SHOW_PAGE {
+                        // A page opened for the person, not read for the model (Z21).
+                        match self.browser() {
+                            None => Err("Demido's browser is not downloaded. The person can download it on the Browser screen".to_string()),
+                            Some(browser) => browser.show(&session.id, args.get("url").and_then(Value::as_str).unwrap_or_default()).await.map(|shown| tools::Done {
+                                gave: format!("{shown} is open for the person in this session's browser, in front, beside the conversation. You are not given what it shows."),
+                                changed: None,
+                            }),
+                        }
+                    } else if tool == tools::USE_SIGN_INS {
+                        // The person's sets of sign-ins (Z20): by the name they gave it.
+                        match self.browser().and_then(|b| b.profiles().cloned().map(|p| (b.clone(), p))) {
+                            None => Err("Demido's browser has no sets of sign-ins here".to_string()),
+                            Some((browser, profiles)) => {
+                                let named = args.get("name").and_then(Value::as_str).unwrap_or_default().trim().trim_matches(['"', '\'']).to_lowercase();
+                                let all = profiles.list().unwrap_or_default();
+                                match all.iter().find(|p| p.name.to_lowercase() == named || p.id == named) {
+                                    None => Err(format!("there is no set of sign-ins named \"{named}\"; there are: {}", all.iter().map(|p| format!("\"{}\"", p.name)).collect::<Vec<_>>().join(", "))),
+                                    Some(p) => browser.use_profile(&session.id, &p.id).await.map(|()| tools::Done {
+                                        gave: if p.private { "This session's browser uses Private from its next page: none of the person's sign-ins.".into() } else { format!("This session's browser uses the person's sign-ins in \"{}\" from its next page. When a site still asks for a sign-in, tell them, and open it for them with show_page.", p.name) },
+                                        changed: None,
+                                    }),
+                                }
                             }
                         }
                     } else if tools::of_the_browser(&tool) {

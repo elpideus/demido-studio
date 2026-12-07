@@ -81,6 +81,17 @@ def reply_for(body):
         # "search the web for <words>" in the person's message, before any result came back: a search, so that
         # a trial can see a search with a key go through a session. Once a result is in, no tool.
         said = json.dumps(body.get("messages", []))
+        # "use the sign-ins <name>": the person's set of sign-ins (DECISIONS Z20), once, before it was answered.
+        chooser = "use the sign-ins "
+        if chooser in said.lower() and "from its next page" not in said and "no set of sign-ins" not in said:
+            at = said.lower().index(chooser) + len(chooser)
+            return json.dumps({"tool": "use_sign_ins", "args": {"name": said[at:].split("\\n")[0].split('"')[0].split("\\")[0].strip(" .?!")}})
+        # "show me the page <address>": a page opened for the person (Z21), once, before it was answered.
+        shower = "show me the page "
+        if shower in said.lower() and "is open for the person" not in said and "could not be opened" not in said:
+            at = said.lower().index(shower) + len(shower)
+            address = said[at:].split("\\n")[0].split('"')[0].split(" ")[0].strip(" .?!")
+            return json.dumps({"tool": "show_page", "args": {"url": address}})
         # "open the page <address>": the browser (DECISIONS Z), once, before any page came back.
         opener = "open the page "
         if opener in said.lower() and "On the page, what can be pressed" not in said and "could not be opened" not in said:

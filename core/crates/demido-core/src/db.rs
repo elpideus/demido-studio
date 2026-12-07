@@ -457,6 +457,17 @@ const MIGRATIONS: &[&str] = &[
         there TEXT,
         PRIMARY KEY (place_id, path)
      ) STRICT;",
+    // 28: the person's sets of sign-ins in Demido's browser (DECISIONS Z20), each a profile folder; and which a session
+    // uses, when it was chosen for it.
+    "CREATE TABLE browser_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE browser_choices (
+        session_id TEXT PRIMARY KEY,
+        profile TEXT NOT NULL
+     ) STRICT;",
 ];
 
 pub struct Db {

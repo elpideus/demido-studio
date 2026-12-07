@@ -11,6 +11,9 @@ REAL="${DEMIDO_REAL_HOME:-$HOME/.local/share/demido}"
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/demido-providers-XXXXXX")"
 [ -d "$REAL/runtimes" ] && ln -s "$REAL/runtimes" "$SCRATCH/runtimes"
 [ -d "$REAL/models" ] && ln -s "$REAL/models" "$SCRATCH/models"
+# Demido's browser, as downloaded there: its note only, pointing at the copy there. The sets of sign-ins are made in
+# the scratch folder, and go with it.
+if [ -f "$REAL/programs/browser/browser.json" ]; then mkdir -p "$SCRATCH/programs/browser" && cp "$REAL/programs/browser/browser.json" "$SCRATCH/programs/browser/"; fi
 python3 -I "$REPO/core/dev/providers-stand-in.py" 8455 > "$SCRATCH/stand-in.log" 2>&1 &
 STAND=$!
 export DEMIDO_HOME="$SCRATCH" DEMIDO_VAULT=file DEMIDO_DEV_PROVIDERS=http://127.0.0.1:8455

@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Copy, Download, ExternalLink, Globe, Maximize2, MessageSquarePlus, Minimize2, MousePointer2, Pencil, Plus, RotateCw, Square, SquareDashedMousePointer, Trash2, Type, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/store'
+import { isPerson, liveOf, nameOf, readProfiles, sessionProfile, useBrowser, useProfileIn } from '@/data/browser'
 import { Button, ContextMenu, Glyph, Icon, Tip, cx } from '@/ui'
 import { useInsert } from './draft'
 
@@ -52,7 +53,23 @@ const TOOLS: { tool: Tool; icon: typeof Pencil; label: string }[] = [
   { tool: 'note', icon: Type, label: 'A note' },
 ]
 
-export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume }: { session: string; wide: boolean; onWide: () => void; onClose: () => void; leaving?: boolean; resume?: string }) {
+/** A place of Demido's browser, live: a session's tabs (`session` its id), or the person's own (`person:` and a set of
+    sign-ins, DECISIONS Z21). `bare`: in the Browser window, which lists the tabs itself. */
+export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, bare }: { session: string; wide: boolean; onWide: () => void; onClose: () => void; leaving?: boolean; resume?: string; bare?: boolean }) {
+  const own = isPerson(session)
+  const profiles = useBrowser((s) => s.profiles)
+  const [profile, setProfile] = useState<string | null>(own ? session.slice(7) : null)
+  useEffect(() => { if (!profiles) void readProfiles() }, [profiles])
+  useEffect(() => { if (!own) sessionProfile(session).then((p) => setProfile(p.profile), () => {}) }, [session, own])
+  const changeProfile = async (to: string) => {
+    try {
+      const got = await useProfileIn(session, to)
+      setProfile(got.profile)
+      toast(to === 'private' ? 'This session\'s browser is Private now: nothing of yours in it.' : `This session's browser uses your sign-ins in ${nameOf(profiles, to)} now.`, undefined, 'task-done')
+    } catch (e) {
+      toast(`Not changed. ${(e as Error).message}`, undefined, 'task-failed')
+    }
+  }
   const socket = useRef<WebSocket | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const view = useRef<HTMLDivElement>(null)
@@ -93,7 +110,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume }:
   useEffect(() => {
     setState('connecting')
     setProblem(null)
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/sessions/${encodeURIComponent(session)}/browser/live`)
+    const ws = new WebSocket(liveOf(session))
     socket.current = ws
     ws.onopen = () => { setState('open'); sizeNow() }
     ws.onclose = () => setState((s) => (s === 'none' ? 'none' : 'closed'))
@@ -233,8 +250,8 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume }:
   useEffect(() => { if (state === 'none') coreGet<{ offered: boolean }>('/browser').then((s) => setOffered(s.offered), () => {}) }, [state])
 
   return (
-    <aside className="panel lb" aria-label="Browser" data-leaving={leaving ? '' : undefined}>
-      <header className="lb__tabs">
+    <aside className="panel lb" aria-label="Browser" data-leaving={leaving ? '' : undefined} data-bare={bare ? '' : undefined}>
+      {!bare && <header className="lb__tabs">
         <div className="lb__tablist" role="tablist" aria-label="Tabs">
           {tabs.map((t) => (
             <ContextMenu key={t.id} items={[
@@ -261,7 +278,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume }:
         </div>
         <Tip label={wide ? 'Beside the conversation' : 'Whole view'}><Button size="sm" variant="ghost" iconOnly aria-label={wide ? 'Beside the conversation' : 'Whole view'} onClick={onWide}><Icon icon={wide ? Minimize2 : Maximize2} size="sm" /></Button></Tip>
         <Tip label="Close"><Button size="sm" variant="ghost" iconOnly aria-label="Close" onClick={onClose}><Icon icon={X} size="sm" /></Button></Tip>
-      </header>
+      </header>}
       <div className="lb__bar">
         <Tip label="Back"><Button size="sm" variant="ghost" iconOnly aria-label="Back" onClick={() => send({ type: 'back' })}><Icon icon={ArrowLeft} size="sm" /></Button></Tip>
         <Tip label="Forward"><Button size="sm" variant="ghost" iconOnly aria-label="Forward" onClick={() => send({ type: 'forward' })}><Icon icon={ArrowRight} size="sm" /></Button></Tip>
@@ -272,8 +289,16 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume }:
             onKeyDown={(e) => { if (e.key === 'Escape') { setEditing(false); e.currentTarget.blur() } }} />
         </form>
         {tab && !blank(tab.address) && <Tip label="In your own browser"><a className="d-button d-button--ghost d-button--sm d-button--icon" aria-label="In your own browser" href={tab.address} target="_blank" rel="noopener noreferrer"><Icon icon={ExternalLink} size="sm" /></a></Tip>}
+        {/* Which set of sign-ins it is in (DECISIONS Z20): a session's is chosen here. */}
+        {profile && (own
+          ? <span className="lb__profile" title="Your own tabs, in this set of sign-ins">{nameOf(profiles, profile)}</span>
+          : <Tip label="The sign-ins this session's browser uses"><select className="lb__profile lb__profile--choose" aria-label="Sign-ins this session's browser uses" value={profile} onChange={(e) => void changeProfile(e.target.value)}>
+              {(profiles ?? [{ id: profile, name: nameOf(profiles, profile), private: profile === 'private', size: 0, created_at: 0 }]).map((p) => <option key={p.id} value={p.id}>{p.private ? 'Private: nothing of yours' : `Signed in as in ${p.name}`}</option>)}
+            </select></Tip>)}
       </div>
-      {password && <p className="lb__note">What you sign in to here, the model can use in this session.</p>}
+      {password && <p className="lb__note">{profile === 'private'
+        ? 'What you sign in to here, the model can use in this session; nothing is kept once its browser closes.'
+        : `What you sign in to here is kept in ${nameOf(profiles, profile ?? 'mine')}, and every session that uses it can act as you there.`}</p>}
       <div className="lb__view" ref={view} tabIndex={0} data-tool={tool} style={tool === 'browse' && state === 'open' ? { cursor: pageCursor } : undefined}
         onMouseDown={down} onMouseMove={move} onMouseUp={(e) => void up(e)} onMouseLeave={() => setHover(null)}
         onWheel={(e) => { if (tool === 'browse') mouse('mouseWheel', e, { deltaX: e.deltaX, deltaY: e.deltaY, button: 'none' }) }}
@@ -314,7 +339,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume }:
         )}
         {state === 'open' && tab && blank(tab.address) && !editing && <div className="lb__blank"><Icon icon={Globe} size="xl" /><p>Type an address above.</p></div>}
       </div>
-      {state === 'open' && (
+      {state === 'open' && !own && (
         <div className="lb__tools" role="toolbar" aria-label="Marks">
           {TOOLS.map((t) => (
             <Tip key={t.tool} label={t.label}><button type="button" className={cx('lb__tool', tool === t.tool && 'is-on')} aria-pressed={tool === t.tool} aria-label={t.label} onClick={() => { setTool(t.tool); setHover(null); setNoting(null) }}><Icon icon={t.icon} size="sm" /></button></Tip>
