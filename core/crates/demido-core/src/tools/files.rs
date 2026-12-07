@@ -285,7 +285,13 @@ pub fn write(folder: &Path, named: &str, content: &str, seen: &[String]) -> Resu
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("the folder for \"{named}\" cannot be made: {e}"))?;
     }
-    fs::write(&path, content).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
+    // A file rewritten whole keeps its byte-order mark and its Windows line breaks: the model was shown it without
+    // either, and writes it back the same way.
+    let content = match before.as_deref().and_then(|b| std::str::from_utf8(b).ok()) {
+        Some(old) => kept_as(old, content),
+        None => content.to_string(),
+    };
+    fs::write(&path, &content).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
     let name = shown(folder, &path);
     let said = match &before {
         Some(old) => format!("Replaced all of {name}. It was {}, and is now {}.", sized(old.len() as u64), sized(content.len() as u64)),
@@ -327,12 +333,15 @@ pub fn add(folder: &Path, named: &str, text: &str) -> Result<(String, Changed), 
         Err(_) => None,
     };
     let mut after = before.clone().unwrap_or_default();
+    // In the file's own line breaks: a file with Windows ones goes on with them.
+    let held = Matched::of(&after);
+    let line_break = held.line_break_at(held.file.len());
     if !after.is_empty() && !after.ends_with('\n') {
-        after.push('\n');
+        after.push_str(line_break);
     }
-    after.push_str(text);
+    after.push_str(&unix_breaks(text).replace('\n', line_break));
     if !after.ends_with('\n') {
-        after.push('\n');
+        after.push_str(line_break);
     }
     if after.len() > LARGEST_WRITTEN {
         return Err(format!("the file would be {}. A file written here can be {} at most", sized(after.len() as u64), sized(LARGEST_WRITTEN as u64)));
@@ -350,26 +359,191 @@ pub fn add(folder: &Path, named: &str, text: &str) -> Result<(String, Changed), 
     Ok((said, Changed { path: name, before: before.map(String::into_bytes) }))
 }
 
-/// Changes one part of a file: the exact text to find, which must be there once, and what goes in its place.
+/// The byte-order mark some editors on Windows put at the start of a text file.
+const BOM: char = '\u{FEFF}';
+
+/// A file's text as the tools match it (research note 42, from pi's edit tool): without a byte-order mark, every
+/// Windows line break (`\r\n`) as `\n`, which is how `read_file` shows it; and where each byte of that view is in
+/// the file, so that a change made to the view is made to the file with every other byte as it was.
+struct Matched {
+    bom: bool,
+    /// The file without its byte-order mark.
+    file: String,
+    /// The view the tools match against.
+    view: String,
+    /// `at[i]`: where byte `i` of the view is in `file`; one more entry, for the end.
+    at: Vec<usize>,
+}
+
+impl Matched {
+    fn of(text: &str) -> Matched {
+        let (bom, file) = match text.strip_prefix(BOM) {
+            Some(rest) => (true, rest.to_string()),
+            None => (false, text.to_string()),
+        };
+        let bytes = file.as_bytes();
+        let (mut view, mut at) = (Vec::with_capacity(bytes.len()), Vec::with_capacity(bytes.len() + 1));
+        let mut i = 0;
+        while i < bytes.len() {
+            // The `\n` of a `\r\n` stands for both, so a change that takes the line break takes all of it.
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                view.push(b'\n');
+                at.push(i);
+                i += 2;
+            } else {
+                view.push(bytes[i]);
+                at.push(i);
+                i += 1;
+            }
+        }
+        at.push(bytes.len());
+        // Only an ASCII byte pair was taken out, so the view is still UTF-8.
+        let view = String::from_utf8(view).unwrap_or_default();
+        Matched { bom, file, view, at }
+    }
+
+    /// The line break the file uses where `place` is: that of its line, or of the line before for a last line with
+    /// none; `\n` in a file without any.
+    fn line_break_at(&self, place: usize) -> &'static str {
+        let bytes = self.file.as_bytes();
+        let ending = bytes[place.min(bytes.len())..].iter().position(|&b| b == b'\n').map(|p| place + p).or_else(|| bytes[..place.min(bytes.len())].iter().rposition(|&b| b == b'\n'));
+        match ending {
+            Some(n) if n > 0 && bytes[n - 1] == b'\r' => "\r\n",
+            _ => "\n",
+        }
+    }
+
+    /// The file with the view's bytes `from..to` replaced by `with`, whose line breaks become the file's own there.
+    fn replaced(&self, from: usize, to: usize, with: &str) -> String {
+        let (start, end) = (self.at[from], self.at[to]);
+        let with = match self.line_break_at(start) {
+            "\r\n" => with.replace('\n', "\r\n"),
+            _ => with.to_string(),
+        };
+        let mut out = String::with_capacity(self.file.len() + with.len() + 3);
+        if self.bom {
+            out.push(BOM);
+        }
+        out.push_str(&self.file[..start]);
+        out.push_str(&with);
+        out.push_str(&self.file[end..]);
+        out
+    }
+
+    /// The line of the view that byte `place` is on, from 1.
+    fn line_of(&self, place: usize) -> usize {
+        self.view[..place].matches('\n').count() + 1
+    }
+}
+
+/// New text for a file that held `old`, with `old`'s byte-order mark and line breaks.
+fn kept_as(old: &str, new: &str) -> String {
+    let was = Matched::of(old);
+    let mut out = if was.line_break_at(was.file.len()) == "\r\n" { unix_breaks(new).replace('\n', "\r\n") } else { new.to_string() };
+    if was.bom && !out.starts_with(BOM) {
+        out.insert(0, BOM);
+    }
+    out
+}
+
+/// Text written by a model, with Windows line breaks as `\n`, as the view of a file has them.
+fn unix_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// The same character, plain, as a model writes it: curly quotes, Unicode dashes and Unicode spaces made ASCII.
+fn loosened(c: char) -> char {
+    match c {
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        '\u{00A0}' | '\u{2002}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => ' ',
+        c => c,
+    }
+}
+
+/// Text as the second try matches it: no spaces at the ends of its lines, and each character `loosened`. With it,
+/// for each byte, the byte range in `text` of the character it came from.
+fn loose(text: &str) -> (String, Vec<(usize, usize)>) {
+    let (mut out, mut from) = (String::with_capacity(text.len()), Vec::with_capacity(text.len()));
+    let mut start = 0;
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (n, line) in lines.iter().enumerate() {
+        for (i, c) in line.trim_end().char_indices() {
+            let plain = loosened(c);
+            for _ in 0..plain.len_utf8() {
+                from.push((start + i, start + i + c.len_utf8()));
+            }
+            out.push(plain);
+        }
+        if n + 1 < lines.len() {
+            from.push((start + line.len(), start + line.len() + 1));
+            out.push('\n');
+        }
+        start += line.len() + 1;
+    }
+    (out, from)
+}
+
+/// Where `find` is in `view` once both are `loose`, as a byte range of `view`, when it is there exactly once; or how
+/// many times it is there.
+fn loosely(view: &str, find: &str) -> Result<(usize, usize), usize> {
+    let (haystack, from) = loose(view);
+    let (needle, _) = loose(find);
+    if needle.is_empty() {
+        return Err(0);
+    }
+    let found: Vec<usize> = haystack.match_indices(&needle).map(|(at, _)| at).collect();
+    match found.as_slice() {
+        [at] => Ok((from[*at].0, from[at + needle.len() - 1].1)),
+        many => Err(many.len()),
+    }
+}
+
+/// Changes one part of a file: the text to find, which must be there once, and what goes in its place.
+///
+/// The text is first looked for as it was given, with Windows line breaks read as `\n` (as `read_file` shows
+/// them). When it is not there, it is looked for again with the spaces at the ends of lines, curly quotes and
+/// Unicode dashes and spaces set aside, the slips models make in copying text (pi's edit tool, research note
+/// 42), and used only if it is then there once. The file keeps its byte-order mark and its line breaks, the new
+/// text's among them; everything outside the change stays byte for byte.
 pub fn edit(folder: &Path, named: &str, find: &str, replace: &str) -> Result<(String, Changed), String> {
     let path = inside(folder, named)?;
     let text = text_of(&path, named)?;
-    let times = text.matches(find).count();
-    if times == 0 {
-        // Often only the spaces at the ends differ. Say what would have matched.
-        let hint = if text.contains(find.trim()) && find.trim() != find { " The same text without the spaces around it is there" } else { "" };
-        return Err(format!("the text to find is not in {named}. It must match exactly, with its spaces and line breaks.{hint}"));
+    if find.is_empty() {
+        return Err("the text to find is empty. Give the exact text that is to change".into());
     }
-    if times > 1 {
-        return Err(format!("the text to find is in {named} {times} times. Give more of what is around it, so that it is there once"));
-    }
-    let after = text.replacen(find, replace, 1);
+    let file = Matched::of(&text);
+    let (find, replace) = (unix_breaks(find), unix_breaks(replace));
+    let exact: Vec<usize> = file.view.match_indices(&find).map(|(at, _)| at).collect();
+    let (from, to, loosely_found) = match exact.as_slice() {
+        [at] => (*at, at + find.len(), false),
+        [] => match loosely(&file.view, &find) {
+            Ok((from, to)) => (from, to, true),
+            Err(times) if times > 1 => {
+                return Err(format!(
+                    "the text to find is in {named} {times} times, once spaces at line ends, quotes and dashes are set aside. Give more of what is around it, so that it is there once"
+                ));
+            }
+            Err(_) => {
+                // Often only the spaces around differ. Say what would have matched.
+                let hint = if file.view.contains(find.trim()) && find.trim() != find { " The same text without the spaces around it is there" } else { "" };
+                return Err(format!("the text to find is not in {named}. It must match exactly, with its spaces and line breaks.{hint}"));
+            }
+        },
+        many => return Err(format!("the text to find is in {named} {} times. Give more of what is around it, so that it is there once", many.len())),
+    };
+    let after = file.replaced(from, to, &replace);
     if after.len() > LARGEST_WRITTEN {
         return Err(format!("the file would be {}. A file written here can be {} at most", sized(after.len() as u64), sized(LARGEST_WRITTEN as u64)));
     }
     fs::write(&path, &after).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
     let name = shown(folder, &path);
-    Ok((format!("Changed {name} in one place."), Changed { path: name, before: Some(text.into_bytes()) }))
+    let mut said = format!("Changed {name} in one place, at line {}.", file.line_of(from));
+    if loosely_found {
+        said.push_str(" The text was there once its spaces at line ends, quotes and dashes were set aside.");
+    }
+    Ok((said, Changed { path: name, before: Some(text.into_bytes()) }))
 }
 
 /// Puts a file back as it was before a change: its old contents, or gone if it did not exist.
@@ -489,6 +663,43 @@ mod tests {
     }
 
     #[test]
+    fn a_change_keeps_the_files_line_breaks_and_mark_and_forgives_what_models_slip_on() {
+        let dir = folder("loose");
+        // Windows line breaks: the model was shown the file with `\n`, and its text to find has `\n` too. The
+        // change is made, its own line breaks are the file's, and every other byte stays.
+        fs::write(dir.join("win.txt"), "\u{FEFF}first line\r\nsecond line\r\nthird line\r\n").unwrap();
+        let (said, _) = edit(&dir, "win.txt", "second line\nthird", "2nd line\nand a new one\nthird").unwrap();
+        assert_eq!(said, "Changed win.txt in one place, at line 2.");
+        assert_eq!(fs::read_to_string(dir.join("win.txt")).unwrap(), "\u{FEFF}first line\r\n2nd line\r\nand a new one\r\nthird line\r\n");
+        // A text to find that ends on a line break takes all of it: nothing of the \r is left behind.
+        edit(&dir, "win.txt", "and a new one\n", "").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("win.txt")).unwrap(), "\u{FEFF}first line\r\n2nd line\r\nthird line\r\n");
+        // Added to and written whole, it keeps them too.
+        add(&dir, "win.txt", "fourth\nfifth").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("win.txt")).unwrap(), "\u{FEFF}first line\r\n2nd line\r\nthird line\r\nfourth\r\nfifth\r\n");
+        write(&dir, "win.txt", "only\nthis\n", &["win.txt".into()]).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("win.txt")).unwrap(), "\u{FEFF}only\r\nthis\r\n");
+
+        // What a model writes plain, and the file has curly, or with spaces at a line's end: found on the second
+        // try, used because it is there once, and said to be. The curly quotes elsewhere are not touched.
+        fs::write(dir.join("notes.md"), "He said \u{201C}soon\u{201D}.   \nThe 2020\u{2013}2026 plan \u{2014} it\u{2019}s done.\nShe said \u{201C}later\u{201D}.\n").unwrap();
+        let (said, _) = edit(&dir, "notes.md", "The 2020-2026 plan - it's done.", "The plan is done.").unwrap();
+        assert_eq!(said, "Changed notes.md in one place, at line 2. The text was there once its spaces at line ends, quotes and dashes were set aside.");
+        assert_eq!(fs::read_to_string(dir.join("notes.md")).unwrap(), "He said \u{201C}soon\u{201D}.   \nThe plan is done.\nShe said \u{201C}later\u{201D}.\n");
+        edit(&dir, "notes.md", "He said \"soon\".\nThe plan", "He said \"now\".\nThe plan").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("notes.md")).unwrap(), "He said \"now\".\nThe plan is done.\nShe said \u{201C}later\u{201D}.\n");
+        // There more than once on the second try: refused, and nothing changed.
+        fs::write(dir.join("twice.md"), "it\u{2019}s one\nit\u{2019}s two\n").unwrap();
+        assert!(edit(&dir, "twice.md", "it's", "it is").unwrap_err().contains("2 times, once spaces at line ends"));
+        assert_eq!(fs::read_to_string(dir.join("twice.md")).unwrap(), "it\u{2019}s one\nit\u{2019}s two\n");
+        // An exact match comes first: a file with both the plain and the curly text changes the plain one.
+        fs::write(dir.join("both.md"), "it\u{2019}s\nit's\n").unwrap();
+        edit(&dir, "both.md", "it's", "it is").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("both.md")).unwrap(), "it\u{2019}s\nit is\n");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn a_file_is_written_and_changed_and_what_was_there_is_kept() {
         let dir = folder("write");
         let (said, made) = write(&dir, "notes/new/idea.md", "A shop for stamps.\n", &[]).unwrap();
@@ -505,10 +716,11 @@ mod tests {
         assert!(write(&dir, "blank.txt", "x", &[]).is_ok(), "an empty file has nothing to lose");
 
         let (said, changed) = edit(&dir, "notes/plan.md", "Friday", "Monday").unwrap();
-        assert_eq!(said, "Changed notes/plan.md in one place.");
+        assert_eq!(said, "Changed notes/plan.md in one place, at line 3.");
         assert_eq!(fs::read_to_string(dir.join("notes/plan.md")).unwrap(), "# Plan\n\nShip on Monday.\n");
         assert!(edit(&dir, "notes/plan.md", "Tuesday", "x").unwrap_err().contains("is not in notes/plan.md"));
-        assert!(edit(&dir, "notes/plan.md", " Monday. ", "x").unwrap_err().ends_with("The same text without the spaces around it is there"));
+        assert!(edit(&dir, "notes/plan.md", "  Ship", "x").unwrap_err().ends_with("The same text without the spaces around it is there"));
+        assert!(edit(&dir, "notes/plan.md", "", "x").unwrap_err().contains("is empty"));
         fs::write(dir.join("twice.txt"), "one two one").unwrap();
         assert!(edit(&dir, "twice.txt", "one", "three").unwrap_err().contains("2 times"));
         assert_eq!(fs::read_to_string(dir.join("twice.txt")).unwrap(), "one two one", "nothing is changed when the change is refused");
