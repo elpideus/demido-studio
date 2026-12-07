@@ -206,6 +206,7 @@ pub fn check(v: &Value) -> Result<Value> {
         "tokens": tokens(v)?,
         "layout": layout(v)?,
         "css": css,
+        "wallpaper": crate::wallpaper::for_theme(v.get("wallpaper"))?,
     }))
 }
 

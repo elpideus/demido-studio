@@ -6,6 +6,7 @@ import { setSetting, useSetting, useStore } from '@/data/store'
 import { Button, Icon, NotBuilt, Page, Segmented, Select, SettingRow, Slider, Switch, Empty, Brief } from '@/ui'
 import type { SettingDef, SettingsSection } from './schema'
 import { ThemePicker } from './look'
+import { WallpaperPicker } from './wallpaper'
 import { readPlaces, usePlaces } from '@/data/places'
 import { readProfiles, useBrowser, watchBrowser } from '@/data/browser'
 
@@ -142,7 +143,7 @@ function Row({ def, preview }: { def: SettingDef; preview: boolean }) {
 
 // ───────────── settings the core declares: drawn from the core's own description ─────────────
 /** Controls with a shape of their own, by setting id. Everything else is drawn from the setting's kind. */
-const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile }
+const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile, 'appearance.wallpaper': WallpaperPicker }
 
 /** Which vault models keep notes in (DECISIONS I11): one of the vaults, or none. */
 function NotesVault() {
@@ -164,7 +165,7 @@ function BrowserProfile() {
   return <Select label="Sign-ins for new sessions" value={chosen} onChange={(v) => setSetting('browser.profile', v)} options={options} />
 }
 /** Controls that take the row's whole width, under its words. */
-const FULL = new Set(['appearance.look'])
+const FULL = new Set(['appearance.look', 'appearance.wallpaper'])
 /** What the system's accent is, said under the Accent setting: Automatic follows it. */
 function SystemAccentNote() {
   const seen = useStore((s) => s.systemAccent)

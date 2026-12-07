@@ -207,7 +207,7 @@ pub fn why(level: Level, reach: Reach, around: Around, no_sandbox_because: Optio
         (Level::Autonomous, Reach::SignIns) => "This session has read from the internet, and a page can tell a model to use your accounts. So your sign-ins are asked for even at Autonomous. What you signed in to there, the model can then do as you.".into(),
         (_, Reach::SignIns) => "What you signed in to there, the model can then do as you in this session's browser: read your pages, press, and type its own words. It never types a password.".into(),
         (_, Reach::Changes) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to a file is asked for. It can be undone afterwards.".into(),
-        (_, Reach::Looks) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to how Demido looks is asked for. Choosing another theme in Settings undoes it.".into(),
+        (_, Reach::Looks) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to how Demido looks is asked for. Choosing another theme or wallpaper in Settings undoes it.".into(),
         _ => "This could do something that cannot be undone.".into(),
     }
 }
@@ -284,6 +284,7 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         "read_note" => format!("Read your note {}", text("note")),
         "write_note" => format!("Write your note {} ({} characters)", text("note"), text("text").chars().count()),
         "add_to_note" => format!("Add to the end of your note {}: \"{}\"", text("note"), short(text("text"))),
+        "set_wallpaper" => format!("Change Demido's wallpaper to {}", short(text("wallpaper"))),
         "install_theme" => format!(
             "Add the theme \"{}\" and use it{}, from {}",
             short(text("name")),

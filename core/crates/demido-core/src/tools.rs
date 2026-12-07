@@ -74,6 +74,7 @@ pub const USE_SIGN_INS: &str = "use_sign_ins";
 pub const READ_OUTPUT: &str = "read_output";
 /// Adds a theme to Demido and uses it (DECISIONS I7). Run by `chat`, which looks at it first.
 pub const INSTALL_THEME: &str = "install_theme";
+pub const SET_WALLPAPER: &str = "set_wallpaper";
 /// The person's notes, as a model's memory (DECISIONS I11): the vault the setting names. Run by `chat`.
 pub const SEARCH_NOTES: &str = "search_notes";
 pub const READ_NOTE: &str = "read_note";
@@ -311,6 +312,12 @@ const TOOLS: &[Tool] = &[
         name: INSTALL_THEME,
         does: "Adds a theme to Demido and uses it: Demido's colours and the shape of its desktop. Say where it is in from: a theme file in the folder (its path), its web address, message when the person pasted it, or write to write one yourself next. Demido looks at it first for what it could hide or disguise; set audit to no only if the person said not to.",
         args: &[arg("from", Kind::Text), maybe("audit", Kind::Text), maybe_later("theme")],
+        reach: Reach::Looks,
+    },
+    Tool {
+        name: SET_WALLPAPER,
+        does: "Changes the wallpaper behind Demido's windows: \"system\" (this computer's own), one of Demido's own by name (Dune, Aurora, Tide, Ember, Moss, Dusk, Glacier, Orchid, Ink, Lagoon, Copper, Bloom), a gradient by name (Sunrise, Ocean, Twilight, Forest…) or as an angle and colours, a colour (#rrggbb), a picture (its web address, or its path in the folder), or \"none\". The person can undo it with one press.",
+        args: &[arg("wallpaper", Kind::Text)],
         reach: Reach::Looks,
     },
     Tool { name: PLAN, does: "For work that needs several steps: write the steps as a list first.", args: &[arg("steps", Kind::List)], reach: Reach::Nothing },
@@ -999,7 +1006,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

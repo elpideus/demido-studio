@@ -5,11 +5,12 @@
    or into a session; Ctrl (or Alt) copies. Files dragged in from the computer are put where they are dropped. */
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { ArrowUp, BookOpen, ChevronRight, Copy, FilePlus, Folder, FolderInput, FolderPlus, Gift, HardDrive, Home, MessageSquare, Network, PenLine, RefreshCw, Upload, X } from 'lucide-react'
+import { ArrowUp, BookOpen, ChevronRight, Copy, FilePlus, Folder, FolderInput, FolderPlus, Gift, HardDrive, Home, MessageSquare, Network, PenLine, RefreshCw, Upload, Wallpaper, X } from 'lucide-react'
 import { useFilesFocus } from '@/data/artifacts'
 import { CoreProblem, isUnder, listFolder, newFile, useFolderTicks, watchFolders, type FolderEntry, type Listing } from '@/data/session-files'
 import { addPlace, DRAGGED, forgetPlace, importVault, keepInStep, moveTo, newFolder, newVault, readPlaces, renamePlace, stepNow, upload, usePlaces, watchPlaces, whereOf, type Dragged, type Place } from '@/data/places'
-import { toast } from '@/data/store'
+import { setSetting, toast } from '@/data/store'
+import { pictureFromPlace, readWallpapers, SETTING } from '@/data/wallpaper'
 import { Button, ContextMenu, Dialog, Glyph, Icon, Signal, Tip, Toggle, type MenuEntry } from '@/ui'
 import { ArtifactList, ArtifactView, useArtifacts } from './artifact'
 import { DeletedFiles, ICON, NameIt, size, useEntryMenu, Viewer } from './real'
@@ -273,6 +274,10 @@ function FolderView({ place, where, path, hidden, onGo, onOpen }: { place: Place
   const itemsOf = (e: FolderEntry): MenuEntry[] => {
     const base = menu.items(e, () => onGo(e.path), false).map((m, i) => (i === 0 && e.kind === 'folder' && m.kind !== 'sep' && m.kind !== 'label' ? { ...m, label: 'Open' } : m))
     const note = place.kind === 'vault' && e.kind === 'file' && e.name.toLowerCase().endsWith('.md')
+    // A picture can be the wallpaper (DECISIONS I12): copied, so that it stays when the file moves.
+    if (e.kind === 'file' && /\.(jpe?g|png|webp|avif|gif|bmp)$/i.test(e.name)) {
+      base.splice(1, 0, { label: 'Use as the wallpaper', lead: <Icon icon={Wallpaper} size="sm" />, onSelect: () => void pictureFromPlace(place.id, e.path).then((p) => { setSetting(SETTING, `picture:${p.id}`); void readWallpapers(); toast(`${e.name} is the wallpaper now.`, undefined, 'task-done') }, (err: Error) => toast(`Not the wallpaper. ${err.message}`, undefined, 'task-failed')) })
+    }
     return note ? [{ label: 'Open in the Vault', lead: <Icon icon={Network} size="sm" />, onSelect: () => navigate(`/vault/${encodeURIComponent(place.id)}/${e.path.split('/').map(encodeURIComponent).join('/')}`) }, ...base] : base
   }
   const entries = listing?.entries ?? []

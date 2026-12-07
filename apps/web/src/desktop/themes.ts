@@ -27,6 +27,8 @@ export interface Theme {
   css?: string | null
   css_allowed?: boolean
   has_css?: boolean
+  /** The wallpaper it names (DECISIONS I12), as the setting writes one; the person's own choice wins. */
+  wallpaper?: string | null
 }
 export interface ThemeSummary { id: string; name: string; author: string; description: string; has_css: boolean; css_allowed: boolean }
 

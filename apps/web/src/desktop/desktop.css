@@ -23,6 +23,8 @@
   :root[data-dock='top'] .desk { grid-template-areas: 'dock' 'area'; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   :root[data-shadow='none'] .desk { --desk-lift: 0 0 0 transparent; --desk-lift-front: 0 0 0 transparent; }
   :root[data-shadow='deep'] .desk { --desk-lift: 0 1rem 3rem rgb(0 0 0 / 0.4); --desk-lift-front: 0 1.5rem 4rem rgb(0 0 0 / 0.55); }
+  /* The wallpaper (DECISIONS I12) is under the dock and every window, over the ground. */
+  .desk__wallpaper { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
   /* The windows stack among themselves; the dock stays above all of them. */
   .desk__area {
     grid-area: area;

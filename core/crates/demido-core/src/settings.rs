@@ -150,6 +150,35 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         ),
         def("appearance.accentCustom", "Custom accent colour", "The colour used when Accent colour is set to Custom.", None, Kind::Colour, json!("#68efaf"), true),
         def(
+            crate::wallpaper::SETTING,
+            "Wallpaper",
+            "What is behind the desktop's windows: this computer's own, one of Demido's own, a gradient, a colour, or a picture of yours.",
+            Some(
+                "Default As the theme says (Demido's ground, for Demido's own themes). Demido's own wallpapers are drawn by Demido, each with a dark and a light form. The system's is read from the computer Demido runs on, and follows it when it changes. A model may change it when you ask; the notice that says so has Undo. Shown on the desktop of windows, not with the rail.",
+            ),
+            Kind::Text { secret: false, code: false },
+            json!("theme"),
+            true,
+        ),
+        def(
+            "appearance.wallpaperFit",
+            "How a picture fits",
+            "How a picture used as the wallpaper fills the desktop.",
+            None,
+            choices(&[("fill", "Fill"), ("fit", "Fit"), ("center", "Centre"), ("tile", "Tile")]),
+            json!("fill"),
+            true,
+        ),
+        def(
+            "appearance.wallpaperDim",
+            "Dim the wallpaper",
+            "Veils the wallpaper in the desktop's own colour, so the windows stand out from it.",
+            Some("Default 0% · Range 0 to 80%."),
+            Kind::Slider { min: 0.0, max: 80.0, step: 5.0, unit: "%".into() },
+            json!(0),
+            true,
+        ),
+        def(
             "appearance.textSize",
             "Text size",
             "Scales the whole interface, not only the text.",
@@ -588,7 +617,8 @@ fn valid(def: &Def, v: &Value) -> bool {
         Kind::Switch => v.is_boolean(),
         Kind::Select { options } => v.as_str().is_some_and(|s| options.iter().any(|o| o.value == s)),
         Kind::Slider { min, max, .. } => v.as_f64().is_some_and(|n| n >= *min && n <= *max),
-        Kind::Text { .. } => v.is_string(),
+        // The wallpaper is one of the forms it is written in (`wallpaper::is_wallpaper`).
+        Kind::Text { .. } => v.as_str().is_some_and(|s| def.id != crate::wallpaper::SETTING || crate::wallpaper::is_wallpaper(s)),
         Kind::Colour => v.as_str().is_some_and(is_colour),
     }
 }

@@ -81,6 +81,11 @@ def reply_for(body):
         # "search the web for <words>" in the person's message, before any result came back: a search, so that
         # a trial can see a search with a key go through a session. Once a result is in, no tool.
         said = json.dumps(body.get("messages", []))
+        # "set the wallpaper to <what>": the wallpaper (DECISIONS I12), once, before it was answered.
+        setter = "set the wallpaper to "
+        if setter in said.lower() and "The wallpaper is now" not in said and "is not a wallpaper Demido knows" not in said:
+            at = said.lower().index(setter) + len(setter)
+            return json.dumps({"tool": "set_wallpaper", "args": {"wallpaper": said[at:].split("\\n")[0].split('"')[0].split("\\")[0].strip(" .?!")}})
         # "use the sign-ins <name>": the person's set of sign-ins (DECISIONS Z20), once, before it was answered.
         chooser = "use the sign-ins "
         if chooser in said.lower() and "from its next page" not in said and "no set of sign-ins" not in said:

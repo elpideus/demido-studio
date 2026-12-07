@@ -16,6 +16,8 @@ import { Button, ContextMenu, Icon, LayerContext, RailSide, Signal, Tip, Tooltip
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { appOf, arrange, close, focus, fresh, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
 import { awayFromDock, looked, themeInto, useLook } from './themes'
+import { useSetting } from '@/data/store'
+import { drawn, SETTING, wallpaperStyle, useWallpapers, watchWallpapers } from '@/data/wallpaper'
 import './desktop.css'
 
 const featureOf = (id: string) => allFeatures().find((f) => f.id === id)
@@ -602,6 +604,23 @@ function useKeys() {
   }, [core.state])
 }
 
+/** What is behind the windows (DECISIONS I12): the setting's wallpaper, or the theme's, veiled as much as asked. */
+function Wallpaper() {
+  const value = useSetting<string>(SETTING, 'theme')
+  const fit = useSetting<string>('appearance.wallpaperFit', 'fill')
+  const dim = useSetting<number>('appearance.wallpaperDim', 0)
+  const all = useWallpapers((s) => s.all)
+  const themes = useLook((s) => s.theme.wallpaper)
+  useEffect(() => watchWallpapers(), [])
+  const d = drawn(value, all, fit, themes)
+  return (
+    <div className="desk__wallpaper wp" data-grain={d.grain ? '' : undefined} aria-hidden="true">
+      <div className="wp__paint" style={wallpaperStyle(d)} />
+      {dim > 0 && <div className="wp__veil" style={{ opacity: dim / 100 }} />}
+    </div>
+  )
+}
+
 export function Desktop() {
   useAppManners()
   const area = useRef<HTMLElement>(null)
@@ -636,6 +655,7 @@ export function Desktop() {
   return (
     <TooltipProvider delay={500} closeDelay={0}>
       <div className="desk">
+        <Wallpaper />
         <Bridge><Dock /></Bridge>
         <main className="desk__area" ref={area} aria-label="Desktop">
           {core.state === 'locked' && (

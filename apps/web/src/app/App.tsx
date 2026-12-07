@@ -1,4 +1,5 @@
 import { Component, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { heedModels } from '@/data/wallpaper'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { newSession } from '@/data/real-sessions'
 import { firstModel } from '@/features/sessions/real'
@@ -27,6 +28,8 @@ export function useAppManners(doc: Document = document) {
   }, [doc])
   // If a core is behind these pages, its settings become the real ones.
   useEffect(() => void startCore(), [])
+  // A wallpaper a model chose is told, with Undo (DECISIONS I12).
+  useEffect(() => heedModels(), [])
 }
 
 export function App() {

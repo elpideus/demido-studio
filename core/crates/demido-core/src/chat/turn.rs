@@ -939,6 +939,21 @@ impl Chat {
                     } else if tools::of_the_notes(&tool) {
                         // The person's notes, in the vault that is the models' (I11).
                         self.note_tool(&tool, args.as_object().expect("made as one"), steps)
+                    } else if tool == tools::SET_WALLPAPER {
+                        // The wallpaper (I12): set at once, and the person told, with Undo.
+                        let so_far = self.so_far(session, steps)?;
+                        let given: Vec<String> = so_far.by_the_person.iter().chain(so_far.from_the_internet.iter()).cloned().collect();
+                        let written = args.get("wallpaper").and_then(Value::as_str).unwrap_or_default();
+                        match self.wallpaper_for(session, written, &given).await {
+                            Err(why) => Err(why),
+                            Ok((value, said)) => {
+                                let before = self.settings.value::<String>(crate::wallpaper::SETTING).unwrap_or_else(|_| "theme".into());
+                                self.settings.set(crate::wallpaper::SETTING, json!(value)).map_err(|e| e.to_string()).map(|_| {
+                                    let _ = self.events.append("wallpaper.changed_by_model", Some(&session.id), json!({ "from": before, "to": value, "said": said }));
+                                    tools::Done { gave: format!("The wallpaper is now {said}. The person can undo it with one press, or choose another in Settings, under Appearance."), changed: None }
+                                })
+                            }
+                        }
                     } else if tool == tools::INSTALL_THEME {
                         // Kept as the Settings screen keeps one, and used (I7). Its CSS only after the person's yes,
                         // which a theme with CSS of its own always waited for.

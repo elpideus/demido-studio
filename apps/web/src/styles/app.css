@@ -5627,3 +5627,54 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
   /* The header of a folder's list: its columns as the rows' are, in a narrow window too. */
   @container screen (max-width: 40rem) { .files__entry--head > :nth-child(3) { display: none; } }
 }
+
+/* ───────── a wallpaper (DECISIONS I12): the desktop's, and each small one in Settings ─────────
+   The box is a size container, so Demido's own shapes are sized by it (`cqmax`) and a small one looks as the desktop.
+   It is given a dark and a light value (`--wp-dark`, `--wp-light`) and picks as the theme's tokens pick. */
+.wp { overflow: hidden; container-type: size; }
+.wp__paint { position: absolute; inset: 0; background: var(--wp-dark); }
+:root[data-theme='light'] .wp__paint { background: var(--wp-light); }
+@media (prefers-color-scheme: light) { :root:not([data-theme]) .wp__paint { background: var(--wp-light); } }
+.wp[data-grain] .wp__paint::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0.07; mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+.wp__veil { position: absolute; inset: 0; background: var(--d-color-bg-sunken); pointer-events: none; }
+
+/* Settings' wallpaper picker: each choice a small desktop of its own. */
+.wpk { display: grid; gap: var(--d-space-12); padding-block-start: var(--d-space-8); }
+.wpk__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: var(--d-space-8); }
+.wpk__grid--small { grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr)); }
+.wpk__card { display: grid; align-content: start; gap: var(--d-space-2); padding: var(--d-space-6); border: 0; border-radius: var(--d-radius-lg); background: transparent; color: var(--d-color-text-primary); text-align: start; cursor: pointer; transition: background-color var(--d-duration-fast) var(--d-ease-standard); }
+.wpk__card:hover { background: var(--d-color-fill-hover); }
+.wpk__card:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: 1px; }
+.wpk__mini { position: relative; display: block; inline-size: 100%; aspect-ratio: 16 / 10; margin-block-end: var(--d-space-4); border-radius: var(--d-radius-md); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); transition: box-shadow var(--d-duration-fast) var(--d-ease-standard), scale var(--d-spring-snappy-duration) var(--d-spring-snappy); }
+.wpk__card:active .wpk__mini { scale: 0.98; }
+.wpk__card[data-on] .wpk__mini { box-shadow: 0 0 0 2px var(--d-color-accent-base); }
+/* The dock and two windows, drawn small over it. */
+.wpk__dock, .wpk__win { position: absolute; border-radius: 3px; background: var(--d-color-bg-canvas); box-shadow: 0 1px 4px rgb(0 0 0 / 0.25); opacity: 0.92; }
+.wpk__dock { inset-block: 7%; inset-inline-start: 4%; inline-size: 6%; }
+.wpk__win { inset-block: 14% 22%; inset-inline: 20% 26%; }
+.wpk__win--back { inset-block: 8% 46%; inset-inline: 52% 6%; opacity: 0.75; }
+.wpk__grid--small .wpk__dock, .wpk__grid--small .wpk__win { display: none; }
+.wpk__name { display: flex; align-items: center; gap: var(--d-space-4); min-width: 0; overflow: hidden; font-weight: var(--d-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.wpk__name svg { flex: none; color: var(--d-color-accent-base); }
+.wpk__sub { display: -webkit-box; overflow: hidden; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.wpk__label { margin: var(--d-space-4) 0 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); }
+.wpk__own { display: grid; grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr); align-items: start; gap: var(--d-space-16); }
+.wpk__own > .wpk__mini { margin: 0; }
+.wpk__own-controls { display: grid; justify-items: start; gap: var(--d-space-10); }
+.wpk__field { display: flex; align-items: center; gap: var(--d-space-8); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+.wpk__field input[type='range'] { inline-size: 10rem; accent-color: var(--d-color-accent-base); }
+.wpk__field output { min-inline-size: 3ch; font-variant-numeric: tabular-nums; }
+.wpk__stops { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-6); }
+.wpk__stop { position: relative; display: inline-flex; }
+.wpk__stop input[type='color'], .wpk__any input[type='color'] { inline-size: 2.25rem; block-size: 2rem; padding: 2px; border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-md); background: var(--d-color-fill-control); cursor: pointer; }
+.wpk__stop-x { position: absolute; inset-block-start: -0.4rem; inset-inline-end: -0.4rem; display: grid; place-items: center; inline-size: 1rem; block-size: 1rem; padding: 0; border: 0; border-radius: var(--d-radius-full); background: var(--d-color-bg-raised); box-shadow: var(--d-shadow-1); color: var(--d-color-text-secondary); font-size: 0.7rem; line-height: 1; cursor: pointer; }
+.wpk__any { display: inline-flex; align-items: center; gap: var(--d-space-8); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+.wpk__drop { display: grid; gap: var(--d-space-10); margin: calc(var(--d-space-6) * -1); padding: var(--d-space-6); border: 1px dashed transparent; border-radius: var(--d-radius-lg); transition: border-color var(--d-duration-fast) var(--d-ease-standard), background-color var(--d-duration-fast) var(--d-ease-standard); }
+.wpk__drop[data-over] { border-color: var(--d-color-accent-base); background: color-mix(in oklab, var(--d-color-accent-base) 8%, transparent); }
+.wpk__acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); }
+.wpk__note { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+.wpk__note--side { align-self: center; grid-column: span 2; }
+@media (prefers-reduced-motion: reduce) { .wpk__mini { transition: none; } }

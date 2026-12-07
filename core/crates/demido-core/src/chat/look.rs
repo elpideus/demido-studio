@@ -25,6 +25,51 @@ impl Chat {
         self.themes.as_ref()
     }
 
+    /// The same, keeping the pictures the person adds as wallpapers, so that a model can set one (DECISIONS I12).
+    pub fn with_wallpapers(mut self, wallpapers: Arc<crate::wallpaper::Pictures>) -> Self {
+        self.wallpapers = Some(wallpapers);
+        self
+    }
+
+    /// The wallpaper a model asked for (`set_wallpaper`), made ready: one of Demido's own, a gradient, a colour, the
+    /// system's, or a picture, fetched from an address the person gave or a page showed, or copied from the session's
+    /// folder, and kept among the person's pictures. The setting's value, and how to say it.
+    pub(crate) async fn wallpaper_for(&self, session: &Session, written: &str, given_addresses: &[String]) -> std::result::Result<(String, String), String> {
+        use crate::wallpaper::Asked;
+        let pictures = self.wallpapers.as_ref().ok_or("wallpapers cannot be set from here")?;
+        match crate::wallpaper::asked(written)? {
+            Asked::Set(value, said) => Ok((value, said)),
+            Asked::Address(address) => {
+                // An address can carry text away: only one the person gave, or a page showed, is read.
+                let url = crate::web::guard::address(&address)?;
+                if !given_addresses.contains(&crate::web::guard::same_as(&url)) {
+                    return Err("that address is not one the person gave or a page showed. Ask the person for the picture's address".into());
+                }
+                if !self.internet() {
+                    return Err("reading the internet is turned off in Settings, so a picture cannot be fetched".into());
+                }
+                let bytes = self.web().fetch_bytes(&address, crate::wallpaper::LARGEST_PICTURE).await?;
+                let name = url.path_segments().and_then(|mut s| s.next_back().map(str::to_string)).filter(|n| !n.is_empty()).unwrap_or_else(|| url.host_str().unwrap_or("a site").to_string());
+                let kept = pictures.add(&bytes, &name, &format!("{address}, set by a model in \"{}\"", session.title)).map_err(|e| e.to_string())?;
+                self.events.tell("wallpaper.pictures", None, json!({ "added": kept.id }));
+                Ok((format!("picture:{}", kept.id), format!("the picture from {}", url.host_str().unwrap_or("that address"))))
+            }
+            Asked::File(path) => {
+                let folder = session.folder.as_deref().ok_or("this session has no folder, so there is no picture to take")?;
+                let file = crate::tools::files::inside(std::path::Path::new(folder), &path)?;
+                let size = std::fs::metadata(&file).map_err(|_| format!("there is no file \"{path}\""))?.len();
+                if size > crate::wallpaper::LARGEST_PICTURE as u64 {
+                    return Err(format!("\"{path}\" is larger than a wallpaper may be"));
+                }
+                let bytes = std::fs::read(&file).map_err(|_| format!("\"{path}\" could not be read"))?;
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let kept = pictures.add(&bytes, &name, &format!("{path} in the folder of \"{}\"", session.title)).map_err(|e| e.to_string())?;
+                self.events.tell("wallpaper.pictures", None, json!({ "added": kept.id }));
+                Ok((format!("picture:{}", kept.id), format!("the picture {name}")))
+            }
+        }
+    }
+
     /// A theme looked at by a model: Demido's own reading of it, and what the model makes of the whole. The model is
     /// any of the person's, on this computer or at a provider (through `account`, or the provider's default); it is
     /// given the theme alone (`audit::messages`). `session`: the session whose model it is, when a model installs the

@@ -8,7 +8,7 @@ use crate::places::Place;
 use crate::vaults::index;
 
 /// A place, with where it is on disk. A session's folder is a place too (`session:` and its id).
-fn place_root(app: &App, id: &str) -> Result<(Place, PathBuf)> {
+pub(super) fn place_root(app: &App, id: &str) -> Result<(Place, PathBuf)> {
     let place = if let Some(session) = id.strip_prefix("session:") {
         let s = app.sessions.get(session)?;
         let folder = s.folder.ok_or_else(|| Error::NotFound("This session has no folder.".into()))?;
@@ -35,7 +35,7 @@ fn place_root(app: &App, id: &str) -> Result<(Place, PathBuf)> {
 }
 
 /// A path inside a place, refused if it leads into Demido's own folder.
-fn guarded(app: &App, root: &std::path::Path, path: &str) -> Result<()> {
+pub(super) fn guarded(app: &App, root: &std::path::Path, path: &str) -> Result<()> {
     let p = path.trim().trim_start_matches('/');
     let full = if p.is_empty() { root.to_path_buf() } else { crate::tools::files::inside(root, p).map_err(|why| Error::Invalid(format!("{why}.")))? };
     if !app.vaults.places().outside_demido(&full) {
@@ -54,7 +54,7 @@ fn changed(app: &App, place: &Place, paths: &[String]) {
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| Error::Other(e.to_string()))?
 }
 

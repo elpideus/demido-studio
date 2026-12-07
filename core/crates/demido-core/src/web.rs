@@ -50,6 +50,8 @@ pub const MOST_OF_A_PAGE: usize = 5_000;
 const MOST_BYTES: usize = 2_000_000;
 /// A PDF may be larger: one cut short cannot be read at all (its table of where everything is comes last).
 const MOST_PDF_BYTES: usize = 20_000_000;
+/// A picture (a wallpaper, I12) may be as large as Demido keeps one.
+const MOST_PICTURE_BYTES: usize = crate::wallpaper::LARGEST_PICTURE;
 /// No more of a page's text than this is kept.
 const MOST_TEXT: usize = 400_000;
 const PAGE_IS_FRESH: Duration = Duration::from_secs(15 * 60);
@@ -444,7 +446,13 @@ impl Web {
             let (status, address, kind, etag, changed) =
                 (response.status().as_u16(), response.url().clone(), header("content-type").unwrap_or_default().to_ascii_lowercase(), header("etag"), header("last-modified"));
             let (mut body, mut cut) = (Vec::new(), false);
-            let most = if kind.starts_with("application/pdf") { MOST_PDF_BYTES } else { MOST_BYTES };
+            let most = if kind.starts_with("application/pdf") {
+                MOST_PDF_BYTES
+            } else if kind.starts_with("image/") {
+                MOST_PICTURE_BYTES
+            } else {
+                MOST_BYTES
+            };
             while let Some(chunk) = response.chunk().await.map_err(|e| why(&e))? {
                 let room = most - body.len();
                 if chunk.len() > room {
@@ -485,8 +493,8 @@ impl Web {
         robots::Robots::read(&rules).allows(&path)
     }
 
-    /// The bytes at an address, of any kind, at most `most`: for a tool's update (C11). Only the public internet,
-    /// under Demido's name, as every request.
+    /// The bytes at an address, of any kind, at most `most`: for a tool's update (C11), a wallpaper's picture (I12).
+    /// Only the public internet, under Demido's name, as every request.
     pub(crate) async fn fetch_bytes(&self, written: &str, most: usize) -> Result<Vec<u8>, String> {
         let url = guard::address(written)?;
         if self.is_local(&url) {
@@ -498,7 +506,7 @@ impl Web {
             return Err(format!("the server answered {}", got.status));
         }
         if got.cut || got.body.len() > most {
-            return Err("it is larger than a tool's package may be".into());
+            return Err(format!("it is larger than {} MB", most / 1_000_000));
         }
         Ok(got.body)
     }

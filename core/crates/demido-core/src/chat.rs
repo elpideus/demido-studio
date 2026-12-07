@@ -138,6 +138,8 @@ pub struct Chat {
     packages: Option<Arc<crate::packages::Packages>>,
     /// The themes the person added (DECISIONS I7): a model can add one when asked.
     themes: Option<Arc<crate::themes::Themes>>,
+    /// The pictures the person added as wallpapers (DECISIONS I12): a model can add one when asked.
+    wallpapers: Option<Arc<crate::wallpaper::Pictures>>,
     /// The places and vaults (DECISIONS I8 to I11): the person's notes, as a model's memory.
     vaults: Option<Arc<crate::vaults::Vaults>>,
     /// Where the whole of what programs printed is kept, a folder for each session.
@@ -255,6 +257,7 @@ impl Chat {
             characters: None,
             packages: None,
             themes: None,
+            wallpapers: None,
             vaults: None,
             outputs: std::env::temp_dir().join("demido-outputs"),
             pictures: std::env::temp_dir().join("demido-pictures"),
@@ -476,8 +479,10 @@ impl Chat {
         // A theme, from a person's own session where Demido keeps themes (I7): never from a schedule's run.
         if self.themes.is_some() && session.schedule_id.is_none() {
             let at = all.iter().position(|t| t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
-            if let Some(tool) = tools::named(tools::INSTALL_THEME) {
-                all.insert(at, tool);
+            for name in [tools::SET_WALLPAPER, tools::INSTALL_THEME] {
+                if let Some(tool) = tools::named(name) {
+                    all.insert(at, tool);
+                }
             }
         }
         // The person's chats, after the mail tools, where they linked an account (G28).

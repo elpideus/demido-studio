@@ -63,6 +63,7 @@ pub mod ui;
 pub mod vault;
 pub mod vaults;
 pub mod voice;
+pub mod wallpaper;
 pub mod web;
 
 #[cfg(test)]
