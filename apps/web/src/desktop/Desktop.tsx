@@ -98,6 +98,9 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
     if (e.button !== 0 || (e.target as Element).closest('button, a, input')) return
     focus(win.id)
     if (win.pinned) return
+    // Nothing is selected on the way: a window dragged over a page is not a selection of its words.
+    e.preventDefault()
+    window.getSelection()?.removeAllRanges()
     const bar = e.currentTarget
     bar.setPointerCapture(e.pointerId)
     const desk = area.current!.getBoundingClientRect()
@@ -170,6 +173,7 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
   const startResize = (edge: Edge) => (e: ReactPointerEvent<HTMLElement>) => {
     if (e.button !== 0 || win.pinned) return
     e.stopPropagation()
+    e.preventDefault()
     focus(win.id)
     const handle = e.currentTarget
     handle.setPointerCapture(e.pointerId)
@@ -299,7 +303,9 @@ function OutWindow({ win }: { win: Win }) {
   useEffect(() => {
     const o = win.out
     if (!o) return
-    const pop = window.open('', `demido-${win.id}`, `popup=yes,left=${o.left},top=${o.top},width=${o.width},height=${o.height}`)
+    // Its place and size go in the features (what a browser reads) and after the address's # (what the desktop app
+    // reads: WebKitGTK gives the app no features when it is asked for the window). It is an empty page either way.
+    const pop = window.open(`about:blank#demido-out:${o.left},${o.top},${o.width},${o.height}`, `demido-${win.id}`, `popup=yes,left=${o.left},top=${o.top},width=${o.width},height=${o.height}`)
     if (!pop) {
       useHeld.setState((s) => ({ held: s.held.includes(win.id) ? s.held : [...s.held, win.id] }))
       return
@@ -343,7 +349,11 @@ function OutWindow({ win }: { win: Win }) {
       window.removeEventListener('pagehide', going)
       follow.disconnect()
       setHost(null)
-      if (!pop.closed) pop.close()
+      if (!pop.closed) {
+        // The desktop app closes it by this title: a page's own close does not reach WebKitGTK's app.
+        try { pop.document.title = 'demido:close' } catch { /* already going */ }
+        pop.close()
+      }
     }
     // Opened once for each time it goes out (and each press that asks again), not for each move it makes.
   }, [win.id, Boolean(win.out), tries])

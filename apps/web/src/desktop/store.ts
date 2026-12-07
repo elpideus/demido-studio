@@ -112,7 +112,8 @@ export const close = (winId: string) => set({ wins: get().wins.filter((w) => w.i
 export const minimize = (winId: string) => change(winId, { minimized: true })
 export const setPath = (winId: string, path: string) => change(winId, (w) => (w.path === path ? {} : { path }))
 export const togglePin = (winId: string) => change(winId, (w) => ({ pinned: !w.pinned, z: top() + 1 }))
-export const setOut = (winId: string, out: Win['out']) => change(winId, { out })
+/** Out of Demido at a place on the screens, or back in (`null`), where it was on the desktop and in front. */
+export const setOut = (winId: string, out: Win['out']) => change(winId, out ? { out } : { out: null, minimized: false, z: top() + 1 })
 
 /** The window's place for a snap, from the desktop's size. */
 export function snapRect(where: Snap): Rect {

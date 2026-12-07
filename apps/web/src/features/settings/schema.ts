@@ -15,6 +15,9 @@ interface Base {
   notBuilt?: boolean
   /** True for a row that holds a button and no value ("Start over", "This version"). It is not a setting. */
   action?: boolean
+  /** True for a real setting this window keeps for itself (the desktop of windows): with a core behind the pages it is
+      not the preview's, though the core does not keep it. */
+  here?: boolean
 }
 export type SettingDef =
   | (Base & { type: 'switch'; default: boolean })

@@ -131,8 +131,9 @@
   }
   .win[data-new] { animation: win-in var(--d-spring-default-duration) var(--d-spring-default) both; }
   @keyframes win-in { from { opacity: 0; scale: 0.96; } }
-  /* What follows the pointer follows it at once. */
+  /* What follows the pointer follows it at once; and while it moves, nothing on the desktop is selected. */
   .win[data-moving] { transition: opacity var(--d-duration-base) var(--d-ease-out); }
+  .desk:has(.win[data-moving]) { user-select: none; -webkit-user-select: none; }
   .win[data-moving='move'] .win__bar { cursor: grabbing; }
   .win[data-front] { box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 0.75rem 2.5rem rgb(0 0 0 / 0.4); }
   .win[data-pinned] { box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-strong, var(--d-color-border-default)), 0 0.75rem 2.5rem rgb(0 0 0 / 0.4); }

@@ -38,7 +38,7 @@ export const CORE_SECTIONS: SettingsSection[] = [
         details: 'Default Automatic. Automatic follows the system accent whenever the system reports one. Whichever colour comes in, Demido keeps its hue and strength and holds its lightness where it reads on the current theme. Success stays Demido green whatever you pick.' },
       { id: 'preview.systemAccent', type: 'custom', label: 'System accent (preview only)', desc: 'A browser cannot read your system accent. Pick what to pretend it reports.', default: '', Control: SystemAccentControl, notBuilt: true,
         details: 'In the app Demido reads the accent from the system itself. "Your KDE accent today" is the value your desktop reported when the preview was built: #e6a5d9.' },
-      { id: 'appearance.desktop', type: 'switch', label: 'Desktop of windows', desc: 'Every screen in a window of its own, moved, sized and snapped freely, over a desktop with a dock. Being built.', default: false,
+      { id: 'appearance.desktop', type: 'switch', here: true, label: 'Desktop of windows', desc: 'Every screen in a window of its own, moved, sized and snapped freely, over a desktop with a dock. Being built.', default: false,
         details: 'Default off while it is built (research note 44, wave A). On: the rail and its screens give way to a dock and windows. Each window can be pinned (kept above the others and held where it is), snapped to a half or a quarter by dragging it to an edge or a corner, maximized, minimized to the dock, and closed; where they are is kept, so the desktop comes back as it was. Ctrl+Alt with the arrows snaps the window in front, Ctrl+Alt+P pins it, Ctrl+Alt+W closes it, Ctrl+Alt+Tab goes to the next. Changing this starts the window again.' },
       { id: 'appearance.textSize', type: 'slider', label: 'Text size', desc: 'Scales the whole interface, not only the text.', default: 100, min: 85, max: 130, step: 5, format: pct,
         details: 'Default 100% · Range 85 to 130%. Every size in Demido is relative to this, so spacing and controls grow with the text.' },
@@ -129,7 +129,7 @@ function Row({ def, preview }: { def: SettingDef; preview: boolean }) {
   const all = useStore((s) => s.settings)
   const changed = def.type !== 'custom' ? all[def.id] !== undefined && all[def.id] !== def.default : def.id === 'appearance.accent' && all[def.id] !== undefined && all[def.id] !== 'auto'
   return (
-    <SettingRow label={def.label} desc={<>{def.desc} {(def.notBuilt || (preview && !def.action)) && <NotBuilt />}</>} details={def.details} changed={changed} onReset={() => setSetting(def.id, undefined)} wide={def.type === 'slider'}>
+    <SettingRow label={def.label} desc={<>{def.desc} {(def.notBuilt || (preview && !def.action && !def.here)) && <NotBuilt />}</>} details={def.details} changed={changed} onReset={() => setSetting(def.id, undefined)} wide={def.type === 'slider'}>
       <Control def={def} />
     </SettingRow>
   )

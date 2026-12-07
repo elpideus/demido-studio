@@ -278,6 +278,16 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+/// The place and size a window out of Demido asks for (DECISIONS I5): `about:blank#demido-out:left,top,width,height`,
+/// in the screens' logical pixels. Nothing, or something else after the #, is no place: the system then chooses.
+fn out_place(url: &tauri::Url) -> Option<(f64, f64, f64, f64)> {
+    let numbers: Vec<f64> = url.fragment()?.strip_prefix("demido-out:")?.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
+    match numbers.as_slice() {
+        [left, top, width, height] if numbers.iter().all(|n| n.is_finite()) && *width >= 200.0 && *height >= 150.0 => Some((*left, *top, *width, *height)),
+        _ => None,
+    }
+}
+
 /// Opens a session in the window, from a notice.
 fn open_session(app: &AppHandle, session: &str) {
     #[cfg(debug_assertions)]
@@ -358,15 +368,27 @@ fn main() {
                     // that asked for it (it shares the page's scripts, and the page draws into it), at the place and
                     // size the page asked for on the screens. Nothing else opens in a window of the shell.
                     .on_new_window(move |url, features| {
-                        if url.as_str() == "about:blank" {
+                        if url.scheme() == "about" && url.path() == "blank" {
                             static OUT: AtomicUsize = AtomicUsize::new(0);
                             let label = format!("out-{}", OUT.fetch_add(1, Ordering::Relaxed));
+                            // Where on the screens, and how large: after the address's #, since WebKitGTK gives
+                            // the shell no features when the page asks.
+                            let place = out_place(&url);
                             let built = "about:blank".parse().map_err(|_| ()).and_then(|blank| {
-                                WebviewWindowBuilder::new(&out, label, WebviewUrl::External(blank))
-                                    .window_features(features)
+                                let mut window = WebviewWindowBuilder::new(&out, label, WebviewUrl::External(blank)).window_features(features);
+                                if let Some((left, top, width, height)) = place {
+                                    window = window.position(left, top).inner_size(width, height);
+                                }
+                                window
                                     .title("Demido Studio")
+                                    // Its title is the window's; and the page closes it by this one, as a page's
+                                    // own close does not reach the shell on Linux.
                                     .on_document_title_changed(|window, title| {
-                                        let _ = window.set_title(&title);
+                                        if title == "demido:close" {
+                                            let _ = window.destroy();
+                                        } else {
+                                            let _ = window.set_title(&title);
+                                        }
                                     })
                                     .build()
                                     .map_err(|_| ())
@@ -436,9 +458,12 @@ fn main() {
                 Ok(())
             }
         })
-        // Closing the window hides it: the app stays in the tray, and the core goes on (F5).
+        // Closing the window hides it: the app stays in the tray, and the core goes on (F5). A window out of Demido's
+        // desktop closes for real: the page sees it gone and puts it back on the desktop (DECISIONS I5).
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == MAIN
+            {
                 api.prevent_close();
                 let _ = window.hide();
             }
@@ -455,6 +480,16 @@ mod tests {
         let s = Shell::new(PathBuf::new());
         *s.address.lock().unwrap() = address.map(str::to_string);
         s
+    }
+
+    #[test]
+    fn a_window_out_of_demido_says_where_it_goes_after_its_addresss_hash() {
+        let at = |u: &str| out_place(&Url::parse(u).unwrap());
+        assert_eq!(at("about:blank#demido-out:2000,120,900,640"), Some((2000.0, 120.0, 900.0, 640.0)));
+        assert_eq!(at("about:blank#demido-out:-1600,0,800.5,600"), Some((-1600.0, 0.0, 800.5, 600.0)), "a screen to the left");
+        for none in ["about:blank", "about:blank#other", "about:blank#demido-out:1,2,3", "about:blank#demido-out:0,0,10,10", "about:blank#demido-out:0,0,NaN,600", "about:blank#demido-out:a,b,c,d"] {
+            assert_eq!(at(none), None, "{none}");
+        }
     }
 
     #[test]

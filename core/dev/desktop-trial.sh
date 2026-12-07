@@ -11,7 +11,10 @@
 # setting "Start with the computer" is on when the shell starts and turned off while it runs (DECISIONS F19):
 # its entry among what the system starts at sign-in is looked for, in a home of the scratch's own.
 # Needs: cargo build (core), cargo build (apps/desktop/src-tauri), pnpm app:build, Xvfb, dbus-run-session, import.
-# Usage: core/dev/desktop-trial.sh [window|probe|notice|autostart] [picture.png]
+# With `keep`, the app stays up on its virtual screen until Ctrl+C, to be driven (DISPLAY=:77 xdotool ...) and looked
+# at (import -window root): the desktop of windows and windows out of Demido were tried this way (DECISIONS I5);
+# core/dev/window-close.py closes a window as a window manager would.
+# Usage: core/dev/desktop-trial.sh [window|probe|notice|autostart|keep] [picture.png]
 #   WEBRTC=on   a development build of the shell with WebRTC on: the control, to show the probe would see it.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -99,6 +102,10 @@ if [ "$MODE" = autostart ]; then
   sleep 3
   echo "--- and turned off while it runs:"
   ls "$SHELL_HOME/.config/autostart" 2>/dev/null | grep . || echo "no entry"
+fi
+if [ "$MODE" = keep ]; then
+  echo "The app is on display :$DISPLAY_NO, its core on 127.0.0.1:7399, its home $DEMIDO_HOME. Ctrl+C ends it."
+  wait "$SHELL_PID" || true
 fi
 if [ "$MODE" = probe ]; then
   echo "--- reached the listeners:"
