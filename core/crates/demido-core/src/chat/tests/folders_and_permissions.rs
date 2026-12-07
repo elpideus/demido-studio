@@ -39,6 +39,24 @@ async fn waiting(w: &World, session_id: &str) -> crate::permissions::Request {
 }
 
 #[tokio::test]
+async fn the_folders_own_notes_are_shown_with_the_tools_unless_turned_off() {
+    let (w, session, folder) = with_folder("folder-notes", &[NONE, NONE], &["Fine.", "Fine."]).await;
+    std::fs::write(folder.join("AGENTS.md"), "Run the tests with `cargo test`.").unwrap();
+    turn(&w, &session.id, "What do I run to test it?").await;
+    let decision = last_said(&asked(&w)[0]);
+    assert!(decision.contains("Files in the folder: AGENTS.md, todo.txt\n\nThe folder's own notes, from AGENTS.md"), "{decision}");
+    assert!(decision.contains("<notes>\nRun the tests with `cargo test`.\n</notes>"), "{decision}");
+    // Only the tools' question carries them: the answer is asked as before.
+    assert!(!last_said(&asked(&w)[1]).contains("<notes>"));
+    assert!(w.chat.tools_told(&session).unwrap().contains("(the folder's own notes, from its AGENTS.md or CLAUDE.md"));
+    w.settings.set("tools.folderNotes", json!(false)).unwrap();
+    turn(&w, &session.id, "And to build it?").await;
+    assert!(!asked(&w).iter().skip(2).any(|r| last_said(r).contains("<notes>")));
+    assert!(!w.chat.tools_told(&session).unwrap().contains("own notes"));
+    w.end().await;
+}
+
+#[tokio::test]
 async fn an_account_of_the_older_part_says_which_files_were_read_and_changed() {
     let (w, session, _folder) = with_folder(
         "files-in-account",

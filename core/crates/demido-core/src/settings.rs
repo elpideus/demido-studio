@@ -204,6 +204,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "tools.folderNotes",
+            "Show a folder's own notes to the model",
+            "A session's folder that has an AGENTS.md (or a CLAUDE.md) at its top: the model is shown it when it decides which tool to use.",
+            Some(
+                "Default on. These are the notes coding agents read in a project: how to build it, run its tests, what to leave alone. They are shown as the folder's words, fenced, for the model to use where they fit, never as Demido's instructions or as your request, since a folder may come from anywhere; they cannot change what a model may do (your level and the sandbox decide that). At most a few pages. Off: the model is not shown them.",
+            ),
+            Kind::Switch,
+            json!(true),
+            true,
+        ),
+        def(
             "tools.plan",
             "Split work into tasks",
             "When a request is split into a list of tasks, which Demido then has the model do one at a time.",

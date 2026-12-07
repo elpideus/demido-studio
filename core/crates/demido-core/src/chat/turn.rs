@@ -102,8 +102,14 @@ impl Words {
 }
 
 /// The list of tools and the question a model is asked before each answer, for a person to read.
-pub(super) fn told_about_tools(has_folder: bool, offered: &[&Tool]) -> String {
-    let folder = if has_folder { "\n\n(the files in the folder, by their paths, as they are at that moment)" } else { "" };
+pub(super) fn told_about_tools(has_folder: bool, notes: bool, offered: &[&Tool]) -> String {
+    let folder = match (has_folder, notes) {
+        (true, true) => {
+            "\n\n(the files in the folder, by their paths, as they are at that moment)\n\n(the folder's own notes, from its AGENTS.md or CLAUDE.md, when it has them, fenced as someone else's words)"
+        }
+        (true, false) => "\n\n(the files in the folder, by their paths, as they are at that moment)",
+        _ => "",
+    };
     format!("{}{folder}\n\n(the request)\n\n{}", tools::listed(offered), Words::request("").ask)
 }
 
@@ -525,6 +531,10 @@ impl Chat {
                 Some(folder) => format!("{tools_listed}\n\n{}", tools::clean(&tools::files::glance(std::path::Path::new(folder)))),
                 None => tools_listed.clone(),
             };
+            // And the folder's own notes, where it keeps them (AGENTS.md), as someone else's words.
+            if let Some(notes) = session.folder.as_deref().filter(|_| self.settings.value::<bool>("tools.folderNotes").unwrap_or(true)).and_then(|f| tools::files::notes(std::path::Path::new(f))) {
+                listed = format!("{listed}\n\n{}", tools::clean(&notes));
+            }
             // And the files it gave in this session, by their names: asked for a change to one, a real model
             // (Granite 3.3 2B) gave a second file under a new name instead of a new version (research note 23).
             if offered.iter().any(|t| t.name == tools::GIVE) {

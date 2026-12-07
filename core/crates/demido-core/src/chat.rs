@@ -1117,7 +1117,10 @@ impl Chat {
     /// What a model is shown before each answer when it may use tools, word for word. `None` when tools are
     /// off. A session with a folder is shown the tools that reach into it too.
     pub fn tools_told(&self, session: &Session) -> Option<String> {
-        self.settings.value::<bool>("tools.use").unwrap_or(true).then(|| turn::told_about_tools(session.folder.is_some(), &self.offer(session, true)))
+        self.settings
+            .value::<bool>("tools.use")
+            .unwrap_or(true)
+            .then(|| turn::told_about_tools(session.folder.is_some(), self.settings.value::<bool>("tools.folderNotes").unwrap_or(true), &self.offer(session, true)))
     }
 
     fn asking(&self) -> std::sync::MutexGuard<'_, HashMap<String, Waiting>> {
