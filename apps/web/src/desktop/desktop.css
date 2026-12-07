@@ -1,0 +1,213 @@
+/* The desktop (research note 44, wave A): islands on a ground. Each part of the window, the dock and every window, is
+   an island of its own, rounded, on a ground a shade darker, with a gap between them, in Demido's own tokens (A3, A4).
+   Moving, resizing, snapping and minimizing ride the default spring (A10); what follows the pointer follows it at once. */
+@layer demido.app {
+  .desk {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--desk-gap);
+    padding: var(--desk-gap);
+    background: var(--d-color-bg-sunken);
+    overflow: hidden;
+  }
+  /* The windows stack among themselves; the dock stays above all of them. */
+  .desk__area {
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
+    min-width: 0;
+    min-height: 0;
+    /* A window pushed past an edge goes under it; its shadow still shows in the gap. */
+    overflow: clip;
+    overflow-clip-margin: var(--desk-gap);
+  }
+  .desk__notice {
+    position: absolute;
+    inset-block-start: var(--desk-gap);
+    inset-inline: var(--d-space-48);
+    z-index: 300000;
+  }
+
+  /* ───────── the dock ───────── */
+  .dock {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--d-space-8);
+    inline-size: 3.5rem;
+    min-height: 0;
+    padding: var(--d-space-10) var(--d-space-6);
+    border-radius: var(--d-radius-lg);
+    background: var(--d-color-bg-canvas);
+    box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline);
+  }
+  .dock__brand {
+    display: grid;
+    place-items: center;
+    inline-size: 2rem;
+    block-size: 2rem;
+    color: var(--d-color-text-primary);
+  }
+  .dock__brand svg { inline-size: 1.75rem; block-size: 1.75rem; }
+  .dock__items {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--d-space-8);
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .dock__group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--d-space-4);
+  }
+  .dock__group + .dock__group {
+    padding-block-start: var(--d-space-8);
+    border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+  }
+  .dock__item {
+    position: relative;
+    display: grid;
+    place-items: center;
+    inline-size: 2.5rem;
+    block-size: 2.5rem;
+    border: 0;
+    border-radius: var(--d-radius-md);
+    background: transparent;
+    color: var(--d-color-text-secondary);
+    cursor: pointer;
+    transition: background-color var(--d-duration-fast) var(--d-ease-standard), color var(--d-duration-fast) var(--d-ease-standard), scale var(--d-spring-snappy-duration) var(--d-spring-snappy);
+  }
+  .dock__item:hover { background: var(--d-color-bg-surface); color: var(--d-color-text-primary); }
+  .dock__item:active { scale: 0.94; }
+  .dock__item:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: 1px; }
+  /* Open: a dot at its side; in front: a bar; several windows: the dot doubled. */
+  .dock__item::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: -0.375rem;
+    inline-size: 0.1875rem;
+    block-size: 0;
+    border-radius: 999px;
+    background: var(--d-color-text-secondary);
+    transition: block-size var(--d-spring-default-duration) var(--d-spring-default), background-color var(--d-duration-fast) var(--d-ease-standard);
+  }
+  .dock__item[data-open]::before { block-size: 0.375rem; }
+  .dock__item[data-many]::before { block-size: 0.625rem; }
+  .dock__item[data-front] { background: var(--d-color-bg-raised); color: var(--d-color-text-primary); }
+  .dock__item[data-front]::before { block-size: 1.25rem; background: var(--d-color-text-primary); }
+  .dock__foot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--d-space-8);
+  }
+
+  /* ───────── a window ───────── */
+  .win {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-width: 0;
+    border-radius: var(--d-radius-lg);
+    background: var(--d-color-bg-canvas);
+    box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline), 0 0.5rem 2rem rgb(0 0 0 / 0.28);
+    overflow: hidden;
+    transition:
+      translate var(--d-spring-default-duration) var(--d-spring-default),
+      width var(--d-spring-default-duration) var(--d-spring-default),
+      height var(--d-spring-default-duration) var(--d-spring-default),
+      opacity var(--d-duration-base) var(--d-ease-out),
+      scale var(--d-spring-default-duration) var(--d-spring-default),
+      box-shadow var(--d-duration-fast) var(--d-ease-standard);
+  }
+  .win[data-new] { animation: win-in var(--d-spring-default-duration) var(--d-spring-default) both; }
+  @keyframes win-in { from { opacity: 0; scale: 0.96; } }
+  /* What follows the pointer follows it at once. */
+  .win[data-moving] { transition: opacity var(--d-duration-base) var(--d-ease-out); }
+  .win[data-moving='move'] .win__bar { cursor: grabbing; }
+  .win[data-front] { box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 0.75rem 2.5rem rgb(0 0 0 / 0.4); }
+  .win[data-pinned] { box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-strong, var(--d-color-border-default)), 0 0.75rem 2.5rem rgb(0 0 0 / 0.4); }
+  .win[data-minimized] {
+    opacity: 0;
+    scale: 0.9;
+    pointer-events: none;
+    visibility: hidden;
+    transition: opacity var(--d-duration-base) var(--d-ease-out), scale var(--d-duration-base) var(--d-ease-out), visibility 0s linear var(--d-duration-base);
+  }
+  .win__bar {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-8);
+    block-size: 2.25rem;
+    padding-inline: var(--d-space-12) var(--d-space-6);
+    border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+    cursor: default;
+    user-select: none;
+    touch-action: none;
+  }
+  .win__icon { display: grid; place-items: center; inline-size: 1rem; color: var(--d-color-text-tertiary); }
+  .win__icon svg { inline-size: 1rem; block-size: 1rem; }
+  .win__title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--d-color-text-secondary);
+    font-size: var(--d-type-caption-size);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .win[data-front] .win__title { color: var(--d-color-text-primary); }
+  .win[data-front] .win__icon { color: var(--d-color-text-secondary); }
+  .win__acts {
+    display: flex;
+    gap: var(--d-space-2);
+    opacity: 0.55;
+    transition: opacity var(--d-duration-fast) var(--d-ease-standard);
+  }
+  .win:hover .win__acts,
+  .win[data-front] .win__acts,
+  .win__acts:focus-within { opacity: 1; }
+  .win__close:hover { background: var(--d-color-danger-tint); color: var(--d-color-danger-base); }
+  .win__body { position: relative; min-height: 0; overflow: hidden; }
+  /* Its edges and corners, to resize it: a few pixels on and outside its edge. */
+  .win__edge { position: absolute; z-index: 3; touch-action: none; }
+  .win__edge[data-edge='n'] { inset-block-start: -3px; inset-inline: 10px; block-size: 7px; cursor: ns-resize; }
+  .win__edge[data-edge='s'] { inset-block-end: -3px; inset-inline: 10px; block-size: 7px; cursor: ns-resize; }
+  .win__edge[data-edge='e'] { inset-inline-end: -3px; inset-block: 10px; inline-size: 7px; cursor: ew-resize; }
+  .win__edge[data-edge='w'] { inset-inline-start: -3px; inset-block: 10px; inline-size: 7px; cursor: ew-resize; }
+  .win__edge[data-edge='ne'] { inset-block-start: -3px; inset-inline-end: -3px; inline-size: 14px; block-size: 14px; cursor: nesw-resize; }
+  .win__edge[data-edge='nw'] { inset-block-start: -3px; inset-inline-start: -3px; inline-size: 14px; block-size: 14px; cursor: nwse-resize; }
+  .win__edge[data-edge='se'] { inset-block-end: -3px; inset-inline-end: -3px; inline-size: 14px; block-size: 14px; cursor: nwse-resize; }
+  .win__edge[data-edge='sw'] { inset-block-end: -3px; inset-inline-start: -3px; inline-size: 14px; block-size: 14px; cursor: nesw-resize; }
+  /* A snapped window has its desktop's edges, square where it meets them. */
+  .win[data-snap='max'] { box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
+
+  /* ───────── where a dragged window will snap ───────── */
+  .desk__preview {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    z-index: 99999;
+    border-radius: var(--d-radius-lg);
+    background: color-mix(in oklch, var(--d-color-accent-base) 10%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--d-color-accent-base) 45%, transparent);
+    opacity: 0;
+    scale: 0.98;
+    pointer-events: none;
+    transition: opacity var(--d-duration-fast) var(--d-ease-out), scale var(--d-spring-snappy-duration) var(--d-spring-snappy), translate var(--d-spring-snappy-duration) var(--d-spring-snappy), width var(--d-spring-snappy-duration) var(--d-spring-snappy), height var(--d-spring-snappy-duration) var(--d-spring-snappy);
+  }
+  .desk__preview[data-on] { opacity: 1; scale: 1; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .win, .desk__preview, .dock__item, .dock__item::before { transition: none; animation: none; }
+  }
+}

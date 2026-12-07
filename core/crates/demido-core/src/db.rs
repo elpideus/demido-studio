@@ -433,6 +433,13 @@ const MIGRATIONS: &[&str] = &[
         created_at INTEGER NOT NULL
      ) STRICT;
      CREATE INDEX queued_by_session ON queued (session_id, created_at);",
+    // 26: the desktop of each computer (research note 44): its windows, where they are and what they show, so the
+    // desktop comes back as it was. A browser or the desktop app names itself (`device`).
+    "CREATE TABLE desktop_layouts (
+        device TEXT PRIMARY KEY,
+        layout TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+     ) STRICT;",
 ];
 
 pub struct Db {

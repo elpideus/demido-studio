@@ -1,0 +1,220 @@
+/* The desktop (research note 44, wave A): every screen is an app that opens in a window of its own. A window is moved,
+   resized from every edge, snapped to halves and quarters, maximized, minimized to the dock, pinned (kept above the
+   others and held where it is), and closed. The layout is kept, so the desktop comes back as it was. */
+import { create } from 'zustand'
+import { allFeatures, type Feature } from '@/app/registry'
+import { coreGet, coreSend } from '@/data/core'
+
+export type Snap = 'left' | 'right' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'max'
+export interface Rect { x: number; y: number; w: number; h: number }
+
+export interface Win extends Rect {
+  id: string
+  /** The app it shows: a feature's id. */
+  app: string
+  /** Where inside the app, as its own route: "/sessions/abc". */
+  path: string
+  minimized: boolean
+  /** Maximized, or snapped to a half or a quarter of the desktop; `restore` is its place before. */
+  snap: Snap | null
+  restore: Rect | null
+  /** Kept above the windows that are not, and held where it is: not moved, resized or snapped by mistake. */
+  pinned: boolean
+  /** Its place in the stack: higher is in front. */
+  z: number
+  /** Out of Demido, as a window of the system, at this place on the screens (DECISIONS I4). */
+  out: { left: number; top: number; width: number; height: number } | null
+}
+
+interface Desk {
+  wins: Win[]
+  /** The desktop's own size, where the windows go: set by the desktop as it is laid out. */
+  area: { w: number; h: number }
+  /** Read from where it is kept: until then, nothing is saved over it. */
+  ready: boolean
+}
+
+export const useDesk = create<Desk>(() => ({ wins: [], area: { w: 1280, h: 800 }, ready: false }))
+const set = useDesk.setState
+const get = useDesk.getState
+
+/** The smallest a window is made. */
+export const MIN = { w: 360, h: 240 }
+/** The gap between islands: the desktop's edge, and between windows snapped side by side. */
+export const GAP = 8
+
+const feature = (id: string) => allFeatures().find((f) => f.id === id)
+/** The app a route belongs to: the feature whose path it starts with. */
+export function appOf(path: string): Feature | undefined {
+  const first = path.replace(/^\/+/, '').split(/[/?]/)[0]
+  return allFeatures().find((f) => f.path === first)
+}
+/** Apps that open in one window only; asking for one again brings that window to the front. Sessions may have many. */
+const MANY = new Set(['sessions'])
+
+const top = () => Math.max(0, ...get().wins.map((w) => w.z))
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+
+/** Where a new window goes: a little below and to the right of the one in front, inside the desktop. */
+function placeFor(size: { w: number; h: number }): { x: number; y: number } {
+  const { area, wins } = get()
+  const front = [...wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
+  let x = front ? front.x + 32 : Math.round((area.w - size.w) / 2)
+  let y = front ? front.y + 32 : Math.round((area.h - size.h) / 3)
+  if (x + size.w > area.w - GAP || y + size.h > area.h - GAP) { x = GAP * 4; y = GAP * 4 }
+  return { x: clamp(x, GAP, Math.max(GAP, area.w - size.w - GAP)), y: clamp(y, GAP, Math.max(GAP, area.h - size.h - GAP)) }
+}
+
+/** The size a new window of an app opens at: most of the desktop, never more. */
+function sizeFor(): { w: number; h: number } {
+  const { area } = get()
+  return { w: Math.round(clamp(area.w * 0.62, MIN.w, area.w - GAP * 2)), h: Math.round(clamp(area.h * 0.78, MIN.h, area.h - GAP * 2)) }
+}
+
+/** Windows opened since the desktop was drawn: they come in on the spring. Those brought back from the kept layout are
+    simply there. */
+export const fresh = new Set<string>()
+
+const id = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`)
+
+/** Opens a route in a window. An app that opens once brings its window to the front and goes there; `fresh` always
+    opens a new one. Returns the window's id, or null when no app has that route. */
+export function open(path: string, opts: { fresh?: boolean; maximized?: boolean } = {}): string | null {
+  const app = appOf(path)
+  if (!app) return null
+  const wins = get().wins
+  const same = wins.filter((w) => w.app === app.id)
+  const reuse = !opts.fresh && (!MANY.has(app.id) || same.some((w) => w.path === path)) ? (same.find((w) => w.path === path) ?? same.sort((a, b) => b.z - a.z)[0]) : undefined
+  if (reuse) {
+    set({ wins: wins.map((w) => (w.id === reuse.id ? { ...w, path, minimized: false, z: top() + 1 } : w)) })
+    return reuse.id
+  }
+  const size = sizeFor()
+  const at = placeFor(size)
+  const win: Win = { id: id(), app: app.id, path, ...at, ...size, minimized: false, snap: null, restore: null, pinned: false, z: top() + 1, out: null }
+  if (opts.maximized) Object.assign(win, snapped(win, 'max'))
+  fresh.add(win.id)
+  set({ wins: [...wins, win] })
+  return win.id
+}
+
+const change = (winId: string, patch: Partial<Win> | ((w: Win) => Partial<Win>)) =>
+  set({ wins: get().wins.map((w) => (w.id === winId ? { ...w, ...(typeof patch === 'function' ? patch(w) : patch) } : w)) })
+
+/** Brings a window to the front (a pinned one stays above the rest by its own layer). */
+export function focus(winId: string) {
+  const w = get().wins.find((x) => x.id === winId)
+  if (!w || (w.z === top() && !w.minimized)) return
+  change(winId, { z: top() + 1, minimized: false })
+}
+
+export const close = (winId: string) => set({ wins: get().wins.filter((w) => w.id !== winId) })
+export const minimize = (winId: string) => change(winId, { minimized: true })
+export const setPath = (winId: string, path: string) => change(winId, (w) => (w.path === path ? {} : { path }))
+export const togglePin = (winId: string) => change(winId, (w) => ({ pinned: !w.pinned, z: top() + 1 }))
+export const setOut = (winId: string, out: Win['out']) => change(winId, { out })
+
+/** The window's place for a snap, from the desktop's size. */
+export function snapRect(where: Snap): Rect {
+  const { area } = get()
+  const half = { w: Math.round((area.w - GAP * 3) / 2), h: Math.round((area.h - GAP * 3) / 2) }
+  const full = { w: area.w - GAP * 2, h: area.h - GAP * 2 }
+  const right = GAP * 2 + half.w
+  const bottom = GAP * 2 + half.h
+  switch (where) {
+    case 'max': return { x: GAP, y: GAP, ...full }
+    case 'left': return { x: GAP, y: GAP, w: half.w, h: full.h }
+    case 'right': return { x: right, y: GAP, w: area.w - right - GAP, h: full.h }
+    case 'top-left': return { x: GAP, y: GAP, ...half }
+    case 'top-right': return { x: right, y: GAP, w: area.w - right - GAP, h: half.h }
+    case 'bottom-left': return { x: GAP, y: bottom, w: half.w, h: area.h - bottom - GAP }
+    case 'bottom-right': return { x: right, y: bottom, w: area.w - right - GAP, h: area.h - bottom - GAP }
+  }
+}
+
+function snapped(w: Win, where: Snap): Partial<Win> {
+  return { ...snapRect(where), snap: where, restore: w.snap ? w.restore : { x: w.x, y: w.y, w: w.w, h: w.h } }
+}
+
+/** Snaps a window to a half, a quarter, or the whole desktop; again to the same place puts it back. */
+export function snap(winId: string, where: Snap) {
+  const w = get().wins.find((x) => x.id === winId)
+  if (!w || w.pinned) return
+  if (w.snap === where) return unsnap(winId)
+  change(winId, snapped(w, where))
+}
+
+/** Back to its own place and size from a snap. */
+export function unsnap(winId: string) {
+  change(winId, (w) => (w.snap && w.restore ? { ...w.restore, snap: null, restore: null } : { snap: null }))
+}
+
+export const toggleMax = (winId: string) => snap(winId, 'max')
+
+/** Moves a window to a place, kept on the desktop: at least its title bar stays in reach. */
+export function moveTo(winId: string, x: number, y: number) {
+  const { area } = get()
+  change(winId, (w) => ({ x: Math.round(clamp(x, -w.w + 120, area.w - 120)), y: Math.round(clamp(y, 0, area.h - 40)), snap: null, restore: null }))
+}
+
+/** Sets a window's place and size at once (a resize from any edge), no smaller than the smallest. */
+export function reshape(winId: string, r: Rect) {
+  change(winId, { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(Math.max(MIN.w, r.w)), h: Math.round(Math.max(MIN.h, r.h)), snap: null, restore: null })
+}
+
+/** The desktop's own size changed: snapped windows follow it, the others stay where they can be reached. */
+export function setArea(w: number, h: number) {
+  const was = get().area
+  if (was.w === w && was.h === h) return
+  set({ area: { w, h } })
+  set({
+    wins: get().wins.map((win) => {
+      if (win.snap) return { ...win, ...snapRect(win.snap) }
+      return { ...win, x: clamp(win.x, -win.w + 120, Math.max(0, w - 120)), y: clamp(win.y, 0, Math.max(0, h - 40)), w: Math.min(win.w, Math.max(MIN.w, w)), h: Math.min(win.h, Math.max(MIN.h, h)) }
+    }),
+  })
+}
+
+/* ───────── kept between restarts ───────── */
+
+/** This browser or app window, as the core tells layouts apart: each computer keeps its own desktop. */
+export function device(): string {
+  const key = 'demido.device'
+  try {
+    let d = localStorage.getItem(key)
+    if (!d) { d = id(); localStorage.setItem(key, d) }
+    return d
+  } catch {
+    return 'here'
+  }
+}
+
+interface Kept { version: 1; wins: Win[] }
+const LOCAL = 'demido.desktop'
+
+/** Reads the layout: from the core when there is one, else from this browser. Windows of apps no longer there are left out. */
+export async function load(): Promise<void> {
+  let kept: Kept | null = null
+  try {
+    const layout = await coreGet<{ layout: Kept | null }>(`/desktop/${encodeURIComponent(device())}`)
+    kept = layout.layout
+  } catch {
+    try { kept = JSON.parse(localStorage.getItem(LOCAL) ?? 'null') as Kept | null } catch { kept = null }
+  }
+  const wins = (kept?.version === 1 ? kept.wins : []).filter((w) => feature(w.app) && typeof w.x === 'number')
+  set({ wins, ready: true })
+}
+
+let saving: ReturnType<typeof setTimeout> | null = null
+/** Keeps the layout a moment after it last changed: in the core, and in this browser too. */
+export function keepLayout() {
+  useDesk.subscribe((s, before) => {
+    if (!s.ready || s.wins === before.wins) return
+    if (saving) clearTimeout(saving)
+    saving = setTimeout(() => {
+      const kept: Kept = { version: 1, wins: get().wins }
+      try { localStorage.setItem(LOCAL, JSON.stringify(kept)) } catch { /* full or off: the core keeps it */ }
+      void coreSend('PUT', `/desktop/${encodeURIComponent(device())}`, { layout: kept }).catch(() => {})
+    }, 400)
+  })
+}

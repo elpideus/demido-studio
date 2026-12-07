@@ -1,4 +1,4 @@
-//! What the desktop looks like: for now, its accent colour.
+//! What the desktop looks like: its accent colour, and the layout of its windows on each computer (`Layouts`).
 //!
 //! "Automatic" in the Accent setting means "use my system's accent". A browser cannot read that; the core
 //! can, when it runs on the same computer as the window.
@@ -179,5 +179,72 @@ mod tests {
         assert_eq!(rgb("v (dddd) 0.1 0.2 0.3 0.4"), None);
         assert_eq!(rgb(""), None);
         assert_eq!(rgb("Call failed: No such interface"), None);
+    }
+}
+
+/// The desktop of each computer (research note 44, wave A): its windows, what each shows and where it is, kept as the
+/// window gives them, so that the desktop comes back as it was. Each browser or app window names itself.
+pub struct Layouts {
+    db: std::sync::Arc<crate::db::Db>,
+}
+
+/// A layout is at most this large: a desktop of a few hundred windows.
+const LARGEST_LAYOUT: usize = 512 * 1024;
+
+impl Layouts {
+    pub fn new(db: std::sync::Arc<crate::db::Db>) -> Self {
+        Self { db }
+    }
+
+    fn named(device: &str) -> crate::Result<()> {
+        if device.is_empty() || device.len() > 64 || !device.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(crate::Error::Invalid("A desktop is named with letters, digits, - and _, at most 64.".into()));
+        }
+        Ok(())
+    }
+
+    /// The layout kept for a computer, if one was.
+    pub fn get(&self, device: &str) -> crate::Result<Option<serde_json::Value>> {
+        Self::named(device)?;
+        let kept: Option<String> = self.db.with(|c| {
+            c.query_row("SELECT layout FROM desktop_layouts WHERE device = ?1", [device], |r| r.get(0))
+                .map(Some)
+                .or_else(|e| if matches!(e, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(e) })
+        })?;
+        Ok(kept.and_then(|k| serde_json::from_str(&k).ok()))
+    }
+
+    /// Keeps a computer's layout, in place of the one before.
+    pub fn set(&self, device: &str, layout: &serde_json::Value) -> crate::Result<()> {
+        Self::named(device)?;
+        let text = layout.to_string();
+        if text.len() > LARGEST_LAYOUT {
+            return Err(crate::Error::Invalid("That layout is too large to keep.".into()));
+        }
+        self.db.with(|c| {
+            c.execute(
+                "INSERT INTO desktop_layouts (device, layout, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT (device) DO UPDATE SET layout = ?2, updated_at = ?3",
+                rusqlite::params![device, text, crate::now_ms()],
+            )
+        })?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn a_layout_is_kept_per_computer_and_replaced_whole() {
+        let layouts = Layouts::new(std::sync::Arc::new(crate::db::Db::memory().unwrap()));
+        assert_eq!(layouts.get("laptop").unwrap(), None);
+        layouts.set("laptop", &serde_json::json!({ "version": 1, "wins": [{ "id": "a" }] })).unwrap();
+        layouts.set("desk-pc", &serde_json::json!({ "version": 1, "wins": [] })).unwrap();
+        layouts.set("laptop", &serde_json::json!({ "version": 1, "wins": [{ "id": "b" }] })).unwrap();
+        assert_eq!(layouts.get("laptop").unwrap().unwrap()["wins"][0]["id"], "b");
+        assert_eq!(layouts.get("desk-pc").unwrap().unwrap()["wins"], serde_json::json!([]));
+        assert!(layouts.get("../etc").is_err());
+        assert!(layouts.set("laptop", &serde_json::json!({ "big": "x".repeat(LARGEST_LAYOUT) })).is_err());
     }
 }

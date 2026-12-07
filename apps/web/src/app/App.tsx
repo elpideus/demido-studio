@@ -11,21 +11,26 @@ import { allFeatures, GROUPS } from './registry'
 import { CallLayer } from '@/features/messages/calls'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 
-export function App() {
+/** What every layout of the window does once: the appearance, the right click, and the core behind the pages. */
+export function useAppManners(doc: Document = document) {
   useEffect(() => applyAppearance(), [])
   // A right click is the window's: what is under it offers its own menu (ContextMenu), and where nothing does, no
   // web page menu (back, reload, inspect) appears. Fields, links and selected text keep the browser's own.
   useEffect(() => {
     const own = (e: MouseEvent) => {
       const at = e.target instanceof Element ? e.target : null
-      if (e.defaultPrevented || at?.closest('input, textarea, select, [contenteditable="true"], a[href]') || window.getSelection()?.toString()) return
+      if (e.defaultPrevented || at?.closest('input, textarea, select, [contenteditable="true"], a[href]') || doc.getSelection()?.toString()) return
       e.preventDefault()
     }
-    document.addEventListener('contextmenu', own)
-    return () => document.removeEventListener('contextmenu', own)
-  }, [])
+    doc.addEventListener('contextmenu', own)
+    return () => doc.removeEventListener('contextmenu', own)
+  }, [doc])
   // If a core is behind these pages, its settings become the real ones.
   useEffect(() => void startCore(), [])
+}
+
+export function App() {
+  useAppManners()
   const features = allFeatures()
   const home = features.find((f) => f.id === 'sessions')
   const { pathname } = useLocation()
@@ -95,7 +100,7 @@ export function App() {
 
 /** A screen that failed while it was drawn: said, with a way on, instead of an empty window. Another screen (or
     the same one opened again) starts over. */
-class Fallen extends Component<{ at: string; children: ReactNode }, { problem: Error | null }> {
+export class Fallen extends Component<{ at: string; children: ReactNode }, { problem: Error | null }> {
   state = { problem: null as Error | null }
   static getDerivedStateFromError(problem: Error) { return { problem } }
   // Going elsewhere tries again, without starting over what did not fail.
@@ -222,7 +227,7 @@ function NowReal() {
   )
 }
 
-function Now() {
+export function Now() {
   const real = useLocal((s) => s.list !== null)
   return real ? <NowReal /> : <NowScripted />
 }
@@ -268,7 +273,7 @@ function NowScripted() {
   )
 }
 
-function Toasts() {
+export function Toasts() {
   const toasts = useStore((s) => s.toasts)
   return (
     <div className="d-toasts" aria-live="polite">

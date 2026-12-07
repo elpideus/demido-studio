@@ -4,6 +4,8 @@ import { HashRouter } from 'react-router'
 import '@brand/css/demido.css'
 import './styles/app.css'
 import { App } from './app/App'
+import { Desktop } from './desktop/Desktop'
+import { setting, useStore } from './data/store'
 
 // A part of the window that is loaded when first needed (the editor, a chart) can be gone: the core was updated
 // while this window stayed open, and its files have new names. The window then loads the new build once,
@@ -17,10 +19,21 @@ window.addEventListener('vite:preloadError', (event) => {
   window.location.reload()
 })
 
+// The desktop of windows (research note 44), or the screens beside the rail. Read once, before anything is drawn: the
+// two are laid out differently from the top, so changing it starts the window again.
+const desktop = setting<boolean>('appearance.desktop', false)
+useStore.subscribe((s, before) => {
+  if (s.settings['appearance.desktop'] !== before.settings['appearance.desktop'] && Boolean(s.settings['appearance.desktop']) !== desktop) window.location.reload()
+})
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <HashRouter>
-      <App />
-    </HashRouter>
+    {desktop ? (
+      <Desktop />
+    ) : (
+      <HashRouter>
+        <App />
+      </HashRouter>
+    )}
   </StrictMode>,
 )
