@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from 'react-dom'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { create } from 'zustand'
-import { AppWindow, Maximize2, Minimize2, Minus, Pin, PinOff, Undo2, X } from 'lucide-react'
+import { AppWindow, Maximize2, Minimize2, Minus, PanelLeft, Pin, PinOff, Undo2, X } from 'lucide-react'
 import { allFeatures, GROUPS, type Feature } from '@/app/registry'
 import { Fallen, Now, Toasts, useAppManners } from '@/app/App'
 import { CallLayer } from '@/features/messages/calls'
@@ -70,6 +70,41 @@ function SnapPreview() {
   return <div className="desk__preview" data-on={at ? '' : undefined} style={{ translate: `${shown.x}px ${shown.y}px`, width: shown.w, height: shown.h }} onTransitionEnd={() => { if (!usePreview.getState().at) setShown(null) }} />
 }
 
+/** A narrow window hides its screen's list, as a narrow page does (DECISIONS I6); its list button brings it back,
+    over the content, until something else in the window is pressed or the screen moves on. Shown only when the window
+    is that narrow and its screen has a list. */
+function useSideList(body: React.RefObject<HTMLElement | null>, path: string) {
+  const [can, setCan] = useState(false)
+  const [open, setOpen] = useState(false)
+  useLayoutEffect(() => {
+    const el = body.current
+    if (!el) return
+    const look = () => {
+      const rem = parseFloat(getComputedStyle(el.ownerDocument.documentElement).fontSize) || 16
+      setCan(el.clientWidth < 52 * rem && Boolean(el.querySelector('.app-split > .app-side')))
+    }
+    look()
+    const seen = new ResizeObserver(look)
+    seen.observe(el)
+    // A screen draws its list a moment after it is shown.
+    const later = window.setTimeout(look, 300)
+    return () => { seen.disconnect(); window.clearTimeout(later) }
+  }, [body, path])
+  useEffect(() => setOpen(false), [path])
+  useEffect(() => { if (!can) setOpen(false) }, [can])
+  const closeUnlessList = (e: React.PointerEvent) => { if (open && !(e.target as Element).closest('.app-side')) setOpen(false) }
+  return { can, open, toggle: () => setOpen((o) => !o), closeUnlessList }
+}
+
+function ListButton({ list }: { list: ReturnType<typeof useSideList> }) {
+  if (!list.can) return null
+  return (
+    <Tip label={list.open ? 'Hide the list' : 'The list: the window is too narrow to show it beside'}>
+      <Button variant="ghost" size="sm" iconOnly pressed={list.open} aria-label={list.open ? 'Hide the list' : 'Show the list'} onClick={list.toggle}><Icon icon={PanelLeft} size="sm" /></Button>
+    </Tip>
+  )
+}
+
 /* ───────── a window ───────── */
 
 type Edge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
@@ -89,6 +124,8 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
   const f = featureOf(win.app)!
   const title = useTitle(win)
   const box = useRef<HTMLElement>(null)
+  const body = useRef<HTMLDivElement>(null)
+  const list = useSideList(body, win.path)
   const [moving, setMoving] = useState<'move' | 'resize' | null>(null)
 
   /** Moving by the title bar: the window follows the pointer at once, on its own layer; a snap is shown when the pointer
@@ -216,6 +253,7 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
       onAnimationEnd={(e) => { if (e.target === e.currentTarget) fresh.delete(win.id) }}
       onPointerDownCapture={() => focus(win.id)}>
       <header className="win__bar" onPointerDown={startMove} onDoubleClick={(e) => { if (!(e.target as Element).closest('button')) toggleMax(win.id) }}>
+        <ListButton list={list} />
         <span className="win__icon" aria-hidden="true"><f.icon /></span>
         <span className="win__title">{title}</span>
         <span className="win__acts">
@@ -228,7 +266,7 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
           <Tip label="Close"><Button variant="ghost" size="sm" iconOnly aria-label="Close" className="win__close" onClick={() => close(win.id)}><Icon icon={X} size="sm" /></Button></Tip>
         </span>
       </header>
-      <div className="win__body app-main">
+      <div ref={body} className="win__body app-main" data-side-open={list.open ? '' : undefined} onPointerDownCapture={list.closeUnlessList}>
         <Fallen at={win.path}>
           <MemoryRouter initialEntries={[win.path]}>
             <InWindow win={win} feature={f} />
@@ -344,9 +382,18 @@ function OutWindow({ win }: { win: Win }) {
     }, 600)
     const going = () => { leaving = true; pop.close() }
     window.addEventListener('pagehide', going)
+    // The desktop's keys there too: Settings opens on the desktop; Ctrl+Alt+W closes this window.
+    const keys = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
+      const mod = e.ctrlKey || e.metaKey
+      if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); open('/settings'); window.focus() }
+      else if (mod && e.altKey && e.key.toLowerCase() === 'w') { e.preventDefault(); close(win.id) }
+    }
+    pop.addEventListener('keydown', keys)
     return () => {
       window.clearInterval(watch)
       window.removeEventListener('pagehide', going)
+      pop.removeEventListener('keydown', keys)
       follow.disconnect()
       setHost(null)
       if (!pop.closed) {
@@ -358,6 +405,8 @@ function OutWindow({ win }: { win: Win }) {
     // Opened once for each time it goes out (and each press that asks again), not for each move it makes.
   }, [win.id, Boolean(win.out), tries])
   useEffect(() => { if (host) host.pop.document.title = `${title} · Demido Studio` }, [host, title])
+  const body = useRef<HTMLDivElement>(null)
+  const list = useSideList(body, `${win.path}${host ? '' : '#'}`)
   if (!host) return null
   const f = featureOf(win.app)!
   return createPortal(
@@ -365,6 +414,7 @@ function OutWindow({ win }: { win: Win }) {
       <TooltipProvider delay={500} closeDelay={0}>
         <div className="out">
           <header className="win__bar out__bar">
+            <ListButton list={list} />
             <span className="win__icon" aria-hidden="true"><f.icon /></span>
             <span className="win__title">{title}</span>
             <span className="win__acts">
@@ -372,7 +422,7 @@ function OutWindow({ win }: { win: Win }) {
               <Tip label="Close"><Button variant="ghost" size="sm" iconOnly aria-label="Close" className="win__close" onClick={() => close(win.id)}><Icon icon={X} size="sm" /></Button></Tip>
             </span>
           </header>
-          <div className="win__body app-main">
+          <div ref={body} className="win__body app-main" data-side-open={list.open ? '' : undefined} onPointerDownCapture={list.closeUnlessList}>
             <Fallen at={win.path}>
               <MemoryRouter initialEntries={[win.path]}>
                 <InWindow win={win} feature={f} />

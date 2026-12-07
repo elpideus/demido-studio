@@ -21,9 +21,10 @@ window.addEventListener('vite:preloadError', (event) => {
 
 // The desktop of windows (research note 44), or the screens beside the rail. Read once, before anything is drawn: the
 // two are laid out differently from the top, so changing it starts the window again.
-const desktop = setting<boolean>('appearance.desktop', false)
+const desktop = setting<boolean>('appearance.desktop', true)
 useStore.subscribe((s, before) => {
-  if (s.settings['appearance.desktop'] !== before.settings['appearance.desktop'] && Boolean(s.settings['appearance.desktop']) !== desktop) window.location.reload()
+  const now = (s.settings['appearance.desktop'] as boolean | undefined) ?? true
+  if (s.settings['appearance.desktop'] !== before.settings['appearance.desktop'] && now !== desktop) window.location.reload()
 })
 
 createRoot(document.getElementById('root')!).render(

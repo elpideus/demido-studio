@@ -7,7 +7,8 @@
 //   3. node core/dev/desktop-out-try.mjs signin.txt
 //
 // It turns the desktop on, opens Schedules, takes it out by its button (what the window then holds), closes it (back
-// on the desktop), then drags it past the edge of the main window (out where it was let go, kept as out in the core).
+// on the desktop), then drags it past the edge of the main window (out where it was let go, kept as out in the core),
+// and closes that one with Ctrl+Alt+W pressed in it.
 import { spawn } from 'node:child_process'
 import { readFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -88,6 +89,17 @@ try {
   results.dragOutOpened = popups().length >= 2
   results.desktopAfterDrag = await evaluate(main, `[...document.querySelectorAll('.win')].map(w => w.getAttribute('aria-label'))`)
   results.keptAsOut = await evaluate(main, `fetch('/api/v1/desktop/' + localStorage.getItem('demido.device')).then(r => r.json()).then(j => j.layout?.wins?.find(w => w.app === 'schedules')?.out ?? null)`)
+
+  // 4. The desktop's keys in a window out of Demido: Ctrl+Alt+W closes it.
+  const second = popups()[1]
+  if (second) {
+    const { sessionId: pop2 } = await send('Target.attachToTarget', { targetId: second.params.targetInfo.targetId, flatten: true })
+    const key = (type) => send('Input.dispatchKeyEvent', { type, key: 'w', code: 'KeyW', windowsVirtualKeyCode: 87, modifiers: 2 | 1 }, pop2)
+    await key('keyDown')
+    await key('keyUp')
+    await sleep(1500)
+    results.closedByItsKey = await evaluate(main, `fetch('/api/v1/desktop/' + localStorage.getItem('demido.device')).then(r => r.json()).then(j => !j.layout?.wins?.some(w => w.app === 'schedules'))`)
+  }
 } catch (e) {
   results.error = String(e)
 } finally {

@@ -147,11 +147,14 @@
   }
 
   /* ───────── main area ───────── */
+  /* Every screen lives in one of these: beside the rail, in a window of the desktop, or in a window out of Demido. Its
+     width, not the screen's, is what a screen lays itself out by (DECISIONS I6). */
   .app-main {
     position: relative;
     display: grid;
     min-width: 0;
     min-height: 0;
+    container: screen / inline-size;
   }
   /* This browser is not signed in to the core here: said above every screen. */
   .app-main[data-notice] {
@@ -589,7 +592,7 @@
     max-height: min(60vh, 32rem);
     overflow-y: auto;
   }
-  @media (max-width: 40rem) {
+  @container screen (max-width: 40rem) {
     .prov__spent > li {
       grid-template-columns: minmax(0, 1fr) auto;
     }
@@ -2591,7 +2594,7 @@
     justify-content: space-between;
     gap: var(--d-space-12);
   }
-  @media (max-width: 40rem) {
+  @container screen (max-width: 40rem) {
     .acc {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -4949,7 +4952,7 @@
   }
 
   /* ───────── narrower windows ───────── */
-  @media (max-width: 78rem) {
+  @container screen (max-width: 78rem) {
     .app-split[data-inspector] {
       grid-template-columns: var(--d-size-sidebar) minmax(0, 1fr);
     }
@@ -4957,7 +4960,7 @@
       display: none;
     }
   }
-  @media (max-width: 52rem) {
+  @container screen (max-width: 52rem) {
     .app-split,
     .app-split[data-inspector] {
       grid-template-columns: minmax(0, 1fr);
@@ -4965,8 +4968,10 @@
     .app-split > .app-side {
       display: none;
     }
-    /* Press the rail icon of the screen you are on to bring its list back, over the content. */
-    .side-open .app-split > .app-side {
+    /* Press the rail icon of the screen you are on (or, in a window, its list button) to bring its list back, over
+       the content. */
+    .side-open .app-split > .app-side,
+    [data-side-open] .app-split > .app-side {
       position: absolute;
       inset: 0 auto 0 0;
       z-index: var(--d-z-sticky);
@@ -4974,12 +4979,6 @@
       width: min(var(--d-size-sidebar), 86%);
       background: var(--d-color-bg-canvas);
       box-shadow: var(--d-shadow-3);
-    }
-    .app-rail {
-      width: 3.5rem;
-    }
-    .app-rail__item span:last-child {
-      display: none;
     }
     .app-page__inner {
       padding-inline: var(--d-space-16);
@@ -4994,6 +4993,15 @@
       z-index: var(--d-z-sticky);
       width: min(21rem, 88%);
       box-shadow: var(--d-shadow-3);
+    }
+  }
+  /* The rail itself, beside the screens, by the screen's own width. */
+  @media (max-width: 52rem) {
+    .app-rail {
+      width: 3.5rem;
+    }
+    .app-rail__item span:last-child {
+      display: none;
     }
   }
 }
@@ -5041,7 +5049,7 @@
 .sess[data-panel] { grid-template-columns: minmax(22rem, 1fr) minmax(26rem, 1.25fr); }
 .sess[data-wide] { grid-template-columns: minmax(0, 1fr); }
 .sess[data-wide] > .chat { display: none; }
-@media (max-width: 1100px) {
+@container screen (max-width: 1100px) {
   .sess[data-panel] { grid-template-columns: minmax(0, 1fr); }
   .sess[data-panel] > .chat { display: none; }
 }
@@ -5311,8 +5319,8 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .mkr__big { margin: 0; font-size: 1.5rem; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .mkr__big .mk__change { font-size: var(--d-type-body-size); }
 .mkr__details .app-facts > div { grid-template-columns: minmax(5rem, 7rem) minmax(0, 1fr); }
-@media (max-width: 70rem) { .mkr[data-side] { grid-template-columns: minmax(0, 1fr) 15rem; } }
-@media (max-width: 52rem) { .mkr[data-side] { grid-template-columns: minmax(0, 1fr); } .mkr__side { display: none; } }
+@container screen (max-width: 70rem) { .mkr[data-side] { grid-template-columns: minmax(0, 1fr) 15rem; } }
+@container screen (max-width: 52rem) { .mkr[data-side] { grid-template-columns: minmax(0, 1fr); } .mkr__side { display: none; } }
 .mkr__details .d-notbuilt { white-space: normal; }
 
 /* Characters (DECISIONS E): the editor and the cards. */
@@ -5324,4 +5332,4 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .chr__instructions { min-height: 10rem; font-family: var(--d-font-family-mono); font-size: var(--d-type-code-size); line-height: var(--d-type-code-leading); resize: vertical; }
 .chr__said { margin: 0; white-space: pre-line; }
 .chr__card .d-card__foot { display: flex; gap: var(--d-space-8); }
-@media (max-width: 40rem) { .chr__pair { grid-template-columns: minmax(0, 1fr); } }
+@container screen (max-width: 40rem) { .chr__pair { grid-template-columns: minmax(0, 1fr); } }
