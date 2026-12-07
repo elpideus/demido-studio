@@ -1,4 +1,4 @@
-import { useMemo, useState, type ComponentType } from 'react'
+import { useEffect, useMemo, useState, type ComponentType } from 'react'
 import { SearchX, Search, Settings as SettingsIcon } from 'lucide-react'
 import { allFeatures, type Feature } from '@/app/registry'
 import type { CoreSetting } from '@/data/core'
@@ -6,6 +6,7 @@ import { setSetting, useSetting, useStore } from '@/data/store'
 import { Button, Icon, NotBuilt, Page, Segmented, Select, SettingRow, Slider, Switch, Empty, Brief } from '@/ui'
 import type { SettingDef, SettingsSection } from './schema'
 import { ThemePicker } from './look'
+import { readPlaces, usePlaces } from '@/data/places'
 
 // ───────────── the accent control: the one setting with a shape of its own ─────────────
 function AccentControl() {
@@ -140,7 +141,18 @@ function Row({ def, preview }: { def: SettingDef; preview: boolean }) {
 
 // ───────────── settings the core declares: drawn from the core's own description ─────────────
 /** Controls with a shape of their own, by setting id. Everything else is drawn from the setting's kind. */
-const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker }
+const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault }
+
+/** Which vault models keep notes in (DECISIONS I11): one of the vaults, or none. */
+function NotesVault() {
+  const chosen = useSetting<string>('notes.vault', 'vault')
+  const places = usePlaces((s) => s.places)
+  useEffect(() => { if (!places) void readPlaces() }, [places])
+  const vaults = (places ?? []).filter((p) => p.kind === 'vault')
+  const options = [...vaults.map((v) => ({ value: v.id, label: v.name })), { value: '', label: 'None: no note tools' }]
+  if (chosen && !vaults.some((v) => v.id === chosen)) options.unshift({ value: chosen, label: places ? 'A vault no longer in Files' : 'Reading the vaults…' })
+  return <Select label="Notes for models" value={chosen} onChange={(v) => setSetting('notes.vault', v)} options={options} />
+}
 /** Controls that take the row's whole width, under its words. */
 const FULL = new Set(['appearance.look'])
 /** What the system's accent is, said under the Accent setting: Automatic follows it. */

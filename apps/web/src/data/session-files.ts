@@ -1,8 +1,9 @@
-/* A session's folder, for real: what is in it, and each file, through the core.
+/* A session's folder, or a place of Files (DECISIONS I8), for real: what is in it, and each file, through the core.
 
-   Nothing outside the session's folder is listed or sent; the core checks every path. A file is sent as what
-   it is, except a page (HTML and the like), which comes as text so that it never runs with Demido's address.
-   A text file comes with its version, and is saved only over that version (DECISIONS Q6). */
+   `where` names it: a session by its id, a place as `place:` and its id. Nothing outside it is listed or sent; the
+   core checks every path. A file is sent as what it is, except a page (HTML and the like), which comes as text so
+   that it never runs with Demido's address. A text file comes with its version, and is saved only over that version
+   (DECISIONS Q6). */
 import { create } from 'zustand'
 import { coreGet, onCoreEvent } from './core'
 
@@ -12,14 +13,20 @@ export interface FolderEntry { name: string; path: string; kind: 'folder' | 'fil
 export interface Listing { folder: string; path: string; entries: FolderEntry[]; more: number }
 export interface Saved { path: string; size: number; modified: number | null; version: string }
 
-/** What is in a folder of the session's folder (`''` for itself). Throws with the core's words. */
-export function listFolder(session: string, path = ''): Promise<Listing> {
-  return coreGet<Listing>(`/sessions/${encodeURIComponent(session)}/files?path=${encodeURIComponent(path)}`)
+/** Whether `where` is a place of Files rather than a session. */
+export const isPlace = (where: string) => where.startsWith('place:')
+/** The core's address for a session's folder or a place. */
+const base = (where: string) => (isPlace(where) ? `/places/${encodeURIComponent(where.slice(6))}` : `/sessions/${encodeURIComponent(where)}`)
+
+/** What is in a folder (`''` for itself). Throws with the core's words. A place hides files whose names start with
+    a dot unless `hidden`. */
+export function listFolder(session: string, path = '', hidden = false): Promise<Listing> {
+  return coreGet<Listing>(`${base(session)}/files?path=${encodeURIComponent(path)}${hidden ? '&hidden=true' : ''}`)
 }
 
 /** Where a file is fetched from, for an image, a video, a PDF. The window's own sign-in goes with it. */
 export function fileUrl(session: string, path: string): string {
-  return `/api/v1/sessions/${encodeURIComponent(session)}/files/content?path=${encodeURIComponent(path)}`
+  return `/api/v1${base(session)}/files/content?path=${encodeURIComponent(path)}`
 }
 
 /** The most of a text file that is shown: a longer one is shown up to here, says so, and is not edited. */
@@ -63,7 +70,7 @@ export async function saveText(session: string, path: string, text: string, repl
 /** What is different between a text file as it is now and `text`, the person's edit of it: a unified diff,
     `-` for lines only the file has, `+` for lines only the edit has. */
 export async function compareText(session: string, path: string, text: string): Promise<{ diff: string; stat: string }> {
-  const res = await fetch(`/api/v1/sessions/${encodeURIComponent(session)}/files/compare?path=${encodeURIComponent(path)}`, {
+  const res = await fetch(`/api/v1${base(session)}/files/compare?path=${encodeURIComponent(path)}`, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'text/plain; charset=utf-8' },
     body: text,
@@ -91,7 +98,7 @@ function draftsUnder(session: string, path: string): string[] {
 /** Deletes a file or a folder of the session's folder: it is kept for 30 days, to be put back; or, `forGood`,
     removed with nothing kept. Edits not saved inside it go. A 409 says it is too big to keep. */
 export async function deleteFile(session: string, path: string, forGood = false): Promise<Deleted> {
-  const res = await fetch(`/api/v1/sessions/${encodeURIComponent(session)}/files?path=${encodeURIComponent(path)}${forGood ? '&for_good=true' : ''}`, { method: 'DELETE', headers: { accept: 'application/json' } })
+  const res = await fetch(`/api/v1${base(session)}/files?path=${encodeURIComponent(path)}${forGood ? '&for_good=true' : ''}`, { method: 'DELETE', headers: { accept: 'application/json' } })
   if (!res.ok) throw await problem(res)
   const { put } = useDrafts.getState()
   for (const key of draftsUnder(session, path)) put(key, null)
@@ -103,23 +110,24 @@ export const isUnder = (path: string, under: string) => path === under || path.s
 
 /** The files and folders deleted from the session's folder that are still kept, the most recent first. */
 export function listDeleted(session: string): Promise<Deleted[]> {
-  return coreGet<Deleted[]>(`/sessions/${encodeURIComponent(session)}/files/deleted`)
+  return coreGet<Deleted[]>(`${base(session)}/files/deleted`)
 }
 
 /** Puts a deleted file or folder back where it was; never over one that is there now (409). */
 export function putBack(session: string, id: string): Promise<FolderEntry> {
-  return sent(`/sessions/${encodeURIComponent(session)}/files/deleted/${encodeURIComponent(id)}/put-back`, {})
+  return sent(`${base(session)}/files/deleted/${encodeURIComponent(id)}/put-back`, {})
 }
 
 /** Makes an empty file in the session's folder; never over one that is there (409). */
 export function newFile(session: string, path: string): Promise<FolderEntry> {
-  return sent(`/sessions/${encodeURIComponent(session)}/files`, { path })
+  return sent(`${base(session)}/files`, { path })
 }
 
 /** Renames a file or folder of the session's folder; never over one that is there (409). An edit not
     saved goes with the file to its new name. */
 export async function renameFile(session: string, from: string, to: string): Promise<FolderEntry> {
-  const moved = await sent<FolderEntry>(`/sessions/${encodeURIComponent(session)}/files/rename`, { from, to })
+  // A place's move keeps a vault's links leading where they did (DECISIONS I9).
+  const moved = isPlace(session) ? (await sent<{ entry: FolderEntry }>(`${base(session)}/files/move`, { from, to })).entry : await sent<FolderEntry>(`${base(session)}/files/rename`, { from, to })
   const { drafts, put } = useDrafts.getState()
   const prefix = draftKey(session, from)
   for (const key of draftsUnder(session, from)) {
@@ -155,13 +163,15 @@ export const useFolderTicks = create<{ ticks: Record<string, number>; bump: (ses
 
 let watching = false
 /** Hears what can change a session's folder: a tool the model used, a turn's end (a program such as Claude
-    Code works in the folder too), a turn undone, a file saved. Started by the Files screen, once. */
+    Code works in the folder too), a turn undone, a file saved; and what changes in a place, as the core sees it on
+    disk (`place.changed`). Started by the Files screen, once. */
 export function watchFolders() {
   if (watching) return
   watching = true
   for (const kind of ['tool.used', 'message.done', 'message.failed', 'message.stopped', 'change.undone', 'session.file_saved', 'session.artifact_kept']) {
     onCoreEvent(kind, (e) => { if (e.subject) useFolderTicks.getState().bump(e.subject) })
   }
+  onCoreEvent('place.changed', (e) => { if (e.subject) useFolderTicks.getState().bump(`place:${e.subject}`) })
 }
 
 // Closing the window, or going to another address, with an edit not saved: the browser asks first.

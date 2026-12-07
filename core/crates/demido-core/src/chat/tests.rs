@@ -15,6 +15,7 @@ mod characters;
 mod folders_and_permissions;
 mod mail;
 mod markets;
+mod notes;
 mod packages;
 mod schedules;
 mod the_internet;

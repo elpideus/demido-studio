@@ -48,6 +48,7 @@ use crate::tools;
 use crate::{Error, Result};
 
 mod look;
+mod notes;
 mod program;
 mod turn;
 
@@ -137,6 +138,8 @@ pub struct Chat {
     packages: Option<Arc<crate::packages::Packages>>,
     /// The themes the person added (DECISIONS I7): a model can add one when asked.
     themes: Option<Arc<crate::themes::Themes>>,
+    /// The places and vaults (DECISIONS I8 to I11): the person's notes, as a model's memory.
+    vaults: Option<Arc<crate::vaults::Vaults>>,
     /// Where the whole of what programs printed is kept, a folder for each session.
     outputs: std::path::PathBuf,
     /// Where the pictures people give with their messages are kept, a folder for each session (L27).
@@ -252,6 +255,7 @@ impl Chat {
             characters: None,
             packages: None,
             themes: None,
+            vaults: None,
             outputs: std::env::temp_dir().join("demido-outputs"),
             pictures: std::env::temp_dir().join("demido-pictures"),
             providers: None,
@@ -462,6 +466,12 @@ impl Chat {
             all.extend(tools::named(tools::SCHEDULE));
             let made = all.pop().expect("just put there");
             all.insert(at, made);
+        }
+        // The person's notes, before the tools that end a request, where a vault is the models' (I11).
+        if self.notes_vault().is_some() {
+            let at = all.iter().position(|t| t.name == tools::SCHEDULE || t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
+            let notes: Vec<&'static tools::Tool> = [tools::SEARCH_NOTES, tools::READ_NOTE, tools::WRITE_NOTE, tools::ADD_TO_NOTE].iter().filter_map(|n| tools::named(n)).collect();
+            all.splice(at..at, notes);
         }
         // A theme, from a person's own session where Demido keeps themes (I7): never from a schedule's run.
         if self.themes.is_some() && session.schedule_id.is_none() {
@@ -1266,6 +1276,13 @@ impl Chat {
         }
         if change.undone_at.is_some() {
             return Err(Error::Invalid(format!("The change to {} was undone already.", change.path)));
+        }
+        // A change to one of the person's notes: put back in its vault (I11).
+        if change.path.starts_with(notes::MARK) {
+            self.put_note_back(&change.path, before).map_err(Error::Invalid)?;
+            self.sessions.mark_undone(change_id)?;
+            self.events.append("change.undone", Some(session_id), json!({ "change": change_id, "path": change.path }))?;
+            return self.sessions.change_with_before(change_id).map(|(change, _)| change);
         }
         let Some(folder) = session.folder else {
             return Err(Error::Invalid("This session has no folder any more, so there is nowhere to put the file back.".into()));

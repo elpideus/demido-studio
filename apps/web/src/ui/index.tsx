@@ -305,6 +305,15 @@ export function Segmented<T extends string>({ value, onChange, options, label, s
 export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return <input className="d-switch" type="checkbox" role="switch" aria-label={label} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
 }
+/** A switch with its words beside it, for where no row says what it does (a dialog, a bar). */
+export function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <label className="app-toggle">
+      <Switch checked={checked} onChange={onChange} label={label} disabled={disabled} />
+      <span>{label}</span>
+    </label>
+  )
+}
 export function Select<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; label: string }) {
   return (
     <span className="d-select">

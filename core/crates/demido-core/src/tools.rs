@@ -71,6 +71,11 @@ pub const TYPE_TEXT: &str = "type_text";
 pub const READ_OUTPUT: &str = "read_output";
 /// Adds a theme to Demido and uses it (DECISIONS I7). Run by `chat`, which looks at it first.
 pub const INSTALL_THEME: &str = "install_theme";
+/// The person's notes, as a model's memory (DECISIONS I11): the vault the setting names. Run by `chat`.
+pub const SEARCH_NOTES: &str = "search_notes";
+pub const READ_NOTE: &str = "read_note";
+pub const WRITE_NOTE: &str = "write_note";
+pub const ADD_TO_NOTE: &str = "add_to_note";
 /// The tool that gives the person an artifact: a file of the session's own, kept with every version
 /// (`sessions::artifacts`). Run by `chat`. It touches nothing outside Demido.
 pub const GIVE: &str = "give_file";
@@ -266,6 +271,25 @@ const TOOLS: &[Tool] = &[
         reach: Reach::Nothing,
     },
     Tool {
+        name: SEARCH_NOTES,
+        does: "Searches the person's notes, their vault: the notes that hold the words, with the lines that do. Use it for what they wrote down before, and before writing a note that may be there already.",
+        args: &[arg("words", Kind::Text)],
+        reach: Reach::Reads,
+    },
+    Tool { name: READ_NOTE, does: "The text of one of the person's notes, by its name or its path. You cannot see a note without it.", args: &[arg("note", Kind::Text)], reach: Reach::Reads },
+    Tool {
+        name: WRITE_NOTE,
+        does: "Writes a note in the person's vault, by its name: a new one, or one that is there replaced whole (read it first). You write its text next, in Markdown, with [[links]] to other notes and #tags. It can be undone.",
+        args: &[arg("note", Kind::Text), later("text")],
+        reach: Reach::Changes,
+    },
+    Tool {
+        name: ADD_TO_NOTE,
+        does: "Adds text at the end of one of the person's notes, which you write next; a note that is not there is made. It can be undone.",
+        args: &[arg("note", Kind::Text), later("text")],
+        reach: Reach::Changes,
+    },
+    Tool {
         name: INSTALL_THEME,
         does: "Adds a theme to Demido and uses it: Demido's colours and the shape of its desktop. Say where it is in from: a theme file in the folder (its path), its web address, message when the person pasted it, or write to write one yourself next. Demido looks at it first for what it could hide or disguise; set audit to no only if the person said not to.",
         args: &[arg("from", Kind::Text), maybe("audit", Kind::Text), maybe_later("theme")],
@@ -299,6 +323,11 @@ pub fn without_plan() -> Vec<&'static Tool> {
 /// Whether a tool is one of the person's chats' (G28).
 pub fn of_the_chats(name: &str) -> bool {
     matches!(name, LIST_CHATS | READ_CHAT | SEARCH_CHATS | SEND_CHAT | REACT_CHAT | MARK_CHAT_READ | FIND_IN_CHATS)
+}
+
+/// Whether a tool is one of the person's notes' (I11).
+pub fn of_the_notes(name: &str) -> bool {
+    matches!(name, SEARCH_NOTES | READ_NOTE | WRITE_NOTE | ADD_TO_NOTE)
 }
 
 /// Whether a tool is one of the browser's (Z6).
@@ -340,6 +369,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
         .filter(|t| others || t.name != MESSAGE_SESSION)
         // Offered by the conversation with the chat tools, where a folder is (`Chat::offer`, G43).
         .filter(|t| t.name != SAVE_CHAT_FILE)
+        // Offered by the conversation where a vault is the models' (`Chat::offer`, I11).
+        .filter(|t| !of_the_notes(t.name))
         // Only after a command whose output was shortened (`chat`): offered before that, a model would ask for it.
         .filter(|t| t.name != READ_OUTPUT)
         .map(|t| if has_folder && t.name == GIVE { &GIVE_BESIDE_A_FOLDER } else { t })
@@ -949,7 +980,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, install_theme, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

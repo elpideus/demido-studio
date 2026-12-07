@@ -596,8 +596,13 @@ impl Chat {
                         && writes_a_theme
                     {
                         let path = args.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+                        let note = args.get("note").and_then(Value::as_str).unwrap_or_default().to_string();
                         let asked = if tool == tools::INSTALL_THEME {
                             THEME_WRITTEN.to_string()
+                        } else if tool == tools::WRITE_NOTE {
+                            format!("Write the whole of the note {note} now, in Markdown: only its text, with nothing before or after it.")
+                        } else if tool == tools::ADD_TO_NOTE {
+                            format!("Write what goes at the end of the note {note} now: only that text, with nothing before or after it.")
                         } else if tool == "add_to_file" {
                             format!("Write what goes at the end of {path} now: only that text, with nothing before or after it.")
                         } else if tool == tools::SEND_MAIL {
@@ -923,6 +928,9 @@ impl Chat {
                                 }
                             }
                         }
+                    } else if tools::of_the_notes(&tool) {
+                        // The person's notes, in the vault that is the models' (I11).
+                        self.note_tool(&tool, args.as_object().expect("made as one"), steps)
                     } else if tool == tools::INSTALL_THEME {
                         // Kept as the Settings screen keeps one, and used (I7). Its CSS only after the person's yes,
                         // which a theme with CSS of its own always waited for.
@@ -1105,7 +1113,7 @@ impl Chat {
                             // What a changed file held before is kept, so that the change can be undone.
                             if let Some(made) = done.changed {
                                 // What it changed, made now: later changes to the file are theirs, not this one's.
-                                let after = folder.and_then(|f| tools::files::inside(f, &made.path).ok()).and_then(|path| std::fs::read(path).ok());
+                                let after = self.file_of_change(folder, &made.path).and_then(|path| std::fs::read(path).ok());
                                 let shown = tools::diff::of_file(&made.path, made.before.as_deref(), after.as_deref());
                                 let diff = (shown.text.as_str(), shown.stat());
                                 step.change = Some(self.sessions.add_change(&session.id, answer_id, &made.path, made.before.as_deref(), Some((diff.0, &diff.1)))?.id);

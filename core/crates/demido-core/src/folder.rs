@@ -159,7 +159,7 @@ pub struct Listing {
 fn resolved(folder: &Path, path: &str) -> Result<PathBuf> {
     let path = path.trim().trim_start_matches('/');
     if path.is_empty() {
-        return folder.canonicalize().map_err(|e| Error::NotFound(format!("The session's folder cannot be opened: {e}")));
+        return folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")));
     }
     crate::tools::files::inside(folder, path).map_err(|why| Error::Invalid(format!("{why}.")))
 }
@@ -177,10 +177,10 @@ fn shown(folder: &Path, path: &Path) -> String {
 
 /// What is in a folder of the session's folder.
 pub fn list(folder: &Path, path: &str) -> Result<Listing> {
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The session's folder cannot be opened: {e}")))?;
+    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
     let dir = resolved(folder, path)?;
     if !dir.is_dir() {
-        return Err(Error::NotFound(format!("\"{path}\" is not a folder in the session's folder.")));
+        return Err(Error::NotFound(format!("\"{path}\" is not a folder in the folder.")));
     }
     let mut entries: Vec<Entry> = std::fs::read_dir(&dir)?
         .filter_map(|e| e.ok())
@@ -221,7 +221,7 @@ pub struct Opened {
 /// Opens a file of the session's folder to be looked at.
 pub fn open(folder: &Path, path: &str) -> Result<Opened> {
     let file = resolved(folder, path)?;
-    let meta = std::fs::metadata(&file).map_err(|_| Error::NotFound(format!("There is no file \"{path}\" in the session's folder.")))?;
+    let meta = std::fs::metadata(&file).map_err(|_| Error::NotFound(format!("There is no file \"{path}\" in the folder.")))?;
     if meta.is_dir() {
         return Err(Error::Invalid(format!("\"{path}\" is a folder.")));
     }
@@ -285,7 +285,7 @@ pub fn save(folder: &Path, path: &str, text: &[u8], replaces: &str) -> Result<Sa
     // not replaced by a file of its own.
     let file = resolved(folder, path)?;
     let file = file.canonicalize().unwrap_or(file);
-    let meta = std::fs::metadata(&file).map_err(|_| Error::NotFound(format!("There is no file \"{path}\" in the session's folder.")))?;
+    let meta = std::fs::metadata(&file).map_err(|_| Error::NotFound(format!("There is no file \"{path}\" in the folder.")))?;
     if meta.is_dir() {
         return Err(Error::Invalid(format!("\"{path}\" is a folder.")));
     }
@@ -343,7 +343,7 @@ pub fn put(folder: &Path, path: &str, text: &[u8], replace: bool) -> Result<Entr
     if path.is_empty() {
         return Err(Error::Invalid("Name the file it goes in.".into()));
     }
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The session's folder cannot be opened: {e}")))?;
+    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
     let file = resolved(folder, path)?;
     // A link that is there is written through, to its file inside the folder.
     let file = file.canonicalize().unwrap_or(file);
@@ -373,14 +373,14 @@ pub fn put(folder: &Path, path: &str, text: &[u8], replace: bool) -> Result<Entr
 /// Renames a file or a folder of the session's folder, as the person asks: both names inside it, and the new
 /// one not taken. The folders on the way to the new name are made.
 pub fn rename(folder: &Path, from: &str, to: &str) -> Result<Entry> {
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The session's folder cannot be opened: {e}")))?;
+    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
     let (from, to) = (from.trim().trim_start_matches('/'), to.trim().trim_start_matches('/'));
     if from.is_empty() || to.is_empty() {
         return Err(Error::Invalid("Name what is renamed, and its new name.".into()));
     }
     let old = resolved(folder, from)?;
     if !old.exists() || old == base {
-        return Err(Error::NotFound(format!("There is no \"{from}\" in the session's folder.")));
+        return Err(Error::NotFound(format!("There is no \"{from}\" in the folder.")));
     }
     let new = resolved(folder, to)?;
     if new.exists() {
@@ -508,12 +508,12 @@ fn move_tree(from: &Path, to: &Path, most: Option<u64>) -> Result<()> {
 /// `for_good`, removed with nothing kept. Not the session's folder itself, and not a link (which would be
 /// put back as something else).
 pub fn delete(folder: &Path, path: &str, kept_in: &Path, for_good: bool) -> Result<Deleted> {
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The session's folder cannot be opened: {e}")))?;
+    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
     let target = resolved(folder, path)?;
     if target == base {
-        return Err(Error::Invalid("The session's folder itself is not deleted here.".into()));
+        return Err(Error::Invalid("The folder itself is not deleted here.".into()));
     }
-    let meta = std::fs::symlink_metadata(&target).map_err(|_| Error::NotFound(format!("There is nothing named \"{path}\" in the session's folder.")))?;
+    let meta = std::fs::symlink_metadata(&target).map_err(|_| Error::NotFound(format!("There is nothing named \"{path}\" in the folder.")))?;
     if meta.file_type().is_symlink() {
         return Err(Error::Invalid(format!("\"{path}\" is a link. Links are not deleted here.")));
     }
@@ -561,7 +561,7 @@ pub fn put_back(folder: &Path, kept_in: &Path, id: &str) -> Result<Entry> {
     }
     let place = kept_in.join(id);
     let deleted: Deleted = serde_json::from_slice(&std::fs::read(place.join("deleted.json")).map_err(|_| gone())?).map_err(|_| gone())?;
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The session's folder cannot be opened: {e}")))?;
+    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
     let target = resolved(folder, &deleted.path)?;
     if std::fs::symlink_metadata(&target).is_ok() {
         return Err(Error::Busy(format!("There is a \"{}\" in the folder now. Rename it first, and put this one back.", deleted.path)));
@@ -595,7 +595,7 @@ pub struct Compared {
 pub fn compare(folder: &Path, path: &str, mine: &[u8]) -> Result<Compared> {
     let file = resolved(folder, path)?;
     if !file.is_file() || !kind_of(&file).is_text() {
-        return Err(Error::Invalid(format!("\"{path}\" is not a text file in the session's folder.")));
+        return Err(Error::Invalid(format!("\"{path}\" is not a text file in the folder.")));
     }
     let now = std::fs::read(&file)?;
     let shown = crate::tools::diff::of_file(path.trim().trim_start_matches('/'), Some(&now), Some(mine));

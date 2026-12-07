@@ -270,6 +270,10 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         // When, as Demido's own reading of it says (`when_read`), never the model's words alone.
         "make_schedule" => format!("Make a schedule: \"{}\", {}", short(text("what")), if text("when_read").is_empty() { text("when") } else { text("when_read") }),
         // Its name and where it came from, as Demido read them; its CSS, when it has some, is shown whole beside.
+        "search_notes" => format!("Search your notes for \"{}\"", short(text("words"))),
+        "read_note" => format!("Read your note {}", text("note")),
+        "write_note" => format!("Write your note {} ({} characters)", text("note"), text("text").chars().count()),
+        "add_to_note" => format!("Add to the end of your note {}: \"{}\"", text("note"), short(text("text"))),
         "install_theme" => format!(
             "Add the theme \"{}\" and use it{}, from {}",
             short(text("name")),

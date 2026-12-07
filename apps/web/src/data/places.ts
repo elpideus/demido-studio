@@ -1,0 +1,118 @@
+/* The places of Files and the vaults (DECISIONS I8 to I10, research note 46), through the core: the folders the person
+   added (their home folder offered), Demido's own vault and the vaults made or imported, each session's folder; and a
+   vault's notes, read as Obsidian's. What is in a place is read with `session-files.ts`, as `place:` and its id. */
+import { create } from 'zustand'
+import { coreGet, coreSend, onCoreEvent } from './core'
+import { toast } from './store'
+import { useFolderTicks, type FolderEntry } from './session-files'
+
+export interface Place {
+  id: string
+  /** `folder`, `vault`, or `session` (a session's folder: `session:` and its id). */
+  kind: 'folder' | 'vault' | 'session'
+  name: string
+  path: string
+  own: boolean
+  keep_in_step: string | null
+  obsidian: boolean
+  missing: boolean
+  created_at: number
+}
+
+/** How Files names a place for what is in it: `place:` and its id; a session's folder by the session's id, so that
+    it is the same folder as the session's own panel shows, with the same deleted files. */
+export const whereOf = (p: Place) => (p.kind === 'session' ? p.id.slice('session:'.length) : `place:${p.id}`)
+
+export const usePlaces = create<{ places: Place[] | null; home: string | null; problem: string | null }>(() => ({ places: null, home: null, problem: null }))
+
+export async function readPlaces() {
+  try {
+    const got = await coreGet<{ places: Place[]; home: string | null }>('/places')
+    usePlaces.setState({ places: got.places, home: got.home, problem: null })
+  } catch (e) {
+    usePlaces.setState({ problem: (e as Error).message })
+  }
+}
+
+let heard = false
+/** Hears what changes the places, and what changes in the folders Files is looking at. Once. */
+export function watchPlaces() {
+  if (heard) return
+  heard = true
+  for (const kind of ['place.added', 'place.forgotten', 'session.created', 'session.changed', 'session.deleted']) onCoreEvent(kind, () => void readPlaces())
+  // A folder the core watches for the window changed: every place it is in looks again.
+  onCoreEvent('folder.changed', (e) => {
+    const folders = (e.data.folders as string[] | undefined) ?? []
+    for (const p of usePlaces.getState().places ?? []) {
+      if (folders.some((f) => f === p.path || f.startsWith(`${p.path}/`))) useFolderTicks.getState().bump(whereOf(p))
+    }
+  })
+  onCoreEvent('vault.conflict', (e) => {
+    const kept = (e.data.kept as string[] | undefined) ?? []
+    toast(`${String(e.data.vault ?? 'A vault')}: ${kept.length === 1 ? 'a note was' : `${kept.length} notes were`} changed in both vaults. Both are kept: ${kept.join(', ')}.`, undefined, 'task-failed')
+  })
+}
+
+export const addPlace = (path: string, kind: 'folder' | 'vault', name?: string) => coreSend<Place>('POST', '/places', { path, kind, name: name || undefined })
+export const newVault = (name: string) => coreSend<Place>('POST', '/places/vaults', { name })
+export const importVault = (from: string, name: string | undefined, keepInStep: boolean) => coreSend<{ place: Place; files: number }>('POST', '/places/import', { from, name: name || undefined, keep_in_step: keepInStep })
+export const renamePlace = (id: string, name: string) => coreSend<Place>('PATCH', `/places/${encodeURIComponent(id)}`, { name })
+/** Keeps a vault in step with an Obsidian vault elsewhere; an empty path stops. */
+export const keepInStep = (id: string, with_: string) => coreSend<Place>('PATCH', `/places/${encodeURIComponent(id)}`, { keep_in_step: with_ })
+export const forgetPlace = (id: string) => coreSend<Place>('DELETE', `/places/${encodeURIComponent(id)}`)
+export interface Stepped { came: string[]; went: string[]; deleted_here: string[]; deleted_there: string[]; conflicts: string[] }
+export const stepNow = (id: string) => coreSend<Stepped>('POST', `/places/${encodeURIComponent(id)}/step`)
+
+/* ───────── moving files between places ───────── */
+
+/** A file or folder of a place, as it is dragged between windows (and out of Demido's windows into another). */
+export interface Dragged { where: string; path: string; name: string; kind: 'file' | 'folder'; shown_as: string | null }
+export const DRAGGED = 'application/x-demido-file'
+
+/** The core's id of a place named as Files names it (`whereOf`). */
+export const placeIdOf = (where: string) => (where.startsWith('place:') ? where.slice(6) : `session:${where}`)
+
+export interface MovedTo { entry: FolderEntry; links_updated: number; links_left: number }
+/** Moves (or copies) a file or folder to a path in a place, this one or another. In a vault the links to it are kept
+    leading to it. */
+export function moveTo(from: Dragged, toWhere: string, toPath: string, copy = false): Promise<MovedTo> {
+  return coreSend<MovedTo>('POST', `/places/${encodeURIComponent(placeIdOf(from.where))}/files/move`, { from: from.path, to_place: placeIdOf(toWhere), to: toPath, copy })
+}
+
+/** Puts files dropped from the computer into a folder of a place; never over one that is there unless `replace`. */
+export async function upload(where: string, folder: string, file: File, replace = false): Promise<FolderEntry> {
+  const path = folder ? `${folder}/${file.name}` : file.name
+  const res = await fetch(`/api/v1/places/${encodeURIComponent(placeIdOf(where))}/files/upload?path=${encodeURIComponent(path)}${replace ? '&replace=true' : ''}`, { method: 'PUT', headers: { accept: 'application/json', 'content-type': 'application/octet-stream' }, body: file })
+  const answer = await res.json().catch(() => null)
+  if (!res.ok) throw Object.assign(new Error(answer?.error?.message ?? `The core answered ${res.status}.`), { status: res.status })
+  return answer as FolderEntry
+}
+
+export const newFolder = (where: string, path: string) => coreSend<FolderEntry>('POST', `/places/${encodeURIComponent(placeIdOf(where))}/folders`, { path })
+
+/* ───────── a vault's notes ───────── */
+
+export interface NoteSummary { path: string; title: string; aliases: string[]; tags: string[]; links_out: number; links_in: number; words: number; size: number; modified: number | null }
+export interface VaultSettings { new_notes: string; new_notes_folder: string; attachments: string; link_format: string; markdown_links: boolean; update_links: boolean }
+export interface NoteLink { target: string; heading: string | null; block: string | null; shown: string | null; embed: boolean; form: 'wiki' | 'markdown' | 'property'; start: number; end: number; line: number; to: string | null; would_be: string | null }
+export interface Mention { from: string; title: string; line: number; text: string; start: number; end: number }
+export interface NoteShown extends NoteSummary {
+  properties: Record<string, unknown>
+  properties_problem: string | null
+  headings: { level: number; text: string; line: number }[]
+  blocks: string[]
+  links: NoteLink[]
+  backlinks: Mention[]
+  unlinked: Mention[]
+}
+export interface GraphNode { id: string; title: string; kind: 'note' | 'file' | 'missing'; tags: string[]; degree: number }
+export interface GraphEdge { source: string; target: string; count: number }
+export interface Found { path: string; title: string; lines: { line: number; text: string }[] }
+
+const notesOf = (id: string) => `/places/${encodeURIComponent(id)}/notes`
+export const listNotes = (id: string) => coreGet<{ notes: NoteSummary[]; settings: VaultSettings; files: string[] }>(notesOf(id))
+export const readNote = (id: string, path: string) => coreGet<NoteShown>(`${notesOf(id)}/note?path=${encodeURIComponent(path)}`)
+export const vaultGraph = (id: string) => coreGet<{ nodes: GraphNode[]; links: GraphEdge[] }>(`${notesOf(id)}/graph`)
+export const vaultTags = (id: string) => coreGet<{ tag: string; notes: number }[]>(`${notesOf(id)}/tags`)
+export const searchNotes = (id: string, q: string) => coreGet<Found[]>(`${notesOf(id)}/search?q=${encodeURIComponent(q)}&most=100`)
+export const resolveLink = (id: string, link: string, from: string) => coreGet<{ to: string | null; would_be: string }>(`${notesOf(id)}/resolve?link=${encodeURIComponent(link)}&from=${encodeURIComponent(from)}`)

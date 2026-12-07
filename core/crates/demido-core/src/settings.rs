@@ -223,6 +223,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "notes.vault",
+            "Notes for models",
+            "The vault models may search, read and write notes in, as their memory: Demido's own, another, or none.",
+            Some(
+                "Default Demido's own vault (DECISIONS I11). A model searches it for what you wrote down before, reads a note, writes one or adds to one; each change it makes can be undone, as a change to a file can. At Cautious each use asks first; at Balanced a change asks once text from the internet is in the session. Empty: no vault, and no note tools.",
+            ),
+            Kind::Text { secret: false, code: false },
+            json!("vault"),
+            true,
+        ),
+        def(
             "tools.folderNotes",
             "Show a folder's own notes to the model",
             "A session's folder that has an AGENTS.md (or a CLAUDE.md) at its top: the model is shown it when it decides which tool to use.",

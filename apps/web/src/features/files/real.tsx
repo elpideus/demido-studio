@@ -1,36 +1,32 @@
-/* Files, for real: the folder of a session, as it is on disk, and each file in it to look at and, for text,
-   to edit (brief 4.24).
+/* A folder's files, for real, as it is on disk: a session's folder or a place of Files (brief 4.24, DECISIONS I8),
+   each file to look at and, for text, to edit. The pieces here (the tree, the viewer, the deleted files) are used by
+   the session's folder panel and by Files (`manager.tsx`).
 
-   Only a session's own folder, and only inside it: the core checks every path. Text opens in an editor that
-   highlights it quietly; Markdown is shown as it reads, as its source, or side by side, as it is typed; a
-   page (HTML) in a frame that runs nothing; pictures, PDFs, videos and sound as themselves. A save is made
-   only over the version that was opened: when the model or another program wrote the file meanwhile, the
-   person is told and chooses. Beside the folder: the files models gave in the session (artifacts), with
-   every version. */
+   Only inside the folder: the core checks every path. Text opens in an editor that highlights it quietly; Markdown
+   is shown as it reads, as its source, or side by side, as it is typed; a page (HTML) in a frame that runs nothing;
+   pictures, PDFs, videos and sound as themselves. A save is made only over the version that was opened: when the
+   model or another program wrote the file meanwhile, the person is told and chooses. */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, Copy, File, FileCode, FilePlus, FileText, Film, Folder, FolderOpen, Gift, Image, Music, PenLine, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Copy, File, FileCode, FilePlus, FileText, Film, Folder, FolderOpen, Image, Music, PenLine, Trash2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { useFilesFocus } from '@/data/artifacts'
-import { useReal } from '@/data/real-sessions'
-import { compareText, CoreProblem, deleteFile, draftKey, fileUrl, isUnder, listDeleted, listFolder, MOST_TEXT, newFile, putBack, readText, renameFile, saveText, useDrafts, useFolderTicks, watchFolders, type Deleted, type FolderEntry, type Listing, type Opened, type ShownAs } from '@/data/session-files'
-import { Button, ContextMenu, Dialog, Glyph, Icon, Segmented, Select, Signal, Tip, type MenuEntry } from '@/ui'
+import { compareText, CoreProblem, deleteFile, draftKey, fileUrl, listDeleted, listFolder, MOST_TEXT, newFile, putBack, readText, renameFile, saveText, useDrafts, useFolderTicks, type Deleted, type FolderEntry, type Listing, type Opened, type ShownAs } from '@/data/session-files'
+import { Button, ContextMenu, Dialog, Glyph, Icon, Segmented, Signal, Tip, type MenuEntry } from '@/ui'
 import { toast } from '@/data/store'
 import { Prose } from '@/ui/prose'
-import { ArtifactList, ArtifactView, useArtifacts } from './artifact'
 import { PdfPages } from './pdf'
 
 /** The editor, loaded the first time a text file is opened. */
 const Code = lazy(() => import('./code'))
 
 /** A file's size, in the unit that suits it. */
-function size(bytes: number): string {
+export function size(bytes: number): string {
   if (bytes < 1000) return `${bytes} bytes`
   if (bytes < 1_000_000) return `${(bytes / 1000).toFixed(1)} kB`
   if (bytes < 1_000_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`
   return `${(bytes / 1_000_000_000).toFixed(1)} GB`
 }
 
-const ICON: Record<ShownAs, LucideIcon> = { markdown: FileText, html: FileCode, text: FileText, image: Image, svg: Image, pdf: File, video: Film, audio: Music, other: File }
+export const ICON: Record<ShownAs, LucideIcon> = { markdown: FileText, html: FileCode, text: FileText, image: Image, svg: Image, pdf: File, video: Film, audio: Music, other: File }
 
 /** Text that reads as prose, whose long lines are wrapped. Code is not. */
 const PROSE = /\.(txt|text|log)$/i
@@ -109,7 +105,7 @@ function Delete({ session, entry, onDeleted }: { session: string; entry: FolderE
       <Tip label="Delete"><Button size="sm" variant="ghost" iconOnly aria-label="Delete" onClick={() => { setProblem(null); setOpen(true) }}><Icon icon={Trash2} size="sm" /></Button></Tip>
       {open && (
         <Dialog open onOpenChange={(o) => !o && setOpen(false)} title={`Delete ${entry.name}?`}
-          text="It is taken out of the session's folder and kept in Demido for 30 days: Files can put it back where it was. An edit of it not saved is let go."
+          text="It is taken out of its folder and kept in Demido for 30 days: Files can put it back where it was. An edit of it not saved is let go."
           actions={<><Button onClick={() => setOpen(false)}>Cancel</Button><Button variant="danger" onClick={() => void go()}>Delete</Button></>}>
           {problem && <Signal level="caution">{problem}</Signal>}
         </Dialog>
@@ -159,7 +155,7 @@ export function DeletedFiles({ session, onBack }: { session: string; onBack: (e:
 
 /** One folder of the tree: listed when it is first opened. */
 /** What a right click on a file or a folder in the tree offers. */
-function useEntryMenu(session: string, onOpen: (e: FolderEntry) => void, onRenamed?: (from: string, to: FolderEntry) => void, onDeleted?: (path: string) => void) {
+export function useEntryMenu(session: string, onOpen: (e: FolderEntry) => void, onRenamed?: (from: string, to: FolderEntry) => void, onDeleted?: (path: string) => void) {
   const [naming, setNaming] = useState<{ kind: 'rename' | 'new'; entry: FolderEntry } | null>(null)
   const [tooBig, setTooBig] = useState<{ entry: FolderEntry; why: string } | null>(null)
   const bump = useFolderTicks((s) => s.bump)
@@ -192,7 +188,7 @@ function useEntryMenu(session: string, onOpen: (e: FolderEntry) => void, onRenam
         { label: 'Delete', hint: 'can be put back', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => void remove(e) },
       ]
   const dialog = naming && (naming.kind === 'rename'
-    ? <NameIt title="Rename" text="In the session's folder." initial={naming.entry.path} action="Rename" onClose={() => setNaming(null)}
+    ? <NameIt title="Rename" text="A new name, or a new place in the folder. In a vault, the links to it are kept leading to it." initial={naming.entry.path} action="Rename" onClose={() => setNaming(null)}
         done={async (to) => { try { const moved = await renameFile(session, naming.entry.path, to); bump(session); onRenamed?.(naming.entry.path, moved); return null } catch (err) { return err instanceof CoreProblem && err.status === 409 ? `${to} is there already.` : (err as Error).message } }} />
     : <NameIt title="New file" text={`In ${naming.entry.path}.`} initial={`${naming.entry.path}/notes.md`} action="Make it" onClose={() => setNaming(null)}
         done={async (p) => { try { const made = await newFile(session, p); bump(session); onOpen(made); return null } catch (err) { return err instanceof CoreProblem && err.status === 409 ? `${p} is there already.` : (err as Error).message } }} />)
@@ -429,64 +425,5 @@ export function Viewer({ session, entry, folder, onRenamed, onDeleted, bare }: {
         : kind === 'audio' ? <div className="files__preview files__media"><audio controls src={url} /></div>
         : <p className="app-empty">Demido does not show this kind of file. It is at <span className="d-mono">{folder}/{entry.path}</span>.</p>}
     </section>
-  )
-}
-
-type Open = { kind: 'file'; entry: FolderEntry } | { kind: 'artifact'; id: string; n?: number }
-
-export function RealFiles() {
-  const list = useReal((s) => s.list)
-  const focus = useFilesFocus((s) => s.focus)
-  const clearFocus = useFilesFocus((s) => s.clear)
-  // The session chosen and what is open in it, changed together: another session opens nothing yet.
-  const [state, setState] = useState<{ session: string | null; open: Open | null }>({ session: null, open: null })
-  const shown = (list ?? []).filter((s) => s.folder || (s.artifacts ?? 0) > 0 || s.id === state.session)
-  const session = shown.find((s) => s.id === state.session) ?? shown[0]
-  const artifacts = useArtifacts(session?.id)
-  const open = session && (state.session === null || state.session === session.id) ? state.open : null
-  useEffect(() => { watchFolders() }, [])
-  // An artifact opened from the conversation.
-  useEffect(() => {
-    if (!focus) return
-    setState({ session: focus.session, open: { kind: 'artifact', id: focus.artifact, n: focus.n } })
-    clearFocus()
-  }, [focus, clearFocus])
-  const openFile = (entry: FolderEntry) => setState({ session: session?.id ?? null, open: { kind: 'file', entry } })
-  const [making, setMaking] = useState(false)
-  return (
-    <div className="app-split">
-      <aside className="app-side" aria-label="Files">
-        <div className="app-side__head"><span className="d-type-headline">Files</span></div>
-        {!list ? <p className="app-empty"><Glyph name="task-running" busy /> Reading the sessions…</p>
-          : !session ? <p className="app-empty">No session has a folder, or a file a model gave, yet. Give a session a folder in its header, and its files appear here.</p>
-          : <>
-            <Select label="Session" value={session.id} onChange={(id) => setState({ session: id, open: null })} options={shown.map((s) => ({ value: s.id, label: s.title }))} />
-            <div className="app-side__scroll">
-              {artifacts && artifacts.length > 0 && <>
-                <p className="d-list__label"><Icon icon={Gift} size="sm" /> Given to you</p>
-                <ArtifactList artifacts={artifacts} open={open?.kind === 'artifact' ? open.id : null} onOpen={(x) => setState({ session: session.id, open: { kind: 'artifact', id: x.id } })} />
-              </>}
-              {session.folder && <>
-                <p className="d-list__label files__folder-label">
-                  <span><Icon icon={Folder} size="sm" /> {session.folder.split(/[\\/]/).filter(Boolean).at(-1)}</span>
-                  <Button size="sm" variant="ghost" onClick={() => setMaking(true)}>New file</Button>
-                </p>
-                <Branch key={session.id} session={session.id} path="" depth={0} open={open?.kind === 'file' ? open.entry.path : null} onOpen={openFile}
-                  onDeleted={(p) => { if (open?.kind === 'file' && isUnder(open.entry.path, p)) setState({ session: session.id, open: null }) }}
-                  onRenamed={(from, to) => { if (open?.kind === 'file' && isUnder(open.entry.path, from)) openFile({ ...open.entry, path: to.path + open.entry.path.slice(from.length) }) }} />
-                <DeletedFiles session={session.id} onBack={openFile} />
-              </>}
-            </div>
-            {session.folder && <p className="app-side__foot">{session.folder}</p>}
-          </>}
-      </aside>
-      {making && session && <NameIt title="A new file" text="An empty file in the session's folder, to write in here. A file that is there is left as it is." initial="notes.md" action="Make it"
-        done={async (path) => { try { openFile(await newFile(session.id, path)); return null } catch (e) { return e instanceof CoreProblem && e.status === 409 ? `There is a file ${path} in the folder already.` : (e as Error).message } }} onClose={() => setMaking(false)} />}
-      {session && open?.kind === 'file' ? <Viewer key={`${session.id}\u0000${open.entry.path}`} session={session.id} entry={open.entry} folder={session.folder ?? ''} onRenamed={openFile} onDeleted={() => setState({ session: session.id, open: null })} />
-        : session && open?.kind === 'artifact' ? <ArtifactView key={`${open.id}:${open.n ?? 'last'}`} session={session.id} id={open.id} n={open.n} folder={session.folder ?? null} onPut={openFile} />
-        : <section className="chat" aria-label="File"><div className="files__preview app-stack">
-          <p className="app-empty">{session ? 'Pick a file on the left.' : 'The files of a session with a folder, and the files models gave you, are shown here.'}</p>
-        </div></section>}
-    </div>
   )
 }

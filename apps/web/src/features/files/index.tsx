@@ -4,7 +4,7 @@ import type { LucideIcon } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { useCore } from '@/data/core'
 import { showArtifact, toast, useStore } from '@/data/store'
-import { RealFiles } from './real'
+import { FilesApp } from './manager'
 import { Button, Icon, NotBuilt, Segmented, Select } from '@/ui'
 
 interface Entry { name: string; kind: 'md' | 'html' | 'code' | 'image' | 'pdf'; size: string; content?: string; artifact?: string }
@@ -103,11 +103,11 @@ function FilesPage() {
   )
 }
 
-/** With a core behind the pages, a session's real folder; without one, the preview's. */
+/** With a core behind the pages, the places of Files (DECISIONS I8); without one, the preview's. */
 function Files() {
   const core = useCore()
-  return core.state === 'ready' ? <RealFiles /> : <FilesPage />
+  return core.state === 'ready' ? <FilesApp /> : <FilesPage />
 }
 
-// No place in the rail: a session's files open beside it (its folder button). The route stays, for links.
-export const feature: Feature = { id: 'files', title: 'Files', icon: Folder, group: 'work', order: 2, path: 'files', Page: Files, nav: [] }
+// In the dock and the rail since wave C (DECISIONS I8): the places the person added, the vaults, each session's folder.
+export const feature: Feature = { id: 'files', title: 'Files', icon: Folder, group: 'work', order: 2, path: 'files', Page: Files }

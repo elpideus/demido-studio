@@ -24,6 +24,17 @@ import { useInsert } from './draft'
 import { useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { AuditShown, type Audit } from '@/desktop/audit'
+import { DRAGGED, moveTo, usePlaces, type Dragged } from '@/data/places'
+
+/** A changed file as the person knows it: a note of a vault (`vault:<id>/<path>`, DECISIONS I11) by its name and
+    its vault's, a file of the session's folder by its path. */
+function shownPath(path: string): string {
+  const m = /^vault:([^/]+)\/(.+)$/.exec(path)
+  if (!m) return path
+  const vault = usePlaces.getState().places?.find((p) => p.id === m[1])?.name ?? 'your vault'
+  return `your note ${m[2].replace(/\.md$/i, '')} (${vault})`
+}
+import { fileUrl } from '@/data/session-files'
 
 /** How long ago, short: "now", "5 min", "3 h", "2 d". */
 function ago(at: number): string {
@@ -218,7 +229,7 @@ function ToolUse({ step, at, change, session, program }: { step: CoreStep; at: s
         {step.model_chose === 'go' && <Tip label="At Smart the model chose not to ask you, both ways round."><span className="d-type-caption d-text-tertiary">model's call</span></Tip>}
         {change && (change.undone_at
           ? <span className="d-type-caption d-text-tertiary">Undone</span>
-          : <Tip label={change.whole_folder ? 'Puts the whole folder back as it was before this command ran.' : change.created ? `Removes ${change.path}: this created it.` : `Puts ${change.path} back as it was.`}><Button variant="ghost" size="sm" onClick={() => void undoChange(change.session_id, change.id)}>Undo</Button></Tip>)}
+          : <Tip label={change.whole_folder ? 'Puts the whole folder back as it was before this command ran.' : change.created ? `Removes ${shownPath(change.path)}: this created it.` : `Puts ${shownPath(change.path)} back as it was.`}><Button variant="ghost" size="sm" onClick={() => void undoChange(change.session_id, change.id)}>Undo</Button></Tip>)}
       </div>
       {change?.diff_stat && <ChangeShown change={change} />}
     </div>
@@ -682,8 +693,30 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
         </ul>
       )}
       <form className="d-composer" onSubmit={(e) => { e.preventDefault(); void send() }}
-        onDragOver={(e) => { if (!program && [...e.dataTransfer.types].includes('Files')) e.preventDefault() }}
-        onDrop={(e) => { if (program) return; const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')); if (files.length) { e.preventDefault(); void addPictures(files) } }}>
+        onDragOver={(e) => { if (!program && [...e.dataTransfer.types].some((t) => t === 'Files' || t === DRAGGED)) e.preventDefault() }}
+        onDrop={(e) => {
+          if (program) return
+          // A file of Files (DECISIONS I8): a picture is given with the message; any other goes into the session's
+          // folder, and the message names it.
+          if ([...e.dataTransfer.types].includes(DRAGGED)) {
+            e.preventDefault()
+            let what: Dragged
+            try { what = JSON.parse(e.dataTransfer.getData(DRAGGED)) as Dragged } catch { return }
+            if (what.kind === 'file' && what.shown_as === 'image') {
+              void fetch(fileUrl(what.where, what.path)).then((r) => r.blob()).then((b) => addPictures([new File([b], what.name, { type: b.type })]), () => toast(`${what.name} could not be read.`, undefined, 'task-failed'))
+              return
+            }
+            const session = useReal.getState().list?.find((s) => s.id === id)
+            if (!session?.folder) { toast('This session has no folder: give it one in its header, and files dropped here go into it.', undefined, 'task-failed'); return }
+            void moveTo(what, id, what.name, true).then(
+              (moved) => { setText((t) => `${t.trimEnd()}${t.trim() ? ' ' : ''}${moved.entry.path}`); toast(`${what.name} put in the session's folder.`, undefined, 'task-done') },
+              (err: Error) => toast(`${what.name} was not put in the session's folder. ${err.message}`, undefined, 'task-failed'),
+            )
+            return
+          }
+          const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'))
+          if (files.length) { e.preventDefault(); void addPictures(files) }
+        }}>
         {(pictures.length > 0 || adding > 0) && (
           <div className="chat__pictures" aria-label="Pictures to send">
             {pictures.map((p) => (

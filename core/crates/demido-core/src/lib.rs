@@ -47,6 +47,7 @@ pub mod markets;
 pub mod packages;
 pub mod paths;
 pub mod permissions;
+pub mod places;
 pub mod programs;
 pub mod providers;
 pub mod runtime;
@@ -60,6 +61,7 @@ pub mod themes;
 pub mod tools;
 pub mod ui;
 pub mod vault;
+pub mod vaults;
 pub mod voice;
 pub mod web;
 

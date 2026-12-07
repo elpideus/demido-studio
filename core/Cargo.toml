@@ -98,6 +98,16 @@ sha1 = "0.11"
 getrandom = "0.4"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Rpc", "Win32_UI_Shell"] }
 nvml-wrapper = "0.13"
+# Files and vaults (DECISIONS I8, research note 46): changes on disk followed as they happen. notify 9.0.0 and
+# notify-debouncer-full 0.8.0 (which pairs renames, and sends one event for a folder removed), CC0-1.0 / MIT OR
+# Apache-2.0. Read from crates.io on 2026-12-07.
+notify = "9"
+notify-debouncer-full = "0.8"
+# A vault's Markdown read as Obsidian writes it: wikilinks and YAML properties are options of pulldown-cmark 0.13.6,
+# MIT. Its properties read by serde-saphyr 3.0.0 (MIT OR Apache-2.0), YAML 1.2, which never panics on what it is
+# given. Read from crates.io on 2026-12-07.
+pulldown-cmark = { version = "0.13", default-features = false }
+serde-saphyr = "3"
 # rustls with the system's own list of trusted certificates. No OpenSSL.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "json", "multipart", "system-proxy", "gzip", "brotli"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

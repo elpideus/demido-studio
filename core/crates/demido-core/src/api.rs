@@ -42,6 +42,8 @@ use crate::runtime::{Available, Installed, Progress, Runtimes, Source, Status};
 use crate::sessions::{Change, Message, Session, Sessions, Summary, Task};
 use crate::settings::{Entry, Section, Settings};
 use crate::system::{Advice, SystemInfo};
+
+mod places;
 use crate::ui::Ui;
 use crate::vault::{Vault, VaultView};
 use crate::{Error, Result, VERSION, now_ms};
@@ -80,6 +82,8 @@ pub struct Core {
     pub layouts: Arc<crate::desktop::Layouts>,
     /// The themes the person added (DECISIONS I7).
     pub themes: Arc<crate::themes::Themes>,
+    /// The places of Files and the vaults (DECISIONS I8 to I10).
+    pub vaults: Arc<crate::vaults::Vaults>,
 }
 
 impl Core {
@@ -104,6 +108,8 @@ impl Core {
         let markets = Arc::new(crate::markets::Markets::new(crate::markets::Feeds::default(), db.clone()));
         let linked = Arc::new(crate::linked::Linked::new(bots_db.clone(), providers.vault().clone(), events.clone(), paths.home().to_path_buf()));
         let themes = Arc::new(crate::themes::Themes::new(paths.home()));
+        let places = Arc::new(crate::places::Places::new(db.clone(), paths.home()));
+        let vaults = Arc::new(crate::vaults::Vaults::new(places, events.clone(), paths.home().join("deleted")));
         let chat = Arc::new(
             Chat::new(sessions.clone(), engine.clone(), events.clone(), settings.clone())
                 .with_providers(providers.clone())
@@ -119,14 +125,15 @@ impl Core {
                 .with_schedules(schedules.clone())
                 .with_characters(characters.clone())
                 .with_packages(packages.clone())
-                .with_themes(themes.clone()),
+                .with_themes(themes.clone())
+                .with_vaults(vaults.clone()),
         );
         let hub = Arc::new(crate::hub::Hub::new(paths.home().join("models"), events.clone()).with_vault(vault));
         let scheduler = Arc::new(crate::schedules::Scheduler::new(schedules, sessions.clone(), chat.clone(), events.clone()));
         let voice = Arc::new(crate::voice::Voice::new(paths.home().join("voice"), std::env::current_exe().ok(), events.clone()));
         let bots = Arc::new(crate::bots::Bots::new(bots_db, providers.vault().clone(), events.clone(), chat.clone()));
         let layouts = Arc::new(crate::desktop::Layouts::new(db.clone()));
-        Ok(Self { settings, events, auth, runtimes, engine, sessions, chat, hub, providers, scheduler, voice, browser, mail, bots, linked, markets, packages, characters, layouts, themes })
+        Ok(Self { settings, events, auth, runtimes, engine, sessions, chat, hub, providers, scheduler, voice, browser, mail, bots, linked, markets, packages, characters, layouts, themes, vaults })
     }
 }
 
@@ -170,6 +177,8 @@ pub struct App {
     pub layouts: Arc<crate::desktop::Layouts>,
     /// The themes the person added (DECISIONS I7).
     pub themes: Arc<crate::themes::Themes>,
+    /// The places of Files and the vaults (DECISIONS I8 to I10).
+    pub vaults: Arc<crate::vaults::Vaults>,
     /// Which runtime build suits this computer. Worked out once: the hardware does not change while the server runs.
     pub advice: Arc<tokio::sync::OnceCell<Advice>>,
     /// This computer as last read. Memory in use moves, so it is kept only for seconds.
@@ -727,9 +736,14 @@ async fn session_files(State(app): State<App>, Path(id): Path<String>, Query(q):
 /// 8 MB comes with its version (`ETag`), which saving it again names.
 #[utoipa::path(get, path = "/api/v1/sessions/{id}/files/content", tag = "sessions", params(("id" = String, Path, description = "The session's id"), FolderQuery), responses((status = 200, description = "The file"), (status = 206, description = "Part of the file"), (status = 404, body = Problem), (status = 416, description = "A range not in the file")))]
 async fn session_file(State(app): State<App>, Path(id): Path<String>, Query(q): Query<FolderQuery>, headers: HeaderMap) -> Result<Response> {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let folder = folder_of(&app, &id)?;
-    let opened = tokio::task::spawn_blocking(move || crate::folder::open(&folder, &q.path)).await.map_err(|e| Error::Other(e.to_string()))??;
+    file_sent(folder, q.path, &headers).await
+}
+
+/// A file of a folder (a session's, a place's), sent to be looked at: as `session_file` says.
+async fn file_sent(folder: PathBuf, path: String, headers: &HeaderMap) -> Result<Response> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let opened = tokio::task::spawn_blocking(move || crate::folder::open(&folder, &path)).await.map_err(|e| Error::Other(e.to_string()))??;
     // A text file that can be saved is read whole, so that its version is of exactly what is sent.
     let whole = if opened.kind.is_text() && opened.size <= crate::folder::MOST_SAVED { Some(tokio::fs::read(&opened.path).await?) } else { None };
     let size = whole.as_ref().map_or(opened.size, |b| b.len() as u64);
@@ -3090,8 +3104,8 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
-    tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
+    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
 
@@ -3242,6 +3256,25 @@ pub fn router(app: App) -> Router {
         .route("/desktop/{device}", get(desktop_layout).put(desktop_layout_keep))
         .route("/themes", get(themes_list).post(theme_add))
         .route("/themes/audit", post(theme_audit))
+        .route("/places", get(places::places_list).post(places::place_add))
+        .route("/places/vaults", post(places::vault_new))
+        .route("/places/import", post(places::vault_import))
+        .route("/places/{id}", axum::routing::patch(places::place_change).delete(places::place_forget))
+        .route("/places/{id}/step", post(places::place_step))
+        .route("/places/{id}/files", get(places::place_files).post(places::place_file_new).delete(places::place_file_delete))
+        .route("/places/{id}/files/content", get(places::place_file).put(places::place_file_save).layer(axum::extract::DefaultBodyLimit::max(crate::folder::MOST_SAVED as usize)))
+        .route("/places/{id}/files/compare", post(places::place_file_compare).layer(axum::extract::DefaultBodyLimit::max(crate::folder::MOST_SAVED as usize)))
+        .route("/places/{id}/files/upload", axum::routing::put(places::place_file_upload).layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024)))
+        .route("/places/{id}/files/move", post(places::place_file_move))
+        .route("/places/{id}/files/deleted", get(places::place_files_deleted))
+        .route("/places/{id}/files/deleted/{deleted}/put-back", post(places::place_file_put_back))
+        .route("/places/{id}/folders", post(places::place_folder_new))
+        .route("/places/{id}/notes", get(places::notes_list))
+        .route("/places/{id}/notes/note", get(places::note_shown))
+        .route("/places/{id}/notes/graph", get(places::notes_graph))
+        .route("/places/{id}/notes/tags", get(places::notes_tags))
+        .route("/places/{id}/notes/search", get(places::notes_search))
+        .route("/places/{id}/notes/resolve", get(places::note_resolve))
         .route("/themes/{id}", get(theme_get).delete(theme_remove))
         .route("/sessions/{id}/queued", post(session_queue))
         .route("/sessions/{id}/queued/{queued}", axum::routing::delete(session_unqueue))
@@ -3373,6 +3406,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         characters: core.characters.clone(),
         layouts: core.layouts.clone(),
         themes: core.themes.clone(),
+        vaults: core.vaults.clone(),
         advice: Arc::default(),
         system: Arc::new(Kept::new(SYSTEM_KEEPS)),
         appearance: Arc::new(Kept::new(APPEARANCE_KEEPS)),
@@ -3441,12 +3475,29 @@ pub async fn serve(opts: Options) -> Result<()> {
     core.bots.start_all();
     core.linked.start_all();
     core.linked.run_schedules();
+    // The vaults watched, and what changes in them followed (DECISIONS I9, I10); a vault kept in step is stepped
+    // once now, for what changed while Demido was not running.
+    if let Err(e) = core.vaults.watch_all() {
+        tracing::warn!("The vaults are not watched: {e}");
+    }
+    let following = tokio::spawn(core.vaults.clone().follow());
+    {
+        let vaults = core.vaults.clone();
+        tokio::task::spawn_blocking(move || {
+            for place in vaults.places().list().unwrap_or_default().into_iter().filter(|p| p.keep_in_step.is_some()) {
+                if let Err(e) = vaults.step(&place, None) {
+                    tracing::warn!("The vault \"{}\" could not be kept in step: {e}", place.name);
+                }
+            }
+        });
+    }
     let stop = app.stop.clone();
     let asked_to_stop = async move {
         tokio::select! { _ = stop_signal() => {}, _ = stop.notified() => {} }
         tracing::info!("Stopping.");
         caretaker.abort();
         schedules_kept.abort();
+        following.abort();
         browser.end().await; // the browser ends with its pages and their cookies
         bots.end();
         linked.end();
@@ -3567,6 +3618,7 @@ mod tests {
             packages: Arc::new(crate::packages::Packages::new(home, events.clone())),
             layouts: Arc::new(crate::desktop::Layouts::new(db.clone())),
             themes,
+            vaults: Arc::new(crate::vaults::Vaults::new(Arc::new(crate::places::Places::new(db.clone(), home)), events.clone(), home.join("deleted"))),
             characters: Arc::new(crate::characters::Characters::new(db.clone())),
             advice: Arc::default(),
             system: Arc::new(Kept::new(SYSTEM_KEEPS)),
@@ -4020,5 +4072,81 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(doc["paths"]["/api/v1/settings/{id}"]["put"].is_object(), "the settings path is missing from the description");
         assert_eq!(doc["info"]["version"], VERSION);
+    }
+
+    /// Files reaches only the places added and the vaults (DECISIONS I8, I9): a vault opened where it is, its notes
+    /// and links, a move that keeps the links leading where they did, a file moved between places, a deletion kept,
+    /// and Demido's own folder out of reach through a place that holds it.
+    #[tokio::test]
+    async fn files_reach_the_places_added_and_a_vault_is_read_as_obsidians() {
+        let outer = crate::testing::TempDir::new("demido-api-places");
+        let home = outer.join("demido");
+        let vault = outer.join("Notes");
+        for (path, text) in [("Home.md", "[[Inertia]] and [[Missing]] #start"), ("physics/Inertia.md", "Back to [[Home]]."), (".obsidian/app.json", "{}")] {
+            std::fs::create_dir_all(vault.join(path).parent().unwrap()).unwrap();
+            std::fs::write(vault.join(path), text).unwrap();
+        }
+        std::fs::create_dir_all(home.join("models")).unwrap();
+        let (r, _, _, _) = app_with_sessions(&home);
+        let key = |b: axum::http::request::Builder| b.header("authorization", format!("Bearer {KEY}"));
+        let with = |method: &str, path: &str, body: Value| key(request(method, path)).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+        let get = |path: &str| key(request("GET", path)).body(Body::empty()).unwrap();
+
+        let (status, opened) = send(&r, with("POST", "/api/v1/places", json!({ "path": vault.display().to_string(), "kind": "vault" }))).await;
+        assert_eq!((status, opened["obsidian"].as_bool()), (StatusCode::OK, Some(true)), "{opened}");
+        let id = opened["id"].as_str().unwrap().to_string();
+        let (_, listed) = send(&r, get("/api/v1/places")).await;
+        let kinds: Vec<&str> = listed["places"].as_array().unwrap().iter().map(|p| p["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["vault", "vault"], "Demido's own vault, then the one opened");
+        let (_, files) = send(&r, get(&format!("/api/v1/places/{id}/files"))).await;
+        let names: Vec<&str> = files["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["physics", "Home.md"], "Obsidian's own folder is hidden");
+        let (_, all) = send(&r, get(&format!("/api/v1/places/{id}/files?hidden=true"))).await;
+        assert_eq!(all["entries"].as_array().unwrap().len(), 3);
+
+        let (_, notes) = send(&r, get(&format!("/api/v1/places/{id}/notes"))).await;
+        assert_eq!(notes["notes"].as_array().unwrap().len(), 2, "{notes}");
+        let (_, home_note) = send(&r, get(&format!("/api/v1/places/{id}/notes/note?path=Home.md"))).await;
+        assert_eq!(home_note["backlinks"][0]["from"], "physics/Inertia.md");
+        let missing = home_note["links"].as_array().unwrap().iter().find(|l| l["target"] == "Missing").unwrap();
+        assert_eq!((missing["to"].clone(), missing["would_be"].as_str()), (Value::Null, Some("Missing.md")));
+        assert_eq!(home_note["tags"], json!(["start"]));
+
+        // Moved within the vault: the links to it lead to it still.
+        let (status, moved) = send(&r, with("POST", &format!("/api/v1/places/{id}/files/move"), json!({ "from": "physics/Inertia.md", "to": "Laws/First law.md" }))).await;
+        assert_eq!((status, moved["links_updated"].as_u64()), (StatusCode::OK, Some(1)), "{moved}");
+        assert_eq!(std::fs::read_to_string(vault.join("Home.md")).unwrap(), "[[First law]] and [[Missing]] #start");
+        let (_, graph) = send(&r, get(&format!("/api/v1/places/{id}/notes/graph"))).await;
+        assert!(graph["links"].as_array().unwrap().iter().any(|e| e["source"] == "Home.md" && e["target"] == "Laws/First law.md"), "{graph}");
+        let (_, found) = send(&r, get(&format!("/api/v1/places/{id}/notes/search?q=back"))).await;
+        assert_eq!(found[0]["path"], "Laws/First law.md");
+        let (_, resolved) = send(&r, get(&format!("/api/v1/places/{id}/notes/resolve?link=First%20law&from=Home.md"))).await;
+        assert_eq!(resolved["to"], "Laws/First law.md");
+
+        // A place that holds Demido's own folder: added, and Demido's folder kept out of it.
+        let (status, around) = send(&r, with("POST", "/api/v1/places", json!({ "path": outer.display().to_string(), "name": "Everything" }))).await;
+        assert_eq!(status, StatusCode::OK, "{around}");
+        let around_id = around["id"].as_str().unwrap().to_string();
+        let (_, files) = send(&r, get(&format!("/api/v1/places/{around_id}/files"))).await;
+        let names: Vec<&str> = files["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Notes"], "Demido's own folder is not shown");
+        assert_eq!(send(&r, get(&format!("/api/v1/places/{around_id}/files?path=demido"))).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(send(&r, with("POST", "/api/v1/places", json!({ "path": home.display().to_string() }))).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // A file dropped into one place, moved to another, deleted there and kept.
+        let up = key(request("PUT", &format!("/api/v1/places/{around_id}/files/upload?path=pic.png"))).body(Body::from(vec![1u8, 2, 3])).unwrap();
+        assert_eq!(send(&r, up).await.0, StatusCode::OK);
+        let (status, across) = send(&r, with("POST", &format!("/api/v1/places/{around_id}/files/move"), json!({ "from": "pic.png", "to_place": id, "to": "pics/pic.png" }))).await;
+        assert_eq!(status, StatusCode::OK, "{across}");
+        assert!(vault.join("pics/pic.png").exists() && !outer.join("pic.png").exists());
+        let (status, gone) = send(&r, key(request("DELETE", &format!("/api/v1/places/{id}/files?path=pics/pic.png"))).body(Body::empty()).unwrap()).await;
+        assert_eq!((status, gone["kept"].as_bool()), (StatusCode::OK, Some(true)), "{gone}");
+        let (_, deleted) = send(&r, get(&format!("/api/v1/places/{id}/files/deleted"))).await;
+        assert_eq!(deleted.as_array().unwrap().len(), 1);
+
+        // Forgotten: Files no longer shows it, and nothing in it was touched.
+        assert_eq!(send(&r, key(request("DELETE", &format!("/api/v1/places/{id}"))).body(Body::empty()).unwrap()).await.0, StatusCode::OK);
+        assert!(vault.join("Home.md").exists() && vault.join(".obsidian/app.json").exists());
+        assert_eq!(send(&r, get(&format!("/api/v1/places/{id}/files"))).await.0, StatusCode::NOT_FOUND);
     }
 }

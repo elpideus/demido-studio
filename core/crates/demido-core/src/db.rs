@@ -440,6 +440,23 @@ const MIGRATIONS: &[&str] = &[
         layout TEXT NOT NULL,
         updated_at INTEGER NOT NULL
      ) STRICT;",
+    // 27: the places of Files (DECISIONS I8): the folders the person added, and the vaults; and, for a vault kept in
+    // step with an Obsidian vault elsewhere (I10), each file's version on both sides when they were last the same.
+    "CREATE TABLE places (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL UNIQUE,
+        keep_in_step TEXT,
+        created_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE vault_sync (
+        place_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        here TEXT,
+        there TEXT,
+        PRIMARY KEY (place_id, path)
+     ) STRICT;",
 ];
 
 pub struct Db {
