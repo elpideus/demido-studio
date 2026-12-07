@@ -83,6 +83,8 @@ Messaging, schedules and characters, built already, come along as windows in wav
 
 ## What is the owner's to say
 
+Answered on 2026-12-07: the recommendations, all five ("Keep the recommendations").
+
 1. **The desktop in place of the rail and its pages**, or beside them as a mode. Recommended: in place; an address
    (`#/schedules`) still opens that window.
 2. **"Pinned"**: kept above other windows (and, out of Demido, above other programs), or held where it is (not
