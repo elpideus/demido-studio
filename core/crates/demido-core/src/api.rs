@@ -198,6 +198,7 @@ impl IntoResponse for Error {
         let (status, code) = match &self {
             Error::UnknownSetting(_) => (StatusCode::NOT_FOUND, "unknown_setting"),
             Error::Invalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
+            Error::TooLong(_) => (StatusCode::UNPROCESSABLE_ENTITY, "too_long"),
             Error::Changed(_) => (StatusCode::PRECONDITION_FAILED, "changed"),
             Error::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             Error::Busy(_) => (StatusCode::CONFLICT, "busy"),

@@ -366,8 +366,8 @@ pub(super) async fn stream_answer(base: &str, key: &str, body: Value, stop: &std
         let said: Value = res.json().await.unwrap_or(Value::Null);
         let error = &said["error"];
         return Err(if error["type"] == "exceed_context_size_error" {
-            Error::Invalid(format!(
-                "This conversation is {} tokens long and the model is loaded with room for {}. It does not fit any more. Start a new session, or raise \"Context size\" in Settings. (Not built yet: making an old conversation shorter by itself.)",
+            Error::TooLong(format!(
+                "This conversation is {} tokens long and the model is loaded with room for {}. It does not fit, even made shorter. Start a new session, or raise \"Context size\" in Settings.",
                 error["n_prompt_tokens"], error["n_ctx"]
             ))
         } else {

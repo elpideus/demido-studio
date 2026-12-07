@@ -131,6 +131,24 @@ fn providers(base: &str) -> (Arc<Providers>, Arc<Settings>, crate::testing::Temp
     (Arc::new(Providers::new(db, vault, settings.clone(), events).at(base)), settings, home)
 }
 
+#[test]
+fn a_conversation_too_long_is_known_in_each_providers_words() {
+    let too_long = |provider: &str, status: u16, said: Value| matches!(refused(provider, reqwest::StatusCode::from_u16(status).unwrap(), &said, None), Failed::Other(Error::TooLong(_)));
+    assert!(too_long("anthropic", 400, json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "prompt is too long: 210000 tokens > 200000 maximum" } })));
+    assert!(too_long("openrouter", 400, json!({ "error": { "message": "This endpoint's maximum context length is 131072 tokens. However, you requested about 140000 tokens.", "code": 400 } })));
+    assert!(too_long(
+        "gemini",
+        400,
+        json!([{ "error": { "code": 400, "message": "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).", "status": "INVALID_ARGUMENT" } }])
+    ));
+    assert!(too_long("anthropic", 413, json!({ "type": "error", "error": { "type": "request_too_large", "message": "Request exceeds the maximum allowed number of bytes." } })));
+    // Another 400 is still a request to ask again more plainly, not a conversation too long.
+    assert!(matches!(
+        refused("anthropic", reqwest::StatusCode::BAD_REQUEST, &json!({ "error": { "message": "\"thinking.type.disabled\" is not supported for this model." } }), None),
+        Failed::Shape(_)
+    ));
+}
+
 fn chat_body(messages: Value) -> Value {
     json!({ "model": "x", "messages": messages, "stream": true, "chat_template_kwargs": { "enable_thinking": false }, "reasoning_effort": "none" })
 }

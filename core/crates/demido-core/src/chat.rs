@@ -736,12 +736,13 @@ impl Chat {
     async fn account_of(&self, session: &Session, why: &str, still_to_answer: Option<&str>) -> Result<Summary> {
         let (before, messages) = self.in_view(&session.id)?;
         let said: Vec<&Message> = messages.iter().filter(|m| Some(m.id.as_str()) != still_to_answer && !(m.role == "assistant" && m.content.trim().is_empty())).collect();
-        let (_, compact_at) = self.limits(&session.model);
+        let (limit, compact_at) = self.limits(&session.model);
         let tokens_before = self.context_use(&session.id)?.used;
         // The newest messages stay word for word, and never fewer than the last thing the person said and, if
         // it was answered, its answer. When it happens by itself, as many more as fit in a share of the
-        // size. When the person asks, only those two: they asked for it to be as short as it gets.
-        let room = if why == "asked" { 0 } else { (compact_at as f64 * KEPT_WORD_FOR_WORD) as u64 };
+        // size. When the person asks, only those two: they asked for it to be as short as it gets; and when the
+        // conversation no longer fitted the model (`overflow`), the same.
+        let room = if why == "asked" || why == "overflow" { 0 } else { (compact_at as f64 * KEPT_WORD_FOR_WORD) as u64 };
         let (mut keep, mut kept_tokens) = (0, 0);
         for m in said.iter().rev() {
             let size = roughly(&m.content) + 4;
@@ -756,23 +757,30 @@ impl Chat {
             return Err(Error::Invalid("There is nothing to make shorter yet: the conversation is only a few messages long.".into()));
         };
         self.events.tell("session.compacting", Some(&session.id), json!({ "why": why, "messages": older.len() }));
-        let mut transcript = String::new();
-        if let Some(earlier) = &before {
-            transcript.push_str(&format!("Notes on what came before:\n{}\n\n", earlier.content.trim()));
+        // What the account is written from must fit the model too: newest first, as much as fits, and the oldest
+        // left out when it does not, said to be.
+        let mut budget = limit.saturating_sub(ACCOUNT_AT_MOST + 600);
+        let notes = before.as_ref().map(|earlier| format!("Notes on what came before:\n{}\n\n", earlier.content.trim())).unwrap_or_default();
+        budget = budget.saturating_sub(roughly(&notes));
+        let mut pieces: Vec<String> = Vec::new();
+        for m in older.iter().rev() {
+            let who = if m.role == "user" {
+                "Person"
+            } else if m.role == "session" {
+                "Another session"
+            } else {
+                "Model"
+            };
+            let piece = format!("{who}: {}\n\n", m.content.trim());
+            let size = roughly(&piece);
+            if size > budget && !pieces.is_empty() {
+                pieces.push("(Older messages are left out here: they were too long to read with the rest.)\n\n".into());
+                break;
+            }
+            budget = budget.saturating_sub(size);
+            pieces.push(piece);
         }
-        for m in older {
-            transcript.push_str(&format!(
-                "{}: {}\n\n",
-                if m.role == "user" {
-                    "Person"
-                } else if m.role == "session" {
-                    "Another session"
-                } else {
-                    "Model"
-                },
-                m.content.trim()
-            ));
-        }
+        let transcript = format!("{notes}{}", pieces.iter().rev().map(String::as_str).collect::<String>());
         // The material first, fenced. What to do with it, last.
         let asked = format!("<conversation>\n{}\n</conversation>\n\n{ACCOUNT_INSTRUCTIONS}", transcript.trim_end());
         self.ready(session).await?;
@@ -1398,144 +1406,166 @@ impl Chat {
                 waiting.1.clear();
             }
         };
-        let outcome: Result<Answer> = async {
-            // The model is loaded if it is not: its loading is told by the engine's own news. One elsewhere is checked.
-            self.ready(&session).await?;
-            // A program on this computer runs its own loop: it is given the message, and watched.
-            if crate::providers::split(&session.model).is_some_and(|(d, _)| d.program) {
+        // A conversation too long for the model is made as short as it gets, once, and the answer tried again, if
+        // nothing was done for it yet: a tool that ran is not run twice (research note 42, from pi).
+        let mut made_shorter = false;
+        let outcome: Result<Answer> = loop {
+            let tried: Result<Answer> = async {
+                // The model is loaded if it is not: its loading is told by the engine's own news. One elsewhere is checked.
+                self.ready(&session).await?;
+                // A program on this computer runs its own loop: it is given the message, and watched.
+                if crate::providers::split(&session.model).is_some_and(|(d, _)| d.program) {
+                    let mut heard = |piece: Piece| {
+                        match piece {
+                            Piece::Text(text) => waiting.0.push_str(text),
+                            Piece::Thought(text) => waiting.1.push_str(text),
+                            Piece::Started(_) => {}
+                        }
+                        if last_told.elapsed() >= TELL_EVERY {
+                            last_told = Instant::now();
+                            tell(&mut waiting);
+                        }
+                    };
+                    return self.program_answer(&session, &answer_id, &running, &mut heard).await;
+                }
+                // A conversation that has grown past the set size is made shorter first, so that this answer has room.
+                let room = self.context_use(&session.id)?;
+                if room.auto && room.used > room.compact_at {
+                    match self.account_of(&session, "auto", Some(&answer_id)).await {
+                        Ok(_) | Err(Error::Invalid(_)) => {}
+                        // If the account cannot be written, the answer is still tried: the runtime says no if it truly does not fit.
+                        Err(e) => tracing::warn!("A session could not be made shorter: {e}"),
+                    }
+                }
+                // What the model needs before it can answer: a tool, or the work split into tasks and done.
+                if self.settings.value::<bool>("tools.use").unwrap_or(true) {
+                    self.work(&session, &answer_id, plan, watched, &running.stop).await?;
+                }
+                if running.stop.load(Ordering::Relaxed) {
+                    return Ok(Answer { stopped: true, ..Answer::default() });
+                }
+                let thinks = session.thinking != "off";
+                let mut body = json!({
+                    "model": session.model,
+                    "messages": self.prompt(&session, &answer_id)?,
+                    "stream": true,
+                    "stream_options": { "include_usage": true },
+                    // Said both ways: the first is how this family of templates is told, the second how the runtime is.
+                    "chat_template_kwargs": { "enable_thinking": thinks },
+                });
+                if !thinks {
+                    body["reasoning_effort"] = json!("none");
+                } else {
+                    // So that a thought that runs long can be ended from outside.
+                    body["reasoning_control"] = json!(true);
+                    if session.thinking != "on" {
+                        body["reasoning_effort"] = json!(session.thinking);
+                    }
+                }
+                // How a model on this computer picks its words: the person's settings for it, or its maker's,
+                // for this way of answering (`engine::sampling`). A model elsewhere is left to its provider.
+                if crate::providers::split(&session.model).is_none() {
+                    self.engine.sampling_for(&session.model, thinks).into_request(&mut body);
+                }
+                // A character's temperature is the person's choice for it, here as at a provider (E3).
+                if let Some(t) = self.character_of(&session).and_then(|c| c.temperature) {
+                    body["temperature"] = json!(t);
+                }
+                // The answer so far, looked at now and then: a model that goes round is stopped (`turn::going_round`).
+                let (mut written, mut look_at, mut ends_at) = (String::new(), 400usize, None);
+                // After a tool was used, a small model sometimes hands its answer back wrapped the way the tool's
+                // result came to it: {"result": "..."}. And with a tool or without, one sometimes writes a request for
+                // a tool where its answer should be, with a result it made up after it (Granite 3.3, asked "Ready?" in
+                // voice mode). An answer that starts like either is held back until it is whole, and then unwrapped
+                // (`turn::unwrapped`), tried again (T17) or shown as it is.
+                let used_a_tool = !self.sessions.message(&answer_id)?.steps.is_empty();
+                let held = |w: &str| {
+                    let w = w.trim_start();
+                    w.starts_with('{') || w.starts_with("<result>") || (!w.is_empty() && "<result>".starts_with(w))
+                };
+                // How much of `written` has been told: all of it, from the moment it is not held back.
+                let mut told = 0;
+                // Set before a second try at the answer, so that what was written at the first is let go.
+                let again = AtomicBool::new(false);
                 let mut heard = |piece: Piece| {
+                    if again.swap(false, Ordering::Relaxed) {
+                        written.clear();
+                        told = 0;
+                    }
                     match piece {
-                        Piece::Text(text) => waiting.0.push_str(text),
+                        Piece::Started(name) => *running.named.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string()),
+                        Piece::Text(text) => {
+                            written.push_str(text);
+                            if !held(&written) {
+                                waiting.0.push_str(&written[told..]);
+                                told = written.len();
+                            }
+                            if ends_at.is_none() && written.len() >= look_at {
+                                look_at = written.len() + 200;
+                                ends_at = turn::going_round(&written);
+                                if ends_at.is_some() {
+                                    running.stop.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
                         Piece::Thought(text) => waiting.1.push_str(text),
-                        Piece::Started(_) => {}
                     }
                     if last_told.elapsed() >= TELL_EVERY {
                         last_told = Instant::now();
                         tell(&mut waiting);
                     }
                 };
-                return self.program_answer(&session, &answer_id, &running, &mut heard).await;
-            }
-            // A conversation that has grown past the set size is made shorter first, so that this answer has room.
-            let room = self.context_use(&session.id)?;
-            if room.auto && room.used > room.compact_at {
-                match self.account_of(&session, "auto", Some(&answer_id)).await {
-                    Ok(_) | Err(Error::Invalid(_)) => {}
-                    // If the account cannot be written, the answer is still tried: the runtime says no if it truly does not fit.
-                    Err(e) => tracing::warn!("A session could not be made shorter: {e}"),
+                let mut answer = self.ask(&session, body.clone(), &running.stop, &mut heard).await?;
+                // A request for a tool where the answer should be: the asking is over, so nothing more is run. The
+                // model is told so once and tries again. (Tried on a real model: after a command that printed
+                // nothing, it wrote the same request again as its answer. Granite, with no tool needed, asked for
+                // one and wrote a made-up result under it: what it is shown again is the request alone.)
+                if !answer.stopped
+                    && let Some(request) = turn::request_of(&answer.content)
+                {
+                    let mut messages = body["messages"].as_array().cloned().unwrap_or_default();
+                    messages.push(json!({ "role": "assistant", "content": request }));
+                    messages.push(
+                        json!({ "role": "user", "content": "That is a request for a tool, not an answer. No more tools can be used now. Answer the person in plain words, from what you have." }),
+                    );
+                    body["messages"] = Value::Array(messages);
+                    again.store(true, Ordering::Relaxed);
+                    answer = self.ask(&session, body, &running.stop, &mut heard).await?;
                 }
-            }
-            // What the model needs before it can answer: a tool, or the work split into tasks and done.
-            if self.settings.value::<bool>("tools.use").unwrap_or(true) {
-                self.work(&session, &answer_id, plan, watched, &running.stop).await?;
-            }
-            if running.stop.load(Ordering::Relaxed) {
-                return Ok(Answer { stopped: true, ..Answer::default() });
-            }
-            let thinks = session.thinking != "off";
-            let mut body = json!({
-                "model": session.model,
-                "messages": self.prompt(&session, &answer_id)?,
-                "stream": true,
-                "stream_options": { "include_usage": true },
-                // Said both ways: the first is how this family of templates is told, the second how the runtime is.
-                "chat_template_kwargs": { "enable_thinking": thinks },
-            });
-            if !thinks {
-                body["reasoning_effort"] = json!("none");
-            } else {
-                // So that a thought that runs long can be ended from outside.
-                body["reasoning_control"] = json!(true);
-                if session.thinking != "on" {
-                    body["reasoning_effort"] = json!(session.thinking);
+                if held(&answer.content) {
+                    if let Some(inside) = turn::unwrapped(&answer.content).filter(|_| used_a_tool) {
+                        answer.content = inside;
+                    } else if turn::request_of(&answer.content).is_some() {
+                        answer.not_an_answer = true;
+                    }
+                    // Held back while it was written; told now, whole.
+                    waiting.0 = answer.content.clone();
                 }
-            }
-            // How a model on this computer picks its words: the person's settings for it, or its maker's,
-            // for this way of answering (`engine::sampling`). A model elsewhere is left to its provider.
-            if crate::providers::split(&session.model).is_none() {
-                self.engine.sampling_for(&session.model, thinks).into_request(&mut body);
-            }
-            // A character's temperature is the person's choice for it, here as at a provider (E3).
-            if let Some(t) = self.character_of(&session).and_then(|c| c.temperature) {
-                body["temperature"] = json!(t);
-            }
-            // The answer so far, looked at now and then: a model that goes round is stopped (`turn::going_round`).
-            let (mut written, mut look_at, mut ends_at) = (String::new(), 400usize, None);
-            // After a tool was used, a small model sometimes hands its answer back wrapped the way the tool's
-            // result came to it: {"result": "..."}. And with a tool or without, one sometimes writes a request for
-            // a tool where its answer should be, with a result it made up after it (Granite 3.3, asked "Ready?" in
-            // voice mode). An answer that starts like either is held back until it is whole, and then unwrapped
-            // (`turn::unwrapped`), tried again (T17) or shown as it is.
-            let used_a_tool = !self.sessions.message(&answer_id)?.steps.is_empty();
-            let held = |w: &str| {
-                let w = w.trim_start();
-                w.starts_with('{') || w.starts_with("<result>") || (!w.is_empty() && "<result>".starts_with(w))
-            };
-            // How much of `written` has been told: all of it, from the moment it is not held back.
-            let mut told = 0;
-            // Set before a second try at the answer, so that what was written at the first is let go.
-            let again = AtomicBool::new(false);
-            let mut heard = |piece: Piece| {
-                if again.swap(false, Ordering::Relaxed) {
-                    written.clear();
-                    told = 0;
+                if let Some(end) = ends_at {
+                    // Kept up to the first of the repeats. The rest said nothing new.
+                    answer.content.truncate(end.min(answer.content.len()));
+                    answer.went_round = true;
                 }
-                match piece {
-                    Piece::Started(name) => *running.named.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string()),
-                    Piece::Text(text) => {
-                        written.push_str(text);
-                        if !held(&written) {
-                            waiting.0.push_str(&written[told..]);
-                            told = written.len();
-                        }
-                        if ends_at.is_none() && written.len() >= look_at {
-                            look_at = written.len() + 200;
-                            ends_at = turn::going_round(&written);
-                            if ends_at.is_some() {
-                                running.stop.store(true, Ordering::Relaxed);
-                            }
+                Ok(answer)
+            }
+            .await;
+            match tried {
+                Err(Error::TooLong(why)) if !made_shorter && !running.stop.load(Ordering::Relaxed) => {
+                    made_shorter = true;
+                    let nothing_done =
+                        self.sessions.message(&answer_id).is_ok_and(|m| m.steps.is_empty()) && self.sessions.tasks(&session.id).is_ok_and(|t| !t.iter().any(|t| t.message_id == answer_id));
+                    match self.account_of(&session, "overflow", Some(&answer_id)).await {
+                        Ok(_) if nothing_done => continue,
+                        Ok(_) => break Err(Error::TooLong("The conversation grew too long for the model with what the tools gave. It has been made shorter: ask again.".into())),
+                        Err(e) => {
+                            tracing::info!("A conversation too long for its model could not be made shorter: {e}");
+                            break Err(Error::TooLong(why));
                         }
                     }
-                    Piece::Thought(text) => waiting.1.push_str(text),
                 }
-                if last_told.elapsed() >= TELL_EVERY {
-                    last_told = Instant::now();
-                    tell(&mut waiting);
-                }
-            };
-            let mut answer = self.ask(&session, body.clone(), &running.stop, &mut heard).await?;
-            // A request for a tool where the answer should be: the asking is over, so nothing more is run. The
-            // model is told so once and tries again. (Tried on a real model: after a command that printed
-            // nothing, it wrote the same request again as its answer. Granite, with no tool needed, asked for
-            // one and wrote a made-up result under it: what it is shown again is the request alone.)
-            if !answer.stopped
-                && let Some(request) = turn::request_of(&answer.content)
-            {
-                let mut messages = body["messages"].as_array().cloned().unwrap_or_default();
-                messages.push(json!({ "role": "assistant", "content": request }));
-                messages
-                    .push(json!({ "role": "user", "content": "That is a request for a tool, not an answer. No more tools can be used now. Answer the person in plain words, from what you have." }));
-                body["messages"] = Value::Array(messages);
-                again.store(true, Ordering::Relaxed);
-                answer = self.ask(&session, body, &running.stop, &mut heard).await?;
+                other => break other,
             }
-            if held(&answer.content) {
-                if let Some(inside) = turn::unwrapped(&answer.content).filter(|_| used_a_tool) {
-                    answer.content = inside;
-                } else if turn::request_of(&answer.content).is_some() {
-                    answer.not_an_answer = true;
-                }
-                // Held back while it was written; told now, whole.
-                waiting.0 = answer.content.clone();
-            }
-            if let Some(end) = ends_at {
-                // Kept up to the first of the repeats. The rest said nothing new.
-                answer.content.truncate(end.min(answer.content.len()));
-                answer.went_round = true;
-            }
-            Ok(answer)
-        }
-        .await;
+        };
         tell(&mut waiting);
         self.turns().remove(&session.id);
         // What the answer cost elsewhere, with everything asked for it (the tools it chose, its tasks).

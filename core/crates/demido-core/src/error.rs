@@ -25,6 +25,10 @@ pub enum Error {
     /// The caller asked for something that cannot be done as asked. The text says what to change.
     #[error("{0}")]
     Invalid(String),
+    /// The conversation does not fit in what the model can hold: the runtime or the provider said so. A turn makes
+    /// the conversation shorter once, by itself, and tries again (research note 42, from pi).
+    #[error("{0}")]
+    TooLong(String),
     /// What was to be changed is no longer what the change was made to: a file written since it was opened.
     #[error("{0}")]
     Changed(String),

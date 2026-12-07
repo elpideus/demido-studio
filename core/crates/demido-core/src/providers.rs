@@ -1443,7 +1443,12 @@ fn refused(provider: &str, status: reqwest::StatusCode, said: &Value, retry_afte
     let words = error_words(said, status);
     let name = ALL.iter().find(|d| d.id == provider).map_or(provider, |d| d.name);
     let lower = words.to_lowercase();
+    // A conversation too long for the model, in each provider's words (Anthropic, OpenAI and OpenRouter, Gemini).
+    let too_long = ["prompt is too long", "context_length_exceeded", "maximum context length", "context window", "exceeds the maximum number of tokens", "input token count", "too many tokens"]
+        .iter()
+        .any(|w| lower.contains(w));
     let e = match status.as_u16() {
+        400 | 422 if too_long => Error::TooLong(format!("The conversation is too long for {name}'s model, even made shorter. Start a new session. ({words})")),
         401 => Error::Invalid(format!("{name} did not accept the key. Check it, or add it again, on the Providers screen. ({words})")),
         400 if lower.contains("api key") || lower.contains("api_key") => Error::Invalid(format!("{name} did not accept the key. Check it, or add it again, on the Providers screen. ({words})")),
         400 if lower.contains("credit balance") => Error::Invalid(format!("Your {name} credit is too low for this request. Add credit with {name}. ({words})")),
@@ -1451,7 +1456,7 @@ fn refused(provider: &str, status: reqwest::StatusCode, said: &Value, retry_afte
         402 => Error::Invalid(format!("{name} says there is not enough credit (or the key's own limit is reached). ({words})")),
         403 => Error::Invalid(format!("{name} does not let this key do that: {words}")),
         404 => Error::Invalid(format!("{name} does not know that model, or this key cannot use it. ({words})")),
-        413 => Error::Invalid(format!("The request is too large for {name}. Start a new session, or make this one shorter. ({words})")),
+        413 => Error::TooLong(format!("The request is too large for {name}, even made shorter. Start a new session. ({words})")),
         429 => Error::Invalid(format!("{name} says too many requests for now{}. ({words})", retry_after.map(|s| format!(": try again in {s} seconds")).unwrap_or_default())),
         500..=599 => Error::Net(format!("{name} had a problem of its own ({status}). Try again in a minute. ({words})")),
         _ => Error::Other(format!("{name} refused: {words}")),

@@ -33,7 +33,7 @@ export interface CoreMessage { id: string; session_id: string; seq: number; role
 /** `account`: the account at its model's provider it goes through; null or missing, the provider's default. */
 export interface CoreSession { id: string; title: string; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null }
 /** An account of the older part of a session. The model is given it in place of the messages up to `upto_seq`. */
-export interface CoreSummary { id: string; session_id: string; upto_seq: number; content: string; why: 'asked' | 'auto'; tokens_before: number; created_at: number }
+export interface CoreSummary { id: string; session_id: string; upto_seq: number; content: string; why: 'asked' | 'auto' | 'overflow'; tokens_before: number; created_at: number }
 /** How much of what the model can hold a session is using, in tokens. */
 export interface ContextUse { used: number; limit: number; compact_at: number; auto: boolean }
 /** `thinking_choices`: what thinking can be set to besides off. Empty: the model does not think. null: not known until it has been loaded once. */

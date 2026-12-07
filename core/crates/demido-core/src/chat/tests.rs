@@ -250,6 +250,41 @@ async fn what_is_sent_while_the_model_works_waits_and_goes_after_or_at_once() {
 }
 
 #[tokio::test]
+async fn a_conversation_too_long_for_the_model_is_made_shorter_once_and_answered() {
+    let w = world("overflow");
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    for asked in ["First question.", "Second question.", "Third question."] {
+        w.chat.say(&session.id, asked).unwrap();
+        w.answered(&session.id).await;
+    }
+    // The runtime says the next request does not fit, as llama-server says it.
+    let too_long = json!({ "error": { "code": 400, "type": "exceed_context_size_error", "message": "the request exceeds the available context size", "n_prompt_tokens": 5000, "n_ctx": 4096 } });
+    *w.stand.refuse_with.lock().unwrap() = Some(too_long.clone());
+    w.chat.say(&session.id, "Fourth question.").unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!(answer.state, "done", "{:?}", answer.problem);
+    let summaries = w.sessions.summaries(&session.id).unwrap();
+    assert_eq!((summaries.len(), summaries[0].why.as_str()), (1, "overflow"));
+    // Asked three times: refused, the account, and the answer again with the account in place of the older part.
+    let asked = w.stand.asked.lock().unwrap().clone();
+    let n = asked.len();
+    assert_eq!(asked[n - 2]["messages"][0]["content"], ACCOUNT_ROLE);
+    assert!(asked[n - 1]["messages"][0]["content"].as_str().unwrap().contains("Earlier in this conversation, in short:"));
+    assert_eq!(asked[n - 1]["messages"].as_array().unwrap().last().unwrap()["content"], "Fourth question.");
+
+    // A conversation with nothing older to make shorter: the runtime's own words are said, and nothing is tried again.
+    let alone = w.chat.start(None, Some("small")).await.unwrap();
+    *w.stand.refuse_with.lock().unwrap() = Some(too_long);
+    let before = w.stand.asked.lock().unwrap().len();
+    w.chat.say(&alone.id, "Only question.").unwrap();
+    let failed = w.answered(&alone.id).await;
+    assert_eq!(failed.state, "failed");
+    assert!(failed.problem.as_deref().unwrap_or("").contains("5000 tokens long and the model is loaded with room for 4096"), "{:?}", failed.problem);
+    assert_eq!(w.stand.asked.lock().unwrap().len(), before + 1, "asked once");
+    w.end().await;
+}
+
+#[tokio::test]
 async fn an_answer_can_be_stopped_and_what_was_written_is_kept() {
     let w = world("stop");
     w.stand.word_every_ms.store(40, Ordering::Relaxed);

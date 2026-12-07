@@ -526,7 +526,7 @@ function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder,
 function Cut({ account }: { account: { content: string; why: string; tokens_before: number } }) {
   return (
     <details className="chat__cut">
-      <summary>Made shorter here{account.why === 'auto' ? ` at ${account.tokens_before.toLocaleString()} tokens` : ''}</summary>
+      <summary>Made shorter here{account.why === 'auto' ? ` at ${account.tokens_before.toLocaleString()} tokens` : account.why === 'overflow' ? ': the conversation no longer fitted the model' : ''}</summary>
       <p className="d-type-small d-text-secondary" style={{ whiteSpace: 'pre-wrap' }}>{account.content}</p>
     </details>
   )
