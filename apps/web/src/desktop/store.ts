@@ -58,7 +58,7 @@ export function appOf(path: string): Feature | undefined {
   return allFeatures().find((f) => f.path === first)
 }
 /** Apps that open in one window only; asking for one again brings that window to the front. Sessions may have many. */
-const MANY = new Set(['sessions'])
+const MANY = new Set(['sessions', 'apps'])
 
 const top = () => Math.max(0, ...get().wins.map((w) => w.z))
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))

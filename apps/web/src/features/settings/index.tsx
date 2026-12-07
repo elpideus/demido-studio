@@ -9,6 +9,8 @@ import { ThemePicker } from './look'
 import { WallpaperPicker } from './wallpaper'
 import { readPlaces, usePlaces } from '@/data/places'
 import { readProfiles, useBrowser, watchBrowser } from '@/data/browser'
+import { readLocal, useLocal } from '@/data/local-models'
+import { chosenModels, useProviders } from '@/data/providers'
 
 // ───────────── the accent control: the one setting with a shape of its own ─────────────
 function AccentControl() {
@@ -143,7 +145,7 @@ function Row({ def, preview }: { def: SettingDef; preview: boolean }) {
 
 // ───────────── settings the core declares: drawn from the core's own description ─────────────
 /** Controls with a shape of their own, by setting id. Everything else is drawn from the setting's kind. */
-const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile, 'appearance.wallpaper': WallpaperPicker }
+const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile, 'appearance.wallpaper': WallpaperPicker, 'apps.model': AppsModel }
 
 /** Which vault models keep notes in (DECISIONS I11): one of the vaults, or none. */
 function NotesVault() {
@@ -154,6 +156,20 @@ function NotesVault() {
   const options = [...vaults.map((v) => ({ value: v.id, label: v.name })), { value: '', label: 'None: no note tools' }]
   if (chosen && !vaults.some((v) => v.id === chosen)) options.unshift({ value: chosen, label: places ? 'A vault no longer in Files' : 'Reading the vaults…' })
   return <Select label="Notes for models" value={chosen} onChange={(v) => setSetting('notes.vault', v)} options={options} />
+}
+/** The model apps ask (DECISIONS I16): one of the person's models, or the one new sessions start with. */
+function AppsModel() {
+  const chosen = useSetting<string>('apps.model', '')
+  const local = useLocal((s) => s.list)
+  const providers = useProviders((s) => s.providers)
+  useEffect(() => { if (!local) void readLocal() }, [local])
+  const options = [
+    { value: '', label: 'The one new sessions start with' },
+    ...(local?.models ?? []).map((m) => ({ value: m.id, label: `${m.id} · on this computer` })),
+    ...chosenModels(providers).map((m) => ({ value: m.id, label: `${m.name} · ${m.provider}` })),
+  ]
+  if (chosen && !options.some((o) => o.value === chosen)) options.push({ value: chosen, label: `${chosen} (not here now)` })
+  return <Select label="The model apps ask" value={chosen} onChange={(v) => setSetting('apps.model', v || undefined)} options={options} />
 }
 /** The sign-ins a new session's browser uses (DECISIONS Z20): one of the person's sets, or Private. */
 function BrowserProfile() {

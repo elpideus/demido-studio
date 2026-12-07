@@ -98,6 +98,7 @@ fn choices(pairs: &[(&str, &str)]) -> Kind {
 pub fn registry() -> (Vec<Section>, Vec<Def>) {
     let sections = vec![
         section("appearance", "Appearance", None),
+        section("apps", "Apps", Some("Windows a model makes when you ask, or you add from a file. Each runs in a frame of its own, with only what you grant it.")),
         section("models", "Models and memory", Some("Models load only when needed and unload when idle.")),
         section("context", "Context and compaction", Some("A model can only hold so much of a conversation in mind. When a session gets long, the older part is replaced by a short account of it.")),
         section("tools", "Tools and tasks", Some("What a model may ask Demido to do for it, and how work with several steps is kept in order.")),
@@ -158,6 +159,15 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             ),
             Kind::Text { secret: false, code: false },
             json!("theme"),
+            true,
+        ),
+        def(
+            "apps.model",
+            "The model apps ask",
+            "The model an app asks when it was granted your models.",
+            Some("Default empty: the model new sessions start with. A model at a provider costs money for each question; an app asks at most 20 times a minute."),
+            Kind::Text { secret: false, code: false },
+            json!(""),
             true,
         ),
         def(

@@ -24,6 +24,7 @@ import { useInsert } from './draft'
 import { useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { AuditShown, type Audit } from '@/desktop/audit'
+import { iconOf } from '@/data/apps'
 import { DRAGGED, moveTo, usePlaces, type Dragged } from '@/data/places'
 
 /** A changed file as the person knows it: a note of a vault (`vault:<id>/<path>`, DECISIONS I11) by its name and
@@ -145,7 +146,8 @@ function List() {
 const TOOL_SAID: Record<string, [string, string]> = {
   time: ['Read the clock', ''], calculate: ['Calculated', 'expression'], list_files: ['Listed the files', ''], read_file: ['Read', 'path'], search_files: ['Searched the files for', 'text'],
   add_to_file: ['Added to', 'path'], write_file: ['Wrote', 'path'], edit_file: ['Changed', 'path'], run_command: ['Ran', 'command'],
-  message_session: ['Told another session', 'to'], make_schedule: ['Made a schedule:', 'what'], install_theme: ['Installed the theme', 'name'],
+  message_session: ['Told another session', 'to'], make_schedule: ['Made a schedule:', 'what'], install_theme: ['Installed the theme', 'name'], set_wallpaper: ['Changed the wallpaper to', 'wallpaper'],
+  make_app: ['Made the app', 'app_name'], change_app: ['Changed the app', 'app'], read_app: ['Read the app', 'app'],
   list_mail: ['Listed your inbox', ''], read_mail: ['Read message', 'number'], send_mail: ['Sent an email to', 'to'],
   search_web: ['Searched for', 'query'], give_file: ['Gave you', 'file_name'], read_page: ['Read', 'url'], read_output: ['Read more of the output, from line', 'from_line'],
   // Demido's browser (DECISIONS Z).
@@ -242,12 +244,26 @@ function SetUpSandbox({ id }: { id: string }) {
   return <Tip label="Windows asks for an administrator once. Programs then run as a user of Demido's own, with no network."><Button size="sm" disabled={busy} onClick={() => { setBusy(true); void setUpSandbox(id).finally(() => setBusy(false)) }}>{busy ? 'Windows asks first…' : 'Set up the sandbox'}</Button></Tip>
 }
 
+/** What the person is shown of an app a model would make or change: what it would be granted, its page, the review. */
+function AppAsked({ args }: { args: Record<string, unknown> }) {
+  const asks = Array.isArray(args.needs_said) ? (args.needs_said as string[]) : []
+  const Own = iconOf(String(args.icon ?? ''))
+  return (
+    <div className="apps__asked">
+      <div className="apps__who"><span className="apps__icon"><Own /></span><strong>{String(args.app_name ?? args.name ?? 'An app')}</strong></div>
+      {asks.length ? <><p className="d-permission__why">Saying yes lets it:</p><ul className="apps__needs">{asks.map((a) => <li key={a}>{a}</li>)}</ul></> : <p className="d-permission__why">It asks for nothing more of Demido's.</p>}
+      {typeof args.page === 'string' && <details className="d-disclosure"><summary>Its page ({Math.max(1, Math.round(args.page.length / 1024))} kB)</summary><div className="d-disclosure__body"><pre className="d-code apps__page"><code>{args.page}</code></pre></div></details>}
+      {typeof args.audit === 'object' && args.audit !== null && <AuditShown audit={args.audit as Audit} of="app" />}
+    </div>
+  )
+}
+
 function Asking({ request }: { request: PermissionRequest }) {
   const answer = (said: 'once' | 'session' | 'no') => void answerPermission(request.session_id, request.id, said)
   return (
     <section className="d-permission" data-risk={request.reach === 'runs' || request.once_only ? 'high' : request.reach === 'changes' ? 'medium' : 'low'} aria-label={request.what}>
       <header className="d-permission__head">
-        <span className="d-permission__risk">{request.reach === 'runs' ? 'Runs a program' : request.reach === 'changes' ? 'Changes a file' : request.reach === 'looks' ? 'Changes how Demido looks' : request.reach === 'network' ? (request.once_only ? 'An address the model wrote' : 'Reads the internet') : 'Reads'}</span>
+        <span className="d-permission__risk">{request.reach === 'runs' ? 'Runs a program' : request.reach === 'changes' ? 'Changes a file' : request.reach === 'looks' ? 'Changes how Demido looks' : request.reach === 'apps' ? 'An app in Demido' : request.reach === 'network' ? (request.once_only ? 'An address the model wrote' : 'Reads the internet') : 'Reads'}</span>
       </header>
       <pre className="d-permission__what"><code>{request.what}</code></pre>
       <p className="d-permission__why">{request.why}</p>
@@ -255,6 +271,8 @@ function Asking({ request }: { request: PermissionRequest }) {
       {request.tool === 'install_theme' && typeof request.args.css === 'string' && <pre className="d-code audit__css"><code>{request.args.css}</code></pre>}
       {request.tool === 'install_theme' && request.args.audited === false && <p className="d-permission__why">No model looked at it first: the model says you asked it not to.</p>}
       {request.tool === 'install_theme' && typeof request.args.audit === 'object' && request.args.audit !== null && <AuditShown audit={request.args.audit as Audit} />}
+      {/* An app a model would make or change (DECISIONS I14, I15): what it asks for, its page, and how it was looked at. */}
+      {(request.tool === 'make_app' || request.tool === 'change_app') && <AppAsked args={request.args} />}
       <details className="d-disclosure">
         <summary>The request</summary>
         <div className="d-disclosure__body"><pre className="d-code"><code>{JSON.stringify({ tool: request.tool, args: request.args }, null, 1)}</code></pre></div>

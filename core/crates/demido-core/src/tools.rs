@@ -75,6 +75,9 @@ pub const READ_OUTPUT: &str = "read_output";
 /// Adds a theme to Demido and uses it (DECISIONS I7). Run by `chat`, which looks at it first.
 pub const INSTALL_THEME: &str = "install_theme";
 pub const SET_WALLPAPER: &str = "set_wallpaper";
+pub const MAKE_APP: &str = "make_app";
+pub const READ_APP: &str = "read_app";
+pub const CHANGE_APP: &str = "change_app";
 /// The person's notes, as a model's memory (DECISIONS I11): the vault the setting names. Run by `chat`.
 pub const SEARCH_NOTES: &str = "search_notes";
 pub const READ_NOTE: &str = "read_note";
@@ -148,6 +151,9 @@ pub enum Reach {
     /// Uses one of the person's sets of sign-ins in a session's browser (Z20): what they signed in to there, the
     /// model can then act in.
     SignIns,
+    /// Adds an app to Demido, or changes one (I14): a page that runs in Demido's window with what the person grants it.
+    /// What it asks for that is not granted yet is asked for at every level (`APP_POWERS`).
+    Apps,
     /// Changes how Demido looks: adds a theme and uses it (I7). Undone with one press in Settings; a theme's own CSS
     /// is asked for each time, at every level.
     Looks,
@@ -320,6 +326,19 @@ const TOOLS: &[Tool] = &[
         args: &[arg("wallpaper", Kind::Text)],
         reach: Reach::Looks,
     },
+    Tool {
+        name: MAKE_APP,
+        does: "Makes an app for the person, only when they ask for one: a window of Demido's own with an icon in its dock, one HTML page you write next. Say what it asks Demido for, only what it needs: storage (data of its own), models (asks the person's models), sessions, notify, network (with the sites it reaches). The person is asked first.",
+        args: &[arg("name", Kind::Text), maybe("icon", Kind::Text), maybe("asks", Kind::List), maybe("sites", Kind::List), maybe("description", Kind::Text), later("page")],
+        reach: Reach::Apps,
+    },
+    Tool { name: READ_APP, does: "Reads one of the person's apps, by its name: what it asks for, and its page. Read it before you change it.", args: &[arg("app", Kind::Text)], reach: Reach::Nothing },
+    Tool {
+        name: CHANGE_APP,
+        does: "Changes one of the person's apps, by its name, when they ask: its whole new page, which you write next, and what it asks for if that changes. The version before is kept, and the person can go back to it.",
+        args: &[arg("app", Kind::Text), maybe("asks", Kind::List), maybe("sites", Kind::List), maybe("name", Kind::Text), maybe("icon", Kind::Text), later("page")],
+        reach: Reach::Apps,
+    },
     Tool { name: PLAN, does: "For work that needs several steps: write the steps as a list first.", args: &[arg("steps", Kind::List)], reach: Reach::Nothing },
 ];
 
@@ -386,8 +405,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
             Reach::Chats => false,
             // Offered by the conversation where schedules can be made (`Chat::offer`, J13).
             Reach::Schedules => false,
-            // Offered by the conversation where Demido keeps themes (`Chat::offer`, I7).
-            Reach::Looks => false,
+            // Offered by the conversation where Demido keeps themes (`Chat::offer`, I7), and apps (I14).
+            Reach::Looks | Reach::Apps => false,
             Reach::Reads | Reach::Changes | Reach::Runs => has_folder,
         })
         .filter(|t| may_plan || t.name != PLAN)
@@ -395,6 +414,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
         .filter(|t| others || t.name != MESSAGE_SESSION)
         // Offered by the conversation with the chat tools, where a folder is (`Chat::offer`, G43).
         .filter(|t| t.name != SAVE_CHAT_FILE)
+        // Offered by the conversation with the other app tools, where Demido keeps apps (`Chat::offer`, I14).
+        .filter(|t| t.name != READ_APP)
         // Offered by the conversation where a vault is the models' (`Chat::offer`, I11).
         .filter(|t| !of_the_notes(t.name))
         // Only after a command whose output was shortened (`chat`): offered before that, a model would ask for it.
@@ -1006,7 +1027,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

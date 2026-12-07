@@ -47,6 +47,7 @@ use crate::settings::Settings;
 use crate::tools;
 use crate::{Error, Result};
 
+mod apps;
 mod look;
 mod notes;
 mod program;
@@ -140,6 +141,8 @@ pub struct Chat {
     themes: Option<Arc<crate::themes::Themes>>,
     /// The pictures the person added as wallpapers (DECISIONS I12): a model can add one when asked.
     wallpapers: Option<Arc<crate::wallpaper::Pictures>>,
+    /// The person's apps (DECISIONS I14): a model can make or change one when asked.
+    apps: Option<Arc<crate::apps::Apps>>,
     /// The places and vaults (DECISIONS I8 to I11): the person's notes, as a model's memory.
     vaults: Option<Arc<crate::vaults::Vaults>>,
     /// Where the whole of what programs printed is kept, a folder for each session.
@@ -258,6 +261,7 @@ impl Chat {
             packages: None,
             themes: None,
             wallpapers: None,
+            apps: None,
             vaults: None,
             outputs: std::env::temp_dir().join("demido-outputs"),
             pictures: std::env::temp_dir().join("demido-pictures"),
@@ -480,6 +484,15 @@ impl Chat {
         if self.themes.is_some() && session.schedule_id.is_none() {
             let at = all.iter().position(|t| t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
             for name in [tools::SET_WALLPAPER, tools::INSTALL_THEME] {
+                if let Some(tool) = tools::named(name) {
+                    all.insert(at, tool);
+                }
+            }
+        }
+        // Apps, from a person's own session where Demido keeps them (I14): never from a schedule's run.
+        if self.apps.is_some() && session.schedule_id.is_none() {
+            let at = all.iter().position(|t| t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
+            for name in [tools::CHANGE_APP, tools::READ_APP, tools::MAKE_APP] {
                 if let Some(tool) = tools::named(name) {
                     all.insert(at, tool);
                 }

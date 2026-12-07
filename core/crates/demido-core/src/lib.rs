@@ -26,6 +26,7 @@
 //! - [`programs`]  Claude Code and OpenCode: programs on this computer with loops of their own
 
 pub mod api;
+pub mod apps;
 pub mod auth;
 pub mod bots;
 pub mod browser;

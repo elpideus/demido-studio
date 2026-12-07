@@ -18,19 +18,31 @@ import { appOf, arrange, close, focus, fresh, keepLayout, load, minimize, moveTo
 import { awayFromDock, looked, themeInto, useLook } from './themes'
 import { useSetting } from '@/data/store'
 import { drawn, SETTING, wallpaperStyle, useWallpapers, watchWallpapers } from '@/data/wallpaper'
+import { iconOf, useApps, watchApps } from '@/data/apps'
 import './desktop.css'
 
 const featureOf = (id: string) => allFeatures().find((f) => f.id === id)
 
 /** Where a window's app sits in the dock: a feature, or one of its own entries (WhatsApp, Telegram, Discord). */
-interface Entry { key: string; title: string; icon: Feature['icon']; path: string; app: string }
+interface Entry { key: string; title: string; icon: Feature['icon']; path: string; app: string; dock?: boolean }
 function entries(): Entry[] {
-  return GROUPS.flatMap((g) => allFeatures().filter((f) => f.group === g)).flatMap((f) =>
+  const own = GROUPS.flatMap((g) => allFeatures().filter((f) => f.group === g)).flatMap((f) =>
     (f.nav ?? [{ title: f.title, icon: f.icon, path: f.path }]).map((n) => ({ key: n.path, title: n.title, icon: n.icon, path: `/${(f.nav ? n.path : (f.home ?? f.path)).replace(/^\/+/, '')}`, app: f.id })),
   )
+  // The apps a model made or the person added (DECISIONS I14), each with its own icon, after the Apps window.
+  const apps = (useApps.getState().list ?? []).map((a) => ({ key: `apps/${a.id}`, title: a.name, icon: iconOf(a.icon), path: `/apps/${encodeURIComponent(a.id)}`, app: 'apps', dock: a.in_dock }))
+  const at = own.findIndex((e) => e.app === 'apps')
+  return at < 0 ? [...own, ...apps] : [...own.slice(0, at + 1), ...apps, ...own.slice(at + 1)]
 }
 /** The dock entry a window belongs to: the longest entry path its own path starts with. */
 const entryOf = (win: Win, all: Entry[]) => all.filter((e) => e.app === win.app && (win.path === `/${e.key}` || win.path.startsWith(`/${e.key}/`) || !featureOf(e.app)?.nav)).sort((a, b) => b.key.length - a.key.length)[0]
+
+/** A window's icon: its dock entry's (an app's own), or its feature's. */
+function WinIcon({ win, feature }: { win: Win; feature: Feature }) {
+  useApps((s) => s.list)
+  const Own = entryOf(win, entries())?.icon ?? feature.icon
+  return <Own />
+}
 
 /** What a window is called: its screen, and for a session the session's own title. */
 function titleOf(win: Win, sessions: { id: string; title: string }[] | null): string {
@@ -257,7 +269,7 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
       onPointerDownCapture={() => focus(win.id)}>
       <header className="win__bar" onPointerDown={startMove} onDoubleClick={(e) => { if (!(e.target as Element).closest('button')) toggleMax(win.id) }}>
         <ListButton list={list} />
-        <span className="win__icon" aria-hidden="true"><f.icon /></span>
+        <span className="win__icon" aria-hidden="true"><WinIcon win={win} feature={f} /></span>
         <span className="win__title">{title}</span>
         <span className="win__acts">
           <Tip label={win.pinned ? 'Unpin: it can be moved again, and goes back among the others' : 'Pin: above the others, and held where it is'}>
@@ -421,7 +433,7 @@ function OutWindow({ win }: { win: Win }) {
         <div className="out">
           <header className="win__bar out__bar">
             <ListButton list={list} />
-            <span className="win__icon" aria-hidden="true"><f.icon /></span>
+            <span className="win__icon" aria-hidden="true"><WinIcon win={win} feature={f} /></span>
             <span className="win__title">{title}</span>
             <span className="win__acts">
               <Tip label="Back in Demido, where it was"><Button variant="ghost" size="sm" onClick={() => setOut(win.id, null)}><Icon icon={Undo2} size="sm" />Back in Demido</Button></Tip>
@@ -464,6 +476,9 @@ function Dock() {
   const wins = useDesk((s) => s.wins)
   // What the dock opens goes away from the side the theme puts it on.
   const away = awayFromDock(useLook((s) => s.theme.layout?.dock?.side))
+  // The apps' own icons come and go with them.
+  useApps((s) => s.list)
+  useEffect(() => watchApps(), [])
   const all = entries()
   const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
   const press = (e: Entry) => {
@@ -487,7 +502,8 @@ function Dock() {
       <span className="dock__brand" aria-hidden="true" dangerouslySetInnerHTML={{ __html: logo }} />
       <div className="dock__items">
         {GROUPS.map((g) => {
-          const items = all.filter((e) => featureOf(e.app)?.group === g)
+          // An app out of the dock is still there while a window of it is open.
+          const items = all.filter((e) => featureOf(e.app)?.group === g && (e.dock !== false || wins.some((w) => entryOf(w, all)?.key === e.key)))
           if (!items.length) return null
           return (
             <div key={g} className="dock__group" data-group={g}>

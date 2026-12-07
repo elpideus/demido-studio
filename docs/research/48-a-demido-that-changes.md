@@ -60,8 +60,12 @@ checked to be a picture and no larger than it needs to be.
 
 **2. Windows that models make (apps).** An app is a package: a manifest (its name, its icon, where it sits in the
 dock, what it asks for) and its page, and optionally its own tools (C5). It runs as a window like any other, in a
-frame with no origin of its own and a policy that lets it reach nothing by itself, and talks to Demido over MCP Apps'
-protocol. What it may do it declares, and the person grants each when it is added, and may take back in Settings:
+frame with no origin of its own and a policy that lets it reach nothing by itself, and talks to Demido over ~~MCP Apps'
+protocol~~ Demido's own messages (the owner, at "Start wave F": "Do we really have to use MCP Apps? We are already
+using our own Tools... wouldn't making our own system make more sense?" It does: MCP Apps is a view calling its own MCP
+server's tools and posting to a chat; what an app needs is Demido's own (its data, the person's models, their
+sessions, chosen sites), which MCP Apps does not name. pi, too, keeps MCP out of its core and offers its own
+extensions. A view an MCP server brings can be shown later, by an adapter onto these same messages). What it may do it declares, and the person grants each when it is added, and may take back in Settings:
 keep its own data (in the core), ask one of the person's models, read the sessions and send to one, read or write in a
 place the person names, reach given sites through Demido's proxy (the public internet only), notify, open a window.
 A model makes one when asked (`make_app`), changes one (`change_app`), and each version is kept so that any can be
@@ -85,8 +89,8 @@ conflict, a model proposes the merge and the person says yes; until then the new
 - **E, the wallpaper**: the setting, the system's on Linux (Plasma, GNOME), macOS and Windows, a dozen of Demido's
   own, gradients and colours, a picture of the person's, `set_wallpaper`, Settings' picker drawn as small desktops.
 - **F, apps**: the package, the frame and its protocol, what an app may ask for and the person's grants, the dock
-  and Settings, `make_app` and `change_app` with versions and Undo, the looking-at before use, sharing as a file,
-  MCP servers' views.
+  and Settings, `make_app` and `change_app` with versions and Undo, the looking-at before use, sharing as a file.
+  ~~MCP servers' views~~ (not built: Demido's own messages instead, I14).
 - **G, your own Demido**: the source with the release, the builder, the change shown and approved, Demido's own
   window one press away, changes carried across updates.
 

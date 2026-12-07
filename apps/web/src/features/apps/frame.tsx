@@ -1,0 +1,126 @@
+/* An app, running (DECISIONS I14 to I16): its page in a frame of no origin of its own (the core serves it under the
+   app's policy, Demido's bridge first), and what it asks of Demido answered here. Every message from the frame is
+   checked to come from it, and against what the person granted; the core checks again what reaches it. Demido's
+   colours go to the page as CSS variables of Demido's own names, at once and whenever they change. */
+import { useEffect, useRef } from 'react'
+import { useNavigate } from 'react-router'
+import { coreGet, coreSend } from '@/data/core'
+import { modelForApps, type AppSummary } from '@/data/apps'
+import { newSession, useReal } from '@/data/real-sessions'
+import { toast, useSetting } from '@/data/store'
+import { useLook } from '@/desktop/themes'
+import { useInsert } from '@/features/sessions/draft'
+import { firstModel } from '@/features/sessions/real'
+
+/** Demido's own tokens an app is given, so that it can look as Demido does. */
+const TOKENS = [
+  '--d-color-bg-canvas', '--d-color-bg-sunken', '--d-color-bg-surface', '--d-color-bg-raised', '--d-color-text-primary', '--d-color-text-secondary', '--d-color-text-tertiary',
+  '--d-color-accent-base', '--d-color-accent-hover', '--d-color-accent-on', '--d-color-border-default', '--d-color-border-hairline', '--d-color-fill-control', '--d-color-fill-hover',
+  '--d-color-fill-selected', '--d-color-success-base', '--d-color-caution-base', '--d-color-danger-base', '--d-radius-sm', '--d-radius-md', '--d-radius-lg', '--d-font-family-sans',
+  '--d-font-family-mono', '--d-type-body-size', '--d-type-caption-size',
+]
+
+function lookOf(doc: Document) {
+  const style = getComputedStyle(doc.documentElement)
+  const tokens: Record<string, string> = {}
+  for (const t of TOKENS) {
+    const v = style.getPropertyValue(t).trim()
+    if (v) tokens[t] = v
+  }
+  const chosen = doc.documentElement.dataset.theme
+  const mode = chosen === 'light' || chosen === 'dark' ? chosen : doc.defaultView?.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+  return { tokens, mode }
+}
+
+const enc = encodeURIComponent
+
+export function AppFrame({ app }: { app: AppSummary }) {
+  const frame = useRef<HTMLIFrameElement>(null)
+  const navigate = useNavigate()
+  // Whatever changes Demido's look is sent on to the page.
+  const theme = useLook((s) => s.theme.id)
+  const mode = useSetting<string>('appearance.theme', 'system')
+  const accent = useSetting<string>('appearance.accent', 'auto')
+  const own = useRef(app)
+  own.current = app
+
+  useEffect(() => {
+    const el = frame.current
+    const win = el?.ownerDocument.defaultView
+    if (!el || !win) return
+    const onMessage = async (e: MessageEvent) => {
+      if (e.source !== el.contentWindow) return
+      const d = e.data as { demido?: number; id?: number; method?: string; params?: Record<string, unknown> } | null
+      if (!d || d.demido !== 1 || typeof d.method !== 'string') return
+      const a = own.current
+      const reply = (result?: unknown, error?: string) => el.contentWindow?.postMessage({ demido: 1, id: d.id, result, error }, '*')
+      const p = d.params ?? {}
+      const need = (n: string) => {
+        if (!a.granted.includes(n)) throw new Error(`You did not let ${a.name} ${n === 'storage' ? 'keep data' : n === 'models' ? 'ask your models' : n === 'sessions' ? 'see your sessions' : n === 'notify' ? 'show notices' : `reach ${n}`}.`)
+      }
+      try {
+        switch (d.method) {
+          case 'hello':
+            return reply({ granted: a.granted, app: { id: a.id, name: a.name, version: a.version }, look: lookOf(el.ownerDocument) })
+          case 'storage.get': need('storage'); return reply(await coreGet(`/apps/${enc(a.id)}/data/${enc(String(p.key ?? ''))}`))
+          case 'storage.set': need('storage'); return reply(await coreSend('PUT', `/apps/${enc(a.id)}/data/${enc(String(p.key ?? ''))}`, { value: p.value ?? null }))
+          case 'storage.remove': need('storage'); return reply(await coreSend('DELETE', `/apps/${enc(a.id)}/data/${enc(String(p.key ?? ''))}`))
+          case 'storage.keys': need('storage'); return reply(await coreGet(`/apps/${enc(a.id)}/data`))
+          case 'models.ask': {
+            need('models')
+            const model = modelForApps()
+            if (!model) throw new Error('There is no model to ask: load one on the Models screen, or choose one at a provider.')
+            return reply(await coreSend('POST', `/apps/${enc(a.id)}/ask`, { prompt: String(p.prompt ?? ''), system: typeof p.system === 'string' ? p.system : undefined, model }))
+          }
+          case 'sessions.list':
+            need('sessions')
+            return reply((useReal.getState().list ?? []).map((s) => ({ id: s.id, title: s.title })))
+          case 'sessions.open':
+            need('sessions')
+            navigate(`/sessions/${enc(String(p.id ?? ''))}`)
+            return reply(true)
+          case 'sessions.start': {
+            need('sessions')
+            // The words wait in the new session's message box: the person sends them, or not.
+            const id = await newSession(firstModel())
+            if (!id) throw new Error('No session was started.')
+            if (typeof p.text === 'string' && p.text.trim()) useInsert.getState().put(id, p.text.slice(0, 20_000))
+            navigate(`/sessions/${enc(id)}`)
+            return reply(id)
+          }
+          case 'notify.show':
+            need('notify')
+            toast(`${a.name}: ${String(p.text ?? '').slice(0, 300)}`)
+            return reply(true)
+          case 'network.fetch': {
+            let host = ''
+            try { host = new URL(String(p.url ?? '')).host } catch { throw new Error('That is not an address.') }
+            need(`network:${host}`)
+            const headers = p.headers && typeof p.headers === 'object' ? Object.fromEntries(Object.entries(p.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)])) : {}
+            const body = p.body === undefined || p.body === null ? undefined : typeof p.body === 'string' ? p.body : JSON.stringify(p.body)
+            return reply(await coreSend('POST', `/apps/${enc(a.id)}/fetch`, { url: p.url, method: p.method ?? 'GET', headers, body }))
+          }
+          default:
+            throw new Error(`Demido has no "${d.method}".`)
+        }
+      } catch (err) {
+        reply(undefined, (err as Error).message)
+      }
+    }
+    win.addEventListener('message', onMessage)
+    return () => win.removeEventListener('message', onMessage)
+  }, [navigate])
+
+  // Demido's look, again, when it changes.
+  useEffect(() => {
+    const el = frame.current
+    if (!el) return
+    const send = () => el.contentWindow?.postMessage({ demido: 1, look: lookOf(el.ownerDocument) }, '*')
+    send()
+    const media = el.ownerDocument.defaultView?.matchMedia('(prefers-color-scheme: light)')
+    media?.addEventListener('change', send)
+    return () => media?.removeEventListener('change', send)
+  }, [theme, mode, accent])
+
+  return <iframe ref={frame} className="appf" title={app.name} sandbox="allow-scripts allow-forms" src={`/api/v1/apps/${enc(app.id)}/page?v=${app.version}&g=${app.granted.length}`} />
+}

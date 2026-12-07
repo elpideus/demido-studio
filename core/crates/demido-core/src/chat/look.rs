@@ -76,31 +76,8 @@ impl Chat {
     /// theme, so that a provider's cost is counted there.
     pub async fn audit_theme(&self, model: &str, account: Option<&str>, session: Option<&str>, theme: &Value, stop: &AtomicBool) -> Result<Audit> {
         let demido = audit::looked_at(theme);
-        let elsewhere = crate::providers::split(model).is_some();
-        if elsewhere {
-            self.providers()?.ready(model, account)?;
-        } else {
-            self.engine.load(model).await?;
-        }
-        let body = json!({
-            "model": model,
-            "messages": audit::messages(theme, &demido),
-            "stream": true,
-            "stream_options": { "include_usage": true },
-            "max_tokens": audit::AT_MOST,
-            // A judgment, the same each time it is asked; thinking stays off, as for Demido's other quiet questions.
-            "temperature": 0,
-            "response_format": { "type": "json_schema", "schema": audit::shape() },
-            "chat_template_kwargs": { "enable_thinking": false },
-            "reasoning_effort": "none",
-        });
-        let answer = if elsewhere {
-            let asking = crate::providers::For { session, message: None, account };
-            self.providers()?.answer(model, body, stop, &mut |_| {}, asking).await?
-        } else {
-            self.engine.answer(model, body, stop, &mut |_| {}).await?
-        };
-        Ok(audit::read(&answer.content, demido, model))
+        let reply = self.apart(super::apps::Apart { model, account, session }, audit::messages(theme, &demido), audit::AT_MOST, Some(audit::shape()), stop).await?;
+        Ok(audit::read(&reply, demido, model))
     }
 
     /// The theme a model asked to install, from where it said: a file in the session's folder, a web address the

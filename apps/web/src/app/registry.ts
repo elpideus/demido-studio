@@ -10,7 +10,7 @@ export interface Feature {
   title: string
   icon: LucideIcon
   /** Where it sits in the navigation rail. */
-  group: 'work' | 'library' | 'connect' | 'system'
+  group: 'work' | 'library' | 'connect' | 'apps' | 'system'
   order: number
   /** Route base, for example "models" for #/models. */
   path: string
@@ -27,7 +27,7 @@ export interface Feature {
   nav?: { title: string; icon: LucideIcon; path: string }[]
 }
 
-export const GROUPS = ['work', 'library', 'connect', 'system'] as const
+export const GROUPS = ['work', 'library', 'connect', 'apps', 'system'] as const
 
 const modules = import.meta.glob<{ feature: Feature }>('../features/*/index.tsx', { eager: true })
 

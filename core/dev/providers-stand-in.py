@@ -60,6 +60,26 @@ def asked_about(body):
 THEME_DONE = ("Added, and in use now", "is not a theme", "not one the person gave", "is one of Demido's own themes", "there is no theme")
 
 
+# The page the stand-in writes for "make me an app": a counter that keeps its count with Demido and says every fifth.
+COUNTER_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Counter</title><style>
+body { margin: 0; display: grid; place-items: center; height: 100vh; background: var(--d-color-bg-canvas); color: var(--d-color-text-primary); font-family: var(--d-font-family-sans); }
+.card { display: grid; gap: 12px; justify-items: center; padding: 28px 36px; border-radius: var(--d-radius-lg); background: var(--d-color-bg-surface); }
+button { padding: 8px 18px; border: 0; border-radius: var(--d-radius-md); background: var(--d-color-accent-base); color: var(--d-color-accent-on); font: inherit; cursor: pointer; }
+#n { font-size: 56px; font-variant-numeric: tabular-nums; }
+p { margin: 0; color: var(--d-color-text-secondary); font-size: 13px; }
+</style></head><body><div class="card"><div id="n">0</div><button id="more">Count</button><p id="said"></p></div><script>
+(async () => {
+  const store = await demido.use('storage');
+  const notify = await demido.use('notify');
+  let n = store ? ((await store.get('n')) || 0) : 0;
+  const show = () => { document.getElementById('n').textContent = n; };
+  show();
+  document.getElementById('more').onclick = async () => { n++; show(); if (store) await store.set('n', n); if (notify && n % 5 === 0) notify.show(n + ' counted.'); };
+  document.getElementById('said').textContent = store ? 'Kept by Demido' : 'Not kept: storage was not granted';
+})();
+</script></body></html>"""
+
+
 def reply_for(body):
     """A decision when one is asked for (a JSON shape, or the tools' question), else an answer."""
     wants_json = "response_format" in body or "output_config" in body and "format" in body.get("output_config", {})
@@ -73,6 +93,16 @@ def reply_for(body):
             if bad:
                 return json.dumps({"verdict": "unsafe", "summary": "(Stand-in) Its CSS has " + ", ".join(bad) + " on parts of Demido.", "findings": [f"(Stand-in) {b} in its CSS" for b in bad]})
             return json.dumps({"verdict": "fine", "summary": "(Stand-in) Colours and a layout; nothing that hides anything.", "findings": []})
+        # An app looked at (DECISIONS I15): a verdict by what its page plainly does.
+        if "You look at an app for Demido Studio" in whole:
+            bad = [r for r in ("eval(", "top.location", "document.cookie") if r in whole]
+            if bad:
+                return json.dumps({"verdict": "unsafe", "summary": "(Stand-in) Its page has " + ", ".join(bad) + ".", "findings": [f"(Stand-in) {b} in its page" for b in bad]})
+            return json.dumps({"verdict": "fine", "summary": "(Stand-in) A small page that does what its name says.", "findings": []})
+        # "make me an app" in the person's message: make_app, once (DECISIONS I14); its page is asked for after.
+        said = json.dumps(body.get("messages", []))
+        if "make me an app" in said.lower() and "Made the app" not in said:
+            return json.dumps({"tool": "make_app", "args": {"name": "Counter", "icon": "target", "asks": ["storage", "notify"], "description": "Counts, and keeps the count."}})
         # "install this theme" in the person's message: install_theme from the message, once ("without an audit": not
         # looked at by a model).
         said = json.dumps(body.get("messages", []))
@@ -109,6 +139,8 @@ def reply_for(body):
             words = said[at:].split("\\n")[0].split('"')[0].strip(" .?!")[:80]
             return json.dumps({"tool": "search_web", "args": {"query": words}})
         return '{"tool": "none", "args": {}}'
+    if "Write the app's whole page now" in last:
+        return COUNTER_PAGE
     return f"(Stand-in) You asked: “{asked_about(body)}”. This answer comes from core/dev/providers-stand-in.py, not from a real model."
 
 

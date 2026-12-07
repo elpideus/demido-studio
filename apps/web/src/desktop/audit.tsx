@@ -13,7 +13,7 @@ const VERDICT: Record<Exclude<Audit['verdict'], ''>, { words: string; tone?: 'ca
 /** A theme as it was looked at: Demido's own reading first, in its own words; then the model's, marked as the model's
     words, which it wrote having read only the theme. Shown in the warning about a theme's CSS and in the question a
     model's install asks. */
-export function AuditShown({ audit }: { audit: Audit }) {
+export function AuditShown({ audit, of = 'theme' }: { audit: Audit; of?: 'theme' | 'app' }) {
   const said = audit.verdict ? VERDICT[audit.verdict] : null
   return (
     <div className="audit">
@@ -28,12 +28,12 @@ export function AuditShown({ audit }: { audit: Audit }) {
           ))}
         </ul>
       ) : (
-        <p className="audit__none">Nothing that hides, covers, rewrites or stops any part of Demido.</p>
+        <p className="audit__none">{of === 'app' ? 'Nothing that reaches past its frame, hides what it does, or asks for what it does not declare.' : 'Nothing that hides, covers, rewrites or stops any part of Demido.'}</p>
       )}
       {audit.model && said && (
         <>
           <p className="audit__head">
-            {audit.model} looked at it, having read only the theme
+            {audit.model} looked at it, having read only the {of}
             <span className="d-badge" data-tone={said.tone}>{said.words}</span>
           </p>
           {audit.summary && <p className="audit__said">“{audit.summary}”</p>}

@@ -599,6 +599,8 @@ impl Chat {
                         let note = args.get("note").and_then(Value::as_str).unwrap_or_default().to_string();
                         let asked = if tool == tools::INSTALL_THEME {
                             THEME_WRITTEN.to_string()
+                        } else if tool == tools::MAKE_APP || tool == tools::CHANGE_APP {
+                            super::apps::PAGE_WRITTEN.to_string()
                         } else if tool == tools::WRITE_NOTE {
                             format!("Write the whole of the note {note} now, in Markdown: only its text, with nothing before or after it.")
                         } else if tool == tools::ADD_TO_NOTE {
@@ -688,6 +690,38 @@ impl Chat {
                             }
                         }
                     }
+                    // An app is checked, and looked at as a theme is, before anything is asked (I15): the person sees what
+                    // it asks for, Demido's own reading of it, and what this session's model made of it.
+                    let mut app_made = None;
+                    if tool == tools::MAKE_APP || tool == tools::CHANGE_APP {
+                        match self.app_from(&tool, &args) {
+                            Err(problem) => {
+                                steps.push(Step { tool, args: Value::Object(args), result: problem, state: "failed".into(), ..Step::default() });
+                                changed(steps);
+                                continue;
+                            }
+                            Ok((app, needs, new, id)) => {
+                                let looked = match self.review_app(&session.model, session.account.as_deref(), Some(&session.id), &app, stop).await {
+                                    Ok(audit) => audit,
+                                    Err(e) => Audit {
+                                        verdict: "unclear".into(),
+                                        summary: format!("The model could not look at it: {e}"),
+                                        model: Some(session.model.clone()),
+                                        ..crate::apps::review::by_code(&app)
+                                    },
+                                };
+                                args.insert("app_name".into(), app["name"].clone());
+                                args.insert("icon".into(), app["icon"].clone());
+                                args.insert("needs".into(), json!(needs));
+                                args.insert("new_needs".into(), json!(new));
+                                args.insert("needs_said".into(), json!(new.iter().map(|n| crate::apps::said(n)).collect::<Vec<_>>()));
+                                args.insert("audit".into(), serde_json::to_value(&looked)?);
+                                app_made = Some((app, new, id, looked));
+                            }
+                        }
+                    }
+                    // What an app asks for that is not granted is asked for at every level, each time (I15).
+                    let app_powers = app_made.as_ref().is_some_and(|(_, new, _, _)| !new.is_empty());
                     // A theme's own CSS can make these very questions lie: it is asked for at every level, each time.
                     let theme_css = theme.as_ref().is_some_and(|t| t["css"].is_string());
                     let args = Value::Object(args);
@@ -730,7 +764,7 @@ impl Chat {
                     // An address can carry text away. One the model was given cannot hold what the model has
                     // read; one it wrote itself can, and so that one waits for the person, each time.
                     let (mut address, mut by_the_person, mut after_the_internet) = (Address::NotOne, false, false);
-                    if matches!(reach, tools::Reach::Network | tools::Reach::Changes | tools::Reach::Schedules | tools::Reach::Looks) {
+                    if matches!(reach, tools::Reach::Network | tools::Reach::Changes | tools::Reach::Schedules | tools::Reach::Looks | tools::Reach::Apps) {
                         let so_far = self.so_far(session, steps)?;
                         // Text from outside can tell a model what to do. Once it is there, a change waits too.
                         after_the_internet = so_far.read_the_internet;
@@ -750,12 +784,12 @@ impl Chat {
                         }
                     }
                     // A message sent cannot be taken back: each one is asked for on its own.
-                    let once_only = matches!(address, Address::Written | Address::Typed) || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules) || theme_css;
+                    let once_only = matches!(address, Address::Written | Address::Typed) || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules) || theme_css || app_powers;
                     let around = Around { held, address, after_the_internet };
                     let granted = self.granted(&session.id, &tool) && !once_only;
                     // Private holds nothing of the person's: moving to it needs no yes (Z20).
                     let to_private = tool == tools::USE_SIGN_INS && args.get("name").and_then(Value::as_str).is_some_and(|n| n.trim().trim_matches(['"', '\'']).eq_ignore_ascii_case("private"));
-                    let answers = if theme_css {
+                    let answers = if theme_css || app_powers {
                         permissions::Answers::ThePerson
                     } else if to_private {
                         permissions::Answers::Nobody
@@ -780,6 +814,8 @@ impl Chat {
                     changed(steps);
                     let why = if theme_css {
                         permissions::THEME_CSS.to_string()
+                    } else if app_powers {
+                        permissions::APP_POWERS.to_string()
                     } else if answers == permissions::Answers::TheModel {
                         permissions::why_the_model_asked(reach, around, self.sandbox().why_not.as_deref())
                     } else {
@@ -939,6 +975,39 @@ impl Chat {
                     } else if tools::of_the_notes(&tool) {
                         // The person's notes, in the vault that is the models' (I11).
                         self.note_tool(&tool, args.as_object().expect("made as one"), steps)
+                    } else if tool == tools::MAKE_APP || tool == tools::CHANGE_APP {
+                        // Kept as the Apps window keeps one, in the dock at once (I14). What it asked for is granted only
+                        // after the person's yes, which an app that asks for more always waited for.
+                        match (self.apps(), app_made.take()) {
+                            (Some(store), Some((app, new, id, looked))) => {
+                                let more: &[String] = if asks { &new } else { &[] };
+                                let kept = match &id {
+                                    None => store.add(&app, more, &format!("made in the session \"{}\"", session.title)),
+                                    Some(id) => store.change(id, &app, more),
+                                };
+                                kept.map_err(|e| e.to_string()).map(|s| {
+                                    let _ = self.events.append(
+                                        if id.is_none() { "app.added" } else { "app.changed" },
+                                        Some(&s.id),
+                                        json!({ "app": s.id, "name": s.name, "version": s.version, "session": session.id }),
+                                    );
+                                    let granted = if s.granted.is_empty() { "nothing of Demido's".to_string() } else { s.granted.iter().map(|g| crate::apps::said(g)).collect::<Vec<_>>().join("; ") };
+                                    tools::Done {
+                                        gave: format!(
+                                            "{} \"{}\" (version {}): it is in the dock, and in the Apps window. It may use: {granted}. {} The person can go back to an earlier version there.",
+                                            if id.is_none() { "Made the app" } else { "Changed the app" },
+                                            tools::clean(&s.name),
+                                            s.version,
+                                            tools::clean(&looked.told()),
+                                        ),
+                                        changed: None,
+                                    }
+                                })
+                            }
+                            _ => Err("apps cannot be made here".to_string()),
+                        }
+                    } else if tool == tools::READ_APP {
+                        self.app_read(args.get("app").and_then(Value::as_str).unwrap_or_default()).map(|text| tools::Done { gave: text, changed: None })
                     } else if tool == tools::SET_WALLPAPER {
                         // The wallpaper (I12): set at once, and the person told, with Undo.
                         let so_far = self.so_far(session, steps)?;

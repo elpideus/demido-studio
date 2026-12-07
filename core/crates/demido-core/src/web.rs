@@ -511,6 +511,52 @@ impl Web {
         Ok(got.body)
     }
 
+    /// A request an app makes to one of the sites the person let it reach (DECISIONS I16): the public internet only,
+    /// through the same client as every request, with no cookie and none of the person's keys; only the headers an API
+    /// needs. Its answer, at most `most` bytes: the status, its type, and its bytes.
+    pub(crate) async fn for_an_app(&self, url: &Url, method: &str, headers: &[(String, String)], body: Option<String>, most: usize) -> Result<(u16, String, Vec<u8>), String> {
+        if self.is_local(url) {
+            return Err(format!("{} {}", url.host_str().unwrap_or_default(), guard::NOT_PUBLIC));
+        }
+        if !self.stand_ins.is_empty() && !self.stand_ins.contains(&authority(url)) {
+            return Err("a test does not reach the internet".into());
+        }
+        let method = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
+            .ok()
+            .filter(|m| matches!(m.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE"))
+            .ok_or("an app may GET, POST, PUT, PATCH or DELETE")?;
+        self.turn_for(url, Duration::from_millis(200)).await;
+        let mut request = self.strict.request(method, url.clone());
+        for (name, value) in headers.iter().take(12) {
+            let lower = name.to_ascii_lowercase();
+            let refused = matches!(lower.as_str(), "cookie" | "host" | "origin" | "referer" | "connection" | "content-length" | "transfer-encoding" | "user-agent")
+                || lower.starts_with("proxy-")
+                || lower.starts_with("sec-")
+                || !lower.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if refused {
+                return Err(format!("an app does not set the header \"{name}\""));
+            }
+            request = request.header(lower, reqwest::header::HeaderValue::from_str(value).map_err(|_| format!("the header \"{name}\" has characters a request cannot carry"))?);
+        }
+        if let Some(body) = body {
+            request = request.body(body);
+        }
+        let mut response = request.send().await.map_err(|e| why(&e))?;
+        if response.url().host_str() != url.host_str() {
+            return Err(format!("{} sent the request on to {}, which this app may not reach", url.host_str().unwrap_or_default(), response.url().host_str().unwrap_or("another site")));
+        }
+        let status = response.status().as_u16();
+        let kind = response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| why(&e))? {
+            if bytes.len() + chunk.len() > most {
+                return Err(format!("the answer is larger than {} MB", most / 1_000_000));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((status, kind, bytes))
+    }
+
     /// Whether the site lets programs read this page (its `robots.txt`): for Demido's browser too (Z4).
     pub(crate) async fn allowed(&self, url: &Url, stop: &AtomicBool) -> bool {
         self.is_local(url) || self.allowed_by_site(url, false, stop).await

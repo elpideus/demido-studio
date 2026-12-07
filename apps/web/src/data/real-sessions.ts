@@ -18,7 +18,7 @@ export type Level = 'cautious' | 'balanced' | 'smart' | 'autonomous'
 /** A plan waiting for the person's yes (DECISIONS L26): its tasks, to Go with as they are left, or cancel. */
 export interface PlanProposal { session_id: string; message_id: string; steps: string[]; asked_at: number }
 
-export interface PermissionRequest { id: string; session_id: string; message_id: string; tool: string; args: Record<string, unknown>; reach: 'nothing' | 'reads' | 'changes' | 'runs' | 'network' | 'mail' | 'sends' | 'schedules' | 'looks'; what: string; why: string; once_only?: boolean; asked_at: number }
+export interface PermissionRequest { id: string; session_id: string; message_id: string; tool: string; args: Record<string, unknown>; reach: 'nothing' | 'reads' | 'changes' | 'runs' | 'network' | 'mail' | 'sends' | 'schedules' | 'looks' | 'apps' | 'signins'; what: string; why: string; once_only?: boolean; asked_at: number }
 /** A change a tool made to a file in the session's folder. `created`: the change made the file, so undoing removes it.
     `whole_folder`: it is everything a program did; the folder was saved before the program ran, and undoing puts the whole folder back. */
 export interface CoreChange { id: string; session_id: string; message_id: string; path: string; created: boolean; whole_folder?: boolean; undone_at: number | null; created_at: number; diff_stat?: string | null }
