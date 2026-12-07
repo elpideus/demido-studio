@@ -69,6 +69,8 @@ pub const TYPE_TEXT: &str = "type_text";
 /// The tool that reads on in what a command printed. Run by `chat`, which keeps the whole of it. Offered
 /// only after a command whose output was shortened, in the same request.
 pub const READ_OUTPUT: &str = "read_output";
+/// Adds a theme to Demido and uses it (DECISIONS I7). Run by `chat`, which looks at it first.
+pub const INSTALL_THEME: &str = "install_theme";
 /// The tool that gives the person an artifact: a file of the session's own, kept with every version
 /// (`sessions::artifacts`). Run by `chat`. It touches nothing outside Demido.
 pub const GIVE: &str = "give_file";
@@ -104,6 +106,10 @@ const fn maybe(name: &'static str, kind: Kind) -> Arg {
 const fn later(name: &'static str) -> Arg {
     Arg { name, kind: Kind::Text, optional: false, later: true }
 }
+/// The same, needed only in some uses: a theme's text, when the model writes it (`install_theme`).
+const fn maybe_later(name: &'static str) -> Arg {
+    Arg { name, kind: Kind::Text, optional: true, later: true }
+}
 
 /// How far a tool reaches. Whether a use of it needs the person's yes follows from this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -130,6 +136,9 @@ pub enum Reach {
     Chats,
     /// Makes a schedule: work that runs later on its own, with every tool, until the person stops it (J13).
     Schedules,
+    /// Changes how Demido looks: adds a theme and uses it (I7). Undone with one press in Settings; a theme's own CSS
+    /// is asked for each time, at every level.
+    Looks,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -256,6 +265,12 @@ const TOOLS: &[Tool] = &[
         args: &[arg("file_name", Kind::Text)],
         reach: Reach::Nothing,
     },
+    Tool {
+        name: INSTALL_THEME,
+        does: "Adds a theme to Demido and uses it: Demido's colours and the shape of its desktop. Say where it is in from: a theme file in the folder (its path), its web address, message when the person pasted it, or write to write one yourself next. Demido looks at it first for what it could hide or disguise; set audit to no only if the person said not to.",
+        args: &[arg("from", Kind::Text), maybe("audit", Kind::Text), maybe_later("theme")],
+        reach: Reach::Looks,
+    },
     Tool { name: PLAN, does: "For work that needs several steps: write the steps as a list first.", args: &[arg("steps", Kind::List)], reach: Reach::Nothing },
 ];
 
@@ -316,6 +331,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
             Reach::Chats => false,
             // Offered by the conversation where schedules can be made (`Chat::offer`, J13).
             Reach::Schedules => false,
+            // Offered by the conversation where Demido keeps themes (`Chat::offer`, I7).
+            Reach::Looks => false,
             Reach::Reads | Reach::Changes | Reach::Runs => has_folder,
         })
         .filter(|t| may_plan || t.name != PLAN)
@@ -932,7 +949,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, install_theme, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

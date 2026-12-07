@@ -5333,3 +5333,68 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .chr__said { margin: 0; white-space: pre-line; }
 .chr__card .d-card__foot { display: flex; gap: var(--d-space-8); }
 @container screen (max-width: 40rem) { .chr__pair { grid-template-columns: minmax(0, 1fr); } }
+
+/* The theme picker (DECISIONS I7): each theme drawn as a small desktop, in its own shape and colours. */
+@layer demido.app {
+  .look { display: grid; gap: var(--d-space-12); padding-block-start: var(--d-space-8); }
+  .look__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: var(--d-space-12); }
+  .look__card {
+    display: grid;
+    align-content: start;
+    gap: var(--d-space-4);
+    padding: var(--d-space-6) var(--d-space-6) var(--d-space-10);
+    border: 0;
+    border-radius: var(--d-radius-lg);
+    background: transparent;
+    color: var(--d-color-text-primary);
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--d-duration-fast) var(--d-ease-standard);
+  }
+  .look__card:hover { background: var(--d-color-fill-hover); }
+  .look__card:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: 1px; }
+  .look__mini {
+    display: block;
+    inline-size: 100%;
+    block-size: auto;
+    aspect-ratio: 16 / 10;
+    margin-block-end: var(--d-space-4);
+    border-radius: var(--d-radius-md);
+    box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline);
+    transition: box-shadow var(--d-duration-fast) var(--d-ease-standard), scale var(--d-spring-snappy-duration) var(--d-spring-snappy);
+  }
+  .look__card:active .look__mini { scale: 0.98; }
+  .look__card[data-on] .look__mini { box-shadow: 0 0 0 2px var(--d-color-accent-base); }
+  .look__name { display: flex; align-items: center; gap: var(--d-space-4); font-weight: var(--d-font-weight-medium); }
+  .look__name svg { color: var(--d-color-accent-base); }
+  .look__words { display: grid; gap: var(--d-space-4); }
+  .look__by { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .look__about {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--d-color-text-secondary);
+    font-size: var(--d-type-caption-size);
+    line-height: var(--d-type-caption-leading);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+  .look__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-8); }
+  @media (prefers-reduced-motion: reduce) { .look__mini { transition: none; } }
+}
+
+/* A theme, looked at (DECISIONS I7): Demido's own reading, then a model's, marked as its words. */
+@layer demido.app {
+  .audit { display: grid; gap: var(--d-space-8); margin-block: var(--d-space-8); }
+  .audit__head { display: flex; align-items: center; gap: var(--d-space-8); margin: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); }
+  .audit__list { display: grid; gap: var(--d-space-6); margin: 0; padding: 0; list-style: none; }
+  .audit__list li { display: grid; gap: var(--d-space-2); padding-inline-start: var(--d-space-12); border-inline-start: 2px solid var(--d-color-border-default); }
+  .audit__list li[data-serious] { border-inline-start-color: var(--d-color-danger-base); }
+  .audit__list li[data-serious] > span { color: var(--d-color-danger-base); font-weight: var(--d-font-weight-medium); }
+  .audit__list code { overflow-wrap: anywhere; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .audit__said { margin: 0; color: var(--d-color-text-primary); font-style: italic; }
+  .audit__none { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .audit__ask { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); margin-block-start: var(--d-space-8); }
+  .audit__waiting { display: inline-flex; align-items: center; gap: var(--d-space-6); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .audit__problem { margin: 0; color: var(--d-color-danger-base); font-size: var(--d-type-caption-size); }
+  .audit__css { max-block-size: 12rem; overflow: auto; }
+}

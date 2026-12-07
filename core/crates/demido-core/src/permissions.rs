@@ -173,8 +173,15 @@ pub fn asks(level: Level, reach: Reach, around: Around) -> bool {
         // Always, however well the program is held: the owner's decision. What holds it is said in the request.
         (Reach::Runs, Level::Balanced | Level::Smart) => true,
         (Reach::Schedules, Level::Balanced | Level::Smart) => true,
+        // A theme without CSS of its own is colours and a layout, checked, and one press in Settings undoes it: as a
+        // change to a file, it waits only once text from outside may be what asked for it. With CSS of its own it is
+        // asked for at every level (`THEME_CSS`), whatever this says.
+        (Reach::Looks, Level::Balanced | Level::Smart) => around.after_the_internet,
     }
 }
+
+/// Why a theme with CSS of its own is asked for at every level, each time (DECISIONS I7).
+pub const THEME_CSS: &str = "A theme's own CSS can change how anything in Demido looks, these questions among them: it could hide a warning, or dress No as Yes. So it is asked for at every level, each time. Look at what Demido's own reading of it found, and at what the model that looked at it said.";
 
 /// Why a use of a tool is being asked for, in one line.
 pub fn why(level: Level, reach: Reach, around: Around, no_sandbox_because: Option<&str>) -> String {
@@ -192,6 +199,7 @@ pub fn why(level: Level, reach: Reach, around: Around, no_sandbox_because: Optio
         (_, Reach::Schedules) => "A schedule runs on its own later, again and again, with every tool and without asking, until you pause or delete it on the Schedules screen. Look at what it will do and when.".into(),
         (_, Reach::Sends) => "Sending cannot be undone: once it has gone, they have it. Look at whom it goes to and all that it says.".into(),
         (_, Reach::Changes) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to a file is asked for. It can be undone afterwards.".into(),
+        (_, Reach::Looks) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to how Demido looks is asked for. Choosing another theme in Settings undoes it.".into(),
         _ => "This could do something that cannot be undone.".into(),
     }
 }
@@ -261,6 +269,17 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         "read_output" => "Read more of what the last command printed".into(),
         // When, as Demido's own reading of it says (`when_read`), never the model's words alone.
         "make_schedule" => format!("Make a schedule: \"{}\", {}", short(text("what")), if text("when_read").is_empty() { text("when") } else { text("when_read") }),
+        // Its name and where it came from, as Demido read them; its CSS, when it has some, is shown whole beside.
+        "install_theme" => format!(
+            "Add the theme \"{}\" and use it{}, from {}",
+            short(text("name")),
+            if args.get("has_css").and_then(|v| v.as_bool()) == Some(true) { ", with its own CSS" } else { "" },
+            match text("from").trim() {
+                "message" => "your message".to_string(),
+                "write" => "what the model wrote".to_string(),
+                other => other.to_string(),
+            }
+        ),
         other => format!("Use {other}"),
     }
 }

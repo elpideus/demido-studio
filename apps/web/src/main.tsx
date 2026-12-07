@@ -6,6 +6,7 @@ import './styles/app.css'
 import { App } from './app/App'
 import { Desktop } from './desktop/Desktop'
 import { setting, useStore } from './data/store'
+import { watchLook } from './desktop/themes'
 
 // A part of the window that is loaded when first needed (the editor, a chart) can be gone: the core was updated
 // while this window stayed open, and its files have new names. The window then loads the new build once,
@@ -26,6 +27,9 @@ useStore.subscribe((s, before) => {
   const now = (s.settings['appearance.desktop'] as boolean | undefined) ?? true
   if (s.settings['appearance.desktop'] !== before.settings['appearance.desktop'] && now !== desktop) window.location.reload()
 })
+
+// The theme (DECISIONS I7), in both: its tokens are Demido's look, and its layout the desktop's shape.
+watchLook()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

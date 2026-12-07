@@ -637,6 +637,13 @@ impl Web {
         Ok(KeptPage { address, title, text, etag: got.etag, changed: got.changed, notes, product, offers })
     }
 
+    /// The whole text at an address, as it was sent, when it is not a page of HTML (a theme file, a JSON file): read as
+    /// `read` reads a page, the public internet only, the site's rules, the cache. The first value is where it really was.
+    pub async fn whole(&self, written: &str, may_be_local: bool, stop: &AtomicBool) -> Result<(String, String), String> {
+        let (page, _) = self.page(written, may_be_local, stop).await?;
+        Ok((page.address, page.text))
+    }
+
     /// The shop's own offers on the page at an address, with their prices as numbers, for a monitor (J5):
     /// read by code from the product data the page publishes, never by a model. The page is read as
     /// `read` reads it: the public internet only, the site's rules, the cache. Also where it really was.

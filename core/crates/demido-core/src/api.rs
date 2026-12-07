@@ -78,6 +78,8 @@ pub struct Core {
     pub characters: Arc<crate::characters::Characters>,
     /// The desktop of each computer: its windows (research note 44).
     pub layouts: Arc<crate::desktop::Layouts>,
+    /// The themes the person added (DECISIONS I7).
+    pub themes: Arc<crate::themes::Themes>,
 }
 
 impl Core {
@@ -101,6 +103,7 @@ impl Core {
         let packages = Arc::new(crate::packages::Packages::new(paths.home(), events.clone()));
         let markets = Arc::new(crate::markets::Markets::new(crate::markets::Feeds::default(), db.clone()));
         let linked = Arc::new(crate::linked::Linked::new(bots_db.clone(), providers.vault().clone(), events.clone(), paths.home().to_path_buf()));
+        let themes = Arc::new(crate::themes::Themes::new(paths.home()));
         let chat = Arc::new(
             Chat::new(sessions.clone(), engine.clone(), events.clone(), settings.clone())
                 .with_providers(providers.clone())
@@ -115,14 +118,15 @@ impl Core {
                 .with_linked(linked.clone())
                 .with_schedules(schedules.clone())
                 .with_characters(characters.clone())
-                .with_packages(packages.clone()),
+                .with_packages(packages.clone())
+                .with_themes(themes.clone()),
         );
         let hub = Arc::new(crate::hub::Hub::new(paths.home().join("models"), events.clone()).with_vault(vault));
         let scheduler = Arc::new(crate::schedules::Scheduler::new(schedules, sessions.clone(), chat.clone(), events.clone()));
         let voice = Arc::new(crate::voice::Voice::new(paths.home().join("voice"), std::env::current_exe().ok(), events.clone()));
         let bots = Arc::new(crate::bots::Bots::new(bots_db, providers.vault().clone(), events.clone(), chat.clone()));
         let layouts = Arc::new(crate::desktop::Layouts::new(db.clone()));
-        Ok(Self { settings, events, auth, runtimes, engine, sessions, chat, hub, providers, scheduler, voice, browser, mail, bots, linked, markets, packages, characters, layouts })
+        Ok(Self { settings, events, auth, runtimes, engine, sessions, chat, hub, providers, scheduler, voice, browser, mail, bots, linked, markets, packages, characters, layouts, themes })
     }
 }
 
@@ -164,6 +168,8 @@ pub struct App {
     pub characters: Arc<crate::characters::Characters>,
     /// The desktop of each computer: its windows (research note 44).
     pub layouts: Arc<crate::desktop::Layouts>,
+    /// The themes the person added (DECISIONS I7).
+    pub themes: Arc<crate::themes::Themes>,
     /// Which runtime build suits this computer. Worked out once: the hardware does not change while the server runs.
     pub advice: Arc<tokio::sync::OnceCell<Advice>>,
     /// This computer as last read. Memory in use moves, so it is kept only for seconds.
@@ -2538,6 +2544,73 @@ async fn desktop_layout_keep(State(app): State<App>, Path(device): Path<String>,
     Ok(Json(body))
 }
 
+/// The themes the person added (DECISIONS I7); Demido's own come with the window.
+#[utoipa::path(get, path = "/api/v1/themes", tag = "settings", responses((status = 200, body = Vec<crate::themes::ThemeSummary>)))]
+async fn themes_list(State(app): State<App>) -> Result<Json<Vec<crate::themes::ThemeSummary>>> {
+    Ok(Json(app.themes.list()?))
+}
+
+/// One theme the person added, whole, as the window uses it: its CSS only if they allowed it.
+#[utoipa::path(get, path = "/api/v1/themes/{id}", tag = "settings", params(("id" = String, Path, description = "The theme's id")), responses((status = 200, body = Object), (status = 404, body = Problem)))]
+async fn theme_get(State(app): State<App>, Path(id): Path<String>) -> Result<Json<serde_json::Value>> {
+    Ok(Json(app.themes.get(&id)?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ThemeAdded {
+    /// The theme, as its file holds it (`demido-theme/1`).
+    #[schema(value_type = Object)]
+    pub theme: serde_json::Value,
+    /// The person allowed its CSS, told what it can do. Left out: its CSS is kept but not used.
+    #[serde(default)]
+    pub allow_css: bool,
+}
+
+/// Adds a theme from its file, checked; or replaces one the person added before under the same id.
+#[utoipa::path(post, path = "/api/v1/themes", tag = "settings", request_body = ThemeAdded, responses((status = 200, body = crate::themes::ThemeSummary), (status = 422, body = Problem)))]
+async fn theme_add(State(app): State<App>, Json(body): Json<ThemeAdded>) -> Result<Json<crate::themes::ThemeSummary>> {
+    let added = app.themes.add(&body.theme, body.allow_css)?;
+    app.events.append("theme.added", None, serde_json::json!({ "theme": added.id, "css_allowed": added.css_allowed }))?;
+    Ok(Json(added))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ThemeLooked {
+    /// The theme, as its file holds it (`demido-theme/1`).
+    #[schema(value_type = Object)]
+    pub theme: serde_json::Value,
+    /// The model to look at it: one on this computer, or one at a provider (`provider/model`). Left out: only Demido's
+    /// own reading of it.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The account at the model's provider. Left out: the provider's default.
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+/// A theme looked at before it is added (DECISIONS I7): Demido's own reading of what its CSS reaches and does, and,
+/// with a model, what that model makes of the whole. The model is given the theme alone. Nothing is kept.
+#[utoipa::path(post, path = "/api/v1/themes/audit", tag = "settings", request_body = ThemeLooked, responses((status = 200, body = crate::themes::audit::Audit), (status = 422, body = Problem)))]
+async fn theme_audit(State(app): State<App>, Json(body): Json<ThemeLooked>) -> Result<Json<crate::themes::audit::Audit>> {
+    let theme = crate::themes::check(&body.theme)?;
+    let Some(model) = body.model.filter(|m| !m.trim().is_empty()) else {
+        return Ok(Json(crate::themes::audit::Audit::by_code(&theme)));
+    };
+    // The person closing the warning drops this request, and the answer with it.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let looked = app.chat.audit_theme(&model, body.account.as_deref(), None, &theme, &stop).await?;
+    app.events.append("theme.audited", None, serde_json::json!({ "theme": theme["id"], "model": model, "verdict": looked.verdict }))?;
+    Ok(Json(looked))
+}
+
+/// Removes a theme the person added.
+#[utoipa::path(delete, path = "/api/v1/themes/{id}", tag = "settings", params(("id" = String, Path, description = "The theme's id")), responses((status = 200, body = bool), (status = 404, body = Problem)))]
+async fn theme_remove(State(app): State<App>, Path(id): Path<String>) -> Result<Json<bool>> {
+    app.themes.remove(&id)?;
+    app.events.append("theme.removed", None, serde_json::json!({ "theme": id }))?;
+    Ok(Json(true))
+}
+
 /// Stops the answer being written in a session. What was written so far is kept.
 #[utoipa::path(post, path = "/api/v1/sessions/{id}/stop", tag = "sessions", params(("id" = String, Path, description = "The session's id")), responses((status = 200, body = Stopped)))]
 async fn session_stop(State(app): State<App>, Path(id): Path<String>) -> Json<Stopped> {
@@ -3017,7 +3090,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_settings, model_settings_set, model_settings_reset, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -3167,6 +3240,9 @@ pub fn router(app: App) -> Router {
         .route("/sessions/{id}/messages/{message}/again", post(session_say_again))
         .route("/sessions/{id}/stop", post(session_stop))
         .route("/desktop/{device}", get(desktop_layout).put(desktop_layout_keep))
+        .route("/themes", get(themes_list).post(theme_add))
+        .route("/themes/audit", post(theme_audit))
+        .route("/themes/{id}", get(theme_get).delete(theme_remove))
         .route("/sessions/{id}/queued", post(session_queue))
         .route("/sessions/{id}/queued/{queued}", axum::routing::delete(session_unqueue))
         .route("/sessions/{id}/queued/{queued}/now", post(session_queued_now))
@@ -3296,6 +3372,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         packages: core.packages.clone(),
         characters: core.characters.clone(),
         layouts: core.layouts.clone(),
+        themes: core.themes.clone(),
         advice: Arc::default(),
         system: Arc::new(Kept::new(SYSTEM_KEEPS)),
         appearance: Arc::new(Kept::new(APPEARANCE_KEEPS)),
@@ -3466,7 +3543,8 @@ mod tests {
         let auth = Arc::new(Auth::with_key(KEY.into()));
         let runtimes = Arc::new(Runtimes::new(home, events.clone(), Source::default()).unwrap());
         let engine = Arc::new(Engine::new(home, runtimes.clone(), settings.clone(), events.clone(), Arc::new(ProcessLauncher)));
-        let chat = Arc::new(Chat::new(sessions.clone(), engine.clone(), events.clone(), settings.clone()).with_providers(providers.clone()));
+        let themes = Arc::new(crate::themes::Themes::new(home));
+        let chat = Arc::new(Chat::new(sessions.clone(), engine.clone(), events.clone(), settings.clone()).with_providers(providers.clone()).with_themes(themes.clone()));
         let schedules = Arc::new(crate::schedules::Schedules::new(db.clone()));
         let scheduler = Arc::new(crate::schedules::Scheduler::new(schedules, sessions.clone(), chat.clone(), events.clone()));
         let app = App {
@@ -3488,6 +3566,7 @@ mod tests {
             markets: Arc::new(crate::markets::Markets::new(crate::markets::Feeds::default(), db.clone())),
             packages: Arc::new(crate::packages::Packages::new(home, events.clone())),
             layouts: Arc::new(crate::desktop::Layouts::new(db.clone())),
+            themes,
             characters: Arc::new(crate::characters::Characters::new(db.clone())),
             advice: Arc::default(),
             system: Arc::new(Kept::new(SYSTEM_KEEPS)),

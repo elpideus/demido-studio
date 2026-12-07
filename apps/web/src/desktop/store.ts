@@ -40,8 +40,16 @@ const get = useDesk.getState
 
 /** The smallest a window is made. */
 export const MIN = { w: 360, h: 240 }
-/** The gap between islands: the desktop's edge, and between windows snapped side by side. */
-export const GAP = 8
+/** The gap between islands, from the theme in use (DECISIONS I7): the desktop's edge, and between windows snapped side
+    by side. */
+let GAP = 8
+export const gap = () => GAP
+/** The theme's gap: snapped windows take their places again with it. */
+export function setGap(n: number) {
+  if (n === GAP) return
+  GAP = n
+  set({ wins: get().wins.map((w) => (w.snap ? { ...w, ...snapRect(w.snap) } : w)) })
+}
 
 const feature = (id: string) => allFeatures().find((f) => f.id === id)
 /** The app a route belongs to: the feature whose path it starts with. */
@@ -115,21 +123,21 @@ export const togglePin = (winId: string) => change(winId, (w) => ({ pinned: !w.p
 /** Out of Demido at a place on the screens, or back in (`null`), where it was on the desktop and in front. */
 export const setOut = (winId: string, out: Win['out']) => change(winId, out ? { out } : { out: null, minimized: false, z: top() + 1 })
 
-/** The window's place for a snap, from the desktop's size. */
+/** The window's place for a snap, from the desktop's size. The desktop's own edges already have the gap around them
+    (the dock's, and the window's): a snapped window meets them, as the dock does, with one gap between two windows. */
 export function snapRect(where: Snap): Rect {
   const { area } = get()
-  const half = { w: Math.round((area.w - GAP * 3) / 2), h: Math.round((area.h - GAP * 3) / 2) }
-  const full = { w: area.w - GAP * 2, h: area.h - GAP * 2 }
-  const right = GAP * 2 + half.w
-  const bottom = GAP * 2 + half.h
+  const half = { w: Math.round((area.w - GAP) / 2), h: Math.round((area.h - GAP) / 2) }
+  const right = half.w + GAP
+  const bottom = half.h + GAP
   switch (where) {
-    case 'max': return { x: GAP, y: GAP, ...full }
-    case 'left': return { x: GAP, y: GAP, w: half.w, h: full.h }
-    case 'right': return { x: right, y: GAP, w: area.w - right - GAP, h: full.h }
-    case 'top-left': return { x: GAP, y: GAP, ...half }
-    case 'top-right': return { x: right, y: GAP, w: area.w - right - GAP, h: half.h }
-    case 'bottom-left': return { x: GAP, y: bottom, w: half.w, h: area.h - bottom - GAP }
-    case 'bottom-right': return { x: right, y: bottom, w: area.w - right - GAP, h: area.h - bottom - GAP }
+    case 'max': return { x: 0, y: 0, w: area.w, h: area.h }
+    case 'left': return { x: 0, y: 0, w: half.w, h: area.h }
+    case 'right': return { x: right, y: 0, w: area.w - right, h: area.h }
+    case 'top-left': return { x: 0, y: 0, ...half }
+    case 'top-right': return { x: right, y: 0, w: area.w - right, h: half.h }
+    case 'bottom-left': return { x: 0, y: bottom, w: half.w, h: area.h - bottom }
+    case 'bottom-right': return { x: right, y: bottom, w: area.w - right, h: area.h - bottom }
   }
 }
 
@@ -151,6 +159,35 @@ export function unsnap(winId: string) {
 }
 
 export const toggleMax = (winId: string) => snap(winId, 'max')
+
+/** A share of the desktop as a place: `x` and `w` of its width, `y` and `h` of its height, meeting its edges as a snap
+    does, so that shares side by side have one gap between them. */
+export function shareRect(s: { x: number; y: number; w: number; h: number }): Rect {
+  const { area } = get()
+  const w = area.w + GAP
+  const h = area.h + GAP
+  return { x: Math.round(s.x * w), y: Math.round(s.y * h), w: Math.round(Math.max(MIN.w, s.w * w - GAP)), h: Math.round(Math.max(MIN.h, s.h * h - GAP)) }
+}
+
+/** Lays the desktop out as a theme does (DECISIONS I7): each window it names is brought from where it is, or opened, to
+    its snap or its share of the desktop, the last named in front. A pinned window stays where it is held, a window out
+    of Demido stays out, and windows it does not name stay as they are. */
+export function arrange(list: { path: string; snap?: Snap | null; share?: { x: number; y: number; w: number; h: number } | null }[]) {
+  const used = new Set<string>()
+  for (const a of list) {
+    const app = appOf(a.path)
+    if (!app) continue
+    const same = get().wins.filter((w) => w.app === app.id)
+    const have = same.filter((w) => !w.out && !w.pinned && !used.has(w.id)).sort((x, y) => y.z - x.z)[0]
+    if (!have && same.length && !MANY.has(app.id)) continue
+    const winId = have?.id ?? open(a.path, { fresh: true })
+    if (!winId) continue
+    used.add(winId)
+    const w = get().wins.find((x) => x.id === winId)!
+    const place: Partial<Win> = a.snap ? snapped(w, a.snap) : a.share ? { ...shareRect(a.share), snap: null, restore: null } : {}
+    change(winId, { ...place, minimized: false, z: top() + 1 })
+  }
+}
 
 /** Moves a window to a place, kept on the desktop: at least its title bar stays in reach. */
 export function moveTo(winId: string, x: number, y: number) {
@@ -202,7 +239,8 @@ export async function load(): Promise<void> {
   } catch {
     try { kept = JSON.parse(localStorage.getItem(LOCAL) ?? 'null') as Kept | null } catch { kept = null }
   }
-  const wins = (kept?.version === 1 ? kept.wins : []).filter((w) => feature(w.app) && typeof w.x === 'number')
+  // Snapped windows take their snaps on this desktop as it is now (its size, the theme's gap).
+  const wins = (kept?.version === 1 ? kept.wins : []).filter((w) => feature(w.app) && typeof w.x === 'number').map((w) => (w.snap ? { ...w, ...snapRect(w.snap) } : w))
   set({ wins, ready: true })
 }
 

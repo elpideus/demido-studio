@@ -65,6 +65,11 @@
   .d-setting__more {
     grid-column: 1 / -1;
   }
+  /* A control that takes the whole width, under the words (a picker of pictures). */
+  .d-setting--full .d-setting__control {
+    grid-column: 1 / -1;
+    display: block;
+  }
   .d-setting__changed {
     display: inline-flex;
     align-items: center;

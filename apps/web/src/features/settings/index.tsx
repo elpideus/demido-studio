@@ -5,6 +5,7 @@ import type { CoreSetting } from '@/data/core'
 import { setSetting, useSetting, useStore } from '@/data/store'
 import { Button, Icon, NotBuilt, Page, Segmented, Select, SettingRow, Slider, Switch, Empty, Brief } from '@/ui'
 import type { SettingDef, SettingsSection } from './schema'
+import { ThemePicker } from './look'
 
 // ───────────── the accent control: the one setting with a shape of its own ─────────────
 function AccentControl() {
@@ -33,7 +34,9 @@ export const CORE_SECTIONS: SettingsSection[] = [
   {
     id: 'appearance', title: 'Appearance', order: 0,
     settings: [
-      { id: 'appearance.theme', type: 'segmented', label: 'Theme', desc: 'Dark, light, or whatever your system is set to.', default: 'system', options: [{ value: 'system', label: 'System' }, { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }] },
+      { id: 'appearance.look', type: 'custom', here: true, label: 'Theme', desc: 'How Demido looks and how its desktop is shaped: its colours, its islands, where the dock is.', default: 'islands', Control: ThemePicker,
+        details: "Default Islands. A theme is a file of Demido's own tokens and a layout (DECISIONS I7): it can move the dock to any side, change the gaps, the corners and the title bars, and choose the windows a fresh desktop opens with. Add one from a file, or save one as a file to start your own. A theme's own CSS is used only when you allow it, since it can change how anything looks, the questions Demido asks before acting among them." },
+      { id: 'appearance.theme', type: 'segmented', label: 'Light or dark', desc: 'Dark, light, or whatever your system is set to.', default: 'system', options: [{ value: 'system', label: 'System' }, { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }] },
       { id: 'appearance.accent', type: 'custom', label: 'Accent colour', desc: "Uses your system's accent colour when it has one. Otherwise Demido green.", default: 'auto', Control: AccentControl,
         details: 'Default Automatic. Automatic follows the system accent whenever the system reports one. Whichever colour comes in, Demido keeps its hue and strength and holds its lightness where it reads on the current theme. Success stays Demido green whatever you pick.' },
       { id: 'preview.systemAccent', type: 'custom', label: 'System accent (preview only)', desc: 'A browser cannot read your system accent. Pick what to pretend it reports.', default: '', Control: SystemAccentControl, notBuilt: true,
@@ -127,9 +130,9 @@ function Control({ def }: { def: SettingDef }) {
 /** `preview` is true when a core is behind these pages and this setting is not one of the core's: nothing real reads it yet. */
 function Row({ def, preview }: { def: SettingDef; preview: boolean }) {
   const all = useStore((s) => s.settings)
-  const changed = def.type !== 'custom' ? all[def.id] !== undefined && all[def.id] !== def.default : def.id === 'appearance.accent' && all[def.id] !== undefined && all[def.id] !== 'auto'
+  const changed = def.type !== 'custom' ? all[def.id] !== undefined && all[def.id] !== def.default : (def.id === 'appearance.accent' || def.id === 'appearance.look') && all[def.id] !== undefined && all[def.id] !== def.default
   return (
-    <SettingRow label={def.label} desc={<>{def.desc} {(def.notBuilt || (preview && !def.action && !def.here)) && <NotBuilt />}</>} details={def.details} changed={changed} onReset={() => setSetting(def.id, undefined)} wide={def.type === 'slider'}>
+    <SettingRow label={def.label} desc={<>{def.desc} {(def.notBuilt || (preview && !def.action && !def.here)) && <NotBuilt />}</>} details={def.details} changed={changed} onReset={() => setSetting(def.id, undefined)} wide={def.type === 'slider'} full={FULL.has(def.id)}>
       <Control def={def} />
     </SettingRow>
   )
@@ -137,7 +140,9 @@ function Row({ def, preview }: { def: SettingDef; preview: boolean }) {
 
 // ───────────── settings the core declares: drawn from the core's own description ─────────────
 /** Controls with a shape of their own, by setting id. Everything else is drawn from the setting's kind. */
-const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl }
+const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker }
+/** Controls that take the row's whole width, under its words. */
+const FULL = new Set(['appearance.look'])
 /** What the system's accent is, said under the Accent setting: Automatic follows it. */
 function SystemAccentNote() {
   const seen = useStore((s) => s.systemAccent)
@@ -181,7 +186,7 @@ function CoreRow({ entry }: { entry: CoreSetting }) {
   const { def } = entry
   const Note = OWN_NOTE[def.id]
   return (
-    <SettingRow label={def.label} desc={<>{def.desc}{Note && <Note />} {!def.built && <NotBuilt />}</>} details={def.details ?? undefined} changed={entry.changed} onReset={() => setSetting(def.id, undefined)} wide={def.kind.type === 'slider'}>
+    <SettingRow label={def.label} desc={<>{def.desc}{Note && <Note />} {!def.built && <NotBuilt />}</>} details={def.details ?? undefined} changed={entry.changed} onReset={() => setSetting(def.id, undefined)} wide={def.kind.type === 'slider'} full={FULL.has(def.id)}>
       <CoreControl entry={entry} />
     </SettingRow>
   )

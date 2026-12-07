@@ -47,6 +47,7 @@ use crate::settings::Settings;
 use crate::tools;
 use crate::{Error, Result};
 
+mod look;
 mod program;
 mod turn;
 
@@ -134,6 +135,8 @@ pub struct Chat {
     characters: Option<Arc<crate::characters::Characters>>,
     /// The tools the person installed (DECISIONS C6).
     packages: Option<Arc<crate::packages::Packages>>,
+    /// The themes the person added (DECISIONS I7): a model can add one when asked.
+    themes: Option<Arc<crate::themes::Themes>>,
     /// Where the whole of what programs printed is kept, a folder for each session.
     outputs: std::path::PathBuf,
     /// Where the pictures people give with their messages are kept, a folder for each session (L27).
@@ -248,6 +251,7 @@ impl Chat {
             schedules: None,
             characters: None,
             packages: None,
+            themes: None,
             outputs: std::env::temp_dir().join("demido-outputs"),
             pictures: std::env::temp_dir().join("demido-pictures"),
             providers: None,
@@ -458,6 +462,13 @@ impl Chat {
             all.extend(tools::named(tools::SCHEDULE));
             let made = all.pop().expect("just put there");
             all.insert(at, made);
+        }
+        // A theme, from a person's own session where Demido keeps themes (I7): never from a schedule's run.
+        if self.themes.is_some() && session.schedule_id.is_none() {
+            let at = all.iter().position(|t| t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
+            if let Some(tool) = tools::named(tools::INSTALL_THEME) {
+                all.insert(at, tool);
+            }
         }
         // The person's chats, after the mail tools, where they linked an account (G28).
         if self.linked().is_some() {

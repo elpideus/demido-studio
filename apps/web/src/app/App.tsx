@@ -1,4 +1,4 @@
-import { Component, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { newSession } from '@/data/real-sessions'
 import { firstModel } from '@/features/sessions/real'
@@ -6,7 +6,7 @@ import { Popover } from '@base-ui/react/popover'
 import { coreGet, useCore, type CoreSystem } from '@/data/core'
 import { unloadLocal, useLocal } from '@/data/local-models'
 import { applyAppearance, dismissToast, memoryBudget, startCore, useStore } from '@/data/store'
-import { Budget, Button, Glyph, MODEL_STATE_LABEL, Signal, Tip, TooltipProvider } from '@/ui'
+import { Budget, Button, Glyph, MODEL_STATE_LABEL, RailSide, Signal, Tip, TooltipProvider } from '@/ui'
 import { allFeatures, GROUPS } from './registry'
 import { CallLayer } from '@/features/messages/calls'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
@@ -175,6 +175,7 @@ function Rail() {
 /** "Now": what is in memory and what is running, one press away from anywhere. */
 /** What is loaded now, for real: the core's list of models. Shown instead of the scripted one when a core is behind the pages. */
 function NowReal() {
+  const side = useContext(RailSide)
   const list = useLocal((s) => s.list)!
   const readAt = useLocal((s) => s.readAt)
   const waiting = useLocal((s) => s.waiting)
@@ -195,14 +196,14 @@ function NowReal() {
   const says = loading.length ? `${loading[0].id}: loading` : loaded.length ? `${loaded.map((m) => m.id).join(', ')}: loaded` : 'No model loaded'
   return (
     <Popover.Root>
-      <Tip side="right" label={says}>
+      <Tip side={side} label={says}>
         <Popover.Trigger className="app-rail__now" aria-label="What is loaded now">
           <Glyph name={glyph} busy={loading.length > 0} tone={loaded.length && !loading.length ? 'live' : undefined} size="1.25rem" />
           <span className="d-mono">{inUse.toFixed(1)} GB</span>
         </Popover.Trigger>
       </Tip>
       <Popover.Portal>
-        <Popover.Positioner side="right" align="end" sideOffset={10} className="app-layer">
+        <Popover.Positioner side={side} align="end" sideOffset={10} className="app-layer">
           <Popover.Popup className="d-menu app-pop app-now">
             <Popover.Title className="d-type-headline">Now</Popover.Title>
             <p className="d-type-caption d-text-secondary">{list.engine.runtime ?? 'No model runtime is installed'}{list.engine.runtime ? (list.engine.running ? ' · running' : ' · not running') : ''}</p>
@@ -233,6 +234,7 @@ export function Now() {
 }
 
 function NowScripted() {
+  const side = useContext(RailSide)
   const models = useStore((s) => s.models)
   const agents = useStore((s) => s.agents)
   const schedules = useStore((s) => s.schedules)
@@ -243,14 +245,14 @@ function NowScripted() {
   const running = schedules.filter((s) => s.state === 'running')
   return (
     <Popover.Root>
-      <Tip side="right" label={top ? `${top.name}: ${MODEL_STATE_LABEL[top.state].toLowerCase()}` : 'No model loaded'}>
+      <Tip side={side} label={top ? `${top.name}: ${MODEL_STATE_LABEL[top.state].toLowerCase()}` : 'No model loaded'}>
         <Popover.Trigger className="app-rail__now" aria-label="What is loaded and running now">
           <Glyph name={glyph} busy={top?.state === 'generating'} tone={top && top.state !== 'loading' ? 'live' : undefined} size="1.25rem" />
           <span className="d-mono">{(b.total - b.free).toFixed(1)} GB</span>
         </Popover.Trigger>
       </Tip>
       <Popover.Portal>
-        <Popover.Positioner side="right" align="end" sideOffset={10} className="app-layer">
+        <Popover.Positioner side={side} align="end" sideOffset={10} className="app-layer">
           <Popover.Popup className="d-menu app-pop app-now">
             <Popover.Title className="d-type-headline">Now</Popover.Title>
             <p className="d-type-caption d-text-secondary">Memory on this computer · {b.total.toFixed(1)} GB</p>

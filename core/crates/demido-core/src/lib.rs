@@ -56,6 +56,7 @@ pub mod sessions;
 pub mod settings;
 pub mod spawn;
 pub mod system;
+pub mod themes;
 pub mod tools;
 pub mod ui;
 pub mod vault;

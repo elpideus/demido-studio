@@ -18,6 +18,7 @@ mod markets;
 mod packages;
 mod schedules;
 mod the_internet;
+mod themes;
 mod tools_and_tasks;
 
 /// It is always the same minute of the same Saturday, whatever the real clock says.

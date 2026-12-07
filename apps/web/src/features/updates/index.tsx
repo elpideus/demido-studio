@@ -2,12 +2,13 @@
    The version is always on screen, at the foot of the navigation, with a dot when a newer one exists.
    This screen holds the rest: the check, what is new, the download, the restart, the versions of the
    parts Demido downloaded for you, the history, and "about". Scripted: nothing is downloaded. */
+import { useContext } from 'react'
 import { create } from 'zustand'
 import { NavLink, useNavigate } from 'react-router'
 import { RefreshCw } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { setSetting, toast, useSetting, useStore } from '@/data/store'
-import { Button, Facts, Glyph, Icon, NotBuilt, Page, Section, Select, Signal, Switch, Tip, Brief } from '@/ui'
+import { Button, Facts, Glyph, Icon, NotBuilt, Page, RailSide, Section, Select, Signal, Switch, Tip, Brief } from '@/ui'
 
 export const VERSION = '0.1.0'
 const NEXT = { version: '0.2.0', released: '18 November 2026', size: '14 MB' }
@@ -50,7 +51,7 @@ function RailVersion() {
   const status = useUpdate((s) => s.status)
   const waiting = status === 'available' || status === 'ready'
   return (
-    <Tip side="right" label={status === 'ready' ? `Version ${NEXT.version} is ready: restart to finish` : waiting ? `Version ${NEXT.version} is available` : `Demido Studio ${VERSION}`}>
+    <Tip side={useContext(RailSide)} label={status === 'ready' ? `Version ${NEXT.version} is ready: restart to finish` : waiting ? `Version ${NEXT.version} is available` : `Demido Studio ${VERSION}`}>
       <NavLink to="/updates" className="app-rail__version" aria-label={`Demido Studio ${VERSION}${waiting ? `, version ${NEXT.version} is available` : ''}`}>
         <span className="d-mono">{VERSION}</span>
         {waiting && <span className="app-rail__dot" />}

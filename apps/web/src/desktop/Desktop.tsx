@@ -12,9 +12,10 @@ import { CallLayer } from '@/features/messages/calls'
 import { useCore } from '@/data/core'
 import { newSession, useReal } from '@/data/real-sessions'
 import { firstModel } from '@/features/sessions/real'
-import { Button, ContextMenu, Icon, LayerContext, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
+import { Button, ContextMenu, Icon, LayerContext, RailSide, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
-import { appOf, close, focus, fresh, GAP, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
+import { appOf, arrange, close, focus, fresh, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
+import { awayFromDock, looked, themeInto, useLook } from './themes'
 import './desktop.css'
 
 const featureOf = (id: string) => allFeatures().find((f) => f.id === id)
@@ -352,7 +353,8 @@ function OutWindow({ win }: { win: Win }) {
     const d = pop.document
     // The same styles and theme as this page; the theme followed when it changes here.
     d.head.querySelectorAll('[data-demido]').forEach((n) => n.remove())
-    for (const node of document.head.querySelectorAll('link[rel="stylesheet"], style')) {
+    // The theme is written there by itself, and follows it (DECISIONS I7).
+    for (const node of document.head.querySelectorAll('link[rel="stylesheet"], style:not([id^="demido-theme"])')) {
       const copy = d.importNode(node, true) as HTMLElement
       copy.dataset.demido = ''
       d.head.appendChild(copy)
@@ -361,6 +363,7 @@ function OutWindow({ win }: { win: Win }) {
     theme()
     const follow = new MutationObserver(theme)
     follow.observe(document.documentElement, { attributes: true })
+    const unthemed = themeInto(d)
     d.body.style.margin = '0'
     let root = d.getElementById('demido-out')
     if (!root) {
@@ -395,6 +398,7 @@ function OutWindow({ win }: { win: Win }) {
       window.removeEventListener('pagehide', going)
       pop.removeEventListener('keydown', keys)
       follow.disconnect()
+      unthemed()
       setHost(null)
       if (!pop.closed) {
         // The desktop app closes it by this title: a page's own close does not reach WebKitGTK's app.
@@ -456,6 +460,8 @@ function Held() {
 
 function Dock() {
   const wins = useDesk((s) => s.wins)
+  // What the dock opens goes away from the side the theme puts it on.
+  const away = awayFromDock(useLook((s) => s.theme.layout?.dock?.side))
   const all = entries()
   const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
   const press = (e: Entry) => {
@@ -474,6 +480,7 @@ function Dock() {
     ]
   }
   return (
+    <RailSide.Provider value={away}>
     <nav className="dock" aria-label="Demido Studio">
       <span className="dock__brand" aria-hidden="true" dangerouslySetInnerHTML={{ __html: logo }} />
       <div className="dock__items">
@@ -487,7 +494,7 @@ function Dock() {
                 const isFront = front && mine.some((w) => w.id === front.id)
                 return (
                   <ContextMenu key={e.key} items={menu(e)}>
-                    <Tip side="right" label={mine.length > 1 ? `${e.title} · ${mine.length} windows` : e.title}>
+                    <Tip side={away} label={mine.length > 1 ? `${e.title} · ${mine.length} windows` : e.title}>
                       <button type="button" className="dock__item" aria-label={e.title} data-open={mine.length ? '' : undefined} data-front={isFront ? '' : undefined} data-many={mine.length > 1 ? '' : undefined} onClick={() => press(e)}>
                         <Icon icon={e.icon} size="lg" />
                       </button>
@@ -504,6 +511,7 @@ function Dock() {
         {allFeatures().map((f) => (f.rail ? <f.rail key={f.id} /> : null))}
       </div>
     </nav>
+    </RailSide.Provider>
   )
 }
 
@@ -602,16 +610,21 @@ export function Desktop() {
   const core = useCore()
   useEffect(() => {
     keepLayout()
-    void load().then(() => {
-      // An address followed into Demido opens its window; a desktop with nothing open opens Sessions.
+    void Promise.all([load(), looked()]).then(() => {
+      // An address followed into Demido opens its window; a desktop with nothing open opens the windows the theme names,
+      // or Sessions.
       const path = window.location.hash.replace(/^#/, '')
       if (path && path !== '/') open(path)
-      else if (!useDesk.getState().wins.length) open('/sessions', { maximized: true })
+      else if (!useDesk.getState().wins.length) {
+        arrange(useLook.getState().theme.layout?.arrangement ?? [])
+        if (!useDesk.getState().wins.length) open('/sessions', { maximized: true })
+      }
     })
   }, [])
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
+    setArea(el.clientWidth, el.clientHeight)
     const seen = new ResizeObserver(() => setArea(el.clientWidth, el.clientHeight))
     seen.observe(el)
     return () => seen.disconnect()
@@ -622,7 +635,7 @@ export function Desktop() {
   const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
   return (
     <TooltipProvider delay={500} closeDelay={0}>
-      <div className="desk" style={{ '--desk-gap': `${GAP}px` } as CSSProperties}>
+      <div className="desk">
         <Bridge><Dock /></Bridge>
         <main className="desk__area" ref={area} aria-label="Desktop">
           {core.state === 'locked' && (

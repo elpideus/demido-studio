@@ -55,11 +55,29 @@ def asked_about(body):
     return last.strip().splitlines()[-1][:120] if last.strip() else "(nothing)"
 
 
+# What install_theme gives back: once one is there, the theme was installed or could not be. (A no from the person
+# ends the request in Demido itself.)
+THEME_DONE = ("Added, and in use now", "is not a theme", "not one the person gave", "is one of Demido's own themes", "there is no theme")
+
+
 def reply_for(body):
     """A decision when one is asked for (a JSON shape, or the tools' question), else an answer."""
     wants_json = "response_format" in body or "output_config" in body and "format" in body.get("output_config", {})
     last = json.dumps(body.get("messages", [])[-1:])
     if wants_json or "Reply with one JSON object" in last:
+        # A theme looked at (DECISIONS I7): a verdict by what its CSS plainly does, so that a trial sees one come back.
+        whole = json.dumps(body)
+        if "You look at a theme for Demido Studio" in whole:
+            css = whole.split("<css>")[1].split("</css>")[0] if "<css>" in whole else ""
+            bad = [r for r in ("display: none", "display:none", "content:", "pointer-events: none", "opacity: 0") if r in css]
+            if bad:
+                return json.dumps({"verdict": "unsafe", "summary": "(Stand-in) Its CSS has " + ", ".join(bad) + " on parts of Demido.", "findings": [f"(Stand-in) {b} in its CSS" for b in bad]})
+            return json.dumps({"verdict": "fine", "summary": "(Stand-in) Colours and a layout; nothing that hides anything.", "findings": []})
+        # "install this theme" in the person's message: install_theme from the message, once ("without an audit": not
+        # looked at by a model).
+        said = json.dumps(body.get("messages", []))
+        if "install this theme" in said.lower() and not any(done in said for done in THEME_DONE):
+            return json.dumps({"tool": "install_theme", "args": {"from": "message", **({"audit": "no"} if "without an audit" in said.lower() else {})}})
         # "search the web for <words>" in the person's message, before any result came back: a search, so that
         # a trial can see a search with a key go through a session. Once a result is in, no tool.
         said = json.dumps(body.get("messages", []))

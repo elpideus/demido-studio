@@ -23,6 +23,7 @@ import { LiveBrowser } from './live-browser'
 import { useInsert } from './draft'
 import { useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
+import { AuditShown, type Audit } from '@/desktop/audit'
 
 /** How long ago, short: "now", "5 min", "3 h", "2 d". */
 function ago(at: number): string {
@@ -133,7 +134,7 @@ function List() {
 const TOOL_SAID: Record<string, [string, string]> = {
   time: ['Read the clock', ''], calculate: ['Calculated', 'expression'], list_files: ['Listed the files', ''], read_file: ['Read', 'path'], search_files: ['Searched the files for', 'text'],
   add_to_file: ['Added to', 'path'], write_file: ['Wrote', 'path'], edit_file: ['Changed', 'path'], run_command: ['Ran', 'command'],
-  message_session: ['Told another session', 'to'], make_schedule: ['Made a schedule:', 'what'],
+  message_session: ['Told another session', 'to'], make_schedule: ['Made a schedule:', 'what'], install_theme: ['Installed the theme', 'name'],
   list_mail: ['Listed your inbox', ''], read_mail: ['Read message', 'number'], send_mail: ['Sent an email to', 'to'],
   search_web: ['Searched for', 'query'], give_file: ['Gave you', 'file_name'], read_page: ['Read', 'url'], read_output: ['Read more of the output, from line', 'from_line'],
   // Demido's browser (DECISIONS Z).
@@ -235,10 +236,14 @@ function Asking({ request }: { request: PermissionRequest }) {
   return (
     <section className="d-permission" data-risk={request.reach === 'runs' || request.once_only ? 'high' : request.reach === 'changes' ? 'medium' : 'low'} aria-label={request.what}>
       <header className="d-permission__head">
-        <span className="d-permission__risk">{request.reach === 'runs' ? 'Runs a program' : request.reach === 'changes' ? 'Changes a file' : request.reach === 'network' ? (request.once_only ? 'An address the model wrote' : 'Reads the internet') : 'Reads'}</span>
+        <span className="d-permission__risk">{request.reach === 'runs' ? 'Runs a program' : request.reach === 'changes' ? 'Changes a file' : request.reach === 'looks' ? 'Changes how Demido looks' : request.reach === 'network' ? (request.once_only ? 'An address the model wrote' : 'Reads the internet') : 'Reads'}</span>
       </header>
       <pre className="d-permission__what"><code>{request.what}</code></pre>
       <p className="d-permission__why">{request.why}</p>
+      {/* A theme a model would install (DECISIONS I7): its CSS whole, and how it was looked at. */}
+      {request.tool === 'install_theme' && typeof request.args.css === 'string' && <pre className="d-code audit__css"><code>{request.args.css}</code></pre>}
+      {request.tool === 'install_theme' && request.args.audited === false && <p className="d-permission__why">No model looked at it first: the model says you asked it not to.</p>}
+      {request.tool === 'install_theme' && typeof request.args.audit === 'object' && request.args.audit !== null && <AuditShown audit={request.args.audit as Audit} />}
       <details className="d-disclosure">
         <summary>The request</summary>
         <div className="d-disclosure__body"><pre className="d-code"><code>{JSON.stringify({ tool: request.tool, args: request.args }, null, 1)}</code></pre></div>

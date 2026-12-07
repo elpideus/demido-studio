@@ -29,8 +29,13 @@ use super::Chat;
 use crate::Result;
 use crate::permissions::{self, Address, Around, Level, Said};
 use crate::sessions::{Session, Task};
+use crate::themes::audit::Audit;
 use crate::tools::{self, Asked, Step, Tool};
 use crate::web::{self, guard};
+
+/// What a model is told when it writes a theme itself (`install_theme` from `write`, DECISIONS I7): the shape, and the
+/// names it may set.
+const THEME_WRITTEN: &str = "Write the whole theme now: one JSON object, with nothing before or after it. {\"format\": \"demido-theme/1\", \"id\": a short name in small letters and dashes, \"name\", \"description\", \"tokens\": {\"dark\": {...}, \"light\": {...}} of Demido's own names and a colour each (--d-color-bg-canvas for windows, --d-color-bg-sunken for the ground between them, --d-color-bg-surface, --d-color-text-primary, --d-color-text-secondary, --d-color-border-hairline), \"layout\": {\"dock\": {\"side\": left, right, bottom or top, \"size\": 40 to 96}, \"gap\": 0 to 32, \"radius\": 0 to 28, \"bar\": {\"height\": 28 to 56, \"buttons\": left or right}, \"shadow\": none, soft or deep}}. Leave out what the person did not ask to change.";
 
 const REPLY: &str = "Reply with one JSON object, nothing else: {\"tool\": \"name\", \"args\": {...}}";
 /// The steps are asked for as instructions. Asked only to "list the steps", models wrote each step with its
@@ -584,11 +589,16 @@ impl Chat {
                     let (tool, mut args) = self.search_as_meant(session, steps, tool, args)?;
                     // A file's text the decision left out, or was cut off in, is written now, as ordinary text,
                     // before anything is checked or asked: the person who is asked sees all of it.
+                    // A theme's text is written only when the model said it writes one (I7).
+                    let writes_a_theme = tool != tools::INSTALL_THEME || args.get("from").and_then(Value::as_str).is_some_and(|f| f.trim().eq_ignore_ascii_case("write"));
                     if let Some(long) = self.named(&tool).and_then(|t| t.args.iter().find(|a| a.later))
                         && !args.contains_key(long.name)
+                        && writes_a_theme
                     {
                         let path = args.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
-                        let asked = if tool == "add_to_file" {
+                        let asked = if tool == tools::INSTALL_THEME {
+                            THEME_WRITTEN.to_string()
+                        } else if tool == "add_to_file" {
                             format!("Write what goes at the end of {path} now: only that text, with nothing before or after it.")
                         } else if tool == tools::SEND_MAIL {
                             let to = args.get("to").and_then(Value::as_str).unwrap_or_default();
@@ -634,6 +644,47 @@ impl Chat {
                             }
                         }
                     }
+                    // A theme is found where the model said, checked, and looked at before anything is asked (I7): the
+                    // person who is asked sees Demido's own reading of it, and what the model that looked at it said.
+                    // It is looked at by this session's model, as a request of its own that holds the theme alone.
+                    let mut theme = None;
+                    if tool == tools::INSTALL_THEME {
+                        let so_far = self.so_far(session, steps)?;
+                        let given: Vec<String> = so_far.by_the_person.iter().chain(so_far.from_the_internet.iter()).cloned().collect();
+                        match self.theme_for(session, &args, &given, stop).await {
+                            Err(problem) => {
+                                steps.push(Step { tool, args: Value::Object(args), result: problem, state: "failed".into(), ..Step::default() });
+                                changed(steps);
+                                continue;
+                            }
+                            Ok(found) => {
+                                // Not looked at by a model only when the model says the person said so; Demido's own
+                                // reading is made whatever it says, and the person is shown which it was.
+                                let skip = args.get("audit").and_then(Value::as_str).is_some_and(|a| matches!(a.trim().to_lowercase().as_str(), "no" | "false" | "none" | "skip" | "off"));
+                                let audit = if skip {
+                                    Audit::by_code(&found)
+                                } else {
+                                    match self.audit_theme(&session.model, session.account.as_deref(), Some(&session.id), &found, stop).await {
+                                        Ok(audit) => audit,
+                                        Err(e) => {
+                                            Audit { verdict: "unclear".into(), summary: format!("The model could not look at it: {e}"), model: Some(session.model.clone()), ..Audit::by_code(&found) }
+                                        }
+                                    }
+                                };
+                                args.insert("name".into(), found["name"].clone());
+                                args.insert("id".into(), found["id"].clone());
+                                args.insert("has_css".into(), json!(found["css"].is_string()));
+                                if let Some(css) = found["css"].as_str() {
+                                    args.insert("css".into(), json!(css));
+                                }
+                                args.insert("audited".into(), json!(!skip));
+                                args.insert("audit".into(), serde_json::to_value(&audit)?);
+                                theme = Some(found);
+                            }
+                        }
+                    }
+                    // A theme's own CSS can make these very questions lie: it is asked for at every level, each time.
+                    let theme_css = theme.as_ref().is_some_and(|t| t["css"].is_string());
                     let args = Value::Object(args);
                     // A key Demido keeps is never sent anywhere by a tool, whatever the model was told. It can
                     // only have come from something it read, so nothing more is asked of it.
@@ -674,7 +725,7 @@ impl Chat {
                     // An address can carry text away. One the model was given cannot hold what the model has
                     // read; one it wrote itself can, and so that one waits for the person, each time.
                     let (mut address, mut by_the_person, mut after_the_internet) = (Address::NotOne, false, false);
-                    if matches!(reach, tools::Reach::Network | tools::Reach::Changes | tools::Reach::Schedules) {
+                    if matches!(reach, tools::Reach::Network | tools::Reach::Changes | tools::Reach::Schedules | tools::Reach::Looks) {
                         let so_far = self.so_far(session, steps)?;
                         // Text from outside can tell a model what to do. Once it is there, a change waits too.
                         after_the_internet = so_far.read_the_internet;
@@ -694,10 +745,10 @@ impl Chat {
                         }
                     }
                     // A message sent cannot be taken back: each one is asked for on its own.
-                    let once_only = matches!(address, Address::Written | Address::Typed) || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules);
+                    let once_only = matches!(address, Address::Written | Address::Typed) || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules) || theme_css;
                     let around = Around { held, address, after_the_internet };
                     let granted = self.granted(&session.id, &tool) && !once_only;
-                    let answers = permissions::answers(level, reach, around);
+                    let answers = if theme_css { permissions::Answers::ThePerson } else { permissions::answers(level, reach, around) };
                     // At Smart the model that acts says whether the person is asked: the owner's direction
                     // (DECISIONS T6). Everything else holds as at Balanced: the folder, the sandbox, Undo.
                     let mut model_chose = None;
@@ -714,7 +765,9 @@ impl Chat {
                     };
                     steps.push(Step { tool: tool.clone(), args: args.clone(), state: if asks { "waiting" } else { "running" }.into(), model_chose, ..Step::default() });
                     changed(steps);
-                    let why = if answers == permissions::Answers::TheModel {
+                    let why = if theme_css {
+                        permissions::THEME_CSS.to_string()
+                    } else if answers == permissions::Answers::TheModel {
                         permissions::why_the_model_asked(reach, around, self.sandbox().why_not.as_deref())
                     } else {
                         permissions::why(level, reach, around, self.sandbox().why_not.as_deref())
@@ -869,6 +922,31 @@ impl Chat {
                                     Err(e) => Err(e.to_string()),
                                 }
                             }
+                        }
+                    } else if tool == tools::INSTALL_THEME {
+                        // Kept as the Settings screen keeps one, and used (I7). Its CSS only after the person's yes,
+                        // which a theme with CSS of its own always waited for.
+                        match (self.themes(), theme.take()) {
+                            (Some(store), Some(found)) => store.add(&found, theme_css && asks).map_err(|e| e.to_string()).and_then(|kept| {
+                                self.settings.set("appearance.look", json!(kept.id)).map_err(|e| e.to_string())?;
+                                let _ = self.events.append("theme.added", None, json!({ "theme": kept.id, "css_allowed": kept.css_allowed, "session": session.id }));
+                                let looked = args.get("audit").and_then(|a| serde_json::from_value::<Audit>(a.clone()).ok());
+                                let looked = match (args.get("audited").and_then(Value::as_bool), looked) {
+                                    (Some(false), Some(a)) => format!("No model looked at it first, as the person asked. {}", a.told()),
+                                    (_, Some(a)) => a.told(),
+                                    _ => String::new(),
+                                };
+                                Ok(tools::Done {
+                                    gave: format!(
+                                        "Added, and in use now: the theme \"{}\"{}. {} The person can choose another in Settings, under Appearance.",
+                                        tools::clean(&kept.name),
+                                        if kept.css_allowed { ", with its own CSS, which the person allowed" } else { "" },
+                                        tools::clean(&looked)
+                                    ),
+                                    changed: None,
+                                })
+                            }),
+                            _ => Err("themes cannot be added from here".to_string()),
                         }
                     } else if tool == tools::SCHEDULE {
                         // Made as the Schedules screen makes one, in a session of its own (J1, J13).

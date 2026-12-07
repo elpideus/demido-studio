@@ -44,9 +44,10 @@ export interface CoreAppearance { accent: string | null; source: string | null; 
 /** One line of the core's log of what happened. `seq` is its number; `subject` is what it is about. */
 export interface CoreEvent { seq: number; id: string; at: number; kind: string; subject: string | null; data: Record<string, unknown> }
 
-async function ask<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function ask<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`/api/v1${path}`, {
     method,
+    signal,
     headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -60,9 +61,10 @@ export function coreGet<T>(path: string): Promise<T> {
   return ask<T>('GET', path)
 }
 
-/** Tells the core to change something. Throws with the core's own words when it refuses. */
-export function coreSend<T>(method: 'PUT' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
-  return ask<T>(method, path, body)
+/** Tells the core to change something. Throws with the core's own words when it refuses. `signal` stops waiting for
+    it (a request that asks a model, closed by the person). */
+export function coreSend<T>(method: 'PUT' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  return ask<T>(method, path, body, signal)
 }
 
 /* The core's log, live. One connection for the whole page, opened when the first listener arrives. The browser

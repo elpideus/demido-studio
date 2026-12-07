@@ -117,7 +117,26 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         section("desktop", "The desktop app", Some("The window and tray of Demido on this computer. A server on its own has neither.")),
     ];
     let defs = vec![
-        def("appearance.theme", "Theme", "Dark, light, or whatever your system is set to.", None, choices(&[("system", "System"), ("dark", "Dark"), ("light", "Light")]), json!("system"), true),
+        def(
+            "appearance.theme",
+            "Light or dark",
+            "Dark, light, or whatever your system is set to.",
+            None,
+            choices(&[("system", "System"), ("dark", "Dark"), ("light", "Light")]),
+            json!("system"),
+            true,
+        ),
+        def(
+            "appearance.look",
+            "Theme",
+            "How Demido looks and how its desktop is shaped: its colours, its islands, where the dock is.",
+            Some(
+                "Default Islands. A theme is a file of Demido's own tokens and a layout (DECISIONS I7): it can move the dock to any side, change the gaps, the corners and the title bars, and choose the windows a fresh desktop opens with. Add one from a file, or save one as a file to start your own. A theme's own CSS is used only when you allow it, since it can change how anything looks, the questions Demido asks before acting among them.",
+            ),
+            Kind::Text { secret: false, code: false },
+            json!("islands"),
+            true,
+        ),
         def(
             "appearance.accent",
             "Accent colour",

@@ -86,6 +86,9 @@ export function Button({ variant, size, iconOnly, pressed, className, type = 'bu
 }
 
 // ───────────── tooltip ─────────────
+/** Which way what the rail or the dock opens goes (its tooltips, its popups): away from the side it is on. The rail is
+    at the left; a theme may put the desktop's dock on any side (DECISIONS I7). */
+export const RailSide = createContext<'top' | 'right' | 'bottom' | 'left'>('right')
 export function Tip({ label, children, side = 'top' }: { label: ReactNode; children: React.ReactElement; side?: 'top' | 'right' | 'bottom' | 'left' }) {
   const layer = useLayer()
   return (
@@ -465,10 +468,11 @@ export function Facts({ rows }: { rows: ([string, ReactNode] | [string, ReactNod
     </dl>
   )
 }
-export function SettingRow({ label, desc, details, changed, onReset, children, wide }: { label: string; desc?: ReactNode; details?: ReactNode; changed?: boolean; onReset?: () => void; children?: ReactNode; wide?: boolean }) {
+/** `full`: the control takes the row's whole width, under its words (the theme picker). */
+export function SettingRow({ label, desc, details, changed, onReset, children, wide, full }: { label: string; desc?: ReactNode; details?: ReactNode; changed?: boolean; onReset?: () => void; children?: ReactNode; wide?: boolean; full?: boolean }) {
   return (
     <ContextMenu items={onReset ? [{ label: 'Reset to the default', disabled: !changed, onSelect: onReset }] : null}>
-    <div className="d-setting">
+    <div className={cx('d-setting', full && 'd-setting--full')}>
       <div className="d-setting__text">
         <span className="d-setting__label">
           {label}
