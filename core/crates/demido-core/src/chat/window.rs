@@ -53,7 +53,7 @@ impl Chat {
         let c = adapt.commit(p, said, text(args, "summary"), model, session)?;
         let what = if c.files.len() > 1 { format!("{} files", c.files.len()) } else { p.path.clone() };
         Ok(format!(
-            "Changed {} (change {}, for \"{}\"{}). The window shows it now, and the person can undo it with one press. {}",
+            "Changed {} (change {}, for \"{}\"{}). The window shows it, with every edit you make to it in this turn, once you are done; the person can undo it with one press. {}",
             p.path,
             c.n,
             tools::clean(&c.said),

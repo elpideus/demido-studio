@@ -22,6 +22,8 @@ export interface WinChange {
   review: Audit
   files: Touched[]
   carried: boolean
+  /** Still being made: the window shows it once the model's turn ends. */
+  making: boolean
 }
 export interface WinChanges { on: boolean; can: boolean; build: string | null; changes: WinChange[] }
 
@@ -57,11 +59,12 @@ export function watchChanges() {
   void readChanges()
   let toldOf = { n: 0, at: 0 }
   onCoreEvent('window.changed', (e) => {
-    void again()
-    void readChanges()
     const n = Number(e.data.n ?? 0)
     const said = String(e.data.said ?? '')
     const what = String(e.data.what ?? '')
+    // An edit of a change still being made is not drawn: the change is, whole, when the model's turn ends.
+    if (what !== 'making') void again()
+    void readChanges()
     if (what === 'made') {
       const asked = useChanges.getState().asked
       if (asked && asked.session === e.subject) useChanges.setState({ asked: null })

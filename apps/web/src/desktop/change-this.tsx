@@ -32,7 +32,8 @@ function what(el: Element): string {
   const tag = el.tagName.toLowerCase()
   const kind = ({ button: 'a button', a: 'a link', input: 'a field', textarea: 'a text box', select: 'a choice', img: 'a picture', ul: 'a list', ol: 'a list', li: 'an item of a list', table: 'a table', tr: 'a row', nav: 'a navigation', header: 'a header', section: 'a section', aside: 'a side panel', h1: 'a heading', h2: 'a heading', h3: 'a heading', p: 'a paragraph', label: 'a label' } as Record<string, string>)[tag] ?? `a ${tag}`
   const name = el.getAttribute('aria-label') ?? el.getAttribute('title') ?? (el instanceof HTMLInputElement ? el.placeholder : '') ?? ''
-  const words = (name || (el.textContent ?? '')).replace(/\s+/g, ' ').trim()
+  // As it reads on screen (`innerText`): the words of its parts apart, not run together.
+  const words = (name || (el instanceof HTMLElement ? el.innerText : el.textContent) || '').replace(/\s+/g, ' ').trim()
   return words ? `${kind}, “${words.length > 80 ? `${words.slice(0, 78)}…` : words}”` : kind
 }
 

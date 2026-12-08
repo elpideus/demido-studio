@@ -53,7 +53,7 @@ function Card({ c }: { c: WinChange }) {
   const [diff, setDiff] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
   const model = modelForApps()
-  const state = STATE[c.state]
+  const state = c.making ? { words: 'Being made', tone: undefined } : STATE[c.state]
   const look = () => {
     if (!model) return
     setAsking(true)

@@ -1724,6 +1724,13 @@ impl Chat {
             }
             Err(why) => self.sessions.finish(&answer_id, "", None, "failed", Some(&why.to_string()), None).map(|_| ("message.failed", json!({ "message": answer_id, "problem": why.to_string() }))),
         };
+        // A change to the window this turn made is shown now, whole (DECISIONS I21): not each of its edits as it was
+        // made. Before the answer is said to be done, so the window hears of the change first.
+        if let Some(adapt) = self.adapt()
+            && let Err(e) = adapt.finished(&session.id)
+        {
+            tracing::warn!("A change to the window could not be shown: {e}");
+        }
         let finished = match ended {
             Ok((kind, data)) => {
                 let _ = self.events.append(kind, Some(&session.id), data);

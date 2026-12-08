@@ -94,6 +94,10 @@ pub struct Change {
     pub state: String,
     pub why: Option<String>,
     pub review: Audit,
+    /// Still being made: the turn of the session making it has not ended, and the window does not use it yet, so that
+    /// it never shows half made.
+    #[serde(default)]
+    pub making: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -157,6 +161,8 @@ pub struct Shown {
     pub files: Vec<Touched>,
     /// Made on an older window, and carried onto this one.
     pub carried: bool,
+    /// Still being made: shown in the window when its session's turn ends.
+    pub making: bool,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -417,7 +423,9 @@ impl Adapt {
     pub fn window(&self) -> WindowNow {
         let state = self.state();
         let Some(source) = self.source() else { return WindowNow { on: false, build: None, files: Vec::new(), css: String::new() } };
-        let now = replay(&source, &state.changes, None, None).files;
+        // A change still being made is not used yet.
+        let made: Vec<Change> = state.changes.iter().filter(|c| !c.making).cloned().collect();
+        let now = replay(&source, &made, None, None).files;
         let finding = Finding { source: &source, now: &now, also: None };
         let mut files = Vec::new();
         let mut broken = Vec::new();
@@ -478,6 +486,7 @@ impl Adapt {
             review: c.review.clone(),
             files,
             carried: build.is_some_and(|b| b != c.build),
+            making: c.making,
         }
     }
 
@@ -501,6 +510,11 @@ impl Adapt {
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let Some(source) = self.source() else { return Ok(Vec::new()) };
         let mut state = self.state();
+        // No turn outlives the core: what was being made when it stopped is made.
+        if state.changes.iter().any(|c| c.making) {
+            state.changes.iter_mut().for_each(|c| c.making = false);
+            self.keep(&state)?;
+        }
         if state.build == source.build {
             return Ok(Vec::new());
         }
@@ -831,6 +845,7 @@ impl Adapt {
                 }
                 c.changed_at = at;
                 c.review = p.review.clone();
+                c.making = session.is_some();
                 c.clone()
             }
             None => {
@@ -848,6 +863,7 @@ impl Adapt {
                     state: "on".into(),
                     why: None,
                     review: p.review.clone(),
+                    making: session.is_some(),
                 };
                 state.changes.push(c.clone());
                 c
@@ -857,8 +873,33 @@ impl Adapt {
             state.build = source.build.clone();
         }
         self.keep(&state).map_err(|e| e.to_string())?;
-        self.tell("made", Some(c.n), session, Some(&c.said));
+        self.tell(if c.making { "making" } else { "made" }, Some(c.n), session, Some(&c.said));
         Ok(c)
+    }
+
+    /// The turn of a session ended: what it was making is made, and the window shows it, whole.
+    pub fn finished(&self, session: &str) -> Result<Vec<u32>> {
+        let made: Vec<(u32, String)> = {
+            let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.state();
+            let made: Vec<(u32, String)> = state
+                .changes
+                .iter_mut()
+                .filter(|c| c.making && c.session.as_deref() == Some(session))
+                .map(|c| {
+                    c.making = false;
+                    (c.n, c.said.clone())
+                })
+                .collect();
+            if !made.is_empty() {
+                self.keep(&state)?;
+            }
+            made
+        };
+        for (n, said) in &made {
+            self.tell("made", Some(*n), Some(session), Some(said));
+        }
+        Ok(made.into_iter().map(|(n, _)| n).collect())
     }
 }
 
@@ -938,6 +979,9 @@ mod tests {
         let p = a.prepare(STYLES, Edit::Whole(".corner { position: fixed; right: 16px; bottom: 16px }\n".into()), "move the button to the corner", Some("s1")).unwrap();
         assert_eq!(p.joins, Some(1));
         a.commit(&p, "move the button to the corner", "Put it there.", "test-model", Some("s1")).unwrap();
+        // Not used while the session's turn is still making it; used, whole, once it ends.
+        assert!(a.window().files.is_empty() && a.window().css.is_empty() && a.list().changes[0].making);
+        assert_eq!(a.finished("s1").unwrap(), vec![1]);
         let w = a.window();
         assert_eq!(w.files.len(), 1);
         assert!(w.css.contains(".corner"));
@@ -949,6 +993,7 @@ mod tests {
         let p = a.prepare("src/list.tsx", Edit::Find { find: "New</button>".into(), replace: "New</button>\n      <button>Select all</button>".into() }, "add select all", Some("s2")).unwrap();
         assert_eq!(p.joins, None);
         a.commit(&p, "add select all", "", "test-model", Some("s2")).unwrap();
+        a.finished("s2").unwrap();
         assert!(a.undo(1).unwrap_err().to_string().contains("Undo that one first"));
         a.undo(2).unwrap();
         a.undo(1).unwrap();
