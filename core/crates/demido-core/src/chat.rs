@@ -52,6 +52,7 @@ mod look;
 mod notes;
 mod program;
 mod program_tools;
+mod trial;
 mod turn;
 mod window;
 
@@ -120,6 +121,10 @@ pub struct Chat {
     plans: Mutex<HashMap<String, PlanWaiting>>,
     /// The tools the person said need not ask again, by session. Kept while Demido runs, and no longer.
     granted: Mutex<HashMap<String, HashSet<String>>>,
+    /// The trials of models running now (L30), each with how to stop it.
+    trials: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// How many turns were begun: a trial Demido started by itself gives way when this moves.
+    turns_started: std::sync::atomic::AtomicU64,
     /// The sandbox this computer has for running programs, found once.
     /// Replaced when the person sets one up (Windows).
     sandbox: std::sync::RwLock<crate::sandbox::Sandbox>,
@@ -253,6 +258,8 @@ impl Chat {
             asking: Mutex::default(),
             plans: Mutex::default(),
             granted: Mutex::default(),
+            trials: Mutex::default(),
+            turns_started: std::sync::atomic::AtomicU64::new(0),
             // Looked for where the server starts, once (`with_sandbox`): looking starts a program.
             sandbox: std::sync::RwLock::new(crate::sandbox::Sandbox::not_looked_for()),
             kept_in: std::env::temp_dir().join("demido-saved-folders"),
@@ -1512,6 +1519,7 @@ impl Chat {
     }
 
     async fn write_answer(self: Arc<Self>, session: Session, answer_id: String, running: Running, plan: bool, watched: bool) {
+        self.turns_started.fetch_add(1, Ordering::Relaxed);
         // Gathered as they arrive, told every few tens of milliseconds.
         let mut waiting = (String::new(), String::new());
         let mut last_told = Instant::now();
@@ -1724,6 +1732,16 @@ impl Chat {
             }
             Err(why) => self.sessions.finish(&answer_id, "", None, "failed", Some(&why.to_string()), None).map(|_| ("message.failed", json!({ "message": answer_id, "problem": why.to_string() }))),
         };
+        // A model on this computer that answered and was never tried is tried on its use of tools now (L30), giving
+        // way as soon as anyone asks it anything.
+        if matches!(ended, Ok(("message.done", _)))
+            && crate::providers::split(&session.model).is_none()
+            && self.settings.value::<bool>("models.tryTools").unwrap_or(true)
+            && self.settings.value::<bool>("tools.use").unwrap_or(true)
+            && self.engine.tried(&session.model).is_none()
+        {
+            self.start_trial(&session.model, true);
+        }
         // A change to the window this turn made is shown now, whole (DECISIONS I21): not each of its edits as it was
         // made. Before the answer is said to be done, so the window hears of the change first.
         if let Some(adapt) = self.adapt()

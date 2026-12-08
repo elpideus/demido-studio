@@ -32,6 +32,27 @@ impl Identity {
     }
 }
 
+/// How a model uses tools, tried on it (DECISIONS L30; LATER 1): the words its questions are asked in from now on,
+/// and how often each wording was right in the trial.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct Tried {
+    /// The words of the question before a tool: `whether` ("Does the request need a tool? Most do not."), `which`
+    /// or `can_you`.
+    pub ask: String,
+    /// After a tool's result: `whether`, `still` or `before`.
+    pub ask_next: String,
+    /// For each wording of the first question: right, and of how many.
+    pub asks: std::collections::BTreeMap<String, (u32, u32)>,
+    /// For each wording of the question after a result.
+    pub asks_next: std::collections::BTreeMap<String, (u32, u32)>,
+    /// When, in milliseconds since 1970.
+    pub tried_at: i64,
+    /// How long the trial took, in milliseconds.
+    pub took_ms: u64,
+    /// The runtime it was tried with.
+    pub runtime: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Facts {
     file: Identity,
@@ -54,6 +75,9 @@ pub(super) struct Facts {
     /// What it needs on the graphics card, in MiB. True only for the context and the runtime it was measured with.
     needs_mb: Option<u64>,
     measured_with: Option<(u64, String)>,
+    /// How it uses tools, tried on it, and the words chosen for it. `None`: not tried yet.
+    #[serde(default)]
+    pub tried: Option<Tried>,
     /// What one token of context takes on the graphics card, in bytes, as the runtime measured it.
     #[serde(default)]
     pub kv_per_token: Option<f64>,
@@ -119,6 +143,11 @@ impl Known {
             facts.takes = Some(takes);
             facts.tools = Some(tools);
         });
+    }
+
+    /// Writes down how a trial of its tools went (L30).
+    pub fn learn_tried(&self, id: &str, file: Identity, tried: Tried) {
+        self.learn_with(id, file, |facts| facts.tried = Some(tried));
     }
 
     /// Adds to what is known, and writes it down if anything is new.

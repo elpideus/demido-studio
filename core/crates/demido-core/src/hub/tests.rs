@@ -383,3 +383,29 @@ async fn a_gated_model_is_downloaded_with_the_persons_token_and_the_token_goes_o
     hub.wait_for(&started.id, Duration::from_secs(10)).await.unwrap();
     assert!(!w.seen.lock().unwrap().authorized.contains_key("/test/tiny-GGUF/resolve/abc123/tiny-Q8_0.gguf"));
 }
+
+#[test]
+fn a_model_files_name_is_read_without_what_its_quantisation_adds() {
+    assert_eq!(super::strip_quant("Qwen3-0.6B-Q8_0"), "Qwen3-0.6B");
+    assert_eq!(super::strip_quant("Qwen3-4B-Q4_K_M"), "Qwen3-4B");
+    assert_eq!(super::strip_quant("granite-3.3-2b-instruct-Q4_K_M"), "granite-3.3-2b-instruct");
+    assert_eq!(super::strip_quant("gemma-4-12b-it-UD-Q4_K_XL"), "gemma-4-12b-it");
+    assert_eq!(super::strip_quant("Mistral-Small-3.2-24B-Instruct-2506-IQ4_XS"), "Mistral-Small-3.2-24B-Instruct-2506");
+    assert_eq!(super::strip_quant("phi-5-mini-BF16"), "phi-5-mini");
+}
+
+#[tokio::test]
+async fn the_maker_of_a_model_put_in_the_folder_by_hand_is_found_by_its_files_names() {
+    let w = world().await;
+    // The file names the model it was made from: that repository's own settings.
+    let hints = crate::engine::MakerHints { base_repo: Some("test/tiny".into()), file_stem: "tiny-Q8_0".into(), ..Default::default() };
+    let found = w.hub.find_maker(&hints).await;
+    assert_eq!(found.repo.as_deref(), Some("test/tiny"));
+    assert_eq!(found.sampling.and_then(|s| s.temperature), Some(0.5));
+    assert!(found.looked_at > 0 && found.by.contains("names the model it was made from"));
+    // Only its name: a GGUF copy of that name is not the maker's model, so nothing is found, and that is kept.
+    let hints = crate::engine::MakerHints { file_stem: "tiny-Q8_0".into(), ..Default::default() };
+    let found = w.hub.find_maker(&hints).await;
+    assert_eq!(found.repo, None);
+    assert!(found.looked_at > 0 && found.by.contains("\"tiny\""), "{}", found.by);
+}

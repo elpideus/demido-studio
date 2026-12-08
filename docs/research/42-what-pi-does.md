@@ -106,9 +106,6 @@ in the Agent Skills format, MCP servers (C14–C16), output too long kept and re
    request, should the chain go on: the "two tools in a row" question). llama-server gives the probabilities of the
    next token. **To be measured first**, as every wording here was, on the four test models, against today's JSON
    decision: right choices, "none" when none is needed, time. This is the one idea in pi made for small models.
-   *Corrected by research note 43*: on JevBench a small chat model's own label probabilities are poorly calibrated
-   (Qwen3 at 11 to 35 of 100), so the confidence is not free; a **decision model**, which Demido's runtime already
-   serves (`/v1/systemone`), is the one to measure beside it.
 2. **A sturdier edit**: Windows line endings and a byte-order mark kept; when the exact text is missing, the
    normalized match pi does (spaces at line ends, curly quotes, Unicode dashes and spaces), used only when it matches
    once; the answer showing what changed. Small models make exactly these slips. Several edits in one call only for

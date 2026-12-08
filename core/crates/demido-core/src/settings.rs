@@ -229,6 +229,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "models.tryTools",
+            "Try each model's use of tools",
+            "After a model on this computer first answers, Demido tries it on short requests, to ask it in the words it uses tools best in.",
+            Some(
+                "Default on. A minute or two on the graphics card, once for each model, with a clock and a calculator (nothing is searched or sent). It stops as soon as you ask the model anything, and goes on another time. A model can be tried again on its page under Models.",
+            ),
+            Kind::Switch,
+            json!(true),
+            true,
+        ),
+        def(
             "context.autoCompact",
             "Make long conversations shorter by themselves",
             "When a session nears what the model can hold, the older messages are replaced by a short account of them.",

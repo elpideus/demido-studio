@@ -288,6 +288,40 @@ struct Source {
     maker_sampling: Option<crate::engine::sampling::Sampling>,
 }
 
+/// A model file's name without what its quantisation adds: `Qwen3-0.6B-Q8_0` is `Qwen3-0.6B`.
+fn strip_quant(stem: &str) -> String {
+    let mut name = stem.to_string();
+    for cut in ["-GGUF", "-gguf", ".gguf"] {
+        name = name.replace(cut, "");
+    }
+    let parts: Vec<&str> = name.split(['-', '.']).collect();
+    let quant = |p: &str| {
+        let u = p.to_ascii_uppercase();
+        u.starts_with('Q') && u[1..].starts_with(|c: char| c.is_ascii_digit())
+            || u.starts_with("IQ") && u[2..].starts_with(|c: char| c.is_ascii_digit())
+            || matches!(u.as_str(), "F16" | "BF16" | "F32" | "UD" | "K" | "M" | "S" | "L" | "XL" | "XS" | "XXS")
+    };
+    let keep = parts.iter().rposition(|p| !quant(p)).map_or(0, |i| i + 1);
+    // The separators as they were, up to the last part that is not the quantisation's.
+    let mut out = String::new();
+    let mut seen = 0;
+    for (i, ch) in name.char_indices() {
+        if ch == '-' || ch == '.' {
+            seen += 1;
+            if seen >= keep {
+                return name[..i].to_string();
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// A text for a URL's query.
+fn urlencoding(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 // ----- reading Hugging Face's answers ---------------------------------------------------------------------
 
 /// What a model's own files say it does and takes, from its chat template and its tags.
@@ -827,6 +861,55 @@ impl Hub {
         }
         let config: Value = got.json().await.ok()?;
         Some(crate::engine::sampling::from_generation_config(&config)).filter(|s| !s.is_empty())
+    }
+
+    /// Looks for the maker of a model put in the folder by hand (DECISIONS K36), once: the repository its file says
+    /// it was made from, or else the one on Hugging Face that has exactly its name and is not a GGUF copy (the most
+    /// downloaded of them); then that repository's own `generation_config.json`. Asks Hugging Face at most twice.
+    pub async fn find_maker(&self, hints: &crate::engine::MakerHints) -> crate::engine::FoundMaker {
+        let looked_at = crate::now_ms();
+        let named = |repo: String, by: &str, sampling| crate::engine::FoundMaker { repo: Some(repo), sampling, by: by.to_string(), looked_at };
+        // The model it was made from, as the file names it. Often that is the model before it was taught to chat
+        // (`granite-3.3-2b-base` for `granite-3.3-2b-instruct`), with no settings of its own: then its own name is
+        // looked for too, and that model's settings are the maker's.
+        let mut named_by_file = None;
+        if let Some(repo) = hints.base_repo.as_deref().filter(|r| r.split('/').count() == 2) {
+            let sampling = self.maker_sampling(Some(repo)).await;
+            if sampling.is_some() {
+                return named(repo.to_string(), "The model file names the model it was made from.", sampling);
+            }
+            named_by_file = Some(named(repo.to_string(), "The model file names the model it was made from; it gives no settings.", None));
+        }
+        // Its name: as the file's own names give it, or the file's name without what its quantisation adds.
+        let name = match (&hints.basename, &hints.size_label) {
+            (Some(b), Some(s)) => format!("{b}-{s}"),
+            _ => strip_quant(&hints.file_stem),
+        };
+        if name.len() < 3 {
+            return named_by_file.unwrap_or_else(|| crate::engine::FoundMaker { by: "The model file names nothing to look for its maker by.".into(), looked_at, ..Default::default() });
+        }
+        let wanted: Vec<String> =
+            [Some(name.clone()), hints.finetune.as_ref().map(|f| format!("{name}-{f}")), Some(format!("{name}-Instruct"))].into_iter().flatten().map(|n| n.to_lowercase()).collect();
+        let address = format!("{}/api/models?search={}&sort=downloads&direction=-1&limit=30", self.base, urlencoding(&name));
+        let listed: Vec<Value> = match self.http.get(&address).timeout(Duration::from_secs(20)).send().await {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+            _ => return named_by_file.unwrap_or_else(|| crate::engine::FoundMaker { by: "Hugging Face could not be asked; it is asked again next time.".into(), looked_at: 0, ..Default::default() }),
+        };
+        let found = listed.iter().filter_map(|m| m["id"].as_str()).find(|id| {
+            let model = id.rsplit('/').next().unwrap_or_default().to_lowercase();
+            !model.contains("gguf") && wanted.contains(&model)
+        });
+        match (found, named_by_file) {
+            (Some(repo), named_by_file) => {
+                let sampling = self.maker_sampling(Some(repo)).await;
+                match (sampling, named_by_file) {
+                    (None, Some(by_file)) => by_file,
+                    (sampling, _) => named(repo.to_string(), &format!("Found on Hugging Face by its name, \"{name}\": the most downloaded model of that name."), sampling),
+                }
+            }
+            (None, Some(by_file)) => by_file,
+            (None, None) => crate::engine::FoundMaker { by: format!("No model named \"{name}\" was found on Hugging Face."), looked_at, ..Default::default() },
+        }
     }
 
     /// Writes down where a model came from, beside the models.

@@ -21,6 +21,7 @@
 
 pub(crate) mod gguf;
 mod known;
+pub use known::Tried;
 mod router;
 pub mod sampling;
 
@@ -29,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
@@ -87,6 +88,36 @@ pub struct LocalModel {
     pub thinking: Option<Vec<String>>,
     /// What it takes in besides text: `images`, `sound`, `video`. `null` until it has been loaded once.
     pub takes: Option<Vec<String>>,
+    /// How it uses tools, tried on it, and the words chosen for it (L30). `null` until tried.
+    pub tried: Option<known::Tried>,
+}
+
+/// Where what was found of the makers of models put in the folder by hand is kept, beside the models (K36).
+const MAKERS: &str = ".makers.json";
+
+/// What the maker of a model put in the folder by hand is looked for by: its file's own names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MakerHints {
+    /// The repository of the model it was made from, as the file says (`general.base_model`).
+    pub base_repo: Option<String>,
+    pub basename: Option<String>,
+    pub size_label: Option<String>,
+    pub finetune: Option<String>,
+    /// The file's name, without its ending.
+    pub file_stem: String,
+}
+
+/// What was found of a model's maker (K36): looked for once, and kept, found or not.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FoundMaker {
+    /// The repository of the model it was made from (`owner/name`), when one was found.
+    pub repo: Option<String>,
+    /// That maker's settings, from its `generation_config.json`.
+    pub sampling: Option<sampling::Sampling>,
+    /// How it was found, in words.
+    pub by: String,
+    /// When it was looked for, in milliseconds since 1970.
+    pub looked_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -216,7 +247,87 @@ impl Engine {
             how: "generation_config".into(),
             thinking: config,
             plain: config,
+            found: None,
         })
+    }
+
+    /// What was found of the maker of a model put in the folder by hand (K36), kept beside the models
+    /// (`.makers.json`): the repository it was made from, and its maker's settings.
+    fn found_maker(&self, id: &str) -> Option<FoundMaker> {
+        let all: HashMap<String, FoundMaker> = std::fs::read(self.models_dir.join(MAKERS)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        all.get(id).cloned()
+    }
+
+    /// The maker of a model put in the folder by hand, as the file's own names lead to it: from Demido's table when
+    /// the repository found is there, else that repository's own settings.
+    fn maker_found(&self, id: &str, header: Option<gguf::Header>) -> Option<sampling::MakerSays> {
+        let found = self.found_maker(id)?;
+        let repo = found.repo.clone()?;
+        let said = found.by.clone();
+        if let Some((maker, model)) = sampling::maker_for(&sampling::Identity { repo: Some(repo.clone()), header }) {
+            return Some(sampling::MakerSays { found: Some(said), ..sampling::says(maker, model) });
+        }
+        let config = found.sampling.filter(|c| !c.is_empty())?;
+        let read_on = jiff::Timestamp::from_millisecond(found.looked_at).ok().map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%-d %B %Y").to_string());
+        Some(sampling::MakerSays {
+            who: repo.split('/').next().unwrap_or_default().to_string(),
+            source: format!("https://huggingface.co/{repo}/blob/main/generation_config.json"),
+            read_on,
+            how: "generation_config".into(),
+            thinking: config,
+            plain: config,
+            found: Some(said),
+        })
+    }
+
+    /// What to look for the maker of a model by, when nothing is known of it and it was never looked for: a model
+    /// put in the folder by hand. `None` otherwise.
+    pub fn maker_wanted(&self, id: &str) -> Result<Option<MakerHints>> {
+        let m = self.on_disk_named(id)?;
+        let header = self.header(&m);
+        if self.maker_of(&m, header.clone()).is_some() || self.found_maker(id).is_some() {
+            return Ok(None);
+        }
+        let stem = std::path::Path::new(&m.file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| m.id.clone());
+        Ok(Some(MakerHints {
+            base_repo: header.as_ref().and_then(|h| h.base_repo.clone()),
+            basename: header.as_ref().and_then(|h| h.basename.clone()),
+            size_label: header.as_ref().and_then(|h| h.size_label.clone()),
+            finetune: header.as_ref().and_then(|h| h.finetune.clone()),
+            file_stem: stem,
+        }))
+    }
+
+    /// Keeps what was found of a model's maker, or that nothing was: it is looked for once.
+    pub fn keep_maker(&self, id: &str, found: FoundMaker) -> Result<()> {
+        let path = self.models_dir.join(MAKERS);
+        let mut all: HashMap<String, FoundMaker> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        all.insert(id.to_string(), found);
+        std::fs::write(&path, serde_json::to_vec_pretty(&all)?)?;
+        Ok(())
+    }
+
+    /// How a model on this computer uses tools, as a trial of it found (L30). `None`: not tried, or not here.
+    pub fn tried(&self, id: &str) -> Option<known::Tried> {
+        let m = self.on_disk_named(id).ok()?;
+        self.known.about(id, self.identity(&m)).and_then(|f| f.tried)
+    }
+
+    /// Keeps what a trial of a model found, with what else is known about its file.
+    pub fn keep_tried(&self, id: &str, tried: known::Tried) -> Result<()> {
+        let m = self.on_disk_named(id)?;
+        self.known.learn_tried(id, self.identity(&m), tried);
+        Ok(())
+    }
+
+    /// How many answers a model is writing now.
+    pub async fn answering(&self, id: &str) -> u32 {
+        self.live.lock().await.as_ref().and_then(|l| l.answering.get(id).copied()).unwrap_or(0) as u32
+    }
+
+    /// The runtime in use, for what is kept about what it did.
+    pub fn runtime_name(&self) -> String {
+        self.status_with(false).runtime.unwrap_or_default()
     }
 
     /// A model's settings: what each way of answering is sent with, and why.
@@ -224,7 +335,7 @@ impl Engine {
         let m = self.on_disk_named(id)?;
         let header = self.header(&m);
         let in_file = header.as_ref().map(|h| h.sampling).unwrap_or_default();
-        let maker = self.maker_of(&m, header);
+        let maker = self.maker_of(&m, header.clone()).or_else(|| self.maker_found(id, header));
         Ok(sampling::decide(id, self.yours.of(id), maker, in_file))
     }
 
@@ -240,6 +351,12 @@ impl Engine {
     /// What an answer of this model is sent with, thinking or not. Empty: nothing, and the file's own or the
     /// runtime's settings apply.
     pub fn sampling_for(&self, id: &str, thinks: bool) -> sampling::Sampling {
+        // Debug builds only: no maker's settings, for a trial to measure what they change
+        // (`core/dev/makers-settings-trial.py`, DECISIONS K30).
+        #[cfg(debug_assertions)]
+        if std::env::var_os("DEMIDO_DEV_NO_MAKER_SAMPLING").is_some() {
+            return sampling::Sampling::default();
+        }
         match self.model_settings(id) {
             Ok(s) if thinks => s.thinking.sent,
             Ok(s) => s.plain.sent,
@@ -430,6 +547,7 @@ impl Engine {
                     tokens_per_second: None,
                     thinking: None,
                     takes: None,
+                    tried: None,
                 })
             })
             .collect();
@@ -478,6 +596,7 @@ impl Engine {
                 m.tokens_per_second = facts.per_second;
                 m.thinking = facts.thinking;
                 m.takes = facts.takes;
+                m.tried = facts.tried;
             }
         }
         Ok(ModelList { folder: self.models_dir.display().to_string(), models, engine: self.status_with(live.is_some()) })

@@ -122,7 +122,7 @@ Every item was answered. What the owner wants built, in their words "Next" unles
 - [ ] Messaging: Discord's catch-up (pictures, files, voice, replies, reactions, member list, voice channels); calls; Telegram's comments and secret chats; GIF search and sticker stores; who saw the person's stories and status audiences; Telegram's username and stickers from a picture; a model drafting in a real chat, tried; the WhatsApp helper in the installers and checks.
 - [ ] Parked before, now to build: WhatsApp's communities and channels; Telegram's topics.
 - [ ] Voice: reading an answer aloud; dictation; the first sound sooner.
-- [ ] The chat loop: two tools in a row; a plan shown for the person's yes (IDEAS 99); compaction sized per model; the wording chosen per model (LATER 1); a hand-placed model's source, and what the makers' settings change.
+- [ ] The chat loop: ~~a plan shown for the person's yes~~ (done, L26); ~~compaction sized per model~~ (done, K35); ~~two tools in a row and the wording chosen per model~~ (built 2026-12-08, L30: each model tried and asked in its best wording of both questions); ~~a hand-placed model's source~~ (done, K36). **Waits for the graphics card:** `core/dev/wording-trial.py` (the trial on the four test models) and `core/dev/makers-settings-trial.py` (what the makers' settings change, K30).
 - [ ] Agents and schedules: note 24's two measurements.
 - [ ] Email: Y15's list.
 - [ ] The browser a model drives: a model's own scripts, the network and console, pictures for models that see (Z11); Z17's list. Windows: later.

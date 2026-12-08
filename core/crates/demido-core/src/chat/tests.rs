@@ -22,6 +22,7 @@ mod schedules;
 mod the_internet;
 mod themes;
 mod tools_and_tasks;
+mod trial;
 
 /// It is always the same minute of the same Saturday, whatever the real clock says.
 const CLOCK: tools::Clock = |_| tools::Moment { day: "Saturday, 21 November 2026".into(), time: "14:05".into(), date: (2026, 11, 21) };
@@ -65,6 +66,8 @@ fn world_where(name: &str, idle_after: Option<Duration>) -> World {
     let settings = Arc::new(Settings::load(db.clone(), events.clone()).unwrap());
     // These tests hold the list of tools to what they are about; artifacts have tests of their own.
     settings.set("tools.artifacts", serde_json::json!("never")).unwrap();
+    // Nor is a model tried on its use of tools by itself after its first answer: that has a test of its own.
+    settings.set("models.tryTools", serde_json::json!(false)).unwrap();
     let kept_settings = settings.clone();
     let runtimes = Arc::new(Runtimes::new(&home, events.clone(), Source::default()).unwrap());
     let stand = Stand::new(models);

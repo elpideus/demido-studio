@@ -8,6 +8,8 @@ wants tried, written out far enough that they can be picked up cold.
 
 ## 1. Words chosen for each model
 
+**Built, 2026-12-08: DECISIONS L30** (the trial, the wordings, run by itself after a model's first answer or from its page). Not measured on the four test models yet.
+
 Set aside by the owner on 2026-11-21: "keep the per-model wording in a file with plans that I want to try
 later down the road." It was IDEAS 98.
 

@@ -209,6 +209,10 @@ pub struct MakerSays {
     pub how: String,
     pub thinking: Sampling,
     pub plain: Sampling,
+    /// For a model put in the folder by hand (K36): how its maker was found, in words. `None` for one downloaded
+    /// through Demido, or found in its table.
+    #[serde(default)]
+    pub found: Option<String>,
 }
 
 /// A model's settings, as the person sees them.
@@ -313,7 +317,7 @@ pub fn decide(model: &str, yours: Yours, maker: Option<MakerSays>, in_file: Samp
 
 /// The maker's word from Demido's table, as the person is shown it: with the card of the model it is.
 pub fn says(maker: &Maker, model: &str) -> MakerSays {
-    MakerSays { who: maker.who.into(), source: format!("https://huggingface.co/{model}"), read_on: Some(READ_ON.into()), how: "card".into(), thinking: maker.thinking, plain: maker.plain }
+    MakerSays { who: maker.who.into(), source: format!("https://huggingface.co/{model}"), read_on: Some(READ_ON.into()), how: "card".into(), thinking: maker.thinking, plain: maker.plain, found: None }
 }
 
 /// The settings in a maker's `generation_config.json`. They are the maker's one set, for every way of answering.

@@ -1,7 +1,8 @@
 /* "On this computer", for real: the models in Demido's folder, and loading and unloading them through the core. */
 import { Box, Power, PowerOff, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { deleteLocal, loadLocal, readModelSettings, setContext, resetModelSettings, saveModelSettings, unloadLocal, unloadsIn, useLocal, type Chosen, type LocalModel, type ModelSettings, type Sampling } from '@/data/local-models'
+import { deleteLocal, loadLocal, readModelSettings, setContext, resetModelSettings, saveModelSettings, stopTrying, tryModel, unloadLocal, unloadsIn, useLocal, type Chosen, type LocalModel, type ModelSettings, type Sampling, type Tried } from '@/data/local-models'
+import { toast } from '@/data/store'
 import { Button, Dialog, Facts, Glyph, Page, Select, Signal, ContextMenu, Icon, Empty, Skeleton } from '@/ui'
 
 const MB = 1024 * 1024
@@ -145,7 +146,7 @@ function SamplingPart({ id }: { id: string }) {
   if (!s) return null
   const maker = s.maker
   const said = maker
-    ? <>{maker.how === 'card' ? `${maker.who} says so on its model card` : `${maker.who} put them in the model's generation_config.json`}{maker.read_on ? `, read on ${maker.read_on}` : ''}: <a href={maker.source} target="_blank" rel="noreferrer noopener">{maker.source.replace('https://', '')}</a>.</>
+    ? <>{maker.how === 'card' ? `${maker.who} says so on its model card` : `${maker.who} put them in the model's generation_config.json`}{maker.read_on ? `, read on ${maker.read_on}` : ''}: <a href={maker.source} target="_blank" rel="noreferrer noopener">{maker.source.replace('https://', '')}</a>.{maker.found ? ` ${maker.found}` : ''}</>
     : <>Demido knows nothing its maker recommends{Object.keys(s.in_file).length ? '; the file carries settings of its own, which the runtime takes' : ", so the runtime's own settings apply"}.</>
   return (
     <div className="d-card"><div className="d-card__body app-stack">
@@ -161,6 +162,52 @@ function SamplingPart({ id }: { id: string }) {
         ['When it does not', <>{inWords(s.plain.in_effect)} <span className="d-text-tertiary">({fromWords(s.plain, maker?.who ?? null)})</span></>],
       ]} />
       {editing && <SettingsDialog s={s} onDone={(now) => { setEditing(false); if (now) setS(now) }} />}
+    </div></div>
+  )
+}
+
+/** The two questions of a turn with tools, in each of the words a model can be asked in (DECISIONS L30). */
+const ASK_WORDS: Record<string, string> = {
+  whether: '“Does the request need a tool? Most do not.”',
+  which: '“Which tool does the request need?”',
+  can_you: '“Can you answer from what you know? If not, which tool?”',
+}
+const NEXT_WORDS: Record<string, string> = {
+  whether: '“Is another tool needed? Mostly not.”',
+  still: '“Does a part of the request still need a tool?”',
+  before: '“Must something still be looked up or worked out first?”',
+}
+const scoreOf = (s: [number, number] | undefined) => (s ? `${s[0]} of ${s[1]}` : '—')
+
+/** How a model on this computer uses tools: tried on it, the words chosen for it, and trying it (again). */
+function ToolsPart({ m, canLoad }: { m: LocalModel; canLoad: boolean }) {
+  const trying = useLocal((s) => s.trying[m.id])
+  const t: Tried | null = m.tried
+  const start = () => tryModel(m.id).catch((e: Error) => toast(e.message, undefined, 'task-failed'))
+  const lead = trying
+    ? `Trying it now: ${trying.of > 1 ? `${trying.done} of ${trying.of} short decisions` : 'starting'}. A minute or two; it stops if you ask it anything.`
+    : t
+      ? `Tried on ${new Date(t.tried_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}, in ${Math.max(1, Math.round(t.took_ms / 1000))} s. It is asked in the words it did best in.`
+      : 'Not tried yet. Demido tries it on 26 short requests (a clock and a calculator; nothing is searched or sent), to ask it in the words it uses tools best in. It also happens by itself after its first answer.'
+  return (
+    <div className="d-card"><div className="d-card__body app-stack">
+      <div className="app-row">
+        <span className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1 }}>
+          <h3 className="d-card__title">How it uses tools</h3>
+          <span className="d-type-caption d-text-secondary">{lead}</span>
+        </span>
+        {trying
+          ? <Button size="sm" onClick={() => void stopTrying(m.id)}>Stop</Button>
+          : <Button size="sm" disabled={!canLoad} onClick={() => void start()}>{t ? 'Try again' : 'Try it'}</Button>}
+      </div>
+      {t && (
+        <Facts rows={[
+          ['Before a tool', <>{ASK_WORDS[t.ask] ?? t.ask} <span className="d-text-tertiary">· right {scoreOf(t.asks[t.ask])}</span></>,
+            `Of the other words: ${Object.keys(ASK_WORDS).filter((k) => k !== t.ask).map((k) => `${ASK_WORDS[k]} ${scoreOf(t.asks[k])}`).join('; ')}.`],
+          ['After a result', <>{NEXT_WORDS[t.ask_next] ?? t.ask_next} <span className="d-text-tertiary">· right {scoreOf(t.asks_next[t.ask_next])}</span></>,
+            `Whether a second tool is needed, as when the time must then be worked out. Of the other words: ${Object.keys(NEXT_WORDS).filter((k) => k !== t.ask_next).map((k) => `${NEXT_WORDS[k]} ${scoreOf(t.asks_next[k])}`).join('; ')}.`],
+        ]} />
+      )}
     </div></div>
   )
 }
@@ -222,6 +269,7 @@ export function LocalDetail({ id }: { id: string | null }) {
           </div></div>
         )
       })()}
+      {m && <ToolsPart m={m} canLoad={Boolean(e.runtime)} />}
       {m && <SamplingPart id={m.id} />}
       <div>
         <p className="d-list__label" style={{ paddingInline: 0 }}>How models are run here</p>
