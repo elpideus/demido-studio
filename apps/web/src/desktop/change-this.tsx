@@ -5,11 +5,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { SquareDashedMousePointer, X } from 'lucide-react'
 import { pointed, untouched } from '@/app/swap'
-import { useChanges } from '@/data/changes'
+import { useLocal } from '@/data/local-models'
+import { chosenModels, useProviders } from '@/data/providers'
 import { changeSession, newSession, say } from '@/data/real-sessions'
 import { setting, toast } from '@/data/store'
-import { firstModel } from '@/features/sessions/real'
-import { Button, Icon } from '@/ui'
+import { Button, Icon, Select } from '@/ui'
 
 export const usePointing = create<{ on: boolean }>(() => ({ on: false }))
 export const startPointing = () => {
@@ -17,11 +17,12 @@ export const startPointing = () => {
   usePointing.setState({ on: true })
 }
 
-/** Opens a session: as a window on the desktop, or on its screen. */
+/** Opens a session: in front, in a window of its own on the desktop (the one that shows it already, if one does), or
+    on its screen. */
 export async function openSession(id: string) {
   if (setting<boolean>('appearance.desktop', true)) {
     const { open } = await import('./store')
-    open(`/sessions/${encodeURIComponent(id)}`, { fresh: true })
+    open(`/sessions/${encodeURIComponent(id)}`)
   } else window.location.hash = `#/sessions/${encodeURIComponent(id)}`
 }
 
@@ -50,9 +51,47 @@ function brief(said: string, p: Picked) {
   return `${said}\n\n(I pointed at this part of Demido's window: ${p.what}. ${where}${drawn}. Change Demido's own window for this, with find_in_window, read_window_file and change_window.)`
 }
 
+/** A model the change can be made with, and the thinking it can be asked for. */
+interface Choice { id: string; label: string; thinking: string[]; off: string }
+
+/** The person's models: on this computer, and those they chose elsewhere (as a session's own choice lists them). */
+function useChoices(): Choice[] {
+  const local = useLocal((s) => s.list?.models) ?? []
+  const providers = useProviders((s) => s.providers)
+  const program = (id: string) => id.startsWith('claude-code/') || id.startsWith('opencode/')
+  return [
+    ...local.map((m) => ({ id: m.id, label: m.id, thinking: m.thinking ?? [], off: 'Off' })),
+    ...chosenModels(providers).map((r) => ({ id: r.id, label: `${r.name} · ${r.id.split('/')[0]}`, thinking: r.thinking, off: program(r.id) ? 'Default' : r.always_thinks ? 'Least' : 'Off' })),
+  ]
+}
+
+/** The model and thinking the last change was asked with, kept in this browser: the next starts with them. */
+const KEPT = 'demido.changeThis'
+const kept = (): { model?: string; thinking?: string } => {
+  try { return JSON.parse(localStorage.getItem(KEPT) ?? '{}') as { model?: string; thinking?: string } } catch { return {} }
+}
+
+/** The model and thinking a change is made with when nothing is asked: the last chosen here, while it is still one of
+    the person's (else none, and the session's own default). */
+export function rememberedChoice(): { model?: string; thinking?: string } {
+  const k = kept()
+  const local = useLocal.getState().list?.models ?? []
+  const remote = chosenModels(useProviders.getState().providers)
+  const found = local.find((m) => m.id === k.model)?.thinking ?? remote.find((r) => r.id === k.model)?.thinking
+  if (!found) return {}
+  return { model: k.model, thinking: k.thinking && found.includes(k.thinking) ? k.thinking : undefined }
+}
+
 function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
+  const choices = useChoices()
+  const [model, setModel] = useState(() => kept().model ?? '')
+  const [thinking, setThinking] = useState(() => kept().thinking ?? 'off')
+  // The kept model, while it is still one of the person's; else the first.
+  const chosen = choices.find((c) => c.id === model) ?? choices[0]
+  const levels = chosen?.thinking ?? []
+  const think = thinking === 'off' || levels.includes(thinking) ? thinking : 'off'
   const box = useRef<HTMLFormElement>(null)
   const [place, setPlace] = useState<{ left: number; top: number }>({ left: 0, top: 0 })
   useLayoutEffect(() => {
@@ -67,15 +106,17 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
   }, [picked])
   const send = async () => {
     const said = text.trim()
-    if (!said || sending) return
+    if (!said || sending || !chosen) return
     setSending(true)
     try {
-      const id = await newSession(firstModel())
+      try { localStorage.setItem(KEPT, JSON.stringify({ model: chosen.id, thinking: think })) } catch { /* no storage: asked again next time */ }
+      const id = await newSession(chosen.id)
       if (!id) return
-      await changeSession(id, { title: `Change: ${said.length > 60 ? `${said.slice(0, 58)}…` : said}` })
+      await changeSession(id, { title: `Change: ${said.length > 60 ? `${said.slice(0, 58)}…` : said}`, ...(think !== 'off' ? { thinking: think } : {}) })
       if (await say(id, brief(said, picked))) {
-        useChanges.setState({ asked: { session: id, said, state: 'working' } })
         onDone()
+        // Its session, open: the person sees the model at work there, and says more if it is not right yet.
+        void openSession(id)
       }
     } finally {
       setSending(false)
@@ -94,10 +135,20 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }}
       />
+      {choices.length > 0 ? (
+        <div className="ct__with">
+          <Select label="The model that makes the change" value={chosen?.id ?? ''} onChange={(v) => setModel(v)} options={choices.map((c) => ({ value: c.id, label: c.label }))} />
+          {levels.length > 0 && (
+            <Select label="Thinking" value={think} onChange={(v) => setThinking(v)} options={[{ value: 'off', label: `Thinking: ${chosen?.off ?? 'Off'}` }, ...levels.map((l) => ({ value: l, label: `Thinking: ${l === 'on' ? 'On' : l}` }))]} />
+          )}
+        </div>
+      ) : (
+        <p className="ct__note">No model yet: download one in Models, or choose one in Providers.</p>
+      )}
       <div className="ct__acts">
-        <span className="ct__note">A model changes it in a session of its own. You can undo it.</span>
+        <span className="ct__note">It opens in a session of its own, where you can say more. You can undo it.</span>
         <Button type="button" variant="ghost" onClick={onDone}>Cancel</Button>
-        <Button type="submit" variant="primary" disabled={!text.trim() || sending}>Change it</Button>
+        <Button type="submit" variant="primary" disabled={!text.trim() || sending || !chosen}>Change it</Button>
       </div>
     </form>
   )
@@ -162,7 +213,7 @@ export function ChangeThis() {
       window.removeEventListener('keydown', key, true)
     }
   }, [on, picked])
-  if (!on) return <AskedPill />
+  if (!on) return null
   const box = picked?.rect ?? hover?.rect
   return (
     <div className="ct" aria-live="polite">
@@ -175,21 +226,6 @@ export function ChangeThis() {
       {box && <div className="ct__box" data-picked={picked ? '' : undefined} style={{ left: box.left - 3, top: box.top - 3, width: box.width + 6, height: box.height + 6 }} />}
       {!picked && hover?.at && <span className="ct__tag" style={{ left: Math.max(6, hover.rect.left), top: hover.rect.top > 28 ? hover.rect.top - 26 : hover.rect.bottom + 6 }}>{short(hover.at)}</span>}
       {picked && <Card picked={picked} onDone={stop} />}
-    </div>
-  )
-}
-
-/** While the model works on what the person asked with "Change this". */
-function AskedPill() {
-  const asked = useChanges((s) => s.asked)
-  if (!asked) return null
-  const said = asked.said.length > 60 ? `“${asked.said.slice(0, 58)}…”` : `“${asked.said}”`
-  const text = asked.state === 'asking' ? `The change waits for your yes: ${said}` : asked.state === 'answered' ? `The model answered without changing anything: ${said}` : `Changing ${said}…`
-  return (
-    <div className="ct__pill" role="status">
-      <span>{text}</span>
-      <Button size="sm" onClick={() => void openSession(asked.session)}>Open the session</Button>
-      {asked.state !== 'working' && <Button size="sm" variant="ghost" iconOnly aria-label="Close" onClick={() => useChanges.setState({ asked: null })}><Icon icon={X} size="sm" /></Button>}
     </div>
   )
 }

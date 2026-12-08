@@ -12,7 +12,7 @@ import { changeAgain, changeDiff, forgetChange, readChanges, reviewChange, undoC
 import { changeSession, newSession, say } from '@/data/real-sessions'
 import { toast } from '@/data/store'
 import { AuditShown } from '@/desktop/audit'
-import { openSession, startPointing } from '@/desktop/change-this'
+import { openSession, rememberedChoice, startPointing } from '@/desktop/change-this'
 import { firstModel } from '@/features/sessions/real'
 import { Button, Empty, Glyph, Icon, Page, Signal, Switch } from '@/ui'
 
@@ -40,12 +40,13 @@ function Diff({ text }: { text: string }) {
 
 /** A model asked to make a change again, from the person's words, on the window as it is now. */
 async function makeAgain(c: WinChange) {
-  const id = await newSession(firstModel())
+  const choice = rememberedChoice()
+  const id = await newSession(choice.model ?? firstModel())
   if (!id) return
-  await changeSession(id, { title: `Change again: ${c.said.length > 50 ? `${c.said.slice(0, 48)}…` : c.said}` })
+  await changeSession(id, { title: `Change again: ${c.said.length > 50 ? `${c.said.slice(0, 48)}…` : c.said}`, ...(choice.thinking ? { thinking: choice.thinking } : {}) })
   const why = c.why ? ` It was set aside: ${c.why}` : ''
   if (await say(id, `${c.said}\n\n(I asked for this change to Demido's window before${c.summary ? `, and it was made as: ${c.summary}` : ''}.${why} Make it again on the window as it is now, with find_in_window, read_window_file and change_window.)`)) {
-    useChanges.setState({ asked: { session: id, said: c.said, state: 'working' } })
+    void openSession(id)
   }
 }
 

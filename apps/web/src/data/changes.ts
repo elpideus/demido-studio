@@ -27,10 +27,7 @@ export interface WinChange {
 }
 export interface WinChanges { on: boolean; can: boolean; build: string | null; changes: WinChange[] }
 
-/** A request made with "Change this", while its session works on it. */
-export interface Asked { session: string; said: string; state: 'working' | 'asking' | 'answered' }
-
-export const useChanges = create<{ list: WinChanges | null; failed: boolean; asked: Asked | null }>(() => ({ list: null, failed: false, asked: null }))
+export const useChanges = create<{ list: WinChanges | null; failed: boolean }>(() => ({ list: null, failed: false }))
 
 export async function readChanges() {
   try {
@@ -66,8 +63,6 @@ export function watchChanges() {
     if (what !== 'making') void again()
     void readChanges()
     if (what === 'made') {
-      const asked = useChanges.getState().asked
-      if (asked && asked.session === e.subject) useChanges.setState({ asked: null })
       // A change of several files is made a file at a time: told once.
       if (toldOf.n === n && Date.now() - toldOf.at < 15_000) return
       toldOf = { n, at: Date.now() }
@@ -78,14 +73,4 @@ export function watchChanges() {
       toast('Demido was updated, and some of your changes no longer fit it. They are set aside in Changes, where a model can make them again.', undefined, 'task-failed')
     }
   })
-  // The session working on a request made with "Change this": waiting for the person, or done without a change.
-  onCoreEvent('permission.asked', (e) => {
-    const asked = useChanges.getState().asked
-    if (asked && asked.session === e.subject) useChanges.setState({ asked: { ...asked, state: 'asking' } })
-  })
-  for (const kind of ['message.done', 'message.stopped', 'message.failed'])
-    onCoreEvent(kind, (e) => {
-      const asked = useChanges.getState().asked
-      if (asked && asked.session === e.subject) useChanges.setState({ asked: { ...asked, state: 'answered' } })
-    })
 }
