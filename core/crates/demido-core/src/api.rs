@@ -3069,17 +3069,27 @@ async fn program_approve(State(app): State<App>, Path(token): Path<String>, Json
             "serverInfo": { "name": "demido", "version": VERSION },
         })),
         "ping" => answer(json!({})),
-        "tools/list" => answer(json!({ "tools": [{
-            "name": "approve",
-            "description": "Asks the person, in Demido, whether a tool may be used.",
-            "inputSchema": { "type": "object", "properties": { "tool_name": { "type": "string" }, "input": { "type": "object" }, "tool_use_id": { "type": "string" } }, "required": ["tool_name", "input"] },
-        }] })),
+        "tools/list" => {
+            let mut tools = vec![json!({
+                "name": "approve",
+                "description": "Asks the person, in Demido, whether a tool may be used.",
+                "inputSchema": { "type": "object", "properties": { "tool_name": { "type": "string" }, "input": { "type": "object" }, "tool_use_id": { "type": "string" } }, "required": ["tool_name", "input"] },
+            })];
+            // Demido's own tools, for a program's turn (DECISIONS U40).
+            tools.extend(app.chat.program_tools());
+            answer(json!({ "tools": tools }))
+        }
         "tools/call" if said["params"]["name"] == "approve" => {
             let args = &said["params"]["arguments"];
             let (yes, why) = app.chat.program_approval(&token, args["tool_name"].as_str().unwrap_or("?"), args["input"].clone()).await;
             // Claude Code reads one text block: allow, or deny with the reason.
             let text = if yes { json!({ "behavior": "allow" }) } else { json!({ "behavior": "deny", "message": why }) };
             answer(json!({ "content": [{ "type": "text", "text": text.to_string() }] }))
+        }
+        "tools/call" => {
+            let name = said["params"]["name"].as_str().unwrap_or_default().to_string();
+            let (text, failed) = app.chat.program_tool(&token, &name, said["params"]["arguments"].clone()).await;
+            answer(json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))
         }
         other => Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Demido's approval tool does not offer {other}.") } })).into_response(),
     }

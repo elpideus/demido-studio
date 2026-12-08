@@ -11,8 +11,17 @@ use crate::Result;
 use crate::apps::{self, Apps, review};
 use crate::themes::audit::{self, Audit};
 
+/// What an app's page is, and what it may ask Demido for: said to a model that writes one.
+macro_rules! page_is {
+    () => {
+        "one HTML document with its styles and scripts inside it, and nothing before or after it. It runs in a frame that loads nothing from elsewhere (no outside scripts, fonts or pictures) and cannot use localStorage or cookies. It asks Demido for what it declared, each giving null when the person did not grant it: `const store = await demido.use('storage')` then `await store.get(key)`, `await store.set(key, value)` (any JSON), `store.remove(key)`, `store.keys()`; `demido.use('models')` then `(await models.ask(prompt, { system })).text`; `demido.use('sessions')` then `list()` ([{id, title}]), `open(id)`, `start(text)`; `demido.use('notify')` then `show(text)`; `demido.use('network')` then `(await network.fetch(url, { method, headers, body })).body` for its named sites only. Use Demido's colours and font, given as CSS variables: var(--d-color-bg-canvas) for the background, var(--d-color-bg-surface) for cards, var(--d-color-text-primary), var(--d-color-text-secondary), var(--d-color-accent-base) with var(--d-color-accent-on) on it, var(--d-color-border-hairline), var(--d-radius-md), var(--d-font-family-sans). It fills the window it is in."
+    };
+}
+
 /// How a model is told to write an app's page, after its decision (the page is too long for one).
-pub(crate) const PAGE_WRITTEN: &str = "Write the app's whole page now: one HTML document with its styles and scripts inside it, and nothing before or after it. It runs in a frame that loads nothing from elsewhere (no outside scripts, fonts or pictures) and cannot use localStorage or cookies. It asks Demido for what it declared, each giving null when the person did not grant it: `const store = await demido.use('storage')` then `await store.get(key)`, `await store.set(key, value)` (any JSON), `store.remove(key)`, `store.keys()`; `demido.use('models')` then `(await models.ask(prompt, { system })).text`; `demido.use('sessions')` then `list()` ([{id, title}]), `open(id)`, `start(text)`; `demido.use('notify')` then `show(text)`; `demido.use('network')` then `(await network.fetch(url, { method, headers, body })).body` for its named sites only. Use Demido's colours and font, given as CSS variables: var(--d-color-bg-canvas) for the background, var(--d-color-bg-surface) for cards, var(--d-color-text-primary), var(--d-color-text-secondary), var(--d-color-accent-base) with var(--d-color-accent-on) on it, var(--d-color-border-hairline), var(--d-radius-md), var(--d-font-family-sans). It fills the window it is in.";
+pub(crate) const PAGE_WRITTEN: &str = concat!("Write the app's whole page now: ", page_is!());
+/// The same, for a program that gives the page with the call itself (DECISIONS U40).
+pub(crate) const PAGE_IS: &str = concat!("The app's whole page: ", page_is!());
 
 /// Whom a question apart from any conversation goes to: a model, its account at a provider, and the session it is asked
 /// for, if any (for what it costs).

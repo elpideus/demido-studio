@@ -31,10 +31,35 @@ const RESULT_KEPT: usize = 20_000;
 /// A turn a program is running, as Demido's approval tool finds it by the turn's token.
 #[derive(Clone)]
 pub(super) struct Live {
-    session: Session,
-    answer: String,
-    steps: Arc<Mutex<Vec<Step>>>,
-    stop: Arc<AtomicBool>,
+    pub(super) session: Session,
+    pub(super) answer: String,
+    pub(super) steps: Arc<Mutex<Vec<Step>>>,
+    pub(super) stop: Arc<AtomicBool>,
+}
+
+impl Live {
+    /// The step a program shows for one of Demido's own tools (`mcp__demido__make_app`, `demido_make_app`), the last
+    /// that is still going.
+    pub(super) fn step_of(&self, name: &str) -> Option<usize> {
+        let steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+        steps.iter().rposition(|s| s.tool.contains("demido") && s.tool.ends_with(name) && matches!(s.state.as_str(), "running" | "waiting"))
+    }
+
+    pub(super) fn mark(&self, chat: &Chat, at: Option<usize>, state: &str, result: Option<&str>) {
+        chat.mark(self, at, state, result);
+    }
+
+    /// The change a step made, for undoing it.
+    pub(super) fn set_change(&self, chat: &Chat, at: Option<usize>, change: &str) {
+        let steps = {
+            let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(step) = at.and_then(|i| steps.get_mut(i)) else { return };
+            step.change = Some(change.to_string());
+            steps.clone()
+        };
+        let _ = chat.sessions.set_steps(&self.answer, &steps);
+        chat.events.tell("message.steps", Some(&self.session.id), json!({ "message": self.answer, "steps": steps }));
+    }
 }
 
 /// How far a tool reaches, from its name in Claude Code or its kind in OpenCode.
@@ -123,12 +148,21 @@ impl Chat {
         self.programs_live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The turn a token names, while it runs.
+    pub(super) fn live_turn(&self, token: &str) -> Option<Live> {
+        self.live().get(token).cloned()
+    }
+
     /// What Demido's approval tool answers Claude Code, for the turn the token names: the person's yes or
     /// no, or the session's level. False, with the reason, when the token names no turn that runs.
     pub async fn program_approval(&self, token: &str, tool: &str, input: Value) -> (bool, String) {
         let Some(live) = self.live().get(token).cloned() else {
             return (false, "Demido has no turn for this request any more: it ended or was stopped.".into());
         };
+        // Demido's own tools ask by Demido's own rules when they run (U40): not twice.
+        if tool.starts_with("mcp__demido__") {
+            return (true, String::new());
+        }
         let what = claude_code_what(tool, &input);
         let yes = self.approve(&live, tool, reach_of(tool), what, input, "Claude Code asks before this, by its own rules for this session's level.").await;
         if yes { (true, String::new()) } else { (false, "The person said no.".into()) }
@@ -164,7 +198,7 @@ impl Chat {
         yes
     }
 
-    fn mark(&self, live: &Live, at: Option<usize>, state: &str, result: Option<&str>) {
+    pub(super) fn mark(&self, live: &Live, at: Option<usize>, state: &str, result: Option<&str>) {
         let steps = {
             let mut steps = live.steps.lock().unwrap_or_else(|e| e.into_inner());
             let Some(step) = at.and_then(|i| steps.get_mut(i)) else { return };
@@ -316,7 +350,8 @@ impl Chat {
                 let approve_at = self.address.get().map(|a| format!("{a}/programs/approve/{token}"));
                 self.live().insert(token.clone(), live.clone());
                 let effort = (session.thinking != "off").then_some(session.thinking.as_str());
-                let options = programs::ClaudeCodeOptions { model: name, effort, mode: claude_code_mode(level), session: &external, resume, approve_at: approve_at.as_deref(), append: INSTRUCTIONS };
+                let told = if self.program_tools().is_empty() { INSTRUCTIONS.to_string() } else { format!("{INSTRUCTIONS}{}", super::program_tools::TOLD) };
+                let options = programs::ClaudeCodeOptions { model: name, effort, mode: claude_code_mode(level), session: &external, resume, approve_at: approve_at.as_deref(), append: &told };
                 // Demido's own copy runs with the account's own profile, and no self-update.
                 let env: Vec<(&str, String)> = programs::claude_code_env().into_iter().chain(providers.program_env(def.id, account.as_deref())).collect();
                 let started = providers.spawner().spawn(&program, &programs::claude_code_args(&options), &cwd, &env);
@@ -330,9 +365,18 @@ impl Chat {
             _ => {
                 // What reaches Demido is what the rules for the level (`programs::opencode_env`) or the person's
                 // own rules say to ask: the person is asked, unless the level asks nothing.
+                // Demido's own tools reach OpenCode through the same per-turn server as Claude Code's (U40).
+                let token = uuid::Uuid::new_v4().simple().to_string();
+                let tools_at = self.address.get().filter(|_| !self.program_tools().is_empty()).map(|a| format!("{a}/programs/approve/{token}"));
+                self.live().insert(token.clone(), live.clone());
+                let told = if tools_at.is_some() { format!("{INSTRUCTIONS}{}", super::program_tools::TOLD) } else { INSTRUCTIONS.to_string() };
                 let approve: &programs::Approver<'_> = &|a: Approval| {
                     let live = live.clone();
                     Box::pin(async move {
+                        // Demido's own tools ask by Demido's own rules when they run: not twice.
+                        if a.name.starts_with("demido_") || a.name.starts_with("mcp__demido__") || a.title.starts_with("demido_") {
+                            return Choice::Once;
+                        }
                         let what = format!("OpenCode wants to {} {}", verb_of(&a.kind), a.title);
                         let why = "OpenCode asks before this, by the rules Demido gave it for this session's level and your own.";
                         let yes = self.approve(&live, &a.name, reach_of(&a.kind), what, a.input, why).await;
@@ -343,9 +387,10 @@ impl Chat {
                 let env: Vec<(&str, String)> = programs::opencode_env(level).into_iter().chain(providers.program_env(def.id, None)).collect();
                 let started = providers.spawner().spawn(&program, &["acp".to_string()], &cwd, &env);
                 let turn = match started {
-                    Ok(started) => programs::opencode(started, &cwd, name, resume, Some(INSTRUCTIONS), &prompt, &running.stop, &mut on, approve).await,
+                    Ok(started) => programs::opencode(started, &cwd, name, resume, Some(&told), tools_at.as_deref(), &prompt, &running.stop, &mut on, approve).await,
                     Err(e) => Err(e),
                 };
+                self.live().remove(&token);
                 let external = turn.as_ref().ok().and_then(|t| t.session.clone()).or_else(|| resume.map(str::to_string)).unwrap_or_default();
                 (turn, external)
             }

@@ -147,7 +147,7 @@ const TOOL_SAID: Record<string, [string, string]> = {
   time: ['Read the clock', ''], calculate: ['Calculated', 'expression'], list_files: ['Listed the files', ''], read_file: ['Read', 'path'], search_files: ['Searched the files for', 'text'],
   add_to_file: ['Added to', 'path'], write_file: ['Wrote', 'path'], edit_file: ['Changed', 'path'], run_command: ['Ran', 'command'],
   message_session: ['Told another session', 'to'], make_schedule: ['Made a schedule:', 'what'], install_theme: ['Installed the theme', 'name'], set_wallpaper: ['Changed the wallpaper to', 'wallpaper'],
-  make_app: ['Made the app', 'app_name'], change_app: ['Changed the app', 'app'], read_app: ['Read the app', 'app'],
+  make_app: ['Made the app', 'name'], change_app: ['Changed the app', 'app'], read_app: ['Read the app', 'app'],
   list_mail: ['Listed your inbox', ''], read_mail: ['Read message', 'number'], send_mail: ['Sent an email to', 'to'],
   search_web: ['Searched for', 'query'], give_file: ['Gave you', 'file_name'], read_page: ['Read', 'url'], read_output: ['Read more of the output, from line', 'from_line'],
   // Demido's browser (DECISIONS Z).
@@ -208,7 +208,9 @@ function glance(step: CoreStep): string {
 }
 
 function ToolUse({ step, at, change, session, program }: { step: CoreStep; at: string; change?: CoreChange; session: string; program?: boolean }) {
-  const [said, on] = TOOL_SAID[step.tool] ?? [step.tool, '']
+  // Demido's own tools used by a program come under the program's name for them (DECISIONS U40): said as Demido's.
+  const own = step.tool.replace(/^mcp__demido__|^demido_/, '')
+  const [said, on] = TOOL_SAID[own] ?? [step.tool, '']
   const value = (name: string) => { const v = (step.args ?? {})[name]; return typeof v === 'string' ? v : v === undefined ? '' : JSON.stringify(v) }
   const shown = on ? value(on) : Object.keys(step.args ?? {}).map(value).join(', ')
   const denied = step.state === 'refused' && step.result === 'the person said no'

@@ -307,12 +307,13 @@ pub(crate) async fn opencode(
     model: &str,
     resume: Option<&str>,
     told_first: Option<&str>,
+    tools_at: Option<&str>,
     prompt: &str,
     stop: &std::sync::atomic::AtomicBool,
     on: &mut (dyn FnMut(Event) + Send),
     approve: &Approver<'_>,
 ) -> Result<Turn> {
-    acp::run(started, cwd, model, resume, told_first, prompt, stop, on, approve).await
+    acp::run(started, cwd, model, resume, told_first, tools_at, prompt, stop, on, approve).await
 }
 
 /// The models OpenCode offers in a folder: its value and its name for each.

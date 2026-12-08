@@ -254,6 +254,7 @@ pub(super) async fn run(
     model: &str,
     resume: Option<&str>,
     told_first: Option<&str>,
+    tools_at: Option<&str>,
     prompt: &str,
     stop: &AtomicBool,
     on: &mut (dyn FnMut(Event) + Send),
@@ -261,19 +262,24 @@ pub(super) async fn run(
 ) -> Result<Turn> {
     let mut rpc = Rpc { started, next: 0 };
     let mut seen = Seen::default();
-    initialize(&mut rpc).await?;
+    let said = initialize(&mut rpc).await?;
     let place = cwd.to_string_lossy().to_string();
+    // Demido's own tools (DECISIONS U40), as an MCP server over HTTP, where OpenCode says it takes one.
+    let servers = match tools_at {
+        Some(url) if said["agentCapabilities"]["mcpCapabilities"]["http"] == true => json!([{ "type": "http", "name": "demido", "url": url, "headers": [] }]),
+        _ => json!([]),
+    };
     let mut opened = None;
     if let Some(id) = resume {
         // A session that is gone is begun again; the conversation is then given to it from Demido's side.
-        if let Ok(said) = rpc.call("session/resume", json!({ "sessionId": id, "cwd": place, "mcpServers": [] }), None, on, approve, &mut seen).await {
+        if let Ok(said) = rpc.call("session/resume", json!({ "sessionId": id, "cwd": place, "mcpServers": servers }), None, on, approve, &mut seen).await {
             opened = Some((id.to_string(), said, false));
         }
     }
     let (session, said, new) = match opened {
         Some(open) => open,
         None => {
-            let said = rpc.call("session/new", json!({ "cwd": place, "mcpServers": [] }), None, on, approve, &mut seen).await?;
+            let said = rpc.call("session/new", json!({ "cwd": place, "mcpServers": servers }), None, on, approve, &mut seen).await?;
             let id = said["sessionId"].as_str().ok_or_else(|| Error::Other("OpenCode made a session without a name.".into()))?.to_string();
             (id, said, true)
         }

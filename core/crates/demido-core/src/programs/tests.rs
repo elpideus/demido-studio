@@ -203,8 +203,9 @@ async fn an_opencode_turn_goes_through_acp_and_asks_what_opencode_asks() {
         Box::pin(async { Choice::Once })
     };
     let mut events = Vec::new();
-    let turn =
-        acp::run(started, Path::new("/w"), "opencode/deepseek-v4.1-flash-free", None, Some("Answer first."), "What is here?", &AtomicBool::new(false), &mut |e| events.push(e), approve).await.unwrap();
+    let turn = acp::run(started, Path::new("/w"), "opencode/deepseek-v4.1-flash-free", None, Some("Answer first."), None, "What is here?", &AtomicBool::new(false), &mut |e| events.push(e), approve)
+        .await
+        .unwrap();
     let asked = program.await.unwrap();
     let methods: Vec<&str> = asked.iter().filter_map(|m| m["method"].as_str()).collect();
     assert_eq!(methods, ["initialize", "session/new", "session/set_config_option", "session/prompt"]);

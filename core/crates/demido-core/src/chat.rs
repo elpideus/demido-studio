@@ -51,6 +51,7 @@ mod apps;
 mod look;
 mod notes;
 mod program;
+mod program_tools;
 mod turn;
 
 /// What every model is told first, in every session. The answer style of the brief (4.14): the answer
