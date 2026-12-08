@@ -87,6 +87,12 @@ impl Chat {
         Ok(audit::read(&reply, demido, model))
     }
 
+    /// A change to the person's own window looked at by a model (I19), as an app is.
+    pub async fn review_change(&self, model: &str, account: Option<&str>, diff: &str, demido: &[crate::themes::audit::Found], stop: &AtomicBool) -> Result<Audit> {
+        let reply = self.apart(Apart { model, account, session: None }, crate::own::review::messages(diff, demido), audit::AT_MOST, Some(audit::shape()), stop).await?;
+        Ok(audit::read(&reply, demido.to_vec(), model))
+    }
+
     /// An app's question to one of the person's models (`models`): its prompt, and its own instruction if it gives one.
     /// The answer is the model's words. At most 2,000 tokens, so that an app cannot spend without end in one ask.
     pub async fn ask_for_app(&self, model: &str, prompt: &str, system: Option<&str>, stop: &AtomicBool) -> Result<String> {

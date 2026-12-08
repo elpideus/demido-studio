@@ -11,9 +11,9 @@ async fn a_program_is_given_demidos_tools_and_an_app_it_makes_is_in_the_dock() {
     let apps = Arc::new(Apps::new(&w.home));
     w.chat =
         Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_apps(apps.clone()).with_wallpapers(Arc::new(Pictures::new(&w.home))));
-    let offered: Vec<String> = w.chat.program_tools().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    let offered: Vec<String> = w.chat.program_tools(None).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
     assert_eq!(offered, ["make_app", "read_app", "change_app", "set_wallpaper"], "the notes only with a vault for models");
-    let make = w.chat.program_tools().into_iter().find(|t| t["name"] == "make_app").unwrap();
+    let make = w.chat.program_tools(None).into_iter().find(|t| t["name"] == "make_app").unwrap();
     assert!(make["inputSchema"]["properties"]["page"]["description"].as_str().unwrap().contains("demido.use('storage')"), "the program is told how a page asks Demido");
     assert_eq!(make["inputSchema"]["required"], json!(["name", "page"]));
 

@@ -18,20 +18,23 @@ while [ $# -gt 0 ]; do
   shift
 done
 url=$(printf '%s' "$config" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
-# The person's message, as Claude Code is given it on standard input: read, and not needed.
-read -r _ || true
+# The person's message, as Claude Code is given it on standard input: "build" in it builds the person's window
+# (build_window), anything else makes an app.
+read -r asked || true
 say() { printf '%s\n' "$1"; }
 say '{"type":"system","subtype":"init","model":"claude-sonnet-stand-in","apiKeySource":"none","session_id":"stand-in","permissionMode":"acceptEdits"}'
 page='<!doctype html><html><head><style>body{margin:0;padding:24px;font-family:var(--d-font-family-sans);background:var(--d-color-bg-canvas);color:var(--d-color-text-primary)} li{padding:6px 0} input{font:inherit;padding:6px 8px;border-radius:var(--d-radius-md);border:1px solid var(--d-color-border-default);background:var(--d-color-bg-surface);color:inherit}</style></head><body><h2>To do</h2><form id=f><input id=t placeholder="A new task"></form><ul id=l></ul><script>(async()=>{const s=await demido.use("storage");let items=s?((await s.get("items"))||[]):[];const draw=()=>{const l=document.getElementById("l");l.textContent="";for(const i of items){const li=document.createElement("li");li.textContent=i;l.append(li)}};draw();document.getElementById("f").onsubmit=async(e)=>{e.preventDefault();const t=document.getElementById("t");if(!t.value.trim())return;items.push(t.value.trim());t.value="";draw();if(s)await s.set("items",items)}})()</script></body></html>'
+tool=make_app
 args=$(python3 -I -c 'import json,sys; print(json.dumps({"name":"To do","icon":"list-todo","asks":["storage"],"description":"A list of things to do, kept by Demido.","page":sys.argv[1]}))' "$page")
-say "{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"mcp__demido__make_app\",\"input\":$args}]}}"
+case "${asked:-}" in *build*|*Build*) tool=build_window; args='{}' ;; esac
+say "{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"mcp__demido__$tool\",\"input\":$args}]}}"
 answer=""
 if [ -n "$url" ]; then
-  body=$(python3 -I -c 'import json,sys; print(json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"make_app","arguments":json.loads(sys.argv[1])}}))' "$args")
+  body=$(python3 -I -c 'import json,sys; print(json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":sys.argv[2],"arguments":json.loads(sys.argv[1])}}))' "$args" "$tool")
   answer=$(curl -s -m 3700 -X POST -H 'content-type: application/json' -d "$body" "$url" | python3 -I -c 'import json,sys; r=json.load(sys.stdin)["result"]; print(r["content"][0]["text"])')
 fi
 result=$(python3 -I -c 'import json,sys; print(json.dumps(sys.argv[1]))' "${answer:-Demido gave no tools}")
 say "{\"type\":\"user\",\"parent_tool_use_id\":null,\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":[{\"type\":\"text\",\"text\":$result}]}]}}"
 say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{}}}'
-say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"(Stand-in for Claude Code) I made the app with Demido'"'"'s make_app: it is in the dock."}}}'
+say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"(Stand-in for Claude Code) I used Demido'"'"'s '"$tool"'."}}}'
 say '{"type":"result","subtype":"success","is_error":false,"result":"done","total_cost_usd":0,"session_id":"stand-in","usage":{}}'

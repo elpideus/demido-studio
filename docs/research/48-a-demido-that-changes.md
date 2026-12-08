@@ -96,7 +96,7 @@ conflict, a model proposes the merge and the person says yes; until then the new
 
 ## What is the owner's to say
 
-Wave E was started on 2026-12-07 ("Start wave E"), on the recommendations (DECISIONS I12, I13).
+Waves F and G followed at the owner's word, on the same recommendations (DECISIONS I14 to I20). Wave E was started on 2026-12-07 ("Start wave E"), on the recommendations (DECISIONS I12, I13).
 
 1. **Layer 3, changing Demido's own windows**: offered, with every change shown and approved first and Demido's own
    window always one press away, or only apps beside Demido's own windows. Recommended: offered, as above; without

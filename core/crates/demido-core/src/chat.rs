@@ -144,6 +144,8 @@ pub struct Chat {
     wallpapers: Option<Arc<crate::wallpaper::Pictures>>,
     /// The person's apps (DECISIONS I14): a model can make or change one when asked.
     apps: Option<Arc<crate::apps::Apps>>,
+    /// The person's own copy of the window (DECISIONS I17): a session working in it can build it. Set by the server.
+    own: std::sync::OnceLock<Arc<crate::own::Own>>,
     /// The places and vaults (DECISIONS I8 to I11): the person's notes, as a model's memory.
     vaults: Option<Arc<crate::vaults::Vaults>>,
     /// Where the whole of what programs printed is kept, a folder for each session.
@@ -263,6 +265,7 @@ impl Chat {
             themes: None,
             wallpapers: None,
             apps: None,
+            own: std::sync::OnceLock::new(),
             vaults: None,
             outputs: std::env::temp_dir().join("demido-outputs"),
             pictures: std::env::temp_dir().join("demido-pictures"),
@@ -490,6 +493,13 @@ impl Chat {
                 }
             }
         }
+        // A session working in the person's copy of the window can build it (I18).
+        if session.schedule_id.is_none() && session.folder.as_deref().is_some_and(|f| self.own().is_some_and(|o| o.is_the_copy(std::path::Path::new(f)))) {
+            let at = all.iter().position(|t| t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
+            if let Some(tool) = tools::named(tools::BUILD_WINDOW) {
+                all.insert(at, tool);
+            }
+        }
         // Apps, from a person's own session where Demido keeps them (I14): never from a schedule's run.
         if self.apps.is_some() && session.schedule_id.is_none() {
             let at = all.iter().position(|t| t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
@@ -676,6 +686,15 @@ impl Chat {
     }
 
     /// The sandbox programs are run in on this computer, or why there is none.
+    /// The person's own copy of the window, given by the server (DECISIONS I17).
+    pub fn set_own(&self, own: Arc<crate::own::Own>) {
+        let _ = self.own.set(own);
+    }
+
+    pub(crate) fn own(&self) -> Option<&Arc<crate::own::Own>> {
+        self.own.get()
+    }
+
     pub fn sandbox(&self) -> crate::sandbox::Sandbox {
         self.sandbox.read().unwrap_or_else(|e| e.into_inner()).clone()
     }

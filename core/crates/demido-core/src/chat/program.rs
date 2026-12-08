@@ -350,7 +350,7 @@ impl Chat {
                 let approve_at = self.address.get().map(|a| format!("{a}/programs/approve/{token}"));
                 self.live().insert(token.clone(), live.clone());
                 let effort = (session.thinking != "off").then_some(session.thinking.as_str());
-                let told = if self.program_tools().is_empty() { INSTRUCTIONS.to_string() } else { format!("{INSTRUCTIONS}{}", super::program_tools::TOLD) };
+                let told = if self.program_tools(None).is_empty() { INSTRUCTIONS.to_string() } else { format!("{INSTRUCTIONS}{}", super::program_tools::TOLD) };
                 let options = programs::ClaudeCodeOptions { model: name, effort, mode: claude_code_mode(level), session: &external, resume, approve_at: approve_at.as_deref(), append: &told };
                 // Demido's own copy runs with the account's own profile, and no self-update.
                 let env: Vec<(&str, String)> = programs::claude_code_env().into_iter().chain(providers.program_env(def.id, account.as_deref())).collect();
@@ -367,7 +367,7 @@ impl Chat {
                 // own rules say to ask: the person is asked, unless the level asks nothing.
                 // Demido's own tools reach OpenCode through the same per-turn server as Claude Code's (U40).
                 let token = uuid::Uuid::new_v4().simple().to_string();
-                let tools_at = self.address.get().filter(|_| !self.program_tools().is_empty()).map(|a| format!("{a}/programs/approve/{token}"));
+                let tools_at = self.address.get().filter(|_| !self.program_tools(None).is_empty()).map(|a| format!("{a}/programs/approve/{token}"));
                 self.live().insert(token.clone(), live.clone());
                 let told = if tools_at.is_some() { format!("{INSTRUCTIONS}{}", super::program_tools::TOLD) } else { INSTRUCTIONS.to_string() };
                 let approve: &programs::Approver<'_> = &|a: Approval| {

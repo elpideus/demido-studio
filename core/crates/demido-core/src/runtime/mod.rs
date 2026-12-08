@@ -27,13 +27,13 @@
 //! publisher's signed build statement (the SHA-256 that is checked comes from the same place as the file).
 
 pub mod catalog;
-mod fetch;
+pub(crate) mod fetch;
 
 /// Downloading one file, checked and resumable: shared with the models downloader (`hub`).
 pub(crate) use catalog::root_cause;
 pub(crate) use fetch::download as download_file;
 pub(crate) use unpack::unpack as unpack_archive;
-mod unpack;
+pub(crate) mod unpack;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1006,6 +1006,12 @@ impl Chat {
                             }
                             _ => Err("apps cannot be made here".to_string()),
                         }
+                    } else if tool == tools::BUILD_WINDOW {
+                        // The person's copy of the window, built (I18): only they decide whether to use it.
+                        match self.own() {
+                            Some(own) => own.build(&self.sandbox(), stop).await.map(|c| tools::Done { gave: super::program_tools::built_said(&c), changed: None }),
+                            None => Err("there is no copy of the window here".to_string()),
+                        }
                     } else if tool == tools::READ_APP {
                         self.app_read(args.get("app").and_then(Value::as_str).unwrap_or_default()).map(|text| tools::Done { gave: text, changed: None })
                     } else if tool == tools::SET_WALLPAPER {

@@ -12,7 +12,18 @@ use crate::permissions::{self, Level, Said};
 use crate::tools::{self, Kind, Reach, Tool};
 
 /// Demido's tools a program's session is given, when this Demido has what they need.
-pub(crate) const FOR_PROGRAMS: [&str; 8] = [tools::MAKE_APP, tools::READ_APP, tools::CHANGE_APP, tools::SET_WALLPAPER, tools::SEARCH_NOTES, tools::READ_NOTE, tools::WRITE_NOTE, tools::ADD_TO_NOTE];
+pub(crate) const FOR_PROGRAMS: [&str; 9] =
+    [tools::MAKE_APP, tools::READ_APP, tools::CHANGE_APP, tools::SET_WALLPAPER, tools::SEARCH_NOTES, tools::READ_NOTE, tools::WRITE_NOTE, tools::ADD_TO_NOTE, tools::BUILD_WINDOW];
+
+/// What a model is told of a build of the person's window.
+pub(crate) fn built_said(c: &crate::own::Candidate) -> String {
+    format!(
+        "Built. The person now sees it in Your own Demido, where they try it and decide whether to use it: only they can. It changes {} from the version in use{}. {}",
+        if c.changed.len() == 1 { "one file".to_string() } else { format!("{} files", c.changed.len()) },
+        if c.changed.is_empty() { String::new() } else { format!(": {}", c.changed.join(", ")) },
+        c.review.told()
+    )
+}
 
 /// What a program is told of them, after Demido's way of answering.
 pub(crate) const TOLD: &str = " Demido's own tools are yours too, as the MCP server \"demido\": make_app, read_app and change_app for an app in Demido's dock (an app is made with make_app, never as a file in the folder), set_wallpaper for Demido's wallpaper, and search_notes, read_note, write_note and add_to_note for the person's notes. Use them when the person asks for something in Demido.";
@@ -44,18 +55,26 @@ fn schema(tool: &Tool) -> Value {
 }
 
 impl Chat {
-    /// Whether this Demido has what a tool for programs needs.
-    fn has_for_programs(&self, name: &str) -> bool {
+    /// Whether this Demido has what a tool for programs needs, in the turn's session.
+    fn has_for_programs(&self, name: &str, live: Option<&Live>) -> bool {
         match name {
+            tools::BUILD_WINDOW => live.and_then(|l| l.session.folder.as_deref()).is_some_and(|f| self.own().is_some_and(|o| o.is_the_copy(std::path::Path::new(f)))),
             tools::MAKE_APP | tools::READ_APP | tools::CHANGE_APP => self.apps.is_some(),
             tools::SET_WALLPAPER => self.wallpapers.is_some(),
             _ => self.notes_vault().is_some(),
         }
     }
 
-    /// Demido's tools as a program sees them: MCP tools, each with its schema.
-    pub fn program_tools(&self) -> Vec<Value> {
-        FOR_PROGRAMS.iter().filter(|n| self.has_for_programs(n)).filter_map(|n| tools::named(n)).map(|t| json!({ "name": t.name, "description": t.does, "inputSchema": schema(t) })).collect()
+    /// Demido's tools as a program sees them in the turn a token names (any turn: `None`): MCP tools, each with its
+    /// schema.
+    pub fn program_tools(&self, token: Option<&str>) -> Vec<Value> {
+        let live = token.and_then(|t| self.live_turn(t));
+        FOR_PROGRAMS
+            .iter()
+            .filter(|n| self.has_for_programs(n, live.as_ref()))
+            .filter_map(|n| tools::named(n))
+            .map(|t| json!({ "name": t.name, "description": t.does, "inputSchema": schema(t) }))
+            .collect()
     }
 
     /// Asks the person about one of Demido's tools a program uses, on the step the program shows for it.
@@ -72,7 +91,7 @@ impl Chat {
     /// failed.
     pub async fn program_tool(&self, token: &str, name: &str, args: Value) -> (String, bool) {
         let Some(live) = self.live_turn(token) else { return ("Demido has no turn for this request any more: it ended or was stopped.".into(), true) };
-        if !FOR_PROGRAMS.contains(&name) || !self.has_for_programs(name) {
+        if !FOR_PROGRAMS.contains(&name) || !self.has_for_programs(name, Some(&live)) {
             return (format!("Demido has no tool \"{name}\" here."), true);
         }
         let mut args = args.as_object().cloned().unwrap_or_default();
@@ -121,6 +140,10 @@ impl Chat {
                 .await
             }
             tools::READ_APP => self.app_read(&text(&args, "app")),
+            tools::BUILD_WINDOW => match self.own() {
+                Some(own) => own.build(&self.sandbox(), &live.stop).await.map(|c| built_said(&c)),
+                None => Err("there is no copy of the window here".to_string()),
+            },
             tools::SET_WALLPAPER => {
                 async {
                     if cautious && !self.program_asks(&live, name, &args, Reach::Looks, "Cautious asks before every change.", false).await {

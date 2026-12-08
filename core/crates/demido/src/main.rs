@@ -101,6 +101,13 @@ enum Command {
     Status,
     /// Stop the running server, as the system's stop signal would, and wait until it has.
     Stop,
+    /// Your own copy of Demido's window (DECISIONS I17). `demido own-window off` uses Demido's own window again,
+    /// whatever your own does: the way back when a change broke it (Demido's own is also always at /demido/).
+    #[command(name = "own-window")]
+    OwnWindow {
+        /// `off`: Demido's own window from now on. Your versions stay.
+        what: String,
+    },
     /// The sandbox's reach into your other folders, on Windows (IDEAS 147). On Linux and macOS a program sees
     /// only its session's folder already.
     Sandbox {
@@ -736,6 +743,20 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Sandbox { command } => sandbox_folders(&paths, command)?,
+        Command::OwnWindow { what } => {
+            if what != "off" {
+                bail!("`demido own-window off` is the one there is: Demido's own window again.");
+            }
+            match Server::find(&paths) {
+                Some(s) => {
+                    s.send("POST", "/api/v1/own/off", None)?;
+                }
+                None => {
+                    demido_core::own::off_at(paths.home())?;
+                }
+            }
+            println!("Demido's own window is used again. Your versions stay, in Your own Demido.");
+        }
         Command::Stop => {
             let Some(s) = Server::find(&paths) else {
                 println!("No Demido server is running.");

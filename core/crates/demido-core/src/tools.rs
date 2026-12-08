@@ -78,6 +78,7 @@ pub const SET_WALLPAPER: &str = "set_wallpaper";
 pub const MAKE_APP: &str = "make_app";
 pub const READ_APP: &str = "read_app";
 pub const CHANGE_APP: &str = "change_app";
+pub const BUILD_WINDOW: &str = "build_window";
 /// The person's notes, as a model's memory (DECISIONS I11): the vault the setting names. Run by `chat`.
 pub const SEARCH_NOTES: &str = "search_notes";
 pub const READ_NOTE: &str = "read_note";
@@ -339,6 +340,12 @@ const TOOLS: &[Tool] = &[
         args: &[arg("app", Kind::Text), maybe("asks", Kind::List), maybe("sites", Kind::List), maybe("name", Kind::Text), maybe("icon", Kind::Text), later("page")],
         reach: Reach::Apps,
     },
+    Tool {
+        name: BUILD_WINDOW,
+        does: "Builds the person's own copy of Demido's window, in this folder, as it is now, after you changed its code (apps/web/src, apps/web/index.html, apps/web/public, brand/css). It says what failed, or that the person can now try it and decide whether to use it: only they can.",
+        args: &[],
+        reach: Reach::Changes,
+    },
     Tool { name: PLAN, does: "For work that needs several steps: write the steps as a list first.", args: &[arg("steps", Kind::List)], reach: Reach::Nothing },
 ];
 
@@ -416,6 +423,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
         .filter(|t| t.name != SAVE_CHAT_FILE)
         // Offered by the conversation with the other app tools, where Demido keeps apps (`Chat::offer`, I14).
         .filter(|t| t.name != READ_APP)
+        // Offered by the conversation only in the person's copy of the window (`Chat::offer`, I18).
+        .filter(|t| t.name != BUILD_WINDOW)
         // Offered by the conversation where a vault is the models' (`Chat::offer`, I11).
         .filter(|t| !of_the_notes(t.name))
         // Only after a command whose output was shortened (`chat`): offered before that, a model would ask for it.
@@ -1027,7 +1036,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, build_window, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

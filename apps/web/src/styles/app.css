@@ -5704,3 +5704,22 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .apps__row[aria-current='true'] { background: var(--d-color-fill-selected); }
 .apps__asked { display: grid; gap: var(--d-space-8); margin-block: var(--d-space-8); }
 .apps__needs { margin: 0; padding-inline-start: var(--d-space-20); color: var(--d-color-text-primary); }
+
+/* ───────── Your own Demido (DECISIONS I17 to I20) ───────── */
+.own { display: grid; gap: var(--d-space-16); }
+.own__card { display: grid; gap: var(--d-space-10); padding: var(--d-space-16) var(--d-space-20); border: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-radius: var(--d-radius-lg); background: var(--d-color-bg-surface); }
+.own__card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--d-space-4) var(--d-space-12); }
+.own__intro > p { margin: 0; max-inline-size: 60ch; }
+.own__sub { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+.own__acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); }
+.own__folder { display: flex; align-items: center; gap: var(--d-space-6); min-width: 0; }
+.own__folder > code { overflow: hidden; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
+.own__working { display: flex; align-items: center; gap: var(--d-space-6); margin: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+.own__files code { font-size: var(--d-type-caption-size); }
+.own__failed { max-block-size: 20rem; overflow: auto; font-size: var(--d-type-caption-size); white-space: pre-wrap; }
+.own__diff { max-block-size: 28rem; margin: 0; padding: var(--d-space-10) var(--d-space-12); overflow: auto; border-radius: var(--d-radius-md); background: var(--d-color-bg-sunken); font-family: var(--d-font-family-mono); font-size: var(--d-type-caption-size); line-height: 1.5; }
+.own__diff > span { display: block; white-space: pre; }
+.own__diff > span[data-kind='add'] { background: color-mix(in oklab, var(--d-color-success-base, #3fb950) 16%, transparent); }
+.own__diff > span[data-kind='take'] { background: color-mix(in oklab, var(--d-color-danger-base, #e5534b) 16%, transparent); }
+.own__diff > span[data-kind='at'] { color: var(--d-color-text-tertiary); }
+.own__diff > span[data-kind='file'] { color: var(--d-color-text-secondary); font-weight: var(--d-font-weight-semibold); }
