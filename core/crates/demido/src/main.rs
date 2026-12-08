@@ -101,11 +101,11 @@ enum Command {
     Status,
     /// Stop the running server, as the system's stop signal would, and wait until it has.
     Stop,
-    /// Your own copy of Demido's window (DECISIONS I17). `demido own-window off` uses Demido's own window again,
-    /// whatever your own does: the way back when a change broke it (Demido's own is also always at /demido/).
-    #[command(name = "own-window")]
-    OwnWindow {
-        /// `off`: Demido's own window from now on. Your versions stay.
+    /// The changes models made to Demido's window when you asked (DECISIONS I21). `demido changes off` uses Demido's own
+    /// window again, without any of them: the way back when a change broke it (Demido's own window, without changes,
+    /// is also always at /demido/). `demido changes on` uses them again.
+    Changes {
+        /// `off` or `on`. The changes stay, listed in the Changes window.
         what: String,
     },
     /// The sandbox's reach into your other folders, on Windows (IDEAS 147). On Linux and macOS a program sees
@@ -743,19 +743,20 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Sandbox { command } => sandbox_folders(&paths, command)?,
-        Command::OwnWindow { what } => {
-            if what != "off" {
-                bail!("`demido own-window off` is the one there is: Demido's own window again.");
-            }
+        Command::Changes { what } => {
+            let on = match what.as_str() {
+                "off" => false,
+                "on" => true,
+                _ => bail!("`demido changes off` uses Demido's own window, without the changes; `demido changes on` uses them again."),
+            };
             match Server::find(&paths) {
                 Some(s) => {
-                    s.send("POST", "/api/v1/own/off", None)?;
+                    s.send("PUT", "/api/v1/window/use", Some(&serde_json::json!({ "on": on })))?;
                 }
-                None => {
-                    demido_core::own::off_at(paths.home())?;
-                }
+                None if on => demido_core::adapt::on_at(paths.home())?,
+                None => demido_core::adapt::off_at(paths.home())?,
             }
-            println!("Demido's own window is used again. Your versions stay, in Your own Demido.");
+            println!("{}", if on { "The changes to the window are used again." } else { "Demido's own window is used again, without the changes. They stay, in the Changes window." });
         }
         Command::Stop => {
             let Some(s) = Server::find(&paths) else {

@@ -1,5 +1,8 @@
 import { Component, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { heedModels } from '@/data/wallpaper'
+import { watchChanges } from '@/data/changes'
+import { ChangeThis, startPointing } from '@/desktop/change-this'
+import { SquareDashedMousePointer } from 'lucide-react'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { newSession } from '@/data/real-sessions'
 import { firstModel } from '@/features/sessions/real'
@@ -30,6 +33,8 @@ export function useAppManners(doc: Document = document) {
   useEffect(() => void startCore(), [])
   // A wallpaper a model chose is told, with Undo (DECISIONS I12).
   useEffect(() => heedModels(), [])
+  // The changes to the window, swapped in as they move, and told with Undo (DECISIONS I21).
+  useEffect(() => watchChanges(), [])
 }
 
 export function App() {
@@ -59,6 +64,7 @@ export function App() {
       const typing = e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"], .lb__view')
       const mod = e.ctrlKey || e.metaKey
       if (mod && !e.shiftKey && e.key === ',') { e.preventDefault(); navigate('/settings') }
+      else if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); startPointing() }
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
         if (core.state === 'ready') { const id = await newSession(firstModel()); if (id) navigate(`/sessions/${id}`) } else navigate('/sessions')
@@ -95,6 +101,7 @@ export function App() {
           </div>
         </main>
         <Toasts />
+        <ChangeThis />
         {!locked && <CallLayer />}
       </div>
     </TooltipProvider>
@@ -169,6 +176,10 @@ function Rail() {
           )
         })}
       </div>
+      <button type="button" className="app-rail__item" onClick={startPointing} title="Point at a part of the window and say how it should change (Ctrl+Shift+E)">
+        <span className="d-icon d-icon--lg" aria-hidden="true"><SquareDashedMousePointer /></span>
+        <span>Change this</span>
+      </button>
       <Now />
       {features.map((f) => (f.rail ? <f.rail key={f.id} /> : null))}
     </nav>

@@ -25,6 +25,7 @@
 //! - [`providers`] models that run elsewhere (Anthropic, Gemini, OpenRouter), and what they cost
 //! - [`programs`]  Claude Code and OpenCode: programs on this computer with loops of their own
 
+pub mod adapt;
 pub mod api;
 pub mod apps;
 pub mod auth;
@@ -45,7 +46,6 @@ pub mod kept;
 pub mod linked;
 pub mod listening;
 pub mod markets;
-pub mod own;
 pub mod packages;
 pub mod paths;
 pub mod permissions;

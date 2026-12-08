@@ -73,16 +73,19 @@ undone. Before a version is used, Demido's code reads it (what it asks for, wher
 the person's models looks at it, as with a theme; the person says yes, seeing what it asks for. Apps are files, so
 they can be shared; one from someone else is looked at the same way. An MCP server's views show in the same frames.
 
-**3. Changing Demido's own windows ("your own Demido").** An app beside Demido's windows cannot fix a bug in the
-Sessions window. For that, the person's own copy of the window's source (it comes with the release, GPL), kept in
-Demido's folder under version control; a model changes it in a session, as it would any code; Demido builds it (Bun
-and Vite, downloaded as Demido's other programs are) and shows what changed; once the person says yes, the core
-serves their build instead of its own. This code is not in a frame: it has the window's whole power, so every change
-is shown before it is used, Demido's code and a model look at it, each is a commit that can be undone, and Demido's
-own window is always one press away (and a start with it, `demido serve --own-window off`, if a change breaks the
-window). When Demido is updated, the person's changes are carried onto the new version (a three-way merge; where they
-conflict, a model proposes the merge and the person says yes; until then the new version runs without them). The core
-(Rust) is not changed this way: new abilities come as apps with tools (layer 2) or from the owner.
+**3. Changing Demido's own windows, in place.** An app beside Demido's windows cannot fix a bug in the Sessions
+window, or move its button. ~~A copy of the window's source, changed in a session and built by Demido apart~~ (built
+first as DECISIONS I17 to I20, then struck: the owner meant a Demido that adapts while it runs, "without having to
+copy the codebase over and run from a new codebase"). As built (I21 to I24): the window ships its own source beside
+its build; the person says what they want ("move this button to the bottom right", "add a way to select them all",
+"group these by date and let me sort them"), in any session or by pointing at the part with **Change this**; a model
+reads that part's file and writes a new version of it; the core compiles that one file (oxc, no Node) and the window
+swaps it in while it runs, with Undo. This code is not in a frame: it has the window's whole power, so a change is
+made only for the person's own words, Demido's code reads every change, one that touches how Demido asks the person
+is asked for every time, a part that breaks is put back at once, and Demido's own window, without any change, is
+always at /demido/ (and `demido changes off` from a terminal). When Demido is updated, the changes are carried onto
+its new window (a three-way merge); one that no longer fits is set aside for a model to make again from the person's
+words. The core (Rust) is not changed this way: new abilities come as apps with tools (layer 2) or from the owner.
 
 ## Waves
 
@@ -91,12 +94,12 @@ conflict, a model proposes the merge and the person says yes; until then the new
 - **F, apps**: the package, the frame and its protocol, what an app may ask for and the person's grants, the dock
   and Settings, `make_app` and `change_app` with versions and Undo, the looking-at before use, sharing as a file.
   ~~MCP servers' views~~ (not built: Demido's own messages instead, I14).
-- **G, your own Demido**: the source with the release, the builder, the change shown and approved, Demido's own
-  window one press away, changes carried across updates.
+- **G, Demido changes in place**: the source beside the build, the parts swappable while the window runs, the core's
+  compiler, Change this, the Changes window, Demido's own window at /demido/, changes carried across updates.
 
 ## What is the owner's to say
 
-Waves F and G followed at the owner's word, on the same recommendations (DECISIONS I14 to I20). Wave E was started on 2026-12-07 ("Start wave E"), on the recommendations (DECISIONS I12, I13).
+Waves F and G followed at the owner's word, on the same recommendations (DECISIONS I14 to I16, and I21 to I24 for G as the owner meant it; I17 to I20, a copy built apart, were struck). Wave E was started on 2026-12-07 ("Start wave E"), on the recommendations (DECISIONS I12, I13).
 
 1. **Layer 3, changing Demido's own windows**: offered, with every change shown and approved first and Demido's own
    window always one press away, or only apps beside Demido's own windows. Recommended: offered, as above; without

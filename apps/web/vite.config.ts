@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import type { Plugin } from 'vite'
+import { changeable } from './changeable'
 
 const path = (p: string) => fileURLToPath(new URL(p, import.meta.url))
 
@@ -30,7 +31,7 @@ function emojibase(): Plugin {
 // files for the interactive preview. Relative base + hash routing keep it working from any folder or host.
 export default defineConfig({
   base: './',
-  plugins: [react(), emojibase()],
+  plugins: [changeable({ root: path('.'), brand: path('../../brand') }), react(), emojibase()],
   resolve: {
     alias: {
       '@': path('./src'),

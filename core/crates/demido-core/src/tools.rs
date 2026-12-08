@@ -78,7 +78,10 @@ pub const SET_WALLPAPER: &str = "set_wallpaper";
 pub const MAKE_APP: &str = "make_app";
 pub const READ_APP: &str = "read_app";
 pub const CHANGE_APP: &str = "change_app";
-pub const BUILD_WINDOW: &str = "build_window";
+/// Demido's own window, changed while it runs when the person asks (DECISIONS I21). Run by `chat`.
+pub const FIND_IN_WINDOW: &str = "find_in_window";
+pub const READ_WINDOW_FILE: &str = "read_window_file";
+pub const CHANGE_WINDOW: &str = "change_window";
 /// The person's notes, as a model's memory (DECISIONS I11): the vault the setting names. Run by `chat`.
 pub const SEARCH_NOTES: &str = "search_notes";
 pub const READ_NOTE: &str = "read_note";
@@ -341,10 +344,22 @@ const TOOLS: &[Tool] = &[
         reach: Reach::Apps,
     },
     Tool {
-        name: BUILD_WINDOW,
-        does: "Builds the person's own copy of Demido's window, in this folder, as it is now, after you changed its code (apps/web/src, apps/web/index.html, apps/web/public, brand/css). It says what failed, or that the person can now try it and decide whether to use it: only they can.",
-        args: &[],
-        reach: Reach::Changes,
+        name: FIND_IN_WINDOW,
+        does: "Finds where something is in the code of Demido's own window (React and TypeScript), to change it when the person asks: the lines that hold some words or code; with no words, its files and what each is, and the windows open now.",
+        args: &[maybe("words", Kind::Text), maybe("in", Kind::Text)],
+        reach: Reach::Nothing,
+    },
+    Tool {
+        name: READ_WINDOW_FILE,
+        does: "The code of one file of Demido's window (src/...), as it is now with the person's changes. Read it before you change it.",
+        args: &[arg("path", Kind::Text), maybe("from_line", Kind::Whole)],
+        reach: Reach::Nothing,
+    },
+    Tool {
+        name: CHANGE_WINDOW,
+        does: "Changes Demido's own window, only when the person asks: one file of its code (src/..., read first), with the exact text to find and what to put in its place, or the whole new file, written next. Styles go in src/styles/changes.css, after Demido's own. Give the person's words that asked for it, as they said them, and what you changed. It shows at once; they can undo it.",
+        args: &[arg("path", Kind::Text), arg("said", Kind::Text), maybe("find", Kind::Text), maybe("replace", Kind::Text), maybe("summary", Kind::Text), maybe_later("text")],
+        reach: Reach::Looks,
     },
     Tool { name: PLAN, does: "For work that needs several steps: write the steps as a list first.", args: &[arg("steps", Kind::List)], reach: Reach::Nothing },
 ];
@@ -379,6 +394,11 @@ pub fn of_the_chats(name: &str) -> bool {
 /// Whether a tool is one of the person's notes' (I11).
 pub fn of_the_notes(name: &str) -> bool {
     matches!(name, SEARCH_NOTES | READ_NOTE | WRITE_NOTE | ADD_TO_NOTE)
+}
+
+/// Whether a tool is one of Demido's own window's (I21).
+pub fn of_the_window(name: &str) -> bool {
+    matches!(name, FIND_IN_WINDOW | READ_WINDOW_FILE | CHANGE_WINDOW)
 }
 
 /// Whether a tool is one of the browser's (Z6).
@@ -423,8 +443,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
         .filter(|t| t.name != SAVE_CHAT_FILE)
         // Offered by the conversation with the other app tools, where Demido keeps apps (`Chat::offer`, I14).
         .filter(|t| t.name != READ_APP)
-        // Offered by the conversation only in the person's copy of the window (`Chat::offer`, I18).
-        .filter(|t| t.name != BUILD_WINDOW)
+        // Offered by the conversation where this Demido has its window's source (`Chat::offer`, I21).
+        .filter(|t| !of_the_window(t.name))
         // Offered by the conversation where a vault is the models' (`Chat::offer`, I11).
         .filter(|t| !of_the_notes(t.name))
         // Only after a command whose output was shortened (`chat`): offered before that, a model would ask for it.
@@ -1036,7 +1056,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, build_window, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

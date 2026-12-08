@@ -12,21 +12,22 @@ use crate::permissions::{self, Level, Said};
 use crate::tools::{self, Kind, Reach, Tool};
 
 /// Demido's tools a program's session is given, when this Demido has what they need.
-pub(crate) const FOR_PROGRAMS: [&str; 9] =
-    [tools::MAKE_APP, tools::READ_APP, tools::CHANGE_APP, tools::SET_WALLPAPER, tools::SEARCH_NOTES, tools::READ_NOTE, tools::WRITE_NOTE, tools::ADD_TO_NOTE, tools::BUILD_WINDOW];
-
-/// What a model is told of a build of the person's window.
-pub(crate) fn built_said(c: &crate::own::Candidate) -> String {
-    format!(
-        "Built. The person now sees it in Your own Demido, where they try it and decide whether to use it: only they can. It changes {} from the version in use{}. {}",
-        if c.changed.len() == 1 { "one file".to_string() } else { format!("{} files", c.changed.len()) },
-        if c.changed.is_empty() { String::new() } else { format!(": {}", c.changed.join(", ")) },
-        c.review.told()
-    )
-}
+pub(crate) const FOR_PROGRAMS: [&str; 11] = [
+    tools::MAKE_APP,
+    tools::READ_APP,
+    tools::CHANGE_APP,
+    tools::SET_WALLPAPER,
+    tools::SEARCH_NOTES,
+    tools::READ_NOTE,
+    tools::WRITE_NOTE,
+    tools::ADD_TO_NOTE,
+    tools::FIND_IN_WINDOW,
+    tools::READ_WINDOW_FILE,
+    tools::CHANGE_WINDOW,
+];
 
 /// What a program is told of them, after Demido's way of answering.
-pub(crate) const TOLD: &str = " Demido's own tools are yours too, as the MCP server \"demido\": make_app, read_app and change_app for an app in Demido's dock (an app is made with make_app, never as a file in the folder), set_wallpaper for Demido's wallpaper, and search_notes, read_note, write_note and add_to_note for the person's notes. Use them when the person asks for something in Demido.";
+pub(crate) const TOLD: &str = " Demido's own tools are yours too, as the MCP server \"demido\": make_app, read_app and change_app for an app in Demido's dock (an app is made with make_app, never as a file in the folder), set_wallpaper for Demido's wallpaper, search_notes, read_note, write_note and add_to_note for the person's notes, and find_in_window, read_window_file and change_window to change Demido's own window while it runs (its code is not a folder you have: it is changed only through these). Use them when the person asks for something in Demido.";
 
 /// One tool's arguments as a JSON schema, for a program.
 fn schema(tool: &Tool) -> Value {
@@ -43,6 +44,13 @@ fn schema(tool: &Tool) -> Value {
             (_, "asks") => Some("What it asks Demido for, only what it needs: storage, models, sessions, notify, network.".into()),
             (_, "sites") => Some("With network: the sites it reaches, by name, as api.example.org.".into()),
             (_, "app") => Some("The app's name.".into()),
+            (tools::CHANGE_WINDOW, "path") | (tools::READ_WINDOW_FILE, "path") => Some("A file of the window, as find_in_window names it: src/....".into()),
+            (tools::CHANGE_WINDOW, "said") => Some("The person's words that asked for this change, as they wrote them.".into()),
+            (tools::CHANGE_WINDOW, "find") => Some("The exact text to find in the file as it is now (once), without line numbers.".into()),
+            (tools::CHANGE_WINDOW, "replace") => Some("What to put in its place.".into()),
+            (tools::CHANGE_WINDOW, "text") => Some("The whole new file, instead of find and replace.".into()),
+            (tools::CHANGE_WINDOW, "summary") => Some("What you changed, in a sentence, for the person.".into()),
+            (tools::FIND_IN_WINDOW, "in") => Some("A folder or file to look in, as src/features/files.".into()),
             _ => None,
         };
         if let Some(about) = about {
@@ -58,7 +66,7 @@ impl Chat {
     /// Whether this Demido has what a tool for programs needs, in the turn's session.
     fn has_for_programs(&self, name: &str, live: Option<&Live>) -> bool {
         match name {
-            tools::BUILD_WINDOW => live.and_then(|l| l.session.folder.as_deref()).is_some_and(|f| self.own().is_some_and(|o| o.is_the_copy(std::path::Path::new(f)))),
+            tools::FIND_IN_WINDOW | tools::READ_WINDOW_FILE | tools::CHANGE_WINDOW => live.is_some_and(|l| l.session.schedule_id.is_none()) && self.adapt().is_some_and(|a| a.source().is_some()),
             tools::MAKE_APP | tools::READ_APP | tools::CHANGE_APP => self.apps.is_some(),
             tools::SET_WALLPAPER => self.wallpapers.is_some(),
             _ => self.notes_vault().is_some(),
@@ -140,10 +148,25 @@ impl Chat {
                 .await
             }
             tools::READ_APP => self.app_read(&text(&args, "app")),
-            tools::BUILD_WINDOW => match self.own() {
-                Some(own) => own.build(&self.sandbox(), &live.stop).await.map(|c| built_said(&c)),
-                None => Err("there is no copy of the window here".to_string()),
-            },
+            tools::FIND_IN_WINDOW | tools::READ_WINDOW_FILE => self.window_read(name, &args),
+            tools::CHANGE_WINDOW => {
+                async {
+                    // Only for what the person wrote in this session (I22).
+                    let wrote: String = self.sessions.messages(&session.id).unwrap_or_default().iter().filter(|m| m.role == "user").map(|m| m.content.to_lowercase() + "\n").collect();
+                    let p = self.window_change(&args, &wrote, Some(&session.id))?;
+                    let serious = p.review.serious();
+                    args.insert("path".into(), json!(p.path));
+                    args.insert("diff".into(), json!(p.diff));
+                    args.insert("audit".into(), serde_json::to_value(&p.review).map_err(|e| e.to_string())?);
+                    if (serious || cautious)
+                        && !self.program_asks(&live, name, &args, Reach::Looks, if serious { permissions::WINDOW_ASKS } else { "Cautious asks before every change." }, serious).await
+                    {
+                        return Err("the person said no".to_string());
+                    }
+                    self.window_changed(&p, &args, &session.model, Some(&session.id))
+                }
+                .await
+            }
             tools::SET_WALLPAPER => {
                 async {
                     if cautious && !self.program_asks(&live, name, &args, Reach::Looks, "Cautious asks before every change.", false).await {

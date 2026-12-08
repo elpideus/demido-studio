@@ -1,6 +1,7 @@
-//! A three-way merge of a file, line by line (DECISIONS I20): what the person's version changed and what Demido's new
-//! version changed, both from the version they started from, put together. Where both changed the same lines
-//! differently, both are kept between markers, for the person (or a model they ask) to settle.
+//! A three-way merge of a file, line by line (DECISIONS I24): a change to the window, carried onto the file as it is now
+//! (other changes made since, or a new Demido's own version), both from the version the change started from. Where both
+//! changed the same lines differently, the change does not fit: it is set aside, and a model can make it again from
+//! the person's words.
 
 use similar::{DiffOp, TextDiff};
 

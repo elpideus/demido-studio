@@ -147,7 +147,9 @@ const TOOL_SAID: Record<string, [string, string]> = {
   time: ['Read the clock', ''], calculate: ['Calculated', 'expression'], list_files: ['Listed the files', ''], read_file: ['Read', 'path'], search_files: ['Searched the files for', 'text'],
   add_to_file: ['Added to', 'path'], write_file: ['Wrote', 'path'], edit_file: ['Changed', 'path'], run_command: ['Ran', 'command'],
   message_session: ['Told another session', 'to'], make_schedule: ['Made a schedule:', 'what'], install_theme: ['Installed the theme', 'name'], set_wallpaper: ['Changed the wallpaper to', 'wallpaper'],
-  make_app: ['Made the app', 'name'], change_app: ['Changed the app', 'app'], read_app: ['Read the app', 'app'], build_window: ['Built your window', ''],
+  make_app: ['Made the app', 'name'], change_app: ['Changed the app', 'app'], read_app: ['Read the app', 'app'],
+  // Demido's own window, changed when the person asks (DECISIONS I21).
+  find_in_window: ['Looked in Demido\'s window for', 'words'], read_window_file: ['Read', 'path'], change_window: ['Changed Demido\'s window:', 'path'],
   list_mail: ['Listed your inbox', ''], read_mail: ['Read message', 'number'], send_mail: ['Sent an email to', 'to'],
   search_web: ['Searched for', 'query'], give_file: ['Gave you', 'file_name'], read_page: ['Read', 'url'], read_output: ['Read more of the output, from line', 'from_line'],
   // Demido's browser (DECISIONS Z).
@@ -275,6 +277,9 @@ function Asking({ request }: { request: PermissionRequest }) {
       {request.tool === 'install_theme' && typeof request.args.audit === 'object' && request.args.audit !== null && <AuditShown audit={request.args.audit as Audit} />}
       {/* An app a model would make or change (DECISIONS I14, I15): what it asks for, its page, and how it was looked at. */}
       {(request.tool === 'make_app' || request.tool === 'change_app') && <AppAsked args={request.args} />}
+      {/* A change to Demido's window (DECISIONS I23): the lines it changes, and how Demido read it. */}
+      {request.tool === 'change_window' && typeof request.args.diff === 'string' && <pre className="d-code audit__css"><code>{request.args.diff}</code></pre>}
+      {request.tool === 'change_window' && typeof request.args.audit === 'object' && request.args.audit !== null && <AuditShown audit={request.args.audit as Audit} of="change" />}
       <details className="d-disclosure">
         <summary>The request</summary>
         <div className="d-disclosure__body"><pre className="d-code"><code>{JSON.stringify({ tool: request.tool, args: request.args }, null, 1)}</code></pre></div>

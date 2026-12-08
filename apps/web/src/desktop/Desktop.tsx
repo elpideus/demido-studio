@@ -5,11 +5,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from 'react-dom'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { create } from 'zustand'
-import { AppWindow, Maximize2, Minimize2, Minus, PanelLeft, Pin, PinOff, Undo2, X } from 'lucide-react'
+import { AppWindow, Maximize2, Minimize2, Minus, PanelLeft, Pin, PinOff, SquareDashedMousePointer, Undo2, X } from 'lucide-react'
 import { allFeatures, GROUPS, type Feature } from '@/app/registry'
 import { Fallen, Now, Toasts, useAppManners } from '@/app/App'
 import { CallLayer } from '@/features/messages/calls'
-import { useCore } from '@/data/core'
+import { coreSend, useCore } from '@/data/core'
+import { ChangeThis, startPointing } from './change-this'
 import { newSession, useReal } from '@/data/real-sessions'
 import { firstModel } from '@/features/sessions/real'
 import { Button, ContextMenu, Icon, LayerContext, RailSide, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
@@ -525,6 +526,11 @@ function Dock() {
         })}
       </div>
       <div className="dock__foot">
+        <Tip side={away} label="Change this · point at a part of the window and say how it should change (Ctrl+Shift+E)">
+          <button type="button" className="dock__item" aria-label="Change this" onClick={startPointing}>
+            <Icon icon={SquareDashedMousePointer} size="lg" />
+          </button>
+        </Tip>
         <Now />
         {allFeatures().map((f) => (f.rail ? <f.rail key={f.id} /> : null))}
       </div>
@@ -593,6 +599,7 @@ function useKeys() {
       const mod = e.ctrlKey || e.metaKey
       const front = [...useDesk.getState().wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
       if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); open('/settings') }
+      else if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); startPointing() }
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
         if (core.state === 'ready') { const s = await newSession(firstModel()); if (s) open(`/sessions/${s}`, { fresh: true }) } else open('/sessions')
@@ -618,6 +625,26 @@ function useKeys() {
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
   }, [core.state])
+}
+
+/** The windows open, told to the core as they change: for a model, what "this window" is (DECISIONS I21). */
+function useTellOpen() {
+  const sessions = useReal((s) => s.list)
+  useEffect(() => {
+    let later: ReturnType<typeof setTimeout> | null = null
+    const tell = () => {
+      if (later) clearTimeout(later)
+      later = setTimeout(() => {
+        const wins = useDesk.getState().wins
+        const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
+        const shown = wins.map((w) => ({ app: w.app, title: titleOf(w, useReal.getState().list), path: w.path, front: w.id === front?.id }))
+        void coreSend('PUT', '/window/open', shown).catch(() => {})
+      }, 800)
+    }
+    tell()
+    const stop = useDesk.subscribe((s, before) => { if (s.wins !== before.wins) tell() })
+    return () => { stop(); if (later) clearTimeout(later) }
+  }, [sessions])
 }
 
 /** What is behind the windows (DECISIONS I12): the setting's wallpaper, or the theme's, veiled as much as asked. */
@@ -667,6 +694,7 @@ export function Desktop() {
   useAddress()
   useTitleOfFront()
   useKeys()
+  useTellOpen()
   const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
   return (
     <TooltipProvider delay={500} closeDelay={0}>
@@ -688,6 +716,7 @@ export function Desktop() {
         {ready && wins.filter((w) => w.out).map((w) => <OutWindow key={w.id} win={w} />)}
         <Bridge>
           <Toasts />
+          <ChangeThis />
           {core.state !== 'locked' && <CallLayer />}
         </Bridge>
       </div>

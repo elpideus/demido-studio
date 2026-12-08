@@ -192,6 +192,9 @@ pub fn asks(level: Level, reach: Reach, around: Around) -> bool {
 /// Why a theme with CSS of its own is asked for at every level, each time (DECISIONS I7).
 pub const THEME_CSS: &str = "A theme's own CSS can change how anything in Demido looks, these questions among them: it could hide a warning, or dress No as Yes. So it is asked for at every level, each time. Look at what Demido's own reading of it found, and at what the model that looked at it said.";
 
+/// Why a change to the window that touches how Demido asks the person is asked for at every level, each time (I23).
+pub const WINDOW_ASKS: &str = "This change touches how Demido asks you before a model acts: these very questions, with their Yes and No. A change to them could make a question say one thing and do another, or answer for you. So it is asked for at every level, each time. Look at what Demido's own reading of it found, and at the lines it changes.";
+
 /// Why an app that asks for more is asked for at every level, each time.
 pub const APP_POWERS: &str = "An app runs in Demido's window for as long as it is there, and uses what it is granted whenever it wants, not only now. So what it asks for is asked for at every level, each time it asks for more. Look at what Demido's own reading of it found, and at what the model that looked at it said.";
 
@@ -300,6 +303,8 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         "make_app" => format!("Make the app \"{}\"{}", short(text("name")), needs_said(args)),
         "change_app" => format!("Change the app \"{}\"{}", short(text("app")), needs_said(args)),
         "set_wallpaper" => format!("Change Demido's wallpaper to {}", short(text("wallpaper"))),
+        // The person's words it is for, and the file; the lines it changes are shown whole beside (`diff`).
+        "change_window" => format!("Change Demido's window, as you asked (\"{}\"): {}", short(text("said")), text("path")),
         "install_theme" => format!(
             "Add the theme \"{}\" and use it{}, from {}",
             short(text("name")),

@@ -591,9 +591,12 @@ impl Chat {
                     // before anything is checked or asked: the person who is asked sees all of it.
                     // A theme's text is written only when the model said it writes one (I7).
                     let writes_a_theme = tool != tools::INSTALL_THEME || args.get("from").and_then(Value::as_str).is_some_and(|f| f.trim().eq_ignore_ascii_case("write"));
+                    // A change to the window with the text to find is whole as it is (I21).
+                    let writes_a_window_file = tool != tools::CHANGE_WINDOW || args.get("find").and_then(Value::as_str).is_none_or(str::is_empty);
                     if let Some(long) = self.named(&tool).and_then(|t| t.args.iter().find(|a| a.later))
                         && !args.contains_key(long.name)
                         && writes_a_theme
+                        && writes_a_window_file
                     {
                         let path = args.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
                         let note = args.get("note").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -720,6 +723,27 @@ impl Chat {
                             }
                         }
                     }
+                    // A change to the window is worked out, compiled and read before anything is asked (I21 to I23): only
+                    // for what the person said, in their own words; what it would change is shown to the person if asked.
+                    let mut window_change = None;
+                    if tool == tools::CHANGE_WINDOW {
+                        let so_far = self.so_far(session, steps)?;
+                        match self.window_change(&args, &so_far.person_wrote, Some(&session.id)) {
+                            Err(problem) => {
+                                steps.push(Step { tool, args: Value::Object(args), result: problem, state: "failed".into(), ..Step::default() });
+                                changed(steps);
+                                continue;
+                            }
+                            Ok(p) => {
+                                args.insert("path".into(), json!(p.path));
+                                args.insert("diff".into(), json!(p.diff));
+                                args.insert("audit".into(), serde_json::to_value(&p.review)?);
+                                window_change = Some(p);
+                            }
+                        }
+                    }
+                    // A change to the window that touches how Demido asks the person is asked for at every level (I23).
+                    let window_asks = window_change.as_ref().is_some_and(|p| p.review.serious());
                     // What an app asks for that is not granted is asked for at every level, each time (I15).
                     let app_powers = app_made.as_ref().is_some_and(|(_, new, _, _)| !new.is_empty());
                     // A theme's own CSS can make these very questions lie: it is asked for at every level, each time.
@@ -784,12 +808,12 @@ impl Chat {
                         }
                     }
                     // A message sent cannot be taken back: each one is asked for on its own.
-                    let once_only = matches!(address, Address::Written | Address::Typed) || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules) || theme_css || app_powers;
+                    let once_only = matches!(address, Address::Written | Address::Typed) || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules) || theme_css || app_powers || window_asks;
                     let around = Around { held, address, after_the_internet };
                     let granted = self.granted(&session.id, &tool) && !once_only;
                     // Private holds nothing of the person's: moving to it needs no yes (Z20).
                     let to_private = tool == tools::USE_SIGN_INS && args.get("name").and_then(Value::as_str).is_some_and(|n| n.trim().trim_matches(['"', '\'']).eq_ignore_ascii_case("private"));
-                    let answers = if theme_css || app_powers {
+                    let answers = if theme_css || app_powers || window_asks {
                         permissions::Answers::ThePerson
                     } else if to_private {
                         permissions::Answers::Nobody
@@ -814,6 +838,8 @@ impl Chat {
                     changed(steps);
                     let why = if theme_css {
                         permissions::THEME_CSS.to_string()
+                    } else if window_asks {
+                        permissions::WINDOW_ASKS.to_string()
                     } else if app_powers {
                         permissions::APP_POWERS.to_string()
                     } else if answers == permissions::Answers::TheModel {
@@ -1006,12 +1032,14 @@ impl Chat {
                             }
                             _ => Err("apps cannot be made here".to_string()),
                         }
-                    } else if tool == tools::BUILD_WINDOW {
-                        // The person's copy of the window, built (I18): only they decide whether to use it.
-                        match self.own() {
-                            Some(own) => own.build(&self.sandbox(), stop).await.map(|c| tools::Done { gave: super::program_tools::built_said(&c), changed: None }),
-                            None => Err("there is no copy of the window here".to_string()),
+                    } else if tool == tools::CHANGE_WINDOW {
+                        // Kept, and the window shows it at once, with Undo (I21).
+                        match window_change.take() {
+                            Some(p) => self.window_changed(&p, args.as_object().expect("made as one"), &session.model, Some(&session.id)).map(|gave| tools::Done { gave, changed: None }),
+                            None => Err("the change was not worked out".to_string()),
                         }
+                    } else if tool == tools::FIND_IN_WINDOW || tool == tools::READ_WINDOW_FILE {
+                        self.window_read(&tool, args.as_object().expect("made as one")).map(|gave| tools::Done { gave, changed: None })
                     } else if tool == tools::READ_APP {
                         self.app_read(args.get("app").and_then(Value::as_str).unwrap_or_default()).map(|text| tools::Done { gave: text, changed: None })
                     } else if tool == tools::SET_WALLPAPER {

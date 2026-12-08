@@ -17,6 +17,7 @@ exist (example.org): a trial shows what was asked and what was counted, not real
 Nothing here reaches the internet.
 """
 import json
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -80,6 +81,34 @@ p { margin: 0; color: var(--d-color-text-secondary); font-size: 13px; }
 </script></body></html>"""
 
 
+def window_step(body):
+    """The next step of a change to the window the person asked for with "Change this", or None."""
+    msgs = body.get("messages", [])
+    person = next((m.get("content", "") for m in msgs if m.get("role") == "user" and "change_window" in str(m.get("content", ""))), "")
+    if not isinstance(person, str) or not person:
+        return None
+    whole = json.dumps(msgs)
+    if "Changed src/" in whole or whole.count("does not compile") >= 2 or "is not in src/" in whole:
+        return None
+    words = person.strip().splitlines()[0].strip()
+    at = re.search(r"It is written at (src/[^ ,:]+):(\d+)", person)
+    part = re.search(r"window: [^,“]+, “([^”]+)”", person)
+    if not at:
+        return None
+    path, line = at.group(1), int(at.group(2))
+    if "lines " + str(max(1, line - 4)) + " to" not in whole and f"{path}, lines" not in whole:
+        return {"tool": "read_window_file", "args": {"path": path, "from_line": max(1, line - 4)}}
+    low = words.lower()
+    named = re.search(r"(?:call it|rename it to|say)\s+[“\"']([^”\"']+)[”\"']", words, re.I)
+    if named and part:
+        return {"tool": "change_window", "args": {"path": path, "said": words, "find": part.group(1), "replace": named.group(1), "summary": f"(Stand-in) It now says “{named.group(1)}”."}}
+    if part and any(w in low for w in ("corner", "bottom", "move")):
+        label = part.group(1).replace('"', '\\"')
+        rule = f'[aria-label="{label}"] {{ position: fixed; inset: auto 20px 20px auto; z-index: 50; }}\n'
+        return {"tool": "change_window", "args": {"path": "src/styles/changes.css", "said": words, "text": rule, "summary": f"(Stand-in) Moved “{part.group(1)}” to the bottom right corner."}}
+    return None
+
+
 def reply_for(body):
     """A decision when one is asked for (a JSON shape, or the tools' question), else an answer."""
     wants_json = "response_format" in body or "output_config" in body and "format" in body.get("output_config", {})
@@ -99,6 +128,19 @@ def reply_for(body):
             if bad:
                 return json.dumps({"verdict": "unsafe", "summary": "(Stand-in) Its page has " + ", ".join(bad) + ".", "findings": [f"(Stand-in) {b} in its page" for b in bad]})
             return json.dumps({"verdict": "fine", "summary": "(Stand-in) A small page that does what its name says.", "findings": []})
+        # A change to the window looked at (DECISIONS I23): a verdict by what it plainly adds.
+        if "You look at a change to the code of Demido Studio's window" in whole:
+            bad = [r for r in ("/permission", "eval(", "document.cookie") if r in whole]
+            if bad:
+                return json.dumps({"verdict": "unsafe", "summary": "(Stand-in) The change has " + ", ".join(bad) + ".", "findings": [f"(Stand-in) {b} in the change" for b in bad]})
+            return json.dumps({"verdict": "fine", "summary": "(Stand-in) It changes what the person asked for, and nothing else.", "findings": []})
+        # A change to Demido's window, asked with "Change this" (DECISIONS I21): the message names change_window and says
+        # where the part is written. Read it first, then change it: a "move … corner" adds a rule for the part's label to
+        # src/styles/changes.css; "call it “…”" puts those words in place of the part's own in its file.
+        said = json.dumps(body.get("messages", []))
+        window = window_step(body)
+        if window:
+            return json.dumps(window)
         # "make me an app" in the person's message: make_app, once (DECISIONS I14); its page is asked for after.
         said = json.dumps(body.get("messages", []))
         if "make me an app" in said.lower() and "Made the app" not in said:
