@@ -576,12 +576,30 @@ pub struct TrialStarted {
 /// clock and a calculator. Answers at once; it goes on in the background, told as `model.trying`, `model.tried`
 /// and `model.trial_stopped`. From then on the model is asked in the words it did best in.
 #[utoipa::path(post, path = "/api/v1/models/{id}/trial", tag = "models", params(("id" = String, Path, description = "The model's name, as the list shows it")), responses((status = 202, body = TrialStarted), (status = 422, body = Problem)))]
-async fn model_trial(State(app): State<App>, Path(id): Path<String>) -> Result<(StatusCode, Json<TrialStarted>)> {
+async fn model_trial(State(app): State<App>, Path(id): Path<String>, body: Option<Json<TrialAt>>) -> Result<(StatusCode, Json<TrialStarted>)> {
     if crate::providers::split(&id).is_some() {
         return Err(Error::Invalid("Only a model on this computer is tried.".into()));
     }
+    // Debug builds only: a model another program serves on this computer, at its own address (`at`).
+    #[cfg(debug_assertions)]
+    if let Some(at) = body.and_then(|b| b.0.at) {
+        let local = url::Url::parse(&at).ok().is_some_and(|u| matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")));
+        if !local {
+            return Err(Error::Invalid("A trial is run only against a server on this computer.".into()));
+        }
+        return Ok((StatusCode::ACCEPTED, Json(TrialStarted { started: app.chat.start_trial_at(&id, Some(at.trim_end_matches('/').to_string()), false) })));
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = body;
     app.engine.model_settings(&id)?;
     Ok((StatusCode::ACCEPTED, Json(TrialStarted { started: app.chat.start_trial(&id, false) })))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct TrialAt {
+    /// Debug builds only: the address of a llama.cpp server another program runs on this computer.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    at: Option<String>,
 }
 
 /// Stops a model's trial. Nothing it found so far is kept.

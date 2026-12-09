@@ -6,6 +6,10 @@ a second tool is needed: "two tools in a row"). The trial is the one the window 
 
     python3 -I core/dev/wording-trial.py            (TRIAL_MODELS=Qwen3-4B-Q4_K_M,... to choose)
 
+A model another program serves on this computer with llama.cpp's server (a debug build of Demido only):
+    TRIAL_AT=http://127.0.0.1:8080 TRIAL_MODELS=<its alias> python3 -I core/dev/wording-trial.py
+Nothing is kept for it in Demido; the scores are read from Demido's log.
+
 Runs on a scratch data folder that shares the real runtime and models, read only. Uses the graphics card for a
 minute or two a model. Nothing leaves the computer: the tools are a clock and a calculator, and nothing is searched."""
 import json, os, shutil, subprocess, sys, tempfile, time, urllib.request
@@ -17,9 +21,14 @@ PORT = 7398
 MODELS = os.environ.get("TRIAL_MODELS", "Qwen3-0.6B-Q8_0,granite-3.3-2b-instruct-Q4_K_M,Qwen3-1.7B-Q8_0,Qwen3-4B-Q4_K_M").split(",")
 
 
-def api(home, method, path):
+AT = os.environ.get("TRIAL_AT")
+
+
+def api(home, method, path, body=None):
     key = open(os.path.join(home, "key")).read().strip()
-    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/v1{path}", method=method, headers={"Authorization": f"Bearer {key}"})
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"Authorization": f"Bearer {key}", **({"Content-Type": "application/json"} if data else {})}
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/v1{path}", data=data, method=method, headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r:
         body = r.read()
         return json.loads(body) if body else None
@@ -37,18 +46,23 @@ def main():
     try:
         print(f"{'model':34} {'before a tool, of 26':40} {'after a result, of 12':40} chosen")
         for model in MODELS:
-            api(home, "POST", f"/models/{model}/trial")
+            api(home, "POST", f"/models/{model}/trial", {"at": AT} if AT else None)
             while model in (api(home, "GET", "/models/trials") or []):
                 time.sleep(2)
-            m = next((x for x in api(home, "GET", "/models")["models"] if x["id"] == model), None)
-            t = m and m.get("tried")
+            if AT:
+                told = [e for e in api(home, "GET", "/events?after=0&limit=1000") if e["kind"] == "model.tried" and e.get("subject") == model]
+                t = told[-1]["data"] if told else None
+            else:
+                m = next((x for x in api(home, "GET", "/models")["models"] if x["id"] == model), None)
+                t = m and m.get("tried")
             if not t:
                 print(f"{model:34} (not tried: see the server's log)")
                 continue
             asks = "  ".join(f"{k} {v[0]}" for k, v in t["asks"].items())
             nexts = "  ".join(f"{k} {v[0]}" for k, v in t["asks_next"].items())
             print(f"{model:34} {asks:40} {nexts:40} {t['ask']}/{t['ask_next']}  ({t['took_ms'] // 1000} s)", flush=True)
-            api(home, "POST", f"/models/{model}/unload")
+            if not AT:
+                api(home, "POST", f"/models/{model}/unload")
     finally:
         server.terminate()
         server.wait()

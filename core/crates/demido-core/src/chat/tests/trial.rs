@@ -32,7 +32,13 @@ async fn a_model_is_tried_in_every_wording_and_asked_in_the_best_from_then_on() 
                 // In the first wording it asks for the same tool again, as small models do: a turn stops there, so it
                 // counts as no more tools; in the third, plainly none.
                 let again = json!({ "tool": c.needs[0], "args": first_args(c) }).to_string();
-                d.push_back(if right { decided(c.needs.get(1).copied().unwrap_or("none")) } else if i == 0 { again } else { decided("none") });
+                d.push_back(if right {
+                    decided(c.needs.get(1).copied().unwrap_or("none"))
+                } else if i == 0 {
+                    again
+                } else {
+                    decided("none")
+                });
             }
         }
     }

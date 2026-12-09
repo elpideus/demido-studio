@@ -83,6 +83,12 @@ pub(super) fn first_args(c: &Case) -> Map<String, Value> {
     args
 }
 
+/// The model a trial asks, and where: on this computer through Demido's runtime, or at a server another program runs.
+struct TrialModel<'a> {
+    model: &'a str,
+    at: Option<&'a str>,
+}
+
 /// How the trial is going, for the window.
 pub struct Progress {
     pub done: u32,
@@ -106,7 +112,16 @@ impl Chat {
 
     /// The tool a model decides on, and what it gives the tool, asked as a real turn asks: `none` when no tool. A
     /// reply that cannot be used gets one more try, told what is wrong, held to the tool it meant, as in a turn.
-    async fn trial_decide(&self, model: &str, request: &str, steps: &[Step], words: &Words, offered: &[&Tool], stop: &AtomicBool) -> std::result::Result<(String, Map<String, Value>), String> {
+    async fn trial_decide(
+        &self,
+        model: &TrialModel<'_>,
+        request: &str,
+        steps: &[Step],
+        words: &Words,
+        offered: &[&Tool],
+        stop: &AtomicBool,
+    ) -> std::result::Result<(String, Map<String, Value>), String> {
+        let (at, model) = (model.at, model.model);
         let told = format!("Today's date: {}.\n\n{}", (self.clock)(now_ms()).day, super::INSTRUCTIONS);
         let mut messages = vec![json!({ "role": "system", "content": told })];
         messages.extend(request_messages(request, steps, &End::Decide(&tools::listed(offered)), words));
@@ -124,7 +139,7 @@ impl Chat {
             })
         };
         let read = |reply: &str| tools::read(reply, offered).or_else(|problem| tools::cut_off(reply, offered).ok_or(problem));
-        let reply = self.engine.answer(model, ask(&messages, tools::shape(offered), 200), stop, &mut |_| {}).await.map_err(|e| e.to_string())?.content;
+        let reply = self.trial_answer(at, model, ask(&messages, tools::shape(offered), 200), stop).await?;
         tracing::trace!(target: "trial", "reply: {reply}");
         let asked = match read(&reply) {
             Ok(asked) => asked,
@@ -134,7 +149,7 @@ impl Chat {
                 messages.push(json!({ "role": "assistant", "content": if reply.trim().is_empty() { "(nothing)" } else { reply.trim() } }));
                 messages.push(json!({ "role": "user", "content": format!("That cannot be used: {problem}. Reply again with one JSON object.") }));
                 let shape = meant.map_or_else(|| tools::shape(offered), tools::shape_of);
-                let again = self.engine.answer(model, ask(&messages, shape, 300), stop, &mut |_| {}).await.map_err(|e| e.to_string())?.content;
+                let again = self.trial_answer(at, model, ask(&messages, shape, 300), stop).await?;
                 tracing::trace!(target: "trial", "again: {again}");
                 read(&again)?
             }
@@ -145,14 +160,33 @@ impl Chat {
         })
     }
 
+    /// One answer for the trial: from the model on this computer, or (debug builds) from a server at `at`.
+    async fn trial_answer(&self, at: Option<&str>, model: &str, body: Value, stop: &AtomicBool) -> std::result::Result<String, String> {
+        #[cfg(debug_assertions)]
+        if let Some(at) = at {
+            return self.engine.answer_at(at, body, stop).await.map(|a| a.content).map_err(|e| e.to_string());
+        }
+        let _ = at;
+        self.engine.answer(model, body, stop, &mut |_| {}).await.map(|a| a.content).map_err(|e| e.to_string())
+    }
+
     /// Tries a model on its use of tools in every wording, keeps what it found, and asks it in the best wording from
     /// then on. `give_way`: stop as soon as anyone else asks the model for an answer (a trial Demido started by
     /// itself). `progress` is told after each decision.
-    pub async fn try_tools(&self, model: &str, give_way: bool, stop: &AtomicBool, mut progress: impl FnMut(Progress)) -> std::result::Result<Tried, Stopped> {
+    pub async fn try_tools(&self, model: &str, give_way: bool, stop: &AtomicBool, progress: impl FnMut(Progress)) -> std::result::Result<Tried, Stopped> {
+        self.try_tools_at(model, None, give_way, stop, progress).await
+    }
+
+    /// The same, of a model a llama.cpp server another program runs on this computer serves at `at` (debug builds
+    /// only): what it found is told, and kept nowhere.
+    pub async fn try_tools_at(&self, model: &str, at: Option<&str>, give_way: bool, stop: &AtomicBool, mut progress: impl FnMut(Progress)) -> std::result::Result<Tried, Stopped> {
+        let asked = TrialModel { model, at };
         if crate::providers::split(model).is_some() {
             return Err(Stopped::Failed("Only a model on this computer is tried: a provider's model is asked as every model is.".into()));
         }
-        self.engine.load(model).await.map_err(|e| Stopped::Failed(e.to_string()))?;
+        if at.is_none() {
+            self.engine.load(model).await.map_err(|e| Stopped::Failed(e.to_string()))?;
+        }
         let started = Instant::now();
         let offered = Self::trial_tools();
         // As many that need one tool as need two, so that neither stopping nor going on is favoured.
@@ -174,7 +208,7 @@ impl Chat {
                 }
                 let words = Words::request_in(c.request, Wording { ask, ..Wording::default() });
                 let wanted = c.needs.first().copied().unwrap_or("none");
-                let got = self.trial_decide(model, c.request, &[], &words, &offered, stop).await.map(|(t, _)| t);
+                let got = self.trial_decide(&asked, c.request, &[], &words, &offered, stop).await.map(|(t, _)| t);
                 tracing::debug!(target: "trial", "{model} ask={} {:?}: wanted {wanted}, got {got:?}", ask.key(), c.request);
                 if got.is_ok_and(|t| t == wanted) {
                     right += 1;
@@ -200,7 +234,7 @@ impl Chat {
                 // The same tool asked for again with the same arguments is going round, and a turn stops there with
                 // what the tool gave: so it counts as no more tools.
                 let got = self
-                    .trial_decide(model, c.request, std::slice::from_ref(&step), &words, &offered, stop)
+                    .trial_decide(&asked, c.request, std::slice::from_ref(&step), &words, &offered, stop)
                     .await
                     .map(|(t, args)| if t == step.tool && Value::Object(args) == step.args { "none".to_string() } else { t });
                 tracing::debug!(target: "trial", "{model} next={} {:?} after {}: wanted {wanted}, got {got:?}", ask_next.key(), c.request, step.result.lines().next().unwrap_or_default());
@@ -227,13 +261,20 @@ impl Chat {
             took_ms: started.elapsed().as_millis() as u64,
             runtime: self.engine.runtime_name(),
         };
-        self.engine.keep_tried(model, tried.clone()).map_err(|e| Stopped::Failed(e.to_string()))?;
+        if at.is_none() {
+            self.engine.keep_tried(model, tried.clone()).map_err(|e| Stopped::Failed(e.to_string()))?;
+        }
         Ok(tried)
     }
 
     /// Starts a trial of a model in the background, told as it goes (`model.trying`) and when it ends (`model.tried`,
     /// kept; `model.trial_stopped`, told). False when one runs already.
     pub fn start_trial(self: &std::sync::Arc<Self>, model: &str, give_way: bool) -> bool {
+        self.start_trial_at(model, None, give_way)
+    }
+
+    /// The same, at a server on this computer (debug builds; `try_tools_at`).
+    pub fn start_trial_at(self: &std::sync::Arc<Self>, model: &str, at: Option<String>, give_way: bool) -> bool {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         {
             let mut running = self.trials.lock().unwrap_or_else(|e| e.into_inner());
@@ -247,7 +288,7 @@ impl Chat {
             let events = me.events.clone();
             let mut last = Instant::now();
             let said = me
-                .try_tools(&model, give_way, &stop, |p| {
+                .try_tools_at(&model, at.as_deref(), give_way, &stop, |p| {
                     // Told now and then, not after every decision.
                     if p.done == p.of || last.elapsed().as_millis() > 700 {
                         last = Instant::now();
@@ -258,7 +299,7 @@ impl Chat {
             me.trials.lock().unwrap_or_else(|e| e.into_inner()).remove(&model);
             match said {
                 Ok(t) => {
-                    let _ = me.events.append("model.tried", Some(&model), json!({ "ask": t.ask, "ask_next": t.ask_next, "asks": t.asks, "asks_next": t.asks_next, "took_ms": t.took_ms }));
+                    let _ = me.events.append("model.tried", Some(&model), json!({ "ask": t.ask, "ask_next": t.ask_next, "asks": t.asks, "asks_next": t.asks_next, "took_ms": t.took_ms, "at": at }));
                 }
                 Err(Stopped::GaveWay) => me.events.tell("model.trial_stopped", Some(&model), json!({ "why": "gave way" })),
                 Err(Stopped::Failed(why)) => {

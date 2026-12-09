@@ -320,6 +320,13 @@ impl Engine {
         Ok(())
     }
 
+    /// An answer from a llama.cpp server another program runs on this computer, at `base` (debug builds: for a trial
+    /// of a model Demido does not run itself, `core/dev/wording-trial.py`).
+    #[cfg(debug_assertions)]
+    pub async fn answer_at(&self, base: &str, body: Value, stop: &std::sync::atomic::AtomicBool) -> Result<Answer> {
+        router::stream_answer(base, "", body, stop, &mut |_| {}).await
+    }
+
     /// How many answers a model is writing now.
     pub async fn answering(&self, id: &str) -> u32 {
         self.live.lock().await.as_ref().and_then(|l| l.answering.get(id).copied()).unwrap_or(0) as u32
