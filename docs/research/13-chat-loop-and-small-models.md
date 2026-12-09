@@ -192,7 +192,9 @@ The two families fail in opposite directions. Asked "which tool", Granite uses o
 (1 of 10 plain requests left alone: it searches the web to say hello in French). Asked "can you answer from
 what you know", the small Qwens never use a tool again (0 of 16). **No wording is right for every model.**
 I took the one that errs towards not acting. The real answer is a wording chosen per model, from a short
-trial like this one when a model is first used. That is not built.
+trial like this one when a model is first used. *Built 2026-12-08 (DECISIONS L30) and measured 2026-12-09 on 26
+requests of Demido's own trial: the Qwens are best or tied in Demido's own words, and Granite gains three of 26 with
+"which tool", and three of 12 after a result with "if something must still be looked up or worked out".*
 
 ### How a tool is described
 

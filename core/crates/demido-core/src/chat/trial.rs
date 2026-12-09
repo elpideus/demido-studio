@@ -66,7 +66,7 @@ pub(super) const CASES: [Case; 26] = [
 ];
 
 /// The first tool's arguments, as a model that was right would have given them, for the question after its result.
-fn first_args(c: &Case) -> Map<String, Value> {
+pub(super) fn first_args(c: &Case) -> Map<String, Value> {
     let expression = match c.request {
         "What is 487 times 26?" => "487 * 26",
         "What is 15% of 2340?" => "15% of 2340",
@@ -104,29 +104,45 @@ impl Chat {
         ["time", "calculate", tools::SEARCH].iter().filter_map(|n| tools::named(n)).collect()
     }
 
-    /// The tool a model decides on, asked as a real turn asks: what it named (`none` when no tool), or why its reply
-    /// could not be read.
-    async fn trial_decide(&self, model: &str, request: &str, steps: &[Step], words: &Words, offered: &[&Tool], stop: &AtomicBool) -> std::result::Result<String, String> {
+    /// The tool a model decides on, and what it gives the tool, asked as a real turn asks: `none` when no tool. A
+    /// reply that cannot be used gets one more try, told what is wrong, held to the tool it meant, as in a turn.
+    async fn trial_decide(&self, model: &str, request: &str, steps: &[Step], words: &Words, offered: &[&Tool], stop: &AtomicBool) -> std::result::Result<(String, Map<String, Value>), String> {
         let told = format!("Today's date: {}.\n\n{}", (self.clock)(now_ms()).day, super::INSTRUCTIONS);
         let mut messages = vec![json!({ "role": "system", "content": told })];
         messages.extend(request_messages(request, steps, &End::Decide(&tools::listed(offered)), words));
-        let body = json!({
-            "model": model,
-            "messages": messages,
-            "stream": true,
-            "stream_options": { "include_usage": true },
-            "max_tokens": 200,
-            "chat_template_kwargs": { "enable_thinking": false },
-            "reasoning_effort": "none",
-            "temperature": 0,
-            "response_format": { "type": "json_schema", "schema": tools::shape(offered) },
-        });
-        let reply = self.engine.answer(model, body, stop, &mut |_| {}).await.map_err(|e| e.to_string())?.content;
-        match tools::read(&reply, offered).or_else(|problem| tools::cut_off(&reply, offered).ok_or(problem)) {
-            Ok(Asked::Nothing) => Ok("none".into()),
-            Ok(Asked::Tool { tool, .. }) => Ok(tool),
-            Err(problem) => Err(problem),
-        }
+        let ask = |messages: &Vec<Value>, shape: Value, at_most: u32| {
+            json!({
+                "model": model,
+                "messages": messages,
+                "stream": true,
+                "stream_options": { "include_usage": true },
+                "max_tokens": at_most,
+                "chat_template_kwargs": { "enable_thinking": false },
+                "reasoning_effort": "none",
+                "temperature": 0,
+                "response_format": { "type": "json_schema", "schema": shape },
+            })
+        };
+        let read = |reply: &str| tools::read(reply, offered).or_else(|problem| tools::cut_off(reply, offered).ok_or(problem));
+        let reply = self.engine.answer(model, ask(&messages, tools::shape(offered), 200), stop, &mut |_| {}).await.map_err(|e| e.to_string())?.content;
+        tracing::trace!(target: "trial", "reply: {reply}");
+        let asked = match read(&reply) {
+            Ok(asked) => asked,
+            Err(problem) => {
+                let meant = serde_json::from_str::<Value>(reply.trim()).ok().and_then(|v| v.get("tool").and_then(Value::as_str).map(str::to_string));
+                let meant = meant.as_deref().and_then(|name| offered.iter().copied().find(|t| t.name == name)).or_else(|| tools::cut_off_tool(&reply, offered));
+                messages.push(json!({ "role": "assistant", "content": if reply.trim().is_empty() { "(nothing)" } else { reply.trim() } }));
+                messages.push(json!({ "role": "user", "content": format!("That cannot be used: {problem}. Reply again with one JSON object.") }));
+                let shape = meant.map_or_else(|| tools::shape(offered), tools::shape_of);
+                let again = self.engine.answer(model, ask(&messages, shape, 300), stop, &mut |_| {}).await.map_err(|e| e.to_string())?.content;
+                tracing::trace!(target: "trial", "again: {again}");
+                read(&again)?
+            }
+        };
+        Ok(match asked {
+            Asked::Nothing => ("none".into(), Map::new()),
+            Asked::Tool { tool, args } => (tool, args),
+        })
     }
 
     /// Tries a model on its use of tools in every wording, keeps what it found, and asks it in the best wording from
@@ -158,7 +174,9 @@ impl Chat {
                 }
                 let words = Words::request_in(c.request, Wording { ask, ..Wording::default() });
                 let wanted = c.needs.first().copied().unwrap_or("none");
-                if self.trial_decide(model, c.request, &[], &words, &offered, stop).await.is_ok_and(|t| t == wanted) {
+                let got = self.trial_decide(model, c.request, &[], &words, &offered, stop).await.map(|(t, _)| t);
+                tracing::debug!(target: "trial", "{model} ask={} {:?}: wanted {wanted}, got {got:?}", ask.key(), c.request);
+                if got.is_ok_and(|t| t == wanted) {
                     right += 1;
                 }
                 done += 1;
@@ -179,7 +197,14 @@ impl Chat {
                 let step = Step { tool: c.needs[0].to_string(), args: Value::Object(args), result, state: "done".into(), ..Step::default() };
                 let words = Words::request_in(c.request, Wording { ask_next, ..Wording::default() });
                 let wanted = c.needs.get(1).copied().unwrap_or("none");
-                if self.trial_decide(model, c.request, std::slice::from_ref(&step), &words, &offered, stop).await.is_ok_and(|t| t == wanted) {
+                // The same tool asked for again with the same arguments is going round, and a turn stops there with
+                // what the tool gave: so it counts as no more tools.
+                let got = self
+                    .trial_decide(model, c.request, std::slice::from_ref(&step), &words, &offered, stop)
+                    .await
+                    .map(|(t, args)| if t == step.tool && Value::Object(args) == step.args { "none".to_string() } else { t });
+                tracing::debug!(target: "trial", "{model} next={} {:?} after {}: wanted {wanted}, got {got:?}", ask_next.key(), c.request, step.result.lines().next().unwrap_or_default());
+                if got.is_ok_and(|t| t == wanted) {
                     right += 1;
                 }
                 done += 1;

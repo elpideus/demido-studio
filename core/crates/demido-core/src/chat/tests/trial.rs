@@ -1,7 +1,7 @@
 //! A model tried on its use of tools, and asked in the words it did best in from then on (DECISIONS L30).
 
 use super::*;
-use crate::chat::trial::CASES;
+use crate::chat::trial::{CASES, first_args};
 
 /// A decision as the stand-in "model" gives it: the tool, with what it must be given.
 fn decided(tool: &str) -> String {
@@ -27,9 +27,12 @@ async fn a_model_is_tried_in_every_wording_and_asked_in_the_best_from_then_on() 
                 d.push_back(decided(if right { c.needs.first().copied().unwrap_or("none") } else { "none" }));
             }
         }
-        for right in [false, true, false] {
+        for (i, right) in [false, true, false].into_iter().enumerate() {
             for c in singles.iter().chain(chains.iter()) {
-                d.push_back(decided(if right { c.needs.get(1).copied().unwrap_or("none") } else { "none" }));
+                // In the first wording it asks for the same tool again, as small models do: a turn stops there, so it
+                // counts as no more tools; in the third, plainly none.
+                let again = json!({ "tool": c.needs[0], "args": first_args(c) }).to_string();
+                d.push_back(if right { decided(c.needs.get(1).copied().unwrap_or("none")) } else if i == 0 { again } else { decided("none") });
             }
         }
     }
@@ -40,7 +43,7 @@ async fn a_model_is_tried_in_every_wording_and_asked_in_the_best_from_then_on() 
     assert_eq!((tried.ask.as_str(), tried.ask_next.as_str()), ("which", "still"));
     assert_eq!(tried.asks["whether"], (10, 26), "right only where no tool is needed");
     assert_eq!(tried.asks["which"], (26, 26));
-    assert_eq!((tried.asks_next["whether"], tried.asks_next["still"]), ((6, 12), (12, 12)));
+    assert_eq!((tried.asks_next["whether"], tried.asks_next["still"], tried.asks_next["before"]), ((6, 12), (12, 12), (6, 12)), "the same call again is a stop");
     // Kept with the model, and shown in its list.
     let listed = w.engine.list().await.unwrap().models.into_iter().find(|m| m.id == "small").unwrap();
     assert_eq!(listed.tried.as_ref().map(|t| t.ask.as_str()), Some("which"));
