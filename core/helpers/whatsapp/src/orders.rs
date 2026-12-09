@@ -9,9 +9,9 @@ use whatsapp_rust::download::{DownloadLimits, DownloadParams, Downloadable, Medi
 use whatsapp_rust::media::{AudioOptions, DocumentOptions, ImageOptions, VideoOptions};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::protobuf::{Enumeration as _, MessageField};
-use whatsapp_rust::{MessageId, MessageRef, NewsletterMessageRef, ServerMessageId};
 use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore_binary::JidExt as _;
+use whatsapp_rust::{MessageId, MessageRef, NewsletterMessageRef, ServerMessageId};
 
 use crate::describe::{describe, unb64, unraw};
 use crate::say;

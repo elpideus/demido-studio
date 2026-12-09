@@ -1,6 +1,7 @@
 # demido-whatsapp: WhatsApp as a linked device, for Demido's core (DECISIONS G20, research note 37).
-# A workspace of its own: whatsapp-rust's store links an SQLite (libsqlite3-sys 0.37) that cannot sit beside the
-# core's (rusqlite 0.43) in one program.
+# A workspace of its own: whatsapp-rust's store links an SQLite of its own (libsqlite3-sys, which once could not sit
+# beside the core's in one program; both are on 0.40 since 2026-12-09), and an unofficial protocol stays out of the
+# core's process (G20).
 [package]
 name = "demido-whatsapp"
 version = "0.1.0"
@@ -13,10 +14,12 @@ publish = false
 
 [dependencies]
 # whatsapp-rust 0.8, MIT, raised on 2026-12-09 (first read from crates.io on 2026-11-26, 0.7.0): a Rust port of whatsmeow. Its defaults: the SQLite
-# store, Tokio's WebSocket, ureq for media, Tokio itself; not its `simd`, which needs a nightly compiler.
+# store with its own SQLite built in (`sqlite-storage-bundled`, a feature of its own since 0.8: without it Windows has
+# no SQLite to link), Tokio's WebSocket, ureq for media, Tokio itself; not `signal`, Tokio's handling of the system's
+# signals, which the helper does not use.
 # `voip-mlow`: calls, with WhatsApp's own codec in pure Rust (16 kHz PCM in and out; research note 40, G42). It
 # brings webrtc-rs's DTLS, SCTP and data channels (0.12 and 0.17, MIT/Apache-2.0) for WhatsApp's relay.
-whatsapp-rust = { version = "0.8", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "voip-mlow"] }
+whatsapp-rust = { version = "0.8", default-features = false, features = ["sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "voip-mlow"] }
 # The audio of a call, frame by frame, as the library takes and gives it: async-channel 2, MIT OR Apache-2.0.
 async-channel = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time"] }
