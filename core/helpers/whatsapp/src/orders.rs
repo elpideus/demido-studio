@@ -5,9 +5,11 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use whatsapp_rust::download::{DownloadParams, Downloadable, MediaType};
+use whatsapp_rust::download::{DownloadLimits, DownloadParams, Downloadable, MediaType};
 use whatsapp_rust::media::{AudioOptions, DocumentOptions, ImageOptions, VideoOptions};
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::protobuf::{Enumeration as _, MessageField};
+use whatsapp_rust::{MessageId, MessageRef, NewsletterMessageRef, ServerMessageId};
 use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore_binary::JidExt as _;
 
@@ -27,16 +29,25 @@ fn text(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_string()
 }
 
-/// The key of a message, as WhatsApp names one: its chat, whether it is the person's, its id, and in a group
-/// who wrote it.
-fn key(v: &Value) -> wa::MessageKey {
-    let chat = text(v, "chat");
-    let group = chat.ends_with("@g.us");
-    wa::MessageKey {
-        remote_jid: Some(chat),
-        from_me: Some(v["mine"].as_bool().unwrap_or(false)),
-        id: Some(text(v, "id")),
-        participant: if group && !v["mine"].as_bool().unwrap_or(false) { v["from_id"].as_str().map(str::to_string) } else { None },
+/// A message as WhatsApp addresses one: its chat, its id, whether it is the person's, and who wrote it (which a
+/// group's or a status's message needs; a direct chat's does not).
+struct Addressed {
+    chat: Jid,
+    id: MessageId,
+    by: Option<Jid>,
+    mine: bool,
+}
+
+impl Addressed {
+    /// The message an order names; `mine` when the order does not say (an edit or a deletion is of the person's own).
+    fn of(v: &Value, mine: bool) -> Result<Self, String> {
+        let mine = v["mine"].as_bool().unwrap_or(mine);
+        let by = if mine { None } else { v["from_id"].as_str().filter(|s| !s.is_empty()).and_then(|s| s.parse::<Jid>().ok()) };
+        Ok(Self { chat: jid(v, "chat")?, id: MessageId::new(text(v, "id")).map_err(|e| e.to_string())?, by, mine })
+    }
+
+    fn at(&self) -> Result<MessageRef<'_>, String> {
+        MessageRef::new(&self.chat, self.id.clone(), self.by.as_ref(), self.mine).map_err(|e| e.to_string())
     }
 }
 
@@ -67,13 +78,13 @@ async fn send(client: &Client, v: &Value) -> Result<Value, String> {
         let base = old.get_base_message();
         if let Some(st) = base.sticker_message.as_option() {
             let mut st = st.clone();
-            st.context_info = quote.clone().map(|c| buffa::MessageField::some(*c)).unwrap_or_default();
-            m.sticker_message = buffa::MessageField::some(st);
+            st.context_info = quote.clone().map(|c| MessageField::some(*c)).unwrap_or_default();
+            m.sticker_message = MessageField::some(st);
         } else if let Some(vid) = base.video_message.as_option() {
             let mut vid = vid.clone();
             vid.caption = (!words.is_empty()).then(|| words.clone());
-            vid.context_info = quote.clone().map(|c| buffa::MessageField::some(*c)).unwrap_or_default();
-            m.video_message = buffa::MessageField::some(vid);
+            vid.context_info = quote.clone().map(|c| MessageField::some(*c)).unwrap_or_default();
+            m.video_message = MessageField::some(vid);
         } else {
             return Err("only a sticker or a GIF is sent again this way".into());
         }
@@ -102,51 +113,48 @@ async fn send(client: &Client, v: &Value) -> Result<Value, String> {
                 let upload = client.upload(data, media_type, UploadOptions::default()).await.map_err(|e| format!("it could not be uploaded ({e})"))?;
                 let mut m = match kind {
                     // A sticker made in the window: a WebP of 512 by 512.
-                    "sticker" => wa::Message {
-                        sticker_message: buffa::MessageField::some(wa::message::StickerMessage {
-                            url: Some(upload.url),
-                            direct_path: Some(upload.direct_path),
-                            media_key: Some(upload.media_key.to_vec()),
-                            file_sha256: Some(upload.file_sha256.to_vec()),
-                            file_enc_sha256: Some(upload.file_enc_sha256.to_vec()),
-                            file_length: Some(upload.file_length),
-                            media_key_timestamp: Some(upload.media_key_timestamp),
-                            mimetype: Some("image/webp".into()),
-                            width: Some(512),
-                            height: Some(512),
-                            is_animated: Some(false),
-                            context_info: quote.clone().map(|c| buffa::MessageField::some(*c)).unwrap_or_default(),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                    "image" => whatsapp_rust::media::image_message(upload, ImageOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, context_info: quote.clone() }),
-                    "video" | "gif" => whatsapp_rust::media::video_message(
-                        upload,
-                        VideoOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, duration_seconds: seconds, gif_playback: Some(kind == "gif"), context_info: quote.clone() },
-                    ),
-                    "voice" | "audio" => whatsapp_rust::media::audio_message(
-                        upload,
-                        AudioOptions {
-                            mimetype: mime,
-                            duration_seconds: seconds,
-                            ptt: Some(kind == "voice"),
-                            waveform: f.get("waveform").and_then(Value::as_str).and_then(unb64),
-                            context_info: quote.clone(),
-                        },
-                    ),
-                    _ => whatsapp_rust::media::document_message(
-                        upload,
-                        DocumentOptions {
-                            mimetype: mime,
-                            file_name: f.get("name").and_then(Value::as_str).map(str::to_string),
-                            title: f.get("name").and_then(Value::as_str).map(str::to_string),
-                            caption,
-                            page_count: None,
-                            jpeg_thumbnail: thumb,
-                            context_info: quote.clone(),
-                        },
-                    ),
+                    "sticker" => {
+                        let mut st = wa::message::StickerMessage::default();
+                        st.url = Some(upload.url);
+                        st.direct_path = Some(upload.direct_path);
+                        st.media_key = Some(upload.media_key.to_vec());
+                        st.file_sha256 = Some(upload.file_sha256.to_vec());
+                        st.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
+                        st.file_length = Some(upload.file_length);
+                        st.media_key_timestamp = Some(upload.media_key_timestamp);
+                        st.mimetype = Some("image/webp".into());
+                        st.width = Some(512);
+                        st.height = Some(512);
+                        st.is_animated = Some(false);
+                        st.context_info = quote.clone().map(|c| MessageField::some(*c)).unwrap_or_default();
+                        let mut m = wa::Message::default();
+                        m.sticker_message = MessageField::some(st);
+                        m
+                    }
+                    "image" => {
+                        let mut o = ImageOptions::default();
+                        (o.caption, o.mimetype, o.jpeg_thumbnail, o.context_info) = (caption, mime, thumb, quote.clone());
+                        whatsapp_rust::media::image_message(upload, o)
+                    }
+                    "video" | "gif" => {
+                        let mut o = VideoOptions::default();
+                        (o.caption, o.mimetype, o.jpeg_thumbnail, o.duration_seconds) = (caption, mime, thumb, seconds);
+                        (o.gif_playback, o.context_info) = (Some(kind == "gif"), quote.clone());
+                        whatsapp_rust::media::video_message(upload, o)
+                    }
+                    "voice" | "audio" => {
+                        let mut o = AudioOptions::default();
+                        (o.mimetype, o.duration_seconds, o.ptt) = (mime, seconds, Some(kind == "voice"));
+                        (o.waveform, o.context_info) = (f.get("waveform").and_then(Value::as_str).and_then(unb64), quote.clone());
+                        whatsapp_rust::media::audio_message(upload, o)
+                    }
+                    _ => {
+                        let name = f.get("name").and_then(Value::as_str).map(str::to_string);
+                        let mut o = DocumentOptions::default();
+                        (o.mimetype, o.file_name, o.title, o.caption) = (mime, name.clone(), name, caption);
+                        (o.jpeg_thumbnail, o.context_info) = (thumb, quote.clone());
+                        whatsapp_rust::media::document_message(upload, o)
+                    }
                 };
                 if let Some(i) = m.image_message.as_option_mut() {
                     i.width = f.get("width").and_then(Value::as_u64).map(|w| w as u32);
@@ -169,22 +177,38 @@ async fn send(client: &Client, v: &Value) -> Result<Value, String> {
     Ok(json!({ "line": line }))
 }
 
+/// What fetching a message's file takes: where it is on WhatsApp's servers, its key and hashes, its size and kind.
+struct Media<'a> {
+    path: Option<String>,
+    key: Option<&'a [u8]>,
+    sha: Option<&'a [u8]>,
+    enc: Option<&'a [u8]>,
+    length: u64,
+    kind: MediaType,
+}
+
+macro_rules! media_of {
+    ($x:expr, $kind:expr) => {
+        Media { path: $x.direct_path.clone(), key: $x.media_key.as_deref(), sha: $x.file_sha256.as_deref(), enc: $x.file_enc_sha256.as_deref(), length: $x.file_length.unwrap_or(0), kind: $kind }
+    };
+}
+
 /// The file of a message, written where the core says. Media older than WhatsApp keeps is asked of the phone
 /// again (a re-upload), as WhatsApp's own apps do.
 async fn download(client: &Client, v: &Value) -> Result<Value, String> {
     let message = unraw(v["raw"].as_str().unwrap_or_default()).ok_or("the message could not be read")?;
     let path = text(v, "path");
     let m = message.get_base_message();
-    let (params, media_key, item): (_, _, &dyn Downloadable) = if let Some(x) = m.image_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Image), x.media_key.clone(), x)
+    let (media, item): (Media<'_>, &dyn Downloadable) = if let Some(x) = m.image_message.as_option() {
+        (media_of!(x, MediaType::Image), x)
     } else if let Some(x) = m.video_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Video), x.media_key.clone(), x)
+        (media_of!(x, MediaType::Video), x)
     } else if let Some(x) = m.audio_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Audio), x.media_key.clone(), x)
+        (media_of!(x, MediaType::Audio), x)
     } else if let Some(x) = m.document_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Document), x.media_key.clone(), x)
+        (media_of!(x, MediaType::Document), x)
     } else if let Some(x) = m.sticker_message.as_option() {
-        (params_of(x.direct_path.clone(), &x.media_key, &x.file_sha256, &x.file_enc_sha256, x.file_length, MediaType::Sticker), x.media_key.clone(), x)
+        (media_of!(x, MediaType::Sticker), x)
     } else {
         return Err("this message carries no file".into());
     };
@@ -193,46 +217,46 @@ async fn download(client: &Client, v: &Value) -> Result<Value, String> {
     }
     // Decrypted into its place as it downloads: the core serves it as it comes.
     let open = || std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path).map_err(|e| format!("it could not be kept ({e})"));
+    let size = |f: std::fs::File| f.metadata().map(|m| m.len()).unwrap_or(0);
     // A channel's files are not encrypted: fetched as they are, from where WhatsApp says (G38).
-    if media_key.is_none() {
-        let f = client.download_to_writer(item, open()?).await.map_err(|e| format!("it could not be fetched ({e})"))?;
-        return Ok(json!({ "size": f.metadata().map(|m| m.len()).unwrap_or(0) }));
-    }
-    let mut params = params.ok_or("WhatsApp gave no way to fetch this file")?;
-    let size = match client.download_from_params_to_writer(&params, open()?).await {
-        Ok(f) => f.metadata().map(|m| m.len()).unwrap_or(0),
-        Err(first) => {
-            // Gone from WhatsApp's servers: the phone is asked to put it back, and it is fetched again.
-            let chat = jid(v, "chat")?;
-            let sender = if v["from_id"].as_str().is_some_and(|s| !s.is_empty()) && text(v, "chat").ends_with("@g.us") { jid(v, "from_id").ok() } else { None };
-            let key = media_key.ok_or(format!("it could not be fetched ({first})"))?;
-            let id = text(v, "id");
-            let req = whatsapp_rust::MediaReuploadRequest { msg_id: &id, chat_jid: &chat, media_key: &key, is_from_me: v["mine"].as_bool().unwrap_or(false), participant: sender.as_ref() };
-            match client.media_reupload().request(&req).await {
-                Ok(whatsapp_rust::MediaRetryResult::Success { direct_path }) => {
-                    params.direct_path = direct_path;
-                    let f = client.download_from_params_to_writer(&params, open()?).await.map_err(|e| format!("it could not be fetched even after the phone put it back ({e})"))?;
-                    f.metadata().map(|m| m.len()).unwrap_or(0)
-                }
-                Ok(_) => return Err("WhatsApp no longer has this file, and the phone could not put it back (it may have been deleted there).".into()),
-                Err(e) => return Err(format!("it could not be fetched ({first}), and the phone did not put it back ({e})")),
-            }
-        }
+    let Some(key) = media.key else {
+        let f = client.download_to_writer(item, open()?, DownloadLimits::default()).await.map_err(|e| format!("it could not be fetched ({e})"))?;
+        return Ok(json!({ "size": size(f) }));
     };
-    Ok(json!({ "size": size }))
-}
-
-fn params_of(direct_path: Option<String>, key: &Option<Vec<u8>>, sha: &Option<Vec<u8>>, enc: &Option<Vec<u8>>, length: Option<u64>, kind: MediaType) -> Option<DownloadParams> {
-    Some(DownloadParams::encrypted(direct_path?, key.as_ref()?, sha.as_ref()?, enc.as_ref()?, length.unwrap_or(0), kind))
+    let (Some(direct), Some(sha), Some(enc)) = (media.path.clone(), media.sha, media.enc) else {
+        return Err("WhatsApp gave no way to fetch this file".into());
+    };
+    let params = DownloadParams::encrypted(direct, key, sha, enc, media.length, media.kind).map_err(|e| format!("it could not be fetched ({e})"))?;
+    let first = match client.download_to_writer(&params, open()?, DownloadLimits::default()).await {
+        Ok(f) => return Ok(json!({ "size": size(f) })),
+        Err(first) => first,
+    };
+    // Gone from WhatsApp's servers: the phone is asked to put it back, and it is fetched again.
+    let to = Addressed::of(v, false)?;
+    let target = to.at().map_err(|e| format!("it could not be fetched ({first}), nor asked of the phone ({e})"))?;
+    let media_key: &[u8; 32] = key.try_into().map_err(|_| format!("it could not be fetched ({first})"))?;
+    let req = whatsapp_rust::MediaReuploadRequest { target, media_key };
+    match client.media_reupload().request(&req).await {
+        Ok(whatsapp_rust::MediaRetryResult::Success { direct_path, .. }) => {
+            // Put back, the file may be encrypted anew: its own hash is checked, not the old upload's.
+            let again = DownloadParams::reupload(direct_path, key, sha, media.length, media.kind).map_err(|e| format!("it could not be fetched ({e})"))?;
+            let f = client.download_to_writer(&again, open()?, DownloadLimits::default()).await.map_err(|e| format!("it could not be fetched even after the phone put it back ({e})"))?;
+            Ok(json!({ "size": size(f) }))
+        }
+        Ok(_) => Err("WhatsApp no longer has this file, and the phone could not put it back (it may have been deleted there).".into()),
+        Err(e) => Err(format!("it could not be fetched ({first}), and the phone did not put it back ({e})")),
+    }
 }
 
 /// Where someone's (or a group's) picture is, to fetch; none when they have none or show it to nobody.
 async fn picture(client: &Client, v: &Value) -> Result<Value, String> {
     let who = jid(v, "id")?;
-    let preview = v["full"] != true;
-    match client.contacts().get_profile_picture(&who, preview).await {
-        Ok(Some(p)) => Ok(json!({ "url": p.url, "picture": p.id })),
-        Ok(None) => Ok(json!({ "url": null })),
+    let size = if v["full"] == true { whatsapp_rust::ProfilePictureType::Full } else { whatsapp_rust::ProfilePictureType::Preview };
+    let target = if who.is_group() { whatsapp_rust::ProfilePictureTarget::Group(&who) } else { whatsapp_rust::ProfilePictureTarget::Contact(&who) };
+    match client.pictures().lookup(whatsapp_rust::ProfilePictureRequest::new(target, size)).await {
+        Ok(whatsapp_rust::ProfilePictureLookup::Found(p)) => Ok(json!({ "url": p.url, "picture": p.id })),
+        // None, or shown to nobody the person is (unchanged is not asked: no picture id is given).
+        Ok(_) => Ok(json!({ "url": null })),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -247,7 +271,7 @@ async fn info(client: &Client, v: &Value) -> Result<Value, String> {
         return Ok(json!({ "name": c.name, "about": c.description, "followers": c.subscriber_count, "verified": format!("{:?}", c.verification) == "Verified", "role": role }));
     }
     if who.is_group() {
-        let g = client.groups().get_metadata(&who).await.map_err(|e| e.to_string())?;
+        let g = client.groups().fetch_metadata(&who).await.map_err(|e| e.to_string())?;
         let members: Vec<Value> = g
             .participants
             .iter()
@@ -268,21 +292,29 @@ async fn send_poll(client: &Client, to: &Jid, p: &serde_json::Map<String, Value>
         return Err("a poll needs a question and two answers at least".into());
     }
     let count = if p.get("multiple") == Some(&Value::Bool(true)) { 0 } else { 1 };
-    let (sent, secret) = client.polls().create(to.clone(), &question, &options, count).await.map_err(|e| e.to_string())?;
+    let created = client.polls().create(to.clone(), &question, &options, count).await.map_err(|e| e.to_string())?;
     // The poll as it was sent, to be counted later: its question, its answers and its secret.
-    let poll = wa::message::PollCreationMessage {
-        name: Some(question.clone()),
-        options: options.iter().map(|o| wa::message::poll_creation_message::Option { option_name: Some(o.clone()), ..Default::default() }).collect(),
-        selectable_options_count: Some(count),
-        ..Default::default()
-    };
-    let mut message = if count == 1 {
-        wa::Message { poll_creation_message_v3: buffa::MessageField::some(poll), ..Default::default() }
+    let mut poll = wa::message::PollCreationMessage::default();
+    poll.name = Some(question.clone());
+    poll.options = options
+        .iter()
+        .map(|o| {
+            let mut option = wa::message::poll_creation_message::Option::default();
+            option.option_name = Some(o.clone());
+            option
+        })
+        .collect();
+    poll.selectable_options_count = Some(count);
+    let mut message = wa::Message::default();
+    if count == 1 {
+        message.poll_creation_message_v3 = MessageField::some(poll);
     } else {
-        wa::Message { poll_creation_message: buffa::MessageField::some(poll), ..Default::default() }
-    };
-    message.message_context_info = buffa::MessageField::some(wa::MessageContextInfo { message_secret: Some(secret), ..Default::default() });
-    let mut line = json!({ "chat": to.to_string(), "id": sent.message_id.to_string(), "from_id": client.pn().map(|p| p.to_string()).unwrap_or_default(), "from_name": client.push_name(), "mine": true, "at": now_ms(), "state": "sent" });
+        message.poll_creation_message = MessageField::some(poll);
+    }
+    let mut context = wa::MessageContextInfo::default();
+    context.message_secret = Some(created.secret().as_bytes().to_vec());
+    message.message_context_info = MessageField::some(context);
+    let mut line = json!({ "chat": to.to_string(), "id": created.send_result().message_id.to_string(), "from_id": client.pn().map(|p| p.to_string()).unwrap_or_default(), "from_name": client.push_name(), "mine": true, "at": now_ms(), "state": "sent" });
     for (k, val) in describe(&message).as_object().into_iter().flatten() {
         line[k] = val.clone();
     }
@@ -317,11 +349,6 @@ async fn tally(client: &Client, v: &Value) -> Result<Value, String> {
     Ok(json!({ "answers": answers }))
 }
 
-/// A message's sender, as WhatsApp names one in a group's message key: none for the person's own or a direct chat.
-fn participant(v: &Value) -> Option<Jid> {
-    (text(v, "chat").ends_with("@g.us") && v["mine"] != true).then(|| jid(v, "from_id").ok()).flatten()
-}
-
 /// A status for the person's contacts: words on a colour, or a photo or a video with a caption.
 async fn status_post(client: &Client, v: &Value) -> Result<Value, String> {
     let to: Vec<Jid> = v["to"].as_array().into_iter().flatten().filter_map(|j| j.as_str()?.parse().ok()).collect();
@@ -336,24 +363,26 @@ async fn status_post(client: &Client, v: &Value) -> Result<Value, String> {
             let thumb = f.get("thumb").and_then(Value::as_str).and_then(unb64);
             let mime = f.get("mime").and_then(Value::as_str).map(str::to_string);
             if video {
-                let seconds = f.get("seconds").and_then(Value::as_u64).map(|s| s as u32);
-                whatsapp_rust::media::video_message(upload, VideoOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, duration_seconds: seconds, ..Default::default() })
+                let mut o = VideoOptions::default();
+                (o.caption, o.mimetype, o.jpeg_thumbnail) = (caption, mime, thumb);
+                o.duration_seconds = f.get("seconds").and_then(Value::as_u64).map(|s| s as u32);
+                whatsapp_rust::media::video_message(upload, o)
             } else {
-                whatsapp_rust::media::image_message(upload, ImageOptions { caption, mimetype: mime, jpeg_thumbnail: thumb, context_info: None })
+                let mut o = ImageOptions::default();
+                (o.caption, o.mimetype, o.jpeg_thumbnail) = (caption, mime, thumb);
+                whatsapp_rust::media::image_message(upload, o)
             }
         }
-        None => wa::Message {
-            extended_text_message: buffa::MessageField::some(wa::message::ExtendedTextMessage {
-                text: Some(words.clone()),
-                background_argb: Some(v["background"].as_u64().map(|b| b as u32).unwrap_or(0xFF1E_6E4F)),
-                font: Some(
-                    <wa::message::extended_text_message::FontType as buffa::Enumeration>::from_i32(v["font"].as_i64().unwrap_or(0) as i32)
-                        .unwrap_or(wa::message::extended_text_message::FontType::SYSTEM),
-                ),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
+        None => {
+            use wa::message::extended_text_message::FontType;
+            let mut words_on_colour = wa::message::ExtendedTextMessage::default();
+            words_on_colour.text = Some(words.clone());
+            words_on_colour.background_argb = Some(v["background"].as_u64().map(|b| b as u32).unwrap_or(0xFF1E_6E4F));
+            words_on_colour.font = Some(FontType::from_i32(v["font"].as_i64().unwrap_or(0) as i32).unwrap_or(FontType::SYSTEM));
+            let mut m = wa::Message::default();
+            m.extended_text_message = MessageField::some(words_on_colour);
+            m
+        }
     };
     let described = describe(&message);
     // Who it is for, as WhatsApp's app says it: the person's contacts, some of them only, or all but some (G41).
@@ -362,7 +391,7 @@ async fn status_post(client: &Client, v: &Value) -> Result<Value, String> {
         Some("except") => whatsapp_rust::StatusPrivacySetting::DenyList,
         _ => whatsapp_rust::StatusPrivacySetting::Contacts,
     };
-    let options = whatsapp_rust::StatusSendOptions { privacy, ..Default::default() };
+    let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
     let sent = client.status().send_raw(message, &to, options).await.map_err(|e| e.to_string())?;
     let at = now_ms();
     Ok(
@@ -476,11 +505,12 @@ async fn channel_posts(client: &Client, v: &Value, before: Option<u64>) -> Resul
     Ok(json!({ "lines": lines }))
 }
 
-/// A channel post's message id, which edits and deletions name; its server id names it everywhere else (G38).
-async fn post_id(client: &Client, chat: &Jid, server_id: &str) -> Result<String, String> {
+/// A channel post as WhatsApp has it, with the message id that edits and deletions name; its server id names it
+/// everywhere else (G38).
+async fn post(client: &Client, chat: &Jid, server_id: &str) -> Result<whatsapp_rust::features::NewsletterMessage, String> {
     let n: u64 = server_id.parse().map_err(|_| "that post has no server id")?;
     let got = client.newsletter().get_messages(chat.clone(), 1, Some(n + 1)).await.map_err(|e| e.to_string())?;
-    got.into_iter().find(|p| p.server_id == n).map(|p| p.message_id).filter(|m| !m.is_empty()).ok_or_else(|| "WhatsApp no longer has that post".into())
+    got.into_iter().find(|p| p.server_id == n && p.message_id.is_some()).ok_or_else(|| "WhatsApp no longer has that post".into())
 }
 
 /// Words posted to a channel the person owns or runs (G38), kept by the server id WhatsApp gives the post.
@@ -494,7 +524,7 @@ async fn post_to_channel(client: &Client, v: &Value) -> Result<Value, String> {
     for wait in [300, 1200] {
         tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
         if let Ok(posts) = client.newsletter().get_messages(chat.clone(), 10, None).await
-            && let Some(p) = posts.iter().find(|p| p.message_id == sent)
+            && let Some(p) = posts.iter().find(|p| p.message_id.as_ref().is_some_and(|m| *m == sent))
         {
             answer["line"]["id"] = json!(p.server_id.to_string());
             answer["line"]["from_id"] = json!(chat.to_string());
@@ -502,6 +532,18 @@ async fn post_to_channel(client: &Client, v: &Value) -> Result<Value, String> {
         }
     }
     Ok(answer)
+}
+
+/// A vote in a poll: the answers chosen by their words, encrypted with the poll's secret.
+async fn vote(client: &Client, v: &Value) -> Result<Value, String> {
+    let (secret, _, _, creator) = poll_of(v)?;
+    let secret = whatsapp_rust::MessageSecret::try_from(secret).map_err(|e| e.to_string())?;
+    let chosen: Vec<String> = v["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    let mut poll = Addressed::of(v, false)?;
+    // The poll's own author, as the core names them, is who it is from.
+    poll.by = (!poll.mine).then(|| creator.clone());
+    let at = whatsapp_rust::PollRef::new(poll.at()?, &creator, &secret).map_err(|e| e.to_string())?;
+    client.polls().vote(&at, &chosen).await.map(|_| json!({})).map_err(|e| e.to_string())
 }
 
 pub async fn handle(client: Arc<Client>, v: Value) {
@@ -518,7 +560,10 @@ pub async fn handle(client: Arc<Client>, v: Value) {
             Err(e) => Err(e),
         },
         "status_post" => status_post(&client, &v).await,
-        "status_revoke" => client.status().revoke(text(&v, "id"), &members(&v, "to"), whatsapp_rust::StatusSendOptions::default()).await.map(|_| json!({})).map_err(|e| e.to_string()),
+        "status_revoke" => match MessageId::new(text(&v, "id")) {
+            Ok(id) => client.status().revoke(id, &members(&v, "to"), whatsapp_rust::StatusSendOptions::default()).await.map(|_| json!({})).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        },
         "group_new" => {
             let people: Vec<whatsapp_rust::GroupParticipantOptions> = members(&v, "members").into_iter().map(whatsapp_rust::GroupParticipantOptions::new).collect();
             let options = whatsapp_rust::GroupCreateOptions::builder().subject(text(&v, "name")).participants(people).build();
@@ -579,16 +624,7 @@ pub async fn handle(client: Arc<Client>, v: Value) {
             let value = whatsapp_rust::wacore::iq::privacy::PrivacyValue::from(text(&v, "value").as_str());
             client.set_privacy_setting(key, value).await.map(|_| json!({})).map_err(|e| e.to_string())
         }
-        "vote" => match poll_of(&v) {
-            Ok((secret, _, id, creator)) => {
-                let chosen: Vec<String> = v["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                match jid(&v, "chat") {
-                    Ok(chat) => client.polls().vote(chat, &id, &creator, &secret, &chosen).await.map(|_| json!({})).map_err(|e| e.to_string()),
-                    Err(e) => Err(e),
-                }
-            }
-            Err(e) => Err(e),
-        },
+        "vote" => vote(&client, &v).await,
         // Sent on as WhatsApp's apps forward: marked forwarded, from the same file, to each chat chosen.
         "forward" => match unraw(v["raw"].as_str().unwrap_or_default()) {
             Some(message) => {
@@ -613,35 +649,43 @@ pub async fn handle(client: Arc<Client>, v: Value) {
             }
             None => Err("the message could not be read".into()),
         },
-        "pin" => match jid(&v, "chat") {
-            Ok(chat) => {
-                let went = if v["pinned"] == false { client.unpin_message(chat, key(&v)).await } else { client.pin_message(chat, key(&v), whatsapp_rust::send::PinDuration::Days7).await };
-                went.map(|_| json!({})).map_err(|e| e.to_string())
-            }
+        "pin" => match Addressed::of(&v, false) {
+            Ok(m) => match m.at() {
+                Ok(at) => {
+                    let went = if v["pinned"] == false { client.unpin_message(&at).await } else { client.pin_message(&at, whatsapp_rust::PinDuration::Days7).await };
+                    went.map(|_| json!({})).map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         },
-        "star" => match jid(&v, "chat") {
-            Ok(chat) => {
-                let (who, id, mine) = (participant(&v), text(&v, "id"), v["mine"] == true);
-                let a = client.chat_actions();
-                let went = if v["starred"] == false { a.unstar_message(&chat, who.as_ref(), &id, mine).await } else { a.star_message(&chat, who.as_ref(), &id, mine).await };
-                went.map(|_| json!({})).map_err(|e| e.to_string())
-            }
+        "star" => match Addressed::of(&v, false) {
+            Ok(m) => match m.at() {
+                Ok(at) => {
+                    let a = client.chat_actions();
+                    let went = if v["starred"] == false { a.unstar_message(&at).await } else { a.star_message(&at).await };
+                    went.map(|_| json!({})).map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         },
-        "delete_for_me" => match jid(&v, "chat") {
-            Ok(chat) => client
-                .chat_actions()
-                .delete_message_for_me(&chat, participant(&v).as_ref(), &text(&v, "id"), v["mine"] == true, true, v["at"].as_i64().map(|t| t / 1000))
-                .await
-                .map(|_| json!({}))
-                .map_err(|e| e.to_string()),
+        "delete_for_me" => match Addressed::of(&v, false) {
+            Ok(m) => match m.at() {
+                Ok(at) => client.chat_actions().delete_message_for_me(&at, true, v["at"].as_i64().map(|t| t / 1000)).await.map(|_| json!({})).map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         },
+        // Cleared keeps the starred messages and takes the files with it, as WhatsApp's apps clear by default.
         "clear" => match jid(&v, "chat") {
             Ok(chat) => {
                 let a = client.chat_actions();
-                let went = if v["delete"] == true { a.delete_chat(&chat, true, None).await } else { a.clear_chat(&chat, false, true, None).await };
+                let went = if v["delete"] == true {
+                    a.delete_chat(&chat, true, None).await
+                } else {
+                    a.clear_chat_with_options(&chat, whatsapp_rust::ClearChatOptions::default().with_media(whatsapp_rust::MediaDeletion::Delete), None).await
+                };
                 went.map(|_| json!({})).map_err(|e| e.to_string())
             }
             Err(e) => Err(e),
@@ -676,16 +720,22 @@ pub async fn handle(client: Arc<Client>, v: Value) {
         "call_accept" => crate::calls::accept(&client, &v).await,
         "call_decline" => crate::calls::decline(&client, &v).await,
         "call_hangup" => crate::calls::hangup(&client, &v).await,
-        "call_mute" => crate::calls::mute(&v),
+        "call_mute" => crate::calls::mute(&v).await,
         "call_camera" => crate::calls::camera(&v).await,
         // A channel's post is reacted to by its server id (G38).
         "react" if text(&v, "chat").ends_with("@newsletter") => match (jid(&v, "chat"), text(&v, "id").parse::<u64>()) {
-            (Ok(chat), Ok(server_id)) => client.newsletter().send_reaction(&chat, server_id, &text(&v, "emoji")).await.map(|_| json!({})).map_err(|e| e.to_string()),
+            (Ok(chat), Ok(server_id)) => match NewsletterMessageRef::new(&chat, None, Some(ServerMessageId::new(server_id))) {
+                Ok(at) => client.newsletter().send_reaction(&at, &text(&v, "emoji")).await.map(|_| json!({})).map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            },
             (Err(e), _) => Err(e),
             (_, Err(_)) => Err("that post has no server id".into()),
         },
-        "react" => match jid(&v, "chat") {
-            Ok(chat) => client.send_reaction(chat, key(&v), &text(&v, "emoji")).await.map(|_| json!({})).map_err(|e| e.to_string()),
+        "react" => match Addressed::of(&v, false) {
+            Ok(m) => match m.at() {
+                Ok(at) => client.send_reaction(&at, &text(&v, "emoji")).await.map(|_| json!({})).map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         },
         // A channel's newest posts, or the 50 before one (G38): asked of WhatsApp, not of the phone.
@@ -735,19 +785,26 @@ pub async fn handle(client: Arc<Client>, v: Value) {
             Err(e) => Err(e),
         },
         "edit" | "delete" if text(&v, "chat").ends_with("@newsletter") => match jid(&v, "chat") {
-            Ok(chat) => match post_id(&client, &chat, &text(&v, "id")).await {
-                Ok(id) if v["do"] == "edit" => client.newsletter().edit_message(&chat, id, wa::Message::text(text(&v, "text").as_str())).await.map(|_| json!({})).map_err(|e| e.to_string()),
-                Ok(id) => client.newsletter().revoke_message(&chat, id).await.map(|_| json!({})).map_err(|e| e.to_string()),
+            Ok(chat) => match post(&client, &chat, &text(&v, "id")).await.and_then(|p| p.message_ref(&chat).map_err(|e| e.to_string())) {
+                Ok(at) if v["do"] == "edit" => client.newsletter().edit_message(&at, wa::Message::text(text(&v, "text").as_str())).await.map(|_| json!({})).map_err(|e| e.to_string()),
+                Ok(at) => client.newsletter().revoke_message(&at).await.map(|_| json!({})).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             },
             Err(e) => Err(e),
         },
-        "edit" => match jid(&v, "chat") {
-            Ok(chat) => client.edit_message(chat, text(&v, "id"), wa::Message::text(text(&v, "text").as_str())).await.map(|_| json!({})).map_err(|e| e.to_string()),
+        // Only the person's own messages are changed or deleted for everyone (the core says so before it asks).
+        "edit" => match Addressed::of(&v, true) {
+            Ok(m) => match m.at() {
+                Ok(at) => client.edit_message(whatsapp_rust::EditRequest::new(at, wa::Message::text(text(&v, "text").as_str()))).await.map(|_| json!({})).map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         },
-        "delete" => match jid(&v, "chat") {
-            Ok(chat) => client.revoke_message(chat, text(&v, "id"), whatsapp_rust::send::RevokeType::Sender).await.map(|_| json!({})).map_err(|e| e.to_string()),
+        "delete" => match Addressed::of(&v, true) {
+            Ok(m) => match m.at() {
+                Ok(at) => client.revoke_message(&at).await.map(|_| json!({})).map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         },
         "chat_set" => match jid(&v, "chat") {

@@ -3,7 +3,6 @@
 //! the core can give it back to fetch its file, to answer it or to react to it.
 
 use base64::Engine;
-use buffa::Message as _;
 use serde_json::{Value, json};
 use whatsapp_rust::prelude::*;
 

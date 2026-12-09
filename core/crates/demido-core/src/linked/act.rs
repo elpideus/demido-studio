@@ -214,7 +214,7 @@ impl Linked {
             }
         } else {
             let creator = if line.mine { me } else { line.from_id.clone() };
-            self.ask(id, json!({ "do": "vote", "chat": chat, "id": msg, "raw": line.raw, "creator": creator, "options": options }), Duration::from_secs(30)).await?;
+            self.ask(id, json!({ "do": "vote", "chat": chat, "id": msg, "raw": line.raw, "creator": creator, "mine": line.mine, "options": options }), Duration::from_secs(30)).await?;
             // The person's own vote, as it is now; the others' are counted as they come.
             let mut media = media;
             let mut answers = media["answers"].as_array().cloned().unwrap_or_default();

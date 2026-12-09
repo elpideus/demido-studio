@@ -231,7 +231,7 @@ fn path_of(v: &str) -> PathBuf {
 }
 
 /// GNOME's picture, or the first one a timed wallpaper's XML names.
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn gnome_picture(v: &str) -> PathBuf {
     let p = path_of(v);
     if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml"))

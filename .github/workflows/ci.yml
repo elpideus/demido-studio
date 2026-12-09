@@ -22,11 +22,11 @@ concurrency:
 jobs:
   web:
     name: Web UI
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (takes the pnpm version from package.json)
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -45,11 +45,11 @@ jobs:
 
   licences:
     name: Licences
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -68,9 +68,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux, runner: ubuntu-24.04, tidy: true }
+          - { name: Linux, runner: ubuntu-26.04, tidy: true }
           - { name: Windows, runner: windows-2025, tidy: false }
-          - { name: macOS, runner: macos-15, tidy: false }
+          - { name: macOS, runner: macos-26, tidy: false }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust (the version in rust-toolchain.toml)
@@ -105,7 +105,7 @@ jobs:
         run: cargo clippy --manifest-path core/Cargo.toml --all-targets --locked -- -D warnings
       - name: A sandbox, so that the sandbox is tested (Linux)
         if: runner.os == 'Linux'
-        # bubblewrap is what Demido shuts a program in. Ubuntu 24.04 does not let ordinary programs make the
+        # bubblewrap is what Demido shuts a program in. Ubuntu (since 24.04) does not let ordinary programs make the
         # namespaces it needs unless told to; a person's own computer is asked the same once, by the installer.
         run: |
           sudo apt-get update -qq
@@ -141,9 +141,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux, runner: ubuntu-24.04, tidy: true }
+          - { name: Linux, runner: ubuntu-26.04, tidy: true }
           - { name: Windows, runner: windows-2025, tidy: false }
-          - { name: macOS, runner: macos-15, tidy: false }
+          - { name: macOS, runner: macos-26, tidy: false }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust (the version in rust-toolchain.toml)
@@ -172,9 +172,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux, runner: ubuntu-24.04, tidy: true }
+          - { name: Linux, runner: ubuntu-26.04, tidy: true }
           - { name: Windows, runner: windows-2025, tidy: false }
-          - { name: macOS, runner: macos-15, tidy: false }
+          - { name: macOS, runner: macos-26, tidy: false }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust (the version in rust-toolchain.toml)

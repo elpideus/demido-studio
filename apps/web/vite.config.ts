@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import type { Plugin } from 'vite'
-import { changeable } from './changeable'
+import { changeable } from './changeable.ts'
 
 const path = (p: string) => fileURLToPath(new URL(p, import.meta.url))
 

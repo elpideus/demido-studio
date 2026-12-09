@@ -12,21 +12,20 @@ publish = false
 [workspace]
 
 [dependencies]
-# whatsapp-rust 0.7.0, MIT, read from crates.io on 2026-11-26: a Rust port of whatsmeow. Its defaults: the SQLite
+# whatsapp-rust 0.8, MIT, raised on 2026-12-09 (first read from crates.io on 2026-11-26, 0.7.0): a Rust port of whatsmeow. Its defaults: the SQLite
 # store, Tokio's WebSocket, ureq for media, Tokio itself; not its `simd`, which needs a nightly compiler.
 # `voip-mlow`: calls, with WhatsApp's own codec in pure Rust (16 kHz PCM in and out; research note 40, G42). It
 # brings webrtc-rs's DTLS, SCTP and data channels (0.12 and 0.17, MIT/Apache-2.0) for WhatsApp's relay.
-whatsapp-rust = { version = "0.7", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "voip-mlow"] }
+whatsapp-rust = { version = "0.8", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "voip-mlow"] }
 # The audio of a call, frame by frame, as the library takes and gives it: async-channel 2, MIT OR Apache-2.0.
 async-channel = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time"] }
 serde_json = "1"
 # The library's own log, written to the helper's log file (standard error). log 0.4, MIT OR Apache-2.0.
 log = "0.4"
-# A message kept by the core, encoded, as it comes back to fetch its file or answer it: base64 0.22 (MIT OR
-# Apache-2.0) and buffa 0.9 (Apache-2.0), the protocol buffers the library itself is built on.
-base64 = "0.22"
-buffa = "0.9"
+# A message kept by the core, encoded, as it comes back to fetch its file or answer it: base64 0.23 (MIT OR
+# Apache-2.0). The protocol buffers come with the library itself (whatsapp_rust::protobuf).
+base64 = "0.23"
 
 [profile.release]
 lto = "thin"

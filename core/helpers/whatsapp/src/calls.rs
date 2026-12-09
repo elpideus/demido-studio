@@ -81,7 +81,7 @@ pub async fn heard(client: &Client, c: &IncomingCall) {
             let mut ids = vec![c.from.to_non_ad().to_string()];
             ids.extend(caller_pn.as_ref().map(|p| p.to_non_ad().to_string()));
             let from = crate::all_ids(client, &ids).await;
-            say(json!({ "event": "call_incoming", "call": call_id, "from": from, "name": c.notify, "video": is_video, "at": c.timestamp.timestamp_millis() }));
+            say(json!({ "event": "call_incoming", "call": call_id, "from": from, "name": c.notify, "video": is_video, "at": c.timestamp.map(|t| t.as_millis()) }));
         }
         CallAction::Accept { call_id, .. } if calls().get(call_id).is_some_and(|s| s.outgoing) => {
             say(json!({ "event": "call_state", "call": call_id, "state": "connected" }));
@@ -114,11 +114,13 @@ fn going(call: &str, handle: CallHandle, mic: async_channel::Sender<Vec<i16>>, s
     let handle = Arc::new(handle);
     calls().insert(call.to_string(), Slot { incoming: None, handle: Some(handle.clone()), mic: Some(mic), camera, asked: None, outgoing });
     // What the call says of itself: the other side's camera, a connection that failed.
-    let (id, events, weak) = (call.to_string(), handle.events(), Arc::downgrade(&handle));
+    let (id, events, weak) = (call.to_string(), handle.take_events(), Arc::downgrade(&handle));
     tokio::spawn(async move {
+        // The call's events have one reader, this one.
+        let Some(mut events) = events else { return };
         while let Ok(e) = events.recv().await {
             match e {
-                CallEvent::VideoStateChanged { state, upgrade_token, .. } => {
+                CallEvent::PeerVideoStateChanged { state, upgrade_token, .. } => {
                     // The other side said yes to the person's asking: the person's video is said to be on, as
                     // WhatsApp's apps say it after turning a call to video.
                     if state == VideoState::UpgradeAccept
@@ -227,17 +229,21 @@ pub async fn start(client: &Client, v: &Value) -> Result<Value, String> {
 pub async fn hangup(client: &Client, v: &Value) -> Result<Value, String> {
     let call = v["call"].as_str().unwrap_or_default().to_string();
     let Some(handle) = calls().remove(&call).and_then(|s| s.handle) else { return Ok(json!({})) };
-    let ended = client.voip().terminate(handle.call_id(), &handle.peer_jid(), handle.call_creator()).await.map_err(|e| e.to_string());
-    handle.hangup().await;
+    // The other side is told, and the call is torn down here whatever came of telling it.
+    let _ = client;
+    let ended = handle.terminate().await;
     say(json!({ "event": "call_state", "call": call, "state": "ended", "why": "you hung up" }));
-    ended.map(|_| json!({}))
+    match ended {
+        whatsapp_rust::voip::CallTermination::LocalOnly(e) => Err(e.to_string()),
+        _ => Ok(json!({})),
+    }
 }
 
 /// The person's microphone muted for the call, or not.
-pub fn mute(v: &Value) -> Result<Value, String> {
+pub async fn mute(v: &Value) -> Result<Value, String> {
     let call = v["call"].as_str().unwrap_or_default();
     let handle = calls().get(call).and_then(|s| s.handle.clone()).ok_or("that call is not going now")?;
-    handle.set_muted(v["muted"] == true);
+    handle.set_muted(v["muted"] == true).await.map_err(|e| e.to_string())?;
     Ok(json!({}))
 }
 

@@ -45,12 +45,12 @@ windows-native-keyring-store = { version = "1.1", default-features = false }
 seccompiler = "0.5"
 # Sending a file of a session's folder as it is read (folder.rs). tokio-util 0.7, MIT; already in the build.
 tokio-util = { version = "0.7", features = ["io"] }
-# Voice (research notes 25 and 28; DECISIONS V7). sherpa-onnx 2.0.1, Apache-2.0, from k2-fsa: the speech detector,
+# Voice (research notes 25 and 28; DECISIONS V7). sherpa-onnx 2.0.3, Apache-2.0, from k2-fsa: the speech detector,
 # Parakeet and Pocket TTS. Its build downloads sherpa-onnx's own prebuilt static library from its GitHub release,
 # with onnxruntime (MIT) inside it. ort 2.0.0-rc.15, MIT OR Apache-2.0, runs Smart Turn on that same onnxruntime:
 # with `disable-linking` it links none of its own. rustfft 6.4.1, MIT OR Apache-2.0: Whisper's features for
 # Smart Turn. Read from crates.io on 2026-11-22. Only the `demido` program links them, for `demido voice-engine`.
-sherpa-onnx = "=2.0.1"
+sherpa-onnx = "=2.0.3"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std"] }
 ort-sys = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-17", "disable-linking"] }
 rustfft = "6.4"
@@ -74,9 +74,9 @@ mail-parser = "1.0"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
 rustls-platform-verifier = "0.7"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
-# Discord's Gateway is a WebSocket (bots/discord.rs). tokio-tungstenite 0.29, MIT; already in the build through
+# Discord's Gateway is a WebSocket (bots/discord.rs). tokio-tungstenite 0.30, MIT; already in the build through
 # axum. Its TLS is Demido's own (tokio-rustls), so only the handshake is taken.
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # The person's own Telegram account (linked/telegram.rs; research note 37, DECISIONS G19). grammers 0.12.0, MIT OR
 # Apache-2.0, read from crates.io on 2026-11-26. Its SQLite session store (libsql) is left out: Demido keeps the
 # session in its vault.
@@ -96,7 +96,7 @@ grammers-crypto = "0.12"
 num-bigint = "0.5"
 sha1 = "0.11"
 getrandom = "0.4"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Rpc", "Win32_UI_Shell"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Rpc", "Win32_UI_Shell"] }
 nvml-wrapper = "0.13"
 # Files and vaults (DECISIONS I8, research note 46): changes on disk followed as they happen. notify 9.0.0 and
 # notify-debouncer-full 0.8.0 (which pairs renames, and sends one event for a folder removed), CC0-1.0 / MIT OR

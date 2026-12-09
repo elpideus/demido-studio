@@ -29,7 +29,7 @@ use whatsapp_rust::sync_task::MajorSyncTask;
 use whatsapp_rust::wacore::appstate::patch_decode::WAPatchName;
 
 use describe::{describe, shown};
-use whatsapp_rust::wacore::types::presence::{ChatPresence, ChatPresenceMedia, ReceiptType};
+use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 
 /// One line out to the core. A lock keeps each line whole.
 pub fn say(v: Value) {
@@ -170,7 +170,7 @@ fn heard(ctx: &MessageContext) {
             say(json!({
                 "event": "poll_vote", "chat": chat, "poll": poll, "voter": s.sender.to_string(), "mine": s.is_from_me,
                 "payload": describe::b64(v.enc_payload.as_deref().unwrap_or_default()), "iv": describe::b64(v.enc_iv.as_deref().unwrap_or_default()),
-                "at": ctx.info.timestamp.timestamp_millis(),
+                "at": ctx.info.timestamp.as_millis(),
             }));
         }
         return;
@@ -197,9 +197,9 @@ fn heard(ctx: &MessageContext) {
     let channel = chat.ends_with("@newsletter");
     let id = if channel && ctx.info.server_id > 0 { ctx.info.server_id.to_string() } else { ctx.info.id.to_string() };
     let fields = json!({
-        "event": "message", "chat": chat, "chat_name": if s.is_group || s.is_from_me || channel { String::new() } else { ctx.info.push_name.clone() },
+        "event": "message", "chat": chat, "chat_name": if s.is_group || s.is_from_me || channel { String::new() } else { ctx.info.push_name.to_string() },
         "kind": kind_of(&chat), "id": id, "from_id": s.sender.to_string(),
-        "from_name": ctx.info.push_name.clone(), "mine": s.is_from_me, "at": ctx.info.timestamp.timestamp_millis(),
+        "from_name": ctx.info.push_name.to_string(), "mine": s.is_from_me, "at": ctx.info.timestamp.as_millis(),
         "state": if s.is_from_me { Some("sent") } else { None },
     });
     for (k, v) in fields.as_object().into_iter().flatten() {
@@ -226,9 +226,16 @@ impl log::Log for Log {
 /// Every group the person is in, with its name and members, and the community it is part of (DECISIONS G38): one
 /// question, at each connection. A community itself is said as one, not as a chat.
 async fn groups(client: &Client) {
-    let Ok(all) = client.groups().get_participating().await else { return };
-    let names: std::collections::HashMap<String, String> = all.iter().map(|(id, g)| (id.to_string(), g.subject.clone())).collect();
-    for (id, g) in all {
+    // Each group's summary, then all of their members in one more question.
+    let Ok(all) = client.groups().list_participating().await else { return };
+    let names: std::collections::HashMap<String, String> = all.iter().map(|g| (g.id.to_string(), g.subject.clone().unwrap_or_default())).collect();
+    let ids: Vec<Jid> = all.iter().map(|g| g.id.clone()).collect();
+    let Ok(found) = client.groups().fetch_metadata_batch(&ids).await else { return };
+    for g in found.into_iter().filter_map(|r| match r {
+        whatsapp_rust::GroupLookupResult::Found(g) => Some(g),
+        _ => None,
+    }) {
+        let id = g.id.clone();
         let members: Vec<Value> = g.participants.iter().map(|p| json!({ "id": p.jid.to_string(), "phone": p.phone_number.as_ref().map(|j| j.to_string()), "lid": p.lid.as_ref().map(|j| j.to_string()), "admin": format!("{:?}", p.participant_type) != "Member" })).collect();
         let community = g.parent_group_jid.as_ref().map(|p| p.to_string());
         let community_name = community.as_ref().and_then(|c| names.get(c)).cloned();
@@ -264,7 +271,7 @@ async fn main() {
     };
     let phone = arg(&args, "--phone");
     let names_read = Arc::new(std::path::PathBuf::from(format!("{store}.names-read")));
-    let backend = match whatsapp_rust::store::SqliteStore::new(&store).await {
+    let backend = match whatsapp_rust::store::SqliteStore::open(&store).await {
         Ok(b) => b,
         Err(e) => {
             say(json!({ "event": "problem", "text": format!("the store could not be opened ({e})") }));
@@ -277,7 +284,6 @@ async fn main() {
         EventKind::LoggedOut,
         EventKind::HistorySync,
         EventKind::ContactUpdate,
-        EventKind::PushNameUpdate,
         EventKind::Receipt,
         EventKind::ChatPresence,
         EventKind::PictureUpdate,
@@ -352,8 +358,6 @@ async fn main() {
                             say_name(&client, &ids, &n, false).await;
                         }
                     }
-                    // The name someone gave themselves: used only where there is no better one.
-                    Event::PushNameUpdate(p) if !p.new_push_name.is_empty() => say_name(&client, &[p.jid.to_string()], &p.new_push_name, true).await,
                     Event::LoggedOut(_) => say(json!({ "event": "gone", "why": "WhatsApp unlinked Demido (on the phone, under Linked devices, or for a reason of its own). Link it again." })),
                     Event::HistorySync(h) => {
                         if let Some(sync) = h.get() {
@@ -369,7 +373,7 @@ async fn main() {
                         if matches!(r.r#type, ReceiptType::Read | ReceiptType::Played) && !r.source.is_from_me {
                             let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
                             let who = all_ids(&client, &[r.source.sender.to_non_ad().to_string()]).await;
-                            say(json!({ "event": "story_viewed", "ids": ids, "who": who, "at": r.timestamp.timestamp_millis() }));
+                            say(json!({ "event": "story_viewed", "ids": ids, "who": who, "at": r.timestamp.as_millis() }));
                         }
                     }
                     Event::Receipt(r) => {
@@ -393,9 +397,9 @@ async fn main() {
                         }
                     }
                     Event::ChatPresence(p) => {
-                        let state = match (&p.state, &p.media) {
-                            (ChatPresence::Composing, ChatPresenceMedia::Audio) => "recording",
-                            (ChatPresence::Composing, _) => "typing",
+                        let state = match p.state {
+                            ChatActivity::RecordingAudio => "recording",
+                            ChatActivity::Typing => "typing",
                             _ => "paused",
                         };
                         say(json!({ "event": "typing", "chat": p.source.chat.to_string(), "from_id": p.source.sender.to_string(), "state": state }));
@@ -434,9 +438,9 @@ async fn main() {
                     }
                     // Online, or last seen: for those the person has a chat open with (`presence` subscribes).
                     Event::Presence(p) => {
-                        let last = p.last_seen.map(|t| t.timestamp_millis());
+                        let last = p.last_seen.map(|t| t.as_millis());
                         for id in all_ids(&client, &[p.from.to_non_ad().to_string()]).await {
-                            say(json!({ "event": "presence", "who": id, "online": !p.unavailable, "last_seen": last }));
+                            say(json!({ "event": "presence", "who": id, "online": p.status == PresenceStatus::Available, "last_seen": last }));
                         }
                     }
                     Event::StarUpdate(u) => say(json!({ "event": "starred", "chat": u.chat_jid.to_string(), "id": u.message_id, "starred": u.action.starred.unwrap_or(false) })),
@@ -444,12 +448,12 @@ async fn main() {
                     Event::DeleteChatUpdate(u) => say(json!({ "event": "cleared", "chat": u.jid.to_string(), "delete": true })),
                     Event::ClearChatUpdate(u) => say(json!({ "event": "cleared", "chat": u.jid.to_string(), "delete": false })),
                     Event::GroupUpdate(g) => {
-                        if let Ok(meta) = client.groups().get_metadata(&g.group_jid).await {
+                        if let Ok(meta) = client.groups().fetch_metadata(&g.group_jid).await {
                             let kind = if meta.is_parent_group { "community" } else { "group" };
                             let mut chat = json!({ "event": "chat", "id": g.group_jid.to_string(), "name": meta.subject, "kind": kind, "about": meta.description });
                             if let Some(parent) = &meta.parent_group_jid {
                                 chat["extra"] = json!({ "community": parent.to_string(), "announcements": meta.is_default_sub_group, "general": meta.is_general_chat });
-                                if let Ok(p) = client.groups().get_metadata(parent).await {
+                                if let Ok(p) = client.groups().fetch_metadata(parent).await {
                                     chat["place"] = json!(p.subject);
                                 }
                             }
@@ -488,7 +492,8 @@ async fn main() {
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         if v["do"] == "sign_out" {
-            client.logout().await;
+            // What came of it is in the helper's log: WhatsApp told, and this computer's copy of the account removed.
+            log::info!("unlinked: {:?}", client.logout().await);
             say(json!({ "event": "gone", "why": "Unlinked from Demido." }));
             break;
         }
@@ -503,5 +508,7 @@ async fn main() {
         }
         tokio::spawn(orders::handle(client.clone(), v));
     }
-    handle.shutdown().await;
+    if let Err(e) = handle.shutdown().await.into_result() {
+        log::warn!("the helper stopped untidily: {e}");
+    }
 }
