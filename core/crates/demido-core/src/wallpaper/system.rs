@@ -218,14 +218,21 @@ fn hex_of(c: &str) -> Option<String> {
     (n.len() >= 3).then(|| format!("#{:02x}{:02x}{:02x}", n[0], n[1], n[2]))
 }
 
-/// A path from what a desktop wrote: a path, or a `file://` address.
+/// A path from what a desktop wrote: a path, or a `file://` address. The address's path is read the same on every
+/// system: on Windows `url` gives no path for one without a drive (`file:///usr/…`), which a Linux desktop writes.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 fn path_of(v: &str) -> PathBuf {
     if v.starts_with("file://")
         && let Ok(url) = url::Url::parse(v)
-        && let Ok(p) = url.to_file_path()
     {
-        return p;
+        if let Ok(p) = url.to_file_path() {
+            return p;
+        }
+        if url.host().is_none()
+            && let Ok(path) = percent_encoding::percent_decode_str(url.path()).decode_utf8()
+        {
+            return PathBuf::from(path.into_owned());
+        }
     }
     PathBuf::from(v)
 }

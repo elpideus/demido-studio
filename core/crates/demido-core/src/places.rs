@@ -259,7 +259,8 @@ mod tests {
         assert!(matches!(places.add(&elsewhere.join("Notes").display().to_string(), None, "folder"), Err(Error::Busy(_))), "the same folder twice");
         assert!(matches!(places.add(&home.display().to_string(), None, "folder"), Err(Error::Invalid(_))), "Demido's own folder");
         assert!(matches!(places.add("relative/path", None, "folder"), Err(Error::Invalid(_))));
-        assert!(matches!(places.add("/no/such/folder/here", None, "folder"), Err(Error::NotFound(_))));
+        // A whole path on every system (on Windows one starts with its drive), to a folder that is not there.
+        assert!(matches!(places.add(&elsewhere.join("no/such/folder/here").display().to_string(), None, "folder"), Err(Error::NotFound(_))));
 
         let made = places.new_vault("Ideas: 2026").unwrap();
         assert!(made.own && made.path.ends_with("Ideas- 2026"), "{}", made.path);

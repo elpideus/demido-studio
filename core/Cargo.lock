@@ -1406,6 +1406,7 @@ dependencies = [
  "nvml-wrapper",
  "oxc",
  "pdf-extract",
+ "percent-encoding",
  "pulldown-cmark",
  "qrcode",
  "rcgen",

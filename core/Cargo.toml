@@ -126,6 +126,9 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
+# A `file://` address a Linux desktop wrote, read into a path the same on every system (`url` keeps it as text
+# where its path has no drive): percent-encoding 2.3, MIT OR Apache-2.0, already in through `url`.
+percent-encoding = "2.3"
 utoipa = { version = "6", features = ["axum_extras"] }
 uuid = { version = "1.29", features = ["v4", "v7"] }
 # Only "deflate": what a .zip from llama.cpp's Windows releases uses. The other methods would pull in C libraries.
