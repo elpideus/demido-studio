@@ -8,7 +8,12 @@ import { coreGet, coreSend, onCoreEvent } from './core'
 import { toast } from './store'
 
 /** `context`: what it is loaded with room for; `own_context`: whether that is its own, or the one for every model. */
-export interface LocalModel { id: string; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null }
+export interface LocalModel { id: string; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null; setup: Setup }
+/** How a model is run (DECISIONS K37). `experts`: how many it is made of, `null` for a model that is not (it runs one
+    way). `cache_mib`: the card's memory for the experts used most, as the runtime has it or the person set it; `null`
+    while it is fitted as the model loads. */
+export interface Setup { chosen: Way; experts_in_memory: boolean; why: string; experts: number | null; cache_mib: number | null; own_cache: boolean; experts_mb: number | null; memory_mb: number }
+export type Way = 'auto' | 'card' | 'experts'
 /** How a model uses tools, tried on it (DECISIONS L30): the words chosen for its two questions, and how each wording did. */
 export interface Tried { ask: string; ask_next: string; asks: Record<string, [number, number]>; asks_next: Record<string, [number, number]>; tried_at: number; took_ms: number; runtime: string }
 /** `context`: for every model; with `automatic`, each model's is worked out for it, and `context` is the one for a model not measured yet. */
@@ -90,6 +95,18 @@ export async function setContext(id: string, context: number | null) {
   try {
     await coreSend('PUT', `/models/${encodeURIComponent(id)}/context`, { context })
     toast(context ? `${id} is loaded with room for ${context.toLocaleString()} tokens from now on.` : `${id} has the context Settings gives it again.`, undefined, 'task-done')
+  } catch (e) {
+    toast(`Not changed. ${(e as Error).message}`, undefined, 'task-failed')
+  }
+  await readLocal()
+}
+
+/** Sets how a model made of experts is run, and the card's memory for their cache (`null`: fitted as it loads). */
+export async function setSetup(id: string, setup: Way, cacheMib: number | null) {
+  try {
+    const m = await coreSend<LocalModel>('PUT', `/models/${encodeURIComponent(id)}/setup`, { setup, cache_mib: cacheMib })
+    const how = m.setup.experts_in_memory ? 'with its experts in the computer\'s memory' : 'all on the graphics card'
+    toast(`${id} runs ${how}${m.state === 'loaded' ? ', as it is loaded now' : ' from its next load'}.`, undefined, 'task-done')
   } catch (e) {
     toast(`Not changed. ${(e as Error).message}`, undefined, 'task-failed')
   }

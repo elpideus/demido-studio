@@ -60,6 +60,18 @@ pub(crate) struct Stand {
     pub(crate) refuse_with: StdMutex<Option<Value>>,
     /// Set by a request to end the thought of the answer being written.
     end_thought: Arc<AtomicBool>,
+    /// Run with its experts in the computer's memory (K37): what each model takes on the card besides its context and
+    /// their cache, and in the computer's memory, in MiB. As the real router does, the cache is counted in its context.
+    pub(crate) experts_needs_mb: StdMutex<HashMap<String, u64>>,
+    pub(crate) host_mb: StdMutex<HashMap<String, u64>>,
+    /// Whether it reads its presets again when asked to look again, as llama.cpp b12977 does; else only when started.
+    pub(crate) rereads_presets: AtomicBool,
+    /// The presets as it read them last.
+    presets: StdMutex<String>,
+    /// For how long after it starts or reads its presets again it is still measuring, in milliseconds, as the real
+    /// router is (0: it knows at once).
+    pub(crate) measures_for_ms: AtomicUsize,
+    read_at: StdMutex<Option<std::time::Instant>>,
 }
 
 /// One start of the stand-in. Stopping an old one must never touch a newer one.
@@ -99,7 +111,36 @@ impl Stand {
             asked: StdMutex::default(),
             refuse_with: StdMutex::default(),
             end_thought: Arc::new(AtomicBool::new(false)),
+            experts_needs_mb: StdMutex::default(),
+            host_mb: StdMutex::default(),
+            rereads_presets: AtomicBool::new(true),
+            presets: StdMutex::default(),
+            measures_for_ms: AtomicUsize::new(0),
+            read_at: StdMutex::default(),
         })
+    }
+
+    /// Reads its presets file, as named on its command line.
+    fn read_presets(&self) {
+        let args = self.args.lock().unwrap().clone();
+        let path = args.iter().position(|a| a == "--models-preset").and_then(|i| args.get(i + 1)).cloned();
+        *self.presets.lock().unwrap() = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        *self.read_at.lock().unwrap() = Some(std::time::Instant::now());
+    }
+
+    /// A model's own settings in the presets it read: each key and its value.
+    fn section(&self, id: &str) -> HashMap<String, String> {
+        let presets = self.presets.lock().unwrap().clone();
+        let mut inside = false;
+        let mut keys = HashMap::new();
+        for line in presets.lines() {
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                inside = name == id;
+            } else if inside && let Some((k, v)) = line.split_once(" = ") {
+                keys.insert(k.to_string(), v.to_string());
+            }
+        }
+        keys
     }
 
     fn set(&self, id: &str, state: &str, extra: Value) {
@@ -127,21 +168,56 @@ fn keyed(headers: &HeaderMap) -> bool {
     headers.get("authorization").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("Bearer ") && v.len() > 20)
 }
 
-async fn models(State(stand): State<Arc<Stand>>, headers: HeaderMap) -> Response {
+async fn models(State(stand): State<Arc<Stand>>, headers: HeaderMap, query: axum::extract::RawQuery) -> Response {
     if !keyed(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    if query.0.as_deref() == Some("reload=1") && stand.rereads_presets.load(Ordering::Relaxed) {
+        stand.read_presets();
+    }
     let states = stand.states.lock().unwrap().clone();
     let needs = stand.needs_mb.lock().unwrap().clone();
+    let experts_needs = stand.experts_needs_mb.lock().unwrap().clone();
+    let host = stand.host_mb.lock().unwrap().clone();
     let kv = *stand.kv_per_token.lock().unwrap();
+    // What each model is measured to take, and its command line, as its settings say.
+    let measuring = stand.read_at.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_millis(stand.measures_for_ms.load(Ordering::Relaxed) as u64));
     let mut data = Vec::new();
+    let mut on_card = Vec::new();
     for entry in std::fs::read_dir(&stand.models_dir).unwrap().filter_map(|e| e.ok()) {
         let id = entry.path().file_stem().unwrap().to_string_lossy().into_owned();
-        let mut m = json!({ "id": id, "status": { "value": states.get(&id).cloned().unwrap_or("unloaded".into()) }, "context_length": 40960 });
-        if let Some(n) = needs.get(&id) {
-            m["memory"] = json!({ "status": "measured", "min": { "n_ctx": 8192, "devices": [{ "kind": "device", "name": "CUDA0", "model": n * MIB, "context": kv * 8192, "compute": 0, "total": stand.total_mb * MIB }] } });
+        let state = states.get(&id).cloned().unwrap_or("unloaded".into());
+        let keys = stand.section(&id);
+        let experts = keys.get("cpu-moe").is_some_and(|v| v == "true");
+        let cache: u64 = keys.get("moe-cache-mib").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut args = vec![json!("llama-server")];
+        if experts {
+            args.push(json!("--cpu-moe"));
+            if cache > 0 {
+                args.extend([json!("--moe-cache-mib"), json!(cache.to_string())]);
+            }
+        }
+        let mut m = json!({ "id": id, "status": { "value": state, "args": args }, "context_length": 40960 });
+        let model = if experts { experts_needs.get(&id).copied() } else { needs.get(&id).copied() };
+        if let Some(n) = model {
+            let context = kv * 8192 + if experts { cache * MIB } else { 0 };
+            if state != "unloaded" {
+                on_card.push(n * MIB + context);
+            }
+            let mut devices = vec![json!({ "kind": "device", "name": "CUDA0", "model": n * MIB, "context": context, "compute": 0, "total": stand.total_mb * MIB })];
+            if experts && let Some(h) = host.get(&id) {
+                devices.push(json!({ "kind": "host", "name": "Host", "model": h * MIB, "context": 0, "compute": 0 }));
+            }
+            m["memory"] = if measuring && state == "unloaded" { json!({ "status": "measuring", "min": null }) } else { json!({ "status": "measured", "min": { "n_ctx": 8192, "devices": devices } }) };
         }
         data.push(m);
+    }
+    // What is free on the card: all of it, but what the loaded models take.
+    let free = (stand.total_mb * MIB).saturating_sub(on_card.iter().sum());
+    for m in &mut data {
+        if let Some(device) = m["memory"]["min"]["devices"].get_mut(0) {
+            device["free"] = json!(free);
+        }
     }
     Json(json!({ "data": data })).into_response()
 }
@@ -268,6 +344,7 @@ impl Launcher for StandLauncher {
         let stand = self.0.clone();
         stand.launches.fetch_add(1, Ordering::Relaxed);
         *stand.args.lock().unwrap() = plan.args.clone();
+        stand.read_presets();
         stand.states.lock().unwrap().clear();
         let listener = std::net::TcpListener::bind(("127.0.0.1", plan.port))?;
         listener.set_nonblocking(true)?;

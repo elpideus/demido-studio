@@ -1,9 +1,9 @@
 /* "On this computer", for real: the models in Demido's folder, and loading and unloading them through the core. */
 import { Box, Power, PowerOff, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { deleteLocal, loadLocal, readModelSettings, setContext, resetModelSettings, saveModelSettings, stopTrying, tryModel, unloadLocal, unloadsIn, useLocal, type Chosen, type LocalModel, type ModelSettings, type Sampling, type Tried } from '@/data/local-models'
+import { deleteLocal, loadLocal, readModelSettings, setContext, setSetup, resetModelSettings, saveModelSettings, stopTrying, tryModel, unloadLocal, unloadsIn, useLocal, type Chosen, type LocalModel, type ModelSettings, type Sampling, type Tried, type Way } from '@/data/local-models'
 import { toast } from '@/data/store'
-import { Button, Dialog, Facts, Glyph, Page, Select, Signal, ContextMenu, Icon, Empty, Skeleton } from '@/ui'
+import { Button, Dialog, Facts, Glyph, Page, Segmented, Select, Signal, ContextMenu, Icon, Empty, Skeleton } from '@/ui'
 
 const MB = 1024 * 1024
 export const size = (bytes: number) => (bytes >= 1024 * MB ? `${(bytes / 1024 / MB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`)
@@ -212,6 +212,46 @@ function ToolsPart({ m, canLoad }: { m: LocalModel; canLoad: boolean }) {
   )
 }
 
+/** The card's memory a person can give the experts used most, in MiB, besides fitting it as the model loads. */
+const CACHES = [1024, 2048, 3072, 4096, 6144, 8192]
+
+/** How a model made of experts is run (DECISIONS K37): all of it on the graphics card, or its experts in the
+    computer's memory with those used most cached on the card. Demido decides unless the person does. */
+function SetupPart({ m }: { m: LocalModel }) {
+  const st = m.setup
+  if (st.experts === null) return null
+  const way = st.chosen
+  // A figure of the person's own stays theirs when they change how it runs; all on the card has no cache.
+  const choose = (w: Way) => void setSetup(m.id, w, w === 'card' ? null : st.own_cache ? st.cache_mib : null)
+  const figures = st.own_cache && st.cache_mib !== null && !CACHES.includes(st.cache_mib) ? [...CACHES, st.cache_mib].sort((a, b) => a - b) : CACHES
+  const bigger = st.experts_mb !== null && st.memory_mb > 0 && st.experts_mb > st.memory_mb
+  const loaded = m.state !== 'unloaded'
+  const cache = st.cache_mib === null ? 'fitted to what is free on the card as it loads' : st.cache_mib === 0 ? (loaded ? 'none, as it is loaded' : 'none') : `${gb(st.cache_mib)}${loaded ? ', as it is loaded' : st.own_cache ? ', your figure' : ''}`
+  return (
+    <div className="d-card"><div className="d-card__body app-stack">
+      <span className="app-stack" style={{ gap: 'var(--d-space-2)' }}>
+        <h3 className="d-card__title">How it runs</h3>
+        <span className="d-type-caption d-text-secondary">
+          It is made of {st.experts} experts and uses a few of them for each word, so they can stay in the computer's memory while the rest of it is on the graphics card, with the experts used most kept on the card in the room left. Slower than all of it on the card, but a model far larger than the card runs.
+        </span>
+      </span>
+      <Segmented<Way> label={`How ${m.id} runs`} value={way} onChange={choose} options={[{ value: 'auto', label: 'Demido decides' }, { value: 'card', label: 'All on the card' }, { value: 'experts', label: 'Experts in memory' }]} />
+      <span className="d-type-caption d-text-secondary"><Glyph name={st.experts_in_memory ? 'task-done' : 'model-loaded'} /> {st.experts_in_memory ? 'Its experts are kept in the computer\'s memory.' : 'All of it goes on the graphics card.'} {st.why}</span>
+      {st.experts_in_memory && (
+        <Facts rows={[
+          ['In the computer\'s memory', st.experts_mb !== null ? gb(st.experts_mb) : 'not measured yet', bigger ? `More than this computer's ${gb(st.memory_mb)}: what does not fit is read from the disk as it is used, which is slower. Close other large programs while it runs.` : st.experts_mb === null ? 'Measured the first time the runtime looks at it this way.' : undefined],
+          ['Experts cached on the card', <span className="app-row" style={{ gap: 'var(--d-space-8)', flexWrap: 'wrap' }}>
+            <Select label={`The card's memory for ${m.id}'s experts`} value={st.own_cache && st.cache_mib !== null ? String(st.cache_mib) : 'auto'} onChange={(v) => void setSetup(m.id, way === 'auto' ? 'experts' : way, v === 'auto' ? null : Number(v))}
+              options={[{ value: 'auto', label: st.own_cache || st.cache_mib === null ? 'Fitted as it loads' : `${gb(st.cache_mib)}, fitted as it loaded` }, ...figures.map((c) => ({ value: String(c), label: `${gb(c)}, your figure` }))]} />
+            <span className="d-type-caption d-text-tertiary">Now: {cache}. Fitted, it takes what is free on the card when it loads, less the memory kept free; more cached is faster.</span>
+          </span>],
+          ['Also', 'One answer at a time, its context in 8-bit numbers with flash attention, and every processor core at work.'],
+        ]} />
+      )}
+    </div></div>
+  )
+}
+
 export function LocalDetail({ id }: { id: string | null }) {
   const list = useLocal((s) => s.list)
   const readAt = useLocal((s) => s.readAt)
@@ -269,6 +309,7 @@ export function LocalDetail({ id }: { id: string | null }) {
           </div></div>
         )
       })()}
+      {m && <SetupPart m={m} />}
       {m && <ToolsPart m={m} canLoad={Boolean(e.runtime)} />}
       {m && <SamplingPart id={m.id} />}
       <div>

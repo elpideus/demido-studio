@@ -176,13 +176,19 @@ pub struct Yours {
     /// What it is loaded with room for, in tokens, in place of the context set for every model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
+    /// How it is run (DECISIONS K37): Demido decides, all of it on the card, or its experts in the computer's memory.
+    #[serde(default, skip_serializing_if = "super::setups::Way::is_auto")]
+    pub setup: super::setups::Way,
+    /// The card's memory for its experts used most, in MiB, in place of what Demido works out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_cache_mib: Option<u64>,
     #[serde(default)]
     pub changed_at: i64,
 }
 
 impl Yours {
     fn is_empty(&self) -> bool {
-        self.thinking.is_empty() && self.plain.is_empty() && self.context.is_none()
+        self.thinking.is_empty() && self.plain.is_empty() && self.context.is_none() && self.setup.is_auto() && self.expert_cache_mib.is_none()
     }
 }
 
@@ -243,7 +249,7 @@ impl Kept {
         Self { path, writing: Mutex::default() }
     }
 
-    fn all(&self) -> HashMap<String, Yours> {
+    pub(super) fn all(&self) -> HashMap<String, Yours> {
         std::fs::read(&self.path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
@@ -268,6 +274,11 @@ impl Kept {
     /// Keeps the person's context for a model, or (`None`) forgets it.
     pub fn set_context(&self, model: &str, context: Option<u64>) -> Result<Yours> {
         self.change(model, |y| y.context = context)
+    }
+
+    /// Keeps how the person wants a model run, and the card's memory for its experts (`None`: worked out).
+    pub fn set_setup(&self, model: &str, setup: super::setups::Way, expert_cache_mib: Option<u64>) -> Result<Yours> {
+        self.change(model, |y| (y.setup, y.expert_cache_mib) = (setup, expert_cache_mib))
     }
 
     /// Forgets everything the person set for a model.

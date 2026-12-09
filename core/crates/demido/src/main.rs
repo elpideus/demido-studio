@@ -314,6 +314,18 @@ enum ModelsCommand {
         /// Tokens, or `default`.
         context: String,
     },
+    /// How a model made of experts is run: `auto` (Demido decides: its experts in the computer's memory when all of it
+    /// would not fit on the graphics card), `card` (all of it on the card) or `experts` (its experts in the computer's
+    /// memory, the rest on the card, the experts used most cached there).
+    Setup {
+        /// Its name, as `demido models` shows it.
+        id: String,
+        /// `auto`, `card` or `experts`.
+        setup: String,
+        /// The card's memory for the experts used most, in MiB; `auto` (the default) works it out as it loads.
+        #[arg(long, default_value = "auto")]
+        cache: String,
+    },
     /// Delete a model from the models folder: its file, or its folder. It cannot be undone.
     Delete {
         /// Its name, as `demido models` shows it.
@@ -2076,6 +2088,13 @@ fn print_models(list: &Value) {
         if let Some(needs) = m["needs_mb"].as_u64() {
             says.push(format!("needs {needs} MiB on the graphics card"));
         }
+        // A model made of experts says how it runs (K37).
+        if m["setup"]["experts"].is_u64() && m["setup"]["experts_in_memory"] == true {
+            says.push(match m["setup"]["cache_mib"].as_u64() {
+                Some(mb) if mb > 0 => format!("its experts in the computer's memory, {mb} MiB of them cached on the card"),
+                _ => "its experts in the computer's memory".to_string(),
+            });
+        }
         if let Some(per_second) = m["tokens_per_second"].as_f64() {
             says.push(format!("about {per_second:.0} tokens a second"));
         }
@@ -2111,6 +2130,26 @@ fn print_models(list: &Value) {
             e["margin_mb"]
         ),
         None => println!("\nNo model runtime is installed, so nothing can be loaded. Install one with: demido runtime install"),
+    }
+}
+
+/// How a model runs (K37), in a line.
+fn setup_line(s: &Value) -> String {
+    let how = if s["experts_in_memory"] == true {
+        let cache = match s["cache_mib"].as_u64() {
+            Some(0) => "no cache of them on the card".to_string(),
+            Some(mb) => {
+                format!("{mb} MiB of the card for those used most{}", if s["own_cache"] == true && !s["why"].as_str().is_some_and(|w| w.contains("set before")) { ", your figure" } else { "" })
+            }
+            None => "their cache on the card fitted as it loads".to_string(),
+        };
+        format!("its experts in the computer's memory, {cache}")
+    } else {
+        "all of it on the graphics card".to_string()
+    };
+    match s["chosen"].as_str() {
+        Some("card" | "experts") => format!("{how}, as you chose."),
+        _ => format!("{how}, as Demido decides: {}", s["why"].as_str().unwrap_or_default().to_lowercase()),
     }
 }
 
@@ -2155,6 +2194,18 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
                 m["context"].as_u64().unwrap_or(0),
                 if m["own_context"] == true { ", its own" } else { ", as Settings gives it (worked out for it, unless one size is chosen for all)" }
             );
+        }
+        (Some(ModelsCommand::Setup { id, setup, cache }), server) => {
+            let way = demido_core::engine::Way::parse(&setup).ok_or_else(|| anyhow!("How it runs is `auto`, `card` or `experts`."))?;
+            let cache_mib: Option<u64> = if cache == "auto" { None } else { Some(cache.parse().map_err(|_| anyhow!("The experts' cache is a number of MiB, or `auto`."))?) };
+            let m = match server {
+                Some(s) => s.send("PUT", &format!("/api/v1/models/{id}/setup"), Some(&json!({ "setup": way, "cache_mib": cache_mib })))?,
+                None => serde_json::to_value(Core::open(paths)?.engine.set_setup(&id, way, cache_mib).await?)?,
+            };
+            println!("{id}: {}", setup_line(&m["setup"]));
+            if m["state"] != "unloaded" && m["setup"]["why"].as_str().is_some_and(|w| w.contains("set before")) {
+                println!("It is answering now, so it runs as set from its next load.");
+            }
         }
         (Some(ModelsCommand::Delete { id }), server) => {
             let gone = match server {

@@ -22,7 +22,7 @@ fn world_at(home: &Path) -> World {
     let settings = Arc::new(Settings::load(db, events.clone()).unwrap());
     let runtimes = Arc::new(Runtimes::new(home, events.clone(), Source::default()).unwrap());
     let stand = Stand::new(home.join("models"));
-    let engine = Engine::new(home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone()))).stop_empty_router_after(Duration::from_millis(40));
+    let engine = Engine::new(home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone()))).stop_empty_router_after(Duration::from_millis(40)).on_computer(test_computer);
     World { engine, stand, events, settings, home: home.to_path_buf() }
 }
 
@@ -48,8 +48,28 @@ fn world(name: &str, bare: bool) -> World {
     let settings = Arc::new(Settings::load(db, events.clone()).unwrap());
     let runtimes = Arc::new(Runtimes::new(&home, events.clone(), Source::default()).unwrap());
     let stand = Stand::new(models);
-    let engine = Engine::new(&home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone()))).stop_empty_router_after(Duration::from_millis(40));
+    let engine = Engine::new(&home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone()))).stop_empty_router_after(Duration::from_millis(40)).on_computer(test_computer);
     World { engine, stand, events, settings, home }
+}
+
+/// The computer the tests run on, as Demido sees it: a card of 12,000 MiB with 11,000 free, 8 cores of 16 threads.
+fn test_computer() -> crate::system::ForModels {
+    crate::system::ForModels { card_free_mb: Some(11_000), card_total_mb: Some(12_000), cores: Some(8), threads: 16, memory_mb: 32_768 }
+}
+
+/// A model made of experts, as its file says, in the folder; the stand-in's card is too small for all of it (20 GB),
+/// and with its experts in the computer's memory (30 GB there) the rest takes 3,000 MiB, and a token 1 KiB.
+fn experts_model(w: &World) {
+    super::gguf::write_for_test(&w.home.join("models/Moe.gguf"), &[("general.architecture", "qwen3moe")], &[("qwen3moe.expert_count", 128.0)]);
+    w.stand.needs_mb.lock().unwrap().insert("Moe".into(), 20_000);
+    w.stand.experts_needs_mb.lock().unwrap().insert("Moe".into(), 3_000);
+    w.stand.host_mb.lock().unwrap().insert("Moe".into(), 30_000);
+    *w.stand.kv_per_token.lock().unwrap() = 1_024;
+}
+
+fn section(home: &Path, model: &str) -> String {
+    let presets = std::fs::read_to_string(home.join("engine/presets.ini")).unwrap();
+    presets.split(&format!("[{model}]\n")).nth(1).map(|rest| rest.split("\n[").next().unwrap_or_default().to_string()).unwrap_or_default()
 }
 
 fn kinds(events: &EventLog) -> Vec<String> {
@@ -253,6 +273,83 @@ async fn a_runtime_that_dies_is_noticed_and_started_again_when_needed() {
 
     assert_eq!(w.engine.load("small").await.unwrap().state, "loaded");
     assert_eq!(w.stand.launches.load(Ordering::Relaxed), 2);
+    w.engine.shutdown().await;
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
+#[tokio::test]
+async fn a_model_of_experts_too_big_for_the_card_keeps_them_in_memory_and_their_cache_is_fitted_as_it_loads() {
+    let w = world("experts", false);
+    experts_model(&w);
+    // As the real runtime, it is still measuring for a moment after it starts or reads its settings again.
+    w.stand.measures_for_ms.store(300, Ordering::Relaxed);
+    // Not measured yet, and its file small: Demido thinks it fits, as a model that is not made of experts would.
+    let before = w.engine.list().await.unwrap().models.into_iter().find(|m| m.id == "Moe").unwrap();
+    assert_eq!((before.setup.chosen, before.setup.experts, before.setup.experts_in_memory), (Way::Auto, Some(128), false));
+    let m = w.engine.load("Moe").await.unwrap();
+    // Measured all on the card it would take 20 GB: its experts went to the computer's memory, and their cache was
+    // fitted to what is free: 12,000, less 922 kept free, 3,008 for the rest and 512 for its process, by 256.
+    assert_eq!((m.state.as_str(), m.setup.experts_in_memory, m.setup.cache_mib, m.setup.experts_mb), ("loaded", true, Some(7_424), Some(30_000)));
+    assert!(m.setup.why.contains("would not fit"), "{}", m.setup.why);
+    assert_eq!(m.needs_mb, Some(3_000 + 8 + 7_424));
+    assert_eq!(w.stand.launches.load(Ordering::Relaxed), 1, "the runtime read its settings again; it was not started again");
+    let moe = section(&w.home, "Moe");
+    for line in
+        ["c = 32768", "n-gpu-layers = all", "cpu-moe = true", "moe-cache-mib = 7424", "moe-cache-cpu-share = 0.9", "flash-attn = on", "cache-type-k = q8_0", "threads = 8", "threads-batch = 16"]
+    {
+        assert!(moe.lines().any(|l| l == line), "{line} is not in\n{moe}");
+    }
+    assert!(kinds(&w.events).iter().any(|k| k == "model.setup.fitted"));
+    // The other models run as before, on the card.
+    assert_eq!(section(&w.home, "small"), "");
+    w.engine.shutdown().await;
+
+    // Started again, it starts with what was learned: the experts' cache from what is free now (11,000 here), less
+    // the rest at the context worked out for it (32k at 1 KiB a token: 3,032), then fitted again as it loads.
+    w.engine.write_presets().unwrap();
+    assert!(section(&w.home, "Moe").contains("moe-cache-mib = 6400"), "{}", section(&w.home, "Moe"));
+    w.engine.load("Moe").await.unwrap();
+    assert_eq!(w.engine.list().await.unwrap().models.into_iter().find(|m| m.id == "Moe").unwrap().setup.cache_mib, Some(7_424), "fitted again as it loaded");
+    w.engine.shutdown().await;
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
+#[tokio::test]
+async fn how_a_model_of_experts_runs_is_the_persons_to_choose() {
+    let w = world("experts-chosen", false);
+    experts_model(&w);
+    w.engine.load("Moe").await.unwrap();
+    // All on the card: unloaded for it, and refused as it loads, since it cannot fit; the refusal says what would.
+    let m = w.engine.set_setup("Moe", Way::Card, None).await.unwrap();
+    assert_eq!((m.state.as_str(), m.setup.chosen, m.setup.experts_in_memory), ("unloaded", Way::Card, false));
+    let err = w.engine.load("Moe").await.unwrap_err().to_string();
+    assert!(err.contains("cannot fit") && err.contains("made of experts"), "{err}");
+    assert!(!section(&w.home, "Moe").contains("cpu-moe"));
+    // Its experts in memory, with the person's own cache.
+    let m = w.engine.set_setup("Moe", Way::Experts, Some(2_048)).await.unwrap();
+    assert_eq!((m.setup.experts_in_memory, m.setup.cache_mib, m.setup.own_cache), (true, Some(2_048), true));
+    let m = w.engine.load("Moe").await.unwrap();
+    assert_eq!(m.setup.cache_mib, Some(2_048));
+    assert!(section(&w.home, "Moe").contains("moe-cache-mib = 2048"));
+    // A model not made of experts runs one way; a cache beyond the card is refused.
+    assert!(matches!(w.engine.set_setup("small", Way::Experts, None).await, Err(Error::Invalid(_))));
+    assert!(matches!(w.engine.set_setup("Moe", Way::Experts, Some(50_000)).await, Err(Error::Invalid(_))));
+    assert_eq!(w.engine.list().await.unwrap().models.into_iter().find(|m| m.id == "small").unwrap().setup.experts, None);
+    // Back to Demido's choice: what the person set is gone from its settings.
+    w.engine.set_setup("Moe", Way::Auto, None).await.unwrap();
+    assert!(!std::fs::read_to_string(w.home.join("engine/model-settings.json")).is_ok_and(|t| t.contains("setup")));
+    w.engine.shutdown().await;
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
+#[tokio::test]
+async fn a_runtime_that_reads_its_settings_only_when_it_starts_is_started_again_for_a_model_of_experts() {
+    let w = world("experts-older", false);
+    experts_model(&w);
+    w.stand.rereads_presets.store(false, Ordering::Relaxed);
+    let m = w.engine.load("Moe").await.unwrap();
+    assert_eq!((m.state.as_str(), m.setup.experts_in_memory), ("loaded", true));
+    assert!(w.stand.launches.load(Ordering::Relaxed) >= 2, "started again to read them");
     w.engine.shutdown().await;
     std::fs::remove_dir_all(&w.home).ok();
 }

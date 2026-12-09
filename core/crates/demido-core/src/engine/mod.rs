@@ -24,6 +24,8 @@ mod known;
 pub use known::Tried;
 mod router;
 pub mod sampling;
+mod setups;
+pub use setups::Way;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -90,6 +92,38 @@ pub struct LocalModel {
     pub takes: Option<Vec<String>>,
     /// How it uses tools, tried on it, and the words chosen for it (L30). `null` until tried.
     pub tried: Option<known::Tried>,
+    /// How it is run (K37): all of it on the graphics card, or its experts in the computer's memory.
+    pub setup: SetupState,
+}
+
+/// How a model is run (DECISIONS K37), as the person chose it and as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
+pub struct SetupState {
+    /// What the person chose: `auto` (Demido decides), `card` or `experts`.
+    pub chosen: Way,
+    /// Whether its experts are kept in the computer's memory: as it runs now, or as it will at its next load.
+    pub experts_in_memory: bool,
+    /// Why, in a sentence.
+    pub why: String,
+    /// How many experts it is made of, as its file says. `null`: it is not made of experts, so it runs one way.
+    pub experts: Option<u32>,
+    /// The card's memory for the experts used most, in MiB: as the runtime has it now, or the person's own. `null`
+    /// while it is worked out when the model loads (from what is free on the card then).
+    pub cache_mib: Option<u64>,
+    /// Whether that is the person's own figure.
+    pub own_cache: bool,
+    /// What its experts take in the computer's memory, in MiB, as the runtime measured it.
+    pub experts_mb: Option<u64>,
+    /// The computer's memory, in MiB. When the experts take more, the rest is read from the disk as it is used.
+    pub memory_mb: u64,
+}
+
+/// What the running runtime was given for each model when it started, or since (`write_presets`): its context,
+/// worked out, and for a model run with its experts in the computer's memory, the card's memory for their cache.
+#[derive(Clone, Debug, Default)]
+struct Given {
+    contexts: HashMap<String, u64>,
+    experts: HashMap<String, u64>,
 }
 
 /// Where what was found of the makers of models put in the folder by hand is kept, beside the models (K36).
@@ -170,9 +204,17 @@ pub struct Engine {
     /// What each model's file says of itself, read once for each state of the file.
     headers: std::sync::Mutex<HashMap<String, (known::Identity, Option<gguf::Header>)>>,
     live: Mutex<Option<Live>>,
-    /// The context each model was given, worked out, when the running runtime started (`None` while none
-    /// runs): what it holds until it starts again, whatever was learned since.
-    given: std::sync::Mutex<Option<HashMap<String, u64>>>,
+    /// What each model was given when the running runtime started (`None` while none runs): what it holds until it
+    /// starts again, whatever was learned since; but for a model run with its experts in memory, fitted as it loads.
+    given: std::sync::Mutex<Option<Given>>,
+    /// This computer, for a model run with its experts in memory: asked when the runtime starts and when one loads.
+    /// The system's own in a real Demido; a fixed one in tests.
+    computer: fn() -> crate::system::ForModels,
+    /// The same, once: what does not change while Demido runs (cores, the computer's memory, the card's size).
+    computer_once: std::sync::OnceLock<crate::system::ForModels>,
+    /// Whether the runtime reads its presets again when asked to look again (llama.cpp b12977 does): until one is
+    /// seen not to, after which it is started again to read them.
+    rereads_presets: std::sync::atomic::AtomicBool,
     /// How long a router with nothing loaded is kept. Shortened in tests.
     router_idles_for: Duration,
     /// Tests only: stands in for the "Idle unload" setting, whose shortest choice is a minute.
@@ -197,6 +239,9 @@ impl Engine {
             headers: std::sync::Mutex::default(),
             live: Mutex::new(None),
             given: std::sync::Mutex::default(),
+            computer: crate::system::for_models,
+            computer_once: std::sync::OnceLock::new(),
+            rereads_presets: std::sync::atomic::AtomicBool::new(true),
             router_idles_for: ROUTER_IDLES_FOR,
             idle_for_tests: None,
         }
@@ -385,6 +430,13 @@ impl Engine {
         self
     }
 
+    /// Tests only: this computer, as a test says it is.
+    #[cfg(test)]
+    pub(crate) fn on_computer(mut self, computer: fn() -> crate::system::ForModels) -> Self {
+        self.computer = computer;
+        self
+    }
+
     #[cfg(test)]
     fn stop_empty_router_after(mut self, wait: Duration) -> Self {
         self.router_idles_for = wait;
@@ -406,9 +458,12 @@ impl Engine {
     /// in half the room its weights leave on the card, so another model or an agent's fits beside it; in steps
     /// of 4096, from 4096 up to 32k or what the model itself can hold. Not measured yet, or without a
     /// graphics card: 8192.
-    fn worked_out(&self, m: &LocalModel) -> u64 {
+    /// Run with its experts in the computer's memory (K37), from what it takes run that way: the cache of its experts
+    /// takes the room the context leaves.
+    fn worked_out(&self, m: &LocalModel, experts: bool) -> u64 {
         let Some(f) = self.known.about(&m.id, self.identity(m)) else { return AUTO_UNMEASURED };
-        let (Some(per), Some(fixed), Some(card)) = (f.kv_per_token, f.fixed_mb, f.card_mb) else { return AUTO_UNMEASURED };
+        let (per, fixed) = if experts { (f.experts_kv_per_token, f.experts_fixed_mb) } else { (f.kv_per_token, f.fixed_mb) };
+        let (Some(per), Some(fixed), Some(card)) = (per, fixed, f.card_mb) else { return AUTO_UNMEASURED };
         let room = card.saturating_sub(self.margin_mb()).saturating_sub(fixed);
         let tokens = (room / 2) as f64 * router::MIB as f64 / per;
         let most = f.context_length.unwrap_or(AUTO_MOST).min(AUTO_MOST);
@@ -433,39 +488,110 @@ impl Engine {
             return self.context();
         }
         if let Some(given) = &*self.given.lock().unwrap_or_else(|e| e.into_inner()) {
-            return given.get(id).copied().unwrap_or(AUTO_UNMEASURED);
+            return given.contexts.get(id).copied().unwrap_or(AUTO_UNMEASURED);
         }
-        self.on_disk().into_iter().find(|m| m.id == id).map_or(AUTO_UNMEASURED, |m| self.worked_out(&m))
+        self.on_disk().into_iter().find(|m| m.id == id).map_or(AUTO_UNMEASURED, |m| {
+            let experts = self.experts_way(&m, &self.yours.of(id)).0;
+            self.worked_out(&m, experts)
+        })
+    }
+
+    /// This computer, as far as it does not change while Demido runs.
+    fn computer(&self) -> crate::system::ForModels {
+        *self.computer_once.get_or_init(self.computer)
+    }
+
+    /// Whether a model is run with its experts in the computer's memory (K37), and why. Only a model made of experts
+    /// can be; then as the person chose, or, left to Demido, when all of it would not fit on the card: what the
+    /// runtime measured it takes there besides its context, or before that its file, and the memory kept free.
+    fn experts_way(&self, m: &LocalModel, yours: &sampling::Yours) -> (bool, &'static str) {
+        if self.header(m).and_then(|h| h.experts).is_none() {
+            return (false, "It is not made of experts, so it runs one way.");
+        }
+        match yours.setup {
+            Way::Card => (false, "You chose this."),
+            Way::Experts => (true, "You chose this."),
+            Way::Auto => {
+                let facts = self.known.about(&m.id, self.identity(m));
+                let Some(card) = facts.as_ref().and_then(|f| f.card_mb).or(self.computer().card_total_mb) else {
+                    return (false, "There is no graphics card to keep the rest of it on.");
+                };
+                let takes = facts.and_then(|f| f.fixed_mb).unwrap_or(m.size.div_ceil(router::MIB));
+                if takes + self.margin_mb() > card { (true, "All of it would not fit on the graphics card.") } else { (false, "It fits on the graphics card, where it is fastest.") }
+            }
+        }
+    }
+
+    /// The card's memory for the experts of a model run with them in the computer's memory, worked out from what it
+    /// takes run that way at this context and what is free on the card (`free_mb`). 0 until it was measured that way:
+    /// then it is fitted as it loads.
+    fn cache_worked_out(&self, m: &LocalModel, context: u64, free_mb: Option<u64>) -> u64 {
+        let facts = self.known.about(&m.id, self.identity(m));
+        let (Some(free), Some(f)) = (free_mb, facts) else { return 0 };
+        let (Some(fixed), Some(per)) = (f.experts_fixed_mb, f.experts_kv_per_token) else { return 0 };
+        let rest = fixed + (per * context as f64 / router::MIB as f64).ceil() as u64;
+        setups::cache_for(free, self.margin_mb(), rest, f.experts_host_mb)
     }
 
     /// The runtime's presets: the context for every model, and each model's own (`--models-preset`). The
     /// runtime reads them when it starts, not after (tried: research note 19), so a change starts it again.
     fn write_presets(&self) -> Result<PathBuf> {
-        std::fs::create_dir_all(&self.work)?;
-        let mut ini = format!("version = 1\n\n[*]\nc = {}\n", self.context());
         let own = self.yours.contexts();
-        // Automatic: each model measured gets its own, worked out now and held while this runtime runs.
-        let mut given = HashMap::new();
-        if self.automatic() {
-            for m in self.on_disk() {
-                if !own.iter().any(|(id, _)| *id == m.id) {
-                    given.insert(m.id.clone(), self.worked_out(&m));
+        let all_yours = self.yours.all();
+        let models = self.on_disk();
+        let mut given = Given::default();
+        // Run with its experts in the computer's memory: their cache from what is free on the card now.
+        let mut free = None;
+        for m in &models {
+            let yours = all_yours.get(&m.id).cloned().unwrap_or_default();
+            let experts = self.experts_way(m, &yours).0;
+            // Automatic: each model measured gets its own, worked out now and held while this runtime runs.
+            let context = match own.iter().find(|(id, _)| *id == m.id) {
+                Some((_, c)) => *c,
+                None if self.automatic() => {
+                    let c = self.worked_out(m, experts);
+                    given.contexts.insert(m.id.clone(), c);
+                    c
                 }
+                None => self.context(),
+            };
+            if experts {
+                let free = *free.get_or_insert_with(|| (self.computer)().card_free_mb);
+                given.experts.insert(m.id.clone(), yours.expert_cache_mib.unwrap_or_else(|| self.cache_worked_out(m, context, free)));
             }
         }
-        let mut sections: Vec<(String, u64)> = own.into_iter().chain(given.iter().filter(|(_, c)| **c != AUTO_UNMEASURED).map(|(id, c)| (id.clone(), *c))).collect();
-        sections.sort();
-        for (model, context) in sections {
-            // A name that would break the file's sections is left at the context for every model.
+        let path = self.write_given(&mut given)?;
+        *self.given.lock().unwrap_or_else(|e| e.into_inner()) = Some(given);
+        Ok(path)
+    }
+
+    /// Writes the presets for what each model is given: the context for every model, each model's own or worked out,
+    /// and the settings of a model run with its experts in the computer's memory (K37).
+    fn write_given(&self, given: &mut Given) -> Result<PathBuf> {
+        std::fs::create_dir_all(&self.work)?;
+        let mut ini = format!("version = 1\n\n[*]\nc = {}\n", self.context());
+        let mut sections: std::collections::BTreeMap<String, Vec<(&str, String)>> = Default::default();
+        for (model, context) in self.yours.contexts().into_iter().chain(given.contexts.iter().filter(|(_, c)| **c != AUTO_UNMEASURED).map(|(id, c)| (id.clone(), *c))) {
+            sections.entry(model).or_default().push(("c", context.to_string()));
+        }
+        let computer = self.computer();
+        for (model, cache) in &given.experts {
+            sections.entry(model.clone()).or_default().extend(setups::experts_keys(*cache, computer.cores, computer.threads));
+        }
+        for (model, keys) in sections {
+            // A name that would break the file's sections is left at the context for every model, run all on the card.
             if model.contains([']', '[', '\n', '\r', ';', '=']) {
-                given.insert(model, AUTO_UNMEASURED);
+                given.contexts.insert(model.clone(), AUTO_UNMEASURED);
+                given.experts.remove(&model);
                 continue;
             }
-            ini.push_str(&format!("\n[{model}]\nc = {context}\n"));
+            ini.push_str(&format!("\n[{model}]\n"));
+            for (key, value) in keys {
+                ini.push_str(&format!("{key} = {value}\n"));
+            }
         }
         let path = self.work.join("presets.ini");
         std::fs::write(&path, ini)?;
-        *self.given.lock().unwrap_or_else(|e| e.into_inner()) = Some(given);
         Ok(path)
     }
 
@@ -488,6 +614,43 @@ impl Engine {
         }
         drop(live);
         self.events.append("model.context.changed", Some(id), json!({ "context": context, "in_effect": self.context_of(id), "runtime_restarted": restarted }))?;
+        self.list().await?.models.into_iter().find(|x| x.id == id).ok_or_else(|| Error::NotFound(id.to_string()))
+    }
+
+    /// Sets how a model is run (K37): Demido decides, all of it on the card, or its experts in the computer's memory;
+    /// and the card's memory for their cache, or (`None`) worked out as it loads. A model not loaded runs so at its next
+    /// load, the runtime reading its settings again then; a loaded one is unloaded for it when it is answering nothing
+    /// (it loads again when used), and else at its next load.
+    pub async fn set_setup(&self, id: &str, setup: Way, cache_mib: Option<u64>) -> Result<LocalModel> {
+        let m = self.on_disk_named(id)?;
+        if setup != Way::Card && self.header(&m).and_then(|h| h.experts).is_none() && (setup == Way::Experts || cache_mib.is_some()) {
+            return Err(Error::Invalid(format!("{id} is not made of experts: it runs all on the graphics card, as far as it fits.")));
+        }
+        if let Some(c) = cache_mib
+            && let Some(card) = self.computer().card_total_mb.or_else(|| self.known.about(id, self.identity(&m)).and_then(|f| f.card_mb))
+            && c > card
+        {
+            return Err(Error::Invalid(format!("The graphics card has {card} MiB; {c} MiB for the experts is more than all of it.")));
+        }
+        self.yours.set_setup(id, setup, cache_mib)?;
+        {
+            let live = self.live.lock().await;
+            if let Some(l) = &*live
+                && l.answering.get(id).copied().unwrap_or(0) == 0
+                && l.router.models(false).await.is_ok_and(|all| all.iter().any(|x| x.id == id && x.state == "loaded"))
+            {
+                let _ = l.router.unload(id).await;
+            }
+        }
+        self.events.append("model.setup.changed", Some(id), json!({ "setup": setup, "cache_mib": cache_mib }))?;
+        // Unloading takes a moment; the list says what is so once it has.
+        for _ in 0..50 {
+            let m = self.list().await?.models.into_iter().find(|x| x.id == id).ok_or_else(|| Error::NotFound(id.to_string()))?;
+            if m.state != "loaded" || self.answering(id).await > 0 {
+                return Ok(m);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         self.list().await?.models.into_iter().find(|x| x.id == id).ok_or_else(|| Error::NotFound(id.to_string()))
     }
 
@@ -555,6 +718,7 @@ impl Engine {
                     thinking: None,
                     takes: None,
                     tried: None,
+                    setup: SetupState::default(),
                 })
             })
             .collect();
@@ -567,6 +731,8 @@ impl Engine {
     pub async fn list(&self) -> Result<ModelList> {
         let mut models = self.on_disk();
         let live = self.live.lock().await;
+        // How the runtime has each model: with its experts in the computer's memory, and their cache.
+        let mut has: HashMap<String, (bool, Option<u64>)> = HashMap::new();
         if let Some(live) = &*live
             && let Ok(known) = live.router.models(true).await
         {
@@ -576,7 +742,8 @@ impl Engine {
                 m.state = seen.state.clone();
                 m.context_length = seen.context_length;
                 m.needs_mb = seen.needs_mb;
-                self.known.learn_memory(&m.id, self.identity(m), seen.kv_per_token, seen.fixed_mb, seen.device_total_mb);
+                has.insert(m.id.clone(), (seen.cpu_moe, seen.expert_cache_mib));
+                self.learn_seen(m, seen);
                 if m.state == "loaded" {
                     let since = live.used.get(&m.id).map(|t| t.elapsed()).unwrap_or_default();
                     m.idle_for_s = Some(since.as_secs());
@@ -585,20 +752,47 @@ impl Engine {
             }
         }
         let runtime = self.runtime_id();
+        let all_yours = self.yours.all();
+        let memory_mb = self.computer().memory_mb;
         for m in &mut models {
             // What it is loaded with room for: its own, or the one for every model.
             let context = self.context_of(&m.id);
             m.context = context;
-            m.own_context = self.yours.of(&m.id).context.is_some();
+            let yours = all_yours.get(&m.id).cloned().unwrap_or_default();
+            m.own_context = yours.context.is_some();
             let file = self.identity(m);
-            // What the runtime just said is written down.
+            // How it runs (K37): as it is loaded, or as it will load.
+            let (decided, why) = self.experts_way(m, &yours);
+            let (now, cache) = has.get(&m.id).copied().unwrap_or((decided, None));
+            let loaded = m.state != "unloaded";
+            let in_memory = if loaded { now } else { decided };
+            // Loaded otherwise than it is now set: the other way, or with another cache of the person's.
+            let pending = loaded && (now != decided || (now && yours.expert_cache_mib.is_some_and(|own| own != cache.unwrap_or(0))));
+            m.setup = SetupState {
+                chosen: yours.setup,
+                experts_in_memory: in_memory,
+                why: if pending { "It is loaded as it was set before, being used. It loads as it is set now when it loads again.".into() } else { why.into() },
+                experts: self.header(m).and_then(|h| h.experts),
+                cache_mib: if loaded && now {
+                    cache.or(Some(0))
+                } else if in_memory {
+                    yours.expert_cache_mib
+                } else {
+                    None
+                },
+                own_cache: yours.expert_cache_mib.is_some(),
+                experts_mb: None,
+                memory_mb,
+            };
+            // What the runtime just said is written down: about the way the runtime has it.
             if m.context_length.is_some() || m.needs_mb.is_some() {
-                self.known.learn(&m.id, file, m.context_length, m.needs_mb.map(|needs| (needs, context, runtime.as_str())), None);
+                self.known.learn(&m.id, file, m.context_length, m.needs_mb.map(|needs| (needs, context, runtime.as_str(), now)), None);
             }
             // What it did not say, because it is not running or has not measured yet, comes from what was kept.
             if let Some(facts) = self.known.about(&m.id, file) {
+                m.setup.experts_mb = facts.experts_host_mb;
                 m.context_length = m.context_length.or(facts.context_length);
-                m.needs_mb = m.needs_mb.or(facts.needs_mb(context, &runtime));
+                m.needs_mb = m.needs_mb.or(facts.needs_mb(context, &runtime, in_memory));
                 m.loads_in_ms = facts.load_ms;
                 m.tokens_per_second = facts.per_second;
                 m.thinking = facts.thinking;
@@ -658,13 +852,20 @@ impl Engine {
         let Some(seen) = seen else {
             return Err(Error::Other(format!("The runtime does not list \"{id}\", though the file is there. It may not be a model it can read.")));
         };
+        let seen = if seen.state == "unloaded" { self.fit_setup(&mut live, &on_disk, seen).await? } else { seen };
         if seen.state != "loaded" {
             // The runtime loads a model that cannot fit anyway, and it then fails or crawls. Say no first.
             if let (Some(needs), Some(total)) = (seen.needs_mb, seen.device_total_mb)
                 && needs + self.margin_mb() > total
             {
+                // A model made of experts that is run all on the card could run with them in the computer's memory.
+                let instead = if !seen.cpu_moe && self.header(&on_disk).and_then(|h| h.experts).is_some() {
+                    " It is made of experts: kept in the computer's memory, the rest fits (its page in Models, How it runs)."
+                } else {
+                    ""
+                };
                 return Err(Error::Invalid(format!(
-                    "\"{id}\" needs {needs} MiB on the graphics card at a context of {}. The card has {total} MiB, and {} MiB are kept free. It cannot fit. A smaller context, a smaller version of the model, or less memory kept free would make room.",
+                    "\"{id}\" needs {needs} MiB on the graphics card at a context of {}. The card has {total} MiB, and {} MiB are kept free. It cannot fit. A smaller context, a smaller version of the model, or less memory kept free would make room.{instead}",
                     self.context_of(id),
                     self.margin_mb()
                 )));
@@ -707,6 +908,113 @@ impl Engine {
         }
         drop(live);
         self.list().await?.models.into_iter().find(|m| m.id == id).ok_or_else(|| Error::Other(format!("\"{id}\" was loaded and then could not be found.")))
+    }
+
+    /// Writes down what the runtime measured a model to take: run all on the card, or with its experts in the
+    /// computer's memory (K37), each apart.
+    fn learn_seen(&self, m: &LocalModel, seen: &router::Seen) {
+        if seen.cpu_moe {
+            // Its experts' cache is counted in its context: what a token takes is what is left of that.
+            let cache = seen.expert_cache_mib.unwrap_or(0) as f64 * router::MIB as f64;
+            let per = seen.kv_per_token.zip(seen.n_ctx).map(|(per, n)| per - cache / n as f64).filter(|p| *p > 0.0);
+            self.known.learn_experts_memory(&m.id, self.identity(m), per, seen.fixed_mb, seen.host_mb, seen.device_total_mb);
+        } else {
+            self.known.learn_memory(&m.id, self.identity(m), seen.kv_per_token, seen.fixed_mb, seen.device_total_mb);
+        }
+    }
+
+    /// Before a model loads, makes its presets match how it should run now (K37): with its experts in the computer's
+    /// memory or not (as the person chose since the runtime started, or as what was measured since says), and their
+    /// cache fitted to what is free on the card now, which is only known as it loads. The runtime reads its presets
+    /// again when it is asked to look again (llama.cpp b12977, seen 2026-12-09); one that does not is started again
+    /// for it when nothing else is loaded. Called with the lock held, for a model that is not loaded.
+    async fn fit_setup(&self, live: &mut Option<Live>, m: &LocalModel, mut seen: router::Seen) -> Result<router::Seen> {
+        let id = m.id.as_str();
+        let yours = self.yours.of(id);
+        // Turned to the other way, fitted, then fitted again at the context worked out for that way.
+        for _ in 0..4 {
+            // Just started, the runtime is still measuring it: what is free and what it takes are known in a moment.
+            let started = Instant::now();
+            while seen.measuring && started.elapsed() < Duration::from_secs(30) {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let Some(l) = live.as_ref() else { break };
+                match l.router.models(false).await?.into_iter().find(|x| x.id == id) {
+                    Some(s) => seen = s,
+                    None => break,
+                }
+            }
+            self.learn_seen(m, &seen);
+            let (experts, _) = self.experts_way(m, &yours);
+            let cache = match (experts, yours.expert_cache_mib) {
+                (false, _) => None,
+                (true, Some(own)) => Some(own),
+                // Measured that way: what is free now, less what the rest of it takes (its cache is counted in its context).
+                (true, None) if seen.cpu_moe && seen.measured && seen.needs_mb.is_some() && seen.free_mb.is_some() => {
+                    let rest = seen.needs_mb.unwrap_or(0).saturating_sub(seen.expert_cache_mib.unwrap_or(0));
+                    Some(setups::cache_for(seen.free_mb.unwrap_or(0), self.margin_mb(), rest, seen.host_mb))
+                }
+                (true, None) => Some(self.cache_worked_out(m, self.context_of(id), seen.free_mb)),
+            };
+            let has = seen.cpu_moe.then(|| seen.expert_cache_mib.unwrap_or(0));
+            let close = match (has, cache) {
+                (Some(a), Some(b)) => a.abs_diff(b) < setups::CACHE_STEP,
+                (None, None) => true,
+                _ => false,
+            };
+            if close {
+                break;
+            }
+            let mut given = self.given.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+            match cache {
+                Some(c) => given.experts.insert(id.to_string(), c),
+                None => given.experts.remove(id),
+            };
+            // Its context, worked out for the way it now runs: it is not loaded, so nothing else changes.
+            if self.automatic() && yours.context.is_none() {
+                given.contexts.insert(id.to_string(), self.worked_out(m, experts));
+            }
+            self.write_given(&mut given)?;
+            *self.given.lock().unwrap_or_else(|e| e.into_inner()) = Some(given);
+            let Some(l) = live.as_ref() else { break };
+            let mut fresh = None;
+            if self.rereads_presets.load(std::sync::atomic::Ordering::Relaxed) {
+                l.router.models(true).await?;
+                // Its command line changes at once when it reads them again; measuring it takes a moment more.
+                let started = Instant::now();
+                let mut taken = false;
+                while started.elapsed() < Duration::from_secs(if taken { 30 } else { 3 }) {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    let Some(s) = l.router.models(false).await?.into_iter().find(|x| x.id == id) else { continue };
+                    taken = s.cpu_moe.then(|| s.expert_cache_mib.unwrap_or(0)) == cache;
+                    if taken && s.measured && s.needs_mb.is_some() {
+                        fresh = Some(s);
+                        break;
+                    }
+                }
+                if !taken {
+                    self.rereads_presets.store(false, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            match fresh {
+                Some(s) => seen = s,
+                // A runtime that reads its presets only when it starts: started again, if that unloads nothing.
+                None if l.router.models(false).await?.iter().all(|x| x.state == "unloaded") && l.answering.values().all(|n| *n == 0) => {
+                    if let Some(stopping) = self.gone(live, false) {
+                        let _ = stopping.await;
+                    }
+                    self.ensure(live).await?;
+                    let l = live.as_ref().expect("just started");
+                    let Some(s) = l.router.models(true).await?.into_iter().find(|x| x.id == id) else { break };
+                    seen = s;
+                }
+                None => {
+                    tracing::warn!("The runtime did not take the new settings of {id}; it loads as it is set.");
+                    break;
+                }
+            }
+            let _ = self.events.append("model.setup.fitted", Some(id), json!({ "experts_in_memory": seen.cpu_moe, "cache_mib": seen.expert_cache_mib }));
+        }
+        Ok(seen)
     }
 
     /// Unloads a model: its process ends and its memory is free again. `why` goes into the log.

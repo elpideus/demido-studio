@@ -178,6 +178,39 @@ fn gpus() -> Vec<Gpu> {
     found
 }
 
+/// What a model run with its experts in the computer's memory is given of this computer (DECISIONS K37): the free
+/// memory of the first graphics card now (CUDA's first device), its processor's cores and threads, and its memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ForModels {
+    /// In MiB. NVIDIA's cards only, through their driver's library: `None` elsewhere.
+    pub card_free_mb: Option<u64>,
+    /// The card's whole memory, in MiB.
+    pub card_total_mb: Option<u64>,
+    /// Cores of its own, not counting a core's second thread. `None` when the system does not say.
+    pub cores: Option<usize>,
+    pub threads: usize,
+    /// The computer's memory, in MiB.
+    pub memory_mb: u64,
+}
+
+pub fn for_models() -> ForModels {
+    let card = nvml_wrapper::Nvml::init().ok().and_then(|nvml| nvml.device_by_index(0).ok().and_then(|d| d.memory_info().ok()));
+    let memory_mb = sysinfo::System::new()
+        .ok()
+        .map(|mut s| {
+            s.refresh_memory();
+            s.total_memory() / (1024 * 1024)
+        })
+        .unwrap_or(0);
+    ForModels {
+        card_free_mb: card.as_ref().map(|m| m.free / (1024 * 1024)),
+        card_total_mb: card.as_ref().map(|m| m.total / (1024 * 1024)),
+        cores: sysinfo::System::physical_core_count().ok().filter(|n| *n > 0),
+        threads: std::thread::available_parallelism().map(usize::from).unwrap_or(1),
+        memory_mb,
+    }
+}
+
 /// NVIDIA cards, asked through the driver's own library. `None` when the library is not there.
 fn nvidia_by_driver() -> Option<Vec<Gpu>> {
     let nvml = nvml_wrapper::Nvml::init().ok()?;

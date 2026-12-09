@@ -135,6 +135,7 @@ Every item was answered. What the owner wants built, in their words "Next" unles
 - [ ] The brand kit's final lockup files with outlined letters (DECISIONS A20).
 - [ ] Ideas the owner wants: 41 (small sounds), 43 (voice mode in a session), 57 (a human pace), 66 (one ask panel), 68 (find it in the chat), 86 (models folders of the person's choosing, several), 96 (pin a message), 100 (do a failed task again), 120 (models by Demido's measurements, popularity as a second sort), 123 (limits per provider and per answer).
 - [ ] WhatsApp files kept before G24: the owner links WhatsApp again (2026-12-05).
+- [ ] Models larger than the card (2026-12-09, K37 built: a model of experts keeps them in the computer's memory, the owner's Qwen4 setup worked out for any such model, on by itself when needed): fit the experts' cache on what a model really takes once loaded, not the runtime's larger measure beforehand (about 1.5 GB of the card unused for Qwen4, note 49); a setup for a dense model too big for the card (`--n-cpu-ffn`), when one is needed; tried on Windows and macOS.
 
 The order the owner agreed on (2026-12-04, "Go in this order"):
 

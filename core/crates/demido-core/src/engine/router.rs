@@ -148,6 +148,22 @@ pub(super) struct Seen {
     pub kv_per_token: Option<f64>,
     /// What the model takes there besides its context (its weights and the runtime's working space), in MiB.
     pub fixed_mb: Option<u64>,
+    /// What its context takes there, in MiB. The experts' cache is counted in it (seen on the real runtime, K37).
+    pub context_mb: Option<u64>,
+    /// The context it was measured at, in tokens.
+    pub n_ctx: Option<u64>,
+    /// What is free on that device now, in MiB, as the runtime measured it.
+    pub free_mb: Option<u64>,
+    /// What the model's weights take in the computer's memory, in MiB: its experts, run with them there.
+    pub host_mb: Option<u64>,
+    /// Whether the runtime would give it its experts in the computer's memory (`--cpu-moe` on its command line), and
+    /// the card's memory for their cache (`--moe-cache-mib`). What the runtime has, not what Demido meant.
+    pub cpu_moe: bool,
+    pub expert_cache_mib: Option<u64>,
+    /// Whether the runtime has measured it as its command line is now, or is measuring it now (just after it
+    /// started or read its presets again: seen on the real runtime, under a second for Qwen4 35B A3B).
+    pub measured: bool,
+    pub measuring: bool,
 }
 
 fn seen_in(listing: &Value) -> Vec<Seen> {
@@ -157,7 +173,10 @@ fn seen_in(listing: &Value) -> Vec<Seen> {
         .flatten()
         .filter_map(|m| {
             let device = m["memory"]["min"]["devices"].as_array().and_then(|all| all.iter().find(|d| d["kind"] == "device"));
+            let host = m["memory"]["min"]["devices"].as_array().and_then(|all| all.iter().find(|d| d["kind"] == "host"));
             let bytes = |d: &Value, part: &str| d[part].as_u64().unwrap_or(0);
+            let args: Vec<&str> = m["status"]["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let after = |flag: &str| args.iter().position(|a| *a == flag).and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<u64>().ok());
             Some(Seen {
                 id: m["id"].as_str()?.to_string(),
                 state: m["status"]["value"].as_str().unwrap_or("unloaded").to_string(),
@@ -166,6 +185,14 @@ fn seen_in(listing: &Value) -> Vec<Seen> {
                 device_total_mb: device.and_then(|d| d["total"].as_u64()).map(|b| b / MIB),
                 kv_per_token: device.zip(m["memory"]["min"]["n_ctx"].as_u64().filter(|n| *n > 0)).map(|(d, n)| bytes(d, "context") as f64 / n as f64).filter(|b| *b > 0.0),
                 fixed_mb: device.map(|d| (bytes(d, "model") + bytes(d, "compute")).div_ceil(MIB)),
+                context_mb: device.map(|d| bytes(d, "context").div_ceil(MIB)),
+                n_ctx: m["memory"]["min"]["n_ctx"].as_u64().filter(|n| *n > 0),
+                free_mb: device.and_then(|d| d["free"].as_u64()).map(|b| b / MIB),
+                host_mb: host.map(|d| bytes(d, "model").div_ceil(MIB)).filter(|mb| *mb > 0),
+                cpu_moe: args.contains(&"--cpu-moe"),
+                expert_cache_mib: after("--moe-cache-mib"),
+                measured: m["memory"]["status"] == "measured",
+                measuring: m["memory"]["status"] == "measuring",
             })
         })
         .collect()
@@ -462,11 +489,36 @@ mod tests {
                 // 28 layers, 8 heads of 128 for its keys and as many for its values, two bytes each: 112 KiB a token.
                 kv_per_token: Some(114_688.0),
                 fixed_mb: Some(913),
+                context_mb: Some(448),
+                n_ctx: Some(4096),
+                free_mb: Some(10_990),
+                host_mb: None,
+                cpu_moe: false,
+                expert_cache_mib: None,
+                measured: true,
+                measuring: false,
             }
         );
         // Not measured yet: no numbers, and that is not an error.
         assert_eq!((seen[1].state.as_str(), seen[1].needs_mb, seen[1].device_total_mb), ("unloaded", None, None));
         assert!(seen_in(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_model_run_with_its_experts_in_memory_is_read_as_the_real_router_sends_it() {
+        // Qwen4 35B A3B as the real router (llama.cpp b12977) measured it on 2026-12-09 with its experts in the
+        // computer's memory and 3000 MiB of the card for their cache, at 32k, shortened.
+        let listing = json!({ "data": [
+            { "id": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M", "status": { "value": "unloaded", "args": ["llama-server", "--moe-cache-cpu-share", "0.9", "--moe-cache-mib", "3000", "--cpu-moe", "--n-gpu-layers", "all"] },
+              "context_length": 1048576,
+              "memory": { "status": "measured", "min": { "n_ctx": 32768, "devices": [
+                  { "kind": "device", "name": "CUDA0", "model": 2540735360u64, "context": 3662622464u64, "compute": 2179940608u64, "total": 12486574080u64, "free": 10576199680u64 },
+                  { "kind": "host", "name": "Host", "model": 35109834752u64, "context": 122880, "compute": 118474016 } ] } } },
+        ] });
+        let qwen = &seen_in(&listing)[0];
+        assert_eq!((qwen.cpu_moe, qwen.expert_cache_mib, qwen.n_ctx, qwen.free_mb), (true, Some(3000), Some(32_768), Some(10_086)));
+        // The cache is in what its context takes: 3,493 MiB, of which 493 are the context itself.
+        assert_eq!((qwen.context_mb, qwen.fixed_mb, qwen.host_mb, qwen.needs_mb), (Some(3_493), Some(4_502), Some(33_484), Some(7_995)));
     }
 
     #[test]

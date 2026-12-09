@@ -20,6 +20,9 @@ pub struct Header {
     pub finetune: Option<String>,
     /// The repository of the model it was made from, when it says (`owner/name`).
     pub base_repo: Option<String>,
+    /// How many experts it is made of (`<architecture>.expert_count`): a mixture of experts, which can keep them in
+    /// the computer's memory (DECISIONS K37). `None` for a model that is not.
+    pub experts: Option<u32>,
     /// `general.sampling.*`: what llama.cpp takes for itself when it is not told otherwise.
     pub sampling: Sampling,
 }
@@ -150,6 +153,7 @@ pub fn read(path: &Path) -> Option<Header> {
             ("general.sampling.top_k", Got::Number(n)) if n >= 0.0 => h.sampling.top_k = Some(n as u32),
             ("general.sampling.min_p", Got::Number(n)) => h.sampling.min_p = Some(n),
             ("general.sampling.penalty_repeat", Got::Number(n)) => h.sampling.repeat_penalty = Some(n),
+            (k, Got::Number(n)) if k.ends_with(".expert_count") && !k.starts_with("general.") && n >= 2.0 => h.experts = Some(n as u32),
             _ => {}
         }
     }
@@ -201,13 +205,16 @@ mod tests {
         write_for_test(
             &path,
             &[("general.architecture", "qwen3"), ("general.basename", "Qwen3"), ("general.size_label", "1.7B"), ("general.base_model.0.repo_url", "https://huggingface.co/Qwen/Qwen3-1.7B-Base")],
-            &[("general.sampling.temp", 0.6), ("general.sampling.top_k", 20.0)],
+            &[("general.sampling.temp", 0.6), ("general.sampling.top_k", 20.0), ("qwen3.expert_used_count", 8.0)],
         );
         let h = read(&path).unwrap();
+        assert_eq!(h.experts, None, "the experts it uses for each word are not how many it has");
         assert_eq!((h.architecture.as_deref(), h.basename.as_deref(), h.size_label.as_deref(), h.base_repo.as_deref()), (Some("qwen3"), Some("Qwen3"), Some("1.7B"), Some("Qwen/Qwen3-1.7B-Base")));
         assert_eq!((h.sampling.temperature.map(|t| (t * 100.0).round() / 100.0), h.sampling.top_k), (Some(0.6), Some(20)));
         std::fs::write(dir.join("not.gguf"), b"not a model at all").unwrap();
         assert_eq!(read(&dir.join("not.gguf")), None);
+        write_for_test(&path, &[("general.architecture", "qwen4exp")], &[("qwen4exp.expert_count", 256.0), ("qwen4exp.expert_used_count", 8.0)]);
+        assert_eq!(read(&path).unwrap().experts, Some(256));
         std::fs::remove_dir_all(dir).ok();
     }
 }

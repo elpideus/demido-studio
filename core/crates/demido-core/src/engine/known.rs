@@ -72,9 +72,12 @@ pub(super) struct Facts {
     /// Whether its template has a place for tools. `None`: not asked yet.
     #[serde(default)]
     pub tools: Option<bool>,
-    /// What it needs on the graphics card, in MiB. True only for the context and the runtime it was measured with.
+    /// What it needs on the graphics card, in MiB. True only for the context, the runtime and the way it was measured
+    /// with: all of it on the card, or (`measured_experts`) its experts in the computer's memory (K37).
     needs_mb: Option<u64>,
     measured_with: Option<(u64, String)>,
+    #[serde(default)]
+    measured_experts: bool,
     /// How it uses tools, tried on it, and the words chosen for it. `None`: not tried yet.
     #[serde(default)]
     pub tried: Option<Tried>,
@@ -86,12 +89,20 @@ pub(super) struct Facts {
     pub fixed_mb: Option<u64>,
     #[serde(default)]
     pub card_mb: Option<u64>,
+    /// Run with its experts in the computer's memory (K37): what it takes on the card besides its context and the
+    /// experts' cache, in MiB; a token of its context there, in bytes; and its experts in the computer's memory, in MiB.
+    #[serde(default)]
+    pub experts_fixed_mb: Option<u64>,
+    #[serde(default)]
+    pub experts_kv_per_token: Option<f64>,
+    #[serde(default)]
+    pub experts_host_mb: Option<u64>,
 }
 
 impl Facts {
-    /// The memory need, if it was measured with this context and this runtime.
-    pub fn needs_mb(&self, context: u64, runtime: &str) -> Option<u64> {
-        self.measured_with.as_ref().filter(|(c, r)| *c == context && r == runtime).and(self.needs_mb)
+    /// The memory need, if it was measured with this context, this runtime and this way.
+    pub fn needs_mb(&self, context: u64, runtime: &str, experts: bool) -> Option<u64> {
+        self.measured_with.as_ref().filter(|(c, r)| *c == context && r == runtime && self.measured_experts == experts).and(self.needs_mb)
     }
 }
 
@@ -136,6 +147,20 @@ impl Known {
         });
     }
 
+    /// Writes down what the model takes run with its experts in the computer's memory.
+    pub fn learn_experts_memory(&self, id: &str, file: Identity, kv_per_token: Option<f64>, fixed_mb: Option<u64>, host_mb: Option<u64>, card_mb: Option<u64>) {
+        let (Some(kv), Some(fixed), Some(card)) = (kv_per_token, fixed_mb, card_mb) else { return };
+        if self.about(id, file).is_some_and(|f| f.experts_kv_per_token == Some(kv) && f.experts_fixed_mb == Some(fixed) && f.experts_host_mb == host_mb && f.card_mb == Some(card)) {
+            return;
+        }
+        self.learn_with(id, file, |facts| {
+            facts.experts_kv_per_token = Some(kv);
+            facts.experts_fixed_mb = Some(fixed);
+            facts.experts_host_mb = host_mb;
+            facts.card_mb = Some(card);
+        });
+    }
+
     /// Writes down what the runtime said the model can do.
     pub fn learn_abilities(&self, id: &str, file: Identity, thinking: Vec<String>, takes: Vec<String>, tools: bool) {
         self.learn_with(id, file, |facts| {
@@ -151,14 +176,15 @@ impl Known {
     }
 
     /// Adds to what is known, and writes it down if anything is new.
-    pub fn learn(&self, id: &str, file: Identity, context_length: Option<u64>, needs: Option<(u64, u64, &str)>, load_ms: Option<u64>) {
+    pub fn learn(&self, id: &str, file: Identity, context_length: Option<u64>, needs: Option<(u64, u64, &str, bool)>, load_ms: Option<u64>) {
         self.learn_with(id, file, |facts| {
             if context_length.is_some() {
                 facts.context_length = context_length;
             }
-            if let Some((needs_mb, context, runtime)) = needs {
+            if let Some((needs_mb, context, runtime, experts)) = needs {
                 facts.needs_mb = Some(needs_mb);
                 facts.measured_with = Some((context, runtime.to_string()));
+                facts.measured_experts = experts;
             }
             if load_ms.is_some() {
                 facts.load_ms = load_ms;
@@ -203,14 +229,16 @@ mod tests {
         let known = Known::open(path.clone());
         assert_eq!(known.about("m", file), None);
 
-        known.learn("m", file, Some(40_960), Some((1_814, 8_192, "llama.cpp-b1-cuda")), None);
+        known.learn("m", file, Some(40_960), Some((1_814, 8_192, "llama.cpp-b1-cuda", false)), None);
         known.learn("m", file, None, None, Some(820));
         let facts = known.about("m", file).unwrap();
         assert_eq!((facts.context_length, facts.load_ms), (Some(40_960), Some(820)));
-        assert_eq!(facts.needs_mb(8_192, "llama.cpp-b1-cuda"), Some(1_814));
-        // The memory need was measured at one context with one runtime. It says nothing about another.
-        assert_eq!(facts.needs_mb(4_096, "llama.cpp-b1-cuda"), None);
-        assert_eq!(facts.needs_mb(8_192, "llama.cpp-b2-cuda"), None);
+        assert_eq!(facts.needs_mb(8_192, "llama.cpp-b1-cuda", false), Some(1_814));
+        // The memory need was measured at one context with one runtime, all of it on the card. It says nothing about
+        // another, nor about the model run with its experts in the computer's memory.
+        assert_eq!(facts.needs_mb(4_096, "llama.cpp-b1-cuda", false), None);
+        assert_eq!(facts.needs_mb(8_192, "llama.cpp-b2-cuda", false), None);
+        assert_eq!(facts.needs_mb(8_192, "llama.cpp-b1-cuda", true), None);
 
         // It is on disk: a new start knows it too.
         let again = Known::open(path.clone());
@@ -221,7 +249,7 @@ mod tests {
         assert_eq!(again.about("m", other), None);
         again.learn("m", other, None, None, Some(1_500));
         let fresh = again.about("m", other).unwrap();
-        assert_eq!((fresh.context_length, fresh.load_ms, fresh.needs_mb(8_192, "llama.cpp-b1-cuda")), (None, Some(1_500), None));
+        assert_eq!((fresh.context_length, fresh.load_ms, fresh.needs_mb(8_192, "llama.cpp-b1-cuda", false)), (None, Some(1_500), None));
 
         // Speed is a running figure: the first answer sets it, later ones move it a little.
         again.learn_speed("m", other, 100.0);
