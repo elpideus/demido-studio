@@ -32,6 +32,24 @@ impl Identity {
     }
 }
 
+/// How a model did at choosing a model for a piece of work (DECISIONS O19; research note 20): eighteen pieces of work,
+/// the roster as listed and moved, each right of 18. It may choose only with 16 or more both ways.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct Chooses {
+    pub listed: u32,
+    pub moved: u32,
+    pub of: u32,
+    /// When, in milliseconds since 1970.
+    pub tried_at: i64,
+}
+
+impl Chooses {
+    /// Whether it may choose: right at least 16 times in 18, with the roster moved too.
+    pub fn passed(&self) -> bool {
+        self.of > 0 && self.listed * 18 >= 16 * self.of && self.moved * 18 >= 16 * self.of
+    }
+}
+
 /// How a model uses tools, tried on it (DECISIONS L30; LATER 1): the words its questions are asked in from now on,
 /// and how often each wording was right in the trial.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -81,6 +99,12 @@ pub(super) struct Facts {
     /// How it uses tools, tried on it, and the words chosen for it. `None`: not tried yet.
     #[serde(default)]
     pub tried: Option<Tried>,
+    /// How it did at choosing a model for a piece of work (O19). `None`: not tried yet.
+    #[serde(default)]
+    pub chooses: Option<Chooses>,
+    /// How many of ten copying tasks with known answers it got right on a fresh context (O22), of how many.
+    #[serde(default)]
+    pub copies: Option<(u32, u32)>,
     /// What one token of context takes on the graphics card, in bytes, as the runtime measured it.
     #[serde(default)]
     pub kv_per_token: Option<f64>,
@@ -173,6 +197,16 @@ impl Known {
     /// Writes down how a trial of its tools went (L30).
     pub fn learn_tried(&self, id: &str, file: Identity, tried: Tried) {
         self.learn_with(id, file, |facts| facts.tried = Some(tried));
+    }
+
+    /// Writes down how its trial at choosing went (O19).
+    pub fn learn_chooses(&self, id: &str, file: Identity, chooses: Chooses) {
+        self.learn_with(id, file, |facts| facts.chooses = Some(chooses));
+    }
+
+    /// Writes down how it did at copying work (O22).
+    pub fn learn_copies(&self, id: &str, file: Identity, right: u32, of: u32) {
+        self.learn_with(id, file, |facts| facts.copies = Some((right, of)));
     }
 
     /// Adds to what is known, and writes it down if anything is new.

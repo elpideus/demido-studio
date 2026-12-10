@@ -511,6 +511,15 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE characters ADD COLUMN voice TEXT;
      ALTER TABLE characters ADD COLUMN picture BLOB;
      ALTER TABLE characters ADD COLUMN picture_type TEXT;",
+    // 32: agents (DECISIONS O16 to O24): what kind of work each task is, which model did it, who chose it, whether
+    // it was done on a fresh context, and what Demido did to make room; and the person's own model for a session's
+    // agents.
+    "ALTER TABLE tasks ADD COLUMN kind TEXT;
+     ALTER TABLE tasks ADD COLUMN model TEXT;
+     ALTER TABLE tasks ADD COLUMN chosen_by TEXT;
+     ALTER TABLE tasks ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE tasks ADD COLUMN note TEXT;
+     ALTER TABLE sessions ADD COLUMN agent_model TEXT;",
 ];
 
 pub struct Db {

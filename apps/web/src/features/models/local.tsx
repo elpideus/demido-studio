@@ -200,6 +200,13 @@ function ToolsPart({ m, canLoad }: { m: LocalModel; canLoad: boolean }) {
           ? <Button size="sm" onClick={() => void stopTrying(m.id)}>Stop</Button>
           : <Button size="sm" disabled={!canLoad} onClick={() => void start()}>{t ? 'Try again' : 'Try it'}</Button>}
       </div>
+      {(m.chooses || m.copies) && (
+        <Facts rows={[
+          ...(m.chooses ? [['Choosing a model for work', `${m.chooses.listed} and ${m.chooses.moved} of ${m.chooses.of}: ${m.chooses.listed * 18 >= 16 * m.chooses.of && m.chooses.moved * 18 >= 16 * m.chooses.of ? 'it may choose' : 'it may not choose'}`,
+            'Eighteen pieces of work, the list of models in two orders (DECISIONS O19). It may choose a model for copying work with 16 or more right both ways; otherwise Demido’s rules decide for it.'] as [string, string, string]] : []),
+          ...(m.copies ? [['Copying work', `${m.copies[0]} of ${m.copies[1]} right`, 'Ten tasks with known answers, on a fresh context: what decides whether a faster model may take copying work from a slower one (DECISIONS O22).'] as [string, string, string]] : []),
+        ]} />
+      )}
       {t && (
         <Facts rows={[
           ['Before a tool', <>{ASK_WORDS[t.ask] ?? t.ask} <span className="d-text-tertiary">· right {scoreOf(t.asks[t.ask])}</span></>,

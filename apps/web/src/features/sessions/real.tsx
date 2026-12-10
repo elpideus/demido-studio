@@ -7,12 +7,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
-import { UserRound, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
+import { UserRound, Network, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
 import { Dictation, ReadAloud, getReadyToRead } from '@/data/voice'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture } from '@/data/real-sessions'
+import { answerNow, answerPermission, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton, useLayer } from '@/ui'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
@@ -298,13 +298,18 @@ function Asking({ request }: { request: PermissionRequest }) {
     out, a line to add, then Go; Cancel stops the answer with nothing done. */
 function PlanForYes({ proposal }: { proposal: PlanProposal }) {
   const [steps, setSteps] = useState<string[]>(proposal.steps)
+  // The model the person chooses for each task (DECISIONS O20): empty, it is chosen for it.
+  const [models, setModels] = useState<string[]>(proposal.steps.map(() => ''))
+  const [roster, setRoster] = useState<AgentMember[]>([])
   const [busy, setBusy] = useState(false)
   const card = useRef<HTMLElement>(null)
   // It waits for the person: brought into view, not left below the message box.
   useEffect(() => { card.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [])
-  const kept = steps.map((s) => s.trim()).filter(Boolean)
-  const changed = kept.length !== proposal.steps.length || kept.some((s, i) => s !== proposal.steps[i])
-  const send = async (answer: string[] | null) => { setBusy(true); if (!(await answerPlan(proposal.session_id, answer))) setBusy(false) }
+  useEffect(() => { agentRoster().then(setRoster, () => {}) }, [])
+  const paired = steps.map((s, i) => [s.trim(), models[i] ?? ''] as const).filter(([s]) => s)
+  const kept = paired.map(([s]) => s)
+  const changed = kept.length !== proposal.steps.length || kept.some((s, i) => s !== proposal.steps[i]) || models.some(Boolean)
+  const send = async (answer: string[] | null) => { setBusy(true); if (!(await answerPlan(proposal.session_id, answer, answer ? paired.map(([, m]) => m || null) : undefined))) setBusy(false) }
   return (
     <section ref={card} className="d-permission chat__plan" data-risk="low" aria-label="The plan, for your yes">
       <header className="d-permission__head"><span className="d-permission__risk">The plan, before it runs</span></header>
@@ -314,18 +319,32 @@ function PlanForYes({ proposal }: { proposal: PlanProposal }) {
             <input className="d-input" value={step} maxLength={300} aria-label={`Task ${i + 1}`} disabled={busy}
               onChange={(e) => setSteps(steps.map((s, j) => (j === i ? e.target.value : s)))}
               onKeyDown={(e) => { if (e.key === 'Enter' && kept.length) { e.preventDefault(); void send(kept) } }} />
-            <Tip label="Cross it out"><Button variant="ghost" size="sm" iconOnly aria-label={`Cross out task ${i + 1}`} disabled={busy || steps.length === 1} onClick={() => setSteps(steps.filter((_, j) => j !== i))}><Icon icon={Trash2} size="sm" /></Button></Tip>
+            {roster.length > 1 && (
+              <select className="d-input chat__plan-model" aria-label={`The model for task ${i + 1}`} disabled={busy} value={models[i] ?? ''} onChange={(e) => setModels(models.map((m, j) => (j === i ? e.target.value : m)))}>
+                <option value="">Chosen for it</option>
+                {roster.map((m) => <option key={m.id} value={m.id}>{m.id}</option>)}
+              </select>
+            )}
+            <Tip label="Cross it out"><Button variant="ghost" size="sm" iconOnly aria-label={`Cross out task ${i + 1}`} disabled={busy || steps.length === 1} onClick={() => { setSteps(steps.filter((_, j) => j !== i)); setModels(models.filter((_, j) => j !== i)) }}><Icon icon={Trash2} size="sm" /></Button></Tip>
           </li>
         ))}
       </ol>
       <div className="d-permission__actions">
-        <Button variant="ghost" size="sm" disabled={busy || steps.length >= 8} onClick={() => setSteps([...steps, ''])}><Icon icon={Plus} size="sm" />Add a task</Button>
+        <Button variant="ghost" size="sm" disabled={busy || steps.length >= 8} onClick={() => { setSteps([...steps, '']); setModels([...models, '']) }}><Icon icon={Plus} size="sm" />Add a task</Button>
         <span className="app-spacer" />
         <Button disabled={busy} onClick={() => void send(null)}>Cancel</Button>
         <Button variant="primary" disabled={busy || !kept.length} onClick={() => void send(kept)}>{changed ? 'Go with my changes' : 'Go'}</Button>
       </div>
     </section>
   )
+}
+
+/** Who did a task, in a few words (O20): the model when it was not the session's, who chose it, and a fresh context. */
+function agentWords(t: CoreTask): string | null {
+  const by: Record<string, string> = { person: 'chosen by you', pictures: 'it sees pictures', model: 'chosen by the model', rule: "by Demido's rule" }
+  const parts = [t.model ? `on ${t.model}` : null, t.model && t.chosen_by && by[t.chosen_by] ? by[t.chosen_by] : null, t.fresh ? 'fresh context' : null].filter(Boolean)
+  if (!parts.length && t.note) return 'note'
+  return parts.length ? parts.join(' · ') : null
 }
 
 const TASK_SAID: Record<CoreTask['state'], [string, string]> = { pending: ['pending', 'Pending'], running: ['running', 'In progress'], done: ['done', 'Done'], failed: ['failed', 'Failed'], stopped: ['skipped', 'Stopped'] }
@@ -341,6 +360,7 @@ function TaskList({ tasks, changes, parent = null }: { tasks: CoreTask[]; change
           <div className="d-task__row">
             <span className="d-glyph" role="img" aria-label={TASK_SAID[t.state][1]} />
             <span className="d-task__label">{t.title}</span>
+            {agentWords(t) && <Tip label={t.note ?? agentWords(t)!}><span className="d-badge d-badge--outline">{agentWords(t)}</span></Tip>}
           </div>
           {(t.result || t.steps.length > 0) && (
             <div className="chat__task-gave">
@@ -872,6 +892,9 @@ function Chat() {
   // The page to go back to when the browser opens on nothing: the one a card was opened from, or the last.
   const [resumeAt, setResumeAt] = useState<string | undefined>(undefined)
   const characters = useCharacters((s) => s.list)
+  // The models a plan's tasks may be given to (DECISIONS O18), for the session's own choice of one (O20).
+  const [roster, setRoster] = useState<AgentMember[]>([])
+  useEffect(() => { agentRoster().then(setRoster, () => {}) }, [])
   useEffect(() => watchCharacters(), [])
   const liveThread = useLiveList()
   const [wide, setWide] = useState(false)
@@ -997,6 +1020,13 @@ function Chat() {
             ...(characters ?? []).map((c) => ({ label: c.name, hint: c.about ? c.about.slice(0, 40) : undefined, checked: c.id === character?.id, onSelect: () => void changeSession(id, { character: c.id }) })),
             { kind: 'sep' as const },
             { label: characters?.length ? 'Characters…' : 'Make a character…', lead: <Icon icon={UserRound} size="sm" />, onSelect: () => navigate('/characters') },
+          ]} />}
+          {!session.schedule_id && !program && roster.length > 1 && <Chip icon={Network} title="Agents: the model for this session's tasks done apart" label={session.agent_model ? `Agents: ${session.agent_model}` : 'Agents'} tone={session.agent_model ? 'set' : undefined} items={[
+            { kind: 'label' as const, label: 'Tasks done apart' },
+            { label: 'Chosen for each task', checked: !session.agent_model, onSelect: () => void changeSession(id, { agent_model: '' }) },
+            ...roster.map((m) => ({ label: m.id, hint: m.label.split('.')[0], checked: m.id === session.agent_model, onSelect: () => void changeSession(id, { agent_model: m.id }) })),
+            { kind: 'sep' as const },
+            { label: 'Agents in Settings…', onSelect: () => { navigate('/settings'); setTimeout(() => document.getElementById('set-agents')?.scrollIntoView({ block: 'start' }), 50) } },
           ]} />}
           {thinking.length > 0 && <Chip icon={Brain} title={always ? 'Thinking (it always thinks)' : 'Thinking'} label={`Think: ${thinkLabel}`} tone={session.thinking !== 'off' ? 'set' : undefined}
             items={[{ label: offLabel, checked: session.thinking === 'off', onSelect: () => void changeSession(id, { thinking: 'off' }) }, ...thinking.map((c) => ({ label: c === 'on' ? 'On' : c, checked: session.thinking === c, onSelect: () => void changeSession(id, { thinking: c }) }))]} />}

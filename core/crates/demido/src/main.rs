@@ -324,6 +324,12 @@ enum Command {
         #[command(subcommand)]
         command: Option<characters::CharactersCommand>,
     },
+    /// Agents (DECISIONS section O): the models a plan's tasks may be given to, each in the plain words a model is
+    /// told, with its trials at choosing and at copying work; `try` runs them on a model now.
+    Agents {
+        #[command(subcommand)]
+        command: Option<AgentsCommand>,
+    },
     /// The conversations kept on this computer: list them, read one, delete one.
     Sessions {
         #[command(subcommand)]
@@ -353,6 +359,18 @@ enum Command {
         #[arg(long)]
         remote: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum AgentsCommand {
+    /// The models agents may use, quickest first, as a model is told them.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Try a model on this computer at choosing a model for a piece of work, and at copying work (seconds on a
+    /// graphics card). Needs a running server.
+    Try { model: String },
 }
 
 #[derive(Subcommand)]
@@ -907,6 +925,7 @@ async fn run(cli: Cli) -> Result<()> {
             ask(&paths, text.join(" "), session, model, thinking, plan, folder, level, character).await?
         }
         Command::Sessions { command } => sessions(&paths, command)?,
+        Command::Agents { command } => agents(&paths, command.unwrap_or(AgentsCommand::List { json: false })).await?,
         Command::Schedules { command } => schedules(&paths, command)?,
         Command::Events { follow: true, .. } => {
             let server = Server::find(&paths).ok_or_else(|| anyhow!("No Demido server is running. Start one first: demido serve"))?;
@@ -1012,6 +1031,59 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 println!("Opened Demido in your browser.");
             }
+        }
+    }
+    Ok(())
+}
+
+// ───────── agents ─────────
+
+/// `demido agents` (DECISIONS O18 to O22).
+async fn agents(paths: &Paths, command: AgentsCommand) -> Result<()> {
+    match command {
+        AgentsCommand::List { json } => {
+            let roster: Value = match Server::find(paths) {
+                Some(s) => s.get("/api/v1/agents/roster")?,
+                None => serde_json::to_value(Core::open(paths)?.chat.roster().await?)?,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&roster)?);
+                return Ok(());
+            }
+            let all = roster.as_array().cloned().unwrap_or_default();
+            if all.is_empty() {
+                println!("No model may be given work: none on this computer, or none on the list in Settings (agents.models).");
+            }
+            for m in &all {
+                println!("{}{}", m["id"].as_str().unwrap_or("?"), if m["loaded"] == true && m["elsewhere"] != true { "  (loaded)" } else { "" });
+                println!("  {}", m["label"].as_str().unwrap_or(""));
+                let chooses = &m["chooses"];
+                if chooses.is_object() {
+                    let (l, mv, of) = (chooses["listed"].as_u64().unwrap_or(0), chooses["moved"].as_u64().unwrap_or(0), chooses["of"].as_u64().unwrap_or(18));
+                    println!("  chose right {l} of {of}, and {mv} with the list moved: {}", if l * 18 >= 16 * of && mv * 18 >= 16 * of { "it may choose" } else { "it may not choose" });
+                }
+                if let Some(c) = m["copies"].as_array().filter(|c| c.len() == 2) {
+                    println!("  copying work: {} of {} right", c[0], c[1]);
+                }
+            }
+            println!(
+                "
+Who gives a task to which model is in Settings, under Agents. `demido agents try <model>` tries one now."
+            );
+        }
+        AgentsCommand::Try { model } => {
+            let s = Server::find(paths).ok_or_else(|| anyhow!("Trials run in the server, where models are loaded. Start it first: demido serve"))?;
+            eprintln!("Trying {model} at choosing and at copying work…");
+            let tried = s.send_patiently("POST", "/api/v1/agents/trial", Some(&json!({ "model": model })), Duration::from_secs(600))?;
+            let c = &tried["chooses"];
+            println!(
+                "Choosing: right {} of {}, and {} with the list moved: {}.",
+                c["listed"],
+                c["of"],
+                c["moved"],
+                if tried["may_choose"] == true { "it may choose a model for copying work" } else { "it may not choose; Demido's rules decide for it" }
+            );
+            println!("Copying work: {} of {} right.", tried["copies"][0], tried["copies"][1]);
         }
     }
     Ok(())

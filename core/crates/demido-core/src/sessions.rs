@@ -18,7 +18,7 @@ use crate::{Error, Result, now_ms};
 pub mod artifacts;
 pub use artifacts::{Artifact, Version, VersionFacts};
 
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
 pub struct Session {
     pub id: String,
     pub title: String,
@@ -47,6 +47,10 @@ pub struct Session {
     /// The character it is set to, if any (DECISIONS E): its instructions are told to the model.
     #[serde(default)]
     pub character_id: Option<String>,
+    /// The model the person fixed for this session's agents (DECISIONS O20): over every other choice but theirs for
+    /// one task. `null`: none.
+    #[serde(default)]
+    pub agent_model: Option<String>,
 }
 
 /// A change a tool made to a file in a session's folder. What the file held before is kept with it, so the
@@ -167,6 +171,17 @@ pub struct Task {
     pub result: Option<String>,
     /// The tools it used.
     pub steps: Vec<Step>,
+    /// What kind of work it is, as the plan's model said (DECISIONS O16): `copying` or `thinking`. `null`: not asked.
+    pub kind: Option<String>,
+    /// The model that did it, when it was not the session's (an agent, O17).
+    pub model: Option<String>,
+    /// Who chose that model: `person`, `pictures` (a rule: the work comes with a picture), `model` (the session's
+    /// model, from the roster), `rule` (Demido's rule for copying work), or `session` (no one: the session's own).
+    pub chosen_by: Option<String>,
+    /// It was done on a fresh context: with the request, the plan and the results it needs, not the conversation.
+    pub fresh: bool,
+    /// What Demido did about it, in words: another model given it for lack of room, a swap.
+    pub note: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -220,6 +235,7 @@ fn session_from(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         artifacts: r.get(10)?,
         schedule_id: r.get(11)?,
         character_id: r.get(12)?,
+        agent_model: r.get(13)?,
     })
 }
 
@@ -269,12 +285,17 @@ fn task_from(r: &rusqlite::Row) -> rusqlite::Result<Task> {
         steps: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
+        kind: r.get(11)?,
+        model: r.get(12)?,
+        chosen_by: r.get(13)?,
+        fresh: r.get(14)?,
+        note: r.get(15)?,
     })
 }
 
-const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id FROM sessions s";
+const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id, s.agent_model FROM sessions s";
 const MESSAGE: &str = "SELECT id, session_id, seq, role, content, thought, state, problem, model, timings, created_at, steps, pictures FROM messages";
-const TASK: &str = "SELECT id, session_id, message_id, parent_id, position, title, state, result, steps, created_at, updated_at FROM tasks";
+const TASK: &str = "SELECT id, session_id, message_id, parent_id, position, title, state, result, steps, created_at, updated_at, kind, model, chosen_by, fresh, note FROM tasks";
 
 /// A title from the first thing said: its first line, cut at a word.
 pub fn title_from(text: &str) -> String {
@@ -287,6 +308,11 @@ pub fn title_from(text: &str) -> String {
 }
 
 impl Sessions {
+    /// The database the sessions are kept in: for what joins them with other tables (agents' spending, O24).
+    pub(crate) fn db(&self) -> &Db {
+        &self.db
+    }
+
     pub fn new(db: Arc<Db>) -> Self {
         Self { db }
     }
@@ -677,6 +703,26 @@ impl Sessions {
             c.execute("UPDATE tasks SET state = ?2, result = coalesce(?3, result), steps = coalesce(?4, steps), updated_at = ?5 WHERE id = ?1", rusqlite::params![id, state, result, steps, now_ms()])
         })?;
         Ok(())
+    }
+
+    /// Writes down what kind of work a task is (O16).
+    pub fn set_task_kind(&self, id: &str, kind: &str) -> Result<()> {
+        self.db.with(|c| c.execute("UPDATE tasks SET kind = ?2 WHERE id = ?1", rusqlite::params![id, kind]))?;
+        Ok(())
+    }
+
+    /// Writes down who does a task, and how (O17 to O20): the model when it is not the session's, who chose it, on a
+    /// fresh context or not, and what Demido did about it.
+    pub fn set_task_agent(&self, id: &str, model: Option<&str>, chosen_by: &str, fresh: bool, note: Option<&str>) -> Result<()> {
+        self.db
+            .with(|c| c.execute("UPDATE tasks SET model = ?2, chosen_by = ?3, fresh = ?4, note = ?5, updated_at = ?6 WHERE id = ?1", rusqlite::params![id, model, chosen_by, fresh, note, now_ms()]))?;
+        Ok(())
+    }
+
+    /// Fixes the model for a session's agents, or (`None`) lets them be chosen again (O20).
+    pub fn set_agent_model(&self, id: &str, model: Option<&str>) -> Result<Session> {
+        self.db.with(|c| c.execute("UPDATE sessions SET agent_model = ?2 WHERE id = ?1", rusqlite::params![id, model]))?;
+        self.get(id)
     }
 
     /// The tasks of an answer that were being done are not being done any more: its work ended (`stopped`) or broke (`failed`).

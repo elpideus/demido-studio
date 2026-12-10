@@ -47,6 +47,7 @@ use crate::settings::Settings;
 use crate::tools;
 use crate::{Error, Result};
 
+mod agents;
 mod apps;
 mod look;
 mod mail;
@@ -261,10 +262,13 @@ pub struct PlanProposal {
     pub asked_at: i64,
 }
 
+/// A plan as the person agreed to it: its tasks, and for each the model they chose for it, if they chose one (O20).
+type Agreed = (Vec<String>, Vec<Option<String>>);
+
 /// A plan that is waiting, and the way to answer it: the tasks to do, or nothing to stop.
 struct PlanWaiting {
     proposal: PlanProposal,
-    answer: Option<tokio::sync::oneshot::Sender<Option<Vec<String>>>>,
+    answer: Option<tokio::sync::oneshot::Sender<Option<Agreed>>>,
 }
 
 /// A use of a tool that is waiting, and the way to answer it.
@@ -1260,10 +1264,19 @@ impl Chat {
 
     /// Answers the plan waiting in a session: its tasks as the person left them, to be done in that order, or
     /// `None` to stop the answer with nothing done. A task is one line; empty ones are let go.
-    pub fn answer_plan(&self, session_id: &str, steps: Option<Vec<String>>) -> Result<()> {
+    pub fn answer_plan(&self, session_id: &str, steps: Option<Vec<String>>, models: Option<Vec<Option<String>>>) -> Result<()> {
         let steps = match steps {
             Some(steps) => {
-                let kept: Vec<String> = steps.iter().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty()).collect();
+                // The person's model for each task (O20) goes with its task; an empty task goes with its model.
+                let models = models.unwrap_or_default();
+                let paired: Vec<(String, Option<String>)> = steps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| (s.split_whitespace().collect::<Vec<_>>().join(" "), models.get(i).cloned().flatten().map(|m| m.trim().to_string()).filter(|m| !m.is_empty())))
+                    .filter(|(s, _)| !s.is_empty())
+                    .collect();
+                let kept: Vec<String> = paired.iter().map(|(s, _)| s.clone()).collect();
+                let chosen: Vec<Option<String>> = paired.into_iter().map(|(_, m)| m).collect();
                 if kept.is_empty() {
                     return Err(Error::Invalid("A plan needs at least one task. Cancel stops the answer instead.".into()));
                 }
@@ -1273,7 +1286,7 @@ impl Chat {
                 if kept.iter().any(|s| s.chars().count() > 300) {
                     return Err(Error::Invalid("A task is a line of at most 300 characters.".into()));
                 }
-                Some(kept)
+                Some((kept, chosen))
             }
             None => None,
         };
@@ -1837,4 +1850,5 @@ impl Chat {
 #[cfg(test)]
 mod tests;
 
+pub use agents::Member;
 pub use mail::{MailHelp, MailHelped};

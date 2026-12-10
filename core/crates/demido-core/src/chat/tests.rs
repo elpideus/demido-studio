@@ -9,6 +9,7 @@ use crate::engine::stand_in::{Stand, StandLauncher};
 use crate::runtime::{Runtimes, Source};
 use crate::settings::Settings;
 
+mod agents;
 mod between;
 mod bots;
 mod characters;

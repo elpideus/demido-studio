@@ -25,13 +25,17 @@ export interface CoreChange { id: string; session_id: string; message_id: string
 /** The sandbox the core's computer has for the programs a model runs. `kind` is `none` when it has none, and `why_not` says why. */
 export interface Sandbox { kind: string; program: string | null; why_not: string | null; can_set_up?: boolean }
 /** One task of work that was split into steps. `parent_id` is set for a sub-task. */
-export interface CoreTask { id: string; session_id: string; message_id: string; parent_id: string | null; position: number; title: string; state: 'pending' | 'running' | 'done' | 'failed' | 'stopped'; result: string | null; steps: CoreStep[]; created_at: number; updated_at: number }
+/** `kind`, `model`, `chosen_by`, `fresh`, `note`: who did a task of a plan, and how (DECISIONS O16 to O23). */
+export interface CoreTask { id: string; session_id: string; message_id: string; parent_id: string | null; position: number; title: string; state: 'pending' | 'running' | 'done' | 'failed' | 'stopped'; result: string | null; steps: CoreStep[]; kind?: 'copying' | 'thinking' | null; model?: string | null; chosen_by?: 'person' | 'pictures' | 'model' | 'rule' | 'session' | null; fresh?: boolean; note?: string | null; created_at: number; updated_at: number }
+/** A model agents may use (O18), as a model is told it. */
+export interface AgentMember { id: string; label: string; takes_images: boolean; loaded: boolean; elsewhere: boolean }
+export const agentRoster = () => coreGet<AgentMember[]>('/agents/roster')
 /** A picture a person gave with a message (DECISIONS L27). */
 export interface CorePicture { id: string; mime: string; size: number }
 export interface CoreMessage { id: string; session_id: string; seq: number; role: 'user' | 'assistant' | 'session'; content: string; thought: string | null; state: 'done' | 'answering' | 'stopped' | 'failed'; problem: string | null; model: string | null; timings: CoreTimings | null; steps: CoreStep[]; pictures?: CorePicture[]; created_at: number }
 /** `thinking`: off, on, or one of the model's own levels. */
 /** `account`: the account at its model's provider it goes through; null or missing, the provider's default. */
-export interface CoreSession { id: string; title: string; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null }
+export interface CoreSession { id: string; title: string; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null; agent_model?: string | null }
 /** An account of the older part of a session. The model is given it in place of the messages up to `upto_seq`. */
 export interface CoreSummary { id: string; session_id: string; upto_seq: number; content: string; why: 'asked' | 'auto' | 'overflow'; tokens_before: number; created_at: number }
 /** How much of what the model can hold a session is using, in tokens. */
@@ -191,9 +195,9 @@ export async function keepPicture(id: string, file: Blob): Promise<CorePicture> 
 export const pictureUrl = (session: string, picture: string) => `/api/v1/sessions/${encodeURIComponent(session)}/pictures/${encodeURIComponent(picture)}`
 
 /** Answers the plan waiting in a session: Go with its tasks as they are left, or (`null`) cancel the answer. */
-export async function answerPlan(id: string, steps: string[] | null): Promise<boolean> {
+export async function answerPlan(id: string, steps: string[] | null, models?: (string | null)[]): Promise<boolean> {
   try {
-    await coreSend('POST', `/sessions/${id}/plan`, { steps })
+    await coreSend('POST', `/sessions/${id}/plan`, { steps, models })
     await readSession(id)
     return true
   } catch (e) {
@@ -231,7 +235,7 @@ export async function undoChange(id: string, change: string) {
 
 /** `folder`: a full path on the computer the core runs on; an empty text takes the folder away. `account`: an
     account's id at the model's provider; an empty text, the provider's default. */
-export async function changeSession(id: string, change: { title?: string; model?: string; thinking?: string; folder?: string; permission?: Level; account?: string; character?: string }) {
+export async function changeSession(id: string, change: { title?: string; model?: string; thinking?: string; folder?: string; permission?: Level; account?: string; character?: string; agent_model?: string }) {
   try {
     await coreSend('PATCH', `/sessions/${id}`, change)
     await Promise.all([readSessions(), readSession(id)])

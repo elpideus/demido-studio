@@ -318,20 +318,20 @@ async fn a_plan_waits_for_the_persons_yes_where_they_can_give_it_and_is_done_as_
     assert_eq!((proposal.message_id.as_str(), proposal.steps.len()), (turn.answer.id.as_str(), 3));
     assert!(w.sessions.tasks_of(&turn.answer.id).unwrap().is_empty(), "nothing is done before the yes");
     // Crossed out, reworded, added to: what is done is what the person left.
-    assert!(w.chat.answer_plan(&session.id, Some(vec!["  ".into()])).is_err(), "an empty plan is no plan");
-    w.chat.answer_plan(&session.id, Some(vec!["Count the grey herons".into(), "Write it up".into(), " Send  it to Ada ".into()])).unwrap();
+    assert!(w.chat.answer_plan(&session.id, Some(vec!["  ".into()]), None).is_err(), "an empty plan is no plan");
+    w.chat.answer_plan(&session.id, Some(vec!["Count the grey herons".into(), "Write it up".into(), " Send  it to Ada ".into()]), None).unwrap();
     let answer = w.answered(&session.id).await;
     let titles: Vec<String> = w.sessions.tasks_of(&answer.id).unwrap().into_iter().map(|t| t.title).collect();
     assert_eq!(titles, ["Count the grey herons", "Write it up", "Send it to Ada"]);
     assert!(w.chat.plan_waiting(&session.id).is_none());
-    assert!(w.chat.answer_plan(&session.id, None).is_err(), "nothing waits any more");
+    assert!(w.chat.answer_plan(&session.id, None, None).is_err(), "nothing waits any more");
 
     // Cancelled: the answer stops, nothing done, and the step says so.
     w.stand.decisions.lock().unwrap().clear();
     w.stand.decisions.lock().unwrap().extend([r#"{"steps": ["A", "B"]}"#.to_string()]);
     let turn = w.chat.say_watched(&session.id, "Do A and B.", true, true, &[]).unwrap();
     until("the second plan", &|| w.chat.plan_waiting(&session.id).is_some()).await;
-    w.chat.answer_plan(&session.id, None).unwrap();
+    w.chat.answer_plan(&session.id, None, None).unwrap();
     let answer = w.answered(&session.id).await;
     assert_eq!((answer.id.as_str(), answer.state.as_str()), (turn.answer.id.as_str(), "stopped"));
     assert!(w.sessions.tasks_of(&answer.id).unwrap().is_empty());

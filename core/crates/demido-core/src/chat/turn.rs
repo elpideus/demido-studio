@@ -507,7 +507,7 @@ impl Chat {
 
     /// Asks the model something the person does not see being written: which tool, which steps, what a task
     /// gave. Thinking is off for these: measured, it costs seconds here and changes nothing.
-    async fn quietly(&self, session: &Session, messages: Vec<Value>, shape: Option<Value>, at_most: u32, stop: &AtomicBool) -> Result<String> {
+    pub(super) async fn quietly(&self, session: &Session, messages: Vec<Value>, shape: Option<Value>, at_most: u32, stop: &AtomicBool) -> Result<String> {
         let mut body = json!({
             "model": session.model,
             "messages": messages,
@@ -1479,7 +1479,7 @@ impl Chat {
 
     /// Shows a plan and waits for the person: the tasks to do (as they left them), or `None` when they
     /// cancelled it or the answer was stopped meanwhile.
-    async fn plan_for_yes(&self, session: &Session, answer_id: &str, titles: &[String], stop: &AtomicBool) -> Result<Option<Vec<String>>> {
+    async fn plan_for_yes(&self, session: &Session, answer_id: &str, titles: &[String], stop: &AtomicBool) -> Result<Option<super::Agreed>> {
         let proposal = super::PlanProposal { session_id: session.id.clone(), message_id: answer_id.to_string(), steps: titles.to_vec(), asked_at: crate::now_ms() };
         let (answer, mut answered) = tokio::sync::oneshot::channel();
         self.plans().insert(session.id.clone(), super::PlanWaiting { proposal: proposal.clone(), answer: Some(answer) });
@@ -1495,8 +1495,12 @@ impl Chat {
             }
         };
         self.plans().remove(&session.id);
-        let changed = agreed.as_ref().is_some_and(|a| a.as_slice() != titles);
-        self.events.append("plan.answered", Some(&session.id), json!({ "message": answer_id, "go": agreed.is_some(), "changed": changed, "steps": agreed }))?;
+        let changed = agreed.as_ref().is_some_and(|(a, _)| a.as_slice() != titles);
+        self.events.append(
+            "plan.answered",
+            Some(&session.id),
+            json!({ "message": answer_id, "go": agreed.is_some(), "changed": changed, "steps": agreed.as_ref().map(|(s, _)| s), "models": agreed.as_ref().map(|(_, m)| m) }),
+        )?;
         Ok(agreed)
     }
 
@@ -1570,33 +1574,62 @@ impl Chat {
 
     /// Walks a plan: each task in turn, and inside a task that the model split, each of its parts. The model
     /// is only ever asked to do the one in hand; Demido keeps the list.
-    async fn carry_out(&self, session: &Session, answer_id: &str, before: &[Value], request: &str, titles: &[String], stop: &AtomicBool) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    async fn carry_out(&self, session: &Session, answer_id: &str, before: &[Value], request: &str, titles: &[String], chosen: &[Option<String>], stop: &AtomicBool) -> Result<()> {
         let tasks = self.sessions.add_tasks(&session.id, answer_id, None, titles)?;
         self.tell_tasks(session, answer_id);
-        for task in &tasks {
+        // Agents (DECISIONS O16 to O24): what kind of work each task is, and who does it, on what.
+        let kinds = self.kinds(session, request, &tasks, stop).await;
+        let roster = self.roster().await.unwrap_or_default();
+        let pictures = self.request_has_pictures(session, answer_id);
+        for (i, task) in tasks.iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            let Err(parts) = self.do_one(session, answer_id, before, request, task, &self.offer(session, true), stop).await? else {
+            let kind = kinds.get(i).map(String::as_str).unwrap_or("thinking");
+            let agent = self.agent_for(session, task, kind, chosen.get(i).cloned().flatten().as_deref(), pictures, &roster, stop).await;
+            let agent = self.make_room(session, agent).await;
+            self.sessions.set_task_agent(&task.id, agent.model.as_deref(), agent.chosen_by, agent.fresh, agent.note.as_deref())?;
+            self.tell_tasks(session, answer_id);
+            let doer = agent.model.as_deref().map(|m| super::agents::as_agent(session, m)).unwrap_or_else(|| session.clone());
+            // On a fresh context: Demido's first words only, then the request, the plan and the results so far.
+            let context: Vec<Value> = if agent.fresh { before.iter().take(1).cloned().collect() } else { before.to_vec() };
+            let walked = self.do_one(&doer, answer_id, &context, request, task, &self.offer(session, true), stop).await;
+            // An agent's model may have taken the session's place on the card: it is made ready again.
+            if agent.model.is_some() && crate::providers::split(&session.model).is_none() {
+                let _ = self.ready(session).await;
+            }
+            let Err(parts) = walked? else {
                 continue;
             };
-            // The model split this task. Its parts are done one by one; a part is not split again.
+            // The model split this task. Its parts are done one by one, by the same; a part is not split again.
             for part in self.sessions.add_tasks(&session.id, answer_id, Some(&task.id), &parts)? {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
+                self.sessions.set_task_agent(&part.id, agent.model.as_deref(), agent.chosen_by, agent.fresh, None)?;
                 // `plan` is not offered, so this cannot ask to split.
-                let _ = self.do_one(session, answer_id, before, request, &part, &self.offer(session, false), stop).await?;
+                let _ = self.do_one(&doer, answer_id, &context, request, &part, &self.offer(session, false), stop).await?;
             }
             // What the whole task gave, from what its parts gave.
             let all = self.sessions.tasks_of(answer_id)?;
             let name = label(&all, task);
-            let mut messages = before.to_vec();
+            let mut messages = context.clone();
             messages.push(user(task_text(request, &all, task, &format!("All parts of task {name} are done. Write the result of task {name}, in one or two sentences."))));
-            let gave = self.quietly(session, messages, None, A_TASK_GIVES_AT_MOST, stop).await?;
+            let gave = self.quietly(&doer, messages, None, A_TASK_GIVES_AT_MOST, stop).await?;
             self.settle(session, answer_id, task, &gave, None, stop)?;
+            if agent.model.is_some() && crate::providers::split(&session.model).is_none() {
+                let _ = self.ready(session).await;
+            }
         }
         Ok(())
+    }
+
+    /// Whether the request this answer is for came with a picture (O21).
+    fn request_has_pictures(&self, session: &Session, answer_id: &str) -> bool {
+        let messages = self.sessions.messages(&session.id).unwrap_or_default();
+        let at = messages.iter().position(|m| m.id == answer_id).unwrap_or(messages.len());
+        messages[..at].iter().rev().find(|m| m.role == "user").is_some_and(|m| !m.pictures.is_empty())
     }
 
     /// Everything a turn does before its answer is written. What it did is kept with the answer (its steps,
@@ -1616,10 +1649,14 @@ impl Chat {
                 self.use_tools(session, answer_id, &before, &request, &Words::request_in(&request, self.wording_of(&session.model)), &self.offer(session, true), &mut steps, stop, &shown).await?;
         }
         let Some(mut titles) = planned else { return Ok(()) };
+        let mut chosen: Vec<Option<String>> = Vec::new();
         // Shown for the person's yes first, where they are there to give it (DECISIONS L26).
         if watched && self.settings.value::<bool>("tools.planForYes").unwrap_or(true) {
             match self.plan_for_yes(session, answer_id, &titles, stop).await? {
-                Some(agreed) => titles = agreed,
+                Some((agreed, models)) => {
+                    titles = agreed;
+                    chosen = models;
+                }
                 None => {
                     steps.push(Step {
                         tool: tools::PLAN.into(),
@@ -1637,7 +1674,7 @@ impl Chat {
         let started = Instant::now();
         steps.push(Step { tool: tools::PLAN.into(), args: json!({ "steps": titles }), state: "running".into(), ..Step::default() });
         shown(&steps);
-        let walked = self.carry_out(session, answer_id, &before, &request, &titles, stop).await;
+        let walked = self.carry_out(session, answer_id, &before, &request, &titles, &chosen, stop).await;
         // However the walk ended, what was done is written down. A task left running is not running any more.
         let stopped = stop.load(Ordering::Relaxed);
         self.sessions.end_tasks(answer_id, if walked.is_err() { "failed" } else { "stopped" })?;

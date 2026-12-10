@@ -8,7 +8,7 @@ import { coreGet, coreSend, onCoreEvent } from './core'
 import { toast } from './store'
 
 /** `context`: what it is loaded with room for; `own_context`: whether that is its own, or the one for every model. */
-export interface LocalModel { id: string; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null; setup: Setup }
+export interface LocalModel { id: string; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null; chooses?: { listed: number; moved: number; of: number; tried_at: number } | null; copies?: [number, number] | null; setup: Setup }
 /** How a model is run (DECISIONS K37). `experts`: how many it is made of, `null` for a model that is not (it runs one
     way). `cache_mib`: the card's memory for the experts used most, as the runtime has it or the person set it; `null`
     while it is fitted as the model loads. */

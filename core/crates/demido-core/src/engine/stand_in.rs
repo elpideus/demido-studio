@@ -50,6 +50,8 @@ pub(crate) struct Stand {
     pub(crate) decisions: StdMutex<VecDeque<String>>,
     /// What it says to the next ordinary requests, in order, before `reply` is used again.
     pub(crate) replies: StdMutex<VecDeque<String>>,
+    /// What it says a task of a plan is (agents, O16), one each time it is asked; `thinking` when none is left.
+    pub(crate) kinds: StdMutex<VecDeque<String>>,
     /// What it "thinks" first, when asked to think. Empty: it does not think.
     pub(crate) thought: StdMutex<String>,
     /// Milliseconds between two words. Raised to make an answer last.
@@ -106,6 +108,7 @@ impl Stand {
             reply: StdMutex::new("Red, blue and yellow are the three primary colours of paint.".into()),
             decisions: StdMutex::default(),
             replies: StdMutex::default(),
+            kinds: StdMutex::default(),
             thought: StdMutex::default(),
             word_every_ms: AtomicUsize::new(1),
             asked: StdMutex::default(),
@@ -256,7 +259,10 @@ async fn chat(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": 400, "message": "model is not loaded", "type": "invalid_request_error" } }))).into_response();
     }
     let thinks = body["chat_template_kwargs"]["enable_thinking"] == true;
-    let reply = if body.get("response_format").is_some() {
+    let reply = if body["response_format"]["schema"]["properties"]["kind"]["enum"].is_array() {
+        let kind = stand.kinds.lock().unwrap().pop_front().unwrap_or_else(|| "thinking".into());
+        format!(r#"{{"kind": "{kind}"}}"#)
+    } else if body.get("response_format").is_some() {
         stand.decisions.lock().unwrap().pop_front().unwrap_or_else(|| r#"{"tool": "none", "args": {}}"#.into())
     } else {
         stand.replies.lock().unwrap().pop_front().unwrap_or_else(|| stand.reply.lock().unwrap().clone())

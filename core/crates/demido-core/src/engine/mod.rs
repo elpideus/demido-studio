@@ -21,7 +21,7 @@
 
 pub(crate) mod gguf;
 mod known;
-pub use known::Tried;
+pub use known::{Chooses, Tried};
 mod router;
 pub mod sampling;
 mod setups;
@@ -92,6 +92,10 @@ pub struct LocalModel {
     pub takes: Option<Vec<String>>,
     /// How it uses tools, tried on it, and the words chosen for it (L30). `null` until tried.
     pub tried: Option<known::Tried>,
+    /// How it did at choosing a model for a piece of work (O19). `null` until tried.
+    pub chooses: Option<known::Chooses>,
+    /// Of ten copying tasks with known answers, how many it got right (O22). `null` until tried.
+    pub copies: Option<(u32, u32)>,
     /// How it is run (K37): all of it on the graphics card, or its experts in the computer's memory.
     pub setup: SetupState,
 }
@@ -362,6 +366,39 @@ impl Engine {
     pub fn keep_tried(&self, id: &str, tried: known::Tried) -> Result<()> {
         let m = self.on_disk_named(id)?;
         self.known.learn_tried(id, self.identity(&m), tried);
+        Ok(())
+    }
+
+    /// Whether a model would fit on the graphics card beside those loaded now, without unloading any (O23): from what
+    /// the runtime measured it needs and what the card has free. `None`: not known yet (never loaded).
+    pub async fn fits_beside(&self, id: &str) -> Result<Option<bool>> {
+        let mut live = self.live.lock().await;
+        self.ensure(&mut live).await?;
+        let seen = live.as_ref().expect("just made sure").router.models(true).await?.into_iter().find(|m| m.id == id);
+        Ok(seen.and_then(|s| if s.state == "loaded" { Some(true) } else { s.needs_mb.zip(s.free_mb).map(|(needs, free)| needs + self.margin_mb() <= free) }))
+    }
+
+    /// How a model on this computer did at choosing a model for a piece of work (O19). `None`: not tried.
+    pub fn chooses(&self, id: &str) -> Option<known::Chooses> {
+        let m = self.on_disk_named(id).ok()?;
+        self.known.about(id, self.identity(&m)).and_then(|f| f.chooses)
+    }
+
+    pub fn keep_chooses(&self, id: &str, chooses: known::Chooses) -> Result<()> {
+        let m = self.on_disk_named(id)?;
+        self.known.learn_chooses(id, self.identity(&m), chooses);
+        Ok(())
+    }
+
+    /// How many of ten copying tasks a model on this computer got right (O22). `None`: not tried.
+    pub fn copies(&self, id: &str) -> Option<(u32, u32)> {
+        let m = self.on_disk_named(id).ok()?;
+        self.known.about(id, self.identity(&m)).and_then(|f| f.copies)
+    }
+
+    pub fn keep_copies(&self, id: &str, right: u32, of: u32) -> Result<()> {
+        let m = self.on_disk_named(id)?;
+        self.known.learn_copies(id, self.identity(&m), right, of);
         Ok(())
     }
 
@@ -718,6 +755,8 @@ impl Engine {
                     thinking: None,
                     takes: None,
                     tried: None,
+                    chooses: None,
+                    copies: None,
                     setup: SetupState::default(),
                 })
             })
@@ -798,6 +837,8 @@ impl Engine {
                 m.thinking = facts.thinking;
                 m.takes = facts.takes;
                 m.tried = facts.tried;
+                m.chooses = facts.chooses;
+                m.copies = facts.copies;
             }
         }
         Ok(ModelList { folder: self.models_dir.display().to_string(), models, engine: self.status_with(live.is_some()) })
