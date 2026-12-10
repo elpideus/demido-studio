@@ -197,12 +197,18 @@ pub struct Voice {
     program: Option<PathBuf>,
     events: Arc<EventLog>,
     downloading: Mutex<Option<Progress>>,
+    /// The speaking engine kept ready for reading aloud (DECISIONS V15), and how many times one was put there, so
+    /// that it is ended only after a while with no read.
+    pub(crate) speaker: Mutex<Option<talk::Speaker>>,
+    pub(crate) speaker_kept: std::sync::atomic::AtomicU64,
+    /// Speakers taken out for a read and not yet put back or ended.
+    pub(crate) speakers_out: std::sync::atomic::AtomicU32,
 }
 
 impl Voice {
     pub fn new(dir: PathBuf, program: Option<PathBuf>, events: Arc<EventLog>) -> Self {
         let program = program.filter(|p| p.file_stem().is_some_and(|s| s == "demido"));
-        Self { dir, program, events, downloading: Mutex::default() }
+        Self { dir, program, events, downloading: Mutex::default(), speaker: Mutex::default(), speaker_kept: Default::default(), speakers_out: Default::default() }
     }
 
     pub fn dir(&self) -> &Path {
@@ -659,6 +665,17 @@ mod tests {
         assert_eq!(heard_of(&sentences, 1, 24_000), "It is sunny in Rome. Tomorrow it rains…", "half of the second sentence's time");
         assert_eq!(heard_of(&sentences, 0, 0), "", "cut before a word");
         assert_eq!(heard_of(&sentences, 2, 0), "It is sunny in Rome. Tomorrow it rains all day long.");
+    }
+
+    /// Reading aloud is got ready only when it can run: with voice's files missing, no engine is started or kept
+    /// (DECISIONS V15; a real one is tried in core/dev/voice-read-dictate-trial.sh).
+    #[tokio::test]
+    async fn nothing_is_got_ready_without_voices_files() {
+        let home = crate::testing::TempDir::new("demido-voice-ready");
+        let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
+        let voice = Arc::new(Voice::new(home.join("voice"), Some("/nowhere/demido".into()), events));
+        assert!(!talk::get_ready(&voice, Some("2181")));
+        assert!(voice.speaker.lock().unwrap().is_none());
     }
 
     #[tokio::test]

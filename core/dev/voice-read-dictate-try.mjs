@@ -2,7 +2,6 @@
 // them. Reads one answer aloud and says when its first sound came and how much came; then feeds each WAV to
 // dictation as a microphone would, in real time, and prints what was written into the box.
 // Usage: node core/dev/voice-read-dictate-try.mjs <host:port> <key> <message-id> <speech.wav>...  (16 kHz mono 16-bit WAVs)
-// TRY_STOP_AFTER=<seconds> stops the reading after that much sound, as a press on the speaker would.
 import { readFileSync } from 'node:fs'
 
 const [host, key, message, ...wavs] = process.argv.slice(2)
@@ -14,29 +13,50 @@ const open = (path) => {
 }
 
 // ───────── reading aloud ─────────
-{
+// One read: when its first sound came after the socket was opened (as a press does), how much came, which sentences.
+async function read(label, { stopAfter = 0, voice = '', thenAnother = false } = {}) {
   const started = Date.now()
   const at = () => `${((Date.now() - started) / 1000).toFixed(2).padStart(6)} s`
-  const ws = open(`read?message=${encodeURIComponent(message)}`)
-  let samples = 0, first = null, sentences = new Set(), end = null, stopped = false
-  const stopAfter = Number(process.env.TRY_STOP_AFTER || 0)
+  const ws = open(`read?message=${encodeURIComponent(message)}${voice ? `&voice=${voice}` : ''}`)
+  let samples = 0, first = null, end = null, stopped = false, finish
+  const ended = new Promise((r) => { finish = r })
+  const sentences = new Set()
+  const over = (why) => { if (!end) { end = why; finish() } }
   ws.onmessage = (m) => {
     if (typeof m.data !== 'string') {
-      if (first === null) { first = Date.now() - started; console.log(at(), 'read: first sound') }
-      sentences.add(new DataView(m.data).getUint32(0, true))
+      if (first === null) first = Date.now() - started
       samples += (m.data.byteLength - 4) / 2
-      if (stopAfter && !stopped && samples / 24000 >= stopAfter) { stopped = true; console.log(at(), 'read: stop pressed'); ws.send(JSON.stringify({ type: 'stop' })) }
+      if (stopAfter && !stopped && samples / 24000 >= stopAfter) {
+        stopped = true
+        console.log(at(), `${label}: ${thenAnother ? 'another speaker pressed' : 'stop pressed'}`)
+        ws.send(JSON.stringify({ type: 'stop' }))
+        over('stopped')
+      }
       return
     }
     const e = JSON.parse(m.data)
-    console.log(at(), 'read:', JSON.stringify(e).slice(0, 200))
-    if (e.type === 'done' || e.type === 'error' || e.type === 'stopped') end = e.type
+    if (e.type === 'say') sentences.add(e.sentence)
+    if (e.type === 'error') console.log(at(), `${label}: ${JSON.stringify(e).slice(0, 200)}`)
+    if (e.type === 'done' || e.type === 'error') over(e.type)
   }
-  ws.onclose = () => { end ??= 'closed' }
-  for (let i = 0; i < 1200 && !end; i++) await sleep(100)
-  console.log(`read: ended "${end ?? 'timed out'}", first sound after ${first ?? '-'} ms, ${(samples / 24000).toFixed(1)} s of voice, ${sentences.size} sentences sounded`)
+  ws.onclose = () => over('closed')
+  await Promise.race([ended, sleep(120_000)])
+  console.log(`${label}: ended "${end ?? 'timed out'}", first sound after ${first ?? '-'} ms, ${(samples / 24000).toFixed(1)} s of voice, sentences ${[...sentences].join(', ')}`)
   ws.close()
+  // Another speaker pressed: the window opens the next read at once, as this one closes.
+  if (!thenAnother) await sleep(300)
 }
+
+// Reading aloud keeps a speaking engine ready (DECISIONS V15): the first read starts one, the next find it ready,
+// after a stop too; and the window gets one ready when the pointer comes over a speaker.
+await read('read, nothing ready')
+await read('read again')
+await read('read, stopped after 1 s of voice', { stopAfter: 1 })
+await read('read after the stop', { stopAfter: 1, thenAnother: true })
+await read('read at once, another speaker pressed')
+await fetch(`http://${host}/api/v1/voice/read/ready?voice=1410`, { method: 'POST', headers: { Authorization: `Bearer ${key}` } }).then((r) => r.json()).then((r) => console.log('got ready for voice 1410:', JSON.stringify(r)))
+await sleep(1500)
+await read('read in voice 1410, got ready 1.5 s before', { voice: '1410' })
 
 // ───────── dictation ─────────
 for (const wav of wavs) {

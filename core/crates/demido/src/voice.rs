@@ -6,8 +6,8 @@
 //! - hears: Silero VAD finds speech; after 200 ms of silence Smart Turn v3.2 judges whether the sentence is
 //!   finished (DECISIONS V2: when it is not, the turn goes on, with no time limit); a finished turn is
 //!   written down by Parakeet TDT 0.6B v3, and by Whisper turbo when Parakeet hears nothing and Whisper is there;
-//! - speaks: Pocket TTS, in a donated voice, a sentence at a time, sent as it is made, and stopped at once
-//!   when the person speaks over it (V3) or the core says so.
+//! - speaks: Pocket TTS, in a donated voice, a frame at a time (`pocket`, V14), a sentence at a time, sent as it is
+//!   made, and stopped at once when the person speaks over it (V3) or the core says so.
 //!
 //! Frames, both ways: one byte for the kind, four for the length (little-endian), then the payload.
 //! In:  `a` sound (16 kHz, mono, 16-bit), `s` a sentence to say (its number, four bytes, then UTF-8),
@@ -24,6 +24,7 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 
 pub mod features;
+pub mod pocket;
 
 const RATE: i32 = 16_000;
 /// The silence after speech before Smart Turn is asked (research note 28).
@@ -351,66 +352,66 @@ struct Say {
     epoch: u32,
 }
 
-/// Speaking: Pocket TTS, a sentence at a time, its sound sent as it is made.
+/// Speaking: Pocket TTS a frame at a time (`pocket`, DECISIONS V14), a sentence at a time, its sound sent as it is
+/// made, and stopped between two frames when the person speaks over it or the core says so.
 fn speak(paths: &Paths, sentences: mpsc::Receiver<Say>, out: mpsc::Sender<Out>, epoch: Arc<AtomicU32>) -> Result<()> {
-    let mut config = sherpa_onnx::OfflineTtsConfig::default();
-    config.model.pocket.lm_flow = Some(paths.at("pocket/lm_flow.int8.onnx"));
-    config.model.pocket.lm_main = Some(paths.at("pocket/lm_main.int8.onnx"));
-    config.model.pocket.encoder = Some(paths.at("pocket/encoder.onnx"));
-    config.model.pocket.decoder = Some(paths.at("pocket/decoder.int8.onnx"));
-    config.model.pocket.text_conditioner = Some(paths.at("pocket/text_conditioner.onnx"));
-    config.model.pocket.vocab_json = Some(paths.at("pocket/vocab.json"));
-    config.model.pocket.token_scores_json = Some(paths.at("pocket/token_scores.json"));
-    config.model.pocket.voice_embedding_cache_capacity = 4;
-    config.model.num_threads = paths.threads;
-    let tts = sherpa_onnx::OfflineTts::create(&config).ok_or_else(|| anyhow!("Pocket TTS could not be opened"))?;
-    let (voice, voice_rate) = wav_mono(&paths.voice)?;
-    let rate = tts.sample_rate();
-    // The voice is read once now, so that the first answer does not wait for it (DECISIONS V8). With a word: "."
-    // alone has no end that Pocket hears, so it was made to its limit of 500 frames (40 s of sound, 15 s of work).
-    let warm = sherpa_onnx::GenerationConfig { speed: 1.0, reference_audio: Some(voice.clone()), reference_sample_rate: voice_rate, ..Default::default() };
-    let _ = tts.generate_with_config("Hello.", &warm, None::<fn(&[f32], f32) -> bool>);
-    let _ = out.send(Out::Event(json!({ "event": "voice", "sample_rate": rate })));
+    let started = std::time::Instant::now();
+    let mut pocket = pocket::Pocket::open(&paths.dir.join("pocket"), paths.threads.max(1) as usize)?;
+    let open_ms = started.elapsed().as_millis() as u64;
+    let (samples, rate) = wav_mono(&paths.voice)?;
+    let voice = pocket.voice(&samples, rate)?;
+    let voice_ms = started.elapsed().as_millis() as u64 - open_ms;
+    let mut settings = pocket::Settings::default();
+    // For trials only (core/dev/voice-first-sound-trial.py): how many frames go to the decoder at a time, as
+    // "1,2,4,8/15" (these first, then the last at a time).
+    if let Ok(plan) = std::env::var("DEMIDO_POCKET_DECODE")
+        && let Some((first, every)) = plan.split_once('/')
+        && let Ok(every) = every.trim().parse()
+    {
+        settings.decode_after = first.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        settings.decode_every = every;
+    }
+    // Said once now with a word, so that the first answer does not wait for onnxruntime to get ready (V8, V10).
+    let _ = pocket.say("Hello.", &voice, &settings, |_| {}, || true);
+    // How long getting ready took, part by part: opening Pocket, reading the voice, the first saying.
+    let ready_ms = started.elapsed().as_millis() as u64;
+    let _ = out.send(Out::Event(json!({ "event": "voice", "sample_rate": pocket::SAMPLE_RATE, "open_ms": open_ms, "voice_ms": voice_ms, "warm_ms": ready_ms - open_ms - voice_ms })));
     for say in sentences {
         if say.epoch != epoch.load(Ordering::Relaxed) {
             continue; // said before a stop: not said
         }
-        let generation = sherpa_onnx::GenerationConfig { speed: 1.0, reference_audio: Some(voice.clone()), reference_sample_rate: voice_rate, ..Default::default() };
         let (sentence, mine) = (say.sentence, say.epoch);
-        let (out_chunks, now) = (out.clone(), epoch.clone());
         let started = std::time::Instant::now();
-        let first = Arc::new(AtomicBool::new(true));
-        let first_seen = first.clone();
-        let sent_samples = Arc::new(AtomicU32::new(0));
-        let counted = sent_samples.clone();
-        let callback = move |samples: &[f32], _progress: f32| -> bool {
-            if now.load(Ordering::Relaxed) != mine {
-                return false; // stopped: the person spoke, or the core said so
+        let mut first = true;
+        let mut sent = 0usize;
+        let mut failed = None;
+        for part in pocket::parts(&say.text) {
+            let sound = |samples: &[f32]| {
+                if std::mem::take(&mut first) {
+                    let _ = out.send(Out::Event(json!({ "event": "speaking", "sentence": sentence, "first_ms": started.elapsed().as_millis() as u64 })));
+                }
+                sent += samples.len();
+                let pcm: Vec<i16> = samples.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
+                let _ = out.send(Out::Sound(sentence, pcm));
+            };
+            match pocket.say(&part, &voice, &settings, sound, || epoch.load(Ordering::Relaxed) == mine) {
+                Ok(said) if said.stopped => break,
+                Ok(_) => {}
+                Err(e) => {
+                    failed = Some(format!("{e:#}"));
+                    break;
+                }
             }
-            if first_seen.swap(false, Ordering::Relaxed) {
-                let _ = out_chunks.send(Out::Event(json!({ "event": "speaking", "sentence": sentence, "first_ms": started.elapsed().as_millis() as u64 })));
-            }
-            let pcm: Vec<i16> = samples.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
-            counted.fetch_add(pcm.len() as u32, Ordering::Relaxed);
-            let _ = out_chunks.send(Out::Sound(sentence, pcm));
-            true
-        };
-        let made = tts.generate_with_config(&say.text, &generation, Some(callback));
+        }
         if epoch.load(Ordering::Relaxed) != mine {
             continue;
         }
-        let samples = sent_samples.load(Ordering::Relaxed);
-        // Sound the callback did not hand over (the end of a sentence) goes out now.
-        if let Some(audio) = made {
-            let all = audio.samples();
-            if all.len() > samples as usize {
-                let pcm: Vec<i16> = all[samples as usize..].iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
-                let _ = out.send(Out::Sound(sentence, pcm));
-            }
-            let _ = out.send(Out::Event(json!({ "event": "said", "sentence": sentence, "samples": all.len(), "ms": started.elapsed().as_millis() as u64 })));
-        } else {
-            let _ = out.send(Out::Event(json!({ "event": "said", "sentence": sentence, "samples": samples, "failed": true })));
+        let mut said = json!({ "event": "said", "sentence": sentence, "samples": sent, "ms": started.elapsed().as_millis() as u64 });
+        if let Some(why) = failed {
+            said["failed"] = json!(true);
+            said["why"] = json!(why);
         }
+        let _ = out.send(Out::Event(said));
     }
     Ok(())
 }

@@ -11,6 +11,7 @@
 
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
@@ -387,6 +388,102 @@ async fn end_engine(mut engine: Child, mut stdin: ChildStdin) {
     }
 }
 
+/// How long a speaking engine is kept ready after a read, or after the window said one may come, with none.
+const READY_FOR: Duration = Duration::from_secs(180);
+
+/// A speaking engine (`--only speak`) kept ready for reading aloud (DECISIONS V15): getting one ready takes most of a
+/// second (Pocket opened, the voice read, a first saying), which a press of the speaker would wait for each time.
+pub(crate) struct Speaker {
+    engine: Child,
+    stdin: ChildStdin,
+    frames: tokio::sync::mpsc::Receiver<(u8, Vec<u8>)>,
+    reader: tokio::task::JoinHandle<()>,
+    voice_id: String,
+    /// The next sentence's number. They go on from one read to the next, so that what a stopped read left behind
+    /// (its last piece of sound, made as it was stopped) is told apart and dropped.
+    next: u32,
+}
+
+impl Speaker {
+    fn start(voice: &Voice, voice_id: &str) -> std::result::Result<Self, String> {
+        let mut engine = start_part(voice, voice_id, Some("speak"))?;
+        let (Some(stdin), Some(mut stdout)) = (engine.stdin.take(), engine.stdout.take()) else {
+            return Err("The voice engine could not be talked to.".into());
+        };
+        let (tx, frames) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(256);
+        let reader = tokio::spawn(async move {
+            while let Ok(frame) = read_frame(&mut stdout).await {
+                if tx.send(frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { engine, stdin, frames, reader, voice_id: voice_id.into(), next: 1 })
+    }
+
+    fn running(&mut self) -> bool {
+        matches!(self.engine.try_wait(), Ok(None))
+    }
+
+    async fn end(self) {
+        self.reader.abort();
+        end_engine(self.engine, self.stdin).await;
+    }
+}
+
+/// The speaker kept ready for this voice, if one is and it still runs; else a new one. `true` with it: it was ready.
+fn take_speaker(voice: &Voice, voice_id: &str) -> std::result::Result<(Speaker, bool), String> {
+    let kept = voice.speaker.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut s) = kept {
+        if s.voice_id == voice_id && s.running() {
+            return Ok((s, true));
+        }
+        tokio::spawn(s.end());
+    }
+    Speaker::start(voice, voice_id).map(|s| (s, false))
+}
+
+/// Keeps a speaker ready for the next read, and ends it after `READY_FOR` with none. One is kept: a second is ended.
+fn keep_speaker(voice: &Arc<Voice>, speaker: Speaker) {
+    let mark = {
+        let mut slot = voice.speaker.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            drop(slot);
+            tokio::spawn(speaker.end());
+            return;
+        }
+        *slot = Some(speaker);
+        voice.speaker_kept.fetch_add(1, Ordering::Relaxed) + 1
+    };
+    let voice = voice.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(READY_FOR).await;
+        let unused = {
+            let mut slot = voice.speaker.lock().unwrap_or_else(|e| e.into_inner());
+            if voice.speaker_kept.load(Ordering::Relaxed) == mark { slot.take() } else { None }
+        };
+        if let Some(s) = unused {
+            s.end().await;
+        }
+    });
+}
+
+/// Gets a speaker ready for a read that may come (the pointer is over a speaker), or keeps the one that is ready a
+/// while longer. Nothing when voice's files are not all there. `true`: one is ready or getting ready.
+pub fn get_ready(voice: &Arc<Voice>, voice_id: Option<&str>) -> bool {
+    if !voice.status().ready {
+        return false;
+    }
+    let voice_id = voice_id.filter(|v| super::VOICES.iter().any(|x| x.id == *v)).unwrap_or(super::VOICES[0].id);
+    match take_speaker(voice, voice_id) {
+        Ok((speaker, _)) => {
+            keep_speaker(voice, speaker);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Reads one answer aloud, with voice mode's voice: a sentence at a time, sent to the window as it is made
 /// (24 kHz mono 16-bit, after the sentence's number in four bytes). `{"type":"stop"}` from the window, or its
 /// closing, stops it at once. To the window: `ready`, `say` (each sentence and its text), `said`, `done`, `error`.
@@ -407,56 +504,79 @@ pub async fn read_aloud(mut socket: WebSocket, voice: Arc<Voice>, sessions: Arc<
         tell(&mut socket, json!({ "type": "done" })).await;
         return;
     }
-    let Some((engine, mut stdin, mut stdout, voice_id)) = engine_for(&mut socket, &voice, opened.voice.as_deref(), "speak").await else { return };
-    let _ = events.append("voice.read_aloud", Some(&message.session_id), json!({ "message": message.id, "voice": voice_id, "sentences": sentences.len() }));
-    tell(&mut socket, json!({ "type": "ready", "sentences": sentences.len(), "sample_rate": 24000 })).await;
-    for (i, text) in sentences.iter().enumerate() {
-        let mut payload = (i as u32 + 1).to_le_bytes().to_vec();
-        payload.extend(text.as_bytes());
-        let _ = send_frame(&mut stdin, b's', &payload).await;
+    let status = voice.status();
+    if !status.ready {
+        let why = status.problem.unwrap_or_else(|| format!("Voice mode's files are not all downloaded yet ({} MB to go). Download them on the Voice page.", status.missing_bytes / 1_000_000));
+        tell(&mut socket, json!({ "type": "error", "message": why })).await;
+        return;
     }
-    let last = sentences.len() as u32;
-    let (frames_tx, mut frames) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(256);
-    let reader = tokio::spawn(async move {
-        while let Ok(frame) = read_frame(&mut stdout).await {
-            if frames_tx.send(frame).await.is_err() {
-                break;
-            }
+    let voice_id = opened.voice.as_deref().filter(|v| super::VOICES.iter().any(|x| x.id == *v)).unwrap_or(super::VOICES[0].id).to_string();
+    // Another speaker pressed while one reads stops that read and starts this one at once: its speaker is being put
+    // back, and is waited for a moment rather than another started.
+    for _ in 0..25 {
+        if voice.speakers_out.load(Ordering::Relaxed) == 0 || voice.speaker.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            break;
         }
-    });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (mut speaker, was_ready) = match take_speaker(&voice, &voice_id) {
+        Ok(s) => s,
+        Err(why) => {
+            tell(&mut socket, json!({ "type": "error", "message": why })).await;
+            return;
+        }
+    };
+    voice.speakers_out.fetch_add(1, Ordering::Relaxed);
+    let _ = events.append("voice.read_aloud", Some(&message.session_id), json!({ "message": message.id, "voice": voice_id, "sentences": sentences.len(), "ready": was_ready }));
+    tell(&mut socket, json!({ "type": "ready", "sentences": sentences.len(), "sample_rate": 24000 })).await;
+    // This read's sentences are numbered on from the last read's.
+    let first = speaker.next;
+    for (i, text) in sentences.iter().enumerate() {
+        let mut payload = (first + i as u32).to_le_bytes().to_vec();
+        payload.extend(text.as_bytes());
+        let _ = send_frame(&mut speaker.stdin, b's', &payload).await;
+    }
+    let last = first + sentences.len() as u32 - 1;
+    speaker.next = last + 1;
+    let ours = |n: u32| (first..=last).contains(&n);
+    let mut broken = false;
     loop {
         tokio::select! {
             from_window = socket.recv() => {
                 match from_window {
                     Some(Ok(Message::Text(text))) if serde_json::from_str::<Value>(&text).ok().and_then(|v| v["type"].as_str().map(str::to_string)).as_deref() == Some("stop") => {
-                        let _ = send_frame(&mut stdin, b'x', &[]).await;
+                        let _ = send_frame(&mut speaker.stdin, b'x', &[]).await;
                         break;
                     }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
-                        let _ = send_frame(&mut stdin, b'x', &[]).await;
+                        let _ = send_frame(&mut speaker.stdin, b'x', &[]).await;
                         break;
                     }
                     _ => {}
                 }
             }
-            frame = frames.recv() => {
+            frame = speaker.frames.recv() => {
                 let Some((kind, payload)) = frame else {
                     tell(&mut socket, json!({ "type": "error", "message": "The voice engine stopped." })).await;
+                    broken = true;
                     break;
                 };
                 if kind == b'o' {
+                    let n = payload.get(..4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    if !ours(n) {
+                        continue; // left behind by a read that was stopped
+                    }
                     if socket.send(Message::Binary(payload.into())).await.is_err() { break }
                     continue;
                 }
                 let e = event_of(&payload);
+                let n = e["sentence"].as_u64().unwrap_or(0) as u32;
                 match e["event"].as_str().unwrap_or_default() {
-                    "speaking" => {
-                        let n = e["sentence"].as_u64().unwrap_or(0) as usize;
-                        tell(&mut socket, json!({ "type": "say", "sentence": n, "text": sentences.get(n.wrapping_sub(1)) })).await;
+                    "speaking" if ours(n) => {
+                        tell(&mut socket, json!({ "type": "say", "sentence": n - first + 1, "text": sentences.get((n - first) as usize) })).await;
                     }
-                    "said" => {
-                        let n = e["sentence"].as_u64().unwrap_or(0) as u32;
-                        tell(&mut socket, json!({ "type": "said", "sentence": n })).await;
+                    "said" if ours(n) => {
+                        tell(&mut socket, json!({ "type": "said", "sentence": n - first + 1 })).await;
                         if n >= last {
                             tell(&mut socket, json!({ "type": "done" })).await;
                             break;
@@ -468,8 +588,12 @@ pub async fn read_aloud(mut socket: WebSocket, voice: Arc<Voice>, sessions: Arc<
             }
         }
     }
-    reader.abort();
-    end_engine(engine, stdin).await;
+    voice.speakers_out.fetch_sub(1, Ordering::Relaxed);
+    if broken || !speaker.running() {
+        speaker.end().await;
+    } else {
+        keep_speaker(&voice, speaker);
+    }
 }
 
 /// Dictation into the message box, with voice mode's ears: the window sends the microphone's sound (16 kHz mono

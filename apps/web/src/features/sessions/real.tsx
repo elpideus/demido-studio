@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
 import { UserRound, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
-import { Dictation, ReadAloud } from '@/data/voice'
+import { Dictation, ReadAloud, getReadyToRead } from '@/data/voice'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
@@ -369,7 +369,7 @@ function ReadItAloud({ m }: { m: CoreMessage }) {
     reading.current.start()
   }
   return state === 'idle'
-    ? <Tip label="Read aloud"><Button variant="ghost" size="sm" iconOnly aria-label="Read aloud" onClick={start}><Icon icon={Volume2} size="sm" /></Button></Tip>
+    ? <Tip label="Read aloud"><Button variant="ghost" size="sm" iconOnly aria-label="Read aloud" onClick={start} onPointerEnter={() => getReadyToRead(voice)} onFocus={() => getReadyToRead(voice)}><Icon icon={Volume2} size="sm" /></Button></Tip>
     : <Tip label="Stop"><Button variant="ghost" size="sm" iconOnly pressed aria-label="Stop reading aloud" onClick={() => reading.current?.stop()}><Icon icon={state === 'starting' ? Loader : Square} size="sm" /></Button></Tip>
 }
 

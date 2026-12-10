@@ -194,6 +194,16 @@ export class Conversation {
 
 const socketTo = (path: string, params: URLSearchParams) => new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/voice/${path}?${params}`)
 
+/** Gets reading aloud ready before the speaker is pressed (DECISIONS V15): asked when the pointer comes over a
+    speaker, at most once a minute for a voice. The core keeps a speaking engine ready for a few minutes, so a press
+    needs no wait for one to start. */
+let readied = { voice: '', at: 0 }
+export function getReadyToRead(voice: string) {
+  if (readied.voice === voice && Date.now() - readied.at < 60_000) return
+  readied = { voice, at: Date.now() }
+  coreSend('POST', `/voice/read/ready?voice=${encodeURIComponent(voice)}`).catch(() => { /* a press starts one anyway */ })
+}
+
 /** Reads one answer aloud with voice mode's voice (DECISIONS V11). One at a time in the whole window: starting
     another stops this one. `onState` hears `starting`, `speaking`, `done` and, with the reason, `failed`. */
 export class ReadAloud {
