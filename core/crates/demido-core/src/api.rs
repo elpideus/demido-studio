@@ -117,7 +117,7 @@ impl Core {
         let mail = Arc::new(crate::email::Mail::new(db.clone(), vault.clone(), events.clone()));
         let bots_db = db.clone();
         let packages = Arc::new(crate::packages::Packages::new(paths.home(), events.clone()));
-        let markets = Arc::new(crate::markets::Markets::new(crate::markets::Feeds::default(), db.clone()));
+        let markets = Arc::new(crate::markets::Markets::new(crate::markets::Feeds::default(), db.clone()).with_vault(vault.clone()));
         let linked = Arc::new(crate::linked::Linked::new(bots_db.clone(), providers.vault().clone(), events.clone(), paths.home().to_path_buf()));
         let themes = Arc::new(crate::themes::Themes::new(paths.home()));
         let wallpapers = Arc::new(crate::wallpaper::Pictures::new(paths.home()));
@@ -917,6 +917,78 @@ async fn character_delete(State(app): State<App>, Path(id): Path<String>) -> Res
         app.events.append("character.deleted", Some(&id), json!({}))?;
     }
     Ok(Json(gone))
+}
+
+/// A character's picture (E6).
+#[utoipa::path(get, path = "/api/v1/characters/{id}/picture", tag = "characters", params(("id" = String, Path, description = "The character's id")), responses((status = 200, content_type = "image/*"), (status = 404, body = Problem)))]
+async fn character_picture(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
+    let (bytes, kind) = app.characters.picture(&id)?.ok_or_else(|| Error::NotFound("This character has no picture.".into()))?;
+    Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "private, no-cache".to_string())], bytes).into_response())
+}
+
+/// Gives a character a picture: the image's bytes, a PNG, JPEG, WebP or GIF of 5 MB at most.
+#[utoipa::path(put, path = "/api/v1/characters/{id}/picture", tag = "characters", params(("id" = String, Path, description = "The character's id")), request_body(content = Vec<u8>, content_type = "image/*"), responses((status = 200, body = crate::characters::Character), (status = 422, body = Problem)))]
+async fn character_picture_set(State(app): State<App>, Path(id): Path<String>, body: axum::body::Bytes) -> Result<Json<crate::characters::Character>> {
+    let changed = app.characters.set_picture(&id, &body)?;
+    app.events.append("character.changed", Some(&id), json!({ "name": changed.name, "picture": changed.picture }))?;
+    Ok(Json(changed))
+}
+
+#[utoipa::path(delete, path = "/api/v1/characters/{id}/picture", tag = "characters", params(("id" = String, Path, description = "The character's id")), responses((status = 200, body = crate::characters::Character)))]
+async fn character_picture_remove(State(app): State<App>, Path(id): Path<String>) -> Result<Json<crate::characters::Character>> {
+    let changed = app.characters.remove_picture(&id)?;
+    app.events.append("character.changed", Some(&id), json!({ "name": changed.name, "picture": null }))?;
+    Ok(Json(changed))
+}
+
+/// A character as a file (E9): a character card, the PNG of its picture with the card in it, or the card's JSON.
+#[utoipa::path(get, path = "/api/v1/characters/{id}/file", tag = "characters", params(("id" = String, Path, description = "The character's id")), responses((status = 200, description = "The card: image/png or application/json")))]
+async fn character_file(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
+    let character = app.characters.get(&id)?;
+    let picture = app.characters.picture(&id)?;
+    let (bytes, kind) = crate::characters::card::export(&character, picture.as_ref())?;
+    let name = crate::characters::card::file_name(&character, kind == "image/png");
+    let disposition = format!("attachment; filename=\"{}\"", name.replace('"', "_"));
+    Ok(([(header::CONTENT_TYPE, kind.to_string()), (header::CONTENT_DISPOSITION, disposition)], bytes).into_response())
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Imported {
+    pub character: crate::characters::Character,
+    /// What was changed on the way, in words: a name already taken, a model not on this computer, instructions cut.
+    pub notes: Vec<String>,
+}
+
+/// Whether a model can be used here: one on this computer, or one chosen at a provider.
+async fn model_here(app: &App, model: &str) -> bool {
+    if crate::providers::split(model).is_some() {
+        return app.providers.chosen_one(model).ok().flatten().is_some();
+    }
+    app.engine.list().await.is_ok_and(|l| l.models.iter().any(|m| m.id == model))
+}
+
+/// Brings a character in from a file (E9): a character card, as a PNG or as JSON, Demido's or another app's.
+#[utoipa::path(post, path = "/api/v1/characters/import", tag = "characters", request_body(content = Vec<u8>, content_type = "application/octet-stream"), responses((status = 200, body = Imported), (status = 422, body = Problem)))]
+async fn character_import(State(app): State<App>, body: axum::body::Bytes) -> Result<Json<Imported>> {
+    let crate::characters::card::Brought { mut new, picture, mut notes } = crate::characters::card::import(&body)?;
+    let name = app.characters.free_name(&new.name)?;
+    if name != new.name {
+        notes.push(format!("A character is called \"{}\" already: this one is \"{name}\".", new.name));
+        new.name = name;
+    }
+    if let Some(model) = new.model.clone()
+        && !model_here(&app, &model).await
+    {
+        notes.push(format!("Its model, {model}, is not here: its sessions start with the one a new session would have."));
+        new.model = None;
+        new.thinking = None;
+    }
+    let mut made = app.characters.create(&new)?;
+    if let Some(picture) = picture {
+        made = app.characters.set_picture(&made.id, &picture)?;
+    }
+    app.events.append("character.made", Some(&made.id), json!({ "name": made.name, "imported": true }))?;
+    Ok(Json(Imported { character: made, notes }))
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -2651,9 +2723,45 @@ async fn markets_symbols() -> Json<Vec<crate::markets::Symbol>> {
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
+pub struct SymbolSearch {
+    /// A name or a ticker: "apple", "AAPL", "bitcoin".
+    #[serde(default)]
+    pub q: String,
+}
+
+/// Symbols by name or ticker: Demido's own, and stocks and ETFs from Tiingo when the person gave a token (M22).
+#[utoipa::path(get, path = "/api/v1/markets/search", tag = "markets", params(SymbolSearch), responses((status = 200, body = Vec<crate::markets::Symbol>), (status = 409, body = Problem)))]
+async fn markets_search(State(app): State<App>, Query(q): Query<SymbolSearch>) -> Result<Json<Vec<crate::markets::Symbol>>> {
+    Ok(Json(app.markets.search(&q.q).await?))
+}
+
+/// How stocks stand (M21): the person's Tiingo token, never its value, and this hour's requests.
+#[utoipa::path(get, path = "/api/v1/markets/stocks", tag = "markets", responses((status = 200, body = crate::markets::Stocks)))]
+async fn markets_stocks(State(app): State<App>) -> Json<crate::markets::Stocks> {
+    Json(app.markets.stocks())
+}
+
+/// Keeps the person's Tiingo token, for stocks. It is kept in the vault and never given back.
+#[utoipa::path(put, path = "/api/v1/markets/stocks/key", tag = "markets", request_body = NewKey, responses((status = 200, body = crate::markets::Stocks), (status = 422, body = Problem)))]
+async fn markets_stocks_key(State(app): State<App>, Json(body): Json<NewKey>) -> Result<Json<crate::markets::Stocks>> {
+    let vault = app.providers.vault().clone();
+    let facts = tokio::task::spawn_blocking(move || vault.put(crate::markets::TIINGO_KEY, body.value.trim())).await.map_err(|e| Error::Other(e.to_string()))??;
+    app.events.append("markets.stocks.key", None, json!({ "kept_in": facts.kept_in, "ends_with": facts.ends_with }))?;
+    Ok(Json(app.markets.stocks()))
+}
+
+#[utoipa::path(delete, path = "/api/v1/markets/stocks/key", tag = "markets", responses((status = 200, body = crate::markets::Stocks)))]
+async fn markets_stocks_key_remove(State(app): State<App>) -> Result<Json<crate::markets::Stocks>> {
+    let vault = app.providers.vault().clone();
+    let _ = tokio::task::spawn_blocking(move || vault.remove(crate::markets::TIINGO_KEY)).await.map_err(|e| Error::Other(e.to_string()))?;
+    app.events.append("markets.stocks.key", None, json!({ "removed": true }))?;
+    Ok(Json(app.markets.stocks()))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
 pub struct CandlesQuery {
     pub symbol: String,
-    /// In minutes: 1, 5, 15, 30, 60, 240, 1440 or 10080.
+    /// In minutes: 1, 5, 15, 30, 60, 240, 1440 or 10080 (a stock: 5 to 240, 1440 or 10080).
     pub interval: u32,
     /// `true` asks the feed again now.
     pub fresh: Option<bool>,
@@ -3952,14 +4060,38 @@ async fn voice_read_ready(State(app): State<App>, Query(q): Query<VoiceReady>) -
 }
 
 /// A spoken conversation, over a WebSocket (`voice::talk` says what goes each way).
-async fn voice_talk(State(app): State<App>, Query(opened): Query<crate::voice::talk::Opened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+/// The voice a session speaks in: its character's, when it has one with a voice (DECISIONS E7).
+fn character_voice(app: &App, session: &str) -> Option<String> {
+    let character = app.sessions.get(session).ok()?.character_id?;
+    app.characters.get(&character).ok()?.voice
+}
+
+async fn voice_talk(State(app): State<App>, Query(mut opened): Query<crate::voice::talk::Opened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+    // A talk begun with a character is a new session set to it, with its model and thinking where it has them (E7).
+    if opened.session.is_none()
+        && let Some(character) = opened.character.as_deref().and_then(|c| app.characters.get(c).ok())
+        && let Ok(session) = app.chat.start(Some(&format!("Talking with {}", character.name)), opened.model.as_deref().or(character.model.as_deref())).await
+    {
+        let _ = app.sessions.set_character(&session.id, Some(&character.id));
+        if let Some(thinking) = character.thinking.as_deref() {
+            let _ = app.chat.change(&session.id, None, None, Some(thinking)).await;
+        }
+        opened.session = Some(session.id);
+    }
+    if let Some(voice) = opened.session.as_deref().and_then(|s| character_voice(&app, s)) {
+        opened.voice = Some(voice);
+    }
     let (voice, chat, sessions, events) = (app.voice.clone(), app.chat.clone(), app.sessions.clone(), app.events.clone());
     upgrade.on_upgrade(move |socket| crate::voice::talk::run(socket, voice, chat, sessions, events, opened))
 }
 
 /// Reads one answer aloud with voice mode's voice (DECISIONS V11), over a WebSocket: the sound comes as binary
 /// messages, a sentence at a time; `{"type":"stop"}` stops it.
-async fn voice_read(State(app): State<App>, Query(opened): Query<crate::voice::talk::ReadOpened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn voice_read(State(app): State<App>, Query(mut opened): Query<crate::voice::talk::ReadOpened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+    // An answer of a session with a character is read in its voice (E7).
+    if let Some(voice) = opened.message.as_deref().and_then(|m| app.sessions.message(m).ok()).and_then(|m| character_voice(&app, &m.session_id)) {
+        opened.voice = Some(voice);
+    }
     let (voice, sessions, events) = (app.voice.clone(), app.sessions.clone(), app.events.clone());
     upgrade.on_upgrade(move |socket| crate::voice::talk::read_aloud(socket, voice, sessions, events, opened))
 }
@@ -4089,7 +4221,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -4139,6 +4271,9 @@ pub fn router(app: App) -> Router {
         .route("/tools/skills", get(skills_list).post(skill_add).layer(axum::extract::DefaultBodyLimit::max(1_000_000)))
         .route("/tools/skills/{name}", axum::routing::delete(skill_remove))
         .route("/markets/symbols", get(markets_symbols))
+        .route("/markets/search", get(markets_search))
+        .route("/markets/stocks", get(markets_stocks))
+        .route("/markets/stocks/key", axum::routing::put(markets_stocks_key).delete(markets_stocks_key_remove))
         .route("/markets/candles", get(markets_candles))
         .route("/markets/built-in", get(markets_built_in))
         .route("/markets/pine/run", post(markets_pine_run))
@@ -4147,6 +4282,12 @@ pub fn router(app: App) -> Router {
         .route("/markets/scripts/{id}", axum::routing::delete(markets_script_forget))
         .route("/characters", get(characters_list).post(character_new))
         .route("/characters/{id}", axum::routing::put(character_change).delete(character_delete))
+        .route(
+            "/characters/{id}/picture",
+            get(character_picture).put(character_picture_set).delete(character_picture_remove).layer(axum::extract::DefaultBodyLimit::max(crate::characters::LARGEST_PICTURE + 1024)),
+        )
+        .route("/characters/{id}/file", get(character_file))
+        .route("/characters/import", post(character_import).layer(axum::extract::DefaultBodyLimit::max(crate::characters::card::LARGEST_FILE + 1024)))
         .route("/bots", get(bots_list).post(bot_add))
         .route("/bots/{id}", axum::routing::delete(bot_remove))
         .route("/bots/{id}/messages", get(bot_messages))
@@ -4810,6 +4951,54 @@ mod tests {
 
     /// Signing in from elsewhere (DECISIONS F24 to F27): the ways in need no key, a paired device's token lets it in,
     /// and changing how one signs in needs the key or a recent sign-in, never a device's token.
+    /// A character's picture, its file out and back in, a model that is not here, and its voice (E6, E7, E9).
+    #[tokio::test]
+    async fn a_character_has_a_picture_goes_out_as_a_card_and_comes_back_in() {
+        let (r, _, _) = app_and_log();
+        let key = |b: axum::http::request::Builder| b.header("authorization", format!("Bearer {KEY}"));
+        let json_of = |v: Value| Body::from(v.to_string());
+        let (status, made) = send(
+            &r,
+            key(request("POST", "/api/v1/characters"))
+                .header("content-type", "application/json")
+                .body(json_of(json!({ "name": "Mira", "instructions": "Be brief.", "model": "a-model-not-here", "voice": crate::voice::VOICES[2].id })))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let id = made["id"].as_str().unwrap().to_string();
+        let (status, said) = send(&r, key(request("POST", "/api/v1/characters")).header("content-type", "application/json").body(json_of(json!({ "name": "Odd", "voice": "nobody" }))).unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        // A picture: what is not one is refused; a PNG is kept, and given back as it was.
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==").unwrap();
+        let (status, _) = send(&r, key(request("PUT", &format!("/api/v1/characters/{id}/picture"))).body(Body::from("not a picture")).unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, with) = send(&r, key(request("PUT", &format!("/api/v1/characters/{id}/picture"))).header("content-type", "image/png").body(Body::from(png.clone())).unwrap()).await;
+        assert_eq!((status, with["picture"].as_str()), (StatusCode::OK, Some("image/png")));
+        let got = r.clone().oneshot(key(request("GET", &format!("/api/v1/characters/{id}/picture"))).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(got.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(axum::body::to_bytes(got.into_body(), 1 << 20).await.unwrap().to_vec(), png);
+        // Its file: a PNG card, named for it; brought back in, it is another character, its name made free, and its
+        // model, which is not here, left for the default.
+        let file = r.clone().oneshot(key(request("GET", &format!("/api/v1/characters/{id}/file"))).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(file.headers()[header::CONTENT_DISPOSITION], "attachment; filename=\"Mira.png\"");
+        let card = axum::body::to_bytes(file.into_body(), 1 << 20).await.unwrap();
+        let (status, brought) = send(&r, key(request("POST", "/api/v1/characters/import")).body(Body::from(card)).unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{brought}");
+        assert_eq!(brought["character"]["name"], "Mira (2)");
+        assert_eq!((brought["character"]["instructions"].as_str(), brought["character"]["model"].as_str()), (Some("Be brief."), None));
+        assert_eq!(brought["character"]["voice"], crate::voice::VOICES[2].id);
+        assert_eq!(brought["character"]["picture"], "image/png");
+        let notes = brought["notes"].to_string();
+        assert!(notes.contains("Mira (2)") && notes.contains("a-model-not-here"), "{notes}");
+        let (status, _) = send(&r, key(request("POST", "/api/v1/characters/import")).body(Body::from("{}")).unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        // Its picture taken away.
+        let (_, without) = send(&r, key(request("DELETE", &format!("/api/v1/characters/{id}/picture"))).body(Body::empty()).unwrap()).await;
+        assert!(without["picture"].is_null());
+    }
+
     #[tokio::test]
     async fn the_server_is_not_started_again_into_settings_it_would_not_start_with() {
         let (r, _, _) = app_and_log();

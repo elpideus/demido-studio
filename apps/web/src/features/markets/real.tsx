@@ -3,7 +3,7 @@
    in the middle, the watchlist down the right with the symbol's details under it, and the Pine editor below.
 
    Prices from public feeds through the core (Kraken, Coinbase when Kraken does not answer, the ECB's daily
-   rates), drawn by Demido's own chart. Every indicator is a script of Demido's own Pine-compatible engine, run
+   rates), and stocks from Tiingo with the person's own token (M21 to M23), drawn by Demido's own chart. Every indicator is a script of Demido's own Pine-compatible engine, run
    by the core, the built-in ones too; the person's scripts are kept on this computer, and "Write with Demido"
    has a session's model write one, run it, and mend it from the engine's error. Nothing here places an order,
    and nothing reads TradingView. */
@@ -12,13 +12,50 @@ import { useNavigate } from 'react-router'
 import { ChartCandlestick, ChevronDown, Code, Copy, Eye, EyeOff, LineChart, PanelRight, PanelRightClose, Play, Plus, RefreshCw, Save, Search, Sparkles, Star, Trash2, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { setSetting, toast, useSetting } from '@/data/store'
-import { Brief, Button, ContextMenu, Empty, Facts, Icon, Menu, NotBuilt, Segmented, Signal, Skeleton, Tip, cx, type MenuEntry } from '@/ui'
+import { Brief, Button, ContextMenu, Dialog, Empty, Facts, Glyph, Icon, Menu, NotBuilt, Segmented, Signal, Skeleton, Tip, cx, type MenuEntry } from '@/ui'
 import { Chart, TOOLS, TYPES, fmt, useCandleColours } from './chart'
 import type { ChartType, Drawing, Shown, Tool } from './chart'
 import type { Drawer, Timeframe } from './data'
 
 interface Candle { t: number; o: number; h: number; l: number; c: number; v: number }
 interface Symbol { id: string; name: string; kind: string; from: string; intervals: number[] }
+/** Stocks (M21): the person's Tiingo token (never its value), and this hour's requests of its free plan's 50. */
+interface Stocks { key: { ends_with: string } | null; asked_this_hour: number; per_hour: number }
+const KIND: Record<string, string> = { crypto: 'Crypto', currency: 'Currency', stock: 'Stock' }
+
+/** The stocks the person opened or watched, kept on this device: Demido's own list has none (M22). */
+function keptStocks(): Symbol[] {
+  try { return JSON.parse(localStorage.getItem('demido.markets.stocks') ?? '[]') as Symbol[] } catch { return [] }
+}
+function keepStock(s: Symbol) {
+  if (s.kind !== 'stock') return
+  const all = [s, ...keptStocks().filter((x) => x.id !== s.id)].slice(0, 200)
+  try { localStorage.setItem('demido.markets.stocks', JSON.stringify(all)) } catch { /* no storage: shown for now only */ }
+}
+
+/** The person's Tiingo token, for stocks: given once, kept in the vault (M21). */
+function StocksKey({ onClose, onKept }: { onClose: () => void; onKept: (s: Stocks) => void }) {
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const keep = async () => {
+    setBusy(true)
+    try { onKept(await coreSend<Stocks>('PUT', '/markets/stocks/key', { value: value.trim() })); toast('Stocks and ETFs can be found now.', undefined, 'task-done'); onClose() } catch (e) { toast((e as Error).message, undefined, 'task-failed') }
+    setBusy(false)
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Stocks, with your Tiingo token"
+      text={<>No stock prices come without a key. Tiingo gives a token for free, for your own use: its free plan lets you see its prices yourself, not show them to others, and answers 50 requests an hour, so Demido keeps a stock’s prices 5 to 30 minutes. Daily and weekly prices are adjusted for splits and dividends. The token is kept in Demido’s vault and sent only to Tiingo.</>}
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || value.trim().length < 8} onClick={() => void keep()}>{busy ? 'A moment…' : 'Keep the token'}</Button></>}>
+      <form className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }} onSubmit={(e) => { e.preventDefault(); void keep() }}>
+        <label className="d-field">
+          <span className="d-field__label">Tiingo API token</span>
+          <input className="d-input d-input--mono" type="password" autoComplete="off" spellCheck={false} autoFocus placeholder="Paste the token" value={value} onChange={(e) => setValue(e.target.value)} />
+          <span className="d-field__help">At <a href="https://www.tiingo.com/account/api/token" target="_blank" rel="noreferrer noopener">tiingo.com</a>, once signed up: Account, API Token.</span>
+        </label>
+      </form>
+    </Dialog>
+  )
+}
 interface Candles { symbol: string; interval: number; from: string; candles: Candle[]; age_ms: number }
 interface Plot { title: string; color: string; values: (number | null)[] }
 interface Hline { price: number; title: string; color: string }
@@ -61,19 +98,31 @@ function drawerOf(on: OnChart, candles: Candle[]): Drawer {
 }
 
 /** The search along the top: a symbol by its name, as you type; the star puts it in the watchlist. */
-function Find({ symbols, watch, onOpen, onStar }: { symbols: Symbol[]; watch: string[]; onOpen: (id: string) => void; onStar: (id: string) => void }) {
+function Find({ symbols, watch, stocks, onOpen, onStar, onStocks }: { symbols: Symbol[]; watch: string[]; stocks: Stocks | null; onOpen: (s: Symbol) => void; onStar: (s: Symbol) => void; onStocks: () => void }) {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
   const [at, setAt] = useState(0)
+  const [found, setFound] = useState<Symbol[]>([])
+  const [finding, setFinding] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const needle = q.trim().toLowerCase()
-  const hits = symbols.filter((s) => !needle || `${s.id} ${s.name} ${s.kind}`.toLowerCase().includes(needle)).slice(0, 9)
+  // Stocks and ETFs from Tiingo's search (M22), asked a moment after typing stops: its free plan counts each search.
+  useEffect(() => {
+    if (!stocks?.key || needle.length < 2) { setFound([]); return }
+    setFinding(true)
+    const timer = window.setTimeout(() => {
+      void coreGet<Symbol[]>(`/markets/search?q=${encodeURIComponent(needle)}`).then((all) => setFound(all.filter((s) => s.kind === 'stock')), () => setFound([])).finally(() => setFinding(false))
+    }, 450)
+    return () => { window.clearTimeout(timer); setFinding(false) }
+  }, [needle, stocks?.key])
+  const own = symbols.filter((s) => !needle || `${s.id} ${s.name} ${s.kind}`.toLowerCase().includes(needle))
+  const hits = [...own, ...found.filter((f) => !own.some((o) => o.id === f.id))].slice(0, 12)
   useEffect(() => {
     const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
     document.addEventListener('pointerdown', away)
     return () => document.removeEventListener('pointerdown', away)
   }, [])
-  const go = (id: string) => { onOpen(id); setQ(''); setOpen(false); (document.activeElement as HTMLElement | null)?.blur() }
+  const go = (s: Symbol) => { onOpen(s); setQ(''); setOpen(false); (document.activeElement as HTMLElement | null)?.blur() }
   return (
     <div className="mkr__find" ref={box}>
       <label className="d-input-wrap">
@@ -83,7 +132,7 @@ function Find({ symbols, watch, onOpen, onStar }: { symbols: Symbol[]; watch: st
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') { e.preventDefault(); setAt((a) => Math.min(hits.length - 1, a + 1)) }
             else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((a) => Math.max(0, a - 1)) }
-            else if (e.key === 'Enter' && hits[at]) go(hits[at].id)
+            else if (e.key === 'Enter' && hits[at]) go(hits[at])
             else if (e.key === 'Escape') { setOpen(false); e.currentTarget.blur() }
           }} />
       </label>
@@ -91,16 +140,21 @@ function Find({ symbols, watch, onOpen, onStar }: { symbols: Symbol[]; watch: st
         <ul className="d-menu app-pop mkr__hits" id="mkr-hits" role="listbox" aria-label="Symbols">
           {hits.map((s, i) => (
             <li key={s.id} role="option" aria-selected={i === at} className="mkr__hit" data-at={i === at ? '' : undefined} onPointerEnter={() => setAt(i)}>
-              <button type="button" className="mkr__hit-name" onClick={() => go(s.id)}>
+              <button type="button" className="mkr__hit-name" onClick={() => go(s)}>
                 <span className="d-mono">{s.id}</span><span className="d-text-tertiary">{s.name}</span>
-                <span className="d-badge d-badge--outline">{s.kind === 'crypto' ? 'Crypto' : 'Currency'}</span>
+                <span className="d-badge d-badge--outline">{KIND[s.kind] ?? s.kind}</span>
               </button>
               <Tip label={watch.includes(s.id) ? 'In the watchlist' : 'Add to the watchlist'}>
-                <Button size="sm" variant="ghost" iconOnly pressed={watch.includes(s.id)} aria-label={`Watch ${s.id}`} onClick={() => onStar(s.id)}><Icon icon={Star} size="sm" /></Button>
+                <Button size="sm" variant="ghost" iconOnly pressed={watch.includes(s.id)} aria-label={`Watch ${s.id}`} onClick={() => onStar(s)}><Icon icon={Star} size="sm" /></Button>
               </Tip>
             </li>
           ))}
-          {!hits.length && <li className="mkr__none">No symbol matches. Stocks have no public feed yet.</li>}
+          {finding && <li className="mkr__none"><Glyph name="task-running" busy /> Asking Tiingo for stocks…</li>}
+          {!hits.length && !finding && <li className="mkr__none">No symbol matches{stocks?.key ? ', here or at Tiingo' : ''}.</li>}
+          {stocks && !stocks.key && (
+            <li className="mkr__none"><button type="button" className="d-button d-button--sm d-button--ghost" onClick={() => { setOpen(false); onStocks() }}>Stocks and ETFs: add your Tiingo token…</button></li>
+          )}
+          {stocks?.key && !needle && <li className="mkr__none d-type-caption d-text-tertiary">Stocks from Tiingo, with your token: {stocks.asked_this_hour} of its {stocks.per_hour} requests this hour.</li>}
         </ul>
       )}
     </div>
@@ -185,7 +239,12 @@ function PinePanel({ symbol, interval, onRan, onClose }: { symbol: string; inter
 }
 
 export function RealMarkets() {
-  const [symbols, setSymbols] = useState<Symbol[]>([])
+  const [own, setSymbols] = useState<Symbol[]>([])
+  const [stocks, setStocks] = useState<Stocks | null>(null)
+  const [askingKey, setAskingKey] = useState(false)
+  const [opened, setOpened] = useState<Symbol[]>(keptStocks)
+  const symbols = useMemo(() => [...own, ...opened.filter((s) => !own.some((o) => o.id === s.id))], [own, opened])
+  const remember = (s: Symbol) => { if (s.kind === 'stock') { keepStock(s); setOpened(keptStocks()) } }
   const [symbol, setSymbolKept] = useState(() => { try { return localStorage.getItem('demido.markets.symbol') ?? 'BTC/EUR' } catch { return 'BTC/EUR' } })
   const [interval, setInterval] = useState(1440)
   const type = useSetting<ChartType>('markets.type', 'candles')
@@ -213,9 +272,11 @@ export function RealMarkets() {
     if (s && !s.intervals.includes(interval)) setInterval(s.intervals.includes(1440) ? 1440 : s.intervals[0])
   }
   const star = (id: string) => setSetting('markets.watch', watch.includes(id) ? watch.filter((x) => x !== id) : [...watch, id])
+  const readStocks = () => coreGet<Stocks>('/markets/stocks').then(setStocks, () => {})
 
   useEffect(() => {
     void coreGet<Symbol[]>('/markets/symbols').then(setSymbols, () => {})
+    void readStocks()
     void coreGet<BuiltIn[]>('/markets/built-in').then(setBuiltIn, () => {})
   }, [])
   const read = (fresh = false) => coreGet<Candles>(`/markets/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}${fresh ? '&fresh=true' : ''}`).then((d) => { setData(d); setProblem(null) }, (e: Error) => setProblem(e.message))
@@ -269,7 +330,7 @@ export function RealMarkets() {
     <div className="mkr" data-side={side ? '' : undefined} style={colours.vars}>
       <section className="chat mk" data-pine={pine ? '' : undefined} aria-label="Chart">
         <header className="mkr__top">
-          <Find symbols={symbols} watch={watch} onOpen={setSymbol} onStar={star} />
+          <Find symbols={symbols} watch={watch} stocks={stocks} onOpen={(s) => { remember(s); setSymbol(s.id); void readStocks() }} onStar={(s) => { remember(s); star(s.id) }} onStocks={() => setAskingKey(true)} />
           <span className="mkr__name"><span className="chat__title d-mono">{symbol}</span><span className="d-text-tertiary">{sym?.name}</span></span>
           {last && <span className="d-mono mkr__price">{fmt(last.c)}</span>}
           {last && <span className="d-badge mk__change" data-up={moved >= 0 ? '' : undefined}>{moved >= 0 ? '▲' : '▼'} {Math.abs(moved).toFixed(2)}%</span>}
@@ -351,14 +412,18 @@ export function RealMarkets() {
               <Facts rows={[
                 ['Open', fmt(last.o)], ['High', fmt(last.h)], ['Low', fmt(last.l)], ['Volume', last.v ? fmt(last.v) : '–'],
                 ['Highest kept', fmt(Math.max(...candles.map((c) => c.h)))], ['Lowest kept', fmt(Math.min(...candles.map((c) => c.l)))],
-                ['From', data?.from ?? '', 'Public feeds, read by the core: no account, no key. Asked again every 30 seconds while this is open.'],
+                sym?.kind === 'stock'
+                  ? ['From', data?.from ?? '', 'Tiingo, with your token: daily and weekly prices adjusted for splits and dividends, shorter ones from its consolidated feed in regular hours. Kept 5 to 30 minutes: its free plan answers 50 requests an hour.']
+                  : ['From', data?.from ?? '', 'Public feeds, read by the core: no account, no key. Asked again every 30 seconds while this is open.'],
               ]} />
-              <NotBuilt>Stocks, alerts, saved layouts, comparing symbols</NotBuilt>
+              {sym?.kind === 'stock' && data && data.age_ms > 30 * 60_000 && <Signal level="note">Shown as kept {Math.round(data.age_ms / 60_000)} minutes ago: this hour’s requests to Tiingo are almost used.</Signal>}
+              <NotBuilt>Alerts, saved layouts, comparing symbols</NotBuilt>
               <Signal level="note">Demido charts and tests. It does not place trades and gives no investment advice.</Signal>
             </section>
           )}
         </aside>
       )}
+      {askingKey && <StocksKey onClose={() => setAskingKey(false)} onKept={setStocks} />}
     </div>
   )
 }

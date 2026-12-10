@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+mod characters;
 mod exposing;
 mod voice;
 
@@ -313,6 +314,15 @@ enum Command {
         /// How much the model may do without asking: cautious, balanced, smart or autonomous.
         #[arg(long, value_name = "LEVEL")]
         level: Option<String>,
+        /// Ask a character (its name), in a new session set to it: its instructions, model and thinking.
+        #[arg(long, value_name = "NAME", conflicts_with = "session")]
+        character: Option<String>,
+    },
+    /// Characters (DECISIONS E): a name, what it is, a model, instructions, a picture and a voice. Make, change and
+    /// delete them, and bring them in and out as files (character cards, as chat apps share them).
+    Characters {
+        #[command(subcommand)]
+        command: Option<characters::CharactersCommand>,
     },
     /// The conversations kept on this computer: list them, read one, delete one.
     Sessions {
@@ -608,7 +618,7 @@ enum KeysCommand {
     /// pipe: demido keys add openrouter Work < key.txt. Also huggingface (a token for gated models) and brave,
     /// exa or tavily (a key for a search service, asked before the free ones).
     Add {
-        /// anthropic, gemini or openrouter; huggingface; brave, exa or tavily.
+        /// anthropic, gemini or openrouter; huggingface; brave, exa or tavily; tiingo.
         provider: String,
         /// Your own name for the account: Work, Personal. Left out: Account 1, Account 2.
         label: Option<String>,
@@ -884,7 +894,8 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Tools { command } => tools_command(&paths, command.unwrap_or(ToolsCommand::List)).await?,
         Command::Runtime { command } => runtime(&paths, command).await?,
         Command::Models { command } => models(&paths, command).await?,
-        Command::Ask { text, session, model, think, no_think, thinking, plan, folder, level } => {
+        Command::Characters { command } => characters::run(&paths, command.unwrap_or(characters::CharactersCommand::List { json: false })).await?,
+        Command::Ask { text, session, model, think, no_think, thinking, plan, folder, level, character } => {
             // "--think" takes no word after it, so that the question can follow it directly.
             let thinking = if no_think {
                 Some("off".to_string())
@@ -893,7 +904,7 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 thinking
             };
-            ask(&paths, text.join(" "), session, model, thinking, plan, folder, level).await?
+            ask(&paths, text.join(" "), session, model, thinking, plan, folder, level, character).await?
         }
         Command::Sessions { command } => sessions(&paths, command)?,
         Command::Schedules { command } => schedules(&paths, command)?,
@@ -1398,6 +1409,10 @@ async fn keys(paths: &Paths, command: KeysCommand) -> Result<()> {
                     }
                 );
             }
+            // The Tiingo token, for stocks in Markets.
+            if let Some(token) = view["keys"].as_array().into_iter().flatten().find(|k| k["name"] == demido_core::markets::TIINGO_KEY) {
+                println!("\nTiingo (stocks in Markets)\n  token                    …{}  kept in the {}", token["ends_with"].as_str().unwrap_or(""), kept_in(token));
+            }
             // Keys for search services: one each, not accounts.
             for service in demido_core::web::Keyed::ALL {
                 if let Some(key) = view["keys"].as_array().into_iter().flatten().find(|k| k["name"] == service.vault_name()) {
@@ -1415,7 +1430,7 @@ async fn keys(paths: &Paths, command: KeysCommand) -> Result<()> {
             }
             let names: Vec<&str> = demido_core::providers::ALL.iter().filter(|d| !d.program).map(|d| d.id).collect();
             println!(
-                "\nProviders Demido keeps keys for: {}. Each may have several accounts. And huggingface, a token for gated models; and brave, exa and tavily, keys for search services.",
+                "\nProviders Demido keeps keys for: {}. Each may have several accounts. And huggingface, a token for gated models; brave, exa and tavily, keys for search services; and tiingo, a token for stocks in Markets.",
                 names.join(", ")
             );
         }
@@ -1477,6 +1492,35 @@ async fn keys(paths: &Paths, command: KeysCommand) -> Result<()> {
                 _ => unreachable!(),
             }
             println!("The Hugging Face token is deleted.");
+        }
+        KeysCommand::Add { provider, label } if provider == "tiingo" => {
+            let _ = label;
+            let value = read_hidden("The Tiingo API token (tiingo.com, Account, API Token): ")?;
+            if value.is_empty() {
+                bail!("Nothing was given, so nothing was kept.");
+            }
+            match (&server, &core) {
+                (Some(s), _) => {
+                    s.send("PUT", "/api/v1/markets/stocks/key", Some(&json!({ "value": value })))?;
+                }
+                (None, Some(c)) => {
+                    c.providers.vault().put(demido_core::markets::TIINGO_KEY, &value)?;
+                }
+                _ => unreachable!(),
+            }
+            println!("Kept: the Tiingo token. Markets shows stocks and ETFs with it; Tiingo's free plan is for your own use, and answers 50 requests an hour.");
+        }
+        KeysCommand::Remove { provider, .. } if provider == "tiingo" => {
+            match (&server, &core) {
+                (Some(s), _) => {
+                    s.send("DELETE", "/api/v1/markets/stocks/key", None)?;
+                }
+                (None, Some(c)) => {
+                    c.providers.vault().remove(demido_core::markets::TIINGO_KEY)?;
+                }
+                _ => unreachable!(),
+            }
+            println!("The Tiingo token is deleted: Markets shows no stocks.");
         }
         KeysCommand::Add { provider, label } => {
             let value = read_hidden(&format!("The {provider} key: "))?;
@@ -2483,14 +2527,30 @@ fn ask_the_person(request: &Value) -> &'static str {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn ask(paths: &Paths, text: String, session: Option<String>, model: Option<String>, thinking: Option<String>, plan: bool, folder: Option<String>, level: Option<String>) -> Result<()> {
+async fn ask(
+    paths: &Paths,
+    text: String,
+    session: Option<String>,
+    model: Option<String>,
+    thinking: Option<String>,
+    plan: bool,
+    folder: Option<String>,
+    level: Option<String>,
+    character: Option<String>,
+) -> Result<()> {
     let Some(server) = Server::find(paths) else {
         bail!("A loaded model lives in the server. Start one first: demido serve");
     };
     let new = session.is_none();
     let session_id = match session {
         Some(typed) => session_meant(&server, &typed)?,
-        None => server.send("POST", "/api/v1/sessions", Some(&json!({ "model": model })))?["id"].as_str().context("the server gave no session")?.to_string(),
+        None => {
+            let character = match character.as_deref() {
+                Some(name) => Some(characters::find(&server, name)?["id"].as_str().unwrap_or_default().to_string()),
+                None => None,
+            };
+            server.send("POST", "/api/v1/sessions", Some(&json!({ "model": model, "character": character })))?["id"].as_str().context("the server gave no session")?.to_string()
+        }
     };
     if let Some(thinking) = &thinking {
         server.send("PATCH", &format!("/api/v1/sessions/{session_id}"), Some(&json!({ "thinking": thinking })))?;
@@ -3209,6 +3269,34 @@ impl Server {
                 }
             }
         }))
+    }
+
+    /// A request whose body, sent or answered, is bytes rather than JSON (a picture, a file): the answer's bytes and
+    /// what they are. A refusal is said as `send` says it.
+    fn exchange(&self, method: &str, path: &str, body: Option<(&[u8], &str)>) -> Result<(Vec<u8>, String, String)> {
+        let mut stream = self.connection(Duration::from_secs(60))?;
+        let origin = self.shown();
+        let key = if self.key.is_empty() { String::new() } else { format!("Authorization: Bearer {}\r\n", self.key) };
+        let (bytes, kind) = body.unwrap_or((&[], "application/octet-stream"));
+        write!(stream, "{method} {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\n{key}Connection: close\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", self.address, bytes.len())?;
+        stream.write_all(bytes)?;
+        stream.flush()?;
+        let mut raw = Vec::new();
+        if let Err(e) = stream.read_to_end(&mut raw)
+            && !(e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty())
+        {
+            return Err(e.into());
+        }
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").context("the server's answer was cut short")?;
+        let head = String::from_utf8_lossy(&raw[..split]).to_string();
+        let answer = raw[split + 4..].to_vec();
+        let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).context("the server's answer made no sense")?;
+        let header = |name: &str| head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string())).unwrap_or_default();
+        if status >= 400 {
+            let json: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
+            bail!("{}", json["error"]["message"].as_str().unwrap_or("The server refused, without saying why."));
+        }
+        Ok((answer, header("content-type"), header("content-disposition")))
     }
 
     /// One small HTTP request to this computer. Enough for the command line; no outside library needed.

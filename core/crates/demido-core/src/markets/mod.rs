@@ -5,12 +5,18 @@
 //! Crypto comes from Kraken's public candles, and from Coinbase's when Kraken does not answer; currencies from the
 //! European Central Bank's daily reference rates, through Frankfurter. No key, and only what the person asks
 //! for, kept for a while (the caching rule, P): a candle list for a quarter of its interval, and at least 15 s.
+//!
+//! Stocks and ETFs (M21 to M23; research note 55) come from Tiingo, with the person's own token (`tiingo.main` in the
+//! vault): no stock feed answers without a key, and Tiingo's free plan lets a person show its prices to themselves.
+//! Daily and weekly candles from its end-of-day prices, adjusted for splits and dividends; shorter ones from its 24x5
+//! consolidated feed; symbols from its search. Its free plan answers 50 requests an hour, so a stock's candles are
+//! kept 5 to 30 minutes, and Demido stops asking a little before the hour's 50, showing what it kept instead.
 
 pub mod pine;
 pub mod ta;
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -53,7 +59,7 @@ pub struct Symbol {
     /// `BTC/EUR`.
     pub id: String,
     pub name: String,
-    /// `crypto` or `currency`.
+    /// `crypto`, `currency` or `stock` (a stock or an ETF, M21).
     pub kind: String,
     /// Who gives its prices: `Kraken (Coinbase if not)`, `the European Central Bank`.
     pub from: String,
@@ -100,18 +106,53 @@ pub fn symbols() -> Vec<Symbol> {
     out
 }
 
+/// A stock's timeframes, in minutes (M21): the 24x5 consolidated feed's below a day, end-of-day prices for a day and
+/// a week.
+pub const STOCK_INTERVALS: &[u32] = &[5, 15, 30, 60, 240, 1440, 10080];
+/// Tiingo's free plan answers this many requests an hour; Demido stops asking at `TIINGO_STOPS_AT`.
+pub const TIINGO_PER_HOUR: usize = 50;
+const TIINGO_STOPS_AT: usize = 46;
+/// The vault's name for the person's Tiingo token.
+pub const TIINGO_KEY: &str = "tiingo.main";
+
+/// Whether this is a stock's symbol as Tiingo writes it: letters, digits, `.` and `-`, no pair.
+pub fn is_stock(symbol: &str) -> bool {
+    !symbol.is_empty() && symbol.len() <= 12 && symbol.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && symbol.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// A stock's symbol, as Demido shows it.
+pub fn stock(ticker: &str, name: &str) -> Symbol {
+    Symbol { id: ticker.to_ascii_uppercase(), name: name.into(), kind: "stock".into(), from: "Tiingo, with your token".into(), intervals: STOCK_INTERVALS.to_vec() }
+}
+
 /// Where the feeds are: a test points them at a stand-in.
 #[derive(Clone, Debug)]
 pub struct Feeds {
     pub kraken: String,
     pub coinbase: String,
     pub frankfurter: String,
+    pub tiingo: String,
 }
 
 impl Default for Feeds {
     fn default() -> Self {
-        Self { kraken: "https://api.kraken.com".into(), coinbase: "https://api.exchange.coinbase.com".into(), frankfurter: "https://api.frankfurter.dev".into() }
+        Self {
+            kraken: "https://api.kraken.com".into(),
+            coinbase: "https://api.exchange.coinbase.com".into(),
+            frankfurter: "https://api.frankfurter.dev".into(),
+            tiingo: "https://api.tiingo.com".into(),
+        }
     }
+}
+
+/// How stocks stand: the person's token (never its value), and how much of the hour's requests is used.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Stocks {
+    pub key: Option<crate::vault::KeyFacts>,
+    /// Requests asked of Tiingo in the last hour, by this Demido.
+    pub asked_this_hour: usize,
+    /// What its free plan answers in an hour.
+    pub per_hour: usize,
 }
 
 /// Candles as given, with where they came from and how old the answer is.
@@ -133,6 +174,12 @@ pub struct Markets {
     feeds: Feeds,
     kept: Mutex<HashMap<(String, u32), Kept>>,
     pub(crate) db: std::sync::Arc<crate::db::Db>,
+    /// Where the person's Tiingo token is (M21).
+    vault: Option<Arc<crate::vault::Vault>>,
+    /// When Tiingo was asked, in the last hour.
+    asked: Mutex<VecDeque<Instant>>,
+    /// Searches answered, kept a day.
+    found: Mutex<HashMap<String, (Instant, Vec<Symbol>)>>,
 }
 
 fn net(who: &str) -> impl Fn(reqwest::Error) -> Error + '_ {
@@ -142,7 +189,136 @@ fn net(who: &str) -> impl Fn(reqwest::Error) -> Error + '_ {
 impl Markets {
     pub fn new(feeds: Feeds, db: std::sync::Arc<crate::db::Db>) -> Self {
         let http = reqwest::Client::builder().user_agent(crate::web::name()).connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build().expect("a client can be made");
-        Self { http, feeds, kept: Mutex::default(), db }
+        Self { http, feeds, kept: Mutex::default(), db, vault: None, asked: Mutex::default(), found: Mutex::default() }
+    }
+
+    /// The same, with the vault the person's Tiingo token is kept in (M21).
+    pub fn with_vault(mut self, vault: Arc<crate::vault::Vault>) -> Self {
+        self.vault = Some(vault);
+        self
+    }
+
+    fn tiingo_key(&self) -> Result<String> {
+        let vault = self.vault.as_ref().ok_or_else(|| Error::Invalid("Stocks need a Tiingo token, and this Demido keeps no keys.".into()))?;
+        vault.get(TIINGO_KEY)?.ok_or_else(|| {
+            Error::Invalid("Stocks come from Tiingo, with your own token: free for your own use at tiingo.com. Add it in Markets (the search's \"Stocks\"), or `demido keys add tiingo`.".into())
+        })
+    }
+
+    /// How stocks stand.
+    pub fn stocks(&self) -> Stocks {
+        Stocks { key: self.vault.as_ref().and_then(|v| v.facts(TIINGO_KEY)), asked_this_hour: self.asked_in_the_hour(), per_hour: TIINGO_PER_HOUR }
+    }
+
+    fn asked_in_the_hour(&self) -> usize {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        while asked.front().is_some_and(|at| at.elapsed() > Duration::from_secs(3600)) {
+            asked.pop_front();
+        }
+        asked.len()
+    }
+
+    /// Asks Tiingo, counting the request; refused here, before Tiingo would, near the hour's limit.
+    async fn tiingo(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+        let key = self.tiingo_key()?;
+        if self.asked_in_the_hour() >= TIINGO_STOPS_AT {
+            return Err(Error::Busy(format!(
+                "Tiingo's free plan answers {TIINGO_PER_HOUR} requests an hour, and this hour's are almost used: stocks show what was kept, and are asked again in a few minutes."
+            )));
+        }
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).push_back(Instant::now());
+        let mut url = url::Url::parse(&format!("{}{path}", self.feeds.tiingo)).map_err(|_| Error::Other("Tiingo's address is wrong".into()))?;
+        for (k, v) in query {
+            url.query_pairs_mut().append_pair(k, v);
+        }
+        let answer = self.http.get(url).header("Authorization", format!("Token {key}")).header("Content-Type", "application/json").send().await.map_err(net("Tiingo"))?;
+        let status = answer.status();
+        let said: Value = answer.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            let detail = said["detail"].as_str().or(said["message"].as_str()).unwrap_or("no reason given");
+            return Err(match status.as_u16() {
+                401 | 403 => Error::Invalid(format!("Tiingo refused the token: {detail}. Check it at tiingo.com (Account, API Token).")),
+                404 => Error::NotFound(format!("Tiingo has no such symbol: {detail}.")),
+                429 => Error::Busy(format!("Tiingo says its limit is reached: {detail}.")),
+                _ => Error::Net(format!("Tiingo answered {status}: {detail}.")),
+            });
+        }
+        Ok(said)
+    }
+
+    /// Symbols by their name or ticker: Demido's own, and stocks and ETFs from Tiingo's search when the person gave a
+    /// token (M22). A search is kept a day; with no token, only Demido's own.
+    pub async fn search(&self, query: &str) -> Result<Vec<Symbol>> {
+        let needle = query.trim().to_lowercase();
+        let mut out: Vec<Symbol> = symbols().into_iter().filter(|s| needle.is_empty() || format!("{} {}", s.id, s.name).to_lowercase().contains(&needle)).collect();
+        if needle.chars().count() < 2 || self.vault.as_ref().and_then(|v| v.facts(TIINGO_KEY)).is_none() {
+            return Ok(out);
+        }
+        let kept = self.found.lock().unwrap_or_else(|e| e.into_inner()).get(&needle).filter(|(at, _)| at.elapsed() < Duration::from_secs(86_400)).map(|(_, s)| s.clone());
+        let stocks = match kept {
+            Some(s) => s,
+            None => {
+                let said = self.tiingo("/tiingo/utilities/search", &[("query", needle.clone())]).await?;
+                let found: Vec<Symbol> = said
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["isActive"] != false && matches!(r["assetType"].as_str(), Some("Stock") | Some("ETF")))
+                    .filter_map(|r| {
+                        let ticker = r["ticker"].as_str()?;
+                        is_stock(ticker).then(|| stock(ticker, r["name"].as_str().unwrap_or_default()))
+                    })
+                    .take(20)
+                    .collect();
+                self.found.lock().unwrap_or_else(|e| e.into_inner()).insert(needle, (Instant::now(), found.clone()));
+                found
+            }
+        };
+        out.extend(stocks);
+        Ok(out)
+    }
+
+    /// A stock's candles from Tiingo (M21): end-of-day prices for a day or a week, adjusted for splits and dividends;
+    /// the 24x5 consolidated feed's below a day, in regular hours.
+    async fn stock_candles(&self, ticker: &str, interval: u32) -> Result<Vec<Candle>> {
+        let day = |days_back: i64| {
+            jiff::Timestamp::from_millisecond(crate::now_ms() - days_back * 86_400_000)
+                .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::UTC).strftime("%Y-%m-%d").to_string())
+                .unwrap_or_else(|_| "2025-01-01".into())
+        };
+        let ticker = ticker.to_ascii_lowercase();
+        let (said, adjusted) = match interval {
+            1440 | 10080 => {
+                let (back, every) = if interval == 1440 { (730, "daily") } else { (3650, "weekly") };
+                (self.tiingo(&format!("/tiingo/daily/{ticker}/prices"), &[("startDate", day(back)), ("resampleFreq", every.into())]).await?, true)
+            }
+            _ => {
+                let (back, every) = match interval {
+                    5 => (4, "5min"),
+                    15 => (10, "15min"),
+                    30 => (20, "30min"),
+                    60 => (45, "1hour"),
+                    _ => (180, "4hour"),
+                };
+                let query = [("startDate", day(back)), ("resampleFreq", every.into()), ("columns", "open,high,low,close,volume".into())];
+                (self.tiingo(&format!("/tiingo/equity/intraday/{ticker}/prices"), &query).await?, false)
+            }
+        };
+        let n = |r: &Value, plain: &str, adj: &str| (if adjusted { r[adj].as_f64() } else { None }).or_else(|| r[plain].as_f64()).unwrap_or(f64::NAN);
+        let mut out: Vec<Candle> = said
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let t = r["date"].as_str()?.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+                Some(Candle { t, o: n(r, "open", "adjOpen"), h: n(r, "high", "adjHigh"), l: n(r, "low", "adjLow"), c: n(r, "close", "adjClose"), v: n(r, "volume", "adjVolume") })
+            })
+            .collect();
+        out.sort_by_key(|c| c.t);
+        if out.is_empty() {
+            return Err(Error::NotFound(format!("Tiingo has no {} prices for {}.", if interval >= 1440 { "daily" } else { "intraday" }, ticker.to_ascii_uppercase())));
+        }
+        Ok(out)
     }
 
     /// Runs a script on a symbol's candles.
@@ -183,13 +359,35 @@ impl Markets {
 
     /// The candles of a symbol at an interval: kept from before while fresh, otherwise asked of its feed.
     pub async fn candles(&self, symbol: &str, interval: u32, fresh: bool) -> Result<Candles> {
+        let stock_asked = !CRYPTO.iter().any(|c| c.0 == symbol) && !CURRENCIES.iter().any(|c| c.0 == symbol) && is_stock(symbol);
+        let symbol = &(if stock_asked { symbol.to_ascii_uppercase() } else { symbol.to_string() });
         let key = (symbol.to_string(), interval);
-        let fresh_for = Duration::from_secs((interval as u64 * 60 / 4).max(15));
-        if !fresh
-            && let Some((at, from, candles)) = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned()
+        // A stock's are kept longer: Tiingo's free plan answers 50 requests an hour (M21).
+        let fresh_for =
+            if stock_asked { Duration::from_secs(if interval >= 1440 { 1800 } else { (interval as u64 * 60 / 2).max(300) }) } else { Duration::from_secs((interval as u64 * 60 / 4).max(15)) };
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        if let Some((at, from, candles)) = kept.clone()
+            && (!fresh || stock_asked && at.elapsed() < Duration::from_secs(60))
             && at.elapsed() < fresh_for
         {
-            return Ok(Candles { symbol: symbol.into(), interval, from, candles, age_ms: at.elapsed().as_millis() as u64 });
+            return Ok(Candles { symbol: symbol.clone(), interval, from, candles, age_ms: at.elapsed().as_millis() as u64 });
+        }
+        if stock_asked {
+            if !STOCK_INTERVALS.contains(&interval) {
+                return Err(Error::Invalid(format!("{symbol} has candles of 5, 15, 30, 60 and 240 minutes, a day and a week, not {interval} minutes.")));
+            }
+            return match self.stock_candles(symbol, interval).await {
+                Ok(candles) => {
+                    self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), "Tiingo".into(), candles.clone()));
+                    Ok(Candles { symbol: symbol.clone(), interval, from: "Tiingo".into(), candles, age_ms: 0 })
+                }
+                // Near the hour's limit, what was kept is shown, with its age.
+                Err(Error::Busy(why)) => match kept {
+                    Some((at, from, candles)) => Ok(Candles { symbol: symbol.clone(), interval, from, candles, age_ms: at.elapsed().as_millis() as u64 }),
+                    None => Err(Error::Busy(why)),
+                },
+                Err(e) => Err(e),
+            };
         }
         let (from, candles) = if let Some((_, _, kraken, coinbase)) = CRYPTO.iter().find(|c| c.0 == symbol) {
             if !KRAKEN_INTERVALS.contains(&interval) {

@@ -36,7 +36,7 @@ export class Conversation {
   modelLevel = 0
 
   /** `model`: for a new conversation; left out, the core takes one that is loaded, or else the first. */
-  constructor(private opts: { voice: string; bargeIn: boolean; session?: string; model?: string }) {}
+  constructor(private opts: { voice: string; bargeIn: boolean; session?: string; model?: string; character?: string }) {}
 
   subscribe = (l: () => void) => { this.listeners.add(l); return () => { this.listeners.delete(l) } }
   getSnapshot = () => this.snap
@@ -69,6 +69,7 @@ export class Conversation {
     const params = new URLSearchParams({ voice: this.opts.voice, barge_in: String(this.opts.bargeIn) })
     if (this.opts.session) params.set('session', this.opts.session)
     if (this.opts.model) params.set('model', this.opts.model)
+    if (this.opts.character) params.set('character', this.opts.character)
     const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/voice/talk?${params}`)
     socket.binaryType = 'arraybuffer'
     this.socket = socket

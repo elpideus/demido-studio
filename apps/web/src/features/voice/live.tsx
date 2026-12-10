@@ -30,7 +30,9 @@ export function LiveVoiceMode() {
   const model = useSetting<string>('voice.model', '')
   const [params] = useSearchParams()
   const inSession = params.get('session') ?? undefined
-  const talk = useMemo(() => new Conversation({ voice, bargeIn, model: model || undefined, session: inSession }), [voice, bargeIn, model, inSession])
+  // A talk with a character (DECISIONS E7): a new session set to it, in its voice.
+  const character = params.get('character') ?? undefined
+  const talk = useMemo(() => new Conversation({ voice, bargeIn, model: model || undefined, session: inSession, character }), [voice, bargeIn, model, inSession, character])
   const s = useSyncExternalStore(talk.subscribe, talk.getSnapshot)
   const [log, setLog] = useState(false)
   const mark = useRef<SVGGElement>(null)

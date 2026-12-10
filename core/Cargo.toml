@@ -83,6 +83,9 @@ rustls-acme = { version = "0.15.4", default-features = false, features = ["aws-l
 aws-lc-rs = "1.19.0"
 zeroize = "1.9.2"
 rpassword = "7.5.5"
+# A character as a file (DECISIONS E9): crc32fast 1.5.6 (MIT OR Apache-2.0), already in the build, for the text a
+# character card keeps in its PNG.
+crc32fast = "1.5.6"
 # Email (research note 26, DECISIONS Y). Read from crates.io on 2026-11-24: async-imap 0.12.0 (MIT OR Apache-2.0), on
 # tokio, with TLS from tokio-rustls 0.26 (MIT OR Apache-2.0) and the system's certificates through
 # rustls-platform-verifier 0.7 (MIT OR Apache-2.0), both already in the build through reqwest; lettre 0.11.24 (MIT)

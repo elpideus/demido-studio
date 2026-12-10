@@ -46,6 +46,7 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("brave", "Brave Search API key"),
     ("exa", "Exa API key"),
     ("tavily", "Tavily API key"),
+    ("tiingo", "Tiingo API token, for stock prices"),
     ("email", "Email password, or a Gmail app password"),
     ("bot", "A Telegram or Discord bot's token"),
     ("linked", "The sign-in of your own WhatsApp, Telegram or Discord account: a token or a session"),

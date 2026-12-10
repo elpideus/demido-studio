@@ -506,6 +506,11 @@ const MIGRATIONS: &[&str] = &[
         value      TEXT NOT NULL,
         created_at INTEGER NOT NULL
      ) STRICT;",
+    // 31: a character's picture and voice (DECISIONS E6, E7): the picture kept with it, so that it goes where the
+    // character goes (a file, E9), and one of voice mode's voices.
+    "ALTER TABLE characters ADD COLUMN voice TEXT;
+     ALTER TABLE characters ADD COLUMN picture BLOB;
+     ALTER TABLE characters ADD COLUMN picture_type TEXT;",
 ];
 
 pub struct Db {

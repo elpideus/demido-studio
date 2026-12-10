@@ -21,7 +21,7 @@ async fn a_script_the_engine_refuses_is_handed_back_with_its_error_and_mended() 
         }),
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let markets = crate::markets::Markets::new(crate::markets::Feeds { kraken: at.clone(), coinbase: at.clone(), frankfurter: at }, w.db.clone());
+    let markets = crate::markets::Markets::new(crate::markets::Feeds { kraken: at.clone(), coinbase: at.clone(), frankfurter: at.clone(), tiingo: at }, w.db.clone());
     // tools.use is off in this world: each try is one answer.
     let _ = NONE;
     w.stand.replies.lock().unwrap().extend([

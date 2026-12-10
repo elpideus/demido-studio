@@ -21,7 +21,7 @@ import { runSchedule, scheduleRuns, whenFromNow, type Schedule } from '@/data/sc
 import { BrowserCard, FolderPanel, shotsOf, type Shot } from './panels'
 import { LiveBrowser } from './live-browser'
 import { useInsert } from './draft'
-import { useCharacters, watchCharacters } from '@/data/characters'
+import { pictureOf, useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { AuditShown, type Audit } from '@/desktop/audit'
 import { iconOf } from '@/data/apps'
@@ -946,7 +946,7 @@ function Chat() {
       <section className="chat" aria-label="Conversation">
         <header className="chat__head">
           <h1 className="chat__title" onDoubleClick={() => setRenamingThis(true)} title="Double-click to rename">{session.title}</h1>
-          {character && <Tip label={character.about || 'The character this session is'}><span className="d-badge d-badge--outline"><Icon icon={UserRound} size="sm" /> {character.name}</span></Tip>}
+          {character && <Tip label={character.about || 'The character this session is'}><span className="d-badge d-badge--outline">{character.picture ? <span className="d-avatar d-avatar--sm" style={{ '--_s': '1rem' } as React.CSSProperties}><img src={pictureOf(character) ?? ''} alt="" /></span> : <Icon icon={UserRound} size="sm" />} {character.name}</span></Tip>}
           {session.schedule_id && <Tip label="A schedule's session: it runs on its own, with every tool, and asks nothing."><span className="d-badge d-badge--outline"><Icon icon={CalendarClock} size="sm" /> Runs on its own</span></Tip>}
           <span className="app-spacer" />
           {!session.schedule_id && <Tip label="Voice mode, in this session"><Button variant="ghost" size="sm" iconOnly aria-label="Voice mode" onClick={() => navigate(`/voice/talk?session=${encodeURIComponent(session.id)}`)}><Icon icon={AudioLines} size="sm" /></Button></Tip>}

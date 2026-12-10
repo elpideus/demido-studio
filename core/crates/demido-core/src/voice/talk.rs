@@ -35,6 +35,8 @@ pub struct Opened {
     pub barge_in: Option<bool>,
     /// The model, for a new session. Left out: one that is loaded, or else the first on this computer.
     pub model: Option<String>,
+    /// A character to talk with, by its id (DECISIONS E7): a new session set to it, in its voice.
+    pub character: Option<String>,
 }
 
 /// The answer being spoken.

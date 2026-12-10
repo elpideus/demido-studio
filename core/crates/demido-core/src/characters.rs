@@ -1,6 +1,9 @@
 //! Characters (DECISIONS E): a name, a few words of what it is, a model, how warmly it picks its words, and the
 //! person's own instructions for it. A session started with one, or set to one, is told its instructions after
-//! Demido's own, word for word, as the person's (E2), and answers with its model and temperature.
+//! Demido's own, word for word, as the person's (E2), and answers with its model and temperature. It may have a
+//! picture (E6) and one of voice mode's voices (E7), and goes in and out as a file, a character card (E9, `card`).
+
+pub mod card;
 
 use std::sync::Arc;
 
@@ -15,8 +18,10 @@ use crate::now_ms;
 pub const LONGEST_NAME: usize = 60;
 /// The longest instructions, in characters: a page of text, which a small model still follows.
 pub const LONGEST_INSTRUCTIONS: usize = 8_000;
+/// The largest picture, in bytes.
+pub const LARGEST_PICTURE: usize = 5_000_000;
 
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Character {
     pub id: String,
     pub name: String,
@@ -30,6 +35,11 @@ pub struct Character {
     pub temperature: Option<f64>,
     /// The person's own instructions, given to the model as they wrote them.
     pub instructions: String,
+    /// The voice its sessions are spoken in, by its id (one of voice mode's, E7). `null`: the one the person chose.
+    pub voice: Option<String>,
+    /// What its picture is (`image/png` and the like), when it has one (E6); the picture is at
+    /// `/characters/{id}/picture`.
+    pub picture: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -48,6 +58,8 @@ pub struct NewCharacter {
     pub temperature: Option<f64>,
     #[serde(default)]
     pub instructions: String,
+    #[serde(default)]
+    pub voice: Option<String>,
 }
 
 impl NewCharacter {
@@ -69,11 +81,16 @@ impl NewCharacter {
         if self.thinking.as_deref().is_some_and(|t| t.trim().is_empty()) {
             return Err(Error::Invalid("Thinking is off, on, or one of the model's levels.".into()));
         }
+        if let Some(voice) = self.voice.as_deref()
+            && !crate::voice::VOICES.iter().any(|v| v.id == voice)
+        {
+            return Err(Error::Invalid(format!("\"{voice}\" is not one of voice mode's voices: {}.", crate::voice::VOICES.iter().map(|v| v.id).collect::<Vec<_>>().join(", "))));
+        }
         Ok(())
     }
 }
 
-const COLUMNS: &str = "id, name, about, model, thinking, temperature, instructions, created_at, updated_at";
+const COLUMNS: &str = "id, name, about, model, thinking, temperature, instructions, created_at, updated_at, voice, picture_type";
 
 fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Character> {
     Ok(Character {
@@ -86,7 +103,20 @@ fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Character> {
         instructions: r.get(6)?,
         created_at: r.get(7)?,
         updated_at: r.get(8)?,
+        voice: r.get(9)?,
+        picture: r.get(10)?,
     })
+}
+
+/// What a picture is, by what its bytes say: a PNG, JPEG, WebP or GIF.
+pub fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
 }
 
 pub struct Characters {
@@ -119,8 +149,8 @@ impl Characters {
         let (id, now) = (uuid::Uuid::now_v7().to_string(), now_ms());
         self.db.with(|c| {
             c.execute(
-                &format!("INSERT INTO characters ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)"),
-                rusqlite::params![id, new.name.trim(), new.about.trim(), new.model, new.thinking, new.temperature, new.instructions.trim(), now],
+                "INSERT INTO characters (id, name, about, model, thinking, temperature, instructions, created_at, updated_at, voice) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
+                rusqlite::params![id, new.name.trim(), new.about.trim(), new.model, new.thinking, new.temperature, new.instructions.trim(), now, new.voice],
             )
         })?;
         self.get(&id)
@@ -132,11 +162,61 @@ impl Characters {
         self.get(id)?;
         self.db.with(|c| {
             c.execute(
-                "UPDATE characters SET name = ?2, about = ?3, model = ?4, thinking = ?5, temperature = ?6, instructions = ?7, updated_at = ?8 WHERE id = ?1",
-                rusqlite::params![id, new.name.trim(), new.about.trim(), new.model, new.thinking, new.temperature, new.instructions.trim(), now_ms()],
+                "UPDATE characters SET name = ?2, about = ?3, model = ?4, thinking = ?5, temperature = ?6, instructions = ?7, updated_at = ?8, voice = ?9 WHERE id = ?1",
+                rusqlite::params![id, new.name.trim(), new.about.trim(), new.model, new.thinking, new.temperature, new.instructions.trim(), now_ms(), new.voice],
             )
         })?;
         self.get(id)
+    }
+
+    /// Gives a character a picture (E6), in place of the one it had: a PNG, JPEG, WebP or GIF of 5 MB at most.
+    pub fn set_picture(&self, id: &str, bytes: &[u8]) -> Result<Character> {
+        let kind = picture_kind(bytes).ok_or_else(|| Error::Invalid("A character's picture is a PNG, JPEG, WebP or GIF.".into()))?;
+        if bytes.len() > LARGEST_PICTURE {
+            return Err(Error::Invalid(format!("A picture is 5 MB at most; this one is {:.1} MB.", bytes.len() as f64 / 1e6)));
+        }
+        self.get(id)?;
+        self.db.with(|c| c.execute("UPDATE characters SET picture = ?2, picture_type = ?3, updated_at = ?4 WHERE id = ?1", rusqlite::params![id, bytes, kind, now_ms()]))?;
+        self.get(id)
+    }
+
+    /// Takes its picture away.
+    pub fn remove_picture(&self, id: &str) -> Result<Character> {
+        self.get(id)?;
+        self.db.with(|c| c.execute("UPDATE characters SET picture = NULL, picture_type = NULL, updated_at = ?2 WHERE id = ?1", rusqlite::params![id, now_ms()]))?;
+        self.get(id)
+    }
+
+    /// Its picture, and what it is.
+    pub fn picture(&self, id: &str) -> Result<Option<(Vec<u8>, String)>> {
+        self.get(id)?;
+        self.db.with(|c| c.query_row("SELECT picture, picture_type FROM characters WHERE id = ?1", [id], |r| Ok(r.get::<_, Option<Vec<u8>>>(0)?.zip(r.get::<_, Option<String>>(1)?))))
+    }
+
+    /// A character found by its id, or by its name (any case), or by the first letters of its id: what the command
+    /// line takes.
+    pub fn find(&self, given: &str) -> Result<Character> {
+        let all = self.list()?;
+        let given = given.trim();
+        if let Some(c) = all.iter().find(|c| c.id == given || c.name.eq_ignore_ascii_case(given)) {
+            return Ok(c.clone());
+        }
+        let starting: Vec<&Character> = all.iter().filter(|c| given.len() >= 4 && c.id.starts_with(given)).collect();
+        match starting.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => Err(Error::NotFound(format!("There is no character \"{given}\": `demido characters` lists them."))),
+            _ => Err(Error::Invalid(format!("More than one character's id begins with \"{given}\": give more of it."))),
+        }
+    }
+
+    /// A name no character has yet: the one given, or the same with " (2)", " (3)" after it.
+    pub fn free_name(&self, name: &str) -> Result<String> {
+        let taken: Vec<String> = self.list()?.into_iter().map(|c| c.name.to_lowercase()).collect();
+        let name: String = name.trim().chars().take(LONGEST_NAME - 4).collect();
+        if !taken.contains(&name.to_lowercase()) {
+            return Ok(name);
+        }
+        Ok((2..).map(|n| format!("{name} ({n})")).find(|n| !taken.contains(&n.to_lowercase())).expect("some number is free"))
     }
 
     /// Forgets a character. Its sessions stay, set to none: what was said in them is theirs.
