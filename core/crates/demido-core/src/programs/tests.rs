@@ -130,7 +130,7 @@ async fn a_claude_code_turn_gives_the_message_and_ends_at_its_result() {
         message
     });
     let mut events = Vec::new();
-    let turn = claude_code::run(started, "Say hello", &AtomicBool::new(false), &mut |e| events.push(e)).await.unwrap();
+    let turn = claude_code::run(started, "Say hello", &[], &AtomicBool::new(false), &mut |e| events.push(e)).await.unwrap();
     let message = program.await.unwrap();
     assert_eq!(message, json!({ "type": "user", "message": { "role": "user", "content": "Say hello" }, "parent_tool_use_id": null }));
     assert_eq!((turn.result.as_deref(), turn.session.as_deref()), (Some("Hello."), Some("abc")));
@@ -142,12 +142,35 @@ async fn a_claude_code_turn_gives_the_message_and_ends_at_its_result() {
         side.line().await;
         side.say(json!({ "type": "result", "subtype": "success", "is_error": true, "result": "Not logged in · Please run /login" })).await;
     });
-    let turn = claude_code::run(started, "Hi", &AtomicBool::new(false), &mut |_| {}).await.unwrap();
+    let turn = claude_code::run(started, "Hi", &[], &AtomicBool::new(false), &mut |_| {}).await.unwrap();
     assert!(turn.error.unwrap().contains("Sign in in a terminal: run claude, then /login"));
 }
 
+/// A picture goes to Claude Code as Anthropic's own image block after the words (DECISIONS L31; research note 51:
+/// Claude Code 2.1.341 passed one to the Messages API whole, tried against a stand-in of it).
+#[tokio::test]
+async fn a_picture_goes_to_claude_code_as_anthropics_own_block() {
+    let (spawner, mut sides, _) = stand();
+    let started = spawner.spawn(Path::new("claude"), &[], Path::new("/"), &[]).unwrap();
+    let mut side = sides.recv().await.unwrap();
+    let program = tokio::spawn(async move {
+        let message = side.line().await;
+        side.say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "A red square.", "session_id": "abc", "usage": {} })).await;
+        message
+    });
+    let picture = ("image/png".to_string(), vec![0x89, b'P', b'N', b'G']);
+    claude_code::run(started, "What is this?", &[picture], &AtomicBool::new(false), &mut |_| {}).await.unwrap();
+    let message = program.await.unwrap();
+    assert_eq!(message["message"]["content"], json!([{ "type": "text", "text": "What is this?" }, { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw==" } }]));
+}
+
 /// Plays OpenCode's side of ACP for one turn, as OpenCode 2.2.7 answered on this computer.
-async fn opencode_side(mut side: Side, permission: bool) -> Vec<Value> {
+async fn opencode_side(side: Side, permission: bool) -> Vec<Value> {
+    opencode_side_taking(side, permission, false).await
+}
+
+/// The same, saying whether it takes pictures (`promptCapabilities.image`, as OpenCode 2.4.6 says it does).
+async fn opencode_side_taking(mut side: Side, permission: bool, images: bool) -> Vec<Value> {
     let mut asked = Vec::new();
     loop {
         let said = side.line().await;
@@ -157,7 +180,7 @@ async fn opencode_side(mut side: Side, permission: bool) -> Vec<Value> {
         asked.push(said.clone());
         let id = said["id"].clone();
         match said["method"].as_str().unwrap_or_default() {
-            "initialize" => side.say(json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": 1, "agentCapabilities": { "loadSession": true }, "authMethods": [] } })).await,
+            "initialize" => side.say(json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": 1, "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": images } }, "authMethods": [] } })).await,
             "session/new" | "session/resume" => {
                 side.say(json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "ses_1", "configOptions": [
                     { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opencode/big-pickle",
@@ -203,9 +226,10 @@ async fn an_opencode_turn_goes_through_acp_and_asks_what_opencode_asks() {
         Box::pin(async { Choice::Once })
     };
     let mut events = Vec::new();
-    let turn = acp::run(started, Path::new("/w"), "opencode/deepseek-v4.1-flash-free", None, Some("Answer first."), None, "What is here?", &AtomicBool::new(false), &mut |e| events.push(e), approve)
-        .await
-        .unwrap();
+    let turn =
+        acp::run(started, Path::new("/w"), "opencode/deepseek-v4.1-flash-free", None, Some("Answer first."), None, "What is here?", &[], &AtomicBool::new(false), &mut |e| events.push(e), approve)
+            .await
+            .unwrap();
     let asked = program.await.unwrap();
     let methods: Vec<&str> = asked.iter().filter_map(|m| m["method"].as_str()).collect();
     assert_eq!(methods, ["initialize", "session/new", "session/set_config_option", "session/prompt"]);
@@ -224,6 +248,29 @@ async fn an_opencode_turn_goes_through_acp_and_asks_what_opencode_asks() {
     assert!(events.contains(&Event::Thought("Plan it.".into())) && events.contains(&Event::Text("There is one file.".into())));
     assert!(events.contains(&Event::ToolDone { id: "call_1".into(), result: "notes.md".into(), failed: false }));
     assert_eq!((turn.session.as_deref(), turn.cost_usd, turn.tokens.input, turn.tokens.output, turn.stopped), (Some("ses_1"), Some(0.0), 1200, 340, false));
+}
+
+/// Pictures go to OpenCode as ACP's image blocks when it says it takes them; else it is told they were given.
+#[tokio::test]
+async fn pictures_go_to_opencode_as_acps_image_blocks_when_it_takes_them() {
+    let picture = ("image/jpeg".to_string(), vec![0xff, 0xd8, 0xff]);
+    for images in [true, false] {
+        let (spawner, mut sides, _) = stand();
+        let started = spawner.spawn(Path::new("opencode"), &["acp".into()], Path::new("/w"), &[]).unwrap();
+        let side = sides.recv().await.unwrap();
+        let program = tokio::spawn(opencode_side_taking(side, false, images));
+        let approve: &Approver<'_> = &|_| Box::pin(async { Choice::Once });
+        acp::run(started, Path::new("/w"), "opencode/big-pickle", None, None, None, "Look", std::slice::from_ref(&picture), &AtomicBool::new(false), &mut |_| {}, approve).await.unwrap();
+        let asked = program.await.unwrap();
+        let prompt = &asked.iter().find(|m| m["method"] == "session/prompt").unwrap()["params"]["prompt"];
+        assert_eq!(prompt[0], json!({ "type": "text", "text": "Look" }));
+        if images {
+            assert_eq!(prompt[1], json!({ "type": "image", "mimeType": "image/jpeg", "data": "/9j/" }));
+        } else {
+            assert_eq!(prompt[1]["type"], "text");
+            assert!(prompt[1]["text"].as_str().unwrap().contains("a picture"), "{prompt}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -387,6 +434,17 @@ async fn a_session_on_claude_code_asks_the_person_through_demido_and_its_changes
     assert_eq!(side.line().await["message"]["content"], "Thanks.", "only what it has not seen");
     side.say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "You're welcome.", "total_cost_usd": 0.001, "session_id": "cc-1", "usage": {} })).await;
     assert_eq!(w.answered(&session.id).await.content, "You're welcome.");
+
+    // A picture with the message goes to Claude Code with it (DECISIONS L31), as Anthropic's own block.
+    let png = [&[0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..], &[7u8; 8]].concat();
+    let picture = w.chat.keep_picture(&session.id, &png).unwrap();
+    w.chat.say_watched(&session.id, "Change this part.", false, true, std::slice::from_ref(&picture.id)).unwrap();
+    let mut side = sides.recv().await.unwrap();
+    let content = side.line().await["message"]["content"].clone();
+    assert_eq!(content[0], json!({ "type": "text", "text": "Change this part." }));
+    assert_eq!((content[1]["type"].as_str(), content[1]["source"]["media_type"].as_str()), (Some("image"), Some("image/png")));
+    side.say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "Done.", "session_id": "cc-1", "usage": {} })).await;
+    assert_eq!(w.answered(&session.id).await.content, "Done.");
     let _ = w.settings;
     std::fs::remove_dir_all(&w.home).ok();
 }

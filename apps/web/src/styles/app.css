@@ -5738,3 +5738,6 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .ct__with > :only-child { grid-column: 1 / -1; }
 .ct__acts { display: flex; align-items: center; gap: var(--d-space-8); }
 .ct__note { flex: 1; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+/* The pictures that go with a change (DECISIONS L31): the part's own first, then the person's; the add button last. */
+.ct__pictures { align-items: center; padding: 0; }
+.ct__pictures .chat__picture img { object-fit: contain; }

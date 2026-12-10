@@ -177,9 +177,25 @@ pub(super) async fn stopped(stop: &AtomicBool) {
     }
 }
 
+/// The person's message as Claude Code is given it: its words, and with pictures, Anthropic's own blocks for them
+/// after the words (research note 51: Claude Code passes them to the model as they are).
+pub(super) fn message(prompt: &str, pictures: &[super::Picture]) -> Value {
+    use base64::Engine;
+    let content = if pictures.is_empty() {
+        json!(prompt)
+    } else {
+        let mut blocks = vec![json!({ "type": "text", "text": prompt })];
+        for (mime, bytes) in pictures {
+            blocks.push(json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": base64::engine::general_purpose::STANDARD.encode(bytes) } }));
+        }
+        Value::Array(blocks)
+    };
+    json!({ "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null })
+}
+
 /// Gives Claude Code the person's message and reads what it does until the turn ends.
-pub(super) async fn run(mut started: Started, prompt: &str, stop: &AtomicBool, on: &mut (dyn FnMut(Event) + Send)) -> Result<Turn> {
-    let message = json!({ "type": "user", "message": { "role": "user", "content": prompt }, "parent_tool_use_id": null });
+pub(super) async fn run(mut started: Started, prompt: &str, pictures: &[super::Picture], stop: &AtomicBool, on: &mut (dyn FnMut(Event) + Send)) -> Result<Turn> {
+    let message = message(prompt, pictures);
     let written = async {
         started.stdin.write_all(format!("{message}\n").as_bytes()).await?;
         started.stdin.flush().await

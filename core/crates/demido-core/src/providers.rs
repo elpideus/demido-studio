@@ -139,7 +139,8 @@ fn claude_code_model(name: &str, label: &str) -> RemoteModel {
         free: false,
         thinking: ["low", "medium", "high", "xhigh", "max"].iter().map(|l| l.to_string()).collect(),
         always_thinks: false,
-        takes: vec![],
+        // Claude's models all read pictures, and Claude Code passes them on (DECISIONS L31).
+        takes: vec!["images".into()],
         chosen: false,
         note: None,
     }

@@ -9,7 +9,7 @@ computer: to try Demido's providers and searches with a key without a key or mon
 Only a development build listens to DEMIDO_DEV_PROVIDERS. DEMIDO_VAULT=file keeps the trial's keys out of
 the system keyring. Any key works here, and a key that starts with "bad" is refused, as a real provider
 refuses one it does not know. Each answer says what it was asked, so a trial shows what Demido sent. An answer to
-something asked "slowly" comes a word every 0.3 s.
+something asked "slowly" comes a word every 0.3 s. With STAND_IN_KEEP=<file>, each request's body is kept there.
 
 The shapes are the ones the providers' own documentation shows (docs/research/18-keys-and-providers.md, and
 docs/research/30-search-with-a-key.md for the search services). Their results point at pages that do not
@@ -17,6 +17,7 @@ exist (example.org): a trial shows what was asked and what was counted, not real
 Nothing here reaches the internet.
 """
 import json
+import os
 import re
 import sys
 import time
@@ -259,6 +260,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         provider = self.path.strip("/").split("/")[0]
         body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+        # STAND_IN_KEEP=<file>: each request's body, a line of JSON each, for a trial to read what was sent.
+        if os.environ.get("STAND_IN_KEEP"):
+            with open(os.environ["STAND_IN_KEEP"], "a") as kept:
+                kept.write(json.dumps({"path": self.path, "body": body}) + "\n")
         if self.refuse_bad_key(provider):
             return
         if self.path == "/exa/search":

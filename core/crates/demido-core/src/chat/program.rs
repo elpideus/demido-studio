@@ -257,6 +257,8 @@ impl Chat {
         };
         let unseen: Vec<Message> = messages[..request_at].iter().filter(|m| i64::from(m.seq) > seen).cloned().collect();
         let prompt = self.hide(&prompt_from(&unseen, &messages[request_at].content));
+        // The request's pictures go with it (DECISIONS L31); one that is gone from the folder is left out.
+        let pictures: Vec<programs::Picture> = messages[request_at].pictures.iter().filter_map(|p| self.picture(&session.id, &p.id).ok().map(|(bytes, mime)| (mime.to_string(), bytes))).collect();
 
         let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
         let live = Live { session: session.clone(), answer: answer_id.to_string(), steps: steps.clone(), stop: running.stop.clone() };
@@ -356,7 +358,7 @@ impl Chat {
                 let env: Vec<(&str, String)> = programs::claude_code_env().into_iter().chain(providers.program_env(def.id, account.as_deref())).collect();
                 let started = providers.spawner().spawn(&program, &programs::claude_code_args(&options), &cwd, &env);
                 let turn = match started {
-                    Ok(started) => programs::claude_code(started, &prompt, &running.stop, &mut on).await,
+                    Ok(started) => programs::claude_code(started, &prompt, &pictures, &running.stop, &mut on).await,
                     Err(e) => Err(e),
                 };
                 self.live().remove(&token);
@@ -387,7 +389,7 @@ impl Chat {
                 let env: Vec<(&str, String)> = programs::opencode_env(level).into_iter().chain(providers.program_env(def.id, None)).collect();
                 let started = providers.spawner().spawn(&program, &["acp".to_string()], &cwd, &env);
                 let turn = match started {
-                    Ok(started) => programs::opencode(started, &cwd, name, resume, Some(&told), tools_at.as_deref(), &prompt, &running.stop, &mut on, approve).await,
+                    Ok(started) => programs::opencode(started, &cwd, name, resume, Some(&told), tools_at.as_deref(), &prompt, &pictures, &running.stop, &mut on, approve).await,
                     Err(e) => Err(e),
                 };
                 self.live().remove(&token);

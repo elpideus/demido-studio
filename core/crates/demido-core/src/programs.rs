@@ -267,9 +267,12 @@ fn keeps_to(said: &str, env: &[(String, String)]) -> bool {
 #[cfg(test)]
 mod tests;
 
+/// A picture given with the person's message: what it is (`image/png`, …) and its bytes (DECISIONS L27, L31).
+pub(crate) type Picture = (String, Vec<u8>);
+
 /// Runs a Claude Code turn.
-pub(crate) async fn claude_code(started: Started, prompt: &str, stop: &std::sync::atomic::AtomicBool, on: &mut (dyn FnMut(Event) + Send)) -> Result<Turn> {
-    claude_code::run(started, prompt, stop, on).await
+pub(crate) async fn claude_code(started: Started, prompt: &str, pictures: &[Picture], stop: &std::sync::atomic::AtomicBool, on: &mut (dyn FnMut(Event) + Send)) -> Result<Turn> {
+    claude_code::run(started, prompt, pictures, stop, on).await
 }
 
 /// The arguments of a Claude Code turn.
@@ -309,11 +312,12 @@ pub(crate) async fn opencode(
     told_first: Option<&str>,
     tools_at: Option<&str>,
     prompt: &str,
+    pictures: &[Picture],
     stop: &std::sync::atomic::AtomicBool,
     on: &mut (dyn FnMut(Event) + Send),
     approve: &Approver<'_>,
 ) -> Result<Turn> {
-    acp::run(started, cwd, model, resume, told_first, tools_at, prompt, stop, on, approve).await
+    acp::run(started, cwd, model, resume, told_first, tools_at, prompt, pictures, stop, on, approve).await
 }
 
 /// The models OpenCode offers in a folder: its value and its name for each.

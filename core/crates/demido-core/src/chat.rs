@@ -385,8 +385,10 @@ impl Chat {
     /// known yet (a model on this computer never loaded).
     fn reads_pictures(&self, session: &Session) -> Option<bool> {
         if let Some((d, _)) = crate::providers::split(&session.model) {
+            // Claude Code's models all read pictures; OpenCode's depend on the model chosen in it, which Demido
+            // cannot tell (DECISIONS L31).
             if d.program {
-                return Some(false);
+                return (d.id == "claude-code").then_some(true);
             }
             let model = self.providers.as_ref().and_then(|p| p.chosen_one(&session.model).ok().flatten())?;
             return Some(model.takes.iter().any(|t| t == "images"));

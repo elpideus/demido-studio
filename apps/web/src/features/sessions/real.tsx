@@ -718,11 +718,10 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
         </ul>
       )}
       <form className="d-composer" onSubmit={(e) => { e.preventDefault(); void send() }}
-        onDragOver={(e) => { if (!program && [...e.dataTransfer.types].some((t) => t === 'Files' || t === DRAGGED)) e.preventDefault() }}
+        onDragOver={(e) => { if ([...e.dataTransfer.types].some((t) => t === 'Files' || t === DRAGGED)) e.preventDefault() }}
         onDrop={(e) => {
-          if (program) return
           // A file of Files (DECISIONS I8): a picture is given with the message; any other goes into the session's
-          // folder, and the message names it.
+          // folder, and the message names it (not for a program, which keeps its own).
           if ([...e.dataTransfer.types].includes(DRAGGED)) {
             e.preventDefault()
             let what: Dragged
@@ -731,6 +730,7 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
               void fetch(fileUrl(what.where, what.path)).then((r) => r.blob()).then((b) => addPictures([new File([b], what.name, { type: b.type })]), () => toast(`${what.name} could not be read.`, undefined, 'task-failed'))
               return
             }
+            if (program) return
             const session = useReal.getState().list?.find((s) => s.id === id)
             if (!session?.folder) { toast('This session has no folder: give it one in its header, and files dropped here go into it.', undefined, 'task-failed'); return }
             void moveTo(what, id, what.name, true).then(
@@ -754,7 +754,7 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
           </div>
         )}
         <textarea ref={input} className="d-composer__input" rows={1} placeholder="Ask something" aria-label="Message" value={text} onChange={(e) => setText(e.target.value)}
-          onPaste={(e) => { if (program) return; const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/')); if (files.length) { if (!e.clipboardData.getData('text/plain').trim()) e.preventDefault(); void addPictures(files) } }}
+          onPaste={(e) => { const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/')); if (files.length) { if (!e.clipboardData.getData('text/plain').trim()) e.preventDefault(); void addPictures(files) } }}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }} />
         <div className="d-composer__bar">
           {/* A program keeps its own conversation and plans its own way. */}
@@ -763,12 +763,10 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
               <Button variant="ghost" size="sm" iconOnly aria-label="Plan first" pressed={plan && tools} disabled={!tools} onClick={() => setPlan(!plan)}><Icon icon={ListChecks} size="sm" /></Button>
             </Tip>
           )}
-          {/* A program keeps its own conversation: pictures go to the models Demido talks to itself. */}
-          {!program && (
-            <Tip label="Add a picture: or paste or drop one here">
-              <Button variant="ghost" size="sm" iconOnly aria-label="Add a picture" onClick={() => picker.current?.click()}><Icon icon={ImagePlus} size="sm" /></Button>
-            </Tip>
-          )}
+          {/* Pictures go with the message, to a program too: Claude Code and OpenCode take them (DECISIONS L31). */}
+          <Tip label="Add a picture: or paste or drop one here">
+            <Button variant="ghost" size="sm" iconOnly aria-label="Add a picture" onClick={() => picker.current?.click()}><Icon icon={ImagePlus} size="sm" /></Button>
+          </Tip>
           <input ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => { void addPictures([...(e.target.files ?? [])]); e.target.value = '' }} />
           <span className="d-composer__spacer" />
           {dictating === 'waiting' && <Tip label="Write it down now"><Button variant="ghost" size="sm" onClick={() => dictation.current?.done()}>Done</Button></Tip>}

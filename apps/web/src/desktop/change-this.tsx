@@ -1,15 +1,15 @@
-/* "Change this" (DECISIONS I22): the person points at a part of the window and says what should change. A model makes
-   the change in a session of its own, told where that part is written; the window shows it at once, with Undo. Esc, or
-   pressing outside, stops pointing. */
+/* "Change this" (DECISIONS I22, L31): the person points at a part of the window and says what should change, with a
+   picture of that part and any they add. A model makes the change in a session of its own, or in one they choose, told
+   where that part is written; the window shows it at once, with Undo. Esc, or pressing outside, stops pointing. */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
-import { SquareDashedMousePointer, X } from 'lucide-react'
+import { ImagePlus, SquareDashedMousePointer, X } from 'lucide-react'
 import { pointed, untouched } from '@/app/swap'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, useProviders } from '@/data/providers'
-import { changeSession, newSession, say } from '@/data/real-sessions'
+import { changeSession, keepPicture, newSession, queueMessage, readSessions, say, useReal } from '@/data/real-sessions'
 import { setting, toast } from '@/data/store'
-import { Button, Icon, Select } from '@/ui'
+import { Button, Glyph, Icon, Select, Tip } from '@/ui'
 
 export const usePointing = create<{ on: boolean }>(() => ({ on: false }))
 export const startPointing = () => {
@@ -44,15 +44,49 @@ const named = (key: string) => {
   return `${name === 'default' ? 'the component' : name} (${file})`
 }
 
-/** The message the session is given: the person's words first, as they wrote them, then where the part is. */
-function brief(said: string, p: Picked) {
+/** The message the session is given: the person's words first, as they wrote them, then where the part is, and
+    what the first picture is when it is of that part. */
+function brief(said: string, p: Picked, pictured: boolean) {
   const where = p.at.length ? `It is written at ${p.at[0]}${p.at.length > 1 ? `, inside what ${p.at.slice(1, 4).join(', ')} write` : ''}` : 'Demido could not tell where it is written'
   const drawn = p.parts.length ? `; it is drawn by ${p.parts.slice(0, 5).map(named).join(', inside ')}` : ''
-  return `${said}\n\n(I pointed at this part of Demido's window: ${p.what}. ${where}${drawn}. Change Demido's own window for this, with find_in_window, read_window_file and change_window.)`
+  const shown = pictured ? ' The first picture shows it, outlined in red, in the window it is in.' : ''
+  return `${said}\n\n(I pointed at this part of Demido's window: ${p.what}. ${where}${drawn}.${shown} Change Demido's own window for this, with find_in_window, read_window_file and change_window.)`
 }
 
-/** A model the change can be made with, and the thinking it can be asked for. */
-interface Choice { id: string; label: string; thinking: string[]; off: string }
+/** A picture of the part pointed at (research note 51): the window it is in, drawn by the page itself
+    (modern-screenshot, loaded only now), with the part outlined, so a model sees both what and where. The part alone
+    when it is in no window. Drawn at the window's own size in CSS pixels: a PNG of some tens of KB. */
+async function pictureOf(el: Element): Promise<Blob | null> {
+  const around = el.closest('.win') ?? el
+  const { domToCanvas } = await import('modern-screenshot')
+  // Drawn with its own background (the library's `backgroundColor` would take the place of the window's own), then
+  // laid on Demido's canvas colour, so that a window a theme made see-through still gives a picture a model can read.
+  const drawn = await domToCanvas(around, { scale: 1, filter: (n) => !(n instanceof Element && n.closest('[data-ct]')) })
+  const canvas = document.createElement('canvas')
+  canvas.width = drawn.width
+  canvas.height = drawn.height
+  const g = canvas.getContext('2d')
+  if (!g) return null
+  g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--d-color-bg-canvas').trim() || '#141414'
+  g.fillRect(0, 0, canvas.width, canvas.height)
+  g.drawImage(drawn, 0, 0)
+  if (around !== el) {
+    const a = around.getBoundingClientRect()
+    const r = el.getBoundingClientRect()
+    g.lineWidth = 3
+    g.strokeStyle = '#ff3b30'
+    g.strokeRect(r.left - a.left - 2, r.top - a.top - 2, r.width + 4, r.height + 4)
+  }
+  return await new Promise((done) => canvas.toBlob(done, 'image/png'))
+}
+
+/** A picture to send: kept in the window until the message goes, then given to its session. */
+interface Given { blob: Blob; url: string; ofThePart: boolean }
+const given = (blob: Blob, ofThePart = false): Given => ({ blob, url: URL.createObjectURL(blob), ofThePart })
+
+/** A model the change can be made with, the thinking it can be asked for, and whether it reads pictures (`null`: not
+    known, a model on this computer never loaded, or OpenCode's). */
+interface Choice { id: string; label: string; thinking: string[]; off: string; pictures: boolean | null }
 
 /** The person's models: on this computer, and those they chose elsewhere (as a session's own choice lists them). */
 function useChoices(): Choice[] {
@@ -60,8 +94,11 @@ function useChoices(): Choice[] {
   const providers = useProviders((s) => s.providers)
   const program = (id: string) => id.startsWith('claude-code/') || id.startsWith('opencode/')
   return [
-    ...local.map((m) => ({ id: m.id, label: m.id, thinking: m.thinking ?? [], off: 'Off' })),
-    ...chosenModels(providers).map((r) => ({ id: r.id, label: `${r.name} · ${r.id.split('/')[0]}`, thinking: r.thinking, off: program(r.id) ? 'Default' : r.always_thinks ? 'Least' : 'Off' })),
+    ...local.map((m) => ({ id: m.id, label: m.id, thinking: m.thinking ?? [], off: 'Off', pictures: m.takes ? m.takes.includes('images') : null })),
+    ...chosenModels(providers).map((r) => ({
+      id: r.id, label: `${r.name} · ${r.id.split('/')[0]}`, thinking: r.thinking, off: program(r.id) ? 'Default' : r.always_thinks ? 'Least' : 'Off',
+      pictures: r.takes.includes('images') ? true : r.id.startsWith('opencode/') ? null : false,
+    })),
   ]
 }
 
@@ -82,16 +119,53 @@ export function rememberedChoice(): { model?: string; thinking?: string } {
   return { model: k.model, thinking: k.thinking && found.includes(k.thinking) ? k.thinking : undefined }
 }
 
+/** The sessions a change can go to besides a new one: the person's own, newest first, not a schedule's. */
+function useSessions() {
+  const list = useReal((s) => s.list)
+  useEffect(() => { if (!list) void readSessions() }, [list])
+  return (list ?? []).filter((s) => !s.schedule_id).sort((a, b) => b.updated_at - a.updated_at).slice(0, 20)
+}
+
 function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const choices = useChoices()
+  const sessions = useSessions()
   const [model, setModel] = useState(() => kept().model ?? '')
   const [thinking, setThinking] = useState(() => kept().thinking ?? 'off')
+  // Where the change is asked: a new session of its own (I22), or one the person has.
+  const [where, setWhere] = useState('new')
+  const into = sessions.find((s) => s.id === where)
   // The kept model, while it is still one of the person's; else the first.
   const chosen = choices.find((c) => c.id === model) ?? choices[0]
   const levels = chosen?.thinking ?? []
   const think = thinking === 'off' || levels.includes(thinking) ? thinking : 'off'
+  // Whether the model the change goes to reads pictures: the chosen one, or the session's.
+  const reads = into ? (choices.find((c) => c.id === into.model)?.pictures ?? null) : (chosen?.pictures ?? null)
+  // Pictures: of the part, drawn as the card opens, and any the person adds (a button, pasted, dropped).
+  const [pictures, setPictures] = useState<Given[]>([])
+  const [drawing, setDrawing] = useState(true)
+  const picker = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    let gone = false
+    pictureOf(picked.el).then(
+      (blob) => { if (!gone && blob) setPictures((p) => [given(blob, true), ...p]) },
+      () => { /* not drawn: the words and where it is written go alone */ },
+    ).finally(() => { if (!gone) setDrawing(false) })
+    return () => { gone = true }
+  }, [picked])
+  // Their addresses are let go of when the card closes, not before.
+  const made = useRef<string[]>([])
+  useEffect(() => { made.current = [...new Set([...made.current, ...pictures.map((p) => p.url)])] }, [pictures])
+  useEffect(() => () => made.current.forEach((url) => URL.revokeObjectURL(url)), [])
+  const add = (files: File[]) => {
+    const kinds = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+    const fit = files.filter((f) => kinds.includes(f.type))
+    if (fit.length < files.length) toast('Only a PNG, JPEG, WebP or GIF picture can be given here.', undefined, 'task-failed')
+    setPictures((p) => [...p, ...fit.map((f) => given(f))])
+  }
+  // A model known not to read pictures is sent none: the core would refuse the message (L27).
+  const sendable = reads === false ? [] : pictures
   const box = useRef<HTMLFormElement>(null)
   const [place, setPlace] = useState<{ left: number; top: number }>({ left: 0, top: 0 })
   useLayoutEffect(() => {
@@ -106,14 +180,25 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
   }, [picked])
   const send = async () => {
     const said = text.trim()
-    if (!said || sending || !chosen) return
+    if (!said || sending || (!into && !chosen)) return
     setSending(true)
     try {
-      try { localStorage.setItem(KEPT, JSON.stringify({ model: chosen.id, thinking: think })) } catch { /* no storage: asked again next time */ }
-      const id = await newSession(chosen.id)
-      if (!id) return
-      await changeSession(id, { title: `Change: ${said.length > 60 ? `${said.slice(0, 58)}…` : said}`, ...(think !== 'off' ? { thinking: think } : {}) })
-      if (await say(id, brief(said, picked))) {
+      let id = into?.id
+      if (!id) {
+        try { localStorage.setItem(KEPT, JSON.stringify({ model: chosen!.id, thinking: think })) } catch { /* no storage: asked again next time */ }
+        id = (await newSession(chosen!.id)) ?? undefined
+        if (!id) return
+        await changeSession(id, { title: `Change: ${said.length > 60 ? `${said.slice(0, 58)}…` : said}`, ...(think !== 'off' ? { thinking: think } : {}) })
+      }
+      // The pictures are given to the session first, then go with the message by their names.
+      const kept: string[] = []
+      for (const p of sendable) {
+        try { kept.push((await keepPicture(id, p.blob)).id) } catch (e) { toast(`Not sent: a picture was refused. ${(e as Error).message}`, undefined, 'task-failed'); return }
+      }
+      const message = brief(said, picked, sendable[0]?.ofThePart === true)
+      // A session that is answering takes it after its answer, as anything sent while it works (L25).
+      const sent = into ? await queueMessage(id, message, false, kept) : await say(id, message, false, kept)
+      if (sent) {
         onDone()
         // Its session, open: the person sees the model at work there, and says more if it is not right yet.
         void openSession(id)
@@ -123,7 +208,9 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
     }
   }
   return (
-    <form ref={box} className="ct__card" style={{ left: place.left, top: place.top }} onSubmit={(e) => { e.preventDefault(); void send() }} data-ct="">
+    <form ref={box} className="ct__card" style={{ left: place.left, top: place.top }} onSubmit={(e) => { e.preventDefault(); void send() }} data-ct=""
+      onDragOver={(e) => { if ([...e.dataTransfer.types].includes('Files')) e.preventDefault() }}
+      onDrop={(e) => { const files = [...e.dataTransfer.files]; if (files.length) { e.preventDefault(); add(files) } }}>
       <p className="ct__what">{picked.what}</p>
       {picked.at[0] && <p className="ct__where">{short(picked.at[0])}</p>}
       <textarea
@@ -133,9 +220,25 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
         placeholder="What should change? “Move it to the bottom right”, “add a way to select them all”…"
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onPaste={(e) => { const files = [...e.clipboardData.files]; if (files.length) { if (!e.clipboardData.getData('text/plain').trim()) e.preventDefault(); add(files) } }}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }}
       />
-      {choices.length > 0 ? (
+      <div className="chat__pictures ct__pictures" aria-label="Pictures to send">
+        {drawing && <span className="chat__picture chat__picture--adding" title="Drawing a picture of it"><Glyph name="task-running" busy /></span>}
+        {pictures.map((p) => (
+          <span key={p.url} className="chat__picture">
+            <img src={p.url} alt={p.ofThePart ? 'A picture of the part, outlined' : 'A picture you added'} />
+            <Tip label={p.ofThePart ? 'Send it without this picture' : 'Take it away'}><Button variant="ghost" size="sm" iconOnly aria-label="Take the picture away" onClick={() => setPictures(pictures.filter((x) => x !== p))}><Icon icon={X} size="sm" /></Button></Tip>
+          </span>
+        ))}
+        <Tip label="Add a picture: or paste or drop one here"><Button variant="ghost" size="sm" iconOnly aria-label="Add a picture" onClick={() => picker.current?.click()}><Icon icon={ImagePlus} size="sm" /></Button></Tip>
+        <input ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = '' }} />
+      </div>
+      {reads === false && pictures.length > 0 && <p className="ct__note">{into ? 'That session’s model' : 'This model'} does not read pictures: they are left out.</p>}
+      <Select label="Where" value={where} onChange={(v) => setWhere(v)} options={[{ value: 'new', label: 'In a new session' }, ...sessions.map((s) => ({ value: s.id, label: `In “${s.title.length > 48 ? `${s.title.slice(0, 46)}…` : s.title}”` }))]} />
+      {into ? (
+        <p className="ct__note">With that session’s model, {into.model}.</p>
+      ) : choices.length > 0 ? (
         <div className="ct__with">
           <Select label="The model that makes the change" value={chosen?.id ?? ''} onChange={(v) => setModel(v)} options={choices.map((c) => ({ value: c.id, label: c.label }))} />
           {levels.length > 0 && (
@@ -146,9 +249,9 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
         <p className="ct__note">No model yet: download one in Models, or choose one in Providers.</p>
       )}
       <div className="ct__acts">
-        <span className="ct__note">It opens in a session of its own, where you can say more. You can undo it.</span>
+        <span className="ct__note">{into ? 'It goes on in that session, where you can say more.' : 'It opens in a session of its own, where you can say more.'} You can undo it.</span>
         <Button type="button" variant="ghost" onClick={onDone}>Cancel</Button>
-        <Button type="submit" variant="primary" disabled={!text.trim() || sending || !chosen}>Change it</Button>
+        <Button type="submit" variant="primary" disabled={!text.trim() || sending || drawing || (!into && !chosen)}>Change it</Button>
       </div>
     </form>
   )

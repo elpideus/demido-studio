@@ -233,6 +233,22 @@ async fn initialize(rpc: &mut Rpc) -> Result<Value> {
     Ok(said)
 }
 
+/// The pictures given with the person's message, as ACP's image blocks when OpenCode says it takes them
+/// (`promptCapabilities.image`; research note 51); else a word that they were given and could not be passed on.
+fn picture_blocks(pictures: &[super::Picture], takes_images: bool) -> Vec<Value> {
+    use base64::Engine;
+    if pictures.is_empty() {
+        return Vec::new();
+    }
+    if !takes_images {
+        let n = pictures.len();
+        return vec![
+            json!({ "type": "text", "text": format!("(The person gave {} with this message, which could not be passed to you: this OpenCode takes no pictures.)", if n == 1 { "a picture".to_string() } else { format!("{n} pictures") }) }),
+        ];
+    }
+    pictures.iter().map(|(mime, bytes)| json!({ "type": "image", "mimeType": mime, "data": base64::engine::general_purpose::STANDARD.encode(bytes) })).collect()
+}
+
 /// The model options of a session, as OpenCode lists them: value and name.
 fn model_options(session: &Value) -> Vec<(String, String)> {
     session["configOptions"]
@@ -256,6 +272,7 @@ pub(super) async fn run(
     told_first: Option<&str>,
     tools_at: Option<&str>,
     prompt: &str,
+    pictures: &[super::Picture],
     stop: &AtomicBool,
     on: &mut (dyn FnMut(Event) + Send),
     approve: &Approver<'_>,
@@ -263,6 +280,7 @@ pub(super) async fn run(
     let mut rpc = Rpc { started, next: 0 };
     let mut seen = Seen::default();
     let said = initialize(&mut rpc).await?;
+    let said_first = said.clone();
     let place = cwd.to_string_lossy().to_string();
     // Demido's own tools (DECISIONS U40), as an MCP server over HTTP, where OpenCode says it takes one.
     let servers = match tools_at {
@@ -298,6 +316,7 @@ pub(super) async fn run(
         blocks.push(json!({ "type": "text", "text": first, "annotations": { "audience": ["assistant"] } }));
     }
     blocks.push(json!({ "type": "text", "text": prompt }));
+    blocks.extend(picture_blocks(pictures, said_first["agentCapabilities"]["promptCapabilities"]["image"] == true));
     let answered = rpc.call("session/prompt", json!({ "sessionId": session, "prompt": blocks }), Some((stop, &session)), on, approve, &mut seen).await;
     let _ = rpc.started.stdin.shutdown().await;
     let answered = answered?;
