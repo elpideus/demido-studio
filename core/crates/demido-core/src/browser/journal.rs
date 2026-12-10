@@ -310,8 +310,8 @@ pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record
                     at: crate::now_ms(),
                     told: 0,
                 };
-                events.tell("browser.download", Some(&owner), json!({ "download": d }));
-                let _ = events.append("browser.downloaded", (!owner.is_empty()).then_some(owner.as_str()), json!({ "name": d.name, "address": d.address }));
+                events.tell("browser.page_download", Some(&owner), json!({ "download": d }));
+                let _ = events.append("browser.page_downloaded", (!owner.is_empty()).then_some(owner.as_str()), json!({ "name": d.name, "address": d.address }));
                 downloads.lock().unwrap_or_else(|e| e.into_inner()).push(d);
             }
             "Browser.downloadProgress" => {
@@ -348,7 +348,7 @@ pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record
                     }
                 }
                 if tell {
-                    events.tell("browser.download", Some(&d.owner), json!({ "download": d }));
+                    events.tell("browser.page_download", Some(&d.owner), json!({ "download": d }));
                 }
             }
             _ => {}

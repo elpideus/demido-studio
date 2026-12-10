@@ -2,6 +2,7 @@
 /* The desktop app's installers, as the release workflow handles them (DECISIONS F9 to F13).
 
      node scripts/desktop-installers.mjs collect --bundle <tauri's bundle folder> --version 0.1.0 --platform linux-x64 --out installers
+     node scripts/desktop-installers.mjs server --archive release/demido-studio-0.1.0-linux-x64.tar.gz --platform linux-x64 --out installers
      node scripts/desktop-installers.mjs manifest --in release --version 0.1.0 --tag v0.1.0 --repo owner/name
 
    `collect` copies what Tauri's bundler made into one folder, each named for the version and the platform
@@ -9,6 +10,10 @@
    signed (`.sig`), and writes `updater-<platform>.json`: for each signed installer, the name the updater looks
    for it by (`linux-x86_64-deb`, `windows-x86_64-nsis`, `darwin-aarch64-app`, and `<os>-<arch>` for the
    usual one), its signature and its file.
+
+   `server` does the same for the server's own package (DECISIONS F21), once Tauri's signer signed it with the same
+   key (`<archive>.sig`): `updater-server-<platform>.json`, naming it `server-<os>-<arch>`, which `demido update`
+   looks for and the desktop app's updater does not.
 
    `manifest` puts the platforms' `updater-*.json` together into `latest.json`, the file the desktop app reads
    from the newest release (`releases/latest/download/latest.json`), with each file's address in the release,
@@ -64,6 +69,15 @@ if (action === 'collect') {
   if (!made) stop(`no installer in ${bundle}`)
   if (Object.keys(updater).length) writeFileSync(join(out, `updater-${platform}.json`), JSON.stringify(updater, null, 1))
   console.log(Object.keys(updater).length ? `signed for the updater: ${Object.keys(updater).join(', ')}` : 'not signed for the updater (no signing key was given)')
+} else if (action === 'server') {
+  const { archive, platform, out } = given
+  if (!archive || !platform || !out) stop('server needs --archive, --platform and --out')
+  const target = TARGETS[platform] ?? stop(`unknown platform ${platform}`)
+  if (!existsSync(`${archive}.sig`)) stop(`${archive} is not signed (no ${basename(archive)}.sig beside it)`)
+  mkdirSync(out, { recursive: true })
+  const entry = { signature: readFileSync(`${archive}.sig`, 'utf8').trim(), file: basename(archive) }
+  writeFileSync(join(out, `updater-server-${platform}.json`), JSON.stringify({ [`server-${target}`]: entry }, null, 1))
+  console.log(`${basename(archive)}: signed for demido update, as server-${target}`)
 } else if (action === 'manifest') {
   const { in: dir, version, tag, repo } = given
   if (!dir || !version || !tag || !repo) stop('manifest needs --in, --version, --tag and --repo')
@@ -82,5 +96,5 @@ if (action === 'collect') {
   writeFileSync(join(dir, 'latest.json'), JSON.stringify({ version, notes: `Demido Studio ${version}`, pub_date: new Date().toISOString(), platforms }, null, 1))
   console.log(`latest.json: ${Object.keys(platforms).sort().join(', ')}`)
 } else {
-  stop('say collect or manifest')
+  stop('say collect, server or manifest')
 }

@@ -63,6 +63,7 @@ pub mod system;
 pub mod themes;
 pub mod tools;
 pub mod ui;
+pub mod updates;
 pub mod vault;
 pub mod vaults;
 pub mod voice;

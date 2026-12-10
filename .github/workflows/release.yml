@@ -137,6 +137,8 @@ jobs:
         env:
           DEMIDO_VERSION: ${{ needs.plan.outputs.version }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
+          # The public half of the release key (DECISIONS F11, F21): `demido update` checks a server's package with it.
+          DEMIDO_UPDATE_KEY: ${{ vars.DEMIDO_UPDATE_KEY }}
         run: cargo build --release --locked --manifest-path core/Cargo.toml
       - name: WhatsApp's helper
         env:
@@ -219,6 +221,22 @@ jobs:
           fi
           (cd apps/desktop && pnpm tauri build "${configs[@]}" --bundles "$bundles")
           node scripts/desktop-installers.mjs collect --bundle apps/desktop/src-tauri/target/release/bundle --version "$VERSION" --platform "$PLATFORM" --out installers
+      - name: The server's package, signed for `demido update` (DECISIONS F21)
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          DEMIDO_UPDATE_KEY: ${{ vars.DEMIDO_UPDATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$DEMIDO_UPDATE_KEY" ]; then
+            echo "No release key was given: the server's package is not signed, and \`demido update\` offers no update of it." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          archive=$(ls release/demido-studio-"$VERSION"-"$PLATFORM".* | head -n 1)
+          # Signed as the installers are, with the version in the signature, which `demido update` checks.
+          (cd apps/desktop && pnpm tauri signer sign --app-version "$VERSION" "$PWD/../../$archive")
+          node scripts/desktop-installers.mjs server --archive "$archive" --platform "$PLATFORM" --out installers
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: demido-studio-desktop-${{ matrix.platform }}

@@ -91,6 +91,8 @@ pub struct Core {
     pub wallpapers: Arc<crate::wallpaper::Pictures>,
     /// The person's apps (DECISIONS I14).
     pub apps: Arc<crate::apps::Apps>,
+    /// Demido updating itself (DECISIONS F21 to F23).
+    pub updates: Arc<crate::updates::Updates>,
 }
 
 impl Core {
@@ -99,6 +101,7 @@ impl Core {
         let db = Arc::new(Db::open(&paths.db())?);
         let events = Arc::new(EventLog::new(db.clone()));
         let settings = Arc::new(Settings::load(db.clone(), events.clone())?);
+        let (settings_for_updates, events_for_updates) = (settings.clone(), events.clone());
         let auth = Arc::new(Auth::open(&paths.key())?);
         let runtimes = Arc::new(Runtimes::new(paths.home(), events.clone(), runtime_source())?);
         let engine = Arc::new(Engine::new(paths.home(), runtimes.clone(), settings.clone(), events.clone(), Arc::new(ProcessLauncher)));
@@ -168,6 +171,7 @@ impl Core {
             vaults,
             wallpapers,
             apps,
+            updates: Arc::new(crate::updates::Updates::new(paths.home(), settings_for_updates, events_for_updates)),
         })
     }
 }
@@ -220,6 +224,8 @@ pub struct App {
     pub wallpapers: Arc<crate::wallpaper::Pictures>,
     /// The person's apps (DECISIONS I14).
     pub apps: Arc<crate::apps::Apps>,
+    /// Demido updating itself (DECISIONS F21 to F23).
+    pub updates: Arc<crate::updates::Updates>,
     /// Changes to the window, made while it runs (DECISIONS I21).
     pub adapt: Arc<crate::adapt::Adapt>,
     /// Which runtime build suits this computer. Worked out once: the hardware does not change while the server runs.
@@ -335,6 +341,48 @@ async fn server_stop(State(app): State<App>) -> (StatusCode, Json<bool>) {
     let _ = app.events.append("server.stop_asked", None, json!({}));
     app.stop.notify_one();
     (StatusCode::ACCEPTED, Json(true))
+}
+
+/// Demido's own updates (DECISIONS F21 to F23): this version, the channel, what is offered, and how this Demido is
+/// updated.
+#[utoipa::path(get, path = "/api/v1/updates", tag = "server", responses((status = 200, body = crate::updates::UpdatesNow)))]
+async fn updates_now(State(app): State<App>) -> Json<crate::updates::UpdatesNow> {
+    Json(crate::updates::UpdatesNow { answering: app.chat.anyone_answering(), ..app.updates.now() })
+}
+
+/// Asks the project's releases now what the newest version is, on the person's channel.
+#[utoipa::path(post, path = "/api/v1/updates/check", tag = "server", responses((status = 200, body = crate::updates::UpdatesNow)))]
+async fn updates_check(State(app): State<App>) -> Result<Json<crate::updates::UpdatesNow>> {
+    let now = app.updates.check().await?;
+    Ok(Json(crate::updates::UpdatesNow { answering: app.chat.anyone_answering(), ..now }))
+}
+
+/// Starts installing the version offered, in the background: downloaded, checked against the project's key, put in
+/// place, and the server started again as it was started. How it goes is in `GET /updates` (`installing`, then
+/// `problem` if it failed). Never while a session is being answered: an update does not interrupt one.
+#[utoipa::path(post, path = "/api/v1/updates/install", tag = "server", responses((status = 202, body = crate::updates::UpdatesNow), (status = 422, body = Problem)))]
+async fn updates_install(State(app): State<App>) -> Result<(StatusCode, Json<crate::updates::UpdatesNow>)> {
+    if app.chat.anyone_answering() {
+        return Err(Error::Invalid("A session is being answered: install the update when it is done, or stop it first.".into()));
+    }
+    // What would refuse it is said now; what goes wrong later is in its state.
+    app.updates.can_install()?;
+    let (updates, stop) = (app.updates.clone(), app.stop.clone());
+    tokio::spawn(async move {
+        if updates.install().await.is_err() {
+            return;
+        }
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match updates.restart(&args) {
+            Ok(true) => {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                stop.notify_one();
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!("The update was installed, and the server could not be started again: {e}"),
+        }
+    });
+    Ok((StatusCode::ACCEPTED, Json(app.updates.now())))
 }
 
 /// Is a Demido server here? Needs no key.
@@ -3532,7 +3580,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, updates_now, updates_check, updates_install, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -3756,6 +3804,9 @@ pub fn router(app: App) -> Router {
         .route("/sessions/{id}/queued/{queued}", axum::routing::delete(session_unqueue))
         .route("/sessions/{id}/queued/{queued}/now", post(session_queued_now))
         .route("/server/stop", post(server_stop))
+        .route("/updates", get(updates_now))
+        .route("/updates/check", post(updates_check))
+        .route("/updates/install", post(updates_install))
         .route("/sessions/{id}/answer-now", post(session_answer_now))
         .route("/sessions/{id}/compact", post(session_compact))
         .route("/sessions/{id}/permissions/{request}", post(session_permission))
@@ -3902,6 +3953,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         vaults: core.vaults.clone(),
         wallpapers: core.wallpapers.clone(),
         apps: core.apps.clone(),
+        updates: core.updates.clone(),
         adapt,
         advice: Arc::default(),
         system: Arc::new(Kept::new(SYSTEM_KEEPS)),
@@ -3913,6 +3965,36 @@ pub async fn serve(opts: Options) -> Result<()> {
         stop: Arc::default(),
     };
 
+    // Demido's own updates (DECISIONS F21 to F23): what an update left behind is tidied, then the project's releases
+    // are asked a while after the start and once a day, while the person lets it; an update is installed by itself
+    // only when they said so and nothing is being answered.
+    app.updates.tidy();
+    {
+        let (updates, chat, stop) = (app.updates.clone(), app.chat.clone(), app.stop.clone());
+        #[allow(unused_mut)]
+        let mut first = crate::updates::FIRST_LOOK_AFTER;
+        #[cfg(debug_assertions)]
+        if let Some(s) = std::env::var("DEMIDO_DEV_UPDATES_FIRST").ok().and_then(|s| s.parse().ok()) {
+            first = std::time::Duration::from_secs(s);
+        }
+        tokio::spawn(async move {
+            tokio::time::sleep(first).await;
+            loop {
+                if updates.now().check {
+                    let _ = updates.check().await;
+                }
+                if updates.would_install_by_itself(chat.anyone_answering()) && updates.install().await.is_ok() {
+                    let args: Vec<String> = std::env::args().skip(1).collect();
+                    match updates.restart(&args) {
+                        Ok(true) => stop.notify_one(),
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!("The update was installed, and the server could not be started again: {e}"),
+                    }
+                }
+                tokio::time::sleep(crate::updates::LOOK_EVERY).await;
+            }
+        });
+    }
     let remote_url = remote_at.map(|r| crate::listening::remote_url(r, &plan.names));
     std::fs::write(opts.paths.running(), json!({ "address": local.to_string(), "remote": remote_url, "pid": std::process::id(), "started_at": now_ms(), "version": VERSION }).to_string())?;
     core.events.append("server.started", None, json!({ "address": local.to_string(), "version": VERSION }))?;
@@ -4127,6 +4209,7 @@ mod tests {
             themes,
             wallpapers: Arc::new(crate::wallpaper::Pictures::new(home)),
             apps: Arc::new(crate::apps::Apps::new(home)),
+            updates: Arc::new(crate::updates::Updates::new(home, settings.clone(), events.clone())),
             adapt: Arc::new(crate::adapt::Adapt::new(home, None, events.clone())),
             vaults: Arc::new(crate::vaults::Vaults::new(Arc::new(crate::places::Places::new(db.clone(), home)), events.clone(), home.join("deleted"))),
             characters: Arc::new(crate::characters::Characters::new(db.clone())),

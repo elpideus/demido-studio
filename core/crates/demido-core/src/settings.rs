@@ -603,10 +603,10 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         ),
         def(
             "updates.check",
-            "Check for updates",
-            "The desktop app looks for a new version when it starts and once a day.",
+            "Look for updates",
+            "Demido looks for a new version a while after it starts and once a day.",
             Some(
-                "Default on. It asks the project's releases on GitHub what the newest version is: one small request, which tells GitHub this computer's address and that it runs Demido. A new version is offered in the tray and installed only when you say so, and only once it is checked against the project's key. A build made without that key cannot update itself. The server on its own does not update itself.",
+                "Default on. It asks the project's releases on GitHub what the newest version is on your channel: one small request, which tells GitHub this computer's address and that it runs Demido. A new version is offered (in the desktop app's tray, on the Updates screen, by `demido update`) and installed only when you say so, or by itself when \"Install updates by itself\" is on; always once it is checked against the project's key. A build made without that key cannot update itself.",
             ),
             Kind::Switch,
             json!(true),
@@ -623,8 +623,28 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             json!(false),
             true,
         ),
-        def("updates.auto", "Install updates automatically", "Installs when no session is running.", None, Kind::Switch, json!(false), false),
-        def("updates.channel", "Update channel", "Which versions you are offered.", None, choices(&[("stable", "Stable"), ("beta", "Beta")]), json!("stable"), false),
+        def(
+            "updates.auto",
+            "Install updates by itself",
+            "Installs a new version once no session is being answered.",
+            Some(
+                "Default off: Demido tells you a version is offered and waits. On: the desktop app, or a server running from a release's folder, installs it by itself once no session is being answered, and starts again. Either way it is checked against the project's key first, and a running session is never interrupted. A build from the source is updated with git.",
+            ),
+            Kind::Switch,
+            json!(false),
+            true,
+        ),
+        def(
+            "updates.channel",
+            "Update channel",
+            "Which versions you are offered.",
+            Some(
+                "Stable: finished releases. Beta: pre-releases too, the newest of every release, earlier and with rough edges. Beta asks GitHub's list of releases rather than the newest release's page.",
+            ),
+            choices(&[("stable", "Stable"), ("beta", "Beta")]),
+            json!("stable"),
+            true,
+        ),
     ];
     (sections, defs)
 }

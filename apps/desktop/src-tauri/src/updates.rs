@@ -4,8 +4,11 @@
 //! - **What it asks, and when:** the project's own releases on GitHub (`latest.json` of the newest release), a
 //!   minute after the app starts and then once a day, while the core's `updates.check` is on. That request tells
 //!   GitHub this computer's address and that it runs Demido; nothing else is sent.
-//! - **What it installs:** nothing by itself. A newer version is offered in the tray and as a notice; the person
-//!   installs it. Before anything is replaced the download is checked against the public half of the project's
+//! - **Which releases:** the core's `updates.channel` (F22): Stable, the newest release; Beta, the newest of every
+//!   release, pre-releases too. The core says which announcement that is (`demido update --announcement`).
+//! - **What it installs:** a newer version is offered in the tray and as a notice; the person installs it, or, when
+//!   they turned on `updates.auto` (F23), the app installs it by itself once no session is being answered. Before
+//!   anything is replaced the download is checked against the public half of the project's
 //!   key, built into the app (minisign, as Tauri signs), and the version it was signed for must be the one
 //!   announced, so that an older release cannot be passed off as a newer one (`requireSignedVersion`).
 //! - **A build without the key** (`DEMIDO_UPDATE_KEY` at build time, the owner's to make) cannot update itself,
@@ -76,8 +79,29 @@ pub fn look_from_time_to_time(app: AppHandle, shell: Arc<Shell>) {
     });
 }
 
+/// The announcement of the person's channel, as the core says it; the newest release's when it cannot say.
+fn announcement(shell: &Shell) -> String {
+    command(&shell.core)
+        .args(["update", "--announcement"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|a| a.starts_with("https://") || (cfg!(debug_assertions) && a.starts_with("http://127.0.0.1")))
+        .unwrap_or_else(|| AT.to_string())
+}
+
+/// How updates stand in the core, asking nobody: whether the person lets the app install by itself, and whether a
+/// session is being answered.
+fn standing(shell: &Shell) -> Option<(bool, bool)> {
+    let out = command(&shell.core).args(["update", "--now"]).stderr(Stdio::null()).output().ok()?;
+    let now: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some((now["auto"] == true, now["answering"] == true))
+}
+
 async fn look(app: &AppHandle, shell: &Arc<Shell>) {
-    let at = trial("DEMIDO_DESKTOP_UPDATES_AT").unwrap_or_else(|| AT.to_string());
+    let at = trial("DEMIDO_DESKTOP_UPDATES_AT").unwrap_or_else(|| announcement(shell));
     let found = async {
         let url = Url::parse(&at).map_err(|e| e.to_string())?;
         app.updater_builder().endpoints(vec![url]).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())
@@ -106,6 +130,23 @@ async fn offer(app: &AppHandle, shell: &Arc<Shell>, update: tauri_plugin_updater
         let _ = item.set_enabled(true);
     }
     *shell.offered.lock().unwrap_or_else(|e| e.into_inner()) = Some(update);
+    // Installed by itself when the person said so (F23): once no session is being answered, looking every few
+    // minutes for a day; otherwise offered, as before.
+    if standing(shell).is_some_and(|(auto, _)| auto) {
+        let (app, shell) = (app.clone(), shell.clone());
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..(24 * 12) {
+                match standing(&shell) {
+                    Some((true, false)) => return install(app, shell),
+                    Some((false, _)) => break,
+                    _ => {}
+                }
+                tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+            }
+            tell(&app, &format!("Demido Studio {version} can be installed"), "From the tray: Install. It is checked against the project's key before anything is replaced.");
+        });
+        return;
+    }
     tell(app, &format!("Demido Studio {version} can be installed"), "From the tray: Install. It is checked against the project's key before anything is replaced.");
 }
 

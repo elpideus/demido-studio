@@ -419,7 +419,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
   // What the place's pages download, as it comes.
   useEffect(() => {
     void readDownloads(session).then(setDownloads, () => {})
-    return onCoreEvent('browser.download', (e) => {
+    return onCoreEvent('browser.page_download', (e) => {
       if (e.subject !== session) return
       const d = (e.data as { download: Downloaded }).download
       setDownloads((all) => [d, ...all.filter((x) => x.id !== d.id)])

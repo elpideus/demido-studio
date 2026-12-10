@@ -19,7 +19,7 @@ use serde::Serialize;
 use crate::{Error, Result};
 
 /// The name of macOS's launch agent (Linux's and Windows's are with their code below).
-const LABEL: &str = "studio.demido.server";
+pub(crate) const LABEL: &str = "studio.demido.server";
 /// Written into a unit when Demido turned lingering on for it, so that turning it off turns that off too.
 const LINGERING_MARK: &str = "# Demido turned lingering on for this (loginctl enable-linger).";
 

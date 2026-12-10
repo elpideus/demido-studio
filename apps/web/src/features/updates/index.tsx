@@ -1,60 +1,80 @@
-/* Version and updates.
-   The version is always on screen, at the foot of the navigation, with a dot when a newer one exists.
-   This screen holds the rest: the check, what is new, the download, the restart, the versions of the
-   parts Demido downloaded for you, the history, and "about". Scripted: nothing is downloaded. */
-import { useContext } from 'react'
+/* Version and updates (DECISIONS F10 to F13, F21 to F23).
+   The version is always on screen, at the foot of the navigation, with a dot when a newer one is offered. This screen
+   holds the rest: what is offered on the person's channel and what is new in it, installing it where this Demido
+   installs by itself (a server from a release's folder), what the desktop app or git does where it does not, the
+   other parts Demido downloaded, and how updates behave. Everything here is the core's: nothing is made up. */
+import { useContext, useEffect } from 'react'
 import { create } from 'zustand'
 import { NavLink, useNavigate } from 'react-router'
-import { RefreshCw } from 'lucide-react'
+import { ExternalLink, RefreshCw } from 'lucide-react'
 import type { Feature } from '@/app/registry'
-import { setSetting, toast, useSetting, useStore } from '@/data/store'
-import { Button, Facts, Glyph, Icon, NotBuilt, Page, RailSide, Section, Select, Signal, Switch, Tip, Brief } from '@/ui'
+import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { setSetting, toast, useSetting } from '@/data/store'
+import { Button, Facts, Glyph, Icon, Page, RailSide, Section, Select, Signal, Switch, Tip } from '@/ui'
 
+/** This build's version, when the core has not said yet. */
 export const VERSION = '0.1.0'
-const NEXT = { version: '0.2.0', released: '18 November 2026', size: '14 MB' }
-const NEW = [
-  'Voice mode waits for the end of your sentence, and stops when you speak over it.',
-  'Markets: indicators, drawing tools and a Pine editor.',
-  'Sessions can be grouped. With a session folder, @ points at its files.',
-  'Fixed: a model stayed loaded after its session was closed.',
-  'Fixed: the tool audit skipped files that were added after installing.',
-]
-const PARTS: { name: string; have: string; next?: string; from: string }[] = [
-  { name: 'Demido Studio, the window', have: VERSION, next: NEXT.version, from: "Demido's releases on GitHub" },
-  { name: 'Demido core, the part that runs models and tools', have: VERSION, next: NEXT.version, from: 'comes with the window' },
-  { name: 'llama.cpp · CUDA 12', have: 'build 6210', next: 'build 6274', from: 'llama.cpp releases on GitHub' },
-  { name: 'CUDA runtime libraries', have: '12.9', from: 'NVIDIA' },
-  { name: 'Embedding model', have: 'v2', from: 'Hugging Face' },
-]
 
-type Status = 'available' | 'checking' | 'current' | 'downloading' | 'ready'
-const useUpdate = create<{ status: Status; progress: number; checked: string; skipped: boolean }>(() => ({ status: 'available', progress: 0, checked: 'today at 09:00', skipped: false }))
-const put = useUpdate.setState
-function check() {
-  put({ status: 'checking' })
-  setTimeout(() => put({ status: useUpdate.getState().skipped ? 'current' : 'available', checked: 'just now' }), 1400)
+interface Offer { version: string; notes: string; date: string | null; prerelease: boolean; page: string; installable: boolean }
+interface Installing { version: string; step: 'downloading' | 'checking' | 'unpacking' | 'replacing' | 'restarting'; done: number; total: number }
+interface UpdatesNow {
+  version: string; channel: 'stable' | 'beta'; check: boolean; auto: boolean
+  how: 'itself' | 'desktop' | 'development' | 'unsigned' | 'elsewhere'; why_not: string | null
+  checking: boolean; checked_at: number | null; offered: Offer | null; installing: Installing | null; problem: string | null; before: string | null; answering: boolean
 }
-function download() {
-  put({ status: 'downloading', progress: 0 })
-  const tick = () => {
-    if (useUpdate.getState().status !== 'downloading') return
-    const progress = useUpdate.getState().progress + 4
-    if (progress >= 100) return put({ status: 'ready', progress: 100 })
-    put({ progress })
-    setTimeout(tick, 90)
+
+const useUpdates = create<{ now: UpdatesNow | null; error: string | null }>(() => ({ now: null, error: null }))
+async function read() {
+  try { useUpdates.setState({ now: await coreGet<UpdatesNow>('/updates'), error: null }) } catch (e) { useUpdates.setState({ error: (e as Error).message }) }
+}
+let watching = false
+/** Reads the core's state once, and again whenever it changes. */
+function watch() {
+  if (watching) return
+  watching = true
+  void read()
+  onCoreEvent('updates.changed', () => void read())
+  for (const kind of ['updates.checked', 'updates.installed', 'setting.changed']) onCoreEvent(kind, () => void read())
+}
+async function checkNow() {
+  try { useUpdates.setState({ now: await coreSend<UpdatesNow>('POST', '/updates/check') }) } catch (e) { toast(`Could not look for updates. ${(e as Error).message}`, undefined, 'task-failed') }
+}
+async function install(version: string) {
+  try {
+    useUpdates.setState({ now: await coreSend<UpdatesNow>('POST', '/updates/install') })
+    toast(`Installing Demido ${version}. Demido starts again when it is in place, and this page comes back then.`)
+    // The server stops and starts again: the page is read again once it answers as the new version.
+    const asked = Date.now()
+    const again = async () => {
+      try {
+        const health = await fetch('/api/v1/health').then((r) => r.json() as Promise<{ version: string }>)
+        if (health.version === version) return location.reload()
+      } catch { /* not answering yet */ }
+      if (Date.now() - asked < 120_000) setTimeout(() => void again(), 1500)
+    }
+    setTimeout(() => void again(), 1500)
+  } catch (e) {
+    toast(`Not installed. ${(e as Error).message}`, undefined, 'task-failed')
+    void read()
   }
-  tick()
 }
+
+const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const DAY = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' })
+const sizeOf = (n: number) => (n < 1e6 ? `${(n / 1e3).toFixed(0)} kB` : `${(n / 1e6).toFixed(1)} MB`)
+const STEPS: Record<Installing['step'], string> = { downloading: 'Downloading', checking: 'Checking it against the project’s key', unpacking: 'Unpacking', replacing: 'Putting it in place', restarting: 'Starting again' }
 
 /** The version, at the foot of the navigation. One press from the Updates screen. */
 function RailVersion() {
-  const status = useUpdate((s) => s.status)
-  const waiting = status === 'available' || status === 'ready'
+  useEffect(watch, [])
+  const now = useUpdates((s) => s.now)
+  const version = now?.version ?? VERSION
+  const next = now?.offered?.version
   return (
-    <Tip side={useContext(RailSide)} label={status === 'ready' ? `Version ${NEXT.version} is ready: restart to finish` : waiting ? `Version ${NEXT.version} is available` : `Demido Studio ${VERSION}`}>
-      <NavLink to="/updates" className="app-rail__version" aria-label={`Demido Studio ${VERSION}${waiting ? `, version ${NEXT.version} is available` : ''}`}>
-        <span className="d-mono">{VERSION}</span>
-        {waiting && <span className="app-rail__dot" />}
+    <Tip side={useContext(RailSide)} label={next ? `Version ${next} is offered` : `Demido Studio ${version}`}>
+      <NavLink to="/updates" className="app-rail__version" aria-label={`Demido Studio ${version}${next ? `, version ${next} is offered` : ''}`}>
+        <span className="d-mono">{version}</span>
+        {next && <span className="app-rail__dot" />}
       </NavLink>
     </Tip>
   )
@@ -65,76 +85,81 @@ function OpenUpdates() {
   return <Button onClick={() => navigate('/updates')}>Open Updates</Button>
 }
 
+/** What this Demido does with an offered version, by how it is updated. */
+function HowItInstalls({ now, offer }: { now: UpdatesNow; offer: Offer }) {
+  if (now.how === 'itself' && !now.why_not && offer.installable) {
+    return (
+      <Button variant="primary" size="sm" disabled={Boolean(now.installing) || now.answering} onClick={() => void install(offer.version)}>
+        {now.answering ? 'Waits for the answer under way' : 'Install and start again'}
+      </Button>
+    )
+  }
+  return <a className="d-button d-button--sm d-button--ghost" href={offer.page} target="_blank" rel="noopener noreferrer"><Icon icon={ExternalLink} size="sm" />Its release page</a>
+}
+
 function UpdatesPage() {
-  const { status, progress, checked } = useUpdate()
-  const tools = useStore((s) => s.tools)
-  const sessions = useStore((s) => s.sessions)
-  const navigate = useNavigate()
-  const daily = useSetting('updates.check', true)
+  useEffect(watch, [])
+  const { now, error } = useUpdates()
+  const check = useSetting('updates.check', true)
   const auto = useSetting('updates.auto', false)
   const channel = useSetting<string>('updates.channel', 'stable')
-  const toolUpdates = tools.filter((t) => t.installed && t.update)
-  const busy = sessions.filter((s) => s.state === 'running' || s.state === 'needs-input')
-  const details = `Demido Studio ${VERSION} (preview build)\nChannel: ${channel}\nSystem: Linux, NVIDIA RTX 3060, CUDA 12\nRuntime: llama.cpp build 6210`
+  const navigate = useNavigate()
+  const runtime = useParts()
+  if (!now) {
+    return <Page narrow title="Updates" lead="Your version, what is newer, and the parts Demido downloaded.">{error ? <Signal level="caution">{error}</Signal> : <p className="d-text-secondary"><Glyph name="task-running" busy /> Reading…</p>}</Page>
+  }
+  const offer = now.offered
+  const i = now.installing
+  const details = `Demido Studio ${now.version}\nChannel: ${now.channel}\nUpdated: ${now.how}\nWindow: ${navigator.userAgent}`
   return (
     <Page narrow title="Updates" lead="Your version, what is newer, and the parts Demido downloaded."
-      actions={<Button disabled={status === 'checking' || status === 'downloading'} onClick={check}><Icon icon={RefreshCw} />{status === 'checking' ? 'Checking…' : 'Check now'}</Button>}>
+      actions={<Button disabled={now.checking || Boolean(i)} onClick={() => void checkNow()}><Icon icon={RefreshCw} />{now.checking ? 'Looking…' : 'Look now'}</Button>}>
       <div className="d-card"><div className="d-card__body app-stack">
         <div className="app-row">
-          <Glyph name={status === 'checking' || status === 'downloading' ? 'task-running' : status === 'current' ? 'task-done' : 'task-needs-input'} tone={status === 'available' || status === 'ready' ? 'caution' : undefined} size="1.5rem" />
+          <Glyph name={now.checking || i ? 'task-running' : offer ? 'task-needs-input' : 'task-done'} tone={offer ? 'caution' : undefined} size="1.5rem" />
           <div className="app-stack" style={{ gap: 0, flex: 1 }}>
-            <span className="d-type-title-3">Demido Studio {VERSION}</span>
-            <span className="d-type-caption d-text-secondary">Preview build · installed 12 November 2026 · last checked {checked}</span>
+            <span className="d-type-title-3">Demido Studio {now.version}</span>
+            <span className="d-type-caption d-text-secondary">{now.channel === 'beta' ? 'Beta channel' : 'Stable channel'} · {now.checked_at ? `last looked ${WHEN.format(now.checked_at)}` : 'not looked yet since it started'}</span>
           </div>
         </div>
-        {status === 'current' && <p className="d-text-secondary">You have the newest version on the {channel} channel.</p>}
-        {status === 'checking' && <p className="d-text-secondary">Asking the release page…</p>}
-        {(status === 'available' || status === 'downloading') && (
+        {now.problem && <Signal level="caution">{now.problem}</Signal>}
+        {!offer && !now.checking && now.checked_at && !now.problem && <p className="d-text-secondary">You have the newest version on the {now.channel} channel.</p>}
+        {offer && (
           <>
-            <Signal level="note" actions={status === 'available' ? <><Button variant="primary" size="sm" onClick={download}>Download and install</Button><Button size="sm" variant="ghost" onClick={() => put({ status: 'current', skipped: true })}>Skip this version</Button></> : undefined}>
-              Version {NEXT.version} is available. Released {NEXT.released} · {NEXT.size}.
+            <Signal level="note" actions={<HowItInstalls now={now} offer={offer} />}>
+              Version {offer.version}{offer.prerelease ? ' (a pre-release)' : ''} is offered{offer.date ? `, released ${DAY.format(new Date(offer.date))}` : ''}.{' '}
+              {now.how === 'itself' && !now.why_not && offer.installable
+                ? (now.answering ? 'A session is being answered: it installs once that is done.' : 'It is checked against the project’s key before anything is replaced, and Demido starts again as it was started.')
+                : now.how === 'itself' && !offer.installable ? 'Its release has no package for this system that Demido installs by itself.' : now.why_not}
             </Signal>
-            {status === 'downloading' && (
+            {i && (
               <div className="app-stack" style={{ gap: 'var(--d-space-6)' }}>
-                <div className="d-meter d-meter--lg" role="meter" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100} aria-label="Downloading the update"><span style={{ '--d-meter': `${progress}%` } as React.CSSProperties} /></div>
-                <div className="app-row"><span className="d-type-caption d-text-secondary">Downloading {NEXT.version}: {progress}%. You can keep working.</span><span className="app-spacer" /><Button size="sm" variant="ghost" onClick={() => put({ status: 'available', progress: 0 })}>Cancel</Button></div>
+                <div className="d-meter d-meter--lg" role="meter" aria-valuenow={i.total ? Math.round((i.done / i.total) * 100) : 0} aria-valuemin={0} aria-valuemax={100} aria-label={`Installing ${i.version}`}>
+                  <span style={{ '--d-meter': `${i.total ? Math.round((i.done / i.total) * 100) : i.step === 'downloading' ? 5 : 100}%` } as React.CSSProperties} />
+                </div>
+                <span className="d-type-caption d-text-secondary">{STEPS[i.step]}{i.step === 'downloading' && i.done ? `: ${sizeOf(i.done)}${i.total ? ` of ${sizeOf(i.total)}` : ''}` : '…'}</span>
+              </div>
+            )}
+            {offer.notes.trim() && (
+              <div>
+                <p className="d-list__label" style={{ paddingInline: 0 }}>What is new in {offer.version}</p>
+                <p className="d-prose" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{offer.notes.trim()}</p>
               </div>
             )}
           </>
         )}
-        {status === 'ready' && (
-          <Signal level="note" actions={<><Button variant="primary" size="sm" disabled={busy.length > 0} onClick={() => toast('Restarts Demido and opens it again where you were. Not built in the preview.')}>Restart now</Button><Button size="sm" variant="ghost" onClick={() => toast('It will be installed the next time you start Demido.')}>Later</Button></>}>
-            Version {NEXT.version} is downloaded and checked. Restart to finish. Your sessions, settings and models stay as they are.
-            {busy.length > 0 && <> {busy.length === 1 ? `"${busy[0].title}" is` : `${busy.length} sessions are`} still at work or waiting for you, so the restart waits.</>}
-          </Signal>
-        )}
-        {status !== 'current' && status !== 'checking' && (
-          <div>
-            <p className="d-list__label" style={{ paddingInline: 0 }}>What is new in {NEXT.version}</p>
-            <ul className="d-prose" style={{ margin: 0 }}>{NEW.map((n) => <li key={n}>{n}</li>)}</ul>
-          </div>
-        )}
+        {!offer && now.why_not && <p className="d-type-caption d-text-secondary">{now.why_not}</p>}
+        {now.before && <p className="d-type-caption d-text-secondary">Version {now.before}, from before the last update, is kept in Demido’s folder until the next one.</p>}
       </div></div>
 
-      <Section title="Parts" hint="Demido downloads these from the people who make them. Version numbers here are made up.">
+      <Section title="The other parts" hint="Each comes from the people who make it, and is updated where it is managed.">
         <div className="d-card"><div className="d-card__body">
           <table className="app-table">
-            <thead><tr><th>Part</th><th>You have</th><th>Newest</th><th /></tr></thead>
+            <thead><tr><th>Part</th><th>You have</th><th /></tr></thead>
             <tbody>
-              {PARTS.map((p) => (
-                <tr key={p.name}>
-                  <td>{p.name}<br /><span className="d-type-caption d-text-tertiary">From {p.from}</span></td>
-                  <td className="d-mono">{p.have}</td>
-                  <td className="d-mono">{p.next && status !== 'current' ? p.next : <span className="d-text-tertiary">same</span>}</td>
-                  <td style={{ textAlign: 'end', paddingInlineEnd: 0 }}>{p.next && p.name.startsWith('llama') && <Button size="sm" onClick={() => toast('Updates the runtime when no model is loaded. Not built in the preview.')}>Update</Button>}</td>
-                </tr>
-              ))}
-              <tr>
-                <td>Tools<br /><span className="d-type-caption d-text-tertiary">Each from its own publisher</span></td>
-                <td className="d-mono">{tools.filter((t) => t.installed).length} installed</td>
-                <td className="d-mono">{toolUpdates.length ? `${toolUpdates.length} with an update` : <span className="d-text-tertiary">same</span>}</td>
-                <td style={{ textAlign: 'end', paddingInlineEnd: 0 }}>{toolUpdates.length > 0 && <Button size="sm" onClick={() => navigate(`/tools/${toolUpdates[0].id}`)}>See in Tools</Button>}</td>
-              </tr>
+              <tr><td>The runtime for models on this computer<br /><span className="d-type-caption d-text-tertiary">llama.cpp’s releases on GitHub</span></td><td className="d-mono">{runtime.runtime ?? <span className="d-text-tertiary">none</span>}</td><td style={{ textAlign: 'end', paddingInlineEnd: 0 }}><Button size="sm" onClick={() => navigate('/models')}>In Models</Button></td></tr>
+              <tr><td>The browser a model drives<br /><span className="d-type-caption d-text-tertiary">Chrome for Testing, from Google</span></td><td className="d-mono">{runtime.browser ?? <span className="d-text-tertiary">none</span>}</td><td style={{ textAlign: 'end', paddingInlineEnd: 0 }}><Button size="sm" onClick={() => navigate('/browser')}>In Browser</Button></td></tr>
+              <tr><td>Tools<br /><span className="d-type-caption d-text-tertiary">Each from its own publisher, signed</span></td><td className="d-text-secondary">updated in Tools</td><td style={{ textAlign: 'end', paddingInlineEnd: 0 }}><Button size="sm" onClick={() => navigate('/tools')}>In Tools</Button></td></tr>
             </tbody>
           </table>
         </div></div>
@@ -142,35 +167,34 @@ function UpdatesPage() {
 
       <Section title="How updates behave">
         <div className="d-settings">
-          <div className="d-setting"><div className="d-setting__text"><span className="d-setting__label">Check for updates</span><span className="d-setting__desc">Looks for a new version once a day, and when Demido starts.</span></div><div className="d-setting__control"><Switch label="Check for updates" checked={daily} onChange={(v) => setSetting('updates.check', v)} /></div></div>
-          <div className="d-setting"><div className="d-setting__text"><span className="d-setting__label">Install updates automatically</span><span className="d-setting__desc">Downloads in the background and installs when no session is running. Off: Demido tells you and waits.</span></div><div className="d-setting__control"><Switch label="Install updates automatically" checked={auto} onChange={(v) => setSetting('updates.auto', v)} /></div></div>
-          <div className="d-setting"><div className="d-setting__text"><span className="d-setting__label">Channel</span><span className="d-setting__desc">Stable gets finished versions. Beta gets them earlier, with rough edges.</span></div><div className="d-setting__control" style={{ width: '12rem' }}><Select label="Channel" value={channel} onChange={(v) => setSetting('updates.channel', v)} options={[{ value: 'stable', label: 'Stable' }, { value: 'beta', label: 'Beta' }]} /></div></div>
+          <div className="d-setting"><div className="d-setting__text"><span className="d-setting__label">Look for updates</span><span className="d-setting__desc">Asks the project’s releases on GitHub a while after Demido starts and once a day: one small request, which tells GitHub this computer’s address.</span></div><div className="d-setting__control"><Switch label="Look for updates" checked={check} onChange={(v) => setSetting('updates.check', v)} /></div></div>
+          <div className="d-setting"><div className="d-setting__text"><span className="d-setting__label">Install updates by itself</span><span className="d-setting__desc">Installs a version it found once no session is being answered, and starts again. Off: Demido tells you and waits.</span></div><div className="d-setting__control"><Switch label="Install updates by itself" checked={auto} onChange={(v) => setSetting('updates.auto', v)} /></div></div>
+          <div className="d-setting"><div className="d-setting__text"><span className="d-setting__label">Channel</span><span className="d-setting__desc">Stable: finished versions. Beta: pre-releases too, earlier, with rough edges.</span></div><div className="d-setting__control" style={{ width: '12rem' }}><Select label="Channel" value={channel} onChange={(v) => setSetting('updates.channel', v)} options={[{ value: 'stable', label: 'Stable' }, { value: 'beta', label: 'Beta' }]} /></div></div>
         </div>
-        <Brief className="d-type-caption d-text-secondary" text={"An update never interrupts a running session. The download is checked against the project's signature before anything is replaced, and the old version is kept until the new one has started once."} />
-      </Section>
-
-      <Section title="History">
-        <div className="d-card"><div className="d-card__body">
-          <table className="app-table"><tbody>
-            <tr><td className="d-mono">{VERSION}</td><td>Installed 12 November 2026</td><td style={{ textAlign: 'end', paddingInlineEnd: 0 }}><span className="d-badge">Running now</span></td></tr>
-            <tr><td className="d-mono">0.0.9</td><td className="d-text-secondary">Kept, in case the new version does not start</td><td style={{ textAlign: 'end', paddingInlineEnd: 0 }}><NotBuilt>Going back a version</NotBuilt></td></tr>
-          </tbody></table>
-        </div></div>
       </Section>
 
       <Section title="About">
         <div className="d-card"><div className="d-card__body app-stack">
-          <Facts rows={[['Version', `${VERSION} · preview build`], ['Licence', 'GPL-3.0-or-later'], ['Source', 'not public yet'], ['On a server, without a window', 'demido --version · demido update']]} />
+          <Facts rows={[['Version', now.version], ['How it is updated', now.how === 'itself' ? 'By itself, from the project’s releases' : now.how === 'desktop' ? 'By the desktop app' : now.how === 'development' ? 'Built from the source: with git' : now.how === 'unsigned' ? 'Not at all: built without the release key' : 'No release for this system'], ['Licence', 'GPL-3.0-or-later'], ['On a server, without a window', 'demido update']]} />
           <div className="app-row">
             <Button size="sm" onClick={() => { navigator.clipboard?.writeText(details).then(() => toast('Details copied. Paste them into a bug report.'), () => toast(details)) }}>Copy details for a bug report</Button>
-            <Button size="sm" variant="ghost" onClick={() => toast('Lists every part and its licence. Not built in the preview.')}>Third-party notices</Button>
-            <NotBuilt>Scripted: nothing is downloaded</NotBuilt>
           </div>
         </div></div>
       </Section>
     </Page>
   )
 }
+
+/** The versions of the other parts Demido downloaded, as the core has them. */
+function useParts(): { runtime: string | null; browser: string | null } {
+  const parts = useUpdatesParts()
+  useEffect(() => {
+    coreGet<{ installed: { name: string; version: string | null }[] }>('/runtime').then((r) => useUpdatesParts.setState({ runtime: r.installed.map((b) => b.version ?? b.name).join(', ') || null }), () => {})
+    coreGet<{ kept: { version: string } | null }>('/browser').then((b) => useUpdatesParts.setState({ browser: b.kept?.version ?? null }), () => {})
+  }, [])
+  return parts
+}
+const useUpdatesParts = create<{ runtime: string | null; browser: string | null }>(() => ({ runtime: null, browser: null }))
 
 export const feature: Feature = {
   id: 'updates', title: 'Updates', icon: RefreshCw, group: 'system', order: 6, path: 'updates', Page: UpdatesPage,
@@ -181,10 +205,10 @@ export const feature: Feature = {
     {
       id: 'updates', title: 'Updates', order: 9,
       settings: [
-        { id: 'updates.check', type: 'switch', label: 'Check for updates', desc: 'Looks for a new version once a day, and when Demido starts.', default: true },
-        { id: 'updates.auto', type: 'switch', label: 'Install updates automatically', desc: 'Installs when no session is running.', default: false, details: 'Default off: Demido tells you a version is ready and waits. On: it downloads in the background and installs the next time nothing is running. Either way a running session is never interrupted.' },
+        { id: 'updates.check', type: 'switch', label: 'Look for updates', desc: 'A while after Demido starts, and once a day.', default: true },
+        { id: 'updates.auto', type: 'switch', label: 'Install updates by itself', desc: 'Once no session is being answered.', default: false, details: 'Default off: Demido tells you a version is offered and waits. On: it installs it by itself once no session is being answered, and starts again. Either way it is checked against the project’s key first, and a running session is never interrupted.' },
         { id: 'updates.channel', type: 'select', label: 'Update channel', desc: 'Which versions you are offered.', default: 'stable', options: [{ value: 'stable', label: 'Stable' }, { value: 'beta', label: 'Beta' }] },
-        { id: 'updates.open', type: 'custom', label: 'This version', desc: `Demido Studio ${VERSION}. Release notes, parts and history are on the Updates screen.`, default: null, Control: OpenUpdates, action: true },
+        { id: 'updates.open', type: 'custom', label: 'This version', desc: 'What is offered, what is new, and the other parts are on the Updates screen.', default: null, Control: OpenUpdates, action: true },
       ],
     },
   ],
