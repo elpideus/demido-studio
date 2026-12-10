@@ -249,6 +249,14 @@ fn picture_blocks(pictures: &[super::Picture], takes_images: bool) -> Vec<Value>
     pictures.iter().map(|(mime, bytes)| json!({ "type": "image", "mimeType": mime, "data": base64::engine::general_purpose::STANDARD.encode(bytes) })).collect()
 }
 
+/// The levels of thinking OpenCode offers for a session's model now (its `effort`, of the category `thought_level`;
+/// OpenCode 2.5.1), and the one it is at. `default` is OpenCode's own for the model, and is Demido's "off".
+fn efforts(said: &Value) -> Option<(Vec<String>, String)> {
+    let effort = said["configOptions"].as_array()?.iter().find(|o| o["category"] == "thought_level" || o["id"] == "effort")?;
+    let levels = effort["options"].as_array()?.iter().filter_map(|o| o["value"].as_str()).filter(|v| *v != "default").map(str::to_string).collect();
+    Some((levels, effort["currentValue"].as_str().unwrap_or("default").to_string()))
+}
+
 /// The model options of a session, as OpenCode lists them: value and name.
 fn model_options(session: &Value) -> Vec<(String, String)> {
     session["configOptions"]
@@ -271,6 +279,7 @@ pub(super) async fn run(
     resume: Option<&str>,
     told_first: Option<&str>,
     tools_at: Option<&str>,
+    effort: Option<&str>,
     prompt: &str,
     pictures: &[super::Picture],
     stop: &AtomicBool,
@@ -308,8 +317,16 @@ pub(super) async fn run(
     }
     let current =
         said["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "model" || o["id"] == "model").and_then(|o| o["currentValue"].as_str()).unwrap_or_default().to_string();
+    let mut now = said.clone();
     if current != model {
-        rpc.call("session/set_config_option", json!({ "sessionId": session, "configId": "model", "value": model }), None, on, approve, &mut seen).await?;
+        now = rpc.call("session/set_config_option", json!({ "sessionId": session, "configId": "model", "value": model }), None, on, approve, &mut seen).await?;
+    }
+    // The session's level of thinking, as OpenCode's effort for this model (DECISIONS U45): "off" is its own default.
+    if let Some((levels, at)) = efforts(&now) {
+        let wanted = effort.filter(|e| levels.iter().any(|l| l == e)).unwrap_or("default");
+        if wanted != at {
+            rpc.call("session/set_config_option", json!({ "sessionId": session, "configId": "effort", "value": wanted }), None, on, approve, &mut seen).await?;
+        }
     }
     let mut blocks = Vec::new();
     if new && let Some(first) = told_first {
@@ -341,18 +358,31 @@ pub(super) async fn run(
     })
 }
 
-/// The models OpenCode offers in a folder: a session is made to read them, and deleted again.
-pub(super) async fn models(started: Started, cwd: &Path) -> Result<Vec<(String, String)>> {
+/// The models OpenCode offers in a folder, with the levels of thinking of each: a session is made to read them, each
+/// model chosen in it in turn (OpenCode says a model's levels once it is the session's), and the session deleted.
+pub(super) async fn models(started: Started, cwd: &Path) -> Result<Vec<(String, String, Vec<String>)>> {
     let mut rpc = Rpc { started, next: 0 };
     let mut seen = Seen::default();
     initialize(&mut rpc).await?;
     let said = rpc.call("session/new", json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }), None, &mut no_events, &approve_nothing, &mut seen).await?;
     let options = model_options(&said);
+    let mut listed = Vec::with_capacity(options.len());
     if let Some(id) = said["sessionId"].as_str() {
+        let current =
+            said["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "model" || o["id"] == "model").and_then(|o| o["currentValue"].as_str()).unwrap_or_default().to_string();
+        for (value, name) in options {
+            let now = if value == current {
+                Some(said.clone())
+            } else {
+                rpc.call("session/set_config_option", json!({ "sessionId": id, "configId": "model", "value": value }), None, &mut no_events, &approve_nothing, &mut seen).await.ok()
+            };
+            let levels = now.as_ref().and_then(efforts).map(|(levels, _)| levels).unwrap_or_default();
+            listed.push((value, name, levels));
+        }
         let _ = rpc.call("session/delete", json!({ "sessionId": id }), None, &mut no_events, &approve_nothing, &mut seen).await;
     }
     let _ = rpc.started.stdin.shutdown().await;
-    Ok(options)
+    Ok(listed)
 }
 
 #[cfg(test)]

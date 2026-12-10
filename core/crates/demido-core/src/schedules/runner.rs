@@ -54,6 +54,8 @@ pub struct Scheduler {
     events: Arc<EventLog>,
     /// The schedules running now: one is never run twice at once.
     running: Mutex<HashSet<String>>,
+    /// The schedules waiting for the vault to be unlocked, said once each (U43).
+    waiting: Mutex<HashSet<String>>,
     at_most: Duration,
     waits_at_most: Duration,
     look: Duration,
@@ -61,7 +63,7 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(schedules: Arc<Schedules>, sessions: Arc<Sessions>, chat: Arc<Chat>, events: Arc<EventLog>) -> Self {
-        Self { schedules, sessions, chat, events, running: Mutex::default(), at_most: AT_MOST, waits_at_most: WAITS_AT_MOST, look: Duration::from_millis(500) }
+        Self { schedules, sessions, chat, events, running: Mutex::default(), waiting: Mutex::default(), at_most: AT_MOST, waits_at_most: WAITS_AT_MOST, look: Duration::from_millis(500) }
     }
 
     /// Tests only: shorter waits.
@@ -98,6 +100,16 @@ impl Scheduler {
             Err(e) => return tracing::warn!("Could not read the schedules: {e}"),
         };
         for schedule in due {
+            // A run that needs a provider's key waits while the vault is locked, still due, and so runs once, late,
+            // when the vault is unlocked (U43, as a missed run does).
+            let needs_a_key = schedule.watch.is_none() && self.sessions.get(&schedule.session_id).is_ok_and(|s| crate::providers::split(&s.model).is_some());
+            if needs_a_key && self.chat.vault_locked() {
+                if self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(schedule.id.clone()) {
+                    let _ = self.events.append("schedule.waiting", Some(&schedule.id), json!({ "for": "the vault" }));
+                }
+                continue;
+            }
+            self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&schedule.id);
             if let Err(e) = self.run(&schedule.id, false).await {
                 tracing::warn!("A run of the schedule {} could not be made: {e}", schedule.id);
             }

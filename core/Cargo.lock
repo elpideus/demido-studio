@@ -1556,6 +1556,7 @@ dependencies = [
  "demido-core",
  "ort",
  "ort-sys",
+ "rpassword",
  "rustfft",
  "serde_json",
  "sherpa-onnx",
@@ -1571,6 +1572,7 @@ dependencies = [
  "apple-native-keyring-store",
  "argon2",
  "async-imap",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "bzip2 0.6.1",
@@ -1632,6 +1634,7 @@ dependencies = [
  "windows-native-keyring-store",
  "windows-sys 0.101.0",
  "zbus-secret-service-keyring-store",
+ "zeroize",
  "zip",
 ]
 

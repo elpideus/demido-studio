@@ -75,6 +75,14 @@ totp-rs = { version = "6.0.0", features = ["otpauth"] }
 # (ACME, TLS-ALPN-01), renewed. Both on aws-lc-rs, as the rest of Demido's TLS. Read from crates.io on 2026-12-10.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls-acme = { version = "0.15.4", default-features = false, features = ["aws-lc-rs", "tokio", "tls12"] }
+# The vault's locked file, for servers (DECISIONS U41, U42; note 05 section 4.6). Read from crates.io on 2026-12-10:
+# aws-lc-rs 1.19.0 (ISC AND (Apache-2.0 OR ISC)), already under rustls: AES-256-GCM and the system's randomness.
+# zeroize 1.9.2 (Apache-2.0 OR MIT): the file's key and what it opens are wiped from memory when let go. With argon2
+# above for the passphrase. rpassword 7.5.5 (Apache-2.0): the command line asks for a passphrase or a key without
+# showing it, on every system.
+aws-lc-rs = "1.19.0"
+zeroize = "1.9.2"
+rpassword = "7.5.5"
 # Email (research note 26, DECISIONS Y). Read from crates.io on 2026-11-24: async-imap 0.12.0 (MIT OR Apache-2.0), on
 # tokio, with TLS from tokio-rustls 0.26 (MIT OR Apache-2.0) and the system's certificates through
 # rustls-platform-verifier 0.7 (MIT OR Apache-2.0), both already in the build through reqwest; lettre 0.11.24 (MIT)
@@ -148,3 +156,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 [profile.release]
 lto = "thin"
 strip = true
+
+# Argon2 in a development build: unoptimised it takes seconds where it takes a fraction of one, for the vault's
+# passphrase (DECISIONS U41) and the sign-in password (F25).
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

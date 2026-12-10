@@ -32,6 +32,9 @@ pub struct Start {
     pub ui_dir: Option<PathBuf>,
     /// Demido's folder and vault, when they are set (`DEMIDO_HOME`, `DEMIDO_VAULT`).
     pub env: Vec<(String, String)>,
+    /// The name of systemd's credential that unlocks the vault's locked file (DECISIONS U42): a unit asks for it, and
+    /// starts all the same when there is none.
+    pub credential: Option<String>,
 }
 
 impl Start {
@@ -47,7 +50,13 @@ impl Start {
             .iter()
             .filter_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()).map(|v| (k.to_string(), if *k == "DEMIDO_HOME" { whole(Path::new(&v)).display().to_string() } else { v })))
             .collect();
-        Self { program, ui_dir, env }
+        Self { program, ui_dir, env, credential: None }
+    }
+
+    /// The same, asking systemd for the credential that unlocks this Demido's vault.
+    pub fn with_credential(mut self, name: String) -> Self {
+        self.credential = Some(name);
+        self
     }
 
     /// The arguments after the program.
@@ -113,8 +122,10 @@ pub fn systemd_unit(s: &Start, lingering: bool) -> String {
     exec.extend(s.args().iter().map(|a| systemd_word(a, true)));
     let env: String = s.env.iter().map(|(k, v)| format!("Environment={}\n", systemd_word(&format!("{k}={v}"), false))).collect();
     let mark = if lingering { format!("{LINGERING_MARK}\n") } else { String::new() };
+    // With no path, a missing credential is not an error: the server starts, and its vault waits for its passphrase.
+    let credential = s.credential.as_ref().map(|c| format!("LoadCredentialEncrypted={c}\n")).unwrap_or_default();
     format!(
-        "# Made by Demido Studio: \"Start the server with the computer\" (DECISIONS F20). Turned off with\n# `demido start-with-computer off`, or in Settings, it is taken out.\n{mark}[Unit]\nDescription=Demido Studio's server\nDocumentation=https://github.com/elpideus/demido-studio\n\n[Service]\nType=exec\nExecStart={}\n{env}Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
+        "# Made by Demido Studio: \"Start the server with the computer\" (DECISIONS F20). Turned off with\n# `demido start-with-computer off`, or in Settings, it is taken out.\n{mark}[Unit]\nDescription=Demido Studio's server\nDocumentation=https://github.com/elpideus/demido-studio\n\n[Service]\nType=exec\nExecStart={}\n{env}{credential}Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n",
         exec.join(" ")
     )
 }
@@ -681,6 +692,7 @@ mod tests {
             program: program.into(),
             ui_dir: ui.map(PathBuf::from),
             env: home.map(|h| vec![("DEMIDO_HOME".to_string(), h.to_string()), ("DEMIDO_VAULT".to_string(), "file".to_string())]).unwrap_or_default(),
+            credential: None,
         }
     }
 
@@ -695,6 +707,9 @@ mod tests {
         assert!(unit.contains("Environment=\"DEMIDO_HOME=/tmp/a 100%% home\"\nEnvironment=DEMIDO_VAULT=file\n"), "{unit}");
         assert!(unit.contains("WantedBy=default.target") && unit.contains("Restart=on-failure") && !unit.contains(LINGERING_MARK));
         assert!(systemd_unit(&s, true).contains(LINGERING_MARK));
+        // The vault's credential (U42), asked for by its name only: missing, it stops nothing.
+        assert!(!unit.contains("LoadCredential"));
+        assert!(systemd_unit(&s.clone().with_credential("demido-vault-1a2b3c4d".into()), false).contains("Environment=DEMIDO_VAULT=file\nLoadCredentialEncrypted=demido-vault-1a2b3c4d\nRestart="));
         assert_eq!(systemd_word("$HOME/a", true), "$$HOME/a");
         assert_eq!(read_home(&unit).as_deref(), Some("/tmp/a 100% home"));
         assert_eq!(read_home(&systemd_unit(&start("/usr/bin/demido", None, None), false)), None);

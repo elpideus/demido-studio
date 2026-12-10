@@ -220,7 +220,7 @@ impl SignIn {
         Ok(())
     }
 
-    fn wrong(&self, who: &str, what: &str) {
+    pub(crate) fn wrong(&self, who: &str, what: &str) {
         let mut all = self.tries.lock().unwrap_or_else(|e| e.into_inner());
         let t = all.entry(who.to_string()).or_default();
         t.wrong.retain(|at| at.elapsed() < TRIES_WITHIN);
@@ -233,7 +233,7 @@ impl SignIn {
         }
     }
 
-    fn right(&self, who: &str) {
+    pub(crate) fn right(&self, who: &str) {
         self.tries.lock().unwrap_or_else(|e| e.into_inner()).remove(who);
     }
 

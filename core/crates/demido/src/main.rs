@@ -628,6 +628,21 @@ enum KeysCommand {
         #[arg(default_value = "")]
         account: String,
     },
+    /// Lock the keys kept in a file with a passphrase, for a server with no keyring (DECISIONS U41), or change it.
+    /// The server then starts with them locked: `demido keys unlock` (or the window) opens them, and what needs a key
+    /// waits until then.
+    Passphrase {
+        /// Take the lock away: the keys go back to the plain file only your user can read.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Unlock the locked keys of the running server with their passphrase.
+    Unlock,
+    /// Lock them again: the running server lets go of their key until they are unlocked.
+    Lock,
+    /// Linux: `on` lets systemd unlock the keys when it starts the server (DECISIONS U42), with a credential sealed to
+    /// this computer (its TPM); `off` stops that. The passphrase stays the way back in.
+    Systemd { what: String },
 }
 
 #[derive(Subcommand)]
@@ -1185,29 +1200,13 @@ async fn update(paths: &Paths, only_check: bool, yes: bool, announcement: bool, 
 /// Reads a line from the terminal without showing it, or from a pipe.
 fn read_hidden(prompt: &str) -> Result<String> {
     use std::io::IsTerminal;
-    let mut line = String::new();
     if !std::io::stdin().is_terminal() {
+        let mut line = String::new();
         std::io::stdin().read_line(&mut line)?;
         return Ok(line.trim().to_string());
     }
-    eprint!("{prompt}");
-    std::io::stderr().flush()?;
-    // The terminal is told not to show what is typed, and told again to show it, whatever happens.
-    #[cfg(unix)]
-    let hidden = std::process::Command::new("stty").arg("-echo").stdin(std::process::Stdio::inherit()).status().is_ok_and(|s| s.success());
-    #[cfg(not(unix))]
-    let hidden = false;
-    if !hidden {
-        eprint!("(it will show as you type) ");
-    }
-    let read = std::io::stdin().read_line(&mut line);
-    #[cfg(unix)]
-    if hidden {
-        let _ = std::process::Command::new("stty").arg("echo").stdin(std::process::Stdio::inherit()).status();
-        eprintln!();
-    }
-    read?;
-    Ok(line.trim().to_string())
+    // Not shown as it is typed, on every system (rpassword, through the terminal itself).
+    Ok(rpassword::prompt_password(prompt)?.trim().to_string())
 }
 
 /// One account and its key, on a line.
@@ -1217,7 +1216,11 @@ fn print_key(a: &Value) {
     println!(
         "  {name:<24} …{}  kept in the {}  added {} ago  ${:.2} this month",
         k["ends_with"].as_str().unwrap_or(""),
-        if k["kept_in"] == "keyring" { "system keyring" } else { "file" },
+        match k["kept_in"].as_str() {
+            Some("keyring") => "system keyring",
+            Some("locked") => "locked file",
+            _ => "file",
+        },
         ago(((demido_core::now_ms() - k["added_at"].as_i64().unwrap_or(0)) / 1000).max(0) as u64),
         a["spent_usd"].as_f64().unwrap_or(0.0)
     );
@@ -1246,8 +1249,119 @@ async fn keys(paths: &Paths, command: KeysCommand) -> Result<()> {
     let server = Server::find(paths);
     // With a server running, go through it: it keeps what it read of the keys in memory.
     let core = if server.is_none() { Some(Core::open(paths)?) } else { None };
-    let kept_in = |facts: &Value| if facts["kept_in"] == "keyring" { "system keyring" } else { "file only your user can read" };
+    let kept_in = |facts: &Value| match facts["kept_in"].as_str() {
+        Some("keyring") => "system keyring",
+        Some("locked") => "locked file",
+        _ => "file only your user can read",
+    };
+    // Working on the files with no server: a locked vault is opened here, for this command, with its passphrase.
+    if let Some(c) = &core
+        && matches!(command, KeysCommand::Add { .. } | KeysCommand::Replace { .. } | KeysCommand::Remove { .. })
+        && c.providers.vault().is_locked()
+    {
+        let passphrase = read_hidden("The keys are locked. Their passphrase: ")?;
+        c.providers.vault().unlock(&passphrase)?;
+    }
     match command {
+        KeysCommand::Passphrase { remove } => {
+            let view = match (&server, &core) {
+                (Some(s), _) => s.get("/api/v1/vault")?,
+                (None, Some(c)) => serde_json::to_value(c.providers.vault().view())?,
+                _ => unreachable!(),
+            };
+            let set_up = view["lock"]["set_up"] == true;
+            if remove {
+                if !set_up {
+                    println!("The keys are not locked: there is nothing to take away.");
+                    return Ok(());
+                }
+                let passphrase = read_hidden("Their passphrase, to take the lock away: ")?;
+                match (&server, &core) {
+                    (Some(s), _) => {
+                        s.send("DELETE", "/api/v1/vault/passphrase", Some(&json!({ "passphrase": passphrase })))?;
+                    }
+                    (None, Some(c)) => {
+                        c.providers.vault().remove_lock(&passphrase)?;
+                    }
+                    _ => unreachable!(),
+                }
+                println!("The lock is taken away: the keys are in the plain file only your user can read again.");
+                return Ok(());
+            }
+            let now = if set_up { Some(read_hidden("The passphrase now: ")?) } else { None };
+            let new = read_hidden(if set_up { "The new passphrase (12 characters or more): " } else { "A passphrase (12 characters or more; a few words are easiest): " })?;
+            if read_hidden("Once more: ")? != new {
+                bail!("The two were not the same: nothing changed.");
+            }
+            match (&server, &core) {
+                (Some(s), _) => {
+                    s.send_patiently("PUT", "/api/v1/vault/passphrase", Some(&json!({ "passphrase": new, "now": now })), Duration::from_secs(60))?;
+                }
+                (None, Some(c)) => {
+                    let vault = c.providers.vault();
+                    if let Some(now) = &now {
+                        vault.unlock(now)?;
+                    }
+                    vault.set_passphrase(&new, now.as_deref())?;
+                }
+                _ => unreachable!(),
+            }
+            if set_up {
+                println!("The passphrase is changed.");
+            } else {
+                println!("The keys kept in a file are locked with it now (vault-keys.locked), and the plain file is gone.");
+                println!("Each time the server starts, they stay locked until `demido keys unlock`, or the window, opens them;");
+                println!("what needs a key waits until then. Keep the passphrase somewhere safe: without it they are lost.");
+                if cfg!(target_os = "linux") {
+                    println!("`demido keys systemd on` lets systemd unlock them when it starts the server.");
+                }
+            }
+        }
+        KeysCommand::Unlock => {
+            let Some(s) = &server else {
+                bail!("No server is running: the server unlocks the keys while it runs. Start it (demido serve), then unlock them.");
+            };
+            let passphrase = read_hidden("The keys' passphrase: ")?;
+            s.send_patiently("POST", "/api/v1/vault/unlock", Some(&json!({ "passphrase": passphrase })), Duration::from_secs(60))?;
+            println!("Unlocked: what waited for a key goes on.");
+        }
+        KeysCommand::Lock => {
+            let Some(s) = &server else {
+                bail!("No server is running: its keys are locked already.");
+            };
+            s.send("POST", "/api/v1/vault/lock", None)?;
+            println!("Locked: the server has let go of their key until they are unlocked.");
+        }
+        KeysCommand::Systemd { what } => {
+            let on = match what.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => bail!("`demido keys systemd on` or `demido keys systemd off`."),
+            };
+            let view = match (&server, &core, on) {
+                (Some(s), _, true) => s.send("PUT", "/api/v1/vault/systemd", None)?,
+                (Some(s), _, false) => s.send("DELETE", "/api/v1/vault/systemd", None)?,
+                (None, Some(c), _) => {
+                    let vault = c.providers.vault();
+                    if on {
+                        if vault.is_locked() {
+                            vault.unlock(&read_hidden("The keys' passphrase: ")?)?;
+                        }
+                        vault.systemd_on()?;
+                    } else {
+                        vault.systemd_off()?;
+                    }
+                    serde_json::to_value(vault.view())?
+                }
+                _ => unreachable!(),
+            };
+            if on {
+                println!("systemd unlocks the keys when it starts the server now, with the credential {}, sealed to this computer.", view["lock"]["credential"].as_str().unwrap_or("?"));
+                println!("That is the server `demido start-with-computer on` starts. Started any other way, they wait for their passphrase.");
+            } else {
+                println!("systemd unlocks the keys no more: each time the server starts, they wait for their passphrase.");
+            }
+        }
         KeysCommand::List => {
             let view = match (&server, &core) {
                 (Some(s), _) => s.get("/api/v1/vault")?,
@@ -1255,6 +1369,9 @@ async fn keys(paths: &Paths, command: KeysCommand) -> Result<()> {
                 _ => unreachable!(),
             };
             println!("{}", view["where_words"].as_str().unwrap_or_default());
+            if view["lock"]["set_up"] == true && view["lock"]["unlocked"] != true && server.is_some() {
+                println!("Unlock them with: demido keys unlock");
+            }
             let accounts = key_accounts(&server, &core)?;
             if accounts.is_empty() {
                 println!("\nNo key is kept yet. Add one with: demido keys add <provider> [name]");
@@ -1274,7 +1391,11 @@ async fn keys(paths: &Paths, command: KeysCommand) -> Result<()> {
                 println!(
                     "\nHugging Face (for gated models)\n  token                    …{}  kept in the {}",
                     token["ends_with"].as_str().unwrap_or(""),
-                    if token["kept_in"] == "keyring" { "system keyring" } else { "file" }
+                    match token["kept_in"].as_str() {
+                        Some("keyring") => "system keyring",
+                        Some("locked") => "locked file",
+                        _ => "file",
+                    }
                 );
             }
             // Keys for search services: one each, not accounts.
@@ -1284,7 +1405,11 @@ async fn keys(paths: &Paths, command: KeysCommand) -> Result<()> {
                         "\n{} (search)\n  key                      …{}  kept in the {}",
                         service.name(),
                         key["ends_with"].as_str().unwrap_or(""),
-                        if key["kept_in"] == "keyring" { "system keyring" } else { "file" }
+                        match key["kept_in"].as_str() {
+                            Some("keyring") => "system keyring",
+                            Some("locked") => "locked file",
+                            _ => "file",
+                        }
                     );
                 }
             }

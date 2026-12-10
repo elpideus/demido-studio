@@ -19,9 +19,14 @@
 //! A key is named for its provider and the person's account there, `<provider>.<account>`: a provider may
 //! hold several (DECISIONS U32).
 //!
-//! Not built yet: a vault file locked with a passphrase or by systemd, for servers (note 05 §4.6). The Hugging
-//! Face token for gated models is kept here too (`huggingface.main`, DECISIONS H8), and the person's keys for
-//! search services (`brave.main`, `exa.main`, `tavily.main`, DECISIONS N17).
+//! **The file can be locked** (DECISIONS U41 to U43; note 05 §4.6), for a server with no keyring: its values are
+//! then sealed in `vault-keys.locked` (`locked`), opened with a passphrase, and, when the person turns it on, by
+//! systemd when the server starts (a credential sealed to this computer). While it is locked, what needs one of its
+//! keys waits (`Error::Locked`, `until_unlocked`). The Hugging Face token for gated models is kept here too
+//! (`huggingface.main`, DECISIONS H8), and the person's keys for search services (`brave.main`, `exa.main`,
+//! `tavily.main`, DECISIONS N17).
+
+mod locked;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -62,7 +67,8 @@ pub struct KeyFacts {
     pub name: String,
     /// What it is for, for a person.
     pub label: String,
-    /// `keyring` (the system's own) or `file` (`vault-keys.json`, readable only by this user).
+    /// `keyring` (the system's own), `file` (`vault-keys.json`, readable only by this user) or `locked` (the file,
+    /// locked: `vault-keys.locked`).
     pub kept_in: String,
     /// Its last four characters, so the person can tell which key it is.
     pub ends_with: String,
@@ -73,13 +79,30 @@ pub struct KeyFacts {
 /// The vault as the person may see it.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct VaultView {
-    /// Where a key added now goes: `keyring` or `file`.
+    /// Where a key added now goes: `keyring`, `file` or `locked`.
     pub new_keys_go_to: String,
     /// The same in words, with the reason when it is the file.
     pub where_words: String,
+    /// The file's lock (U41).
+    pub lock: LockFacts,
     pub keys: Vec<KeyFacts>,
     /// The keys there can be, by name, with what each is for.
     pub known: Vec<KnownKey>,
+}
+
+/// How the file's lock stands (U41, U42).
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct LockFacts {
+    /// The keys kept in a file are locked (`vault-keys.locked`), rather than kept plain.
+    pub set_up: bool,
+    /// What unlocks it: `passphrase`, and `systemd` when the server unlocks it by itself as it starts.
+    pub by: Vec<String>,
+    /// It is unlocked now: its keys can be read.
+    pub unlocked: bool,
+    /// Whether systemd can unlock it here (Linux, with systemd 256 or newer).
+    pub systemd_possible: bool,
+    /// The name of systemd's credential for it.
+    pub credential: String,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -112,7 +135,47 @@ pub struct Vault {
     read: Mutex<HashMap<String, (i64, String)>>,
     /// One change at a time.
     writing: Mutex<()>,
+    /// `vault-keys.locked`: the values kept in a file, locked (U41), once the lock is set up.
+    locked: PathBuf,
+    /// The locked file's own key while it is unlocked.
+    open_key: Mutex<Option<locked::Key>>,
+    /// Says whether the locked file is unlocked: what waits for one of its keys goes on when it is (U43).
+    unlocked: tokio::sync::watch::Sender<bool>,
 }
+
+/// The name of systemd's credential that unlocks the vault of the Demido whose folder is `home` (U42): what its unit
+/// asks for (`LoadCredentialEncrypted=`), and what is written in the person's credential store.
+pub fn credential_name(home: &Path) -> String {
+    format!("demido-vault-{}", home_tag(home))
+}
+
+fn home_tag(home: &Path) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(home.to_string_lossy().as_bytes());
+    digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Where the person's own systemd looks for an encrypted credential: `$XDG_CONFIG_HOME/credstore.encrypted`.
+fn credstore() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(config.join("credstore.encrypted"))
+}
+
+/// Whether this computer's systemd can keep a credential for the person's own services: Linux, systemd 256 or newer
+/// (`systemd-creds --user`).
+fn systemd_possible() -> bool {
+    if !cfg!(target_os = "linux") || cfg!(test) {
+        return false;
+    }
+    std::process::Command::new("systemd-creds")
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().nth(1).and_then(|v| v.parse::<u32>().ok()))
+        .is_some_and(|v| v >= 256)
+}
+
+const LOCKED_WORDS: &str = "The vault is locked: unlock it with its passphrase (in Demido's window, under Providers, or `demido keys unlock`), and what waits for a key goes on.";
 
 /// Runs `f` on a thread of its own. The keyrings' libraries may start their own async runtime, which must
 /// not happen on one of the server's threads.
@@ -200,7 +263,12 @@ impl Vault {
         } else {
             platform_keyring()
         };
-        Self::with(home, keyring)
+        let vault = Self::with(home, keyring);
+        // Started by systemd with the vault's credential (U42): unlocked by itself.
+        if let Some(dir) = std::env::var_os("CREDENTIALS_DIRECTORY") {
+            vault.unlock_with_credentials(Path::new(&dir));
+        }
+        vault
     }
 
     /// The same, with keys only ever kept in the file. For tests.
@@ -209,10 +277,17 @@ impl Vault {
     }
 
     fn with(home: &Path, keyring: Keyring) -> Self {
-        use sha2::Digest;
-        let digest = sha2::Sha256::digest(home.to_string_lossy().as_bytes());
-        let tag = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
-        Self { index: home.join("vault.json"), file: home.join("vault-keys.json"), tag, keyring, read: Mutex::default(), writing: Mutex::default() }
+        Self {
+            index: home.join("vault.json"),
+            file: home.join("vault-keys.json"),
+            tag: home_tag(home),
+            keyring,
+            read: Mutex::default(),
+            writing: Mutex::default(),
+            locked: home.join("vault-keys.locked"),
+            open_key: Mutex::default(),
+            unlocked: tokio::sync::watch::Sender::new(false),
+        }
     }
 
     /// How a key is named in the keyring: `anthropic (1a2b3c4d)`, the second part telling this Demido's
@@ -235,13 +310,24 @@ impl Vault {
 
     /// The keys, without their values, and where a new one would go.
     pub fn view(&self) -> VaultView {
+        let lock = self.lock_facts();
         let (new_keys_go_to, where_words) = match &self.keyring {
             Keyring::Usable(_, words) => ("keyring", format!("Keys are kept in {words}.")),
-            Keyring::None(why) => ("file", format!("Keys are kept in {}, which only your user can read: {why}.", self.file.display())),
+            Keyring::None(why) if lock.set_up => (
+                "locked",
+                format!(
+                    "Keys are kept in {}, locked with a passphrase{}: {why}.{}",
+                    self.locked.display(),
+                    if lock.by.iter().any(|b| b == "systemd") { ", and unlocked by systemd when the server starts" } else { "" },
+                    if lock.unlocked { "" } else { " It is locked now: unlock it to use them." }
+                ),
+            ),
+            Keyring::None(why) => ("file", format!("Keys are kept in {}, which only your user can read: {why}. A passphrase can lock it.", self.file.display())),
         };
         VaultView {
             new_keys_go_to: new_keys_go_to.into(),
             where_words,
+            lock,
             keys: self.index().keys,
             known: KNOWN.iter().map(|(name, label)| KnownKey { name: name.to_string(), label: label.to_string() }).collect(),
         }
@@ -284,6 +370,18 @@ impl Vault {
             }
             Keyring::None(_) => "file",
         };
+        // The file, locked when its lock is set up (U41): then it must be unlocked to take a key.
+        let kept_in = if kept_in == "file" && self.locked.exists() { "locked" } else { kept_in };
+        if kept_in == "locked" || before.as_ref().is_some_and(|b| b.kept_in == "locked") {
+            let (sealed, key) = self.opened()?;
+            let mut values = sealed.values(&key)?;
+            if kept_in == "locked" {
+                values.insert(name.to_string(), value.to_string());
+            } else {
+                values.remove(name);
+            }
+            write_private(&self.locked, &serde_json::to_string_pretty(&sealed.with_values(&key, &values)?)?)?;
+        }
         let mut in_file = self.file_values();
         if kept_in == "file" {
             in_file.insert(name.to_string(), value.to_string());
@@ -292,8 +390,8 @@ impl Vault {
             // It was in the file before: it is not there any more.
             write_private(&self.file, &serde_json::to_string_pretty(&in_file)?)?;
         }
-        // It was in the keyring before and is in the file now: the old one goes.
-        if kept_in == "file" && before.as_ref().is_some_and(|b| b.kept_in == "keyring") {
+        // It was in the keyring before and is in a file now: the old one goes.
+        if kept_in != "keyring" && before.as_ref().is_some_and(|b| b.kept_in == "keyring") {
             self.forget_in_keyring(name);
         }
         let facts = KeyFacts { name: name.into(), label: label.into(), kept_in: kept_in.into(), ends_with: last_four(value), added_at: now_ms() };
@@ -324,6 +422,12 @@ impl Vault {
         let Some(gone) = index.keys.iter().find(|k| k.name == name).cloned() else {
             return Err(Error::NotFound(format!("No \"{name}\" key is kept.")));
         };
+        if gone.kept_in == "locked" {
+            let (sealed, key) = self.opened()?;
+            let mut values = sealed.values(&key)?;
+            values.remove(name);
+            write_private(&self.locked, &serde_json::to_string_pretty(&sealed.with_values(&key, &values)?)?)?;
+        }
         if gone.kept_in == "keyring" {
             self.forget_in_keyring(name);
         }
@@ -360,6 +464,13 @@ impl Vault {
                     Err(e) => return Err(Error::Invalid(format!("{words} did not give the {}: {e}. If the keyring is locked, unlock it.", facts.label))),
                 }
             }
+            "locked" => {
+                let (sealed, key) = self.opened()?;
+                match sealed.values(&key)?.remove(name) {
+                    Some(value) => value,
+                    None => return Err(Error::Invalid(format!("The {} should be in {}, and it is not there. Add it again.", facts.label, self.locked.display()))),
+                }
+            }
             _ => match self.file_values().remove(name) {
                 Some(value) => value,
                 None => return Err(Error::Invalid(format!("The {} should be in {}, and it is not there. Add it again.", facts.label, self.file.display()))),
@@ -367,6 +478,244 @@ impl Vault {
         };
         self.reading().insert(name.to_string(), (facts.added_at, value.clone()));
         Ok(Some(value))
+    }
+
+    // ───────── the locked file (U41 to U43) ─────────
+
+    fn sealed(&self) -> Result<Option<locked::Sealed>> {
+        match std::fs::read_to_string(&self.locked) {
+            Ok(text) => {
+                let sealed: locked::Sealed = serde_json::from_str(&text).map_err(|e| Error::Other(format!("{} cannot be read ({e}).", self.locked.display())))?;
+                if sealed.format != locked::FORMAT {
+                    return Err(Error::Other(format!("{} is of another kind ({}): a newer Demido made it.", self.locked.display(), sealed.format)));
+                }
+                Ok(Some(sealed))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn open_key(&self) -> std::sync::MutexGuard<'_, Option<locked::Key>> {
+        self.open_key.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The locked file and its key, when it is unlocked.
+    fn opened(&self) -> Result<(locked::Sealed, locked::Key)> {
+        let sealed = self.sealed()?.ok_or_else(|| Error::Other("The vault's locked file is gone.".into()))?;
+        let key = self.open_key().clone().ok_or_else(|| Error::Locked(LOCKED_WORDS.into()))?;
+        Ok((sealed, key))
+    }
+
+    fn opened_with(&self, key: locked::Key) {
+        *self.open_key() = Some(key);
+        self.unlocked.send_replace(true);
+    }
+
+    /// How the lock stands.
+    pub fn lock_facts(&self) -> LockFacts {
+        let sealed = self.sealed().ok().flatten();
+        LockFacts {
+            set_up: sealed.is_some(),
+            by: sealed.map(|s| s.locks.into_iter().map(|l| l.by).collect()).unwrap_or_default(),
+            unlocked: self.open_key().is_some(),
+            systemd_possible: systemd_possible(),
+            credential: format!("demido-vault-{}", self.tag),
+        }
+    }
+
+    /// Whether what needs a key may have to wait: the file is locked, and holds keys.
+    pub fn is_locked(&self) -> bool {
+        self.locked.exists() && self.open_key().is_none()
+    }
+
+    /// Waits until the locked file is unlocked; at once when there is no lock, or it is open (U43).
+    pub async fn until_unlocked(&self) {
+        let mut told = self.unlocked.subscribe();
+        while self.is_locked() {
+            if told.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Locks the keys kept in a file with a passphrase (U41), or changes it. The first time, the keys in the plain
+    /// file move into the locked one, and the plain file is deleted. To change it, the vault must be unlocked and the
+    /// passphrase it has now given.
+    pub fn set_passphrase(&self, passphrase: &str, now: Option<&str>) -> Result<LockFacts> {
+        if passphrase.chars().count() < 12 {
+            return Err(Error::Invalid("A passphrase is at least 12 characters: a few words are easier to remember than a long word.".into()));
+        }
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        match self.sealed()? {
+            None => {
+                let key = locked::random_key()?;
+                let mut index = self.index();
+                let mut plain = self.file_values();
+                let moving: HashMap<String, String> = index.keys.iter().filter(|k| k.kept_in == "file").filter_map(|k| plain.remove(&k.name).map(|v| (k.name.clone(), v))).collect();
+                let sealed = locked::Sealed::new(&key, vec![locked::Lock::passphrase(&key, passphrase)?], &moving)?;
+                write_private(&self.locked, &serde_json::to_string_pretty(&sealed)?)?;
+                for k in index.keys.iter_mut().filter(|k| moving.contains_key(&k.name)) {
+                    k.kept_in = "locked".into();
+                }
+                write_private(&self.index, &serde_json::to_string_pretty(&index)?)?;
+                // What was in the plain file and is not a kept key is not carried; the plain file goes.
+                if self.file.exists() {
+                    write_private(&self.file, "{}")?;
+                    std::fs::remove_file(&self.file)?;
+                }
+                self.opened_with(key);
+            }
+            Some(mut sealed) => {
+                let (_, key) = self.opened()?;
+                if let Some(lock) = sealed.lock("passphrase")
+                    && lock.open_with_passphrase(now.unwrap_or_default())?.is_none()
+                {
+                    return Err(Error::Invalid("That is not the vault's passphrase now: give it to change it.".into()));
+                }
+                sealed.locks.retain(|l| l.by != "passphrase");
+                sealed.locks.insert(0, locked::Lock::passphrase(&key, passphrase)?);
+                write_private(&self.locked, &serde_json::to_string_pretty(&sealed)?)?;
+            }
+        }
+        Ok(self.lock_facts())
+    }
+
+    /// Takes the lock away (with its passphrase): the keys go back to the plain file only this user can read, and
+    /// systemd's credential is deleted.
+    pub fn remove_lock(&self, passphrase: &str) -> Result<LockFacts> {
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(sealed) = self.sealed()? else { return Ok(self.lock_facts()) };
+        let key =
+            sealed.lock("passphrase").map(|l| l.open_with_passphrase(passphrase)).transpose()?.flatten().ok_or_else(|| Error::Invalid("That is not the vault's passphrase: the lock stays.".into()))?;
+        let values = sealed.values(&key)?;
+        let mut plain = self.file_values();
+        plain.extend(values);
+        write_private(&self.file, &serde_json::to_string_pretty(&plain)?)?;
+        let mut index = self.index();
+        for k in index.keys.iter_mut().filter(|k| k.kept_in == "locked") {
+            k.kept_in = "file".into();
+        }
+        write_private(&self.index, &serde_json::to_string_pretty(&index)?)?;
+        std::fs::remove_file(&self.locked)?;
+        self.forget_credential();
+        *self.open_key() = None;
+        self.unlocked.send_replace(true);
+        Ok(self.lock_facts())
+    }
+
+    /// Unlocks the locked file with its passphrase: its keys can be read until it is locked again, or the server stops.
+    pub fn unlock(&self, passphrase: &str) -> Result<LockFacts> {
+        let sealed = self.sealed()?.ok_or_else(|| Error::Invalid("The vault has no lock: its keys are not locked.".into()))?;
+        if self.open_key().is_none() {
+            let lock = sealed.lock("passphrase").ok_or_else(|| Error::Invalid("The vault has no passphrase.".into()))?;
+            let key = lock.open_with_passphrase(passphrase)?.ok_or_else(|| Error::Invalid("That is not the vault's passphrase.".into()))?;
+            // The key is right only if it opens the values.
+            sealed.values(&key)?;
+            self.opened_with(key);
+        }
+        Ok(self.lock_facts())
+    }
+
+    /// Locks it again: its key, and the values read from it, are let go.
+    pub fn lock(&self) -> LockFacts {
+        if self.locked.exists() {
+            *self.open_key() = None;
+            let locked: Vec<String> = self.index().keys.into_iter().filter(|k| k.kept_in == "locked").map(|k| k.name).collect();
+            self.reading().retain(|name, _| !locked.contains(name));
+            self.unlocked.send_replace(false);
+        }
+        self.lock_facts()
+    }
+
+    /// Unlocks it with systemd's credential, when systemd gave one (the server started by its unit, U42).
+    pub(crate) fn unlock_with_credentials(&self, dir: &Path) {
+        let name = format!("demido-vault-{}", self.tag);
+        let Ok(text) = std::fs::read_to_string(dir.join(&name)) else { return };
+        let text = zeroize::Zeroizing::new(text);
+        let opened = (|| {
+            let sealed = self.sealed().ok()??;
+            let key = sealed.lock("systemd")?.open_with(&locked::key_of_credential(&text)?)?;
+            sealed.values(&key).ok()?;
+            Some(key)
+        })();
+        match opened {
+            Some(key) => {
+                self.opened_with(key);
+                tracing::info!("The vault was unlocked by systemd's credential {name}.");
+            }
+            None => tracing::warn!("systemd gave the credential {name}, and it does not unlock the vault: unlock it with its passphrase."),
+        }
+    }
+
+    /// Lets systemd unlock the vault when the server starts (U42): a key made at random seals the vault's key once
+    /// more, and is given to `systemd-creds` to keep, sealed to this computer (its TPM and its own secret), in the
+    /// person's credential store. The server's unit asks for it (`LoadCredentialEncrypted=`). The vault must be
+    /// unlocked, and its passphrase stays the way back in.
+    pub fn systemd_on(&self) -> Result<LockFacts> {
+        if !systemd_possible() {
+            return Err(Error::Invalid("This computer's systemd cannot keep a credential for your own services: it needs Linux with systemd 256 or newer.".into()));
+        }
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut sealed, key) = self.opened()?;
+        let store = credstore().ok_or_else(|| Error::Other("There is no folder for your credentials (no HOME).".into()))?;
+        std::fs::create_dir_all(&store)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let name = format!("demido-vault-{}", self.tag);
+        let unlock = locked::random_key()?;
+        let given = locked::credential_text(&unlock);
+        let mut sealing = std::process::Command::new("systemd-creds")
+            .args(["--user", "encrypt", &format!("--name={name}"), "-"])
+            .arg(store.join(&name))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| Error::Other(format!("systemd-creds could not be started ({e}).")))?;
+        {
+            use std::io::Write;
+            let mut input = sealing.stdin.take().ok_or_else(|| Error::Other("systemd-creds took nothing.".into()))?;
+            input.write_all(given.as_bytes())?;
+        }
+        let done = sealing.wait_with_output()?;
+        if !done.status.success() {
+            return Err(Error::Invalid(format!("systemd-creds could not keep the credential: {}", String::from_utf8_lossy(&done.stderr).trim())));
+        }
+        sealed.locks.retain(|l| l.by != "systemd");
+        sealed.locks.push(locked::Lock::systemd(&key, &unlock)?);
+        write_private(&self.locked, &serde_json::to_string_pretty(&sealed)?)?;
+        Ok(self.lock_facts())
+    }
+
+    /// systemd unlocks it no more: its seal is taken out, and its credential deleted.
+    pub fn systemd_off(&self) -> Result<LockFacts> {
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut sealed) = self.sealed()? {
+            sealed.locks.retain(|l| l.by != "systemd");
+            write_private(&self.locked, &serde_json::to_string_pretty(&sealed)?)?;
+        }
+        self.forget_credential();
+        Ok(self.lock_facts())
+    }
+
+    /// Tests: systemd's lock, as `systemd_on` makes it, without asking systemd; the key its credential would hold.
+    #[cfg(test)]
+    fn systemd_lock_for_a_test(&self) -> locked::Key {
+        let (mut sealed, key) = self.opened().unwrap();
+        let unlock = locked::random_key().unwrap();
+        sealed.locks.push(locked::Lock::systemd(&key, &unlock).unwrap());
+        write_private(&self.locked, &serde_json::to_string_pretty(&sealed).unwrap()).unwrap();
+        unlock
+    }
+
+    fn forget_credential(&self) {
+        if let Some(store) = credstore() {
+            let _ = std::fs::remove_file(store.join(format!("demido-vault-{}", self.tag)));
+        }
     }
 
     /// Every kept value that can be read now.
@@ -453,6 +802,98 @@ mod tests {
         assert_eq!(vault.get("openrouter.b2").unwrap().as_deref(), Some("sk-or-v1-other-key-cccc"));
         assert!(!std::fs::read_to_string(dir.join("vault-keys.json")).unwrap().contains("second-key"));
         assert!(matches!(vault.remove("openrouter.a1"), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn the_file_locked_with_a_passphrase_gives_nothing_until_it_is_unlocked() {
+        let dir = home();
+        let vault = Vault::in_file(&dir);
+        vault.put("gemini.a1", "AIzaSyTEST-first-key-0001").unwrap();
+        assert_eq!(vault.view().new_keys_go_to, "file");
+        assert!(matches!(vault.set_passphrase("too short", None), Err(Error::Invalid(_))));
+        let facts = vault.set_passphrase("grey herons wade at dawn", None).unwrap();
+        assert!(facts.set_up && facts.unlocked && facts.by == ["passphrase"], "{facts:?}");
+        // The key moved into the locked file; the plain file is gone, and nothing on disk shows the key or the passphrase.
+        assert!(!dir.join("vault-keys.json").exists());
+        let on_disk = std::fs::read_to_string(dir.join("vault-keys.locked")).unwrap();
+        assert!(!on_disk.contains("AIzaSy") && !on_disk.contains("herons"), "{on_disk}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("vault-keys.locked")).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(vault.facts("gemini.a1").unwrap().kept_in, "locked");
+        assert_eq!(vault.view().new_keys_go_to, "locked");
+        // Unlocked, it is read and written as before.
+        vault.put("openrouter.b2", "sk-or-v1-second-key-0002").unwrap();
+        assert_eq!(vault.get("gemini.a1").unwrap().as_deref(), Some("AIzaSyTEST-first-key-0001"));
+        // Another Demido on the same folder (the server started again) finds it locked.
+        let again = Vault::in_file(&dir);
+        assert!(again.is_locked());
+        assert!(matches!(again.get("openrouter.b2"), Err(Error::Locked(_))));
+        assert!(matches!(again.put("anthropic.c3", "sk-ant-third-key-0003"), Err(Error::Locked(_))));
+        assert!(matches!(again.remove("gemini.a1"), Err(Error::Locked(_))));
+        assert_eq!(again.hide_in("nothing to hide"), "nothing to hide");
+        assert!(matches!(again.unlock("grey herons wade at dusk"), Err(Error::Invalid(_))));
+        again.unlock("grey herons wade at dawn").unwrap();
+        assert_eq!(again.get("openrouter.b2").unwrap().as_deref(), Some("sk-or-v1-second-key-0002"));
+        // Locked again: what was read from it is let go too.
+        again.lock();
+        assert!(matches!(again.get("openrouter.b2"), Err(Error::Locked(_))));
+        // A new passphrase needs the one it has now, and the vault unlocked.
+        assert!(matches!(again.set_passphrase("a brand new passphrase", Some("grey herons wade at dawn")), Err(Error::Locked(_))));
+        again.unlock("grey herons wade at dawn").unwrap();
+        assert!(matches!(again.set_passphrase("a brand new passphrase", Some("wrong")), Err(Error::Invalid(_))));
+        again.set_passphrase("a brand new passphrase", Some("grey herons wade at dawn")).unwrap();
+        let third = Vault::in_file(&dir);
+        assert!(matches!(third.unlock("grey herons wade at dawn"), Err(Error::Invalid(_))));
+        third.unlock("a brand new passphrase").unwrap();
+        assert_eq!(third.get("gemini.a1").unwrap().as_deref(), Some("AIzaSyTEST-first-key-0001"));
+        // The lock taken away: the keys are in the plain file again.
+        assert!(matches!(third.remove_lock("wrong"), Err(Error::Invalid(_))));
+        let facts = third.remove_lock("a brand new passphrase").unwrap();
+        assert!(!facts.set_up && !dir.join("vault-keys.locked").exists());
+        let plain = Vault::in_file(&dir);
+        assert!(!plain.is_locked());
+        assert_eq!(plain.facts("openrouter.b2").unwrap().kept_in, "file");
+        assert_eq!(plain.get("openrouter.b2").unwrap().as_deref(), Some("sk-or-v1-second-key-0002"));
+    }
+
+    #[tokio::test]
+    async fn what_needs_a_key_waits_for_the_unlock_and_systemds_credential_unlocks_it() {
+        let dir = home();
+        let vault = Arc::new(Vault::in_file(&dir));
+        // No lock: nothing waits.
+        tokio::time::timeout(std::time::Duration::from_secs(1), vault.until_unlocked()).await.unwrap();
+        vault.put("bot.b1", "123456:telegram-bot-token").unwrap();
+        vault.set_passphrase("grey herons wade at dawn", None).unwrap();
+        let unlock = vault.systemd_lock_for_a_test();
+        assert_eq!(vault.lock_facts().by, ["passphrase", "systemd"]);
+        vault.lock();
+        let waiting = tokio::spawn({
+            let vault = vault.clone();
+            async move {
+                vault.until_unlocked().await;
+                vault.get("bot.b1").unwrap()
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!waiting.is_finished(), "it waits while the vault is locked");
+        vault.unlock("grey herons wade at dawn").unwrap();
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await.unwrap().unwrap().as_deref(), Some("123456:telegram-bot-token"));
+        // The server started by systemd, which gives it the credential: unlocked by itself.
+        let credentials = dir.join("credentials");
+        std::fs::create_dir_all(&credentials).unwrap();
+        let started = Vault::in_file(&dir);
+        std::fs::write(credentials.join(started.lock_facts().credential), locked::credential_text(&unlock).as_bytes()).unwrap();
+        started.unlock_with_credentials(&credentials);
+        assert_eq!(started.get("bot.b1").unwrap().as_deref(), Some("123456:telegram-bot-token"));
+        // Another credential does not.
+        std::fs::write(credentials.join(started.lock_facts().credential), locked::credential_text(&locked::random_key().unwrap()).as_bytes()).unwrap();
+        let other = Vault::in_file(&dir);
+        other.unlock_with_credentials(&credentials);
+        assert!(other.is_locked());
+        assert_eq!(credential_name(&dir), other.lock_facts().credential);
     }
 
     #[test]

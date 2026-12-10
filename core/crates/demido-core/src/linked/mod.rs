@@ -1269,6 +1269,15 @@ impl Linked {
                 let mut wait = Duration::from_secs(5);
                 loop {
                     let ended = me.run(&id, &mut inbox, phone.clone()).await;
+                    // A sign-in in the locked vault: it waits for the vault to be unlocked, then goes on (U43).
+                    if let Err(Error::Locked(why)) = &ended {
+                        me.lock().problems.insert(id.clone(), why.clone());
+                        let _ = me.events.append("linked.waiting", Some(&id), json!({ "for": "the vault" }));
+                        me.vault.until_unlocked().await;
+                        me.lock().problems.remove(&id);
+                        wait = Duration::from_secs(5);
+                        continue;
+                    }
                     let (problem, again) = match ended {
                         Err(Error::Invalid(why)) => (why, false),
                         Err(e) => (e.to_string(), true),

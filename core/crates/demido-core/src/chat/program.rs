@@ -389,7 +389,23 @@ impl Chat {
                 let env: Vec<(&str, String)> = programs::opencode_env(level).into_iter().chain(providers.program_env(def.id, None)).collect();
                 let started = providers.spawner().spawn(&program, &["acp".to_string()], &cwd, &env);
                 let turn = match started {
-                    Ok(started) => programs::opencode(started, &cwd, name, resume, Some(&told), tools_at.as_deref(), &prompt, &pictures, &running.stop, &mut on, approve).await,
+                    Ok(started) => {
+                        programs::opencode(
+                            started,
+                            &cwd,
+                            name,
+                            resume,
+                            Some(&told),
+                            tools_at.as_deref(),
+                            (session.thinking != "off").then_some(session.thinking.as_str()),
+                            &prompt,
+                            &pictures,
+                            &running.stop,
+                            &mut on,
+                            approve,
+                        )
+                        .await
+                    }
                     Err(e) => Err(e),
                 };
                 self.live().remove(&token);

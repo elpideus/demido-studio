@@ -147,7 +147,7 @@ fn claude_code_model(name: &str, label: &str) -> RemoteModel {
 }
 
 /// A model OpenCode offers, as its value and name.
-fn opencode_model(value: &str, name: &str) -> RemoteModel {
+fn opencode_model(value: &str, name: &str, thinking: &[String]) -> RemoteModel {
     let own = value.strip_prefix("opencode/");
     let free = own.is_some_and(|m| m.ends_with("-free") || m == "big-pickle");
     let note = own.filter(|_| free).map(|m| match OPENCODE_DATA_USE.iter().find(|(id, _)| *id == m) {
@@ -165,7 +165,8 @@ fn opencode_model(value: &str, name: &str) -> RemoteModel {
         price_out: if free { Some(0.0) } else { None },
         price_from: if free { "provider".into() } else { "program".into() },
         free,
-        thinking: vec![],
+        // Its own levels (its effort, DECISIONS U45); Demido's "off" is OpenCode's default for the model.
+        thinking: thinking.to_vec(),
         always_thinks: false,
         takes: vec![],
         chosen: false,
@@ -510,6 +511,8 @@ pub struct Providers {
     copies: Arc<crate::programs::copies::Copies>,
     /// Sign-ins under way, by account (`<provider>.<account>`).
     signing: Mutex<HashMap<String, SignIn>>,
+    /// OpenCode's own server, while the person signs OpenCode in to its providers (U46).
+    opencode_server: Arc<tokio::sync::Mutex<Option<crate::programs::opencode_server::OpenCodeServer>>>,
 }
 
 /// A program is looked at again after this long.
@@ -561,7 +564,103 @@ impl Providers {
             plans: Mutex::default(),
             copies,
             signing: Mutex::default(),
+            opencode_server: Arc::default(),
         }
+    }
+
+    // ───────── OpenCode signed in to its providers (U46) ─────────
+
+    /// OpenCode's server, started in its profile when it is not running; stopped after ten idle minutes.
+    async fn opencode_server(&self) -> Result<tokio::sync::OwnedMutexGuard<Option<crate::programs::opencode_server::OpenCodeServer>>> {
+        use crate::programs::opencode_server::{IDLE_FOR, OpenCodeServer};
+        let mut held = self.opencode_server.clone().lock_owned().await;
+        if held.is_none() {
+            let program = self.program("opencode")?;
+            std::fs::create_dir_all(&self.listing_in)?;
+            *held = Some(OpenCodeServer::start(self.spawner.as_ref(), &program, &self.listing_in, &self.program_env("opencode", None)).await?);
+            let watched = Arc::downgrade(&self.opencode_server);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    let Some(server) = watched.upgrade() else { return };
+                    let mut held = server.lock().await;
+                    match held.as_ref() {
+                        Some(s) if s.used.elapsed() > IDLE_FOR => {
+                            *held = None;
+                            return;
+                        }
+                        Some(_) => {}
+                        None => return,
+                    }
+                }
+            });
+        }
+        Ok(held)
+    }
+
+    /// Ends what Demido started for the providers: OpenCode's server, when the server stops.
+    pub async fn end(&self) {
+        self.opencode_server.lock().await.take();
+    }
+
+    /// What changed what OpenCode offers: its list of models is read again, and the window told.
+    fn opencode_changed(&self, what: &str, integration: &str) {
+        self.listed.lock().unwrap_or_else(|e| e.into_inner()).remove("opencode");
+        let _ = self.events.append("provider.opencode.signin", Some(integration), json!({ "what": what }));
+    }
+
+    /// The providers OpenCode can sign in to, and its sign-ins there.
+    pub async fn opencode_integrations(&self) -> Result<Vec<crate::programs::Integration>> {
+        let mut held = self.opencode_server().await?;
+        held.as_mut().expect("started").integrations().await
+    }
+
+    /// Signs OpenCode in to a provider with the person's key: given to OpenCode, which keeps it; Demido keeps nothing.
+    pub async fn opencode_connect_key(&self, integration: &str, key: &str, label: Option<&str>) -> Result<Vec<crate::programs::Integration>> {
+        if key.trim().is_empty() {
+            return Err(Error::Invalid("Give the key.".into()));
+        }
+        let mut held = self.opencode_server().await?;
+        let server = held.as_mut().expect("started");
+        server.connect_key(integration, key.trim(), label).await?;
+        self.opencode_changed("key", integration);
+        server.integrations().await
+    }
+
+    /// Begins a provider's own sign-in in the browser, for OpenCode.
+    pub async fn opencode_oauth(&self, integration: &str, method: &str) -> Result<crate::programs::Attempt> {
+        let mut held = self.opencode_server().await?;
+        held.as_mut().expect("started").oauth(integration, method).await
+    }
+
+    pub async fn opencode_oauth_state(&self, integration: &str, attempt: &str) -> Result<crate::programs::AttemptState> {
+        let mut held = self.opencode_server().await?;
+        let state = held.as_mut().expect("started").oauth_state(integration, attempt).await?;
+        if state.state == "complete" {
+            self.opencode_changed("oauth", integration);
+        }
+        Ok(state)
+    }
+
+    pub async fn opencode_oauth_complete(&self, integration: &str, attempt: &str, code: &str) -> Result<()> {
+        let mut held = self.opencode_server().await?;
+        held.as_mut().expect("started").oauth_complete(integration, attempt, code).await?;
+        self.opencode_changed("oauth", integration);
+        Ok(())
+    }
+
+    pub async fn opencode_oauth_cancel(&self, integration: &str, attempt: &str) -> Result<()> {
+        let mut held = self.opencode_server().await?;
+        held.as_mut().expect("started").oauth_cancel(integration, attempt).await
+    }
+
+    /// Takes one of OpenCode's sign-ins away.
+    pub async fn opencode_remove(&self, integration: &str, credential: &str) -> Result<Vec<crate::programs::Integration>> {
+        let mut held = self.opencode_server().await?;
+        let server = held.as_mut().expect("started");
+        server.remove(credential).await?;
+        self.opencode_changed("removed", integration);
+        server.integrations().await
     }
 
     /// The same, keeping Demido's copies of the programs under `home`, asking OpenCode for its models in a
@@ -1078,8 +1177,15 @@ impl Providers {
                 let program = self.program("opencode")?;
                 std::fs::create_dir_all(&self.listing_in)?;
                 let started = self.spawner.spawn(&program, &["acp".to_string()], &self.listing_in, &self.program_env("opencode", None))?;
-                let list: Vec<RemoteModel> = crate::programs::opencode_models(started, &self.listing_in).await?.iter().map(|(value, name)| opencode_model(value, name)).collect();
+                let list: Vec<RemoteModel> = crate::programs::opencode_models(started, &self.listing_in).await?.iter().map(|(value, name, levels)| opencode_model(value, name, levels)).collect();
                 self.listed.lock().unwrap_or_else(|e| e.into_inner()).insert(provider.to_string(), (Instant::now(), list.clone()));
+                // A model chosen before its levels were read has them from now on.
+                for chosen in self.chosen()?.into_iter().filter(|c| c.provider == "opencode") {
+                    if let Some(now) = list.iter().find(|m| m.id == chosen.id).filter(|m| m.thinking != chosen.thinking) {
+                        let facts = serde_json::to_string(&RemoteModel { chosen: true, ..now.clone() })?;
+                        self.db.with(|c| c.execute("UPDATE remote_models SET facts = ?1 WHERE id = ?2", rusqlite::params![facts, chosen.id]))?;
+                    }
+                }
                 list
             }
             None => {

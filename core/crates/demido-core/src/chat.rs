@@ -336,6 +336,11 @@ impl Chat {
         self
     }
 
+    /// Whether the vault is locked, so that what needs a provider's key would wait (U43).
+    pub fn vault_locked(&self) -> bool {
+        self.providers.as_ref().is_some_and(|p| p.vault().is_locked())
+    }
+
     fn providers(&self) -> Result<&Arc<crate::providers::Providers>> {
         self.providers.as_ref().ok_or_else(|| Error::Invalid("This Demido cannot ask models elsewhere.".into()))
     }

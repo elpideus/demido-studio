@@ -8,8 +8,10 @@ import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent } from './core'
 import { toast } from './store'
 
-export interface KeyFacts { name: string; label: string; kept_in: 'keyring' | 'file'; ends_with: string; added_at: number }
-export interface VaultView { new_keys_go_to: 'keyring' | 'file'; where_words: string; keys: KeyFacts[]; known: { name: string; label: string }[] }
+export interface KeyFacts { name: string; label: string; kept_in: 'keyring' | 'file' | 'locked'; ends_with: string; added_at: number }
+/** The file's lock (DECISIONS U41, U42): a passphrase, and systemd when the server starts. */
+export interface LockFacts { set_up: boolean; by: ('passphrase' | 'systemd')[]; unlocked: boolean; systemd_possible: boolean; credential: string }
+export interface VaultView { new_keys_go_to: 'keyring' | 'file' | 'locked'; where_words: string; lock: LockFacts; keys: KeyFacts[]; known: { name: string; label: string }[] }
 /** `price_from`: `provider` (it says so), `table` (Demido's table, read on a stated day), `highest` (not in the table: the provider's highest is counted), `unknown`. Prices in dollars per million tokens. */
 export interface RemoteModel {
   id: string; provider: string; name: string; context_length: number | null; most_written: number | null
@@ -267,6 +269,8 @@ export function startProviders() {
   for (const kind of ['provider.account.added', 'provider.account.changed', 'provider.account.key', 'provider.account.removed', 'provider.model.chosen', 'provider.model.dropped', 'provider.used', 'provider.plan']) onCoreEvent(kind, () => void readProviders())
   onCoreEvent('setting.changed', (e) => { if (e.subject === 'providers.monthlyLimit') void readProviders() })
   for (const kind of ['program.downloaded', 'program.removed', 'program.signin']) onCoreEvent(kind, () => void readProviders())
+  onCoreEvent('provider.opencode.signin', () => void readProviders())
+  for (const kind of ['vault.unlocked', 'vault.locked', 'vault.passphrase_set', 'vault.passphrase_removed', 'vault.systemd_on', 'vault.systemd_off']) onCoreEvent(kind, () => void readProviders())
   onCoreEvent('program.download.failed', (e) => { toast(`The download stopped. ${String(e.data.problem ?? '')}`, undefined, 'task-failed'); void readProviders() })
   // How far a download has come, told often: written into the list without asking the core again.
   onCoreEvent('program.download', (e) => {
@@ -276,3 +280,24 @@ export function startProviders() {
     set({ providers: providers.map((p) => (p.id === e.subject ? { ...p, downloading } : p)) })
   })
 }
+
+/** The keys' lock (DECISIONS U41 to U43): each answers the vault as it is now. */
+export async function vaultAct(method: 'POST' | 'PUT' | 'DELETE', path: '/vault/unlock' | '/vault/lock' | '/vault/passphrase' | '/vault/systemd', body?: { passphrase: string; now?: string | null }): Promise<VaultView> {
+  const vault = await coreSend<VaultView>(method, path, body)
+  useProviders.setState({ vault })
+  return vault
+}
+
+/** OpenCode signed in to providers of its own (DECISIONS U46), through OpenCode's own server. */
+export interface SignInWay { kind: 'key' | 'oauth'; id: string | null; label: string | null }
+export interface Integration { id: string; name: string; methods: SignInWay[]; connections: { id: string; label: string; method: string }[] }
+export interface Attempt { attempt: string; url: string; instructions: string; code: boolean; paste: boolean }
+export interface AttemptState { state: 'pending' | 'complete' | 'failed' | 'expired' | string; message: string | null }
+const oc = '/providers/opencode/integrations'
+export const openCodeIntegrations = () => coreGet<Integration[]>(oc)
+export const openCodeKey = (id: string, key: string, label?: string) => coreSend<Integration[]>('POST', `${oc}/${encodeURIComponent(id)}/key`, { key, label })
+export const openCodeOAuth = (id: string, method: string) => coreSend<Attempt>('POST', `${oc}/${encodeURIComponent(id)}/oauth`, { method })
+export const openCodeOAuthState = (id: string, attempt: string) => coreGet<AttemptState>(`${oc}/${encodeURIComponent(id)}/oauth/${encodeURIComponent(attempt)}`)
+export const openCodeOAuthCode = (id: string, attempt: string, code: string) => coreSend<boolean>('POST', `${oc}/${encodeURIComponent(id)}/oauth/${encodeURIComponent(attempt)}`, { code })
+export const openCodeOAuthCancel = (id: string, attempt: string) => coreSend<boolean>('DELETE', `${oc}/${encodeURIComponent(id)}/oauth/${encodeURIComponent(attempt)}`)
+export const openCodeRemove = (id: string, credential: string) => coreSend<Integration[]>('DELETE', `${oc}/${encodeURIComponent(id)}/sign-ins/${encodeURIComponent(credential)}`)

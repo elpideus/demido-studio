@@ -10,9 +10,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Ellipsis, ExternalLink, KeyRound, ListPlus, Plus, RefreshCw } from 'lucide-react'
 import { useNavigate } from 'react-router'
-import { addAccount, changeAccount, choose, dollars, downloadCopy, holds, latestCopy, listModels, priceOf, readAccount, removeAccount, removeCopy, removeSearchKey, replaceKey, setSearchKey, signIn, stopDownload, useProviders, type Account, type Latest, type PlanLimit, type ProviderAccount, type ProviderView, type RemoteModel, type SearchService, type Spending } from '@/data/providers'
-import { setSetting } from '@/data/store'
-import { Button, Dialog, Glyph, Icon, Menu, NotBuilt, Page, Section, Signal, Switch, Tip, type MenuEntry, Brief } from '@/ui'
+import { addAccount, changeAccount, choose, dollars, downloadCopy, holds, latestCopy, listModels, priceOf, readAccount, removeAccount, removeCopy, removeSearchKey, replaceKey, setSearchKey, signIn, stopDownload, useProviders, vaultAct, openCodeIntegrations, openCodeKey, openCodeOAuth, openCodeOAuthState, openCodeOAuthCode, openCodeOAuthCancel, openCodeRemove, type Account, type Attempt, type Integration, type Latest, type PlanLimit, type ProviderAccount, type ProviderView, type RemoteModel, type SearchService, type Spending, type VaultView } from '@/data/providers'
+import { setSetting, toast } from '@/data/store'
+import { Button, Dialog, Facts, Glyph, Icon, Menu, NotBuilt, Page, Section, Signal, Switch, Tip, Toggle, type MenuEntry, Brief } from '@/ui'
 
 function Meter({ label, used, limit, unit, note }: { label: string; used: number; limit: number | null; unit: string; note?: string }) {
   const pct = limit ? Math.min(100, (used / limit) * 100) : 0
@@ -337,7 +337,111 @@ function Chosen({ p }: { p: ProviderView }) {
 const accountsWords = (n: number, one: string, many: string) => (n === 0 ? `no ${one} yet` : n === 1 ? `1 ${one}` : `${n} ${many}`)
 
 /** A program on this computer: Demido's copy, its accounts and how each is signed in, its models. */
+/** The providers OpenCode is signed in to, and signing it in to another (DECISIONS U46): asked of OpenCode's own
+    server, which Demido starts in OpenCode's profile for a while. A key goes to OpenCode, never kept by Demido. */
+function OpenCodeSignIns({ onClose }: { onClose: () => void }) {
+  const [list, setList] = useState<Integration[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [find, setFind] = useState('')
+  const [picked, setPicked] = useState<Integration | null>(null)
+  const [key, setKey] = useState('')
+  const [label, setLabel] = useState('')
+  const [attempt, setAttempt] = useState<Attempt | null>(null)
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { openCodeIntegrations().then(setList, (e: Error) => setError(e.message)) }, [])
+  // A sign-in in the browser that ends by itself: asked how it stands until it has.
+  useEffect(() => {
+    if (!attempt || !picked || attempt.code) return
+    const timer = window.setInterval(() => {
+      void openCodeOAuthState(picked.id, attempt.attempt).then((s) => {
+        if (s.state === 'pending') return
+        window.clearInterval(timer)
+        setAttempt(null)
+        if (s.state === 'complete') { toast(`OpenCode is signed in to ${picked.name}.`, undefined, 'task-done'); setPicked(null); void openCodeIntegrations().then(setList) } else toast(s.message ?? `The sign-in ${s.state === 'expired' ? 'ran out of time' : 'failed'}.`, undefined, 'task-failed')
+      }, () => {})
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [attempt, picked])
+  const act = async (f: () => Promise<unknown>) => {
+    setBusy(true)
+    try { await f() } catch (e) { toast((e as Error).message, undefined, 'task-failed') } finally { setBusy(false) }
+  }
+  const connected = (list ?? []).filter((i) => i.connections.length > 0)
+  const words = find.trim().toLowerCase()
+  const matches = words ? (list ?? []).filter((i) => i.methods.length > 0 && (i.name.toLowerCase().includes(words) || i.id.includes(words))).slice(0, 12) : []
+  const keyWay = picked?.methods.find((m) => m.kind === 'key')
+  const oauthWays = picked?.methods.filter((m) => m.kind === 'oauth' && m.id) ?? []
+  const close = () => { if (attempt && picked) void openCodeOAuthCancel(picked.id, attempt.attempt).catch(() => {}); onClose() }
+  return (
+    <Dialog open onOpenChange={(o) => !o && close()} title="Providers in OpenCode"
+      text={<>OpenCode signs in to providers of its own: with an API key, or with the provider’s own sign-in in your browser. It keeps the sign-in in its own profile; a key goes to OpenCode once, and Demido keeps nothing of it. Their models then show under Choose models.</>}
+      actions={<Button onClick={close}>Done</Button>}>
+      <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
+        {error && <Signal level="caution">{error}</Signal>}
+        {!list && !error && <p className="app-empty"><Glyph name="task-running" busy /> Asking OpenCode…</p>}
+        {list && connected.length === 0 && !picked && <p className="d-text-secondary" style={{ margin: 0 }}>OpenCode is signed in to no provider yet: it has its own free models.</p>}
+        {connected.length > 0 && !picked && (
+          <ul className="prov__accounts">
+            {connected.flatMap((i) => i.connections.map((c) => (
+              <li key={c.id} className="app-row">
+                <span style={{ flex: 1 }}>{i.name} <span className="d-text-secondary">· {c.label || (c.method === 'key' ? 'API key' : c.method)}</span></span>
+                {c.method === 'environment' ? <span className="d-type-caption d-text-secondary">from a variable</span>
+                  : <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => { setList(await openCodeRemove(i.id, c.id)); toast(`OpenCode is signed out of ${i.name}.`, undefined, 'task-done') })}>Sign out</Button>}
+              </li>
+            )))}
+          </ul>
+        )}
+        {list && !picked && (
+          <>
+            <input className="d-input" placeholder="Find a provider: OpenRouter, OpenAI, GitHub Copilot…" aria-label="Find a provider" value={find} onChange={(e) => setFind(e.target.value)} />
+            {matches.length > 0 && (
+              <ul className="prov__accounts">
+                {matches.map((i) => (
+                  <li key={i.id} className="app-row">
+                    <span style={{ flex: 1 }}>{i.name}{i.connections.length > 0 && <span className="d-text-secondary"> · signed in</span>}</span>
+                    <Button size="sm" onClick={() => { setPicked(i); setFind('') }}>Sign in…</Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {words && list && matches.length === 0 && <p className="d-text-secondary" style={{ margin: 0 }}>OpenCode knows no provider by that name that it can sign in to here.</p>}
+          </>
+        )}
+        {picked && !attempt && (
+          <div className="app-stack">
+            <strong>{picked.name}</strong>
+            {keyWay && (
+              <form className="app-stack" onSubmit={(e) => { e.preventDefault(); void act(async () => { setList(await openCodeKey(picked.id, key, label || undefined)); toast(`OpenCode is signed in to ${picked.name}.`, undefined, 'task-done'); setPicked(null); setKey(''); setLabel('') }) }}>
+                <input className="d-input d-input--mono" type="password" autoComplete="off" spellCheck={false} placeholder={`Your ${picked.name} API key`} aria-label="API key" value={key} onChange={(e) => setKey(e.target.value)} />
+                <input className="d-input" placeholder="Your own name for it (optional)" aria-label="Its name" value={label} onChange={(e) => setLabel(e.target.value)} />
+                <div><Button type="submit" variant="primary" disabled={busy || !key.trim()}>{busy ? 'A moment…' : 'Sign in with the key'}</Button></div>
+              </form>
+            )}
+            {oauthWays.map((m) => <div key={m.id}><Button disabled={busy} onClick={() => void act(async () => setAttempt(await openCodeOAuth(picked.id, m.id!)))}><Icon icon={ExternalLink} size="sm" />{m.label ?? 'Sign in in the browser'}</Button></div>)}
+            <div><Button variant="ghost" onClick={() => setPicked(null)}>Back</Button></div>
+          </div>
+        )}
+        {picked && attempt && (
+          <div className="app-stack">
+            <p style={{ margin: 0 }}>{attempt.instructions}</p>
+            <div><a className="d-button d-button--sm" href={attempt.url} target="_blank" rel="noreferrer noopener"><Icon icon={ExternalLink} size="sm" />Open {picked.name}’s page</a></div>
+            {attempt.code || attempt.paste ? (
+              <form className="app-row" onSubmit={(e) => { e.preventDefault(); void act(async () => { await openCodeOAuthCode(picked.id, attempt.attempt, code); setAttempt(null); setPicked(null); setCode(''); toast(`OpenCode is signed in to ${picked.name}.`, undefined, 'task-done'); setList(await openCodeIntegrations()) }) }}>
+                <input className="d-input" style={{ flex: 1 }} placeholder={attempt.code ? 'The code the page shows' : 'Or the address the browser ended at'} aria-label="The code" value={code} onChange={(e) => setCode(e.target.value)} />
+                <Button type="submit" variant="primary" disabled={busy || !code.trim()}>Done</Button>
+              </form>
+            ) : <p className="app-empty"><Glyph name="task-running" busy /> Waiting for the sign-in to end…</p>}
+            <div><Button variant="ghost" onClick={() => { void openCodeOAuthCancel(picked.id, attempt.attempt).catch(() => {}); setAttempt(null) }}>Cancel</Button></div>
+          </div>
+        )}
+      </div>
+    </Dialog>
+  )
+}
+
 function ProgramCard({ p }: { p: ProviderView }) {
+  const [signIns, setSignIns] = useState(false)
   const [choosing, setChoosing] = useState(false)
   const [editing, setEditing] = useState<Editing | null>(null)
   const found = p.program
@@ -370,8 +474,10 @@ function ProgramCard({ p }: { p: ProviderView }) {
         <Chosen p={p} />
         <div className="app-row" style={{ gap: 'var(--d-space-8)', flexWrap: 'wrap' }}>
           <Button size="sm" disabled={!here} onClick={() => setChoosing(true)}><Icon icon={ListPlus} size="sm" />Choose models…</Button>
+          {p.id === 'opencode' && <Button size="sm" disabled={!here} onClick={() => setSignIns(true)}><Icon icon={KeyRound} size="sm" />Providers in OpenCode…</Button>}
         </div>
       </div>
+      {signIns && <OpenCodeSignIns onClose={() => setSignIns(false)} />}
       {choosing && <ModelsDialog p={p} onClose={() => setChoosing(false)} />}
       {editing && <AccountDialog p={p} editing={editing} where="" onClose={() => setEditing(null)} />}
     </article>
@@ -464,6 +570,90 @@ function SearchCard({ s, where }: { s: SearchService; where: string }) {
   )
 }
 
+/** The keys kept in a file, locked with a passphrase (DECISIONS U41), and unlocked by systemd when it starts the server
+    (U42). Shown where there is no keyring, or once the lock is set up. */
+function KeysLock({ vault }: { vault: VaultView }) {
+  const lock = vault.lock
+  const [passphrase, setPassphrase] = useState('')
+  const [again, setAgain] = useState('')
+  const [now, setNow] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [doing, setDoing] = useState<null | 'set' | 'change' | 'remove'>(null)
+  const done = () => { setPassphrase(''); setAgain(''); setNow(''); setDoing(null) }
+  const act = async (f: () => Promise<unknown>, said: string) => {
+    setBusy(true)
+    try { await f(); done(); toast(said, undefined, 'task-done') } catch (e) { toast((e as Error).message, undefined, 'task-failed') } finally { setBusy(false) }
+  }
+  const twice = passphrase.length >= 12 && passphrase === again
+  const field = (label: string, value: string, set: (v: string) => void, auto = 'current-password') => (
+    <input className="d-input" type="password" autoComplete={auto} placeholder={label} aria-label={label} value={value} onChange={(e) => set(e.target.value)} />
+  )
+  if (lock.set_up && !lock.unlocked) {
+    return (
+      <Section title="The keys are locked">
+        <div className="d-card"><div className="d-card__body app-stack">
+          <p style={{ margin: 0 }}>Each time the server starts, the keys kept in its file wait for their passphrase{lock.by.includes('systemd') ? ' (systemd did not unlock them: the server was started another way, or this computer changed)' : ''}. Until then, models elsewhere and email say so when asked; bots and your linked accounts wait, and go on once they are unlocked; a schedule that needs one runs once, late, then.</p>
+          <form className="app-row" onSubmit={(e) => { e.preventDefault(); void act(() => vaultAct('POST', '/vault/unlock', { passphrase }), 'Unlocked: what waited for a key goes on.') }}>
+            <div style={{ flex: 1 }}>{field('The passphrase', passphrase, setPassphrase)}</div>
+            <Button type="submit" variant="primary" disabled={busy || !passphrase}>{busy ? 'A moment…' : 'Unlock'}</Button>
+          </form>
+        </div></div>
+      </Section>
+    )
+  }
+  return (
+    <Section title="The keys' lock" about={<><p>Where the system has no keyring, as on a server, keys are kept in a file only your user can read. A passphrase locks that file: on its own, or in a backup, it gives nothing away. Each time the server starts the keys wait for the passphrase, and what needs one waits with them.</p><p>On Linux, systemd can unlock them as it starts the server (the server that starts with the computer), with a credential sealed to this computer’s TPM: the file then gives nothing away anywhere else. The passphrase stays the way back in: without it, and without this computer, the keys are lost.</p></>}>
+      <div className="d-card"><div className="d-card__body app-stack">
+        {!lock.set_up && doing !== 'set' && (
+          <div className="app-row">
+            <span style={{ flex: 1 }}>Kept in a plain file only your user can read.</span>
+            <Button onClick={() => setDoing('set')}><Icon icon={KeyRound} size="sm" />Lock with a passphrase</Button>
+          </div>
+        )}
+        {doing === 'set' && (
+          <form className="app-stack" onSubmit={(e) => { e.preventDefault(); void act(() => vaultAct('PUT', '/vault/passphrase', { passphrase }), 'The keys are locked with the passphrase.') }}>
+            {field('A passphrase: 12 characters or more, a few words are easiest', passphrase, setPassphrase, 'new-password')}
+            {field('Once more', again, setAgain, 'new-password')}
+            <p className="d-type-caption d-text-secondary" style={{ margin: 0 }}>Keep it somewhere safe: Demido cannot tell it to you, and without it the keys are lost.</p>
+            <div className="app-row"><Button type="submit" variant="primary" disabled={busy || !twice}>{busy ? 'A moment…' : 'Lock the keys'}</Button><Button variant="ghost" onClick={done}>Cancel</Button></div>
+          </form>
+        )}
+        {lock.set_up && (
+          <>
+            <Facts rows={[['Locked with', lock.by.includes('systemd') ? 'A passphrase, and systemd when it starts the server' : 'A passphrase'], ['Now', 'Unlocked']]} />
+            {lock.systemd_possible && (
+              <Toggle checked={lock.by.includes('systemd')} disabled={busy} label="systemd unlocks them when it starts the server"
+                onChange={(on) => void act(() => vaultAct(on ? 'PUT' : 'DELETE', '/vault/systemd'), on ? 'systemd unlocks the keys when it starts the server.' : 'systemd unlocks the keys no more.')} />
+            )}
+            {doing === 'change' && (
+              <form className="app-stack" onSubmit={(e) => { e.preventDefault(); void act(() => vaultAct('PUT', '/vault/passphrase', { passphrase, now }), 'The passphrase is changed.') }}>
+                {field('The passphrase now', now, setNow)}
+                {field('The new passphrase', passphrase, setPassphrase, 'new-password')}
+                {field('Once more', again, setAgain, 'new-password')}
+                <div className="app-row"><Button type="submit" variant="primary" disabled={busy || !now || !twice}>{busy ? 'A moment…' : 'Change it'}</Button><Button variant="ghost" onClick={done}>Cancel</Button></div>
+              </form>
+            )}
+            {doing === 'remove' && (
+              <form className="app-stack" onSubmit={(e) => { e.preventDefault(); void act(() => vaultAct('DELETE', '/vault/passphrase', { passphrase }), 'The lock is taken away.') }}>
+                <p style={{ margin: 0 }}>The keys go back to the plain file only your user can read.</p>
+                {field('The passphrase', passphrase, setPassphrase)}
+                <div className="app-row"><Button type="submit" variant="danger" disabled={busy || !passphrase}>Take the lock away</Button><Button variant="ghost" onClick={done}>Cancel</Button></div>
+              </form>
+            )}
+            {!doing && (
+              <div className="app-row">
+                <Button onClick={() => void act(() => vaultAct('POST', '/vault/lock'), 'Locked: the server let go of their key.')}>Lock them now</Button>
+                <Button variant="ghost" onClick={() => setDoing('change')}>Change the passphrase</Button>
+                <Button variant="ghost" onClick={() => setDoing('remove')}>Take the lock away</Button>
+              </div>
+            )}
+          </>
+        )}
+      </div></div>
+    </Section>
+  )
+}
+
 export function RealProviders() {
   const { providers, vault, spending, search, error } = useProviders()
   return (
@@ -471,6 +661,7 @@ export function RealProviders() {
       about={<><p>A model elsewhere is sent what is said in a session that uses it, and costs money. A model here is free, and nothing leaves the computer.</p><p>Demido sends nothing to a model you did not choose here.</p></>}>
       {error && <Signal level="caution">The core did not say. {error}</Signal>}
       {!providers && !error && <p className="app-empty"><Glyph name="task-running" busy /> Reading the providers…</p>}
+      {vault && vault.lock.set_up && !vault.lock.unlocked && <KeysLock vault={vault} />}
       {spending && <Month spending={spending} />}
       {providers && vault && (
         <Section title="Providers" hint={`${vault.where_words} A provider can hold several accounts, each with its own key.`}>
@@ -486,6 +677,7 @@ export function RealProviders() {
           </div>
         </Section>
       )}
+      {vault && (vault.new_keys_go_to !== 'keyring' || vault.lock.set_up) && !(vault.lock.set_up && !vault.lock.unlocked) && <KeysLock vault={vault} />}
       {providers && (
         <Section title="Programs on this computer" hint="They run their own loop with their own tools; Demido gives them your messages, shows what they do, and asks you what they ask. Demido's own help for small models does not run inside them.">
           <div className="app-stack">
@@ -493,7 +685,7 @@ export function RealProviders() {
           </div>
         </Section>
       )}
-      <NotBuilt block>A limit of its own for each account, a provider's own spending figures for Anthropic and Google (an ordinary key cannot ask), OpenCode signed in to an account, pictures sent to a model, OpenCode's levels of thinking, and a Claude plan's limit before Claude Code has run once with it.</NotBuilt>
+      <NotBuilt block>A limit of its own for each account, a provider's own spending figures for Anthropic and Google (an ordinary key cannot ask), and a Claude plan's limit before Claude Code has run once with it (only Claude Code knows it, and says it while it answers).</NotBuilt>
     </Page>
   )
 }

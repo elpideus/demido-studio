@@ -29,6 +29,9 @@ pub enum Error {
     /// the conversation shorter once, by itself, and tries again (research note 42, from pi).
     #[error("{0}")]
     TooLong(String),
+    /// The vault is locked (DECISIONS U41): what needs one of its keys waits until the person unlocks it.
+    #[error("{0}")]
+    Locked(String),
     /// What was to be changed is no longer what the change was made to: a file written since it was opened.
     #[error("{0}")]
     Changed(String),

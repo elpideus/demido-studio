@@ -22,6 +22,7 @@
 mod acp;
 mod claude_code;
 pub mod copies;
+pub(crate) mod opencode_server;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -36,6 +37,7 @@ use crate::{Error, Result};
 
 pub(crate) use acp::{Approval, Approver, Choice};
 pub(crate) use claude_code::Options as ClaudeCodeOptions;
+pub use opencode_server::{Attempt, AttemptState, Connection, Integration, SignInWay};
 
 /// What a program said during a turn, as it happened.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,7 +103,8 @@ pub struct Started {
     pub stdout: Box<dyn AsyncBufRead + Send + Unpin>,
     /// The last of what it wrote to stderr, for when it fails.
     pub stderr: Arc<Mutex<String>>,
-    /// Asks it to end the turn (SIGINT). Where there is no such request (Windows), it is ended.
+    /// SIGINT, where there is such a thing: what a program is sent when it does not end a turn it was asked to end in
+    /// its own words (Claude Code's interrupt request, DECISIONS U44; OpenCode's `session/cancel`).
     pub interrupt: Box<dyn Fn() + Send + Sync>,
     /// The process, ended when this is dropped.
     pub child: Option<tokio::process::Child>,
@@ -311,16 +314,17 @@ pub(crate) async fn opencode(
     resume: Option<&str>,
     told_first: Option<&str>,
     tools_at: Option<&str>,
+    effort: Option<&str>,
     prompt: &str,
     pictures: &[Picture],
     stop: &std::sync::atomic::AtomicBool,
     on: &mut (dyn FnMut(Event) + Send),
     approve: &Approver<'_>,
 ) -> Result<Turn> {
-    acp::run(started, cwd, model, resume, told_first, tools_at, prompt, pictures, stop, on, approve).await
+    acp::run(started, cwd, model, resume, told_first, tools_at, effort, prompt, pictures, stop, on, approve).await
 }
 
-/// The models OpenCode offers in a folder: its value and its name for each.
-pub(crate) async fn opencode_models(started: Started, cwd: &Path) -> Result<Vec<(String, String)>> {
+/// The models OpenCode offers in a folder: its value, its name and its levels of thinking for each.
+pub(crate) async fn opencode_models(started: Started, cwd: &Path) -> Result<Vec<(String, String, Vec<String>)>> {
     acp::models(started, cwd).await
 }

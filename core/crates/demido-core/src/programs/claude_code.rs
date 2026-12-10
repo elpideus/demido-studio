@@ -171,6 +171,9 @@ fn as_said(error: &str) -> String {
 }
 
 /// Ends when `stop` is set.
+/// How long Claude Code has to end a turn it was asked to stop, before it is sent SIGINT.
+const INTERRUPT_ANSWERED_WITHIN: Duration = Duration::from_secs(10);
+
 pub(super) async fn stopped(stop: &AtomicBool) {
     while !stop.load(Ordering::Relaxed) {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -202,15 +205,31 @@ pub(super) async fn run(mut started: Started, prompt: &str, pictures: &[super::P
     };
     written.await.map_err(|e| Error::Other(format!("Claude Code could not be given the message: {e}")))?;
     let (mut text, mut done, mut asked_to_stop) = (String::new(), None, false);
+    let mut signalled = false;
     let mut line = String::new();
     loop {
         line.clear();
         let read = tokio::select! {
             read = started.stdout.read_line(&mut line) => read,
             _ = stopped(stop), if !asked_to_stop => {
-                // Asked to stop: Claude Code ends the turn cleanly on SIGINT and still says how it ended.
+                // Asked to stop: as Anthropic's own Agent SDK asks it, on every system (DECISIONS U44). Claude Code
+                // ends the turn cleanly and still says how it ended.
                 asked_to_stop = true;
+                let interrupt = json!({ "type": "control_request", "request_id": format!("demido-stop-{}", uuid::Uuid::new_v4()), "request": { "subtype": "interrupt" } });
+                let asked = async {
+                    started.stdin.write_all(format!("{interrupt}\n").as_bytes()).await?;
+                    started.stdin.flush().await
+                };
+                if asked.await.is_err() {
+                    (started.interrupt)();
+                    signalled = true;
+                }
+                continue;
+            }
+            // One that does not answer it within a while is sent SIGINT, where there is such a thing.
+            _ = tokio::time::sleep(INTERRUPT_ANSWERED_WITHIN), if asked_to_stop && !signalled => {
                 (started.interrupt)();
+                signalled = true;
                 continue;
             }
         };

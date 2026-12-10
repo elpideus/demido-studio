@@ -146,6 +146,33 @@ async fn a_claude_code_turn_gives_the_message_and_ends_at_its_result() {
     assert!(turn.error.unwrap().contains("Sign in in a terminal: run claude, then /login"));
 }
 
+/// Asked to stop, Claude Code is sent the interrupt Anthropic's Agent SDK sends, on standard input, on every system
+/// (DECISIONS U44): it ends the turn itself, and says how.
+#[tokio::test]
+async fn a_claude_code_turn_is_stopped_by_asking_it_as_the_agent_sdk_does() {
+    let (spawner, mut sides, _) = stand();
+    let started = spawner.spawn(Path::new("claude"), &[], Path::new("/"), &[]).unwrap();
+    let mut side = sides.recv().await.unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let program = tokio::spawn({
+        let stop = stop.clone();
+        async move {
+            side.line().await;
+            side.say(json!({ "type": "stream_event", "parent_tool_use_id": null, "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Working on it" } } })).await;
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let asked = side.line().await;
+            side.say(json!({ "type": "control_response", "response": { "subtype": "success", "request_id": asked["request_id"] } })).await;
+            side.say(json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": "abc", "usage": {} })).await;
+            asked
+        }
+    });
+    let turn = claude_code::run(started, "Count to a million", &[], &stop, &mut |_| {}).await.unwrap();
+    let asked = program.await.unwrap();
+    assert_eq!((asked["type"].as_str(), asked["request"]["subtype"].as_str()), (Some("control_request"), Some("interrupt")));
+    assert!(asked["request_id"].as_str().is_some_and(|id| id.starts_with("demido-stop-")));
+    assert!(turn.stopped && turn.error.is_none(), "{turn:?}");
+}
+
 /// A picture goes to Claude Code as Anthropic's own image block after the words (DECISIONS L31; research note 51:
 /// Claude Code 2.1.341 passed one to the Messages API whole, tried against a stand-in of it).
 #[tokio::test]
@@ -172,6 +199,19 @@ async fn opencode_side(side: Side, permission: bool) -> Vec<Value> {
 /// The same, saying whether it takes pictures (`promptCapabilities.image`, as OpenCode 2.4.6 says it does).
 async fn opencode_side_taking(mut side: Side, permission: bool, images: bool) -> Vec<Value> {
     let mut asked = Vec::new();
+    // The session's options as OpenCode 2.5.1 says them: a model, its levels of thinking when it has some (`effort`,
+    // of the category `thought_level`), and the mode.
+    let options = |model: &str, effort: &str| {
+        let mut all = vec![json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+            "options": [{ "value": "opencode/big-pickle", "name": "opencode/Big Pickle" }, { "value": "opencode/deepseek-v4.1-flash-free", "name": "opencode/DeepSeek V4.1 Flash Free" }] })];
+        if model.contains("deepseek") {
+            all.push(json!({ "id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": effort,
+                "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }, { "value": "default", "name": "Default" }] }));
+        }
+        all.push(json!({ "id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "build", "options": [] }));
+        Value::Array(all)
+    };
+    let (mut model, mut effort) = ("opencode/big-pickle".to_string(), "default".to_string());
     loop {
         let said = side.line().await;
         if said.is_null() {
@@ -181,14 +221,17 @@ async fn opencode_side_taking(mut side: Side, permission: bool, images: bool) ->
         let id = said["id"].clone();
         match said["method"].as_str().unwrap_or_default() {
             "initialize" => side.say(json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": 1, "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": images } }, "authMethods": [] } })).await,
-            "session/new" | "session/resume" => {
-                side.say(json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "ses_1", "configOptions": [
-                    { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opencode/big-pickle",
-                      "options": [{ "value": "opencode/big-pickle", "name": "opencode/Big Pickle" }, { "value": "opencode/deepseek-v4.1-flash-free", "name": "opencode/DeepSeek V4.1 Flash Free" }] },
-                    { "id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "build", "options": [] } ] } }))
-                    .await
+            "session/new" | "session/resume" => side.say(json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "ses_1", "configOptions": options(&model, &effort) } })).await,
+            "session/set_config_option" => {
+                let value = said["params"]["value"].as_str().unwrap_or_default().to_string();
+                if said["params"]["configId"] == "model" {
+                    (model, effort) = (value, "default".into());
+                } else {
+                    effort = value;
+                }
+                side.say(json!({ "jsonrpc": "2.0", "id": id, "result": { "configOptions": options(&model, &effort) } })).await
             }
-            "session/set_config_option" | "session/delete" => side.say(json!({ "jsonrpc": "2.0", "id": id, "result": {} })).await,
+            "session/delete" => side.say(json!({ "jsonrpc": "2.0", "id": id, "result": {} })).await,
             "session/prompt" => {
                 let update = |u: Value| json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "ses_1", "update": u } });
                 side.say(update(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Plan it." } }))).await;
@@ -226,18 +269,33 @@ async fn an_opencode_turn_goes_through_acp_and_asks_what_opencode_asks() {
         Box::pin(async { Choice::Once })
     };
     let mut events = Vec::new();
-    let turn =
-        acp::run(started, Path::new("/w"), "opencode/deepseek-v4.1-flash-free", None, Some("Answer first."), None, "What is here?", &[], &AtomicBool::new(false), &mut |e| events.push(e), approve)
-            .await
-            .unwrap();
+    let turn = acp::run(
+        started,
+        Path::new("/w"),
+        "opencode/deepseek-v4.1-flash-free",
+        None,
+        Some("Answer first."),
+        None,
+        Some("high"),
+        "What is here?",
+        &[],
+        &AtomicBool::new(false),
+        &mut |e| events.push(e),
+        approve,
+    )
+    .await
+    .unwrap();
     let asked = program.await.unwrap();
     let methods: Vec<&str> = asked.iter().filter_map(|m| m["method"].as_str()).collect();
-    assert_eq!(methods, ["initialize", "session/new", "session/set_config_option", "session/prompt"]);
+    assert_eq!(methods, ["initialize", "session/new", "session/set_config_option", "session/set_config_option", "session/prompt"]);
     // Demido says it reads no files and runs no terminal for OpenCode; the folder is the session's.
     assert_eq!(asked[0]["params"]["clientCapabilities"], json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false }));
     assert_eq!(asked[1]["params"]["cwd"], "/w");
     assert_eq!(asked[2]["params"], json!({ "sessionId": "ses_1", "configId": "model", "value": "opencode/deepseek-v4.1-flash-free" }));
+    // The session's level of thinking, as the model's effort (DECISIONS U45).
+    assert_eq!(asked[3]["params"], json!({ "sessionId": "ses_1", "configId": "effort", "value": "high" }));
     // Demido's way of answering goes to the model only, with the first message.
+    let asked: Vec<Value> = asked.into_iter().filter(|m| m["params"]["configId"] != "effort").collect();
     assert_eq!(asked[3]["params"]["prompt"][0]["annotations"]["audience"], json!(["assistant"]));
     assert_eq!(asked[3]["params"]["prompt"][1]["text"], "What is here?");
     // What OpenCode asked, Demido answered with the option for once.
@@ -260,7 +318,7 @@ async fn pictures_go_to_opencode_as_acps_image_blocks_when_it_takes_them() {
         let side = sides.recv().await.unwrap();
         let program = tokio::spawn(opencode_side_taking(side, false, images));
         let approve: &Approver<'_> = &|_| Box::pin(async { Choice::Once });
-        acp::run(started, Path::new("/w"), "opencode/big-pickle", None, None, None, "Look", std::slice::from_ref(&picture), &AtomicBool::new(false), &mut |_| {}, approve).await.unwrap();
+        acp::run(started, Path::new("/w"), "opencode/big-pickle", None, None, None, None, "Look", std::slice::from_ref(&picture), &AtomicBool::new(false), &mut |_| {}, approve).await.unwrap();
         let asked = program.await.unwrap();
         let prompt = &asked.iter().find(|m| m["method"] == "session/prompt").unwrap()["params"]["prompt"];
         assert_eq!(prompt[0], json!({ "type": "text", "text": "Look" }));
@@ -279,9 +337,16 @@ async fn opencodes_models_are_read_from_a_session_made_and_deleted_again() {
     let started = spawner.spawn(Path::new("opencode"), &["acp".into()], Path::new("/list"), &[]).unwrap();
     let program = tokio::spawn(opencode_side(sides.recv().await.unwrap(), false));
     let models = acp::models(started, Path::new("/list")).await.unwrap();
-    assert_eq!(models, [("opencode/big-pickle".to_string(), "opencode/Big Pickle".to_string()), ("opencode/deepseek-v4.1-flash-free".to_string(), "opencode/DeepSeek V4.1 Flash Free".to_string())]);
+    // Each model's levels of thinking, read once it is the session's; "default" is OpenCode's own, Demido's "off".
+    assert_eq!(
+        models,
+        [
+            ("opencode/big-pickle".to_string(), "opencode/Big Pickle".to_string(), vec![]),
+            ("opencode/deepseek-v4.1-flash-free".to_string(), "opencode/DeepSeek V4.1 Flash Free".to_string(), vec!["low".to_string(), "high".to_string()])
+        ]
+    );
     let methods: Vec<String> = program.await.unwrap().iter().filter_map(|m| m["method"].as_str().map(str::to_string)).collect();
-    assert_eq!(methods, ["initialize", "session/new", "session/delete"]);
+    assert_eq!(methods, ["initialize", "session/new", "session/set_config_option", "session/delete"]);
 }
 
 #[test]
@@ -758,4 +823,123 @@ async fn a_claude_code_that_does_not_keep_to_its_profile_is_not_run() {
     assert_eq!(strayed.contained, Some(false));
     assert!(strayed.problem.unwrap().contains("does not keep to the profile Demido gave it"));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// OpenCode signed in to a provider through its own server (DECISIONS U46), against a stand-in of OpenCode 2.5.1's API:
+/// the password it prints, its integrations once its plugins say them, a key, a sign-in in the browser ended with a
+/// code, and a sign-in taken away. Only this computer's own address is spoken to.
+#[tokio::test]
+async fn opencode_is_signed_in_to_a_provider_through_its_own_server() {
+    use axum::extract::{Path as UrlPath, State};
+    use axum::routing::{delete, get, post};
+    #[derive(Default)]
+    struct Kept {
+        asked: usize,
+        keys: Vec<(String, Value)>,
+        removed: Vec<String>,
+        codes: Vec<String>,
+        unauthorised: usize,
+    }
+    type Shared = Arc<Mutex<Kept>>;
+    fn allowed(headers: &axum::http::HeaderMap, kept: &Shared) -> bool {
+        use base64::Engine;
+        let ok = headers.get("authorization").and_then(|v| v.to_str().ok()) == Some(&format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("opencode:pw-123")));
+        if !ok {
+            kept.lock().unwrap().unauthorised += 1;
+        }
+        ok
+    }
+    let kept: Shared = Arc::default();
+    let app = axum::Router::new()
+        .route(
+            "/api/integration",
+            get(|State(k): State<Shared>, h: axum::http::HeaderMap| async move {
+                if !allowed(&h, &k) {
+                    return (axum::http::StatusCode::UNAUTHORIZED, axum::Json(json!({ "_tag": "UnauthorizedError", "message": "Authentication required" })));
+                }
+                let mut k = k.lock().unwrap();
+                k.asked += 1;
+                // Its plugins say the integrations a moment after it starts.
+                if k.asked == 1 {
+                    return (axum::http::StatusCode::OK, axum::Json(json!({ "location": {}, "data": [] })));
+                }
+                let connected: Vec<Value> = k.keys.iter().filter(|(id, _)| id == "openrouter").map(|_| json!({ "type": "credential", "id": "cred_1", "label": "Work", "method": "key" })).filter(|_| !k.removed.contains(&"cred_1".to_string())).collect();
+                (axum::http::StatusCode::OK, axum::Json(json!({ "location": {}, "data": [
+                    { "id": "openrouter", "name": "OpenRouter", "methods": [{ "type": "key" }, { "type": "env", "names": ["OPENROUTER_API_KEY"] }], "connections": connected },
+                    { "id": "github-copilot", "name": "GitHub Copilot", "methods": [{ "type": "env" }, { "id": "device", "type": "oauth", "label": "Sign in with GitHub" }], "connections": [] },
+                    { "id": "only-env", "name": "Only a variable", "methods": [{ "type": "env" }], "connections": [] }
+                ] })))
+            }),
+        )
+        .route(
+            "/api/integration/{id}/connect/key",
+            post(|State(k): State<Shared>, h: axum::http::HeaderMap, UrlPath(id): UrlPath<String>, axum::Json(body): axum::Json<Value>| async move {
+                if !allowed(&h, &k) {
+                    return axum::http::StatusCode::UNAUTHORIZED;
+                }
+                k.lock().unwrap().keys.push((id, body));
+                axum::http::StatusCode::NO_CONTENT
+            }),
+        )
+        .route(
+            "/api/integration/{id}/connect/oauth",
+            post(|UrlPath(_id): UrlPath<String>, axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(body["methodID"], "device");
+                axum::Json(json!({ "location": {}, "data": { "attemptID": "att_1", "url": "https://github.com/login/device", "instructions": "Enter code ABCD-1234", "mode": "code", "time": { "created": 1, "expires": 2 } } }))
+            }),
+        )
+        .route(
+            "/api/integration/{id}/connect/oauth/{attempt}",
+            get(|| async { axum::Json(json!({ "location": {}, "data": { "status": "pending", "time": { "created": 1, "expires": 2 } } })) }),
+        )
+        .route(
+            "/api/integration/{id}/connect/oauth/{attempt}/complete",
+            post(|State(k): State<Shared>, axum::Json(body): axum::Json<Value>| async move {
+                k.lock().unwrap().codes.push(body["code"].as_str().unwrap_or_default().to_string());
+                axum::http::StatusCode::NO_CONTENT
+            }),
+        )
+        .route(
+            "/api/credential/{id}",
+            delete(|State(k): State<Shared>, UrlPath(id): UrlPath<String>| async move {
+                k.lock().unwrap().removed.push(id);
+                axum::http::StatusCode::NO_CONTENT
+            }),
+        )
+        .with_state(kept.clone());
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = door.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(door, app).await.unwrap() });
+
+    let (spawner, mut sides, _) = stand();
+    let starting = tokio::spawn({
+        let spawner = spawner.clone();
+        async move { opencode_server::OpenCodeServer::start(spawner.as_ref(), Path::new("opencode"), Path::new("/list"), &[]).await }
+    });
+    let mut side = sides.recv().await.unwrap();
+    assert_eq!(&side.args[..3], ["serve", "--hostname", "127.0.0.1"]);
+    side.to_demido.write_all(format!("\u{1b}[2mserver listening on http://{at}\u{1b}[0m\nserver password pw-123\n").as_bytes()).await.unwrap();
+    let mut server = starting.await.unwrap().unwrap();
+
+    // The integrations, once its plugins said them: what Demido can offer (a key, a sign-in in the browser).
+    let list = server.integrations().await.unwrap();
+    assert_eq!(list.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["openrouter", "github-copilot"]);
+    assert_eq!(list[0].methods, [SignInWay { kind: "key".into(), id: None, label: None }]);
+    assert_eq!(list[1].methods, [SignInWay { kind: "oauth".into(), id: Some("device".into()), label: Some("Sign in with GitHub".into()) }]);
+    // A key goes to OpenCode, with the person's name for it.
+    server.connect_key("openrouter", "sk-or-v1-a-key", Some("Work")).await.unwrap();
+    assert_eq!(kept.lock().unwrap().keys, [("openrouter".to_string(), json!({ "key": "sk-or-v1-a-key", "label": "Work" }))]);
+    let list = server.integrations().await.unwrap();
+    assert_eq!(list[0].connections, [Connection { id: "cred_1".into(), label: "Work".into(), method: "key".into() }]);
+    // A sign-in in the browser whose page shows a code to bring back.
+    let attempt = server.oauth("github-copilot", "device").await.unwrap();
+    assert_eq!((attempt.attempt.as_str(), attempt.url.as_str(), attempt.code), ("att_1", "https://github.com/login/device", true));
+    assert_eq!(server.oauth_state("github-copilot", "att_1").await.unwrap().state, "pending");
+    server.oauth_complete("github-copilot", "att_1", " ABCD-1234 ").await.unwrap();
+    assert_eq!(kept.lock().unwrap().codes, ["ABCD-1234"]);
+    // Taken away; an id is never more than one part of the path.
+    server.remove("cred_1").await.unwrap();
+    server.remove("../../etc").await.unwrap();
+    assert_eq!(kept.lock().unwrap().removed, ["cred_1", "etc"]);
+    assert_eq!(kept.lock().unwrap().unauthorised, 0);
 }
