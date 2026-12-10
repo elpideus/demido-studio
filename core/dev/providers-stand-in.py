@@ -53,7 +53,10 @@ GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"
 def asked_about(body):
     """The last thing the person said, shortened: what the stand-in answers about."""
     last = next((m.get("content", "") for m in reversed(body.get("messages", [])) if m.get("role") == "user"), "")
-    last = last if isinstance(last, str) else json.dumps(last)
+    # A message with pictures: its words (OpenAI's text parts, Anthropic's text blocks), not the pictures' bytes.
+    if isinstance(last, list):
+        words = [p.get("text", "") for p in last if isinstance(p, dict) and p.get("type") == "text"]
+        last = "\n".join(words) + f"\n(with {sum(1 for p in last if isinstance(p, dict) and p.get('type') in ('image', 'image_url'))} picture(s))"
     return last.strip().splitlines()[-1][:120] if last.strip() else "(nothing)"
 
 
@@ -170,6 +173,18 @@ def reply_for(body):
             at = said.lower().index(shower) + len(shower)
             address = said[at:].split("\\n")[0].split('"')[0].split(" ")[0].strip(" .?!")
             return json.dumps({"tool": "show_page", "args": {"url": address}})
+        # "run the script <javascript>": a script of the model's own on the page (DECISIONS Z22), once, before it gave.
+        runner = "run the script "
+        if runner in said.lower() and said.lower().rfind(runner) > max(said.rfind("The script gave"), said.rfind("the script failed")):
+            at = said.lower().rindex(runner) + len(runner)
+            try:
+                script = json.loads('"' + said[at:].split("\\n")[0].split('\\"')[0].rstrip("\\") + '"').strip()
+            except ValueError:
+                script = "document.title"
+            return json.dumps({"tool": "run_script", "args": {"script": script}})
+        # "look at the page log": what the page did (Z22), once, before it came back.
+        if "look at the page log" in said.lower() and said.lower().rfind("look at the page log") > max(said.rfind("Requests of this tab"), said.rfind("has made no request")):
+            return json.dumps({"tool": "page_log", "args": {}})
         # "open the page <address>": the browser (DECISIONS Z), once, before any page came back.
         opener = "open the page "
         if opener in said.lower() and "On the page, what can be pressed" not in said and "could not be opened" not in said:

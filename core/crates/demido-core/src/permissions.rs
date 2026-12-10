@@ -110,6 +110,9 @@ pub enum Address {
     /// Words the model wrote itself, to type into a page in Demido's browser (Z7): they can carry what it
     /// has read, as an address can.
     Typed,
+    /// A script the model wrote itself, to run on a page in Demido's browser (Z22): it can do anything the page's
+    /// own scripts can, as the person signed in there.
+    Script,
 }
 
 /// What surrounds a use of a tool, beyond the tool itself and the session's level.
@@ -173,7 +176,7 @@ pub fn asks(level: Level, reach: Reach, around: Around) -> bool {
         // A change can be undone, so it goes ahead: unless text from outside may be what asked for it.
         (Reach::Changes, Level::Balanced | Level::Smart) => around.after_the_internet,
         // Reading the internet only reads. An address the model wrote itself can carry text away.
-        (Reach::Network, Level::Balanced | Level::Smart) => matches!(around.address, Address::Written | Address::Typed),
+        (Reach::Network, Level::Balanced | Level::Smart) => matches!(around.address, Address::Written | Address::Typed | Address::Script),
         // Always, however well the program is held: the owner's decision. What holds it is said in the request.
         (Reach::Runs, Level::Balanced | Level::Smart) => true,
         (Reach::Schedules, Level::Balanced | Level::Smart) => true,
@@ -204,6 +207,7 @@ pub fn why(level: Level, reach: Reach, around: Around, no_sandbox_because: Optio
     match (level, reach) {
         (_, Reach::Network) if address == Address::Written => "The model wrote this address itself: it is not one you gave it, and not one a search or a page gave it. An address can carry text out of this computer, so look at the whole of it.".into(),
         (_, Reach::Network) if address == Address::Typed => "The model wrote these words itself, to type into a page: they are not yours. What is typed into a page can be sent anywhere, so look at all of it.".into(),
+        (_, Reach::Network) if address == Address::Script => "The model wrote this script itself, to run on the page: it can read all of the page, act there as you would where you are signed in, and send what it read anywhere the page can. Look at all of it.".into(),
         (Level::Cautious, _) => "This session is set to Cautious: it asks before every use of a tool that reaches outside Demido.".into(),
         (_, Reach::Runs) if !held.shut_in => {
             format!("There is no sandbox on this computer, so this command could reach whatever you can reach. {}", no_sandbox_because.unwrap_or_default()).trim_end().to_string()
@@ -300,6 +304,9 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         ),
         "press" => format!("Press number {} on the page in Demido's browser", args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
         "type_text" => format!("Type \"{}\" into number {} on the page in Demido's browser", text("text"), args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
+        // A script is shown whole: every character of it matters, as a command's.
+        "run_script" => format!("Run this script on the page in Demido's browser: {}", text("script")),
+        "page_log" => "Look at what the page in Demido's browser did: its requests, errors and console".into(),
         "read_output" => "Read more of what the last command printed".into(),
         // When, as Demido's own reading of it says (`when_read`), never the model's words alone.
         "make_schedule" => format!("Make a schedule: \"{}\", {}", short(text("what")), if text("when_read").is_empty() { text("when") } else { text("when_read") }),
@@ -440,6 +447,12 @@ mod tests {
         assert!(why(Balanced, Reach::Network, at(Address::Typed), None).starts_with("The model wrote these words itself, to type into a page"));
         let args = serde_json::json!({ "number": 2, "text": "grey heron" });
         assert_eq!(what("type_text", args.as_object().unwrap(), |_| false), "Type \"grey heron\" into number 2 on the page in Demido's browser");
+        // A script of the model's own (Z22): as its own typed words, each time, and shown whole.
+        assert_eq!([Cautious, Balanced, Smart, Autonomous].map(|l| asks(l, Reach::Network, at(Address::Script))), [true, true, true, false]);
+        assert_eq!(answers(Smart, Reach::Network, at(Address::Script)), Answers::TheModel);
+        assert!(why(Balanced, Reach::Network, at(Address::Script), None).starts_with("The model wrote this script itself"));
+        let args = serde_json::json!({ "script": "document.title" });
+        assert_eq!(what("run_script", args.as_object().unwrap(), |_| false), "Run this script on the page in Demido's browser: document.title");
     }
 
     #[test]

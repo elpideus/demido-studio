@@ -638,6 +638,7 @@ impl Chat {
             }
             let mut messages = before.to_vec();
             messages.extend(request_messages(request, steps, &End::Decide(&listed), words));
+            self.with_page_picture(session, steps, &mut messages, before.len());
             let reply = self.quietly(session, messages.clone(), Some(tools::shape(offered)), 200, stop).await?;
             // A decision cut off in a file's text is taken for what it plainly is.
             let first = tools::read(&reply, offered).or_else(|problem| tools::cut_off(&reply, offered).ok_or(problem));
@@ -695,6 +696,8 @@ impl Chat {
                         } else if tool == tools::SEND_MAIL {
                             let to = args.get("to").and_then(Value::as_str).unwrap_or_default();
                             format!("Write the text of the email to {to} now: only what the message says, with nothing before or after it.")
+                        } else if tool == tools::RUN_SCRIPT {
+                            "Write the script now: only JavaScript, as it runs on the page, with nothing before or after it. What its last expression gives is what you get back.".to_string()
                         } else {
                             format!("Write the whole of {path} now: only its text, as it goes in the file, with nothing before or after it.")
                         };
@@ -888,9 +891,17 @@ impl Chat {
                             let theirs = !words.is_empty() && so_far.person_wrote.split_whitespace().collect::<Vec<_>>().join(" ").contains(&words);
                             address = if theirs { Address::Given } else { Address::Typed };
                         }
+                        // A script of the model's own does anything a page's scripts can (Z22).
+                        if tool == tools::RUN_SCRIPT {
+                            address = Address::Script;
+                        }
                     }
                     // A message sent cannot be taken back: each one is asked for on its own.
-                    let once_only = matches!(address, Address::Written | Address::Typed) || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules) || theme_css || app_powers || window_asks;
+                    let once_only = matches!(address, Address::Written | Address::Typed | Address::Script)
+                        || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules)
+                        || theme_css
+                        || app_powers
+                        || window_asks;
                     let around = Around { held, address, after_the_internet };
                     let granted = self.granted(&session.id, &tool) && !once_only;
                     // Private holds nothing of the person's: moving to it needs no yes (Z20).
@@ -1330,18 +1341,26 @@ impl Chat {
                             None => Err("Demido's browser is not downloaded. The person can download it on the Browser screen".to_string()),
                             Some(browser) => {
                                 let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as u32;
-                                let seen = if tool == tools::OPEN_PAGE {
-                                    browser.open(&session.id, args.get("url").and_then(Value::as_str).unwrap_or_default(), request, stop).await
-                                } else if tool == tools::PRESS {
-                                    browser.press(&session.id, number, request, stop).await
+                                if tool == tools::PAGE_LOG {
+                                    // What the page did is the page's: text from outside, as its text is.
+                                    let words = args.get("words").and_then(Value::as_str).filter(|w| !w.trim().is_empty());
+                                    browser.page_log(&session.id, words).await.map(|told| tools::Done { gave: tools::clean(&self.hide(&told)), changed: None })
                                 } else {
-                                    browser.type_text(&session.id, number, &self.hide(args.get("text").and_then(Value::as_str).unwrap_or_default()), request, stop).await
-                                };
-                                seen.map(|seen| {
-                                    picture = seen.picture.clone();
-                                    page = Some(tools::PageSeen { address: seen.address.clone(), title: seen.title.clone() });
-                                    tools::Done { gave: tools::clean(&self.hide(&seen.gave)), changed: None }
-                                })
+                                    let seen = if tool == tools::OPEN_PAGE {
+                                        browser.open(&session.id, args.get("url").and_then(Value::as_str).unwrap_or_default(), request, stop).await
+                                    } else if tool == tools::PRESS {
+                                        browser.press(&session.id, number, request, stop).await
+                                    } else if tool == tools::RUN_SCRIPT {
+                                        browser.run_script(&session.id, tools::unfenced(args.get("script").and_then(Value::as_str).unwrap_or_default()), request, stop).await
+                                    } else {
+                                        browser.type_text(&session.id, number, &self.hide(args.get("text").and_then(Value::as_str).unwrap_or_default()), request, stop).await
+                                    };
+                                    seen.map(|seen| {
+                                        picture = seen.picture.clone();
+                                        page = Some(tools::PageSeen { address: seen.address.clone(), title: seen.title.clone() });
+                                        tools::Done { gave: tools::clean(&self.hide(&seen.gave)), changed: None }
+                                    })
+                                }
                             }
                         }
                     } else {

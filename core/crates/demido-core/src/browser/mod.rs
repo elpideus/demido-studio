@@ -25,9 +25,11 @@
 
 pub mod cdp;
 pub mod copy;
+pub mod journal;
 pub mod live;
 pub mod profiles;
 pub mod proxy;
+pub mod turns;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -44,6 +46,8 @@ use utoipa::ToSchema;
 use crate::events::EventLog;
 use crate::web::{Web, guard};
 
+pub use journal::Download;
+
 /// The script that numbers what can be pressed or filled, and gives back the page's HTML.
 const LOOK: &str = include_str!("look.js");
 /// A page left alone this long is closed, and the browser with the last one.
@@ -52,6 +56,30 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 const LOADING_TAKES_AT_MOST: Duration = Duration::from_secs(20);
 /// The pictures kept for each session.
 const PICTURES_KEPT: usize = 50;
+/// How long a model's script may run before it is given up on.
+const A_SCRIPT_TAKES_AT_MOST: Duration = Duration::from_secs(15);
+/// What a model is given of what its script gave back, at most.
+const SCRIPT_GIVES_AT_MOST: usize = 4000;
+/// The largest file the person may give a page.
+pub const UPLOAD_AT_MOST: usize = 512 * 1024 * 1024;
+/// A browser's zoom levels, as Chrome's go.
+const ZOOMS: [f64; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+/// How an object a model's script gave is written out, in the page: as JSON, a part of the page as its HTML.
+const WRITTEN: &str = r#"function () {
+  const part = (v) => (v.outerHTML || v.textContent || String(v)).slice(0, 2000);
+  try {
+    if (this instanceof Node) return part(this);
+    const seen = new WeakSet();
+    const s = JSON.stringify(this, (k, v) => {
+      if (v instanceof Node) return part(v);
+      if (typeof v === 'object' && v !== null) { if (seen.has(v)) return '(seen above)'; seen.add(v); }
+      return v;
+    });
+    return s === undefined ? String(this) : s;
+  } catch (e) { return String(this); }
+}"#;
+/// What a model is told when its session has no page open.
+const NO_PAGE: &str = "no page is open in this session: open one first";
 /// The name a page that is only read (`read_page`'s fallback) is kept under: no session's.
 const ONLY_READING: &str = "(reading)";
 /// The person's own tabs are a place too: `person:` and the profile they are in (DECISIONS Z21).
@@ -59,6 +87,16 @@ pub const PERSON: &str = "person:";
 /// The size of the page as a person's window would be.
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 800;
+/// The name of Demido's own world on each page, apart from the page's scripts: what it reads and keeps there, no
+/// script of the page's can see.
+const WORLD: &str = "demido";
+
+/// How a tab's page is laid out and drawn: at the size it is shown, drawn larger or smaller as a browser's zoom
+/// does (Z23): laid out as on a screen that much smaller, each of its pixels drawn that much larger.
+fn metrics(size: (u32, u32), zoom: f64) -> Value {
+    let zoom = zoom.clamp(0.25, 5.0);
+    json!({ "width": (f64::from(size.0) / zoom).round() as u32, "height": (f64::from(size.1) / zoom).round() as u32, "deviceScaleFactor": zoom, "mobile": false })
+}
 
 /// One thing on a page that can be pressed or filled, as the model is shown it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -140,6 +178,8 @@ struct Place {
     used: Instant,
     /// The size its pages are laid out at: the window's view of them, or a person's window's.
     size: (u32, u32),
+    /// How large its pages are drawn, as a browser's zoom: 1 is as the site made them (Z23).
+    zoom: f64,
 }
 
 impl Place {
@@ -262,6 +302,8 @@ struct Running {
     proxy: proxy::Proxy,
     agent: Ordinary,
     places: HashMap<String, Place>,
+    /// What its tabs do, heard as it happens, and whose each is (Z22, Z23).
+    record: Arc<journal::Record>,
 }
 
 /// A tab, as the window lists it.
@@ -298,6 +340,13 @@ pub struct Browser {
     /// A program to run in place of the downloaded copy: a test's, or a development build's
     /// (`DEMIDO_DEV_BROWSER`).
     program: Option<PathBuf>,
+    /// What pages downloaded (Z23), kept until the person saves or forgets each, or Demido restarts; and where.
+    downloads: Arc<std::sync::Mutex<Vec<Download>>>,
+    downloads_dir: PathBuf,
+    /// The files the person gave pages to upload, for as long as the tab that has them is open.
+    uploads_dir: PathBuf,
+    /// Who has each place's browser now: the model, or the person (Z23).
+    turns: turns::Turns,
 }
 
 fn stopped(stop: &AtomicBool) -> Result<(), String> {
@@ -355,6 +404,11 @@ impl Browser {
         if let Ok(path) = std::env::var("DEMIDO_DEV_BROWSER") {
             program = Some(PathBuf::from(path));
         }
+        // What was downloaded or given to upload before Demido last stopped is not kept.
+        let (downloads_dir, uploads_dir) = (home.join("browser-downloads"), home.join("browser-uploads"));
+        for dir in [&downloads_dir, &uploads_dir] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         Self {
             copy: copy::Copy::new(home, events.clone()),
             web,
@@ -365,6 +419,10 @@ impl Browser {
             settings: None,
             stand_ins: Vec::new(),
             program,
+            downloads: Arc::default(),
+            downloads_dir,
+            uploads_dir,
+            turns: turns::Turns::default(),
         }
     }
 
@@ -516,17 +574,39 @@ impl Browser {
                 }
             }
         }
-        *running = Some(Running { cdp, proxy, agent, places: HashMap::new() });
+        // What its tabs do, heard from now on; and what they download, into Demido's own folder (Z22, Z23).
+        let record = Arc::new(journal::Record::default());
+        tokio::spawn(journal::hear(cdp.listen(), record.clone(), self.downloads.clone(), self.events.clone(), Arc::downgrade(&cdp)));
+        self.download_into(&cdp, None).await;
+        *running = Some(Running { cdp, proxy, agent, places: HashMap::new(), record });
         Ok(())
     }
 
-    /// A tab of the browser's own, attached and set up as Demido's: its name, its size.
-    async fn set_up(cdp: &cdp::Cdp, agent: &Ordinary, target: &str, size: (u32, u32)) -> Result<Tab, String> {
+    /// Where a browser context's downloads go (Private's each has its own; `None`: the profile's own).
+    async fn download_into(&self, cdp: &cdp::Cdp, context: Option<&str>) {
+        let _ = std::fs::create_dir_all(&self.downloads_dir);
+        let mut asked = json!({ "behavior": "allowAndName", "downloadPath": self.downloads_dir.to_string_lossy(), "eventsEnabled": true });
+        if let Some(c) = context {
+            asked["browserContextId"] = json!(c);
+        }
+        let _ = cdp.call("Browser.setDownloadBehavior", asked, None).await;
+    }
+
+    /// A tab of the browser's own, attached and set up as Demido's: its name, its size, whose it is, and what it does
+    /// heard (only what a page cannot notice: Z22).
+    async fn set_up(r: &Running, owner: &str, target: &str, size: (u32, u32), zoom: f64) -> Result<Tab, String> {
+        let cdp = &r.cdp;
         let attached = cdp.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true }), None).await?;
         let page = attached.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
+        r.record.belongs(&[target, &page], owner);
         cdp.call("Page.enable", json!({}), Some(&page)).await?;
-        cdp.call("Emulation.setUserAgentOverride", agent.override_params(), Some(&page)).await?;
-        cdp.call("Emulation.setDeviceMetricsOverride", json!({ "width": size.0, "height": size.1, "deviceScaleFactor": 1, "mobile": false }), Some(&page)).await?;
+        cdp.call("Emulation.setUserAgentOverride", r.agent.override_params(), Some(&page)).await?;
+        cdp.call("Emulation.setDeviceMetricsOverride", metrics(size, zoom), Some(&page)).await?;
+        let _ = cdp.call("Network.enable", json!({}), Some(&page)).await;
+        let _ = cdp.call("Log.enable", json!({}), Some(&page)).await;
+        // A page's file chooser is held for Demido: only the person chooses files (Z23).
+        let _ = cdp.call("Page.setInterceptFileChooserDialog", json!({ "enabled": true }), Some(&page)).await;
+        let _ = cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": journal::WATCH, "worldName": WORLD, "runImmediately": true }), Some(&page)).await;
         Ok(Tab { target: target.to_string(), session: page, items: Vec::new(), address: String::new(), title: String::new(), picture: None })
     }
 
@@ -548,15 +628,16 @@ impl Browser {
 
     /// A new tab in a place, in front, at an address or empty.
     async fn new_tab(r: &mut Running, owner: &str, url: &str) -> Result<(), String> {
-        let (cdp, agent) = (r.cdp.clone(), r.agent.clone());
-        let place = r.places.get_mut(owner).ok_or("no place")?;
+        let place = r.places.get(owner).ok_or("no place")?;
+        let (size, zoom) = (place.size, place.zoom);
         let mut asked = json!({ "url": url });
         if let Some(context) = &place.context {
             asked["browserContextId"] = json!(context);
         }
-        let target = cdp.call("Target.createTarget", asked, None).await?;
+        let target = r.cdp.call("Target.createTarget", asked, None).await?;
         let target = target.get("targetId").and_then(Value::as_str).unwrap_or_default().to_string();
-        let mut tab = Self::set_up(&cdp, &agent, &target, place.size).await?;
+        let mut tab = Self::set_up(r, owner, &target, size, zoom).await?;
+        let place = r.places.get_mut(owner).ok_or("no place")?;
         // Known from the start: its title comes when the page says it.
         if url != "about:blank" {
             tab.address = url.to_string();
@@ -574,11 +655,13 @@ impl Browser {
         if !r.places.contains_key(owner) {
             let context = if key == profiles::PRIVATE {
                 let made = r.cdp.call("Target.createBrowserContext", json!({ "disposeOnDetach": true }), None).await?;
-                Some(made.get("browserContextId").and_then(Value::as_str).unwrap_or_default().to_string())
+                let context = made.get("browserContextId").and_then(Value::as_str).unwrap_or_default().to_string();
+                self.download_into(&r.cdp, Some(&context)).await;
+                Some(context)
             } else {
                 None
             };
-            r.places.insert(owner.to_string(), Place { context, tabs: Vec::new(), active: 0, used: Instant::now(), size: (WIDTH, HEIGHT) });
+            r.places.insert(owner.to_string(), Place { context, tabs: Vec::new(), active: 0, used: Instant::now(), size: (WIDTH, HEIGHT), zoom: 1.0 });
             if is_person(owner) {
                 for address in self.kept_tabs(owner) {
                     if let Ok(url) = self.person_may_go(&address) {
@@ -647,7 +730,7 @@ impl Browser {
     async fn in_our_world(cdp: &cdp::Cdp, page: &str, script: &str) -> Result<Value, String> {
         let frames = cdp.call("Page.getFrameTree", json!({}), Some(page)).await?;
         let frame = frames.pointer("/frameTree/frame/id").and_then(Value::as_str).unwrap_or_default();
-        let world = cdp.call("Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": "demido" }), Some(page)).await?;
+        let world = cdp.call("Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": WORLD }), Some(page)).await?;
         let context = world.get("executionContextId").cloned().unwrap_or(Value::Null);
         let got = cdp.call("Runtime.evaluate", json!({ "expression": script, "contextId": context, "returnByValue": true, "awaitPromise": true }), Some(page)).await?;
         if let Some(e) = got.get("exceptionDetails") {
@@ -708,6 +791,8 @@ impl Browser {
         if !self.web.allowed(&url, stop).await {
             return Err("the site asks programs not to read this page (its robots.txt), so it was not opened".into());
         }
+        // The model's turn on the page (Z23); a page only read is nobody's.
+        let _acting = if session == ONLY_READING { None } else { Some(self.turns.take(session, "open_page", stop).await?) };
         let key = self.profile_of(session);
         let mut all = self.running.lock().await;
         let running = all.entry(key.clone()).or_default();
@@ -769,6 +854,7 @@ impl Browser {
 
     /// Presses the numbered thing on the session's page, as a person's click would, and reads the page after.
     pub async fn press(&self, session: &str, n: u32, about: &str, stop: &AtomicBool) -> Result<Seen, String> {
+        let _acting = self.turns.take(session, "press", stop).await?;
         let key = self.profile_of(session);
         let mut all = self.running.lock().await;
         let running = all.entry(key).or_default();
@@ -789,9 +875,11 @@ impl Browser {
         for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
             cdp.call("Input.dispatchMouseEvent", json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 }), Some(&page)).await?;
         }
+        let downloads_before = self.downloads(Some(session)).len();
         Self::settle(&cdp, &page, stop).await?;
-        let seen = self.look(running, session, about, true).await?;
+        let mut seen = self.look(running, session, about, true).await?;
         let _ = self.events.append("browser.pressed", Some(session), json!({ "n": n, "kind": item.kind, "address": seen.address }));
+        seen.gave = self.what_came(running.as_ref(), session, &page, downloads_before, seen.gave);
         self.tabs_changed();
         Ok(seen)
     }
@@ -800,6 +888,7 @@ impl Browser {
     /// after. The one text field of a form is sent, as Enter would send it. A choice is set to the choice
     /// whose words are given. Never a password field.
     pub async fn type_text(&self, session: &str, n: u32, text: &str, about: &str, stop: &AtomicBool) -> Result<Seen, String> {
+        let _acting = self.turns.take(session, "type_text", stop).await?;
         let key = self.profile_of(session);
         let mut all = self.running.lock().await;
         let running = all.entry(key).or_default();
@@ -861,6 +950,248 @@ impl Browser {
         let seen = self.open(ONLY_READING, address, about, stop).await;
         self.close(ONLY_READING).await;
         seen.map(|s| Seen { picture: None, ..s })
+    }
+
+    /// Runs a script of the model's own on the session's page, in the page's own world as its scripts run (Z22):
+    /// what its last expression gives (or what it returns) comes back, with the page's list as it is after.
+    pub async fn run_script(&self, session: &str, script: &str, about: &str, stop: &AtomicBool) -> Result<Seen, String> {
+        let _acting = self.turns.take(session, "run_script", stop).await?;
+        let key = self.profile_of(session);
+        let mut all = self.running.lock().await;
+        let running = all.entry(key).or_default();
+        let r = running.as_mut().ok_or(NO_PAGE)?;
+        let place = r.places.get_mut(session).ok_or(NO_PAGE)?;
+        place.used = Instant::now();
+        let tab = place.front().ok_or(NO_PAGE)?;
+        let (cdp, page) = (r.cdp.clone(), tab.session.clone());
+        let downloads_before = self.downloads(Some(session)).len();
+        let gave = Self::evaluate(&cdp, &page, script).await?;
+        // What the script set going (a page it opened, a form it sent) has a moment to happen.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Self::settle(&cdp, &page, stop).await?;
+        let seen = self.look(running, session, about, true).await?;
+        let items = running.as_mut().and_then(|r| r.places.get_mut(session)).and_then(Place::front).map(|t| listed(&t.items)).unwrap_or_default();
+        let _ = self.events.append("browser.script", Some(session), json!({ "characters": script.chars().count(), "address": seen.address }));
+        let told = self.what_came(running.as_ref(), session, &page, downloads_before, format!("The script gave: {gave}\n\nThe page is now \"{}\", at {}.\n{items}", seen.title, seen.address));
+        self.tabs_changed();
+        Ok(Seen { gave: told, ..seen })
+    }
+
+    /// What a model's use of the page set going that only the person can finish, or that came of it besides the page
+    /// (Z23), put before what the model is given: a file the page asks for, and what it downloaded.
+    fn what_came(&self, running: Option<&Running>, session: &str, page: &str, downloads_before: usize, gave: String) -> String {
+        let mut gave = gave;
+        let came: Vec<String> = self.downloads(Some(session)).into_iter().rev().skip(downloads_before).map(|d| format!("\"{}\"", d.name)).collect();
+        if !came.is_empty() {
+            gave = format!("It downloaded {}: the person can save it from this session's browser; you are not given it.\n\n{gave}", came.join(", "));
+        }
+        if running.is_some_and(|r| r.record.with(page, |j| j.chooser.is_some())) {
+            gave = format!(
+                "The page asks for a file to upload. Only the person can choose one: tell them, and they choose it in this session's browser beside the conversation (show_page opens it for them if it is not open).\n\n{gave}"
+            );
+        }
+        gave
+    }
+
+    /// A script, run in the page's own world: what its last expression gives, as text (an object as JSON, a part of
+    /// the page as its HTML). It runs in a block of its own, so that what it declares is not left behind for the
+    /// next; one that returns or waits (`await`) at the top runs as the body of an async function instead.
+    async fn evaluate(cdp: &cdp::Cdp, page: &str, script: &str) -> Result<String, String> {
+        let run = |expression: String| async move {
+            let asked = json!({ "expression": expression, "awaitPromise": true, "userGesture": true, "timeout": 10_000, "objectGroup": WORLD });
+            tokio::time::timeout(A_SCRIPT_TAKES_AT_MOST, cdp.call("Runtime.evaluate", asked, Some(page)))
+                .await
+                .map_err(|_| format!("the script ran longer than {} seconds and was given up on", A_SCRIPT_TAKES_AT_MOST.as_secs()))?
+        };
+        let failed = |got: &Value| {
+            got.get("exceptionDetails").map(|e| e.pointer("/exception/description").and_then(Value::as_str).or_else(|| e.get("text").and_then(Value::as_str)).unwrap_or("it failed").to_string())
+        };
+        let mut got = run(format!("{{\n{script}\n}}")).await?;
+        if failed(&got).is_some_and(|why| why.contains("Illegal return") || why.contains("await is only valid")) {
+            got = run(format!("(async () => {{\n{script}\n}})()")).await?;
+        }
+        if let Some(why) = failed(&got) {
+            let _ = cdp.call("Runtime.releaseObjectGroup", json!({ "objectGroup": WORLD }), Some(page)).await;
+            return Err(format!("the script failed: {}", why.lines().take(6).collect::<Vec<_>>().join("\n")));
+        }
+        let result = &got["result"];
+        let text = match (result.get("objectId").and_then(Value::as_str), result.get("value")) {
+            // An object is written out where it is, in the page.
+            (Some(id), _) => {
+                let written = cdp
+                    .call("Runtime.callFunctionOn", json!({ "objectId": id, "functionDeclaration": WRITTEN, "returnByValue": true }), Some(page))
+                    .await
+                    .ok()
+                    .and_then(|w| w.pointer("/result/value").and_then(Value::as_str).map(str::to_string));
+                written.unwrap_or_else(|| result.get("description").and_then(Value::as_str).unwrap_or("an object").to_string())
+            }
+            (None, Some(Value::String(s))) => s.clone(),
+            (None, Some(v)) => v.to_string(),
+            (None, None) if result.get("type").and_then(Value::as_str) == Some("undefined") => {
+                "nothing (undefined): end the script with the value you want back (return it, in a script that uses await)".into()
+            }
+            (None, None) => result.get("unserializableValue").or_else(|| result.get("description")).and_then(Value::as_str).unwrap_or("a value that cannot be written out").to_string(),
+        };
+        let _ = cdp.call("Runtime.releaseObjectGroup", json!({ "objectGroup": WORLD }), Some(page)).await;
+        let count = text.chars().count();
+        Ok(if count > SCRIPT_GIVES_AT_MOST { format!("{}… ({count} characters in all)", text.chars().take(SCRIPT_GIVES_AT_MOST).collect::<String>()) } else { text })
+    }
+
+    /// What the session's tab did (Z22): its requests, what the browser logged of it, and its console and the errors
+    /// its scripts threw, heard from the first time a model asks in that tab (with what they said before it). `words`:
+    /// only what holds them.
+    pub async fn page_log(&self, session: &str, words: Option<&str>) -> Result<String, String> {
+        let key = self.profile_of(session);
+        let (cdp, page, record) = {
+            let mut all = self.running.lock().await;
+            let r = all.get_mut(&key).and_then(|r| r.as_mut()).ok_or(NO_PAGE)?;
+            let record = r.record.clone();
+            let place = r.places.get_mut(session).ok_or(NO_PAGE)?;
+            place.used = Instant::now();
+            let tab = place.front().ok_or(NO_PAGE)?;
+            (r.cdp.clone(), tab.session.clone(), record)
+        };
+        let first = record.with(&page, |j| !std::mem::replace(&mut j.console, true));
+        if first {
+            let _ = cdp.call("Runtime.enable", json!({}), Some(&page)).await;
+            // What the console kept before is said again as it is turned on.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        let mut told = record.told(&page, words);
+        if first {
+            told.push_str("\n\nIts console was turned on now, for this tab: what it said before is above, and what comes next will be in the next page_log. (It is turned on only when asked: some sites' scripts can tell when it is.)");
+        }
+        Ok(told)
+    }
+
+    /// Where the files the person gives an owner's pages are kept.
+    fn uploads_of(&self, owner: &str) -> PathBuf {
+        self.uploads_dir.join(owner.replace([':', '/', '\\', '.'], "-"))
+    }
+
+    /// Keeps a file the person gives a page, until its tab closes: its id, to give it with.
+    pub fn keep_upload(&self, owner: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
+        let name: String = std::path::Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("file").chars().filter(|c| !c.is_control()).collect();
+        let name = if name.trim().is_empty() || name.starts_with('.') { format!("file{name}") } else { name };
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let dir = self.uploads_of(owner).join(&id);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(&name), bytes).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    /// Gives the page in front files the person chose (Z23): to the file field the page asked with, or dropped on
+    /// the page at a point, as a person's drag would.
+    pub async fn give_files(&self, owner: &str, ids: &[String], at: Option<(f64, f64)>) -> Result<(), String> {
+        let files: Vec<String> = ids
+            .iter()
+            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()))
+            .filter_map(|id| std::fs::read_dir(self.uploads_of(owner).join(id)).ok()?.flatten().next().map(|e| e.path().to_string_lossy().into_owned()))
+            .collect();
+        if files.is_empty() {
+            return Err("those files are no longer kept: choose them again".into());
+        }
+        let key = self.profile_of(owner);
+        let (cdp, page, record) = {
+            let mut all = self.running.lock().await;
+            let r = all.get_mut(&key).and_then(|r| r.as_mut()).ok_or("the browser has stopped")?;
+            let record = r.record.clone();
+            let tab = r.places.get_mut(owner).and_then(Place::front).ok_or("the tab is closed")?;
+            (r.cdp.clone(), tab.session.clone(), record)
+        };
+        match at {
+            Some((x, y)) => {
+                let data = json!({ "items": [], "files": files, "dragOperationsMask": 1 });
+                for kind in ["dragEnter", "dragOver", "drop"] {
+                    cdp.call("Input.dispatchDragEvent", json!({ "type": kind, "x": x, "y": y, "data": data }), Some(&page)).await?;
+                }
+            }
+            None => {
+                let (mode, node) = record.with(&page, |j| j.chooser.take()).ok_or("the page is not asking for a file now")?;
+                let files = if mode == "selectSingle" { files.into_iter().take(1).collect() } else { files };
+                cdp.call("DOM.setFileInputFiles", json!({ "files": files, "backendNodeId": node }), Some(&page)).await?;
+            }
+        }
+        let _ = self.events.append("browser.files_given", Some(owner), json!({ "count": ids.len(), "dropped": at.is_some() }));
+        Ok(())
+    }
+
+    /// Whether the page in front of a place is asking for a file, and for one or several.
+    pub async fn asks_for_files(&self, owner: &str) -> Option<String> {
+        let key = self.profile_of(owner);
+        let mut all = self.running.lock().await;
+        let r = all.get_mut(&key)?.as_mut()?;
+        let record = r.record.clone();
+        let page = r.places.get_mut(owner)?.front()?.session.clone();
+        record.with(&page, |j| j.chooser.as_ref().map(|(mode, _)| mode.clone()))
+    }
+
+    /// The person chose no file for what the page asked.
+    pub async fn no_files(&self, owner: &str) {
+        let key = self.profile_of(owner);
+        let mut all = self.running.lock().await;
+        let Some(r) = all.get_mut(&key).and_then(|r| r.as_mut()) else { return };
+        let record = r.record.clone();
+        if let Some(page) = r.places.get_mut(owner).and_then(Place::front).map(|t| t.session.clone()) {
+            record.with(&page, |j| j.chooser = None);
+        }
+    }
+
+    /// What pages downloaded, newest first: an owner's, or every one.
+    pub fn downloads(&self, owner: Option<&str>) -> Vec<Download> {
+        let all = self.downloads.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<Download> = all.iter().filter(|d| owner.is_none_or(|o| d.owner == o)).cloned().collect();
+        out.reverse();
+        out
+    }
+
+    /// A download that finished, and its file.
+    pub fn download(&self, id: &str) -> Option<(Download, PathBuf)> {
+        let d = self.downloads.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|d| d.id == id && d.state == "done").cloned()?;
+        let file = journal::download_file(&self.downloads_dir, id)?;
+        file.is_file().then_some((d, file))
+    }
+
+    /// Forgets a download, and deletes its file; one still coming is stopped first.
+    pub async fn forget_download(&self, id: &str) -> bool {
+        let Some(d) = self.downloads.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|d| d.id == id).cloned() else { return false };
+        if d.state == "downloading" {
+            for r in self.running.lock().await.values().flatten() {
+                let _ = r.cdp.call("Browser.cancelDownload", json!({ "guid": id }), None).await;
+            }
+        }
+        self.downloads.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x.id != id);
+        if let Some(file) = journal::download_file(&self.downloads_dir, id) {
+            let _ = std::fs::remove_file(file);
+        }
+        true
+    }
+
+    /// A place's pages drawn one step larger (`1`), smaller (`-1`), or as the site made them (`0`), as a browser's
+    /// zoom goes (Z23). The zoom it is at now.
+    pub async fn zoom(&self, owner: &str, by: i32) -> f64 {
+        let key = self.profile_of(owner);
+        let mut all = self.running.lock().await;
+        let Some(r) = all.get_mut(&key).and_then(|r| r.as_mut()) else { return 1.0 };
+        let cdp = r.cdp.clone();
+        let Some(place) = r.places.get_mut(owner) else { return 1.0 };
+        let now = ZOOMS.iter().position(|z| (z - place.zoom).abs() < 0.01).unwrap_or(7) as i32;
+        place.zoom = if by == 0 { 1.0 } else { ZOOMS[(now + by.signum()).clamp(0, ZOOMS.len() as i32 - 1) as usize] };
+        for t in &place.tabs {
+            let _ = cdp.call("Emulation.setDeviceMetricsOverride", metrics(place.size, place.zoom), Some(&t.session)).await;
+        }
+        place.zoom
+    }
+
+    /// How large a place's pages are drawn now.
+    pub async fn zoom_of(&self, owner: &str) -> f64 {
+        let key = self.profile_of(owner);
+        self.running.lock().await.get(&key).and_then(|r| r.as_ref()).and_then(|r| r.places.get(owner)).map_or(1.0, |p| p.zoom)
+    }
+
+    /// Who has a place's browser now (Z23).
+    pub fn turns(&self) -> &turns::Turns {
+        &self.turns
     }
 
     // ───────── what the person does, from the window (live) ─────────
@@ -979,7 +1310,8 @@ impl Browser {
             let Some(r) = all.get_mut(&key).and_then(|r| r.as_mut()) else { return };
             let Some(place) = r.places.get_mut(owner) else { return };
             let Some(at) = place.tabs.iter().position(|t| t.target == target) else { return };
-            place.tabs.remove(at);
+            let gone = place.tabs.remove(at);
+            r.record.forget(&gone.session, &gone.target);
             if place.active >= at && place.active > 0 {
                 place.active -= 1;
             }
@@ -1001,12 +1333,13 @@ impl Browser {
         let key = self.profile_of(owner);
         let mut all = self.running.lock().await;
         let r = all.get_mut(&key).and_then(|r| r.as_mut()).ok_or("the browser has stopped")?;
-        let (cdp, agent) = (r.cdp.clone(), r.agent.clone());
-        let place = r.places.get_mut(owner).ok_or("no place")?;
+        let place = r.places.get(owner).ok_or("no place")?;
         if place.tabs.iter().any(|t| t.target == target) {
             return Ok(());
         }
-        let tab = Self::set_up(&cdp, &agent, target, place.size).await?;
+        let (size, zoom) = (place.size, place.zoom);
+        let tab = Self::set_up(r, owner, target, size, zoom).await?;
+        let place = r.places.get_mut(owner).ok_or("no place")?;
         place.tabs.push(tab);
         place.active = place.tabs.len() - 1;
         self.tabs_changed();
@@ -1038,7 +1371,7 @@ impl Browser {
         if let Some(place) = r.places.get_mut(owner) {
             place.size = size;
             for t in &place.tabs {
-                let _ = cdp.call("Emulation.setDeviceMetricsOverride", json!({ "width": size.0, "height": size.1, "deviceScaleFactor": 1, "mobile": false }), Some(&t.session)).await;
+                let _ = cdp.call("Emulation.setDeviceMetricsOverride", metrics(size, place.zoom), Some(&t.session)).await;
             }
         }
     }
@@ -1071,12 +1404,15 @@ impl Browser {
         let key = self.profile_of(owner);
         let mut all = self.running.lock().await;
         Self::close_in(all.get_mut(&key).and_then(|r| r.as_mut()), owner).await;
+        let _ = std::fs::remove_dir_all(self.uploads_of(owner));
+        self.turns.forget(owner);
         self.tabs_changed();
     }
 
     async fn close_in(r: Option<&mut Running>, owner: &str) {
         let Some(r) = r else { return };
         let Some(place) = r.places.remove(owner) else { return };
+        r.record.forget_owner(owner, &place.tabs.iter().map(|t| t.session.clone()).collect::<Vec<_>>());
         match &place.context {
             Some(context) => {
                 let _ = r.cdp.call("Target.disposeBrowserContext", json!({ "browserContextId": context }), None).await;

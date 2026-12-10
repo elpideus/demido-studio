@@ -144,6 +144,23 @@ export function Menu({ trigger, items, align = 'start', side = 'bottom' }: { tri
 
 /** What a right click on `children` offers: a menu at the pointer, with the same entries and look as `Menu`.
     With no entries, the right click does what it would do anyway. */
+/** A menu opened by code at a point on the screen, as a right-click's: closed by choosing, Escape or a press elsewhere. */
+export function MenuAt({ at, items, onClose }: { at: { x: number; y: number } | null; items: MenuEntry[]; onClose: () => void }) {
+  const layer = useLayer()
+  const anchor = at ? { getBoundingClientRect: () => DOMRect.fromRect({ x: at.x, y: at.y, width: 0, height: 0 }) } : undefined
+  return (
+    <BaseMenu.Root open={Boolean(at) && items.length > 0} onOpenChange={(open) => { if (!open) onClose() }}>
+      <BaseMenu.Portal container={layer}>
+        <BaseMenu.Positioner anchor={anchor} align="start" side="bottom" sideOffset={2} className="app-layer">
+          <BaseMenu.Popup className="d-menu app-pop">
+            <MenuItems items={items} />
+          </BaseMenu.Popup>
+        </BaseMenu.Positioner>
+      </BaseMenu.Portal>
+    </BaseMenu.Root>
+  )
+}
+
 export function ContextMenu({ items, children }: { items: MenuEntry[] | null | undefined; children: React.ReactElement }) {
   const layer = useLayer()
   if (!items || items.length === 0) return children

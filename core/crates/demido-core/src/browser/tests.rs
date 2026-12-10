@@ -428,3 +428,153 @@ async fn sign_ins_are_kept_between_restarts_and_every_group_of_tabs_is_listed() 
     assert!(who(&browser, at, "s1").await.contains("Nobody is signed in"));
     browser.end().await;
 }
+
+/// A page with something for each of the person's hands and the model's new tools (Z22, Z23).
+const HANDS: &str = r#"<!doctype html><html><head><title>Hands</title></head><body style="margin:0">
+<p id="words" style="position:absolute;left:20px;top:10px;margin:0">Grey herons nest in reeds. Herons wade. The heron waits.</p>
+<input type="file" id="file" multiple style="position:absolute;left:20px;top:100px;width:200px;height:30px">
+<div id="drop" style="position:absolute;left:20px;top:200px;width:200px;height:100px">Drop here</div>
+<button id="tap" style="position:absolute;left:20px;top:350px;width:120px;height:40px" onclick="this.textContent = 'tapped'">Tap me</button>
+<div id="own" style="position:absolute;left:300px;top:350px;width:120px;height:40px">Own menu</div>
+<a id="link" href="/second" style="position:absolute;left:300px;top:100px;font-size:20px">The second page</a>
+<input id="ime" style="position:absolute;left:300px;top:200px">
+<a id="get" href="/herons.txt" style="position:absolute;left:300px;top:450px">Get the file</a>
+<script>
+  console.log('the page started', 42);
+  const drop = document.getElementById('drop');
+  drop.addEventListener('dragover', (e) => e.preventDefault());
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.textContent = 'dropped ' + [...e.dataTransfer.files].map((f) => f.name).join(','); });
+  document.getElementById('own').addEventListener('contextmenu', (e) => e.preventDefault());
+  fetch('/api/missing').catch(() => {});
+  setTimeout(() => { throw new Error('a broken script'); }, 10);
+</script></body></html>"#;
+
+#[tokio::test]
+async fn a_model_runs_its_script_and_reads_the_log_and_the_person_gives_files_copies_finds_and_zooms() {
+    let Some(program) = shell() else {
+        eprintln!("Skipped: DEMIDO_TRY_BROWSER does not name a headless shell.");
+        return;
+    };
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = door.local_addr().unwrap();
+    tokio::spawn(async move {
+        let app = Router::new()
+            .route("/hands", axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], HANDS) }))
+            .route("/second", axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], "<title>Second</title><p>The second page.</p>") }))
+            .route("/herons.txt", axum::routing::get(|| async { ([(header::CONTENT_TYPE, "text/plain"), (header::CONTENT_DISPOSITION, "attachment; filename=\"herons.txt\"")], "Grey herons wade.") }))
+            .fallback(|| async { StatusCode::NOT_FOUND });
+        axum::serve(door, app).await.unwrap()
+    });
+    let home = crate::testing::TempDir::new("demido-browser-hands");
+    let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
+    let stand_ins = vec![at.to_string()];
+    let web = Arc::new(Web::with(None, crate::web::Sources::default(), stand_ins.clone()));
+    let browser = Browser::new(&home, web, events).for_a_test(program, stand_ins);
+    browser.open("s1", &format!("http://{at}/hands"), "", &GO_ON).await.unwrap();
+
+    // The model's own script: its last expression, or what it returns; an object as JSON; a failure in words.
+    let ran = browser.run_script("s1", "document.getElementById('words').textContent.split(' ').length", "", &GO_ON).await.unwrap();
+    assert!(ran.gave.starts_with("The script gave: 10\n"), "{}", ran.gave);
+    assert!(ran.gave.contains("\"The second page\""), "the page's list after it: {}", ran.gave);
+    let ran = browser.run_script("s1", "const n = 2 + 3;\nreturn n * 2;", "", &GO_ON).await.unwrap();
+    assert!(ran.gave.starts_with("The script gave: 10\n"), "{}", ran.gave);
+    let ran = browser.run_script("s1", "({ a: 1, b: [2] })", "", &GO_ON).await.unwrap();
+    assert!(ran.gave.starts_with("The script gave: {\"a\":1,\"b\":[2]}"), "{}", ran.gave);
+    let failed = browser.run_script("s1", "nothing.here", "", &GO_ON).await.unwrap_err();
+    assert!(failed.contains("the script failed") && failed.contains("ReferenceError"), "{failed}");
+
+    // What the page did: its requests, the error its script met; the console from when it was first asked for.
+    let log = browser.page_log("s1", None).await.unwrap();
+    assert!(log.contains("GET 404 Fetch") && log.contains("/api/missing"), "{log}");
+    assert!(log.contains("thrown: Error: a broken script") && log.contains("console.log: the page started 42"), "what it said before it was heard: {log}");
+    assert!(log.contains("browser, network error: Failed to load resource") && log.contains("Its console was turned on now"), "{log}");
+    browser.run_script("s1", "console.log('from the script', 7); 1", "", &GO_ON).await.unwrap();
+    let log = browser.page_log("s1", Some("script")).await.unwrap();
+    assert!(log.contains("console.log: from the script 7") && !log.contains("turned on now") && !log.contains("the page started"), "{log}");
+
+    let (cdp, page, _) = browser.front("s1").await.unwrap();
+    let click = |x: f64, y: f64, button: &'static str| {
+        let (cdp, page) = (cdp.clone(), page.clone());
+        async move {
+            for kind in ["mousePressed", "mouseReleased"] {
+                cdp.call("Input.dispatchMouseEvent", json!({ "type": kind, "x": x, "y": y, "button": button, "clickCount": 1 }), Some(&page)).await.unwrap();
+            }
+        }
+    };
+    let value = |script: &'static str| {
+        let (cdp, page) = (cdp.clone(), page.clone());
+        async move { cdp.call("Runtime.evaluate", json!({ "expression": script, "returnByValue": true }), Some(&page)).await.unwrap().pointer("/result/value").cloned().unwrap_or(Value::Null) }
+    };
+
+    // The page asks for files (here at the model's script): held for the person, who gives one; the model is told.
+    let asked = browser.run_script("s1", "document.getElementById('file').click(); 'asked'", "", &GO_ON).await.unwrap();
+    assert!(asked.gave.starts_with("The page asks for a file to upload. Only the person can choose one"), "{}", asked.gave);
+    assert_eq!(browser.asks_for_files("s1").await.as_deref(), Some("selectMultiple"));
+    let one = browser.keep_upload("s1", "../heron.txt", b"Grey herons").unwrap();
+    browser.give_files("s1", std::slice::from_ref(&one), None).await.unwrap();
+    assert_eq!(value("[...document.getElementById('file').files].map((f) => f.name + ' ' + f.size).join()").await, json!("heron.txt 11"));
+    assert!(browser.asks_for_files("s1").await.is_none());
+    // Dropped on the page, as a person's drag would.
+    let two = browser.keep_upload("s1", "egret.png", b"not really a picture").unwrap();
+    browser.give_files("s1", &[two], Some((100.0, 250.0))).await.unwrap();
+    assert_eq!(value("document.getElementById('drop').textContent").await, json!("dropped egret.png"));
+
+    // A download, kept in Demido's own folder, whose tab it came from known; the model that started it is told.
+    let started = browser.run_script("s1", "document.getElementById('get').click(); 1", "", &GO_ON).await.unwrap();
+    assert!(started.gave.starts_with("It downloaded \"herons.txt\": the person can save it"), "{}", started.gave);
+    let mut got = None;
+    for _ in 0..50 {
+        if let Some(d) = browser.downloads(Some("s1")).into_iter().find(|d| d.state == "done") {
+            got = Some(d);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let got = got.expect("downloaded");
+    assert_eq!((got.name.as_str(), got.received), ("herons.txt", 17));
+    let (_, file) = browser.download(&got.id).unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "Grey herons wade.");
+    assert!(browser.forget_download(&got.id).await);
+    assert!(browser.download(&got.id).is_none());
+
+    // A tap with a finger presses as a click does.
+    for kind in ["touchStart", "touchEnd"] {
+        let points = if kind == "touchEnd" { json!([]) } else { json!([{ "x": 80, "y": 370, "id": 1 }]) };
+        cdp.call("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points }), Some(&page)).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(value("document.getElementById('tap').textContent").await, json!("tapped"));
+
+    // A right-click the page leaves to the browser: what is there, for Demido's menu; none where the page has its own.
+    click(320.0, 110.0, "right").await;
+    let there = Browser::in_our_world(&cdp, &page, &format!("({})(320, 110)", live::MENU)).await.unwrap();
+    assert_eq!(there["link"], json!(format!("http://{at}/second")), "{there}");
+    click(330.0, 370.0, "right").await;
+    assert_eq!(Browser::in_our_world(&cdp, &page, &format!("({})(330, 370)", live::MENU)).await.unwrap(), Value::Null);
+
+    // Copied: the words chosen come back for the person's clipboard.
+    value("(() => { const r = document.createRange(); r.selectNodeContents(document.getElementById('words')); getSelection().removeAllRanges(); getSelection().addRange(r); return 1 })()").await;
+    assert_eq!(live::copy(&cdp, &page, false).await, "Grey herons nest in reeds. Herons wade. The heron waits.");
+
+    // Found: three times, the next and the one before.
+    let mut finding = (String::new(), 0, 0);
+    live::find(&cdp, &page, &mut finding, "heron", false).await;
+    assert_eq!((finding.1, finding.2), (1, 3));
+    live::find(&cdp, &page, &mut finding, "heron", false).await;
+    assert_eq!(finding.1, 2);
+    live::find(&cdp, &page, &mut finding, "heron", true).await;
+    assert_eq!(finding.1, 1);
+
+    // Words put together with an input method, then written.
+    value("document.getElementById('ime').focus()").await;
+    cdp.call("Input.imeSetComposition", json!({ "text": "にほ", "selectionStart": 2, "selectionEnd": 2 }), Some(&page)).await.unwrap();
+    cdp.call("Input.insertText", json!({ "text": "日本" }), Some(&page)).await.unwrap();
+    assert_eq!(value("document.getElementById('ime').value").await, json!("日本"));
+
+    // Zoomed, as a browser's zoom: larger, and back as the site made it.
+    assert_eq!(browser.zoom("s1", 1).await, 1.1);
+    assert!((value("window.devicePixelRatio").await.as_f64().unwrap() - 1.1).abs() < 1e-4);
+    assert_eq!(value("window.innerWidth").await, json!(1164), "laid out as on a screen that much smaller");
+    assert_eq!(browser.zoom("s1", 0).await, 1.0);
+    browser.end().await;
+}

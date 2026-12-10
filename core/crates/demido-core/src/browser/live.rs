@@ -91,6 +91,55 @@ pub const CURSOR: &str = r#"(x, y) => {
   return 'default';
 }"#;
 
+/// What is at a point, for Demido's own menu on a right-click the page left to the browser (Z23): a link, a
+/// picture, the words chosen, a box to write in. `null` when the page answered with a menu of its own. Run in
+/// Demido's own world on the page.
+pub const MENU: &str = r#"(x, y) => {
+  const heard = window.__demidoMenu;
+  if (!heard || Date.now() - heard.at > 3000 || heard.prevented) return null;
+  window.__demidoMenu = null;
+  const el = document.elementFromPoint(x, y);
+  const link = el && el.closest('a[href]');
+  const picture = el && el.closest('img');
+  const field = el && el.closest('textarea, input, [contenteditable=""], [contenteditable="true"]');
+  const active = document.activeElement;
+  let chosen = String(getSelection());
+  if (!chosen && active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && active.type !== 'password') {
+    try { chosen = active.value.substring(active.selectionStart, active.selectionEnd); } catch (_) {}
+  }
+  return {
+    link: link ? link.href : null,
+    linkWords: link ? (link.innerText || '').trim().slice(0, 80) : null,
+    picture: picture ? (picture.currentSrc || picture.src) : null,
+    chosen: chosen.slice(0, 2000),
+    editable: Boolean(field) && !(field.tagName === 'INPUT' && field.type === 'password'),
+  };
+}"#;
+
+/// What the person copied (Z23): what the page put on the clipboard when it heard the copy, or else the words
+/// chosen, as a browser copies them; nothing when the page refused it. Run in Demido's own world on the page.
+pub const COPIED: &str = r#"(() => {
+  const heard = window.__demidoCopied;
+  window.__demidoCopied = null;
+  if (heard && heard.set) return heard.set;
+  if (heard && heard.prevented) return '';
+  const active = document.activeElement;
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+    if (active.type === 'password') return '';
+    try { return active.value.substring(active.selectionStart, active.selectionEnd); } catch (_) { return ''; }
+  }
+  return String(getSelection());
+})()"#;
+
+/// How many times words are on the page, as finding counts them (Z23).
+const COUNT: &str = r#"(words) => {
+  const all = (document.body ? document.body.innerText : '').toLowerCase();
+  const w = words.toLowerCase();
+  let n = 0;
+  for (let at = all.indexOf(w); at >= 0 && n < 10000; at = all.indexOf(w, at + w.length)) n++;
+  return n;
+}"#;
+
 /// The cursors the window shows: CSS's own names, never a picture from the page.
 const CURSORS: &[&str] = &[
     "default",
@@ -156,6 +205,61 @@ async fn tabs_said(browser: &Browser, session: &str) -> Message {
     said("tabs", json!({ "tabs": tabs, "front": front }))
 }
 
+/// Copies out of the page as a browser's Ctrl+C (or Ctrl+X) does, and gives back what was copied (Z23): the page
+/// hears it as a copy, and what it put on the clipboard, or else the words chosen, come back.
+pub(super) async fn copy(cdp: &Cdp, page: &str, cut: bool) -> String {
+    let (key, code, n) = if cut { ("x", "KeyX", 88) } else { ("c", "KeyC", 67) };
+    let _ = Browser::in_our_world(cdp, page, "window.__demidoCopied = null").await;
+    for kind in ["rawKeyDown", "keyUp"] {
+        let mut k = json!({ "type": kind, "key": key, "code": code, "modifiers": 2, "windowsVirtualKeyCode": n, "nativeVirtualKeyCode": n });
+        if kind == "rawKeyDown" {
+            k["commands"] = json!([if cut { "cut" } else { "copy" }]);
+        }
+        let _ = cdp.call("Input.dispatchKeyEvent", k, Some(page)).await;
+    }
+    Browser::in_our_world(cdp, page, COPIED).await.ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// Finds words in the page, the next or the one before, as a browser's find bar does (Z23). `finding`: the words
+/// found last, which of them is chosen (from 1; 0 when none is), and how many there are.
+pub(super) async fn find(cdp: &Cdp, page: &str, finding: &mut (String, u64, u64), words: &str, back: bool) {
+    let quoted = serde_json::to_string(words).unwrap_or_default();
+    if words != finding.0 {
+        let _ = Browser::in_our_world(cdp, page, "getSelection().removeAllRanges()").await;
+        let count = Browser::in_our_world(cdp, page, &format!("({COUNT})({quoted})")).await.ok().and_then(|v| v.as_u64()).unwrap_or(0);
+        *finding = (words.to_string(), 0, count);
+    }
+    let found = Browser::in_our_world(cdp, page, &format!("window.find({quoted}, false, {back}, true, false, false, false)")).await.ok() == Some(Value::Bool(true));
+    let (_, at, count) = finding;
+    *at = match (found, *count) {
+        (false, _) | (_, 0) => 0,
+        (true, c) if back => {
+            if *at <= 1 {
+                c
+            } else {
+                *at - 1
+            }
+        }
+        (true, c) => *at % c + 1,
+    };
+}
+
+/// The editing command a key with Ctrl (or Cmd, on a Mac) means, as a browser runs it: select all, undo, redo.
+/// Copying and cutting go through `copy`, which also brings back what was copied.
+fn editing(key: &str, modifiers: i64) -> Option<&'static str> {
+    // The protocol's modifiers: Alt 1, Ctrl 2, Meta 4, Shift 8.
+    let (ctrl, shift, alt) = (modifiers & 2 != 0 || modifiers & 4 != 0, modifiers & 8 != 0, modifiers & 1 != 0);
+    if !ctrl || alt {
+        return None;
+    }
+    match (key.to_lowercase().as_str(), shift) {
+        ("a", false) => Some("selectAll"),
+        ("z", false) => Some("undo"),
+        ("z", true) | ("y", false) => Some("redo"),
+        _ => None,
+    }
+}
+
 /// Back or forward in the tab's history.
 async fn step(cdp: &Cdp, page: &str, by: i64) -> Result<(), String> {
     let history = cdp.call("Page.getNavigationHistory", json!({}), Some(page)).await?;
@@ -197,6 +301,15 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
     let mut shown_cursor = String::from("default");
     let mut look = tokio::time::interval(Duration::from_millis(90));
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // What is being found in the page: the words, which of them is chosen, and how many there are.
+    let mut finding: (String, u64, u64) = (String::new(), 0, 0);
+    // Who has the browser (Z23), as it changes; and whether the page in front is asking for a file.
+    let mut turns = browser.turns().listen();
+    let _ = socket.send(said("turn", json!({ "turn": browser.turns().of(&session) }))).await;
+    let _ = socket.send(said("zoomed", json!({ "zoom": browser.zoom_of(&session).await }))).await;
+    if let Some(mode) = browser.asks_for_files(&session).await {
+        let _ = socket.send(said("files", json!({ "mode": mode }))).await;
+    }
     loop {
         tokio::select! {
             got = socket.recv() => {
@@ -218,12 +331,18 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                     "mouse" => {
                         let kind = text_of("event");
                         if !matches!(kind.as_str(), "mousePressed" | "mouseReleased" | "mouseMoved" | "mouseWheel") { continue }
+                        if kind != "mouseMoved" { browser.turns().touched(&session); }
                         let _ = cdp.call("Input.dispatchMouseEvent", json!({
                             "type": kind, "x": num("x"), "y": num("y"), "button": asked.get("button").cloned().unwrap_or(json!("none")),
                             "buttons": num("buttons") as i64, "clickCount": num("clickCount") as i64, "modifiers": num("modifiers") as i64,
                             "deltaX": num("deltaX"), "deltaY": num("deltaY"),
                         }), Some(&page)).await;
                         if kind == "mouseMoved" || kind == "mouseReleased" { hovering = Some((num("x"), num("y"))); }
+                        // A right-click the page left to the browser: Demido's own menu, of what is there (Z23).
+                        if kind == "mouseReleased" && asked.get("button").and_then(Value::as_str) == Some("right") {
+                            let there = Browser::in_our_world(&cdp, &page, &format!("({MENU})({}, {})", num("x"), num("y"))).await.unwrap_or(Value::Null);
+                            if !there.is_null() { let _ = socket.send(said("menu", json!({ "there": there }))).await; }
+                        }
                         // Whether the person is in a password box: the window says what the model can then use.
                         if kind == "mouseReleased" {
                             let focus = cdp.call("Runtime.evaluate", json!({ "expression": "document.activeElement ? document.activeElement.type === 'password' : false", "returnByValue": true }), Some(&page)).await;
@@ -232,27 +351,89 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                         }
                     }
                     "key" => {
+                        browser.turns().touched(&session);
                         let kind = text_of("event");
                         if !matches!(kind.as_str(), "keyDown" | "keyUp" | "rawKeyDown" | "char") { continue }
                         let mut key = json!({ "type": kind, "key": text_of("key"), "code": text_of("code"), "modifiers": num("modifiers") as i64,
                             "windowsVirtualKeyCode": num("keyCode") as i64, "nativeVirtualKeyCode": num("keyCode") as i64 });
                         let typed = text_of("text");
                         if !typed.is_empty() { key["text"] = json!(typed); key["unmodifiedText"] = json!(typed); }
+                        // The editing keys a browser knows, said as its commands, as on every system.
+                        if kind != "keyUp" && let Some(command) = editing(&text_of("key"), num("modifiers") as i64) { key["commands"] = json!([command]); }
                         let _ = cdp.call("Input.dispatchKeyEvent", key, Some(&page)).await;
                     }
-                    "text" => { let _ = cdp.call("Input.insertText", json!({ "text": text_of("text") }), Some(&page)).await; }
-                    "go" => match browser.person_may_go(&text_of("address")) {
-                        Ok(url) => {
-                            let went = cdp.call("Page.navigate", json!({ "url": url.as_str() }), Some(&page)).await;
-                            if let Some(error) = went.ok().and_then(|w| w.get("errorText").and_then(Value::as_str).map(str::to_string)).filter(|e| !e.is_empty()) {
-                                let _ = socket.send(said("problem", json!({ "message": super::why_not_loaded(&error) }))).await;
-                            }
+                    "text" => { browser.turns().touched(&session); let _ = cdp.call("Input.insertText", json!({ "text": text_of("text") }), Some(&page)).await; }
+                    // Words being put together with an input method (IME), not yet written (Z23).
+                    "ime" => {
+                        browser.turns().touched(&session);
+                        let _ = cdp.call("Input.imeSetComposition", json!({ "text": text_of("text"), "selectionStart": num("start") as i64, "selectionEnd": num("end") as i64 }), Some(&page)).await;
+                    }
+                    "touch" => {
+                        browser.turns().touched(&session);
+                        let kind = text_of("event");
+                        if !matches!(kind.as_str(), "touchStart" | "touchMove" | "touchEnd" | "touchCancel") { continue }
+                        let points: Vec<Value> = asked.get("points").and_then(Value::as_array).map(|all| all.iter().take(10).map(|p| json!({
+                            "x": p.get("x").and_then(Value::as_f64).unwrap_or(0.0), "y": p.get("y").and_then(Value::as_f64).unwrap_or(0.0), "id": p.get("id").and_then(Value::as_f64).unwrap_or(0.0),
+                        })).collect()).unwrap_or_default();
+                        let _ = cdp.call("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points, "modifiers": num("modifiers") as i64 }), Some(&page)).await;
+                    }
+                    // Copying out of the page onto the person's own clipboard (Z23): the page hears it as a copy, and
+                    // what it gave, or the words chosen, go to the window, which puts them on the clipboard.
+                    "copy" => {
+                        let copied = copy(&cdp, &page, asked.get("cut").and_then(Value::as_bool).unwrap_or(false)).await;
+                        let _ = socket.send(said("copied", json!({ "text": copied }))).await;
+                    }
+                    "zoom" => {
+                        let zoom = browser.zoom(&session, num("by") as i32).await;
+                        let _ = socket.send(said("zoomed", json!({ "zoom": zoom }))).await;
+                    }
+                    // Finding words in the page, as a browser's find bar does (Z23): the next, or the one before.
+                    "find" => {
+                        let words = text_of("text");
+                        let back = asked.get("back").and_then(Value::as_bool).unwrap_or(false);
+                        if words.trim().is_empty() {
+                            finding = (String::new(), 0, 0);
+                            let _ = Browser::in_our_world(&cdp, &page, "getSelection().removeAllRanges()").await;
+                            let _ = socket.send(said("found", json!({ "count": 0, "at": 0 }))).await;
+                            continue;
                         }
-                        Err(why) => { let _ = socket.send(said("problem", json!({ "message": why }))).await; }
-                    },
-                    "back" => { let _ = step(&cdp, &page, -1).await; }
-                    "forward" => { let _ = step(&cdp, &page, 1).await; }
-                    "reload" => { let _ = cdp.call("Page.reload", json!({}), Some(&page)).await; }
+                        find(&cdp, &page, &mut finding, &words, back).await;
+                        let _ = socket.send(said("found", json!({ "count": finding.2, "at": finding.1 }))).await;
+                    }
+                    "history" => {
+                        if let Ok(h) = cdp.call("Page.getNavigationHistory", json!({}), Some(&page)).await {
+                            let entries: Vec<Value> = h.get("entries").and_then(Value::as_array).into_iter().flatten()
+                                .map(|e| json!({ "id": e.get("id"), "title": e.get("title"), "address": e.get("url") })).collect();
+                            let _ = socket.send(said("history", json!({ "entries": entries, "at": h.get("currentIndex") }))).await;
+                        }
+                    }
+                    "goTo" => { browser.turns().touched(&session); let _ = cdp.call("Page.navigateToHistoryEntry", json!({ "entryId": num("id") as i64 }), Some(&page)).await; }
+                    // The person takes the browser from the model, or gives it back (Z23).
+                    "hold" => browser.turns().hold(&session, asked.get("on").and_then(Value::as_bool).unwrap_or(false)),
+                    // Files the person chose for what the page asked, or dropped on it, kept by the core already.
+                    "giveFiles" => {
+                        let ids: Vec<String> = asked.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+                        let at = asked.get("x").and_then(Value::as_f64).zip(asked.get("y").and_then(Value::as_f64));
+                        if let Err(why) = browser.give_files(&session, &ids, at).await {
+                            let _ = socket.send(said("problem", json!({ "message": why }))).await;
+                        }
+                    }
+                    "noFiles" => browser.no_files(&session).await,
+                    "go" => {
+                        browser.turns().touched(&session);
+                        match browser.person_may_go(&text_of("address")) {
+                            Ok(url) => {
+                                let went = cdp.call("Page.navigate", json!({ "url": url.as_str() }), Some(&page)).await;
+                                if let Some(error) = went.ok().and_then(|w| w.get("errorText").and_then(Value::as_str).map(str::to_string)).filter(|e| !e.is_empty()) {
+                                    let _ = socket.send(said("problem", json!({ "message": super::why_not_loaded(&error) }))).await;
+                                }
+                            }
+                            Err(why) => { let _ = socket.send(said("problem", json!({ "message": why }))).await; }
+                        }
+                    }
+                    "back" => { browser.turns().touched(&session); let _ = step(&cdp, &page, -1).await; }
+                    "forward" => { browser.turns().touched(&session); let _ = step(&cdp, &page, 1).await; }
+                    "reload" => { browser.turns().touched(&session); let _ = cdp.call("Page.reload", json!({}), Some(&page)).await; }
                     "stop" => { let _ = cdp.call("Page.stopLoading", json!({}), Some(&page)).await; }
                     "newTab" => {
                         let address = Some(text_of("address")).filter(|a| !a.trim().is_empty());
@@ -305,12 +486,21 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                             let _ = socket.send(tabs_said(&browser, &session).await).await;
                         }
                     }
+                    // The page asks for a file: only the person chooses one (Z23).
+                    "Page.fileChooserOpened" if heard.session.as_deref() == Some(page.as_str()) => {
+                        let _ = socket.send(said("files", json!({ "mode": heard.params.get("mode") }))).await;
+                    }
                     // A page's own dialog would hold the tab: it is dismissed, and the person told what it said.
                     "Page.javascriptDialogOpening" if heard.session.as_deref() == Some(page.as_str()) => {
                         let _ = cdp.call("Page.handleJavaScriptDialog", json!({ "accept": false }), Some(&page)).await;
                         let _ = socket.send(said("dialog", json!({ "message": heard.params.get("message") }))).await;
                     }
                     _ => {}
+                }
+            }
+            changed = turns.recv() => {
+                if matches!(changed, Ok(ref owner) if *owner == session) || matches!(changed, Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) {
+                    let _ = socket.send(said("turn", json!({ "turn": browser.turns().of(&session) }))).await;
                 }
             }
             _ = look.tick(), if hovering.is_some() => {

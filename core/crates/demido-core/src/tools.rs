@@ -67,6 +67,9 @@ pub const SCHEDULE: &str = "make_schedule";
 pub const OPEN_PAGE: &str = "open_page";
 pub const PRESS: &str = "press";
 pub const TYPE_TEXT: &str = "type_text";
+/// A script of the model's own run on the page, and what the page did (DECISIONS Z22).
+pub const RUN_SCRIPT: &str = "run_script";
+pub const PAGE_LOG: &str = "page_log";
 /// A page opened for the person, not read (Z21); and the person's sets of sign-ins used (Z20).
 pub const SHOW_PAGE: &str = "show_page";
 pub const USE_SIGN_INS: &str = "use_sign_ins";
@@ -221,6 +224,18 @@ const TOOLS: &[Tool] = &[
         name: TYPE_TEXT,
         does: "Types text into a box on the page open in the browser, by its number in that list. In a form's only box, such as a search, it is sent at once.",
         args: &[arg("number", Kind::Whole), arg("text", Kind::Text)],
+        reach: Reach::Network,
+    },
+    Tool {
+        name: RUN_SCRIPT,
+        does: "Runs JavaScript of your own on the page open in the browser, as its own scripts run, and gives back what its last expression gives: to read what the list does not show, or to do what pressing and typing cannot.",
+        args: &[later("script")],
+        reach: Reach::Network,
+    },
+    Tool {
+        name: PAGE_LOG,
+        does: "What the page open in the browser did: its requests and what came back, the errors its scripts met, and its console. Words given: only what holds them.",
+        args: &[maybe("words", Kind::Text)],
         reach: Reach::Network,
     },
     Tool {
@@ -415,7 +430,7 @@ pub fn of_the_window(name: &str) -> bool {
 
 /// Whether a tool is one of the browser's (Z6).
 pub fn of_the_browser(name: &str) -> bool {
-    matches!(name, OPEN_PAGE | PRESS | TYPE_TEXT | SHOW_PAGE | USE_SIGN_INS)
+    matches!(name, OPEN_PAGE | PRESS | TYPE_TEXT | RUN_SCRIPT | PAGE_LOG | SHOW_PAGE | USE_SIGN_INS)
 }
 
 /// The tools a session is offered. Those that reach into a folder are there only when the session has one;
@@ -1068,7 +1083,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, search_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, run_script, page_log, show_page, use_sign_ins, message_session, list_mail, search_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

@@ -208,6 +208,41 @@ fn with_pictures(text: Value, pictures: &[(String, Vec<u8>)]) -> Value {
     Value::Array(parts)
 }
 
+/// The picture of the page after the newest of a request's steps that took one, put with that step's result (Z22).
+/// `from`: where the request's messages start (the request, then each step's call and result); `picture`: a picture's
+/// bytes by its name.
+fn page_picture_into(steps: &[tools::Step], messages: &mut [Value], from: usize, picture: impl Fn(&str) -> Option<Vec<u8>>) {
+    let shown: Vec<&tools::Step> = steps.iter().filter(|s| s.state != "running" && s.state != "waiting").collect();
+    let Some(i) = shown.iter().rposition(|s| s.picture.is_some() && tools::of_the_browser(&s.tool)) else { return };
+    let Some(bytes) = shown[i].picture.as_deref().and_then(&picture) else { return };
+    let Some(m) = messages.get_mut(from + 2 + 2 * i) else { return };
+    let Some(text) = m["content"].as_str().map(str::to_string) else { return };
+    m["content"] = with_pictures(json!(format!("{text}\n\nWith it, a picture of the page as the browser showed it then.")), &[("image/jpeg".to_string(), bytes)]);
+}
+
+#[cfg(test)]
+mod page_pictures {
+    use super::*;
+
+    #[test]
+    fn only_the_newest_page_picture_goes_with_its_steps_result() {
+        let step =
+            |tool: &str, picture: Option<&str>| tools::Step { tool: tool.into(), state: "done".into(), result: format!("{tool} gave"), picture: picture.map(str::to_string), ..tools::Step::default() };
+        let steps = vec![step("open_page", Some("a.jpg")), step("press", Some("b.jpg")), step("read_file", None)];
+        let words = turn::Words::request("look at the page");
+        let mut messages = vec![json!({ "role": "system", "content": "be brief" })];
+        messages.extend(turn::request_messages("look at the page", &steps, &turn::End::Answer, &words));
+        page_picture_into(&steps, &mut messages, 1, |name| Some(name.as_bytes().to_vec()));
+        // The press's result (the request, then a call and a result for each step: its result is the fifth after it).
+        let with = &messages[1 + 4]["content"];
+        assert!(with[0]["text"].as_str().unwrap().contains("press gave") && with[0]["text"].as_str().unwrap().ends_with("a picture of the page as the browser showed it then."), "{with}");
+        assert_eq!(with[1]["image_url"]["url"], json!(format!("data:image/jpeg;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"b.jpg"))));
+        // Only that one: the first page's result stays text.
+        assert!(messages[1 + 2]["content"].is_string());
+        assert_eq!(messages.iter().filter(|m| m["content"].is_array()).count(), 1);
+    }
+}
+
 /// Of the outputs a session's programs printed, the newest this many are kept.
 const OUTPUTS_KEPT: usize = 50;
 
@@ -1503,7 +1538,19 @@ impl Chat {
             let text = first["content"].as_str().unwrap_or_default().to_string();
             first["content"] = self.as_seen(session, text, asked);
         }
+        self.with_page_picture(session, &steps, &mut messages, from);
         Ok(messages)
+    }
+
+    /// The page as the browser showed it after the newest of a request's steps that took a picture of one, given with
+    /// that step's result to a model that reads pictures (DECISIONS Z22). Only the newest: each is large. `from`:
+    /// where the request's messages start (the request, then each step's call and result).
+    pub(crate) fn with_page_picture(&self, session: &Session, steps: &[tools::Step], messages: &mut [Value], from: usize) {
+        if self.reads_pictures(session) != Some(true) {
+            return;
+        }
+        let Some(browser) = self.browser() else { return };
+        page_picture_into(steps, messages, from, |name| browser.picture(&session.id, name));
     }
 
     /// A person's message as the session's model is given it: with its pictures where the model reads them;

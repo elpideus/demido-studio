@@ -5263,6 +5263,24 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 /* Which set of sign-ins a place is in: chosen for a session, named for the person's own. */
 .lb__profile { flex: none; max-width: 12rem; height: var(--d-size-control-sm); padding-inline: var(--d-space-8); overflow: hidden; border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-full); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); line-height: calc(var(--d-size-control-sm) - 2px); text-overflow: ellipsis; white-space: nowrap; }
 .lb__profile--choose { padding-inline-end: var(--d-space-4); cursor: pointer; }
+/* The rest of a browser's hands (Z23): the keys' box for an input method, turns and a page asking for files, finding
+   in the page, downloads, the zoom. */
+.lb__view { touch-action: none; }
+.lb__keys { position: absolute; inset-block-start: 0; inset-inline-start: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; }
+.lb__turn { position: absolute; inset-block-start: var(--d-space-12); inset-inline-start: 50%; translate: -50% 0; z-index: 3; display: flex; align-items: center; gap: var(--d-space-8); max-width: calc(100% - 2 * var(--d-space-16)); padding: var(--d-space-4) var(--d-space-4) var(--d-space-4) var(--d-space-12); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-full); background: var(--d-color-bg-raised); box-shadow: var(--d-shadow-3); font-size: var(--d-type-caption-size); }
+.lb__turn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb__turn ~ .lb__turn { inset-block-start: calc(var(--d-space-12) + 2.75rem); }
+.lb__find { position: absolute; inset-block-start: var(--d-space-8); inset-inline-end: var(--d-space-8); z-index: 4; display: flex; align-items: center; gap: var(--d-space-2); padding: var(--d-space-4); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-lg); background: var(--d-color-bg-raised); box-shadow: var(--d-shadow-3); }
+.lb__find > .d-input { width: 12rem; height: var(--d-size-control-sm); }
+.lb__find-count { min-width: 4.5rem; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; text-align: center; }
+/* Over the marks' toolbar, which a session's view has at its foot; the person's own tabs have none. */
+.lb__downloads { position: absolute; inset-block-end: calc(var(--d-space-16) + 3.25rem); inset-inline-start: var(--d-space-16); z-index: 3; display: grid; gap: var(--d-space-4); width: min(20rem, calc(100% - 2 * var(--d-space-16))); margin: 0; padding: 0; list-style: none; }
+.lb[data-own] .lb__downloads { inset-block-end: var(--d-space-16); }
+.lb__download { display: flex; align-items: center; gap: var(--d-space-6); min-width: 0; padding: var(--d-space-4) var(--d-space-4) var(--d-space-4) var(--d-space-8); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-md); background: var(--d-color-bg-raised); box-shadow: var(--d-shadow-2); font-size: var(--d-type-caption-size); }
+.lb__download-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb__download-state { flex: none; color: var(--d-color-text-secondary); font-variant-numeric: tabular-nums; }
+.lb__zoom { flex: none; height: var(--d-size-control-sm); padding-inline: var(--d-space-8); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-full); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; cursor: pointer; }
+.lb__zoom:hover { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
 .lb__profile--choose:hover { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
 .lb__profile--choose:focus-visible { outline: var(--d-stroke-focus) solid var(--d-color-focus); outline-offset: 1px; }
 

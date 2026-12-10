@@ -59,4 +59,19 @@ export const front = (owner: string, tab: string) => coreSend<boolean>('POST', `
 /** The window's view of a place: a session's, or the person's own. */
 export const liveOf = (owner: string) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/browser/places/${encodeURIComponent(owner)}/live`
 
+/** A file a page downloaded (DECISIONS Z23), kept by the core until the person saves or forgets it. */
+export interface Download { id: string; owner: string; name: string; address: string; received: number; total: number; state: 'downloading' | 'done' | 'stopped'; why: string | null; at: number }
+export const readDownloads = (owner: string) => coreGet<Download[]>(`/browser/downloads?owner=${encodeURIComponent(owner)}`)
+export const forgetDownload = (id: string) => coreSend<boolean>('DELETE', `/browser/downloads/${encodeURIComponent(id)}`)
+/** Where a finished download is saved from, under its name. */
+export const downloadUrl = (id: string) => `/api/v1/browser/downloads/${encodeURIComponent(id)}/file`
+
+/** Gives the core a file the person chose for a page of a place, to upload; what it is given with, over the live view. */
+export async function keepUpload(owner: string, file: File): Promise<string> {
+  const res = await fetch(`/api/v1/browser/places/${encodeURIComponent(owner)}/uploads?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/octet-stream' }, body: file })
+  const answer = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(answer?.error?.message ?? `The core answered ${res.status}.`)
+  return (answer as { id: string }).id
+}
+
 export const nameOf = (profiles: Profile[] | null, id: string) => profiles?.find((p) => p.id === id)?.name ?? (id === 'private' ? 'Private' : id === 'mine' ? 'Mine' : 'A set of sign-ins')

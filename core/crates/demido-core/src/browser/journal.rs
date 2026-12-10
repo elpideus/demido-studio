@@ -1,0 +1,362 @@
+//! What the tabs of a running browser do, heard as it happens (DECISIONS Z22, Z23): each tab's requests, what the
+//! browser logged of it, and its console and the errors its scripts threw once a model asked for them; the files a
+//! page asks for; and what it downloads.
+//!
+//! Only what pages cannot notice is turned on for every tab: the network (`Network.enable`), the browser's own log
+//! (`Log.enable`), and the file chooser held for Demido (`Page.setInterceptFileChooserDialog`). The console and the
+//! errors need the `Runtime` domain, which some sites' scripts look for to tell a program from a person (the owner's
+//! decision, Z18: Demido's browser does not say it is automated): it is turned on for a tab only when a model asks
+//! what that tab did, and then gives back what its console said before too (measured: Chromium 158 says again
+//! what it kept). A page's errors cannot be heard from a world of Demido's own: Blink gives them only to the page's.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+use utoipa::ToSchema;
+
+use super::cdp::{Cdp, News};
+use crate::events::EventLog;
+
+/// The requests kept for each tab, the newest.
+const REQUESTS_KEPT: usize = 300;
+/// The lines kept for each tab (console, errors, the browser's log), the newest.
+const LINES_KEPT: usize = 200;
+/// What the model is given of each, at most.
+const REQUESTS_GIVEN: usize = 40;
+const LINES_GIVEN: usize = 40;
+/// The largest file a page may download: past it the download is stopped.
+pub(super) const DOWNLOAD_AT_MOST: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Run in Demido's own world on each page as it starts, for the person's hands (Z23): whether the page answered a
+/// right-click with a menu of its own, and what it put on the clipboard when the person copied. No script of the
+/// page's can see or change what it keeps.
+pub(super) const WATCH: &str = r#"(() => {
+  if (window.__demidoWatching) return;
+  window.__demidoWatching = true;
+  window.addEventListener('contextmenu', (e) => { window.__demidoMenu = { prevented: e.defaultPrevented, at: Date.now() }; });
+  const copied = (e) => {
+    let set = '';
+    try { set = e.clipboardData ? e.clipboardData.getData('text/plain') : ''; } catch (_) {}
+    window.__demidoCopied = { set, prevented: e.defaultPrevented };
+  };
+  window.addEventListener('copy', copied);
+  window.addEventListener('cut', copied);
+})()"#;
+
+/// One request a tab made.
+#[derive(Clone, Debug)]
+struct Request {
+    id: String,
+    method: String,
+    address: String,
+    /// What it was for, as the browser says: Document, Script, XHR, Fetch, Image…
+    kind: String,
+    status: Option<i64>,
+    mime: String,
+    size: u64,
+    failed: Option<String>,
+}
+
+/// A tab's journal.
+#[derive(Default)]
+pub(super) struct Journal {
+    requests: VecDeque<Request>,
+    /// What the console said, what the page's scripts threw, and what the browser logged, as lines.
+    lines: VecDeque<String>,
+    /// Whether its console is heard (`Runtime` turned on for it).
+    pub(super) console: bool,
+    /// A file chooser the page opened and nobody answered: its mode, and the field.
+    pub(super) chooser: Option<(String, i64)>,
+}
+
+impl Journal {
+    fn keep_line(&mut self, line: String) {
+        let line: String = line.chars().take(600).collect();
+        self.lines.push_back(line);
+        while self.lines.len() > LINES_KEPT {
+            self.lines.pop_front();
+        }
+    }
+
+    fn request(&mut self, id: &str) -> Option<&mut Request> {
+        self.requests.iter_mut().rev().find(|r| r.id == id)
+    }
+}
+
+/// A file a page downloaded, or is downloading.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Download {
+    /// The browser's own name for it.
+    pub id: String,
+    /// Whose tab it came from: a session's id, or `person:` and a profile; empty when that is not known.
+    pub owner: String,
+    /// The name the site gave it.
+    pub name: String,
+    pub address: String,
+    pub received: u64,
+    /// Its size, when the site says it.
+    pub total: u64,
+    /// `downloading`, `done` or `stopped`.
+    pub state: String,
+    /// Why it stopped, when it did.
+    pub why: Option<String>,
+    /// When it started, in milliseconds since 1970.
+    pub at: i64,
+    /// The tenth of it the window was last told of.
+    #[serde(skip)]
+    told: u64,
+}
+
+/// What every tab of a running browser did, and whose each is.
+#[derive(Default)]
+pub(super) struct Record {
+    /// Each tab's journal, by its page's session.
+    pub(super) journals: Mutex<HashMap<String, Journal>>,
+    /// Whose a target, a page's session or a frame is: its place's owner.
+    pub(super) owners: Mutex<HashMap<String, String>>,
+}
+
+impl Record {
+    pub(super) fn owner_of(&self, name: &str) -> Option<String> {
+        self.owners.lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
+    }
+
+    pub(super) fn belongs(&self, names: &[&str], owner: &str) {
+        let mut owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
+        for n in names {
+            owners.insert(n.to_string(), owner.to_string());
+        }
+    }
+
+    /// Forgets a tab: its journal, and whose its names were.
+    pub(super) fn forget(&self, page: &str, target: &str) {
+        self.journals.lock().unwrap_or_else(|e| e.into_inner()).remove(page);
+        self.owners.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| k != page && k != target);
+    }
+
+    /// Forgets a place: every name that was its, its frames' too.
+    pub(super) fn forget_owner(&self, owner: &str, pages: &[String]) {
+        let mut journals = self.journals.lock().unwrap_or_else(|e| e.into_inner());
+        for p in pages {
+            journals.remove(p);
+        }
+        self.owners.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, v| v != owner);
+    }
+
+    pub(super) fn with<T>(&self, page: &str, f: impl FnOnce(&mut Journal) -> T) -> T {
+        let mut all = self.journals.lock().unwrap_or_else(|e| e.into_inner());
+        f(all.entry(page.to_string()).or_default())
+    }
+
+    /// What a tab did, as the model is given it: the newest requests, then the lines. `words`: only those that hold
+    /// them.
+    pub(super) fn told(&self, page: &str, words: Option<&str>) -> String {
+        let all = self.journals.lock().unwrap_or_else(|e| e.into_inner());
+        let empty = Journal::default();
+        let j = all.get(page).unwrap_or(&empty);
+        let words = words.map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty());
+        let holds = |s: &str| words.as_deref().is_none_or(|w| s.to_lowercase().contains(w));
+        let requests: Vec<&Request> = j.requests.iter().filter(|r| holds(&r.address) || holds(&r.kind) || r.failed.as_deref().is_some_and(holds)).collect();
+        let mut out = String::new();
+        if requests.is_empty() {
+            out.push_str(if words.is_some() { "No request of this tab holds those words." } else { "This tab has made no request since it opened." });
+        } else {
+            let shown = &requests[requests.len().saturating_sub(REQUESTS_GIVEN)..];
+            out.push_str(&format!("Requests of this tab, the newest {} of {} (method, what came back, kind, size, address):\n", shown.len(), requests.len()));
+            for r in shown {
+                let came = match (&r.failed, r.status) {
+                    (Some(why), _) => format!("failed: {why}"),
+                    (None, Some(s)) => s.to_string(),
+                    (None, None) => "waiting".into(),
+                };
+                let size = if r.size > 0 { format!(", {}", crate::tools::files::sized(r.size)) } else { String::new() };
+                let mime = if r.mime.is_empty() { String::new() } else { format!(" {}", r.mime) };
+                out.push_str(&format!("- {} {came} {}{mime}{size} {}\n", r.method, r.kind, r.address));
+            }
+        }
+        let lines: Vec<&String> = j.lines.iter().filter(|l| holds(l)).collect();
+        out.push('\n');
+        if lines.is_empty() {
+            out.push_str(if words.is_some() { "Nothing in its console or the browser's log holds those words." } else { "Nothing in its console, no error, and nothing in the browser's log." });
+        } else {
+            let shown = &lines[lines.len().saturating_sub(LINES_GIVEN)..];
+            out.push_str(&format!("Its console, the errors its scripts threw, and the browser's log, the newest {} of {}:\n", shown.len(), lines.len()));
+            for l in shown {
+                out.push_str(&format!("- {l}\n"));
+            }
+        }
+        out.trim_end().to_string()
+    }
+}
+
+/// An address as it is kept: a `data:` address by its kind alone, anything else cut short.
+fn kept_address(address: &str) -> String {
+    if let Some(rest) = address.strip_prefix("data:") {
+        return format!("data:{}… ({} characters)", rest.split([';', ',']).next().unwrap_or_default(), address.len());
+    }
+    if address.chars().count() > 300 { format!("{}…", address.chars().take(300).collect::<String>()) } else { address.to_string() }
+}
+
+/// A console message's words, from what the console was given.
+fn said(args: &Value) -> String {
+    args.as_array()
+        .map(|all| {
+            all.iter()
+                .map(|a| match a.get("value") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(v) if !v.is_null() => v.to_string(),
+                    _ => a.get("description").or_else(|| a.get("unserializableValue")).and_then(Value::as_str).unwrap_or_else(|| a.get("type").and_then(Value::as_str).unwrap_or("?")).to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+}
+
+/// Listens to a browser for as long as it runs, keeping what its tabs do and what they download. `cdp`: to stop a
+/// download that grows past what Demido keeps.
+pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record>, downloads: Arc<Mutex<Vec<Download>>>, events: Arc<EventLog>, cdp: Weak<Cdp>) {
+    loop {
+        let heard = match news.recv().await {
+            Ok(heard) => heard,
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => break,
+        };
+        let page = heard.session.clone().unwrap_or_default();
+        let p = &heard.params;
+        let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        match heard.method.as_str() {
+            "Network.requestWillBeSent" => record.with(&page, |j| {
+                let id = text("requestId");
+                // A redirect is the same request going on: the one before is kept as it ended.
+                if let Some(before) = j.request(&id).filter(|_| p.get("redirectResponse").is_some()) {
+                    before.status = p.pointer("/redirectResponse/status").and_then(Value::as_i64);
+                    before.id = format!("{id} (redirected)");
+                }
+                j.requests.push_back(Request {
+                    id,
+                    method: p.pointer("/request/method").and_then(Value::as_str).unwrap_or("GET").to_string(),
+                    address: kept_address(p.pointer("/request/url").and_then(Value::as_str).unwrap_or_default()),
+                    kind: text("type"),
+                    status: None,
+                    mime: String::new(),
+                    size: 0,
+                    failed: None,
+                });
+                while j.requests.len() > REQUESTS_KEPT {
+                    j.requests.pop_front();
+                }
+            }),
+            "Network.responseReceived" => record.with(&page, |j| {
+                if let Some(r) = j.request(&text("requestId")) {
+                    r.status = p.pointer("/response/status").and_then(Value::as_i64);
+                    r.mime = p.pointer("/response/mimeType").and_then(Value::as_str).unwrap_or_default().to_string();
+                }
+            }),
+            "Network.loadingFinished" => record.with(&page, |j| {
+                if let Some(r) = j.request(&text("requestId")) {
+                    r.size = p.get("encodedDataLength").and_then(Value::as_f64).unwrap_or(0.0) as u64;
+                }
+            }),
+            "Network.loadingFailed" => record.with(&page, |j| {
+                if let Some(r) = j.request(&text("requestId")) {
+                    let why = p.get("blockedReason").and_then(Value::as_str).map(|b| format!("blocked ({b})")).unwrap_or_else(|| text("errorText"));
+                    r.failed = Some(if p.get("canceled").and_then(Value::as_bool) == Some(true) { "cancelled".into() } else { why });
+                }
+            }),
+            "Log.entryAdded" => record.with(&page, |j| {
+                let entry = &p["entry"];
+                let (level, source, words) = (entry["level"].as_str().unwrap_or("info"), entry["source"].as_str().unwrap_or("other"), entry["text"].as_str().unwrap_or_default());
+                let at = entry["url"].as_str().filter(|u| !u.is_empty()).map(|u| format!(" ({})", kept_address(u))).unwrap_or_default();
+                j.keep_line(format!("browser, {source} {level}: {words}{at}"));
+            }),
+            "Runtime.consoleAPICalled" => record.with(&page, |j| {
+                j.keep_line(format!("console.{}: {}", text("type"), said(&p["args"])));
+            }),
+            "Runtime.exceptionThrown" => record.with(&page, |j| {
+                let d = &p["exceptionDetails"];
+                let what = d.pointer("/exception/description").and_then(Value::as_str).or_else(|| d["text"].as_str()).unwrap_or("an error");
+                j.keep_line(format!("thrown: {what}"));
+            }),
+            // Asked for a file to upload: only the person chooses one (Z23).
+            "Page.fileChooserOpened" => {
+                let node = p.get("backendNodeId").and_then(Value::as_i64).unwrap_or(0);
+                record.with(&page, |j| j.chooser = Some((text("mode"), node)));
+                if let Some(owner) = record.owner_of(&page) {
+                    events.tell("browser.files", Some(&owner), json!({ "mode": text("mode") }));
+                }
+            }
+            "Page.frameAttached" => {
+                if let Some(owner) = record.owner_of(&page) {
+                    record.belongs(&[&text("frameId")], &owner);
+                }
+            }
+            "Browser.downloadWillBegin" => {
+                let owner = record.owner_of(&text("frameId")).unwrap_or_default();
+                let name = text("suggestedFilename");
+                let d = Download {
+                    id: text("guid"),
+                    owner: owner.clone(),
+                    name: if name.trim().is_empty() { "download".into() } else { name },
+                    address: kept_address(&text("url")),
+                    received: 0,
+                    total: 0,
+                    state: "downloading".into(),
+                    why: None,
+                    at: crate::now_ms(),
+                    told: 0,
+                };
+                events.tell("browser.download", Some(&owner), json!({ "download": d }));
+                let _ = events.append("browser.downloaded", (!owner.is_empty()).then_some(owner.as_str()), json!({ "name": d.name, "address": d.address }));
+                downloads.lock().unwrap_or_else(|e| e.into_inner()).push(d);
+            }
+            "Browser.downloadProgress" => {
+                let id = text("guid");
+                // Each change goes to the window, but not a word for each piece of a large file: every tenth of it,
+                // and the end.
+                let changed = {
+                    let mut all = downloads.lock().unwrap_or_else(|e| e.into_inner());
+                    all.iter_mut().find(|d| d.id == id).map(|d| {
+                        d.received = p.get("receivedBytes").and_then(Value::as_f64).unwrap_or(0.0) as u64;
+                        d.total = p.get("totalBytes").and_then(Value::as_f64).unwrap_or(0.0) as u64;
+                        match text("state").as_str() {
+                            "completed" => d.state = "done".into(),
+                            "canceled" if d.why.is_none() => (d.state, d.why) = ("stopped".into(), Some("it was stopped".into())),
+                            "canceled" => d.state = "stopped".into(),
+                            _ => {}
+                        }
+                        let tenth = (d.received * 10).checked_div(d.total).unwrap_or(d.received / (10 * 1024 * 1024));
+                        let tell = d.state != "downloading" || tenth != d.told;
+                        d.told = tenth;
+                        (d.clone(), tell)
+                    })
+                };
+                let Some((d, tell)) = changed else { continue };
+                if d.state == "downloading" && d.received > DOWNLOAD_AT_MOST {
+                    downloads
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter_mut()
+                        .filter(|x| x.id == id)
+                        .for_each(|x| x.why = Some(format!("it was larger than Demido keeps ({})", crate::tools::files::sized(DOWNLOAD_AT_MOST))));
+                    if let Some(cdp) = cdp.upgrade() {
+                        let _ = cdp.call("Browser.cancelDownload", json!({ "guid": id }), None).await;
+                    }
+                }
+                if tell {
+                    events.tell("browser.download", Some(&d.owner), json!({ "download": d }));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Where downloads are kept, and the file of one. A name that is not the browser's own (a GUID) is refused.
+pub(super) fn download_file(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
+    (!id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then(|| dir.join(id))
+}
