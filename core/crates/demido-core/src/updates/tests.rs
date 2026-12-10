@@ -21,7 +21,10 @@ struct Releases {
 type Shared = Arc<Mutex<Releases>>;
 
 async fn latest(State(r): State<Shared>) -> Response {
-    axum::Json(r.lock().unwrap().latest.clone()).into_response()
+    match r.lock().unwrap().latest.clone() {
+        serde_json::Value::Null => StatusCode::NOT_FOUND.into_response(),
+        latest => axum::Json(latest).into_response(),
+    }
 }
 async fn listed(State(r): State<Shared>) -> Response {
     axum::Json(r.lock().unwrap().listed.clone()).into_response()
@@ -119,6 +122,11 @@ async fn a_server_finds_a_newer_version_checks_it_against_the_key_and_puts_it_in
     let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
     let updates = Updates::new(&home.join("data"), settings.clone(), events).for_a_test(program.clone(), &key_of(&pair), &at);
     assert_eq!(updates.how(), ("itself", None));
+
+    // No release announces anything yet: nothing is offered, and nothing went wrong.
+    shared.lock().unwrap().latest = serde_json::Value::Null;
+    let now = updates.check().await.unwrap();
+    assert!(now.offered.is_none() && now.problem.is_none() && now.checked_at.is_some(), "{:?}", now.problem);
 
     // A newer version, announced.
     let (name, bytes) = package("9.9.9", "new");

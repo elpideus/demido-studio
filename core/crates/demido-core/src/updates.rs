@@ -199,6 +199,9 @@ struct Asset {
     browser_download_url: String,
 }
 
+/// What a look finds when no release announces anything yet: the project's first releases, or a channel with none.
+const NOTHING_ANNOUNCED: &str = "no release announces an update yet";
+
 /// How the server should start again after an update.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Restart {
@@ -318,6 +321,9 @@ impl Updates {
             asked = asked.header("accept", "application/vnd.github+json").header("x-github-api-version", "2022-11-28");
         }
         let got = asked.send().await.map_err(|e| format!("{} could not be reached ({e})", host(url)))?;
+        if got.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(NOTHING_ANNOUNCED.into());
+        }
         if !got.status().is_success() {
             return Err(format!("{} answered {}", host(url), got.status().as_u16()));
         }
@@ -340,7 +346,7 @@ impl Updates {
             .filter_map(|r| r.assets.iter().find(|a| a.name == "latest.json").map(|a| (a.browser_download_url.clone(), r.html_url.clone(), r.prerelease, r.tag_name.clone())))
             .reduce(|best, next| if newer(&next.3, &best.3) { next } else { best })
             .map(|(at, page, pre, _)| (at, page, pre))
-            .ok_or_else(|| "no release announces an update yet".into())
+            .ok_or_else(|| NOTHING_ANNOUNCED.into())
     }
 
     /// The address of the channel's announcement: what the desktop app's updater reads, so that it follows the
@@ -361,8 +367,16 @@ impl Updates {
         }
         let channel = self.channel();
         let found = async {
-            let (at, page, prerelease) = self.announcement_of(&channel).await?;
-            let said: Announcement = serde_json::from_slice(&self.get(&at, false).await?).map_err(|_| "the release's announcement (latest.json) could not be read".to_string())?;
+            let (at, page, prerelease) = match self.announcement_of(&channel).await {
+                Err(why) if why == NOTHING_ANNOUNCED => return Ok(None),
+                other => other?,
+            };
+            // A release with no announcement (made without the release key) offers nothing.
+            let said = match self.get(&at, false).await {
+                Err(why) if why == NOTHING_ANNOUNCED => return Ok(None),
+                other => other?,
+            };
+            let said: Announcement = serde_json::from_slice(&said).map_err(|_| "the release's announcement (latest.json) could not be read".to_string())?;
             if !newer(&said.version, VERSION) {
                 return Ok(None);
             }
