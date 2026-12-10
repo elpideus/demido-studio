@@ -37,12 +37,12 @@ pub struct Start {
 impl Start {
     /// The server this process is: `program` as it was when it started (`current_exe`), `ui_dir` as it found its window.
     pub fn of(program: &Path, ui_dir: Option<&Path>) -> Self {
-        let whole = |p: &Path| std::path::absolute(p).map(|a| a.canonicalize().unwrap_or(a)).unwrap_or_else(|_| p.to_path_buf());
+        let whole = |p: &Path| plain(std::path::absolute(p).map(|a| a.canonicalize().unwrap_or(a)).unwrap_or_else(|_| p.to_path_buf()));
         let program = whole(program);
         // A window beside the program is found by the program itself (`ui::Ui::find`): not named, so an update that
         // moves both keeps them together.
         let beside: Vec<PathBuf> = program.parent().map(|d| vec![d.join("ui"), d.join("../lib/Demido Studio/ui"), d.join("../Resources/ui")]).unwrap_or_default();
-        let ui_dir = ui_dir.map(whole).filter(|d| !beside.iter().any(|b| b.canonicalize().ok().as_ref() == Some(d)));
+        let ui_dir = ui_dir.map(whole).filter(|d| !beside.iter().any(|b| b.canonicalize().ok().map(plain).as_ref() == Some(d)));
         let env = ["DEMIDO_HOME", "DEMIDO_VAULT"]
             .iter()
             .filter_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()).map(|v| (k.to_string(), if *k == "DEMIDO_HOME" { whole(Path::new(&v)).display().to_string() } else { v })))
@@ -63,6 +63,15 @@ impl Start {
     /// The Demido folder it starts the server of: `None` for the person's own (no `DEMIDO_HOME`).
     fn home(&self) -> Option<&str> {
         self.env.iter().find(|(k, _)| k == "DEMIDO_HOME").map(|(_, v)| v.as_str())
+    }
+}
+
+/// A whole path as people write it: on Windows without the `\\?\` that `canonicalize` puts before a drive.
+fn plain(p: PathBuf) -> PathBuf {
+    let text = p.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => p,
     }
 }
 
@@ -192,12 +201,60 @@ fn windows_word(s: &str) -> String {
     out
 }
 
+/// The words of a Windows command line, read as programs built with Microsoft's runtime read them (`windows_word`
+/// written back).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        if chars.peek().is_none() {
+            return out;
+        }
+        let (mut word, mut quoted, mut slashes) = (String::new(), false, 0usize);
+        while let Some(&c) = chars.peek() {
+            match c {
+                '\\' => {
+                    slashes += 1;
+                    chars.next();
+                }
+                '"' => {
+                    word.push_str(&"\\".repeat(slashes / 2));
+                    if slashes % 2 == 1 {
+                        word.push('"');
+                    } else {
+                        quoted = !quoted;
+                    }
+                    slashes = 0;
+                    chars.next();
+                }
+                c if c.is_whitespace() && !quoted => break,
+                c => {
+                    word.push_str(&"\\".repeat(slashes));
+                    slashes = 0;
+                    word.push(c);
+                    chars.next();
+                }
+            }
+        }
+        word.push_str(&"\\".repeat(slashes));
+        out.push(word);
+    }
+}
+
 /// The Run key's value: the server inside a console nobody sees (`conhost.exe --headless`), since `demido.exe` is a
-/// console program and would otherwise open a window at every sign-in. Demido's folder is not passed: the Run key
-/// starts the person's own.
+/// console program and would otherwise open a window at every sign-in. The Run key carries no environment: Demido's
+/// folder, when one is set, goes as `--home`.
 pub fn run_value(s: &Start, system_root: &str) -> String {
     let mut words = vec![windows_word(&format!("{}\\System32\\conhost.exe", system_root.trim_end_matches('\\'))), "--headless".to_string(), windows_word(&s.program.display().to_string())];
     words.extend(s.args().iter().map(|a| windows_word(a)));
+    if let Some(home) = s.home() {
+        words.push("--home".into());
+        words.push(windows_word(home));
+    }
     words.join(" ")
 }
 
@@ -541,8 +598,8 @@ mod imp {
     }
 
     pub(super) fn existing_home() -> Option<Option<String>> {
-        // The Run key always starts the person's own Demido folder.
-        value().map(|_| None)
+        let words = windows_words(&value()?);
+        Some(words.iter().position(|w| w == "--home").and_then(|at| words.get(at + 1)).cloned())
     }
 
     pub(super) fn marked_lingering() -> bool {
@@ -555,11 +612,9 @@ mod imp {
             None => format!(r"HKEY_CURRENT_USER\{KEY}, “{RUN_VALUE}”"),
         };
         let starts = value();
-        let problem = starts.as_deref().and_then(|v| v.split("--headless").nth(1)).map(|rest| {
-            let rest = rest.trim_start();
-            if let Some(q) = rest.strip_prefix('"') { q.split('"').next().unwrap_or_default().to_string() } else { rest.split_whitespace().next().unwrap_or_default().to_string() }
-        });
-        let problem = problem.filter(|p| !Path::new(p).is_file()).map(|p| format!("It starts {p}, which is not there any more. Turn it on again from the Demido you use."));
+        // conhost.exe, --headless, then the program.
+        let program = starts.as_deref().and_then(|v| windows_words(v).into_iter().nth(2));
+        let problem = program.filter(|p| !Path::new(p).is_file()).map(|p| format!("It starts {p}, which is not there any more. Turn it on again from the Demido you use."));
         Status { on: starts.is_some(), how: "run-key".into(), place, starts, before_sign_in: false, problem }
     }
 
@@ -669,6 +724,24 @@ mod tests {
         // A trailing backslash inside quotes is doubled, or it would end them; a word with no space needs none.
         assert_eq!(run_value(&s, r"C:\Windows"), r#"C:\Windows\System32\conhost.exe --headless "C:\Program Files\Demido Studio\demido.exe" serve --if-not-running --ui-dir "C:\my work\dist\\""#);
         assert_eq!(windows_word(r"C:\work\dist\"), r"C:\work\dist\");
+        // Read back as it was written, Demido's folder with it.
+        let with_home = start(r"C:\Program Files\Demido Studio\demido.exe", Some(r"C:\my work\dist\"), Some(r"C:\Users\a\a home"));
+        let words = windows_words(&run_value(&with_home, r"C:\Windows"));
+        assert_eq!(
+            words,
+            [
+                r"C:\Windows\System32\conhost.exe",
+                "--headless",
+                r"C:\Program Files\Demido Studio\demido.exe",
+                "serve",
+                "--if-not-running",
+                "--ui-dir",
+                r"C:\my work\dist\",
+                "--home",
+                r"C:\Users\a\a home"
+            ]
+        );
+        assert_eq!(windows_words(r#"a\\\"b "c d""#), [r#"a\"b"#, "c d"]);
         assert_eq!(windows_word(r#"a "b""#), r#""a \"b\"""#);
     }
 
@@ -679,7 +752,9 @@ mod tests {
         std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
         std::fs::write(dir.join("demido"), "").unwrap();
         assert_eq!(Start::of(&dir.join("demido"), Some(&dir.join("ui"))).ui_dir, None);
-        assert_eq!(Start::of(&dir.join("demido"), Some(&dir.join("elsewhere"))).ui_dir, Some(dir.join("elsewhere").canonicalize().unwrap()));
+        assert_eq!(Start::of(&dir.join("demido"), Some(&dir.join("elsewhere"))).ui_dir, Some(plain(dir.join("elsewhere").canonicalize().unwrap())));
+        assert_eq!(plain(PathBuf::from(r"\\?\C:\a")), PathBuf::from(r"C:\a"));
+        assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\a")), PathBuf::from(r"\\?\UNC\server\a"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

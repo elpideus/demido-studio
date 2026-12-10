@@ -100,6 +100,10 @@ enum Command {
         /// uses, so that it never fights a server started by hand or by the desktop app.
         #[arg(long)]
         if_not_running: bool,
+        /// Demido's folder for this run, as DEMIDO_HOME says it: how Windows's Run key, which carries no
+        /// environment, starts the server of a folder of its own.
+        #[arg(long)]
+        home: Option<PathBuf>,
     },
     /// Say whether a server is running, and where.
     Status,
@@ -569,6 +573,10 @@ fn end_quietly_when_the_reader_leaves() {
 fn main() -> ExitCode {
     end_quietly_when_the_reader_leaves();
     let cli = Cli::parse();
+    if let Command::Serve { home: Some(home), .. } = &cli.command {
+        // SAFETY: nothing else runs yet (no runtime, no thread): the environment is read only after this.
+        unsafe { std::env::set_var("DEMIDO_HOME", home) };
+    }
     // The PDF reader runs under a limit on memory (DECISIONS N15): it starts no runtime and no threads, which that
     // limit leaves too little room for in a large build.
     if let Command::PdfText = cli.command {
@@ -652,7 +660,7 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         // Run before anything else, in `main`.
         Command::PdfText | Command::VoiceEngine { .. } | Command::SandboxSetup { .. } | Command::SandboxLaunch { .. } | Command::SandboxRunner { .. } => {}
-        Command::Serve { listen, remote, ui_dir, if_not_running } => {
+        Command::Serve { listen, remote, ui_dir, if_not_running, home: _ } => {
             let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
             tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
             if let Some(server) = Server::find(&paths) {

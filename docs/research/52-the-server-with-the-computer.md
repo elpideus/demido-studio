@@ -32,7 +32,8 @@ or the owner's own way of running Demido, a `demido serve` started by hand. How 
 A setting beside the desktop app's, "Start the server with the computer" (`server.startWithComputer`, off by
 default), and `demido start-with-computer on|off` for a computer with no window. The entry starts exactly the server
 that made it: its own program, by its whole path; the folder of the window it serves, when that is not the one beside
-the program; Demido's folder (`DEMIDO_HOME`) when one is set. `serve --if-not-running` ends quietly when a server
+the program; Demido's folder (`DEMIDO_HOME`) when one is set (on Windows as `serve --home`: the Run key carries no
+environment). `serve --if-not-running` ends quietly when a server
 already answers, so an entry never fights a server started by hand or by the desktop app. A server keeps its entry
 pointing at itself each time it starts, and takes it out when the setting is off.
 

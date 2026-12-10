@@ -52,22 +52,20 @@ fn on_and_off(places: Option<&Path>) {
     assert!(now["starts"].as_str().unwrap().contains("serve --if-not-running"), "{now}");
     assert!(now["problem"].is_null(), "the program it starts is there: {now}");
     assert_eq!(setting(&home), "true");
-    // What is written names this Demido folder (not on Windows, whose Run key starts the person's own).
+    // What is written names this Demido folder (on Windows, the line the Run key holds, with `--home`).
     let place = PathBuf::from(now["place"].as_str().unwrap());
-    if place.is_file() && now["how"] != "run-key" {
-        let written = std::fs::read_to_string(&place).unwrap();
-        assert!(written.contains(&home.canonicalize().unwrap().display().to_string()), "{written}");
-    }
+    let folder = home.canonicalize().unwrap().display().to_string();
+    let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder).to_string();
+    let written = if place.is_file() { std::fs::read_to_string(&place).unwrap() } else { now["starts"].as_str().unwrap().to_string() };
+    assert!(written.contains(&folder), "{folder} in {written}");
 
-    // A Demido of another folder neither writes over it nor takes it out (not on Windows: there is one Run key line).
-    if now["how"] != "run-key" {
-        let other = scratch.0.join("other");
-        std::fs::create_dir_all(&other).unwrap();
-        let (ok, said) = demido(&other, places, &["start-with-computer", "on"]);
-        assert!(!ok && said.contains("starts with the computer already"), "{said}");
-        assert!(demido(&other, places, &["start-with-computer", "off"]).0);
-        assert_eq!(status(&home, places)["on"], true, "left as it was");
-    }
+    // A Demido of another folder neither writes over it nor takes it out.
+    let other = scratch.0.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let (ok, said) = demido(&other, places, &["start-with-computer", "on"]);
+    assert!(!ok && said.contains("starts with the computer already"), "{said}");
+    assert!(demido(&other, places, &["start-with-computer", "off"]).0);
+    assert_eq!(status(&home, places)["on"], true, "left as it was");
 
     let (ok, said) = demido(&home, places, &["start-with-computer", "off"]);
     assert!(ok, "{said}");
