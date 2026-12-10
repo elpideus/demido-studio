@@ -566,8 +566,8 @@ impl Updates {
         Restart::Itself
     }
 
-    /// Starts the server again after an update: the service manager is asked, or the new program started, waiting
-    /// for this one to stop (`serve --after-update`). `Ok(true)`: this server should stop now.
+    /// Starts the server again, after an update or when asked (F30): the service manager is asked, or the program
+    /// started, waiting for this one to stop (`serve --after-update`). `Ok(true)`: this server should stop now.
     pub fn restart(&self, args: &[String]) -> Result<bool> {
         match self.restart_plan() {
             Restart::Manager(command) => {
@@ -597,7 +597,7 @@ impl Updates {
                     // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
                     again.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
                 }
-                again.spawn().map_err(|e| Error::Other(format!("The new version could not be started ({e}).")))?;
+                again.spawn().map_err(|e| Error::Other(format!("Demido could not be started again ({e}).")))?;
                 Ok(true)
             }
         }

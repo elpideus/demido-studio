@@ -562,7 +562,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Also listen on",
             "An address beyond this computer, over HTTPS only. Empty: none.",
             Some(
-                "Such as 192.168.1.20:7443, or 0.0.0.0:7443 for every address (then \"Names\" are needed). It needs a certificate and its key; without them the server does not start, and it never answers in plain HTTP there. The simpler ways stay: an SSH tunnel to this computer's own address, or Tailscale Serve in front of it. Use from other devices signs in with a one-time link (`demido open --remote`); passkeys are not built yet. Takes effect the next time the server starts.",
+                "Such as 192.168.1.20:7443, or 0.0.0.0:7443 for every address (then \"Names\" are needed). It needs a certificate (see \"Certificate beyond this computer\"); without one the server does not start, and it never answers in plain HTTP there. The simpler ways stay: an SSH tunnel to this computer's own address, or Tailscale Serve in front of it. `demido server expose` sets up any of these. Other devices sign in with a passkey, a password with a code, or as a paired device (Signing in). Takes effect the next time the server starts.",
             ),
             Kind::Text { secret: false, code: true },
             json!(""),
@@ -570,6 +570,26 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         ),
         def("server.tlsCert", "Certificate", "The HTTPS certificate for \"Also listen on\": a PEM file, with its chain.", None, Kind::Text { secret: false, code: true }, json!(""), true),
         def("server.tlsKey", "Certificate's key", "Its private key: a PEM file that only your user can read.", None, Kind::Text { secret: false, code: true }, json!(""), true),
+        def(
+            "server.tls",
+            "Certificate beyond this computer",
+            "Where the certificate of the HTTPS address comes from.",
+            Some(
+                "Your own: the certificate and key above. Demido's own for this network: an authority Demido makes on this computer signs a certificate for its network addresses, its .local name and the local names above (.lan, .home, .internal); a device trusts that authority once (Settings, under Signing in, shows it and downloads it), and only for local names, or trusts the certificate by its fingerprint when it pairs. From Let's Encrypt: a certificate for the names above, fetched and renewed by Demido (ACME); they must point at this computer, and port 443 there must reach the HTTPS address. `demido server expose` sets these up. Takes effect the next time the server starts.",
+            ),
+            choices(&[("files", "Your own (the files above)"), ("lan", "Demido's own, for this network"), ("acme", "From Let's Encrypt")]),
+            json!("files"),
+            true,
+        ),
+        def(
+            "server.acmeEmail",
+            "Address for Let's Encrypt",
+            "Where Let's Encrypt writes about the certificate (it runs out, a problem). Optional.",
+            None,
+            Kind::Text { secret: false, code: false },
+            json!(""),
+            true,
+        ),
         def(
             "server.names",
             "Names",

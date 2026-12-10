@@ -31,6 +31,7 @@ pub mod apps;
 pub mod auth;
 pub mod bots;
 pub mod browser;
+pub mod certificates;
 pub mod characters;
 pub mod chat;
 pub mod checkpoint;

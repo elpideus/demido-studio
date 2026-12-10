@@ -5,7 +5,7 @@
    browser that is not signed in sees. */
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { KeyRound, Laptop, LogOut, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { Download, KeyRound, Laptop, LogOut, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/store'
@@ -14,7 +14,7 @@ import { Button, Facts, Icon, Page, Section, Signal } from '@/ui'
 interface Here { host: string; this_computer: boolean; passkeys_possible: boolean; why_no_passkeys: string | null; passkey: boolean; password: boolean }
 interface PasskeyFacts { id: string; name: string; rp_id: string; created_at: number; used_at: number | null }
 interface Device { id: string; name: string; created_at: number; used_at: number | null }
-interface Security { here: Here; passkeys: PasskeyFacts[]; password: boolean; code: boolean; devices: Device[]; browsers: number; fresh: boolean; certificate: string | null }
+interface Security { here: Here; passkeys: PasskeyFacts[]; password: boolean; code: boolean; devices: Device[]; browsers: number; fresh: boolean; certificate: string | null; authority: string | null; beyond: string | null; tls: 'files' | 'lan' | 'acme' }
 interface CodeSetUp { address: string; secret: string; picture: string }
 
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -119,10 +119,27 @@ function SignInPage() {
     await coreSend('POST', '/security/passkeys/finish', { id: started.id, made: asJson(c) })
     setName('')
   }, 'The passkey is kept.')
-  const address = here.this_computer ? 'https://<this Demido’s name>:<port>' : `${location.protocol === 'https:' ? 'https' : 'http'}://${here.host}`
+  const address = here.this_computer ? (s.beyond ?? 'https://<this Demido’s name>:<port>') : `${location.protocol === 'https:' ? 'https' : 'http'}://${here.host}`
   return (
-    <Page narrow title="Signing in" lead="How you get into Demido from elsewhere. On this computer, `demido open` signs a browser in.">
+    <Page narrow title="Signing in" lead={<>How you get into Demido from elsewhere. On this computer, <code>demido open</code> signs a browser in.</>}>
       {!s.fresh && <Signal level="note">To change how you sign in, sign in again first ({here.this_computer ? <>run <code>demido open</code></> : 'with a passkey, or the password and a code'}), then change it within fifteen minutes. Taking a device back needs no new sign-in.</Signal>}
+
+      <Section title="Reached from elsewhere" about={<>Set up from a terminal with <code>demido server expose</code>: the same network, your tailnet, a proxy on this computer, or a domain of yours. <code>demido server close</code> keeps Demido to this computer again.</>}>
+        <div className="d-card"><div className="d-card__body app-stack">
+          <Facts rows={[
+            ['Address', s.beyond ? <code className="d-mono">{s.beyond}</code> : 'None of its own: only this computer, or what Tailscale Serve or a proxy here sends to it'],
+            ...(s.beyond ? [['Certificate', s.tls === 'lan' ? 'Demido’s own, for this network' : s.tls === 'acme' ? 'From Let’s Encrypt, renewed by Demido' : 'Your own files'] as [string, string]] : []),
+          ]} />
+          {s.beyond && s.authority && (
+            <div className="app-stack">
+              <p style={{ margin: 0 }}>Each device trusts Demido’s own authority once. Download it on the device and install it as a trusted authority (a CA certificate); first compare its fingerprint with this one:</p>
+              <code className="d-mono" style={{ overflowWrap: 'anywhere' }}>{s.authority}</code>
+              <div><a className="d-button d-button--sm" href="/authority.crt" download="demido-authority.crt"><Icon icon={Download} size="sm" />Download the authority</a></div>
+            </div>
+          )}
+          {s.certificate && <p className="d-type-caption d-text-secondary" style={{ margin: 0, overflowWrap: 'anywhere' }}>This server’s certificate, for a device to compare before it trusts it: <code className="d-mono">{s.certificate}</code></p>}
+        </div></div>
+      </Section>
 
       <Section title="Passkeys" hint="For Demido reached by a name over HTTPS: your phone, your computer or a security key proves it is you.">
         <div className="d-card"><div className="d-card__body app-stack">
@@ -184,7 +201,6 @@ function SignInPage() {
           {pairing ? (
             <Signal level="note">On the other computer, within ten minutes: <code>demido remote add home {address} {pairing}</code></Signal>
           ) : <div><Button disabled={!s.fresh} onClick={() => void act(async () => setPairing((await coreSend<{ code: string }>('POST', '/security/pairing')).code))}><Icon icon={Plus} size="sm" />Pair a device</Button></div>}
-          {s.certificate && <p className="d-type-caption d-text-secondary" style={{ margin: 0 }}>This server’s certificate, for a device to compare before it trusts it: <code className="d-mono">{s.certificate}</code></p>}
         </div></div>
       </Section>
 

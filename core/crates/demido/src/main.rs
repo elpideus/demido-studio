@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+mod exposing;
 mod voice;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -47,6 +48,36 @@ enum RemoteCommand {
     List,
     /// Let a paired Demido go: its token for this device is taken back there, and forgotten here.
     Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum ServerCommand {
+    /// Let other devices reach this server (DECISIONS F28 to F30), one of four ways, asked when left out: `network`
+    /// (devices on the same network, with a certificate of Demido's own), `tailscale` (your tailnet, through Tailscale
+    /// Serve), `proxy` (a reverse proxy on this computer with a domain of yours), `internet` (a domain of yours that
+    /// points here, with a certificate from Let's Encrypt). It changes the settings, and starts the server again.
+    Expose {
+        /// network, tailscale, proxy or internet.
+        how: Option<String>,
+        /// A name Demido answers to: the domain, for proxy and internet. Several: --name more than once.
+        #[arg(long = "name")]
+        names: Vec<String>,
+        /// The port beyond this computer, for network and internet. Default 7443 (443 for internet, where it may).
+        #[arg(long)]
+        port: Option<u16>,
+        /// For internet: an address Let's Encrypt may write to about the certificate.
+        #[arg(long)]
+        email: Option<String>,
+        /// Do it without asking: change the settings, run what another program must, start the server again.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Keep it to this computer again: it stops listening beyond it, and forgets the names it answered to.
+    Close {
+        /// Without asking.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -113,7 +144,8 @@ enum Command {
         #[arg(long)]
         listen: Option<String>,
         /// Also listen beyond this computer, over HTTPS only, for this run (an address and port, such as
-        /// 0.0.0.0:7443). Default: the "server.remote" setting. Needs server.tlsCert and server.tlsKey.
+        /// 0.0.0.0:7443). Default: the "server.remote" setting. Its certificate comes from where server.tls says:
+        /// `demido server expose` sets it up.
         #[arg(long)]
         remote: Option<String>,
         /// The folder holding the built web UI. Default: apps/web/dist, if it is there.
@@ -123,7 +155,7 @@ enum Command {
         /// uses, so that it never fights a server started by hand or by the desktop app.
         #[arg(long)]
         if_not_running: bool,
-        /// Started by an update: wait up to a minute for the version before it to stop, then start (F21).
+        /// Started again (by an update, or when asked): wait up to a minute for the server before it to stop, then start (F21, F30).
         #[arg(long, hide = true)]
         after_update: bool,
         /// Demido's folder for this run, as DEMIDO_HOME says it: how Windows's Run key, which carries no
@@ -153,6 +185,15 @@ enum Command {
     },
     /// Stop the running server, as the system's stop signal would, and wait until it has.
     Stop,
+    /// How this server is reached: on this computer, beyond it, its certificate, the names it answers to. `expose` lets
+    /// other devices reach it, `close` keeps it to this computer (DECISIONS F30).
+    Server {
+        #[command(subcommand)]
+        what: Option<ServerCommand>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Demidos elsewhere, paired with this device (DECISIONS F26). `add` pairs one with a code made in its Settings,
     /// under Signing in; then any command asks it: demido --at <name> status.
     Remote {
@@ -712,7 +753,7 @@ async fn run(cli: Cli) -> Result<()> {
     let paths = Paths::resolve()?;
     // A Demido elsewhere (F26): every command that asks a server asks it; one that works on this computer refuses.
     if let Some(name) = &cli.at {
-        if matches!(cli.command, Command::Serve { .. } | Command::StartWithComputer { .. } | Command::Remote { .. } | Command::Open { .. }) {
+        if matches!(cli.command, Command::Serve { .. } | Command::StartWithComputer { .. } | Command::Remote { .. } | Command::Open { .. } | Command::Server { .. }) {
             bail!("--at is for a command that asks a server; this one works on this computer itself.");
         }
         let remotes = demido_core::remote::all(paths.home());
@@ -893,6 +934,11 @@ async fn run(cli: Cli) -> Result<()> {
             println!("{}", if on { "The changes to the window are used again." } else { "Demido's own window is used again, without the changes. They stay, in the Changes window." });
         }
         Command::Remote { what } => remote(&paths, what)?,
+        Command::Server { what, json } => match what {
+            None => exposing::show(&paths, json)?,
+            Some(ServerCommand::Expose { how, names, port, email, yes }) => exposing::expose(&paths, exposing::Asked { how, names, port, email, yes })?,
+            Some(ServerCommand::Close { yes }) => exposing::close(&paths, yes)?,
+        },
         Command::Update { check, yes, announcement, now, json } => {
             if now {
                 let state = match Server::find(&paths) {
@@ -928,9 +974,7 @@ async fn run(cli: Cli) -> Result<()> {
             let s = Server::find(&paths).ok_or_else(|| anyhow!("No Demido server is running. Start one first: demido serve"))?;
             let base = if remote {
                 let note: Value = serde_json::from_str(&std::fs::read_to_string(paths.running())?)?;
-                note["remote"].as_str().map(str::to_string).ok_or_else(|| {
-                    anyhow!("This server listens on this computer only. To be reached from other devices it needs server.remote, server.tlsCert and server.tlsKey (`demido settings`).")
-                })?
+                note["remote"].as_str().map(str::to_string).ok_or_else(|| anyhow!("This server listens on this computer only: `demido server expose` lets other devices reach it."))?
             } else {
                 format!("http://{}", s.address)
             };

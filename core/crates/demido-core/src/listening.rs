@@ -1,10 +1,11 @@
-//! What the server may listen on, and how (DECISIONS F14 to F18; research notes 05, section 3.5, and 35).
+//! What the server may listen on, and how (DECISIONS F14 to F18, F28 to F30; research notes 05, section 3.5, and 35).
 //!
 //! - **This computer's own address, in plain HTTP**: the command line, the desktop app, a browser on this
 //!   computer. `server.address` must be a loopback address; anything else is refused, with no flag to say
 //!   otherwise ("Plain HTTP on a non-loopback address: Refuse. No flag.", note 05).
-//! - **Any other address only over HTTPS**, on a second listener (`server.remote`), with a certificate and its
-//!   key (`server.tlsCert`, `server.tlsKey`, PEM files). Without both, the server does not start.
+//! - **Any other address only over HTTPS**, on a second listener (`server.remote`), with a certificate from where
+//!   `server.tls` says: the person's files (`server.tlsCert`, `server.tlsKey`), Demido's own authority for the
+//!   network, or Let's Encrypt (`certificates`, F28, F29). Without one, the server does not start.
 //! - **The names it answers to** are this computer's own and those given (`server.names`: a domain, a Tailscale
 //!   name, a reverse proxy's), on both listeners; a request for any other `Host` is refused (DNS rebinding). An
 //!   address that is every address (`0.0.0.0`) needs names, since no `Host` would then be its own.
@@ -44,8 +45,21 @@ fn one_address(what: &str, given: &str) -> Result<Vec<SocketAddr>> {
     Ok(found)
 }
 
-/// Checks what was asked for against the rules, and loads the certificate.
+/// Checks what was asked for against the rules, and loads the certificate from the person's files (F15).
 pub fn plan(listen: &str, remote: &str, cert: &str, key: &str, names: &str) -> Result<Plan> {
+    plan_with(listen, remote, names, |_, _| {
+        if cert.trim().is_empty() || key.trim().is_empty() {
+            return Err(Error::Invalid(
+                "server.remote listens beyond this computer, which is only ever over HTTPS: give its certificate and key (server.tlsCert, server.tlsKey, PEM files), or let Demido make one (server.tls: lan, or acme). Demido never answers in plain HTTP there.".into(),
+            ));
+        }
+        tls_config(Path::new(cert.trim()), Path::new(key.trim()))
+    })
+}
+
+/// The same, with the HTTPS listener's configuration made by `make` from its address and the names (F28, F29): only
+/// when there is such a listener.
+pub fn plan_with(listen: &str, remote: &str, names: &str, make: impl FnOnce(SocketAddr, &[String]) -> Result<rustls::ServerConfig>) -> Result<Plan> {
     let local = one_address("server.address", listen)?;
     if let Some(beyond) = local.iter().find(|a| !a.ip().is_loopback()) {
         return Err(Error::Invalid(format!(
@@ -66,12 +80,7 @@ pub fn plan(listen: &str, remote: &str, cert: &str, key: &str, names: &str) -> R
                     "server.remote is every address ({at}), so say which names Demido answers to there (server.names: a domain, or this computer's address on the network)."
                 )));
             }
-            if cert.trim().is_empty() || key.trim().is_empty() {
-                return Err(Error::Invalid(
-                    "server.remote listens beyond this computer, which is only ever over HTTPS: give its certificate and key (server.tlsCert, server.tlsKey, PEM files). Demido never answers in plain HTTP there.".into(),
-                ));
-            }
-            Some((at, Arc::new(tls_config(Path::new(cert.trim()), Path::new(key.trim()))?)))
+            Some((at, Arc::new(make(at, &names)?)))
         }
     };
     Ok(Plan { local: local[0], remote, names })
@@ -125,7 +134,7 @@ pub fn certificate_fingerprint(cert: &str) -> Option<String> {
     Some(crate::remote::fingerprint(&first))
 }
 
-fn tls_config(cert: &Path, key: &Path) -> Result<rustls::ServerConfig> {
+pub(crate) fn tls_config(cert: &Path, key: &Path) -> Result<rustls::ServerConfig> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert)

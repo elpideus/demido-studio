@@ -70,6 +70,11 @@ minisign-verify = "0.3"
 webauthn-rs = "0.6.3"
 argon2 = "0.6.0"
 totp-rs = { version = "6.0.0", features = ["otpauth"] }
+# The certificate beyond this computer (DECISIONS F28, F29). rcgen 0.14.12 (MIT OR Apache-2.0): Demido's own authority
+# for the local network, and what it signs. rustls-acme 0.15.4 (Apache-2.0 OR MIT): a certificate from Let's Encrypt
+# (ACME, TLS-ALPN-01), renewed. Both on aws-lc-rs, as the rest of Demido's TLS. Read from crates.io on 2026-12-10.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls-acme = { version = "0.15.4", default-features = false, features = ["aws-lc-rs", "tokio", "tls12"] }
 # Email (research note 26, DECISIONS Y). Read from crates.io on 2026-11-24: async-imap 0.12.0 (MIT OR Apache-2.0), on
 # tokio, with TLS from tokio-rustls 0.26 (MIT OR Apache-2.0) and the system's certificates through
 # rustls-platform-verifier 0.7 (MIT OR Apache-2.0), both already in the build through reqwest; lettre 0.11.24 (MIT)

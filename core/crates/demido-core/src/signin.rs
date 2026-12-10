@@ -96,6 +96,14 @@ pub struct Security {
     /// The SHA-256 fingerprint of the certificate this server shows beyond this computer, if it has one: what a device
     /// compares when no authority it trusts signed it.
     pub certificate: Option<String>,
+    /// The fingerprint of Demido's own authority for this network, when it makes the certificate (F28): what a device
+    /// trusts once, downloaded from `/authority.crt` (or `.pem`).
+    pub authority: Option<String>,
+    /// Where this server is reached beyond this computer, as it started: none when only this computer reaches it
+    /// (Tailscale Serve and a proxy on this computer send to its own address, and are not seen here).
+    pub beyond: Option<String>,
+    /// Where that certificate comes from (`server.tls`): `files`, `lan` or `acme`.
+    pub tls: String,
 }
 
 /// Setting up the code: what an authenticator app takes.

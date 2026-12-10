@@ -247,6 +247,8 @@ pub struct App {
     pub deleted_in: PathBuf,
     /// Asked to stop from the API (the desktop shell's Stop, `demido stop`): the same as the system's stop signal.
     pub stop: Arc<tokio::sync::Notify>,
+    /// Demido's own folder.
+    pub home: PathBuf,
 }
 
 // ───────── errors ─────────
@@ -350,6 +352,39 @@ async fn server_stop(State(app): State<App>) -> (StatusCode, Json<bool>) {
     let _ = app.events.append("server.stop_asked", None, json!({}));
     app.stop.notify_one();
     (StatusCode::ACCEPTED, Json(true))
+}
+
+/// Starts the server again, as it was started (F30): what a change to where it listens needs, from `demido server
+/// expose` or Settings. The service manager that started it is asked, or the program started again, waiting for this
+/// one to stop. Never while a session is being answered.
+#[utoipa::path(post, path = "/api/v1/server/restart", tag = "server", responses((status = 202, body = bool), (status = 422, body = Problem)))]
+async fn server_restart(State(app): State<App>) -> Result<(StatusCode, Json<bool>)> {
+    if app.chat.anyone_answering() {
+        return Err(Error::Invalid("A session is being answered: start the server again when it is done, or stop it first.".into()));
+    }
+    // What the server started again would refuse is said now, while this one still answers: started again with the
+    // same options, it reads the settings as they are now.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let given = |flag: &str| {
+        args.iter().enumerate().find_map(|(i, a)| match a.strip_prefix(flag) {
+            Some("") => args.get(i + 1).cloned(),
+            Some(rest) => rest.strip_prefix('=').map(str::to_string),
+            None => None,
+        })
+    };
+    let address = given("--listen").map_or_else(|| app.settings.value::<String>("server.address"), Ok)?;
+    let remote = given("--remote").map_or_else(|| app.settings.value::<String>("server.remote"), Ok)?;
+    listening_plan(&app.home, &app.settings, &app.events, &address, &remote, true)
+        .map_err(|e| Error::Invalid(format!("The server was not started again: it would not start as the settings are now. {e}")))?;
+    let _ = app.events.append("server.restart_asked", None, json!({}));
+    if app.updates.restart(&args)? {
+        let stop = app.stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            stop.notify_one();
+        });
+    }
+    Ok((StatusCode::ACCEPTED, Json(true)))
 }
 
 /// Demido's own updates (DECISIONS F21 to F23): this version, the channel, what is offered, and how this Demido is
@@ -3352,6 +3387,14 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, crat
 
 type Connected = Option<axum::Extension<axum::extract::ConnectInfo<Peer>>>;
 
+/// Whether the browser reached Demido over HTTPS: on the HTTPS listener (F15), or at one of its names on this
+/// computer's own listener, where only a proxy on this computer that serves HTTPS sends it (Tailscale Serve, Caddy;
+/// F16, F30). A browser that came in plain HTTP all the same is refused by its own rules: a passkey's origin would not
+/// match, and the session's cookie is `Secure`.
+fn over_https(https: Option<axum::Extension<OverHttps>>, host: &str) -> bool {
+    https.is_some() || !crate::signin::this_computer(host)
+}
+
 /// Who a request came from, for holding back guesses (F27): the address it came from. Behind a proxy every request
 /// comes from the proxy (F16: forwarded headers are never read).
 fn caller(connected: Connected) -> String {
@@ -3361,7 +3404,8 @@ fn caller(connected: Connected) -> String {
 /// How one can sign in at the address this browser is at. Needs no sign-in.
 #[utoipa::path(get, path = "/api/v1/sign-in", tag = "server", responses((status = 200, body = crate::signin::Here)))]
 async fn sign_in_here(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>) -> Result<Json<crate::signin::Here>> {
-    Ok(Json(app.signin.here(host_of(&headers, &uri).unwrap_or(""), https.is_some())?))
+    let host = host_of(&headers, &uri).unwrap_or("");
+    Ok(Json(app.signin.here(host, over_https(https, host))?))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -3376,7 +3420,8 @@ pub struct Ceremony {
 /// Starts signing in with a passkey. Needs no sign-in.
 #[utoipa::path(post, path = "/api/v1/sign-in/passkey/start", tag = "server", responses((status = 200, body = Ceremony), (status = 422, body = Problem), (status = 409, body = Problem)))]
 async fn sign_in_passkey_start(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>, connected: Connected) -> Result<Json<Ceremony>> {
-    let (id, asked) = app.signin.sign_in_start(host_of(&headers, &uri).unwrap_or(""), https.is_some(), &caller(connected))?;
+    let host = host_of(&headers, &uri).unwrap_or("");
+    let (id, asked) = app.signin.sign_in_start(host, over_https(https, host), &caller(connected))?;
     Ok(Json(Ceremony { id, asked: serde_json::to_value(asked)? }))
 }
 
@@ -3399,7 +3444,7 @@ async fn sign_in_passkey_finish(
     Json(body): Json<Signed>,
 ) -> Result<Response> {
     let signed: webauthn_rs::prelude::PublicKeyCredential = serde_json::from_value(body.signed).map_err(|_| Error::Invalid("That is not what a passkey signs.".into()))?;
-    app.signin.sign_in_finish(&body.id, &signed, https.is_some(), &caller(connected))?;
+    app.signin.sign_in_finish(&body.id, &signed, over_https(https, host_of(&headers, &uri).unwrap_or("")), &caller(connected))?;
     let session = app.auth.new_session();
     Ok(([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Json(true)).into_response())
 }
@@ -3473,14 +3518,21 @@ fn fresh_enough(app: &App, headers: &HeaderMap) -> Result<()> {
 #[utoipa::path(get, path = "/api/v1/security", tag = "server", responses((status = 200, body = crate::signin::Security)))]
 async fn security(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>) -> Result<Json<crate::signin::Security>> {
     Ok(Json(crate::signin::Security {
-        here: app.signin.here(host_of(&headers, &uri).unwrap_or(""), https.is_some())?,
+        here: app.signin.here(host_of(&headers, &uri).unwrap_or(""), over_https(https, host_of(&headers, &uri).unwrap_or("")))?,
         passkeys: app.signin.passkeys()?,
         password: app.signin.password_set()?,
         code: app.signin.code_set()?,
         devices: app.signin.devices()?,
         browsers: app.auth.browsers(),
         fresh: fresh_enough(&app, &headers).is_ok(),
-        certificate: crate::listening::certificate_fingerprint(&app.settings.value::<String>("server.tlsCert").unwrap_or_default()),
+        certificate: match app.settings.value::<String>("server.tls").unwrap_or_default().as_str() {
+            "lan" => crate::listening::certificate_fingerprint(&app.home.join("tls").join("server.pem").to_string_lossy()),
+            "acme" => None,
+            _ => crate::listening::certificate_fingerprint(&app.settings.value::<String>("server.tlsCert").unwrap_or_default()),
+        },
+        authority: if app.settings.value::<String>("server.tls").unwrap_or_default() == "lan" { crate::certificates::Lan::new(&app.home).authority_fingerprint() } else { None },
+        beyond: std::fs::read_to_string(app.home.join("running.json")).ok().and_then(|n| serde_json::from_str::<Value>(&n).ok()).and_then(|n| n["remote"].as_str().map(str::to_string)),
+        tls: app.settings.value::<String>("server.tls").unwrap_or_default(),
     }))
 }
 
@@ -3494,7 +3546,8 @@ pub struct PasskeyName {
 #[utoipa::path(post, path = "/api/v1/security/passkeys/start", tag = "server", request_body = PasskeyName, responses((status = 200, body = Ceremony), (status = 422, body = Problem)))]
 async fn passkey_start(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>, Json(body): Json<PasskeyName>) -> Result<Json<Ceremony>> {
     fresh_enough(&app, &headers)?;
-    let (id, asked) = app.signin.passkey_start(host_of(&headers, &uri).unwrap_or(""), https.is_some(), &body.name)?;
+    let host = host_of(&headers, &uri).unwrap_or("");
+    let (id, asked) = app.signin.passkey_start(host, over_https(https, host), &body.name)?;
     Ok(Json(Ceremony { id, asked: serde_json::to_value(asked)? }))
 }
 
@@ -3508,10 +3561,16 @@ pub struct Made {
 
 /// Keeps the passkey the browser made.
 #[utoipa::path(post, path = "/api/v1/security/passkeys/finish", tag = "server", request_body = Made, responses((status = 200, body = crate::signin::PasskeyFacts), (status = 422, body = Problem)))]
-async fn passkey_finish(State(app): State<App>, headers: HeaderMap, https: Option<axum::Extension<OverHttps>>, Json(body): Json<Made>) -> Result<Json<crate::signin::PasskeyFacts>> {
+async fn passkey_finish(
+    State(app): State<App>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    https: Option<axum::Extension<OverHttps>>,
+    Json(body): Json<Made>,
+) -> Result<Json<crate::signin::PasskeyFacts>> {
     fresh_enough(&app, &headers)?;
     let made: webauthn_rs::prelude::RegisterPublicKeyCredential = serde_json::from_value(body.made).map_err(|_| Error::Invalid("That is not what a browser makes for a passkey.".into()))?;
-    Ok(Json(app.signin.passkey_finish(&body.id, &made, https.is_some())?))
+    Ok(Json(app.signin.passkey_finish(&body.id, &made, over_https(https, host_of(&headers, &uri).unwrap_or("")))?))
 }
 
 #[utoipa::path(delete, path = "/api/v1/security/passkeys/{id}", tag = "server", params(("id" = String, Path, description = "The passkey's id")), responses((status = 200, body = bool)))]
@@ -3594,6 +3653,22 @@ async fn browsers_sign_out(State(app): State<App>, headers: HeaderMap) -> Json<u
     let signed_out = app.auth.sign_out_others(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()));
     let _ = app.events.append("signin.browsers_signed_out", None, json!({ "count": signed_out }));
     Json(signed_out)
+}
+
+/// Demido's own authority for this network (F28), for a device to trust: its certificate, public, needing no sign-in.
+async fn authority(State(app): State<App>, uri: axum::http::Uri) -> Response {
+    let Some(pem) = crate::certificates::Lan::new(&app.home).authority_pem().filter(|_| app.settings.value::<String>("server.tls").unwrap_or_default() == "lan") else {
+        return (StatusCode::NOT_FOUND, "Demido makes no certificate of its own here (server.tls is not lan).\n").into_response();
+    };
+    if uri.path().ends_with(".pem") {
+        return ([(header::CONTENT_TYPE, "application/x-pem-file"), (header::CONTENT_DISPOSITION, "attachment; filename=\"demido-authority.pem\"")], pem).into_response();
+    }
+    // The same in DER, as `application/x-x509-ca-cert`: what a phone offers to install when it is downloaded.
+    use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
+    match CertificateDer::from_pem_slice(pem.as_bytes()) {
+        Ok(der) => ([(header::CONTENT_TYPE, "application/x-x509-ca-cert"), (header::CONTENT_DISPOSITION, "attachment; filename=\"demido-authority.crt\"")], der.to_vec()).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Demido's authority's certificate cannot be read.\n").into_response(),
+    }
 }
 
 /// Where a one-use link lands: it is traded for a session cookie, then the UI opens.
@@ -3859,7 +3934,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -4083,6 +4158,7 @@ pub fn router(app: App) -> Router {
         .route("/sessions/{id}/queued/{queued}", axum::routing::delete(session_unqueue))
         .route("/sessions/{id}/queued/{queued}/now", post(session_queued_now))
         .route("/server/stop", post(server_stop))
+        .route("/server/restart", post(server_restart))
         .route("/sign-in", get(sign_in_here))
         .route("/sign-in/passkey/start", post(sign_in_passkey_start))
         .route("/sign-in/passkey/finish", post(sign_in_passkey_finish))
@@ -4157,6 +4233,8 @@ pub fn router(app: App) -> Router {
     Router::new()
         .nest("/api/v1", api)
         .route("/enter", get(enter))
+        .route("/authority.pem", get(authority))
+        .route("/authority.crt", get(authority))
         .route("/page-frame", get(|| async { crate::ui::page_frame() }))
         .route("/programs/approve/{token}", post(program_approve).get(program_approve_stream))
         .fallback(ui_file)
@@ -4175,6 +4253,40 @@ pub struct Options {
     pub ui_dir: Option<PathBuf>,
 }
 
+/// What the server listens on, as `address` and `remote` say, with the certificate beyond this computer from where
+/// `server.tls` says (F15, F28, F29). `checking`: only whether `serve` would refuse it, with nothing asked of Let's
+/// Encrypt: what is checked before the server is started again (F30).
+pub fn listening_plan(home: &std::path::Path, settings: &Settings, events: &Arc<EventLog>, address: &str, remote: &str, checking: bool) -> Result<crate::listening::Plan> {
+    let names = settings.value::<String>("server.names")?;
+    match settings.value::<String>("server.tls").unwrap_or_default().as_str() {
+        // Its own names and network addresses are names it answers to as well (F28): the certificate is made for them
+        // all, and a request for any of them is not refused.
+        "lan" => crate::listening::plan_with(address, remote, &crate::certificates::Lan::names(&names), |at, given| {
+            let (mut names, mut addresses) = (Vec::new(), Vec::new());
+            for n in given {
+                match n.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>() {
+                    Ok(ip) => addresses.push(ip),
+                    Err(_) => names.push(n.clone()),
+                }
+            }
+            if !at.ip().is_unspecified() {
+                addresses.push(at.ip());
+            }
+            let (cert, key) = crate::certificates::Lan::new(home).certificate(&names, &addresses)?;
+            crate::listening::tls_config(&cert, &key)
+        }),
+        "acme" if checking => crate::listening::plan_with(address, remote, &names, |_, names| {
+            crate::certificates::acme_names(names)?;
+            crate::certificates::nothing_yet()
+        }),
+        "acme" => {
+            let (home, contact, events) = (home.to_path_buf(), settings.value::<String>("server.acmeEmail").unwrap_or_default(), events.clone());
+            crate::listening::plan_with(address, remote, &names, move |_, names| crate::certificates::acme(&home, names, &contact, events))
+        }
+        _ => crate::listening::plan(address, remote, &settings.value::<String>("server.tlsCert")?, &settings.value::<String>("server.tlsKey")?, &names),
+    }
+}
+
 /// Runs the server until it is told to stop (Ctrl+C, or the system's stop signal).
 pub async fn serve(opts: Options) -> Result<()> {
     let core = Core::open(&opts.paths)?;
@@ -4190,13 +4302,7 @@ pub async fn serve(opts: Options) -> Result<()> {
     };
     // What may listen where (DECISIONS F14 to F18): refused here, before anything listens.
     crate::listening::not_as_root()?;
-    let plan = crate::listening::plan(
-        &address,
-        &remote,
-        &core.settings.value::<String>("server.tlsCert")?,
-        &core.settings.value::<String>("server.tlsKey")?,
-        &core.settings.value::<String>("server.names")?,
-    )?;
+    let plan = listening_plan(opts.paths.home(), &core.settings, &core.events, &address, &remote, false)?;
     let listener = tokio::net::TcpListener::bind(plan.local).await.map_err(|e| Error::Other(format!("Could not listen on {address}: {e}. If another Demido is running, `demido status` shows it.")))?;
     let local = listener.local_addr()?;
     let remote = match plan.remote {
@@ -4259,6 +4365,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         hosts: Arc::new(crate::listening::hosts(local, remote_at, &plan.names)),
         deleted_in: opts.paths.home().join("deleted"),
         stop: Arc::default(),
+        home: opts.paths.home().to_path_buf(),
     };
 
     // Demido's own updates (DECISIONS F21 to F23): what an update left behind is tidied, then the project's releases
@@ -4518,6 +4625,7 @@ mod tests {
             hosts: Arc::new(vec!["127.0.0.1:7341".into()]),
             deleted_in: home.join("deleted"),
             stop: Arc::default(),
+            home: home.to_path_buf(),
         };
         let sessions = app.sessions.clone();
         (router(app), auth, events, sessions)
@@ -4536,6 +4644,20 @@ mod tests {
 
     /// Signing in from elsewhere (DECISIONS F24 to F27): the ways in need no key, a paired device's token lets it in,
     /// and changing how one signs in needs the key or a recent sign-in, never a device's token.
+    #[tokio::test]
+    async fn the_server_is_not_started_again_into_settings_it_would_not_start_with() {
+        let (r, _, _) = app_and_log();
+        let key = |b: axum::http::request::Builder| b.header("authorization", format!("Bearer {KEY}")).header("content-type", "application/json");
+        // A certificate from Let's Encrypt with no domain to get it for: refused before anything is started (F30).
+        for (id, value) in [("server.remote", "127.0.0.1:0"), ("server.tls", "acme"), ("server.names", "")] {
+            let (status, said) = send(&r, key(request("PUT", &format!("/api/v1/settings/{id}"))).body(Body::from(json!({ "value": value }).to_string())).unwrap()).await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+        }
+        let (status, said) = send(&r, key(request("POST", "/api/v1/server/restart")).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        assert!(said["error"]["message"].as_str().unwrap().contains("needs a domain"), "{said}");
+    }
+
     #[tokio::test]
     async fn signing_in_from_elsewhere_needs_no_key_and_a_paired_device_cannot_change_how_one_signs_in() {
         let (r, _, _) = app_and_log();
