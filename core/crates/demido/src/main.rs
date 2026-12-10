@@ -96,9 +96,31 @@ enum Command {
         /// The folder holding the built web UI. Default: apps/web/dist, if it is there.
         #[arg(long)]
         ui_dir: Option<PathBuf>,
+        /// End quietly when a server already answers, rather than with an error: what starting with the computer
+        /// uses, so that it never fights a server started by hand or by the desktop app.
+        #[arg(long)]
+        if_not_running: bool,
     },
     /// Say whether a server is running, and where.
     Status,
+    /// Whether this server starts with the computer (DECISIONS F20): `on` puts an entry that starts it where the
+    /// system starts things when you sign in, `off` takes it out, nothing says how it is. The same as the setting
+    /// "Start the server with the computer"; the desktop app has its own.
+    #[command(name = "start-with-computer")]
+    StartWithComputer {
+        /// `on` or `off`. Left out: how it is now.
+        what: Option<String>,
+        /// The folder of the window the server serves. Default: where `serve` finds it.
+        #[arg(long)]
+        ui_dir: Option<PathBuf>,
+        /// Linux: start it when the computer starts, before anyone signs in (systemd keeps your services then:
+        /// `loginctl enable-linger`). For a server with nobody at it.
+        #[arg(long)]
+        before_sign_in: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop the running server, as the system's stop signal would, and wait until it has.
     Stop,
     /// The changes models made to Demido's window when you asked (DECISIONS I21). `demido changes off` uses Demido's own
@@ -630,10 +652,14 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         // Run before anything else, in `main`.
         Command::PdfText | Command::VoiceEngine { .. } | Command::SandboxSetup { .. } | Command::SandboxLaunch { .. } | Command::SandboxRunner { .. } => {}
-        Command::Serve { listen, remote, ui_dir } => {
+        Command::Serve { listen, remote, ui_dir, if_not_running } => {
             let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
             tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
             if let Some(server) = Server::find(&paths) {
+                if if_not_running {
+                    println!("A Demido server is already running on {}: nothing to start.", server.address);
+                    return Ok(());
+                }
                 bail!("A Demido server is already running on {}. Stop it first, or use it as it is.", server.address);
             }
             api::serve(api::Options { paths, listen, remote, ui_dir }).await?;
@@ -646,6 +672,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             None => println!("No Demido server is running. Start one with: demido serve\nFiles: {}", paths.home().display()),
         },
+        Command::StartWithComputer { what, ui_dir, before_sign_in, json } => start_with_computer(&paths, what.as_deref(), ui_dir, before_sign_in, json)?,
         Command::System { json } => {
             let info = tokio::task::spawn_blocking(system::detect).await?;
             if json { println!("{}", serde_json::to_string_pretty(&info)?) } else { print_system(&info) }
@@ -1486,6 +1513,68 @@ fn show(v: &Value) -> String {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
+}
+
+/// `demido start-with-computer [on|off]` (DECISIONS F20). The entry is written or taken out here (with
+/// `--before-sign-in` too), then the setting is said: through a running server, which writes the entry again for its own
+/// program and window, or into Demido's settings.
+fn start_with_computer(paths: &Paths, what: Option<&str>, ui_dir: Option<PathBuf>, before_sign_in: bool, json: bool) -> Result<()> {
+    use demido_core::startup;
+    let program = std::env::current_exe()?;
+    let start = startup::Start::of(&program, demido_core::ui::Ui::find(ui_dir).dir.as_deref());
+    let status = match what {
+        None => startup::status(),
+        Some(w @ ("on" | "off")) => {
+            let on = w == "on";
+            if before_sign_in && !on {
+                bail!("--before-sign-in goes with on.");
+            }
+            if before_sign_in && !cfg!(target_os = "linux") {
+                bail!("--before-sign-in is for Linux, where systemd can start the server when the computer starts.");
+            }
+            if on {
+                startup::turn_on(&start, Some(before_sign_in))?;
+            } else {
+                startup::turn_off(&start)?;
+            }
+            match Server::find(paths) {
+                Some(server) => {
+                    server.send("PUT", "/api/v1/settings/server.startWithComputer", Some(&json!({ "value": on })))?;
+                }
+                None => {
+                    Core::open(paths)?.settings.set("server.startWithComputer", json!(on))?;
+                }
+            }
+            startup::status()
+        }
+        Some(other) => bail!("{other}? Say on or off, or nothing to see how it is."),
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
+    let how = match status.how.as_str() {
+        "systemd" => "a user service of systemd",
+        "autostart" => "the desktop's autostart",
+        "launchd" => "a launch agent",
+        "run-key" => "the Run key",
+        other => other,
+    };
+    if status.on {
+        println!("The server starts with the computer, through {how}: {}", status.place);
+        if let Some(starts) = &status.starts {
+            println!("It starts: {starts}");
+        }
+        if status.before_sign_in {
+            println!("On Linux your services start when the computer starts, before you sign in.");
+        }
+    } else {
+        println!("The server does not start with the computer. `demido start-with-computer on` puts {how} at {}.", status.place);
+    }
+    if let Some(problem) = &status.problem {
+        println!("{problem}");
+    }
+    Ok(())
 }
 
 fn print_setting(e: &Entry) {

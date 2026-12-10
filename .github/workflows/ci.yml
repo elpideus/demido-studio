@@ -126,6 +126,12 @@ jobs:
         # making a user and firewall rules, which it never does on a person's own computer.
         shell: bash
         run: echo "DEMIDO_TRY_WINDOWS_SANDBOX=1" >> "$GITHUB_ENV"
+      - name: Starting with the computer, in the system's own place
+        # The checks' machine is thrown away: there the test writes the entry that starts the server at sign-in where
+        # the system keeps it (the Run key, a launch agent, a user service of systemd) and takes it out again, which
+        # it never does on a person's own computer (DECISIONS F20).
+        shell: bash
+        run: echo "DEMIDO_TRY_START_WITH_COMPUTER=1" >> "$GITHUB_ENV"
       - name: Tests
         run: cargo test --manifest-path core/Cargo.toml --locked
       - name: It runs and reads this computer

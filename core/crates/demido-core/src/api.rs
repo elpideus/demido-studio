@@ -190,6 +190,8 @@ fn runtime_source() -> Source {
 #[derive(Clone)]
 pub struct App {
     pub settings: Arc<Settings>,
+    /// What an entry that starts this server with the computer starts (DECISIONS F20).
+    pub start: Arc<crate::startup::Start>,
     pub events: Arc<EventLog>,
     pub auth: Arc<Auth>,
     pub runtimes: Arc<Runtimes>,
@@ -3053,12 +3055,26 @@ pub struct NewValue {
 /// Changes a setting. The value must fit the setting's kind; the error says what it takes.
 #[utoipa::path(put, path = "/api/v1/settings/{id}", tag = "settings", params(("id" = String, Path, description = "For example events.keepDays")), request_body = NewValue, responses((status = 200, body = Entry), (status = 404, body = Problem), (status = 422, body = Problem)))]
 async fn setting_set(State(app): State<App>, Path(id): Path<String>, Json(body): Json<NewValue>) -> Result<Json<Entry>> {
+    if id == "server.startWithComputer" {
+        let on = body.value.as_bool().ok_or_else(|| Error::Invalid("Start the server with the computer is true or false.".into()))?;
+        start_with_computer(&app, on).await?;
+    }
     Ok(Json(app.settings.set(&id, body.value)?))
+}
+
+/// Writes or takes out the entry that starts this server with the computer (DECISIONS F20), before the setting says so.
+async fn start_with_computer(app: &App, on: bool) -> Result<()> {
+    let start = app.start.clone();
+    tokio::task::spawn_blocking(move || if on { crate::startup::turn_on(&start, None) } else { crate::startup::turn_off(&start) }).await.map_err(|e| Error::Other(e.to_string()))??;
+    Ok(())
 }
 
 /// Puts a setting back to its default.
 #[utoipa::path(delete, path = "/api/v1/settings/{id}", tag = "settings", params(("id" = String, Path, description = "For example events.keepDays")), responses((status = 200, body = Entry), (status = 404, body = Problem)))]
 async fn setting_reset(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Entry>> {
+    if id == "server.startWithComputer" {
+        start_with_computer(&app, false).await?;
+    }
     Ok(Json(app.settings.reset(&id)?))
 }
 
@@ -3717,7 +3733,11 @@ pub async fn serve(opts: Options) -> Result<()> {
             }
         });
     }
+    // This program as it was when it started (rebuilt or updated since, `current_exe` would name it "(deleted)").
+    let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("demido"));
+    let start = Arc::new(crate::startup::Start::of(&program, ui.dir.as_deref()));
     let app = App {
+        start: start.clone(),
         settings: core.settings,
         events: core.events.clone(),
         auth: core.auth,
@@ -3755,6 +3775,16 @@ pub async fn serve(opts: Options) -> Result<()> {
     let remote_url = remote_at.map(|r| crate::listening::remote_url(r, &plan.names));
     std::fs::write(opts.paths.running(), json!({ "address": local.to_string(), "remote": remote_url, "pid": std::process::id(), "started_at": now_ms(), "version": VERSION }).to_string())?;
     core.events.append("server.started", None, json!({ "address": local.to_string(), "version": VERSION }))?;
+    // Starting with the computer (DECISIONS F20): the entry is written again for this program when the setting is on,
+    // and one this Demido folder made is taken out when it is off.
+    {
+        let wanted = app.settings.value::<bool>("server.startWithComputer").unwrap_or(false);
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = crate::startup::keep_to(&start, wanted) {
+                tracing::warn!("Starting the server with the computer could not be kept as the setting says: {e}");
+            }
+        });
+    }
     tracing::info!("Demido {VERSION} is listening on http://{local}");
     tracing::info!("Files: {}", opts.paths.home().display());
     match &ui.dir {
@@ -3934,6 +3964,7 @@ mod tests {
         let schedules = Arc::new(crate::schedules::Schedules::new(db.clone()));
         let scheduler = Arc::new(crate::schedules::Scheduler::new(schedules, sessions.clone(), chat.clone(), events.clone()));
         let app = App {
+            start: Arc::default(),
             settings: settings.clone(),
             events: events.clone(),
             auth: auth.clone(),

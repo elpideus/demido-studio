@@ -58,6 +58,7 @@ pub mod schedules;
 pub mod sessions;
 pub mod settings;
 pub mod spawn;
+pub mod startup;
 pub mod system;
 pub mod themes;
 pub mod tools;

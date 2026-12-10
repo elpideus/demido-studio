@@ -582,6 +582,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "server.startWithComputer",
+            "Start the server with the computer",
+            "This server starts when you sign in to the computer, with no window: for a computer without the desktop app.",
+            Some(
+                "Default off. On: the server writes an entry that starts it, by its whole path, where the system starts things at sign-in: a user service of systemd on Linux (the desktop's autostart where there is no systemd), a launch agent on macOS, the Run key on Windows (in a console nobody sees). It never starts a second server where one already answers, so it can be on together with the desktop app's own \"Start with the computer\". Off: the entry is taken out. `demido start-with-computer` does the same from a terminal, and on Linux, with --before-sign-in, starts it when the computer starts, before anyone signs in.",
+            ),
+            Kind::Switch,
+            json!(false),
+            true,
+        ),
+        def(
             "events.keepDays",
             "Keep the log for",
             "Older entries are forgotten when the server starts.",
@@ -606,7 +617,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Start with the computer",
             "The desktop app starts when you sign in to the computer, in the tray, without its window.",
             Some(
-                "Default off. On: the app puts itself among what the system starts at sign-in (a login item on macOS, the Run key in the registry on Windows, an entry in ~/.config/autostart on Linux), and takes itself out again when it is turned off. Started that way it opens no window: the core runs, schedules and bots work, and the tray opens Demido. Only the desktop app does this; a server started on its own is not touched.",
+                "Default off. On: the app puts itself among what the system starts at sign-in (a login item on macOS, the Run key in the registry on Windows, an entry in ~/.config/autostart on Linux), and takes itself out again when it is turned off. Started that way it opens no window: the core runs, schedules and bots work, and the tray opens Demido. A server on its own has a setting of its own for this, under Server.",
             ),
             Kind::Switch,
             json!(false),
