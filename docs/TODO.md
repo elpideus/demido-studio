@@ -101,7 +101,7 @@ Markets:
 - [x] A model makes a schedule from a session (the owner: "I tried to schedule something but it did not work"): DECISIONS J13.
 - [x] Markets: a screen like TradingView's (a watchlist on the right, search at the top): DECISIONS M20.
 - [x] Characters, built in the core and the window (the owner: "There is no Characters system built yet"): DECISIONS E.
-- [x] Email, finished: folders, search, read and starred, moving and deleting, replies in their thread, files, drafts: DECISIONS Y8 to Y14 (what is still not built: Y15).
+- [x] Email, finished: folders, search, read and starred, moving and deleting, replies in their thread, files, drafts: DECISIONS Y8 to Y14 (the rest since: Y16).
 - [x] WhatsApp, Telegram and Discord built, with the person's own account on Telegram and Discord, not only bots: DECISIONS G17 to G21 (not tried against the real services: each needs your phone or account; what is still not built: G22).
 
 ## Needs you, and not part of these items
@@ -124,7 +124,7 @@ Every item was answered. What the owner wants built, in their words "Next" unles
 - [x] Voice: ~~reading an answer aloud; dictation~~ (built and tried 2026-12-05, V11); ~~the first sound sooner~~ (done 2026-12-10, V14, V15: a sentence's first sound after 0.08 s, and reading aloud kept ready).
 - [ ] The chat loop: ~~a plan shown for the person's yes~~ (done, L26); ~~compaction sized per model~~ (done, K35); ~~two tools in a row and the wording chosen per model~~ (built 2026-12-08, L30: each model tried and asked in its best wording of both questions); ~~a hand-placed model's source~~ (done, K36). Both measured on the four test models (2026-12-09): the Qwens keep Demido's own words and Granite gains with its own (L30); the makers' settings change nothing measurable (K30).
 - [ ] Agents and schedules: note 24's two measurements.
-- [ ] Email: Y15's list.
+- [x] Email: ~~Y15's list~~ (done 2026-12-10: Cc and Bcc, a copy in Sent, drafts on the server, several at once, Gmail's labels, POP3 and STARTTLS, a model's search of any account, Help me write, Ask Demido: DECISIONS Y16 to Y16b; not tried on a real server or with a real model).
 - [ ] The browser a model drives: a model's own scripts, the network and console, pictures for models that see (Z11); Z17's list. Windows: later.
 - [ ] Desktop and server: `demido update` and the rest of F13; passkeys, TOTP and pairing (F17); ACME, a LAN authority, the wizard (F18). ~~Starting with the computer~~ (done: the desktop app, F19; the server on its own, F20, 2026-12-10; a real sign-in not tried). The shell on Windows and macOS: later.
 - [ ] Keys and providers: the locked vault for servers; ~~pictures to a provider's model~~ (done: L27, and Claude Code and OpenCode too, L31; with Change this, I25; a real model reading one not tried); OpenCode's leftovers (U25).

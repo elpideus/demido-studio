@@ -697,6 +697,7 @@ async fn run(cli: Cli) -> Result<()> {
                     seen: true,
                     flagged: false,
                     deleted: false,
+                    labels: Vec::new(),
                     raw: stand_in::message(
                         "Ada Lovelace <ada@example.org>",
                         "me@example.org",
@@ -710,6 +711,7 @@ async fn run(cli: Cli) -> Result<()> {
                     seen: false,
                     flagged: false,
                     deleted: false,
+                    labels: Vec::new(),
                     raw: stand_in::message(
                         "Heron Watch <news@herons.example>",
                         "me@example.org",
@@ -728,7 +730,17 @@ async fn run(cli: Cli) -> Result<()> {
                 },
             ];
             let (imap, smtp, box_) = stand_in::start("me@example.org", "stand-in-password", inbox).await?;
-            println!("Mail stand-in: IMAP 127.0.0.1:{imap}, SMTP 127.0.0.1:{smtp}; me@example.org, password stand-in-password. Ctrl+C ends it.");
+            let pop = stand_in::start_pop(box_.clone()).await?;
+            // DEMIDO_MAIL_STAND_IN_GMAIL=1: it plays Gmail, with labels (DECISIONS Y16).
+            if std::env::var("DEMIDO_MAIL_STAND_IN_GMAIL").is_ok_and(|v| v == "1") {
+                let mut b = box_.lock().unwrap();
+                b.gmail = true;
+                for h in &mut b.inbox {
+                    h.labels = vec!["\\Inbox".into()];
+                }
+                b.folders.push(stand_in::Folder { name: "Herons".into(), role: None, held: Vec::new() });
+            }
+            println!("Mail stand-in: IMAP 127.0.0.1:{imap}, SMTP 127.0.0.1:{smtp}, POP3 127.0.0.1:{pop}; me@example.org, password stand-in-password. Ctrl+C ends it.");
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 let sent = box_.lock().unwrap().sent.len();

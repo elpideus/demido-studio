@@ -1192,38 +1192,67 @@ impl Chat {
                                 .map(|_| tools::Done { gave: format!("Sent to \"{}\". It reads it before its next answer.", other.title), changed: None })
                                 .map_err(|e| e.to_string()),
                         }
-                    } else if matches!(tool.as_str(), tools::LIST_MAIL | tools::READ_MAIL | tools::SEND_MAIL) {
-                        // The person's mail. What other people wrote is text from outside, like a page's.
-                        match self.mail_account() {
-                            None => Err("the person has no email account in Demido, or does not let models use their mail".to_string()),
-                            Some((mail, account)) => {
-                                let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    } else if matches!(tool.as_str(), tools::LIST_MAIL | tools::SEARCH_MAIL | tools::READ_MAIL | tools::SEND_MAIL) {
+                        // The person's mail. What other people wrote is text from outside, like a page's. An account
+                        // is named by the model, or it is the first (Y16).
+                        let named = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+                        let wanted = if tool == tools::SEND_MAIL { named("from") } else { named("account") };
+                        match self.mail_account_named(wanted.as_deref()) {
+                            Err(why) => Err(why),
+                            Ok((mail, account, accounts)) => {
+                                let which = if accounts.len() > 1 {
+                                    let all: Vec<String> = accounts.iter().map(|a| if a.label != a.address { format!("{} ({})", a.label, a.address) } else { a.address.clone() }).collect();
+                                    format!("The person's mail accounts: {}. This is {}.\n", all.join(", "), account.address)
+                                } else {
+                                    String::new()
+                                };
                                 if tool == tools::LIST_MAIL {
-                                    mail.refresh(&account.id, "INBOX")
-                                        .await
-                                        .map_err(|e| e.to_string())
-                                        .map(|list| tools::Done { gave: tools::clean(&self.hide(&crate::email::listed(&account, &list))), changed: None })
+                                    mail.refresh(&account.id, "INBOX").await.map_err(|e| e.to_string()).map(|list| {
+                                        self.remember_mail(&session.id, &list);
+                                        tools::Done { gave: tools::clean(&self.hide(&format!("{which}{}", crate::email::listed(&account, &list)))), changed: None }
+                                    })
+                                } else if tool == tools::SEARCH_MAIL {
+                                    let words = named("words").unwrap_or_default();
+                                    if words.trim().is_empty() {
+                                        Err("say the words to find".to_string())
+                                    } else {
+                                        // All of the mail where the server keeps it together (Gmail's All Mail), else the inbox.
+                                        let folder = mail
+                                            .folders(&account.id)
+                                            .await
+                                            .ok()
+                                            .and_then(|f| f.into_iter().find(|f| f.role.as_deref() == Some("all")).map(|f| f.name))
+                                            .unwrap_or_else(|| "INBOX".into());
+                                        mail.search(&account.id, &folder, &words).await.map_err(|e| e.to_string()).map(|list| {
+                                            self.remember_mail(&session.id, &list);
+                                            tools::Done { gave: tools::clean(&self.hide(&format!("{which}{}", crate::email::found(&account, words.trim(), &list)))), changed: None }
+                                        })
+                                    }
                                 } else if tool == tools::READ_MAIL {
-                                    let list = match mail.kept(&account.id, "INBOX") {
-                                        Ok(list) if !list.is_empty() => Ok(list),
-                                        _ => mail.refresh(&account.id, "INBOX").await,
-                                    };
-                                    match list.map_err(|e| e.to_string()) {
+                                    let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                    // Nothing shown yet in this session: the first account's inbox, as it is kept (Y4).
+                                    if self.listed_mail(&session.id, 1).is_err() {
+                                        let list = match mail.kept(&account.id, "INBOX") {
+                                            Ok(list) if !list.is_empty() => Ok(list),
+                                            _ => mail.refresh(&account.id, "INBOX").await,
+                                        };
+                                        if let Ok(list) = list {
+                                            self.remember_mail(&session.id, &list);
+                                        }
+                                    }
+                                    match self.listed_mail(&session.id, number) {
                                         Err(why) => Err(why),
-                                        Ok(list) => match list.get(number.wrapping_sub(1)) {
-                                            None => Err(format!("there is no message number {number}: the inbox lists 1 to {}", list.len())),
-                                            Some(s) => mail
-                                                .open_message(&account.id, "INBOX", s.uid)
-                                                .await
-                                                .map_err(|e| e.to_string())
-                                                .map(|m| tools::Done { gave: tools::clean(&self.hide(&crate::email::told(&m))), changed: None }),
-                                        },
+                                        Ok((at, folder, uid)) => mail
+                                            .open_message(&at, &folder, uid)
+                                            .await
+                                            .map_err(|e| e.to_string())
+                                            .map(|m| tools::Done { gave: tools::clean(&self.hide(&crate::email::told(&m))), changed: None }),
                                     }
                                 } else {
                                     let out = crate::email::Outgoing {
-                                        to: args.get("to").and_then(Value::as_str).unwrap_or_default().into(),
-                                        subject: args.get("subject").and_then(Value::as_str).unwrap_or_default().into(),
-                                        text: args.get("text").and_then(Value::as_str).unwrap_or_default().into(),
+                                        to: named("to").unwrap_or_default(),
+                                        subject: named("subject").unwrap_or_default(),
+                                        text: named("text").unwrap_or_default(),
                                         ..crate::email::Outgoing::default()
                                     };
                                     mail.send(&account.id, &out)

@@ -11,8 +11,11 @@
 //!   every reach out of Demido does; never "yes for the session". A schedule sends without asking (J2), and says
 //!   what it sent, to whom.
 //!
-//! Only TLS: IMAP on its own port (993), SMTP on 465, or 587 with STARTTLS. Certificates are checked against the
-//! system's own. A test's stand-in on this computer may be spoken to in the clear (`stand_in`).
+//! Only TLS: IMAP on its own port (993) or on 143 with STARTTLS, POP3 on 995 or on 110 with STLS, SMTP on 465, or 587
+//! with STARTTLS. Certificates are checked against the system's own. A test's stand-in on this computer may be spoken
+//! to in the clear (`stand_in`).
+
+mod pop;
 
 #[cfg(any(test, debug_assertions))]
 pub mod stand_in;
@@ -47,6 +50,12 @@ pub struct Account {
     pub label: String,
     /// `gmail` or `other`.
     pub preset: String,
+    /// How its mail is read: `imap`, or `pop3` (Y16), for which `imap_host` and `imap_port` are the POP3 server's.
+    #[serde(default = "imap")]
+    pub incoming: String,
+    /// Its server has Gmail's labels (`X-GM-EXT-1`): Gmail, by its preset or not.
+    #[serde(default)]
+    pub has_labels: bool,
     pub imap_host: String,
     pub imap_port: u16,
     pub smtp_host: String,
@@ -66,6 +75,9 @@ pub struct NewAccount {
     /// `gmail` or `other`.
     #[serde(default = "gmail")]
     pub preset: String,
+    /// `imap` (the default) or `pop3`: the server mail is read from, named by `imap_host` and `imap_port`.
+    #[serde(default)]
+    pub incoming: Option<String>,
     #[serde(default)]
     pub imap_host: Option<String>,
     #[serde(default)]
@@ -85,6 +97,10 @@ fn gmail() -> String {
     "gmail".into()
 }
 
+fn imap() -> String {
+    "imap".into()
+}
+
 /// One message in a list: who, what about, when. Its text only once it was opened.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Summary {
@@ -93,6 +109,9 @@ pub struct Summary {
     pub uid: u32,
     pub from: String,
     pub to: String,
+    /// Who else it went to, openly (`Cc`).
+    #[serde(default)]
+    pub cc: String,
     pub subject: String,
     /// Milliseconds since 1970, from its `Date`.
     pub date: Option<i64>,
@@ -116,12 +135,20 @@ pub struct Opened {
     /// The messages it answers, from its `References`, oldest first.
     #[serde(default)]
     pub references: Vec<String>,
+    /// Its Gmail labels, as Gmail names them (`\\Inbox`, `\\Important`, the person's own), for a Gmail account.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// A message to send, as the person or the model wrote it.
 #[derive(Clone, Debug, Default, Deserialize, ToSchema)]
 pub struct Outgoing {
     pub to: String,
+    /// Who else it goes to, openly, and who besides without the others seeing (Y16). Separated by commas.
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub bcc: String,
     pub subject: String,
     pub text: String,
     /// The message it answers, by its `Message-ID`: a reply stays in its thread (Y12).
@@ -133,6 +160,9 @@ pub struct Outgoing {
     /// Files sent with it (Y13).
     #[serde(default)]
     pub files: Vec<OutFile>,
+    /// The draft it was written as: forgotten once it is sent, on the server too.
+    #[serde(default)]
+    pub draft: Option<String>,
 }
 
 /// A file to send with a message: its name, its type, and its bytes in base64.
@@ -158,6 +188,10 @@ pub struct Draft {
     #[serde(default)]
     pub id: String,
     pub to: String,
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub bcc: String,
     pub subject: String,
     pub text: String,
     #[serde(default)]
@@ -166,6 +200,9 @@ pub struct Draft {
     pub references: Vec<String>,
     #[serde(default)]
     pub updated_at: i64,
+    /// Kept in the server's Drafts folder too, where the person's other mail programs see it (Y16).
+    #[serde(default)]
+    pub on_server: bool,
 }
 
 /// What became of a message deleted: moved to the trash (and can be had back from there), or gone for good.
@@ -196,7 +233,8 @@ fn bracketed(id: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Wire {
     Tls,
-    /// SMTP on 587: in the clear until STARTTLS, which is required.
+    /// SMTP on 587, IMAP on 143, POP3 on 110: in the clear until STARTTLS (POP3's STLS), which is required, and nothing
+    /// else is said before it.
     StartTls,
     /// Only a stand-in on this computer, in a test or a development build's trial.
     #[cfg(any(test, debug_assertions))]
@@ -226,6 +264,61 @@ fn tls() -> Result<Arc<rustls::ClientConfig>> {
         .map_err(|e| Error::Other(format!("TLS could not be set up ({e})")))?
         .with_no_client_auth();
     Ok(Arc::new(config))
+}
+
+/// A connection to a mail server, within the time a server is given.
+async fn connect(host: &str, port: u16) -> Result<tokio::net::TcpStream> {
+    tokio::time::timeout(TAKES_AT_MOST, tokio::net::TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| Error::Net(format!("{host} did not answer in time.")))?
+        .map_err(|e| Error::Net(format!("{host}:{port} could not be reached ({e}).")))
+}
+
+/// TLS over a connection, the server's certificate checked against the system's own.
+async fn upgrade(tcp: tokio::net::TcpStream, host: &str) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| Error::Invalid(format!("\"{host}\" is not a server's name.")))?;
+    tokio_rustls::TlsConnector::from(tls()?).connect(name, tcp).await.map_err(|e| Error::Net(format!("{host} could not be reached over TLS ({e}).")))
+}
+
+/// The exchange before TLS on a port that starts in the clear (IMAP's STARTTLS on 143, POP3's STLS on 110): the
+/// server's greeting, the command, and the server's yes, and nothing else. The password is never said before it.
+async fn start_tls(tcp: tokio::net::TcpStream, host: &str, command: &str, yes: &str, refused: &str) -> Result<tokio::net::TcpStream> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut reader = tokio::io::BufReader::new(tcp);
+    let mut line = String::new();
+    let said = |e: std::io::Error| Error::Net(format!("{host} stopped answering ({e})."));
+    let read = async |reader: &mut tokio::io::BufReader<tokio::net::TcpStream>, line: &mut String| -> Result<usize> {
+        line.clear();
+        tokio::time::timeout(TAKES_AT_MOST, reader.read_line(line)).await.map_err(|_| Error::Net(format!("{host} said nothing.")))?.map_err(said)
+    };
+    if read(&mut reader, &mut line).await? == 0 || !(line.starts_with("* OK") || line.starts_with("+OK")) {
+        return Err(Error::Net(format!("{host} did not greet as a mail server does.")));
+    }
+    reader.get_mut().write_all(format!("{command}\r\n").as_bytes()).await.map_err(said)?;
+    loop {
+        if read(&mut reader, &mut line).await? == 0 {
+            return Err(Error::Net(format!("{host} closed the connection at STARTTLS.")));
+        }
+        if line.starts_with(yes) {
+            return Ok(reader.into_inner());
+        }
+        if line.starts_with(refused) || line.starts_with("-ERR") {
+            return Err(Error::Invalid(format!("{host} does not offer STARTTLS here ({}), and Demido never signs in without TLS.", line.trim())));
+        }
+    }
+}
+
+/// A list of UIDs as IMAP writes a set of them: `3,7,12`. Refused when empty.
+fn uid_set(uids: &[u32]) -> Result<String> {
+    if uids.is_empty() {
+        return Err(Error::Invalid("No message was chosen.".into()));
+    }
+    Ok(uids.iter().map(u32::to_string).collect::<Vec<_>>().join(","))
+}
+
+/// An account Gmail keeps: labels, and a copy of what is sent kept by Gmail itself.
+fn is_gmail(account: &Account) -> bool {
+    account.has_labels || account.preset == "gmail" || account.imap_host.eq_ignore_ascii_case("imap.gmail.com") || account.smtp_host.eq_ignore_ascii_case("smtp.gmail.com")
 }
 
 /// Who a message is from or to, in a line: "Ada Lovelace <ada@example.org>".
@@ -265,19 +358,20 @@ fn text_of(raw: &[u8]) -> (String, Vec<String>) {
 /// What a fetched header says, as a summary, with its `Message-ID` and its `References` (Y12).
 fn summary_of(account: &str, folder: &str, uid: u32, seen: bool, flagged: bool, size: u32, header: &[u8]) -> (Summary, Option<String>, Vec<String>) {
     let parsed = mail_parser::MessageParser::default().parse_headers(header);
-    let (from, to, subject, date, id, refs) = match &parsed {
+    let (from, to, cc, subject, date, id, refs) = match &parsed {
         Some(m) => (
             people(m.from()),
             people(m.to()),
+            people(m.cc()),
             m.subject().unwrap_or_default().to_string(),
             m.date().map(|d| d.to_timestamp() * 1000),
             m.message_id().map(str::to_string),
             m.references().map(|r| r.iter().map(str::to_string).collect()).unwrap_or_default(),
         ),
-        None => (String::new(), String::new(), String::new(), None, None, Vec::new()),
+        None => (String::new(), String::new(), String::new(), String::new(), None, None, Vec::new()),
     };
-    let summary =
-        Summary { account: account.into(), folder: folder.into(), uid, from, to, subject: if subject.trim().is_empty() { "(no subject)".into() } else { subject }, date, seen, size, flagged };
+    let subject = if subject.trim().is_empty() { "(no subject)".into() } else { subject };
+    let summary = Summary { account: account.into(), folder: folder.into(), uid, from, to, cc, subject, date, seen, size, flagged };
     (summary, id, refs)
 }
 
@@ -320,16 +414,22 @@ impl Mail {
         self
     }
 
-    fn wire(&self, host: &str, port: u16, smtp: bool) -> Result<Wire> {
+    /// How a server is spoken to: `kind` is `smtp`, `imap` or `pop3`.
+    fn wire(&self, host: &str, port: u16, kind: &str) -> Result<Wire> {
         #[cfg(any(test, debug_assertions))]
         if self.plain && (host == "127.0.0.1" || host == "localhost") {
             return Ok(Wire::Plain);
         }
         let _ = host;
-        Ok(match (smtp, port) {
-            (true, 587) => Wire::StartTls,
-            (_, 993 | 465) => Wire::Tls,
-            _ => return Err(Error::Invalid(format!("Demido speaks to mail servers only over TLS: IMAP on 993, SMTP on 465 or 587. Port {port} is not one of them."))),
+        Ok(match (kind, port) {
+            ("smtp", 587) | ("imap", 143) | ("pop3", 110) => Wire::StartTls,
+            ("smtp", 465) | ("imap", 993) | ("pop3", 995) => Wire::Tls,
+            _ => {
+                return Err(Error::Invalid(format!(
+                    "Demido speaks to mail servers only over TLS: IMAP on 993 or 143, POP3 on 995 or 110, SMTP on 465 or 587 (on 143, 110 and 587 with STARTTLS). Port {port} is not one of them for {}.",
+                    kind.to_uppercase()
+                )));
+            }
         })
     }
 
@@ -341,6 +441,8 @@ impl Mail {
             address: r.get(1)?,
             label: r.get(2)?,
             preset: r.get(3)?,
+            incoming: r.get(10)?,
+            has_labels: r.get::<_, i64>(11)? == 1,
             imap_host: r.get(4)?,
             imap_port: r.get::<_, i64>(5)? as u16,
             smtp_host: r.get(6)?,
@@ -353,7 +455,7 @@ impl Mail {
     /// The accounts, the oldest first: the first is the one models use.
     pub fn accounts(&self) -> Result<Vec<Account>> {
         self.db.with(|c| {
-            c.prepare("SELECT id, address, label, preset, imap_host, imap_port, smtp_host, smtp_port, username, created_at FROM email_accounts ORDER BY created_at, rowid")?
+            c.prepare("SELECT id, address, label, preset, imap_host, imap_port, smtp_host, smtp_port, username, created_at, incoming, has_labels FROM email_accounts ORDER BY created_at, rowid")?
                 .query_map([], |r| self.row(r))?
                 .collect()
         })
@@ -374,11 +476,18 @@ impl Mail {
             return Err(Error::Invalid("That is not an email address.".into()));
         }
         let gmail = new.preset == "gmail";
+        let incoming = match new.incoming.as_deref().map(str::trim) {
+            None | Some("" | "imap") => "imap",
+            Some("pop3") if !gmail => "pop3",
+            Some("pop3") => return Err(Error::Invalid("Gmail's preset reads by IMAP: for POP3, add it as another account.".into())),
+            Some(other) => return Err(Error::Invalid(format!("Mail is read by IMAP or POP3, not \"{other}\"."))),
+        };
         let (imap_host, imap_port, smtp_host, smtp_port) = if gmail {
             ("imap.gmail.com".to_string(), 993, "smtp.gmail.com".to_string(), 465)
         } else {
             let host = |h: Option<String>, what: &str| h.map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).ok_or_else(|| Error::Invalid(format!("Say the {what} server's name.")));
-            (host(new.imap_host, "IMAP")?, new.imap_port.unwrap_or(993), host(new.smtp_host, "SMTP")?, new.smtp_port.unwrap_or(465))
+            let reads = if incoming == "pop3" { "POP3" } else { "IMAP" };
+            (host(new.imap_host, reads)?, new.imap_port.unwrap_or(if incoming == "pop3" { 995 } else { 993 }), host(new.smtp_host, "SMTP")?, new.smtp_port.unwrap_or(465))
         };
         // Gmail's app password is shown with spaces; it is the letters that count.
         let password = if gmail { new.password.split_whitespace().collect::<String>() } else { new.password.clone() };
@@ -386,15 +495,17 @@ impl Mail {
             return Err(Error::Invalid("Give the password (for Gmail, an app password).".into()));
         }
         let username = new.username.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| address.clone());
-        self.wire(&imap_host, imap_port, false)?;
-        self.wire(&smtp_host, smtp_port, true)?;
+        self.wire(&imap_host, imap_port, incoming)?;
+        self.wire(&smtp_host, smtp_port, "smtp")?;
         let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let label = new.label.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).unwrap_or_else(|| address.clone());
-        let account = Account {
+        let mut account = Account {
             id: id.clone(),
             address,
             label,
             preset: if gmail { "gmail".into() } else { "other".into() },
+            incoming: incoming.into(),
+            has_labels: false,
             imap_host,
             imap_port,
             smtp_host,
@@ -404,17 +515,25 @@ impl Mail {
             created_at: now_ms(),
         };
         // Signed in first: an account that cannot sign in is not kept.
-        let mut session = self.open(&account, &password).await.map_err(|e| match e {
-            Error::Invalid(why) if gmail => Error::Invalid(format!("{why} For Gmail, the password is an app password, made in your Google account with 2-Step Verification on; it does not work for work or school accounts, accounts with security keys only, or Advanced Protection.")),
+        let gmail_hint = |e: Error| match e {
+            Error::Invalid(why) if gmail => Error::Invalid(format!(
+                "{why} For Gmail, the password is an app password, made in your Google account with 2-Step Verification on; it does not work for work or school accounts, accounts with security keys only, or Advanced Protection."
+            )),
             other => other,
-        })?;
-        let _ = session.logout().await;
+        };
+        if incoming == "pop3" {
+            self.pop(&account, &password).await?.quit().await;
+        } else {
+            let mut session = self.open(&account, &password).await.map_err(gmail_hint)?;
+            account.has_labels = session.capabilities().await.is_ok_and(|c| c.has_str("X-GM-EXT-1"));
+            let _ = session.logout().await;
+        }
         let vault = self.vault.clone();
         let (name, value) = (vault_name(&id), password);
         tokio::task::spawn_blocking(move || vault.put(&name, &value)).await.map_err(|e| Error::Other(e.to_string()))??;
         self.db.with(|c| {
             c.execute(
-                "INSERT INTO email_accounts (id, address, label, preset, imap_host, imap_port, smtp_host, smtp_port, username, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO email_accounts (id, address, label, preset, imap_host, imap_port, smtp_host, smtp_port, username, created_at, incoming, has_labels) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 rusqlite::params![
                     account.id,
                     account.address,
@@ -425,7 +544,9 @@ impl Mail {
                     account.smtp_host,
                     account.smtp_port as i64,
                     account.username,
-                    account.created_at
+                    account.created_at,
+                    account.incoming,
+                    account.has_labels as i64
                 ],
             )
         })?;
@@ -444,23 +565,23 @@ impl Mail {
 
     /// Signs in to an account's IMAP server.
     async fn open(&self, account: &Account, password: &str) -> Result<async_imap::Session<Box<dyn Stream>>> {
-        let wire = self.wire(&account.imap_host, account.imap_port, false)?;
-        let unreachable = |e: std::io::Error| Error::Net(format!("{}:{} could not be reached ({e}).", account.imap_host, account.imap_port));
-        let tcp = tokio::time::timeout(TAKES_AT_MOST, tokio::net::TcpStream::connect((account.imap_host.as_str(), account.imap_port)))
-            .await
-            .map_err(|_| Error::Net(format!("{} did not answer in time.", account.imap_host)))?
-            .map_err(unreachable)?;
+        if account.incoming == "pop3" {
+            return Err(Error::Invalid(format!("{} is read by POP3, which keeps no folders, flags or labels on the server.", account.address)));
+        }
+        let wire = self.wire(&account.imap_host, account.imap_port, "imap")?;
+        let tcp = connect(&account.imap_host, account.imap_port).await?;
         let stream: Box<dyn Stream> = match wire {
             #[cfg(any(test, debug_assertions))]
             Wire::Plain => Box::new(tcp),
-            _ => {
-                let name = rustls::pki_types::ServerName::try_from(account.imap_host.clone()).map_err(|_| Error::Invalid(format!("\"{}\" is not a server's name.", account.imap_host)))?;
-                Box::new(tokio_rustls::TlsConnector::from(tls()?).connect(name, tcp).await.map_err(|e| Error::Net(format!("{} could not be reached over TLS ({e}).", account.imap_host)))?)
-            }
+            Wire::Tls => Box::new(upgrade(tcp, &account.imap_host).await?),
+            // On 143: the greeting, then STARTTLS, in the clear; nothing else is said before TLS. No new greeting after.
+            Wire::StartTls => Box::new(upgrade(start_tls(tcp, &account.imap_host, "a0 STARTTLS", "a0 OK", "a0 ").await?, &account.imap_host).await?),
         };
         let mut client = async_imap::Client::new(stream);
-        // The server's greeting comes first.
-        let _ = tokio::time::timeout(TAKES_AT_MOST, client.read_response()).await.map_err(|_| Error::Net(format!("{} said nothing.", account.imap_host)))?;
+        // The server's greeting comes first, but not again after STARTTLS.
+        if wire != Wire::StartTls {
+            let _ = tokio::time::timeout(TAKES_AT_MOST, client.read_response()).await.map_err(|_| Error::Net(format!("{} said nothing.", account.imap_host)))?;
+        }
         match tokio::time::timeout(TAKES_AT_MOST, client.login(&account.username, password)).await {
             Err(_) => Err(Error::Net(format!("{} did not answer in time.", account.imap_host))),
             Ok(Err((e, _))) => Err(Error::Invalid(format!("{} refused the sign-in ({}).", account.imap_host, e.to_string().chars().take(160).collect::<String>()))),
@@ -472,7 +593,7 @@ impl Mail {
     pub fn kept(&self, account: &str, folder: &str) -> Result<Vec<Summary>> {
         self.db.with(|c| {
             c.prepare(
-                "SELECT account, folder, uid, from_who, to_who, subject, date, seen, size, flagged FROM email_messages WHERE account = ?1 AND folder = ?2 ORDER BY coalesce(date, 0) DESC, uid DESC LIMIT ?3",
+                "SELECT account, folder, uid, from_who, to_who, subject, date, seen, size, flagged, cc_who FROM email_messages WHERE account = ?1 AND folder = ?2 ORDER BY coalesce(date, 0) DESC, uid DESC LIMIT ?3",
             )?
             .query_map(rusqlite::params![account, folder, MOST_LISTED as i64], summary_row)?
             .collect()
@@ -483,8 +604,8 @@ impl Mail {
     fn keep(&self, s: &Summary, validity: i64, id: Option<&str>, refs: &[String]) -> Result<()> {
         self.db.with(|c| {
             c.execute(
-                "INSERT INTO email_messages (account, folder, uid_validity, uid, from_who, to_who, subject, date, seen, size, kept_at, flagged, message_id, refs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                "INSERT INTO email_messages (account, folder, uid_validity, uid, from_who, to_who, subject, date, seen, size, kept_at, flagged, message_id, refs, cc_who)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT (account, folder, uid_validity, uid) DO UPDATE SET seen = excluded.seen, flagged = excluded.flagged",
                 rusqlite::params![
                     s.account,
@@ -500,7 +621,8 @@ impl Mail {
                     now_ms(),
                     s.flagged as i64,
                     id,
-                    serde_json::to_string(refs).unwrap_or_default()
+                    serde_json::to_string(refs).unwrap_or_default(),
+                    s.cc
                 ],
             )
         })?;
@@ -528,6 +650,10 @@ impl Mail {
     /// person's own by name.
     pub async fn folders(&self, account_id: &str) -> Result<Vec<Folder>> {
         let account = self.account(account_id)?;
+        if account.incoming == "pop3" {
+            // POP3 has one mailbox, the inbox.
+            return Ok(vec![Folder { name: "INBOX".into(), role: Some("inbox".into()) }]);
+        }
         let password = self.password(&account)?;
         let mut session = self.open(&account, &password).await?;
         let names: Vec<async_imap::types::Name> = session.list(Some(""), Some("*")).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
@@ -549,6 +675,9 @@ impl Mail {
             return self.kept(account_id, folder);
         }
         let account = self.account(account_id)?;
+        if account.incoming == "pop3" {
+            return self.search_kept(&account.id, text);
+        }
         let password = self.password(&account)?;
         let mut session = self.open(&account, &password).await?;
         let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
@@ -570,69 +699,130 @@ impl Mail {
         Ok((account, session))
     }
 
-    /// Marks a message read or unread, starred or not (Y10). Only when the person says so, in the window.
-    pub async fn set_flags(&self, account_id: &str, folder: &str, uid: u32, seen: Option<bool>, flagged: Option<bool>) -> Result<()> {
-        let (account, mut session) = self.changing(account_id, folder).await?;
+    /// Marks messages read or unread, starred or not (Y10), one or several at once (Y16). Only when the person says so,
+    /// in the window. POP3 keeps no flags on the server: they are kept in Demido.
+    pub async fn set_flags(&self, account_id: &str, folder: &str, uids: &[u32], seen: Option<bool>, flagged: Option<bool>) -> Result<()> {
+        let set = uid_set(uids)?;
+        let account = self.account(account_id)?;
+        let mut session = if account.incoming == "pop3" { None } else { Some(self.changing(account_id, folder).await?.1) };
         for (on, flag, column) in [(seen, "\\Seen", "seen"), (flagged, "\\Flagged", "flagged")] {
             let Some(on) = on else { continue };
-            let how = if on { "+FLAGS.SILENT" } else { "-FLAGS.SILENT" };
-            let _: Vec<_> = session.uid_store(uid.to_string(), format!("{how} ({flag})")).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+            if let Some(session) = session.as_mut() {
+                let how = if on { "+FLAGS.SILENT" } else { "-FLAGS.SILENT" };
+                let _: Vec<_> = session.uid_store(&set, format!("{how} ({flag})")).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+            }
             self.db.with(|c| {
-                c.execute(&format!("UPDATE email_messages SET {column} = ?4 WHERE account = ?1 AND folder = ?2 AND uid = ?3"), rusqlite::params![account.id, folder, uid as i64, on as i64])
+                for uid in uids {
+                    c.execute(&format!("UPDATE email_messages SET {column} = ?4 WHERE account = ?1 AND folder = ?2 AND uid = ?3"), rusqlite::params![account.id, folder, *uid as i64, on as i64])?;
+                }
+                Ok(())
             })?;
         }
-        let _ = session.logout().await;
-        self.events.append("email.marked", Some(&account.id), json!({ "folder": folder, "uid": uid, "seen": seen, "flagged": flagged }))?;
+        if let Some(mut session) = session {
+            let _ = session.logout().await;
+        }
+        self.events.append("email.marked", Some(&account.id), json!({ "folder": folder, "uids": uids, "seen": seen, "flagged": flagged }))?;
         Ok(())
     }
 
-    /// Moves a message to another mailbox (`UID MOVE`, or a copy and then the original taken out where the server
-    /// has no MOVE), for the person's own doing in the window (Y11).
-    pub async fn move_message(&self, account_id: &str, folder: &str, uid: u32, to: &str) -> Result<()> {
+    /// Adds Gmail labels to messages and takes others off (`X-GM-LABELS`, Gmail's own IMAP; Y16), on the person's word.
+    pub async fn set_labels(&self, account_id: &str, folder: &str, uids: &[u32], add: &[String], remove: &[String]) -> Result<Vec<String>> {
+        let set = uid_set(uids)?;
+        let (account, mut session) = self.changing(account_id, folder).await?;
+        let can = session.capabilities().await.map_err(|e| Error::Net(e.to_string()))?;
+        if !can.has_str("X-GM-EXT-1") {
+            let _ = session.logout().await;
+            return Err(Error::Invalid(format!("{} is not Gmail: labels are Gmail's. Move the message to a folder instead.", account.address)));
+        }
+        let list = |labels: &[String]| -> Result<String> { Ok(labels.iter().map(|l| if l.starts_with('\\') { Ok(l.clone()) } else { quoted(l) }).collect::<Result<Vec<_>>>()?.join(" ")) };
+        for (how, labels) in [("+X-GM-LABELS", add), ("-X-GM-LABELS", remove)] {
+            if labels.is_empty() {
+                continue;
+            }
+            let _: Vec<_> = session.uid_store(&set, format!("{how} ({})", list(labels)?)).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+        }
+        let fetched: Vec<async_imap::types::Fetch> = session.uid_fetch(&set, "X-GM-LABELS").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+        let _ = session.logout().await;
+        let mut now = Vec::new();
+        for f in &fetched {
+            let labels: Vec<String> = f.gmail_labels().map(|l| l.iter().map(|x| x.to_string()).collect()).unwrap_or_default();
+            if let Some(uid) = f.uid {
+                self.db.with(|c| {
+                    c.execute(
+                        "UPDATE email_messages SET labels = ?4 WHERE account = ?1 AND folder = ?2 AND uid = ?3",
+                        rusqlite::params![account.id, folder, uid as i64, serde_json::to_string(&labels).unwrap_or_default()],
+                    )
+                })?;
+            }
+            now = labels;
+        }
+        self.events.append("email.labelled", Some(&account.id), json!({ "folder": folder, "uids": uids, "added": add, "removed": remove }))?;
+        Ok(now)
+    }
+
+    /// Moves messages to another mailbox (`UID MOVE`, or a copy and then the originals taken out where the server has
+    /// no MOVE), one or several at once, for the person's own doing in the window (Y11, Y16).
+    pub async fn move_message(&self, account_id: &str, folder: &str, uids: &[u32], to: &str) -> Result<()> {
         if folder == to {
             return Ok(());
         }
+        let set = uid_set(uids)?;
         let (account, mut session) = self.changing(account_id, folder).await?;
         let can = session.capabilities().await.map_err(|e| Error::Net(e.to_string()))?;
         if can.has_str("MOVE") {
-            session.uid_mv(uid.to_string(), to).await.map_err(|e| Error::Invalid(format!("It could not be moved to \"{to}\" ({e}).")))?;
+            session.uid_mv(&set, to).await.map_err(|e| Error::Invalid(format!("It could not be moved to \"{to}\" ({e}).")))?;
         } else {
-            session.uid_copy(uid.to_string(), to).await.map_err(|e| Error::Invalid(format!("It could not be copied to \"{to}\" ({e}).")))?;
-            let _: Vec<_> = session.uid_store(uid.to_string(), "+FLAGS.SILENT (\\Deleted)").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+            session.uid_copy(&set, to).await.map_err(|e| Error::Invalid(format!("It could not be copied to \"{to}\" ({e}).")))?;
+            let _: Vec<_> = session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
             if can.has_str("UIDPLUS") {
-                let _: Vec<_> = session.uid_expunge(uid.to_string()).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+                let _: Vec<_> = session.uid_expunge(&set).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
             } else {
                 let _: Vec<_> = session.expunge().await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
             }
         }
         let _ = session.logout().await;
-        self.db.with(|c| c.execute("DELETE FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![account.id, folder, uid as i64]))?;
-        self.events.append("email.moved", Some(&account.id), json!({ "folder": folder, "uid": uid, "to": to }))?;
+        self.forget_kept(&account.id, folder, uids)?;
+        self.events.append("email.moved", Some(&account.id), json!({ "folder": folder, "uids": uids, "to": to }))?;
         Ok(())
     }
 
-    /// Deletes a message: into the trash, from where it can be had back; from the trash, for good (Y11).
-    pub async fn delete_message(&self, account_id: &str, folder: &str, uid: u32) -> Result<Deleted> {
+    fn forget_kept(&self, account: &str, folder: &str, uids: &[u32]) -> Result<()> {
+        self.db.with(|c| {
+            for uid in uids {
+                c.execute("DELETE FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![account, folder, *uid as i64])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Deletes messages: into the trash, from where they can be had back; from the trash, for good (Y11). POP3 has no
+    /// trash: there it is for good (Y16).
+    pub async fn delete_message(&self, account_id: &str, folder: &str, uids: &[u32]) -> Result<Deleted> {
+        let set = uid_set(uids)?;
+        let account = self.account(account_id)?;
+        if account.incoming == "pop3" {
+            self.pop_delete(&account, uids).await?;
+            return Ok(Deleted { moved_to: None });
+        }
         let trash = self.folders(account_id).await?.into_iter().find(|f| f.role.as_deref() == Some("trash")).map(|f| f.name);
         match trash {
             Some(trash) if trash != folder => {
-                self.move_message(account_id, folder, uid, &trash).await?;
+                self.move_message(account_id, folder, uids, &trash).await?;
                 Ok(Deleted { moved_to: Some(trash) })
             }
             _ => {
                 let (account, mut session) = self.changing(account_id, folder).await?;
                 let can = session.capabilities().await.map_err(|e| Error::Net(e.to_string()))?;
-                let _: Vec<_> =
-                    session.uid_store(uid.to_string(), "+FLAGS.SILENT (\\Deleted)").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+                let _: Vec<_> = session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
                 // Without UIDPLUS only a whole EXPUNGE is there: it also takes what another program marked deleted here.
                 if can.has_str("UIDPLUS") {
-                    let _: Vec<_> = session.uid_expunge(uid.to_string()).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+                    let _: Vec<_> = session.uid_expunge(&set).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
                 } else {
                     let _: Vec<_> = session.expunge().await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
                 }
                 let _ = session.logout().await;
-                self.db.with(|c| c.execute("DELETE FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![account.id, folder, uid as i64]))?;
-                self.events.append("email.deleted", Some(&account.id), json!({ "folder": folder, "uid": uid }))?;
+                self.forget_kept(&account.id, folder, uids)?;
+                self.events.append("email.deleted", Some(&account.id), json!({ "folder": folder, "uids": uids }))?;
                 Ok(Deleted { moved_to: None })
             }
         }
@@ -640,14 +830,7 @@ impl Mail {
 
     /// One of a message's files, by its place among them: its name, its type, its bytes (Y13).
     pub async fn file(&self, account_id: &str, folder: &str, uid: u32, n: usize) -> Result<(String, String, Vec<u8>)> {
-        let account = self.account(account_id)?;
-        let password = self.password(&account)?;
-        let mut session = self.open(&account, &password).await?;
-        session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
-        let fetched: Vec<async_imap::types::Fetch> =
-            session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
-        let _ = session.logout().await;
-        let raw = fetched.iter().find_map(|f| f.body().map(<[u8]>::to_vec)).ok_or_else(|| Error::NotFound("The server has no such message any more.".into()))?;
+        let raw = self.whole(account_id, folder, uid).await?;
         tokio::task::spawn_blocking(move || {
             let message = mail_parser::MessageParser::default().parse(&raw).ok_or_else(|| Error::Invalid("The message could not be read.".into()))?;
             let part = message.attachments().nth(n).ok_or_else(|| Error::NotFound(format!("The message has no file number {}.", n + 1)))?;
@@ -659,50 +842,132 @@ impl Mail {
         .map_err(|e| Error::Other(e.to_string()))?
     }
 
+    /// A whole message as the server has it, fetched without marking it read: `BODY.PEEK[]`, or POP3's `RETR`.
+    async fn whole(&self, account_id: &str, folder: &str, uid: u32) -> Result<Vec<u8>> {
+        let account = self.account(account_id)?;
+        if account.incoming == "pop3" {
+            return self.pop_whole(&account, uid).await;
+        }
+        let password = self.password(&account)?;
+        let mut session = self.open(&account, &password).await?;
+        session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
+        let fetched: Vec<async_imap::types::Fetch> =
+            session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+        let _ = session.logout().await;
+        fetched.iter().find_map(|f| f.body().map(<[u8]>::to_vec)).ok_or_else(|| Error::NotFound("The server has no such message any more.".into()))
+    }
+
     /// The drafts of an account, kept by Demido, the newest first (Y14).
     pub fn drafts(&self, account_id: &str) -> Result<Vec<Draft>> {
         self.account(account_id)?;
         self.db.with(|c| {
-            c.prepare("SELECT id, to_who, subject, text, in_reply_to, refs, updated_at FROM email_drafts WHERE account = ?1 ORDER BY updated_at DESC")?
+            c.prepare("SELECT id, to_who, subject, text, in_reply_to, refs, updated_at, cc, bcc FROM email_drafts WHERE account = ?1 ORDER BY updated_at DESC")?
                 .query_map([account_id], |r| {
                     let refs: Option<String> = r.get(5)?;
                     Ok(Draft {
                         id: r.get(0)?,
                         to: r.get(1)?,
+                        cc: r.get(7)?,
+                        bcc: r.get(8)?,
                         subject: r.get(2)?,
                         text: r.get(3)?,
                         in_reply_to: r.get(4)?,
                         references: refs.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default(),
                         updated_at: r.get(6)?,
+                        on_server: false,
                     })
                 })?
                 .collect()
         })
     }
 
-    /// Keeps a draft: a new one, or what an earlier one became.
-    pub fn keep_draft(&self, account_id: &str, draft: &Draft) -> Result<Draft> {
-        self.account(account_id)?;
+    /// Keeps a draft: a new one, or what an earlier one became. In Demido's database first; then, for IMAP, in the
+    /// server's Drafts folder too (`APPEND`, marked `\\Draft`), in place of the copy kept there before, so that the
+    /// person's other mail programs see it (Y16). A server with no Drafts folder keeps none: `on_server` says.
+    pub async fn keep_draft(&self, account_id: &str, draft: &Draft) -> Result<Draft> {
+        let account = self.account(account_id)?;
         let id = if draft.id.trim().is_empty() { uuid::Uuid::now_v7().to_string() } else { draft.id.clone() };
         let now = now_ms();
         self.db.with(|c| {
             c.execute(
-                "INSERT INTO email_drafts (id, account, to_who, subject, text, in_reply_to, refs, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT (id) DO UPDATE SET to_who = excluded.to_who, subject = excluded.subject, text = excluded.text, in_reply_to = excluded.in_reply_to, refs = excluded.refs, updated_at = excluded.updated_at",
-                rusqlite::params![id, account_id, draft.to, draft.subject, draft.text, draft.in_reply_to, serde_json::to_string(&draft.references).unwrap_or_default(), now],
+                "INSERT INTO email_drafts (id, account, to_who, subject, text, in_reply_to, refs, updated_at, cc, bcc) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (id) DO UPDATE SET to_who = excluded.to_who, subject = excluded.subject, text = excluded.text, in_reply_to = excluded.in_reply_to, refs = excluded.refs, updated_at = excluded.updated_at, cc = excluded.cc, bcc = excluded.bcc",
+                rusqlite::params![id, account_id, draft.to, draft.subject, draft.text, draft.in_reply_to, serde_json::to_string(&draft.references).unwrap_or_default(), now, draft.cc, draft.bcc],
             )
         })?;
-        Ok(Draft { id, updated_at: now, ..draft.clone() })
+        let mut kept = Draft { id, updated_at: now, on_server: false, ..draft.clone() };
+        if account.incoming == "imap" {
+            match self.draft_on_server(&account, &kept).await {
+                Ok(on) => kept.on_server = on,
+                Err(e) => tracing::warn!("A draft could not be kept on {}: {e}", account.imap_host),
+            }
+        }
+        Ok(kept)
     }
 
-    pub fn forget_draft(&self, account_id: &str, id: &str) -> Result<bool> {
-        Ok(self.db.with(|c| c.execute("DELETE FROM email_drafts WHERE account = ?1 AND id = ?2", rusqlite::params![account_id, id]))? > 0)
+    /// Writes a draft into the server's Drafts folder, in place of the copy kept there before (found by the
+    /// `Message-ID` Demido gives each draft). `false`: the server names no Drafts folder.
+    async fn draft_on_server(&self, account: &Account, draft: &Draft) -> Result<bool> {
+        let Some((drafts, mut session)) = self.drafts_folder(account, &draft.id).await? else { return Ok(false) };
+        let out = Outgoing {
+            to: draft.to.clone(),
+            cc: draft.cc.clone(),
+            bcc: draft.bcc.clone(),
+            subject: draft.subject.clone(),
+            text: draft.text.clone(),
+            in_reply_to: draft.in_reply_to.clone(),
+            references: draft.references.clone(),
+            ..Outgoing::default()
+        };
+        // Who it is to may be unfinished in a draft: it is kept as written, to no one when none is an address yet.
+        let message = made(account, &out, &draft_message_id(&draft.id), true, true)?;
+        session.append(&drafts, Some("(\\Draft \\Seen)"), None, message.formatted()).await.map_err(|e| Error::Net(format!("The draft could not be kept in {drafts} ({e}).")))?;
+        let _ = session.logout().await;
+        Ok(true)
+    }
+
+    /// The server's Drafts folder, opened to change it, with the copies kept there of a draft already taken out.
+    /// `None`: the server names no Drafts folder.
+    async fn drafts_folder(&self, account: &Account, id: &str) -> Result<Option<(String, async_imap::Session<Box<dyn Stream>>)>> {
+        let Some(drafts) = self.folders(&account.id).await?.into_iter().find(|f| f.role.as_deref() == Some("drafts")).map(|f| f.name) else { return Ok(None) };
+        let (_, mut session) = self.changing(&account.id, &drafts).await?;
+        let found: Vec<u32> = session.uid_search(format!("HEADER Message-ID {}", quoted(&draft_message_id(id))?)).await.map_err(|e| Error::Net(e.to_string()))?.into_iter().collect();
+        if !found.is_empty() {
+            let set = uid_set(&found)?;
+            let _: Vec<_> = session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+            let can = session.capabilities().await.map_err(|e| Error::Net(e.to_string()))?;
+            if can.has_str("UIDPLUS") {
+                let _: Vec<_> = session.uid_expunge(&set).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+            } else {
+                let _: Vec<_> = session.expunge().await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+            }
+        }
+        Ok(Some((drafts, session)))
+    }
+
+    /// Forgets a draft, and what the server's Drafts folder kept of it.
+    pub async fn forget_draft(&self, account_id: &str, id: &str) -> Result<bool> {
+        let account = self.account(account_id)?;
+        let gone = self.db.with(|c| c.execute("DELETE FROM email_drafts WHERE account = ?1 AND id = ?2", rusqlite::params![account_id, id]))? > 0;
+        if account.incoming == "imap" {
+            match self.drafts_folder(&account, id).await {
+                Ok(Some((_, mut session))) => {
+                    let _ = session.logout().await;
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!("A draft's copy on {} could not be taken out: {e}", account.imap_host),
+            }
+        }
+        Ok(gone)
     }
 
     /// Asks the server for what is new in a mailbox, keeps it, and gives the newest. Read-only: `EXAMINE`, and
     /// only the headers; nothing is marked as read.
     pub async fn refresh(&self, account_id: &str, folder: &str) -> Result<Vec<Summary>> {
         let account = self.account(account_id)?;
+        if account.incoming == "pop3" {
+            return self.pop_refresh(&account).await;
+        }
         let password = self.password(&account)?;
         let mut session = self.open(&account, &password).await?;
         let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
@@ -750,7 +1015,7 @@ impl Mail {
             // Found by a search, and so not among the newest.
             None => self.db.with(|c| {
                 c.query_row(
-                    "SELECT account, folder, uid, from_who, to_who, subject, date, seen, size, flagged FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3",
+                    "SELECT account, folder, uid, from_who, to_who, subject, date, seen, size, flagged, cc_who FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3",
                     rusqlite::params![account_id, folder, uid as i64],
                     summary_row,
                 )
@@ -758,12 +1023,13 @@ impl Mail {
                 .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
             })?,
         };
-        let (id, refs): (Option<String>, Option<String>) = self.db.with(|c| {
-            c.query_row("SELECT message_id, refs FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![account_id, folder, uid as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+        let (id, refs, labels): (Option<String>, Option<String>, Option<String>) = self.db.with(|c| {
+            c.query_row("SELECT message_id, refs, labels FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![account_id, folder, uid as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
-            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok((None, None)) } else { Err(e) })
+            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok((None, None, None)) } else { Err(e) })
         })?;
+        let labels: Vec<String> = labels.and_then(|l| serde_json::from_str(&l).ok()).unwrap_or_default();
         let references: Vec<String> = refs.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
         let kept: Option<(String, String)> = self.db.with(|c| {
             c.query_row("SELECT text, files FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3 AND text IS NOT NULL", rusqlite::params![account_id, folder, uid as i64], |r| {
@@ -774,72 +1040,44 @@ impl Mail {
         })?;
         let summary = summary.ok_or_else(|| Error::NotFound("That message is not among those Demido has listed. List the mailbox again.".into()))?;
         if let Some((text, files)) = kept {
-            return Ok(Opened { summary, text, files: serde_json::from_str(&files).unwrap_or_default(), message_id: id, references });
+            return Ok(Opened { summary, text, files: serde_json::from_str(&files).unwrap_or_default(), message_id: id, references, labels });
         }
         let account = self.account(account_id)?;
-        let password = self.password(&account)?;
-        let mut session = self.open(&account, &password).await?;
-        session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
-        let fetched: Vec<async_imap::types::Fetch> =
-            session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
-        let _ = session.logout().await;
-        let raw = fetched.iter().find_map(|f| f.body().map(<[u8]>::to_vec)).ok_or_else(|| Error::NotFound("The server has no such message any more.".into()))?;
+        // Gmail's labels come with it, once (Y16); they are kept, and changed here when the person changes them.
+        let (raw, labels) = if account.incoming == "imap" && is_gmail(&account) {
+            let password = self.password(&account)?;
+            let mut session = self.open(&account, &password).await?;
+            session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
+            let fetched: Vec<async_imap::types::Fetch> =
+                session.uid_fetch(uid.to_string(), "(BODY.PEEK[] X-GM-LABELS)").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+            let _ = session.logout().await;
+            let raw = fetched.iter().find_map(|f| f.body().map(<[u8]>::to_vec)).ok_or_else(|| Error::NotFound("The server has no such message any more.".into()))?;
+            let labels: Vec<String> = fetched.iter().find_map(|f| f.gmail_labels().map(|l| l.iter().map(|x| x.to_string()).collect())).unwrap_or_default();
+            (raw, labels)
+        } else {
+            (self.whole(account_id, folder, uid).await?, labels)
+        };
         let (text, files) = tokio::task::spawn_blocking(move || text_of(&raw)).await.map_err(|e| Error::Other(e.to_string()))?;
         self.db.with(|c| {
             c.execute(
-                "UPDATE email_messages SET text = ?4, files = ?5 WHERE account = ?1 AND folder = ?2 AND uid = ?3",
-                rusqlite::params![account_id, folder, uid as i64, text, serde_json::to_string(&files).unwrap_or_default()],
+                "UPDATE email_messages SET text = ?4, files = ?5, labels = ?6 WHERE account = ?1 AND folder = ?2 AND uid = ?3",
+                rusqlite::params![account_id, folder, uid as i64, text, serde_json::to_string(&files).unwrap_or_default(), serde_json::to_string(&labels).unwrap_or_default()],
             )
         })?;
-        Ok(Opened { summary, text, files, message_id: id, references })
+        Ok(Opened { summary, text, files, message_id: id, references, labels })
     }
 
-    /// Sends a message from an account. It cannot be taken back: whether it may go was decided before.
+    /// Sends a message from an account. It cannot be taken back: whether it may go was decided before. Then, where
+    /// the server keeps no copy of what is sent by itself (Gmail does), a copy goes into its Sent folder (Y16); and the
+    /// draft it was written as is forgotten.
     pub async fn send(&self, account_id: &str, out: &Outgoing) -> Result<()> {
         use lettre::AsyncTransport;
         use lettre::transport::smtp::client::{Tls, TlsParameters};
         let account = self.account(account_id)?;
         let password = self.password(&account)?;
-        let from: lettre::message::Mailbox = account.address.parse().map_err(|_| Error::Invalid(format!("{} is not an address mail can be sent from.", account.address)))?;
-        let mut message = lettre::Message::builder().from(from).subject(out.subject.trim());
-        // A reply stays in its thread (Y12).
-        if let Some(id) = out.in_reply_to.as_deref().filter(|i| !i.trim().is_empty()) {
-            message = message.in_reply_to(bracketed(id));
-            let mut thread: Vec<String> = out.references.iter().map(|r| bracketed(r)).collect();
-            if !thread.contains(&bracketed(id)) {
-                thread.push(bracketed(id));
-            }
-            message = message.references(thread.join(" "));
-        }
-        let mut to_count = 0;
-        for to in out.to.split([',', ';']).map(str::trim).filter(|t| !t.is_empty()) {
-            message = message.to(to.parse().map_err(|_| Error::Invalid(format!("\"{to}\" is not an email address.")))?);
-            to_count += 1;
-        }
-        if to_count == 0 {
-            return Err(Error::Invalid("A message needs someone to go to.".into()));
-        }
-        let message = if out.files.is_empty() {
-            message.header(lettre::message::header::ContentType::TEXT_PLAIN).body(out.text.clone())
-        } else {
-            // Its files, with it (Y13): each as its type says, the whole no larger than a mail server takes.
-            use base64::Engine as _;
-            let mut whole = lettre::message::MultiPart::mixed().singlepart(lettre::message::SinglePart::plain(out.text.clone()));
-            let mut size = 0;
-            for f in &out.files {
-                let bytes = base64::engine::general_purpose::STANDARD.decode(f.base64.trim()).map_err(|_| Error::Invalid(format!("The file {} could not be read.", f.name)))?;
-                size += bytes.len();
-                if size > MOST_FILES {
-                    return Err(Error::Invalid("The files are more than 25 MB together: more than a mail server takes.".into()));
-                }
-                let kind = lettre::message::header::ContentType::parse(f.content_type.as_deref().unwrap_or("application/octet-stream"))
-                    .unwrap_or(lettre::message::header::ContentType::parse("application/octet-stream").expect("a type"));
-                whole = whole.singlepart(lettre::message::Attachment::new(f.name.clone()).body(bytes, kind));
-            }
-            message.multipart(whole)
-        }
-        .map_err(|e| Error::Invalid(format!("The message could not be made ({e}).")))?;
-        let wire = self.wire(&account.smtp_host, account.smtp_port, true)?;
+        let id = format!("<{}@{}>", uuid::Uuid::now_v7().simple(), account.address.rsplit('@').next().unwrap_or("demido.local"));
+        let message = made(&account, out, &id, false, false)?;
+        let wire = self.wire(&account.smtp_host, account.smtp_port, "smtp")?;
         let tls = || TlsParameters::builder(account.smtp_host.clone()).build_rustls().map_err(|e| Error::Other(format!("TLS could not be set up ({e})")));
         let tls = match wire {
             Wire::Tls => Tls::Wrapper(tls()?),
@@ -854,9 +1092,104 @@ impl Mail {
             .timeout(Some(TAKES_AT_MOST))
             .build();
         transport.send(message).await.map_err(|e| Error::Net(format!("The message was not sent: {} said no ({e}).", account.smtp_host)))?;
-        self.events.append("email.sent", Some(&account.id), json!({ "to": out.to, "subject": out.subject, "characters": out.text.chars().count(), "files": out.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>(), "reply": out.in_reply_to.is_some() }))?;
+        // The copy the person keeps shows whom they sent it to without the others seeing (Bcc), as mail programs do.
+        let kept = if account.incoming == "imap" && !is_gmail(&account) {
+            match self.keep_sent(&account, &made(&account, out, &id, true, false)?).await {
+                Ok(Some(folder)) => Some(folder),
+                Ok(None) => None,
+                Err(e) => {
+                    tracing::warn!("The copy of a message sent could not be kept on {}: {e}", account.imap_host);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(draft) = out.draft.as_deref().filter(|d| !d.is_empty()) {
+            let _ = self.forget_draft(&account.id, draft).await;
+        }
+        self.events.append(
+            "email.sent",
+            Some(&account.id),
+            json!({ "to": out.to, "cc": out.cc, "bcc": !out.bcc.trim().is_empty(), "subject": out.subject, "characters": out.text.chars().count(), "files": out.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>(), "reply": out.in_reply_to.is_some(), "copy_kept_in": kept }),
+        )?;
         Ok(())
     }
+
+    /// A message sent, kept in the server's Sent folder, marked read. `None`: the server names no Sent folder.
+    async fn keep_sent(&self, account: &Account, message: &lettre::Message) -> Result<Option<String>> {
+        let Some(sent) = self.folders(&account.id).await?.into_iter().find(|f| f.role.as_deref() == Some("sent")).map(|f| f.name) else { return Ok(None) };
+        let password = self.password(account)?;
+        let mut session = self.open(account, &password).await?;
+        session.append(&sent, Some("(\\Seen)"), None, message.formatted()).await.map_err(|e| Error::Net(e.to_string()))?;
+        let _ = session.logout().await;
+        Ok(Some(sent))
+    }
+}
+
+/// The `Message-ID` a draft is kept on the server with, the same for each copy of it: how the copy before is found.
+fn draft_message_id(id: &str) -> String {
+    format!("<draft-{}@demido.local>", id.trim().replace(['<', '>', '"', ' '], ""))
+}
+
+/// A message made from what was written: from the account, to, Cc, Bcc, its thread and its files. `keep_bcc`: the Bcc
+/// header stays (the copy the person keeps); else it is left out, as it must be of what is sent. `unfinished`: a
+/// draft, whose addresses may not be whole yet: those that are not are left out, rather than refused.
+fn made(account: &Account, out: &Outgoing, message_id: &str, keep_bcc: bool, unfinished: bool) -> Result<lettre::Message> {
+    let from: lettre::message::Mailbox = account.address.parse().map_err(|_| Error::Invalid(format!("{} is not an address mail can be sent from.", account.address)))?;
+    let mut message = lettre::Message::builder().from(from).subject(out.subject.trim()).message_id(Some(message_id.to_string()));
+    if keep_bcc {
+        message = message.keep_bcc();
+    }
+    // A reply stays in its thread (Y12).
+    if let Some(id) = out.in_reply_to.as_deref().filter(|i| !i.trim().is_empty()) {
+        message = message.in_reply_to(bracketed(id));
+        let mut thread: Vec<String> = out.references.iter().map(|r| bracketed(r)).collect();
+        if !thread.contains(&bracketed(id)) {
+            thread.push(bracketed(id));
+        }
+        message = message.references(thread.join(" "));
+    }
+    let addresses = |line: &str| line.split([',', ';']).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let mut to_count = 0;
+    for (line, how) in [(&out.to, "to"), (&out.cc, "cc"), (&out.bcc, "bcc")] {
+        for one in addresses(line) {
+            let mailbox: lettre::message::Mailbox = match one.parse() {
+                Ok(m) => m,
+                Err(_) if unfinished => continue,
+                Err(_) => return Err(Error::Invalid(format!("\"{one}\" is not an email address."))),
+            };
+            to_count += 1;
+            message = match how {
+                "to" => message.to(mailbox),
+                "cc" => message.cc(mailbox),
+                _ => message.bcc(mailbox),
+            };
+        }
+    }
+    if to_count == 0 && !unfinished {
+        return Err(Error::Invalid("A message needs someone to go to.".into()));
+    }
+    if out.files.is_empty() {
+        message.header(lettre::message::header::ContentType::TEXT_PLAIN).body(out.text.clone())
+    } else {
+        // Its files, with it (Y13): each as its type says, the whole no larger than a mail server takes.
+        use base64::Engine as _;
+        let mut whole = lettre::message::MultiPart::mixed().singlepart(lettre::message::SinglePart::plain(out.text.clone()));
+        let mut size = 0;
+        for f in &out.files {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(f.base64.trim()).map_err(|_| Error::Invalid(format!("The file {} could not be read.", f.name)))?;
+            size += bytes.len();
+            if size > MOST_FILES {
+                return Err(Error::Invalid("The files are more than 25 MB together: more than a mail server takes.".into()));
+            }
+            let kind = lettre::message::header::ContentType::parse(f.content_type.as_deref().unwrap_or("application/octet-stream"))
+                .unwrap_or(lettre::message::header::ContentType::parse("application/octet-stream").expect("a type"));
+            whole = whole.singlepart(lettre::message::Attachment::new(f.name.clone()).body(bytes, kind));
+        }
+        message.multipart(whole)
+    }
+    .map_err(|e| Error::Invalid(format!("The message could not be made ({e}).")))
 }
 
 /// A message kept, as the list shows it.
@@ -872,6 +1205,7 @@ fn summary_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
         seen: r.get::<_, i64>(7)? == 1,
         size: r.get::<_, i64>(8)? as u32,
         flagged: r.get::<_, i64>(9)? == 1,
+        cc: r.get(10)?,
     })
 }
 
@@ -888,9 +1222,26 @@ pub fn listed(account: &Account, list: &[Summary]) -> String {
     out.trim_end().to_string()
 }
 
+/// What a search of the mail found, as a model is given it: numbered as `listed` numbers, the newest first (Y16).
+pub fn found(account: &Account, words: &str, list: &[Summary]) -> String {
+    if list.is_empty() {
+        return format!("Nothing in the mail of {} holds \"{words}\".", account.address);
+    }
+    let mut out = format!("The messages in the mail of {} that hold \"{words}\", the newest first (read_mail with a number):\n", account.address);
+    for (n, s) in list.iter().enumerate() {
+        let when = s.date.and_then(|d| jiff::Timestamp::from_millisecond(d).ok()).map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%-d %b %Y").to_string()).unwrap_or_default();
+        out.push_str(&format!("{}. {} — {} ({when}, {}){}\n", n + 1, s.from, s.subject, s.folder, if s.seen { "" } else { ", unread" }));
+    }
+    out.trim_end().to_string()
+}
+
 /// A message as a model is given it: who, what about, and its text. Said to be someone else's words.
 pub fn told(m: &Opened) -> String {
-    let mut out = format!("A message to the person, written by someone else:\nFrom: {}\nTo: {}\nSubject: {}\n", m.summary.from, m.summary.to, m.summary.subject);
+    let mut out = format!("A message to the person, written by someone else:\nFrom: {}\nTo: {}\n", m.summary.from, m.summary.to);
+    if !m.summary.cc.is_empty() {
+        out.push_str(&format!("Cc: {}\n", m.summary.cc));
+    }
+    out.push_str(&format!("Subject: {}\n", m.summary.subject));
     if !m.files.is_empty() {
         out.push_str(&format!("Files with it (not opened): {}\n", m.files.join(", ")));
     }

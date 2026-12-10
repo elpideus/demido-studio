@@ -468,6 +468,22 @@ const MIGRATIONS: &[&str] = &[
         session_id TEXT PRIMARY KEY,
         profile TEXT NOT NULL
      ) STRICT;",
+    // 29: email's rest (DECISIONS Y16): how an account's mail is read (imap or pop3), and whether its server has Gmail's
+    // labels (X-GM-EXT-1); a message's Cc and its Gmail
+    // labels; a draft's Cc and Bcc; and, for POP3, the server's own name of each message (its UIDL) by the number
+    // Demido gives it.
+    "ALTER TABLE email_accounts ADD COLUMN incoming TEXT NOT NULL DEFAULT 'imap';
+     ALTER TABLE email_accounts ADD COLUMN has_labels INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE email_messages ADD COLUMN cc_who TEXT NOT NULL DEFAULT '';
+     ALTER TABLE email_messages ADD COLUMN labels TEXT;
+     ALTER TABLE email_drafts ADD COLUMN cc TEXT NOT NULL DEFAULT '';
+     ALTER TABLE email_drafts ADD COLUMN bcc TEXT NOT NULL DEFAULT '';
+     CREATE TABLE email_pop_ids (
+        account TEXT NOT NULL REFERENCES email_accounts (id) ON DELETE CASCADE,
+        uidl    TEXT NOT NULL,
+        uid     INTEGER NOT NULL,
+        PRIMARY KEY (account, uidl)
+     ) STRICT;",
 ];
 
 pub struct Db {

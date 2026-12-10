@@ -49,6 +49,7 @@ use crate::{Error, Result};
 
 mod apps;
 mod look;
+mod mail;
 mod notes;
 mod program;
 mod program_tools;
@@ -123,6 +124,8 @@ pub struct Chat {
     granted: Mutex<HashMap<String, HashSet<String>>>,
     /// The trials of models running now (L30), each with how to stop it.
     trials: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// The mail each session's model was last shown, as numbered for `read_mail` (Y16): account, mailbox, UID.
+    mail_listed: Mutex<HashMap<String, Vec<mail::Where>>>,
     /// How many turns were begun: a trial Demido started by itself gives way when this moves.
     turns_started: std::sync::atomic::AtomicU64,
     /// The sandbox this computer has for running programs, found once.
@@ -266,6 +269,7 @@ impl Chat {
             // Keeps nothing on disk until the server says where (`with_web`).
             web: Arc::new(crate::web::Web::new(None)),
             browser: None,
+            mail_listed: Mutex::default(),
             mail: None,
             linked: None,
             schedules: None,
@@ -1780,3 +1784,5 @@ impl Chat {
 
 #[cfg(test)]
 mod tests;
+
+pub use mail::{MailHelp, MailHelped};

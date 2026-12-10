@@ -282,12 +282,22 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         // An address is shown whole, for the same reason.
         "read_page" => format!("Read the page at {}", text("url")),
         "open_page" => format!("Open the page at {} in Demido's browser", text("url")),
-        "list_mail" => "List the newest messages in your inbox".into(),
-        "read_mail" => format!("Read message number {} of your inbox", args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
+        "list_mail" => match args.get("account").and_then(|a| a.as_str()).filter(|a| !a.trim().is_empty()) {
+            Some(account) => format!("List the newest messages in the inbox of {account}"),
+            None => "List the newest messages in your inbox".into(),
+        },
+        "search_mail" => format!("Search your mail for \"{}\"", short(text("words"))),
+        "read_mail" => format!("Read message number {} of what was listed of your mail", args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
         "send_chat" => format!("Write to {} in your name{}: \"{}\"", text("chat"), if text("reply_to").is_empty() { String::new() } else { format!(", answering {}", text("reply_to")) }, text("text")),
         "react_chat" => format!("React {} to message {} in {}, in your name", text("emoji"), text("message"), text("chat")),
         "mark_chat_read" => format!("Mark {} read: the people in it see you read it", text("chat")),
-        "send_mail" => format!("Send an email to {}: \"{}\" ({} characters)", text("to"), short(text("subject")), text("text").chars().count()),
+        "send_mail" => format!(
+            "Send an email to {}{}: \"{}\" ({} characters)",
+            text("to"),
+            if text("from").trim().is_empty() { String::new() } else { format!(", from {}", text("from")) },
+            short(text("subject")),
+            text("text").chars().count()
+        ),
         "press" => format!("Press number {} on the page in Demido's browser", args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
         "type_text" => format!("Type \"{}\" into number {} on the page in Demido's browser", text("text"), args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
         "read_output" => "Read more of what the last command printed".into(),

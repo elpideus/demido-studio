@@ -52,6 +52,7 @@ pub const MESSAGE_SESSION: &str = "message_session";
 pub const LIST_MAIL: &str = "list_mail";
 pub const READ_MAIL: &str = "read_mail";
 pub const SEND_MAIL: &str = "send_mail";
+pub const SEARCH_MAIL: &str = "search_mail";
 pub const LIST_CHATS: &str = "list_chats";
 pub const READ_CHAT: &str = "read_chat";
 pub const SEARCH_CHATS: &str = "search_chats";
@@ -240,12 +241,23 @@ const TOOLS: &[Tool] = &[
         args: &[arg("to", Kind::Text), arg("text", Kind::Text)],
         reach: Reach::Nothing,
     },
-    Tool { name: LIST_MAIL, does: "The newest messages in the person's inbox, numbered, with who sent each and its subject. You cannot see their mail without it.", args: &[], reach: Reach::Mail },
-    Tool { name: READ_MAIL, does: "The text of one message, by its number in that list.", args: &[arg("number", Kind::Whole)], reach: Reach::Mail },
+    Tool {
+        name: LIST_MAIL,
+        does: "The newest messages in the person's inbox, numbered, with who sent each and its subject: of their first mail account, or the one named. You cannot see their mail without it.",
+        args: &[maybe("account", Kind::Text)],
+        reach: Reach::Mail,
+    },
+    Tool {
+        name: SEARCH_MAIL,
+        does: "The person's messages that hold some words, numbered as list_mail numbers them: in all their mail where their server keeps it together, else their inbox. Of their first account, or the one named.",
+        args: &[arg("words", Kind::Text), maybe("account", Kind::Text)],
+        reach: Reach::Mail,
+    },
+    Tool { name: READ_MAIL, does: "The text of one message, by its number in what list_mail or search_mail showed.", args: &[arg("number", Kind::Whole)], reach: Reach::Mail },
     Tool {
         name: SEND_MAIL,
-        does: "Sends an email in the person's name: to whom, its subject, and its text, which you write next. It cannot be taken back.",
-        args: &[arg("to", Kind::Text), arg("subject", Kind::Text), later("text")],
+        does: "Sends an email in the person's name: to whom, its subject, and its text, which you write next; from their first account, or the one named in from. It cannot be taken back.",
+        args: &[arg("to", Kind::Text), arg("subject", Kind::Text), later("text"), maybe("from", Kind::Text)],
         reach: Reach::Sends,
     },
     Tool {
@@ -1056,7 +1068,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, show_page, use_sign_ins, message_session, list_mail, search_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

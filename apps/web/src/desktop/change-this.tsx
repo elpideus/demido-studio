@@ -86,10 +86,10 @@ const given = (blob: Blob, ofThePart = false): Given => ({ blob, url: URL.create
 
 /** A model the change can be made with, the thinking it can be asked for, and whether it reads pictures (`null`: not
     known, a model on this computer never loaded, or OpenCode's). */
-interface Choice { id: string; label: string; thinking: string[]; off: string; pictures: boolean | null }
+export interface Choice { id: string; label: string; thinking: string[]; off: string; pictures: boolean | null }
 
 /** The person's models: on this computer, and those they chose elsewhere (as a session's own choice lists them). */
-function useChoices(): Choice[] {
+export function useChoices(): Choice[] {
   const local = useLocal((s) => s.list?.models) ?? []
   const providers = useProviders((s) => s.providers)
   const program = (id: string) => id.startsWith('claude-code/') || id.startsWith('opencode/')

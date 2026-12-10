@@ -2,18 +2,22 @@
 
    A message is shown as text, so none of its pictures is loaded and the sender cannot tell it was opened. Opening
    one marks nothing as read unless the person turned that on; what changes a mailbox (read, starred, moved,
-   deleted) is done on the server, only when the person says so here (Y10, Y11). Deleting moves to the trash;
-   from the trash it is for good, and the window asks first. A password is given once and never shown again. */
+   deleted) is done on the server, only when the person says so here (Y10, Y11), to one message or several chosen
+   at once (Y16). Deleting moves to the trash; from the trash (and on POP3, which has none) it is for good, and the
+   window asks first. Gmail's labels are shown and changed on a Gmail account; "Ask Demido about this" asks in a
+   session of its own, whose model reads the message as someone else's words. A password is given once and never
+   shown again. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
-import { AlertOctagon, Archive, ChevronDown, Copy, FileText, Folder as FolderIcon, FolderInput, Forward, Inbox, Mail, MailOpen, Mails, Paperclip, PenLine, Plus, RefreshCw, Reply, ReplyAll, Search, Send, Star, Trash2, X } from 'lucide-react'
+import { AlertOctagon, Archive, ChevronDown, Copy, FileText, Folder as FolderIcon, FolderInput, Forward, Inbox, Mail, MailOpen, Mails, MessageCircleQuestion, Paperclip, PenLine, Plus, RefreshCw, Reply, ReplyAll, Search, Send, Star, Tag, Trash2, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { setSetting, toast, useSetting } from '@/data/store'
-import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, NotBuilt, Page, Segmented, Signal, Skeleton, Switch, Tip, type MenuEntry } from '@/ui'
-import { asBase64, Compose, type Account, type Composing, type KeptDraft } from './real-write'
+import { openSession } from '@/desktop/change-this'
+import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, Page, Segmented, Select, Signal, Skeleton, Switch, Tip, type MenuEntry } from '@/ui'
+import { asBase64, Compose, useMailModel, type Account, type Composing, type KeptDraft } from './real-write'
 
-interface Summary { account: string; folder: string; uid: number; from: string; to: string; subject: string; date: number | null; seen: boolean; size: number; flagged: boolean }
-interface Opened extends Summary { text: string; files: string[]; message_id: string | null; references: string[] }
+interface Summary { account: string; folder: string; uid: number; from: string; to: string; cc: string; subject: string; date: number | null; seen: boolean; size: number; flagged: boolean }
+interface Opened extends Summary { text: string; files: string[]; message_id: string | null; references: string[]; labels: string[] }
 interface Folder { name: string; role: string | null }
 
 const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '')
@@ -34,6 +38,7 @@ const re = (subject: string, mark: 'Re' | 'Fwd') => (new RegExp(`^${mark}:`, 'i'
 
 function AddAccount({ onClose, onAdded }: { onClose: () => void; onAdded: (a: Account) => void }) {
   const [kind, setKind] = useState<'gmail' | 'other'>('gmail')
+  const [incoming, setIncoming] = useState<'imap' | 'pop3'>('imap')
   const [address, setAddress] = useState('')
   const [password, setPassword] = useState('')
   const [imap, setImap] = useState('')
@@ -43,12 +48,12 @@ function AddAccount({ onClose, onAdded }: { onClose: () => void; onAdded: (a: Ac
   const hostPort = (s: string, port: number): [string, number] => { const [h, p] = s.trim().split(':'); return [h ?? '', Number(p) || port] }
   const add = async () => {
     setBusy(true); setProblem(null)
-    const [imapHost, imapPort] = hostPort(imap, 993)
+    const [imapHost, imapPort] = hostPort(imap, incoming === 'pop3' ? 995 : 993)
     const [smtpHost, smtpPort] = hostPort(smtp, 465)
     try {
       const added = await coreSend<Account>('POST', '/email/accounts', kind === 'gmail'
         ? { address, preset: 'gmail', password }
-        : { address, preset: 'other', password, imap_host: imapHost, imap_port: imapPort, smtp_host: smtpHost, smtp_port: smtpPort })
+        : { address, preset: 'other', incoming, password, imap_host: imapHost, imap_port: imapPort, smtp_host: smtpHost, smtp_port: smtpPort })
       toast(`Added: ${added.address}. Its password is kept in ${added.password?.kept_in === 'keyring' ? 'the system keyring' : 'a file only your user can read'}.`, undefined, 'task-done')
       onAdded(added)
     } catch (e) {
@@ -60,7 +65,7 @@ function AddAccount({ onClose, onAdded }: { onClose: () => void; onAdded: (a: Ac
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title="Add a mail account" text="Demido signs in first, and keeps the account only if that works. The password is kept in the vault and never shown again."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !address.trim() || !password} onClick={() => void add()}>{busy ? 'Signing in…' : 'Check and add'}</Button></>}>
       <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
-        <Segmented label="Account type" value={kind} onChange={setKind} options={[{ value: 'gmail', label: 'Gmail' }, { value: 'other', label: 'Other (IMAP and SMTP)' }]} />
+        <Segmented label="Account type" value={kind} onChange={setKind} options={[{ value: 'gmail', label: 'Gmail' }, { value: 'other', label: 'Other (IMAP or POP3)' }]} />
         <label className="d-field"><span className="d-field__label">Address</span><input className="d-input" type="email" autoFocus placeholder="you@example.com" value={address} onChange={(e) => setAddress(e.target.value)} /></label>
         {kind === 'gmail' ? (
           <>
@@ -70,7 +75,9 @@ function AddAccount({ onClose, onAdded }: { onClose: () => void; onAdded: (a: Ac
           </>
         ) : (
           <>
-            <label className="d-field"><span className="d-field__label">Incoming server (IMAP, over TLS)</span><input className="d-input d-input--mono" placeholder="imap.example.com:993" value={imap} onChange={(e) => setImap(e.target.value)} /></label>
+            <Segmented label="Mail is read by" small value={incoming} onChange={setIncoming} options={[{ value: 'imap', label: 'IMAP' }, { value: 'pop3', label: 'POP3' }]} />
+            <label className="d-field"><span className="d-field__label">Incoming server ({incoming === 'pop3' ? 'POP3' : 'IMAP'}, over TLS)</span><input className="d-input d-input--mono" placeholder={incoming === 'pop3' ? 'pop.example.com:995 (or :110, with STLS)' : 'imap.example.com:993 (or :143, with STARTTLS)'} value={imap} onChange={(e) => setImap(e.target.value)} />
+              {incoming === 'pop3' && <span className="d-field__help">POP3 has one mailbox and nothing kept on the server but the messages: read and starred are kept in Demido, and deleting is for good. Reading takes nothing off the server.</span>}</label>
             <label className="d-field"><span className="d-field__label">Outgoing server (SMTP, over TLS)</span><input className="d-input d-input--mono" placeholder="smtp.example.com:465 (or :587)" value={smtp} onChange={(e) => setSmtp(e.target.value)} /></label>
             <label className="d-field"><span className="d-field__label">Password</span><input className="d-input d-input--mono" type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
           </>
@@ -97,7 +104,12 @@ export function RealEmail() {
   const [reading, setReading] = useState(false)
   const [kept, setKept] = useState<KeptDraft[]>([])
   const [composing, setComposing] = useState<Composing | null>(null)
-  const [forGood, setForGood] = useState<Summary | null>(null)
+  const [forGood, setForGood] = useState<Summary[] | null>(null)
+  /** Messages chosen at once in the list (Y16), by UID, in this place. */
+  const [chosen, setChosen] = useState<number[]>([])
+  const [asking, setAsking] = useState<Opened | null>(null)
+  const [question, setQuestion] = useState('')
+  const [askers, asker, setModel] = useMailModel()
   const [forwarding, setForwarding] = useState(false)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -134,7 +146,7 @@ export function RealEmail() {
   }, [account?.id])
   useEffect(() => {
     where.current = `${account?.id}|${place}`
-    setOpen(null); setList([]); setFound(null); setQ(''); setReading(false)
+    setOpen(null); setList([]); setFound(null); setQ(''); setReading(false); setChosen([])
     // What was kept first, at once; then what is new on the server.
     if (account && place !== KEPT) void readList(false).then(() => readList(true))
   }, [account?.id, place])
@@ -174,16 +186,63 @@ export function RealEmail() {
       toast(`Not moved. ${(e as Error).message}`, undefined, 'task-failed')
     }
   }
-  /** Into the trash; from the trash (or where there is none), for good, once the person says so. */
-  const remove = async (m: Summary, sure = false) => {
-    const final = !trash || trash.name === m.folder
-    if (final && !sure) { setForGood(m); return }
+  /** Into the trash; from the trash (or where there is none, as on POP3), for good, once the person says so. One
+      message, or several chosen at once (Y16). */
+  const remove = async (ms: Summary[], sure = false) => {
+    if (!ms.length) return
+    const final = !trash || trash.name === ms[0].folder
+    if (final && !sure) { setForGood(ms); return }
     try {
-      const { moved_to } = await coreSend<{ moved_to: string | null }>('DELETE', `${base(m.account)}/messages/${m.uid}${inFolder(m.folder)}`)
-      change(m, null)
-      toast(moved_to ? `Moved to ${labelOf(folders.find((f) => f.name === moved_to) ?? { name: moved_to, role: 'trash' })}.` : 'Deleted for good.', undefined, 'task-done')
+      const { moved_to } = await coreSend<{ moved_to: string | null }>('POST', `${base(ms[0].account)}/chosen/delete`, { folder: ms[0].folder, uids: ms.map((m) => m.uid) })
+      ms.forEach((m) => change(m, null))
+      setChosen([])
+      const n = ms.length === 1 ? '' : `${ms.length} messages `
+      toast(moved_to ? `${n}Moved to ${labelOf(folders.find((f) => f.name === moved_to) ?? { name: moved_to, role: 'trash' })}.` : `${n}Deleted for good.`, undefined, 'task-done')
     } catch (e) {
       toast(`Not deleted. ${(e as Error).message}`, undefined, 'task-failed')
+    }
+  }
+  /** Several chosen at once (Y16): marked, or moved. */
+  const markMany = async (ms: Summary[], flags: { seen?: boolean; flagged?: boolean }) => {
+    ms.forEach((m) => change(m, flags))
+    try {
+      await coreSend('POST', `${base(ms[0].account)}/chosen/flags`, { folder: ms[0].folder, uids: ms.map((m) => m.uid), ...flags })
+      setChosen([])
+    } catch (e) {
+      ms.forEach((m) => change(m, { seen: m.seen, flagged: m.flagged }))
+      toast(`Not changed on the server. ${(e as Error).message}`, undefined, 'task-failed')
+    }
+  }
+  const moveMany = async (ms: Summary[], to: Folder) => {
+    try {
+      await coreSend('POST', `${base(ms[0].account)}/chosen/move`, { folder: ms[0].folder, uids: ms.map((m) => m.uid), to: to.name })
+      ms.forEach((m) => change(m, null))
+      setChosen([])
+      toast(`${ms.length === 1 ? 'Moved' : `${ms.length} messages moved`} to ${labelOf(to)}.`, undefined, 'task-done')
+    } catch (e) {
+      toast(`Not moved. ${(e as Error).message}`, undefined, 'task-failed')
+    }
+  }
+  /** Gmail's labels (Y16): added to the open message, or taken off it. */
+  const relabel = async (m: Opened, add: string[], take: string[]) => {
+    try {
+      const labels = await coreSend<string[]>('POST', `${base(m.account)}/chosen/labels`, { folder: m.folder, uids: [m.uid], add, remove: take })
+      setOpen((o) => (o && o.uid === m.uid && o.folder === m.folder ? { ...o, labels } : o))
+    } catch (e) {
+      toast(`Labels not changed. ${(e as Error).message}`, undefined, 'task-failed')
+    }
+  }
+  /** "Ask Demido about this" (Y16): a session of its own, which opens; its model reads the message as someone else's words. */
+  const askAbout = async (m: Opened) => {
+    const said = question.trim()
+    if (!said || !asker) return
+    setModel(asker.id)
+    try {
+      const session = await coreSend<{ id: string }>('POST', `${base(m.account)}/messages/${m.uid}/ask${inFolder(m.folder)}`, { question: said, model: asker.id })
+      setAsking(null); setQuestion('')
+      void openSession(session.id)
+    } catch (e) {
+      toast(`Not asked. ${(e as Error).message}`, undefined, 'task-failed')
     }
   }
   const search = async () => {
@@ -202,14 +261,16 @@ export function RealEmail() {
   }
   const write = (patch: Partial<Composing>) => {
     if (!account) return
-    setComposing({ draft: null, mode: 'new', account: account.id, to: '', subject: '', text: '', in_reply_to: null, references: [], files: [], ...patch })
+    setComposing({ draft: null, mode: 'new', account: account.id, to: '', cc: '', bcc: '', subject: '', text: '', in_reply_to: null, references: [], files: [], about: null, ...patch })
   }
   const thread = (m: Opened) => ({ in_reply_to: m.message_id, references: m.message_id ? [...m.references.filter((r) => r !== m.message_id), m.message_id] : m.references })
+  /** A reply goes to the sender; to everyone, the others it went to are in Cc, as mail programs do. Never the person. */
   const reply = (m: Opened, everyone: boolean) => {
     const mine = account?.address.toLowerCase()
-    const people = everyone ? [m.from, ...m.to.split(',')] : [m.from]
-    const to = [...new Map(people.map((p) => addressOf(p)).filter((a) => a && a.toLowerCase() !== mine).map((a) => [a.toLowerCase(), a])).values()]
-    write({ mode: everyone ? 'replyAll' : 'reply', to: to.join(', '), subject: re(m.subject, 'Re'), text: quote(m), ...thread(m) })
+    const unique = (people: string[], not: string[]) => [...new Map(people.map((p) => addressOf(p)).filter((a) => a && a.toLowerCase() !== mine && !not.includes(a.toLowerCase())).map((a) => [a.toLowerCase(), a])).values()]
+    const to = unique([m.from], [])
+    const cc = everyone ? unique([...m.to.split(','), ...m.cc.split(',')], to.map((a) => a.toLowerCase())) : []
+    write({ mode: everyone ? 'replyAll' : 'reply', to: to.join(', '), cc: cc.join(', '), subject: re(m.subject, 'Re'), text: quote(m), about: { folder: m.folder, uid: m.uid }, ...thread(m) })
   }
   const forward = async (m: Opened) => {
     const text = `\n\n---------- Forwarded message ----------\nFrom: ${m.from}\nDate: ${when(m.date)}\nSubject: ${m.subject}\nTo: ${m.to}\n\n${m.text}`
@@ -228,7 +289,7 @@ export function RealEmail() {
     }
     setForwarding(false)
   }
-  const resume = (d: KeptDraft) => account && setComposing({ draft: d.id, mode: d.in_reply_to ? 'reply' : 'new', account: account.id, to: d.to, subject: d.subject, text: d.text, in_reply_to: d.in_reply_to, references: d.references, files: [] })
+  const resume = (d: KeptDraft) => account && setComposing({ draft: d.id, mode: d.in_reply_to ? 'reply' : 'new', account: account.id, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, text: d.text, in_reply_to: d.in_reply_to, references: d.references, files: [], about: null })
   const removeAccount = async () => {
     setRemoving(false)
     if (!account) return
@@ -243,9 +304,8 @@ export function RealEmail() {
   if (accounts.length === 0 || !account) {
     return (
       <Page title="Email" lead="Your own mail accounts, read and sent from by Demido."
-        about={<><p>A message is shown as text, so its pictures are never loaded. Opening one marks nothing as read unless you turn that on. Sending asks you first and cannot be undone.</p><p>Models can list your inbox, read a message and write one when Settings › Email allows it.</p></>}>
-        <Empty icon={Mail} title="No mail account yet" text="Your mail, read as text: folders, search, stars, files and replies in their thread. Sending always asks you first." action={<Button variant="primary" onClick={() => setAdding(true)}><Icon icon={Plus} />Add a mail account</Button>} />
-        <NotBuilt block>Cc and Bcc, labels, choosing several messages at once, drafts kept in the server's Drafts folder, a model drafting the message, and "Ask Demido about this" here (ask in a session instead).</NotBuilt>
+        about={<><p>A message is shown as text, so its pictures are never loaded. Opening one marks nothing as read unless you turn that on. Sending asks you first and cannot be undone.</p><p>Models can list and search your mail, in any of your accounts, read a message and write one when Settings › Email allows it.</p></>}>
+        <Empty icon={Mail} title="No mail account yet" text="Your mail, read as text: folders, search, stars, labels, files and replies in their thread, by IMAP or POP3. Sending always asks you first." action={<Button variant="primary" onClick={() => setAdding(true)}><Icon icon={Plus} />Add a mail account</Button>} />
         {adding && <AddAccount onClose={() => setAdding(false)} onAdded={added} />}
       </Page>
     )
@@ -254,18 +314,26 @@ export function RealEmail() {
   const shown = (found ?? list).filter((m) => (!unread || !m.seen) && (!starred || m.flagged))
   const title = place === KEPT ? 'Drafts kept here' : folder ? labelOf(folder) : place
   const others = (m: Summary) => folders.filter((f) => f.name !== m.folder)
-  const moveItems = (m: Summary): MenuEntry[] => [{ kind: 'label', label: 'Move to' }, ...others(m).map((f) => ({ label: labelOf(f), lead: <Icon icon={f.role ? ROLE[f.role]?.icon ?? FolderIcon : FolderIcon} size="sm" />, onSelect: () => void moveTo(m, f) }))]
+  const moveItems = (ms: Summary[]): MenuEntry[] => [{ kind: 'label', label: 'Move to' }, ...others(ms[0]).map((f) => ({ label: labelOf(f), lead: <Icon icon={f.role ? ROLE[f.role]?.icon ?? FolderIcon : FolderIcon} size="sm" />, onSelect: () => void (ms.length === 1 ? moveTo(ms[0], f) : moveMany(ms, f)) }))]
+  const pop = account.incoming === 'pop3'
+  const labels = account.has_labels || account.preset === 'gmail'
+  /** Gmail's own labels are the person's folders; `\\Inbox` and the like are Gmail's. */
+  const labelName = (l: string) => (l.startsWith('\\') ? l.slice(1) : l)
+  const mine = folders.filter((f) => !f.role && f.name !== 'INBOX')
+  const picked = shown.filter((m) => chosen.includes(m.uid))
+  const choose = (uid: number, on: boolean) => setChosen((c) => (on ? [...new Set([...c, uid])] : c.filter((x) => x !== uid)))
   const finalHere = (m: Summary) => !trash || trash.name === m.folder
   const rowMenu = (m: Summary): MenuEntry[] => [
     { label: 'Open', lead: <Icon icon={MailOpen} size="sm" />, onSelect: () => void pick(m) },
     { label: m.seen ? 'Mark as unread' : 'Mark as read', lead: <Icon icon={m.seen ? Mail : MailOpen} size="sm" />, onSelect: () => void mark(m, { seen: !m.seen }) },
     { label: m.flagged ? 'Remove the star' : 'Star', lead: <Icon icon={Star} size="sm" />, onSelect: () => void mark(m, { flagged: !m.flagged }) },
     ...(archive && archive.name !== m.folder ? [{ label: `Move to ${labelOf(archive)}`, lead: <Icon icon={Archive} size="sm" />, onSelect: () => void moveTo(m, archive) }] : []),
+    { label: chosen.includes(m.uid) ? 'Leave out of the chosen' : 'Choose, with others', lead: <Icon icon={Mails} size="sm" />, onSelect: () => choose(m.uid, !chosen.includes(m.uid)) },
     { kind: 'sep' },
     { label: 'Copy the sender', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(addressOf(m.from)).then(() => toast('Copied.')) },
     { label: 'Copy the subject', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(m.subject).then(() => toast('Copied.')) },
     { kind: 'sep' },
-    { label: finalHere(m) ? 'Delete for good…' : 'Move to the trash', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => void remove(m) },
+    { label: finalHere(m) ? 'Delete for good…' : 'Move to the trash', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => void remove([m]) },
   ]
   const act = (label: string, icon: LucideIcon, run: () => void, on?: boolean): ReactNode => (
     <Tip label={label} side="bottom"><Button variant="ghost" size="sm" iconOnly pressed={on} aria-label={label} onClick={run}><Icon icon={icon} /></Button></Tip>
@@ -338,15 +406,30 @@ export function RealEmail() {
           <>
             <form className="d-input-wrap" role="search" onSubmit={(e) => { e.preventDefault(); void search() }}>
               <Icon icon={Search} />
-              <input className="d-input" type="search" placeholder={`Search ${title.toLowerCase()} on the server`} aria-label="Search mail" value={q}
+              <input className="d-input" type="search" placeholder={pop ? 'Search what Demido has kept' : `Search ${title.toLowerCase()} on the server`} aria-label="Search mail" value={q}
                 onChange={(e) => { setQ(e.target.value); if (!e.target.value) setFound(null) }} onKeyDown={(e) => { if (e.key === 'Escape' && q) { e.preventDefault(); setQ(''); setFound(null) } }} />
             </form>
-            <div className="email__filters">
-              {chip(unread, setUnread, 'Unread', Mail)}
-              {chip(starred, setStarred, 'Starred', Star)}
-              <span className="app-spacer" />
-              <Tip label="Ask the server for what is new"><Button size="sm" variant="ghost" disabled={reading} onClick={() => void readList(true)}><Icon icon={RefreshCw} size="sm" />{reading ? 'Reading…' : 'Read again'}</Button></Tip>
-            </div>
+            {picked.length > 0 ? (
+              <div className="email__filters email__chosen" role="toolbar" aria-label="What to do with the messages chosen">
+                <span className="d-type-caption">{picked.length} chosen</span>
+                {act('Mark them read', MailOpen, () => void markMany(picked, { seen: true }))}
+                {act('Mark them unread', Mail, () => void markMany(picked, { seen: false }))}
+                {act('Star them', Star, () => void markMany(picked, { flagged: true }))}
+                {archive && archive.name !== picked[0].folder && act(`Move them to ${labelOf(archive)}`, Archive, () => void moveMany(picked, archive))}
+                {!pop && <Menu trigger={<Button variant="ghost" size="sm" iconOnly aria-label="Move them to"><Icon icon={FolderInput} /></Button>} items={moveItems(picked)} />}
+                {act(finalHere(picked[0]) ? 'Delete them for good…' : 'Move them to the trash', Trash2, () => void remove(picked))}
+                <span className="app-spacer" />
+                <Button size="sm" variant="ghost" onClick={() => setChosen(chosen.length === shown.length ? [] : shown.map((m) => m.uid))}>{chosen.length === shown.length ? 'Choose none' : 'Choose all'}</Button>
+                <Tip label="Choose none"><Button size="sm" variant="ghost" iconOnly aria-label="Choose none" onClick={() => setChosen([])}><Icon icon={X} size="sm" /></Button></Tip>
+              </div>
+            ) : (
+              <div className="email__filters">
+                {chip(unread, setUnread, 'Unread', Mail)}
+                {chip(starred, setStarred, 'Starred', Star)}
+                <span className="app-spacer" />
+                <Tip label={pop ? 'Ask the POP3 server for what is new' : 'Ask the server for what is new'}><Button size="sm" variant="ghost" disabled={reading} onClick={() => void readList(true)}><Icon icon={RefreshCw} size="sm" />{reading ? 'Reading…' : 'Read again'}</Button></Tip>
+              </div>
+            )}
             <div className="app-side__head">
               <span className="d-type-headline">{found ? `Found in ${title}` : title}</span>
               <span className="d-type-caption d-text-tertiary">{searching ? 'Searching…' : found ? <>{shown.length} found · <button type="button" className="app-link" onClick={() => { setQ(''); setFound(null) }}>show all</button></> : `${shown.length} newest`}</span>
@@ -355,9 +438,10 @@ export function RealEmail() {
             <div className="app-side__scroll">
               <ul className="d-list">
                 {shown.map((m) => (
-                  <li key={`${m.account}-${m.folder}-${m.uid}`}>
+                  <li key={`${m.account}-${m.folder}-${m.uid}`} className="email__row">
+                    <input type="checkbox" className="email__pick" aria-label={`Choose “${m.subject || '(no subject)'}”`} checked={chosen.includes(m.uid)} data-shown={chosen.length ? '' : undefined} onChange={(e) => choose(m.uid, e.target.checked)} />
                     <ContextMenu items={rowMenu(m)}>
-                      <button type="button" className="d-row" aria-current={open?.uid === m.uid && open.folder === m.folder} onClick={() => void pick(m)}>
+                      <button type="button" className="d-row" aria-current={open?.uid === m.uid && open.folder === m.folder} onClick={(e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) { e.preventDefault(); choose(m.uid, !chosen.includes(m.uid)) } else void pick(m) }}>
                         <span className="d-row__text">
                           <span className="d-row__title" style={{ fontWeight: m.seen ? undefined : 'var(--d-font-weight-semibold)' }}>{sent ? `To: ${m.to || 'nobody'}` : m.from || '(no sender)'}{m.flagged && <Icon icon={Star} size="sm" label="Starred" />}</span>
                           <span className="d-row__sub" style={{ color: 'var(--d-color-text-secondary)' }}>{m.subject || '(no subject)'}</span>
@@ -387,13 +471,27 @@ export function RealEmail() {
               <Button size="sm" variant="ghost" disabled={forwarding} onClick={() => void forward(open)}><Icon icon={Forward} size="sm" />{forwarding ? 'Fetching its files…' : 'Forward'}</Button>
               <span className="browser__sep" />
               {archive && archive.name !== open.folder && act(`Move to ${labelOf(archive)}`, Archive, () => void moveTo(open, archive))}
-              {act(finalHere(open) ? 'Delete for good…' : 'Move to the trash', Trash2, () => void remove(open))}
+              {act(finalHere(open) ? 'Delete for good…' : 'Move to the trash', Trash2, () => void remove([open]))}
               {act(open.seen ? 'Mark as unread' : 'Mark as read', open.seen ? Mail : MailOpen, () => void mark(open, { seen: !open.seen }))}
               {act(open.flagged ? 'Remove the star' : 'Star', Star, () => void mark(open, { flagged: !open.flagged }), open.flagged)}
-              <Menu trigger={<Button variant="ghost" size="sm" iconOnly aria-label="Move to"><Icon icon={FolderInput} /></Button>} items={moveItems(open)} />
+              {!pop && <Menu trigger={<Button variant="ghost" size="sm" iconOnly aria-label="Move to"><Icon icon={FolderInput} /></Button>} items={moveItems([open])} />}
+              {labels && <Menu trigger={<Button variant="ghost" size="sm" iconOnly aria-label="Labels"><Icon icon={Tag} /></Button>} items={[
+                { kind: 'label', label: 'Gmail labels' },
+                ...mine.map((f) => ({ label: labelOf(f), checked: open.labels.includes(f.name), onSelect: () => void (open.labels.includes(f.name) ? relabel(open, [], [f.name]) : relabel(open, [f.name], [])) })),
+              ]} />}
+              <span className="browser__sep" />
+              <Tip label="Ask Demido about this, in a session of its own" side="bottom"><Button size="sm" variant="ghost" onClick={() => { setAsking(open); setQuestion('') }}><Icon icon={MessageCircleQuestion} size="sm" />Ask Demido</Button></Tip>
             </div>
             <div className="app-page"><div className="app-page__inner app-page__inner--narrow" style={{ gap: 'var(--d-space-16)' }}>
-              <div className="app-row"><span className="d-avatar">{open.from.slice(0, 2)}</span><div className="app-stack" style={{ gap: 0, minWidth: 0 }}><span style={{ fontWeight: 'var(--d-font-weight-medium)' }}>{open.from}</span><span className="d-type-caption d-text-tertiary d-mono">to {open.to} · {when(open.date)}</span></div><span className="app-spacer" /><span className="d-untrusted">From an email · treated as data</span></div>
+              <div className="app-row"><span className="d-avatar">{open.from.slice(0, 2)}</span><div className="app-stack" style={{ gap: 0, minWidth: 0 }}><span style={{ fontWeight: 'var(--d-font-weight-medium)' }}>{open.from}</span><span className="d-type-caption d-text-tertiary d-mono">to {open.to}{open.cc ? ` · cc ${open.cc}` : ''} · {when(open.date)}</span></div><span className="app-spacer" /><span className="d-untrusted">From an email · treated as data</span></div>
+              {labels && open.labels.length > 0 && (
+                <div className="app-row" style={{ flexWrap: 'wrap', gap: 'var(--d-space-4)' }} aria-label="Gmail labels">
+                  {open.labels.map((l) => (
+                    <span key={l} className="d-chip"><Icon icon={Tag} size="sm" />{labelName(l)}
+                      {!l.startsWith('\\') && <button type="button" className="mk__mini" style={{ opacity: 1 }} aria-label={`Take the label ${l} off`} onClick={() => void relabel(open, [], [l])}><Icon icon={X} size="sm" /></button>}</span>
+                  ))}
+                </div>
+              )}
               <div className="d-prose" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{open.text || '(The message has no text.)'}</div>
               {open.files.length > 0 && (
                 <div className="app-stack" style={{ gap: 'var(--d-space-6)' }}>
@@ -406,15 +504,27 @@ export function RealEmail() {
           </>
         ) : (
           <div className="app-stack" style={{ placeContent: 'center', justifyItems: 'center', padding: 'var(--d-space-24)' }}>
-            <Empty icon={MailOpen} title="No message open" text="Pick one in the list." />
-            <div style={{ maxWidth: '26rem' }}><NotBuilt block>Cc and Bcc, labels, choosing several messages at once, a model drafting the message, and "Ask Demido about this" here (ask in a session instead).</NotBuilt></div>
+            <Empty icon={MailOpen} title="No message open" text="Pick one in the list. Hold Ctrl or Shift as you press to choose several." />
           </div>
         )}
       </section>
       {composing && <Compose accounts={accounts} composing={composing} onChange={setComposing} onDone={() => { setComposing(null); void readKept(account.id) }} />}
       {adding && <AddAccount onClose={() => setAdding(false)} onAdded={added} />}
-      {forGood && <Dialog open onOpenChange={(o) => !o && setForGood(null)} title="Delete it for good?" text={`"${forGood.subject || '(no subject)'}" is taken off the server${trash ? ` from ${labelOf(trash)}` : ''}. It cannot be had back.`}
-        actions={<><Button onClick={() => setForGood(null)}>Keep it</Button><Button variant="danger" onClick={() => { const m = forGood; setForGood(null); void remove(m, true) }}>Delete for good</Button></>} />}
+      {forGood && <Dialog open onOpenChange={(o) => !o && setForGood(null)} title={forGood.length === 1 ? 'Delete it for good?' : `Delete ${forGood.length} messages for good?`}
+        text={`${forGood.length === 1 ? `"${forGood[0].subject || '(no subject)'}" is` : 'They are'} taken off the server${trash ? ` from ${labelOf(trash)}` : pop ? ' (POP3 has no trash)' : ''}. ${forGood.length === 1 ? 'It' : 'They'} cannot be had back.`}
+        actions={<><Button onClick={() => setForGood(null)}>Keep {forGood.length === 1 ? 'it' : 'them'}</Button><Button variant="danger" onClick={() => { const ms = forGood; setForGood(null); void remove(ms, true) }}>Delete for good</Button></>} />}
+      {asking && <Dialog open onOpenChange={(o) => !o && setAsking(null)} title="Ask Demido about this" text={`"${asking.subject || '(no subject)'}" from ${asking.from}. A session of its own opens, and its model reads the message there, as someone else's words.`}
+        actions={<><Button onClick={() => setAsking(null)}>Cancel</Button><Button variant="primary" disabled={!question.trim() || !asker} onClick={() => void askAbout(asking)}>Ask</Button></>}>
+        {askers.length === 0 ? (
+          <Signal level="note">No model to ask: download one in Models, or choose one in Providers. Claude Code and OpenCode have no tools for mail.</Signal>
+        ) : (
+          <div className="email__asking">
+            <textarea className="d-input" rows={3} autoFocus placeholder="“What do they want from me, and by when?”" value={question}
+              onChange={(e) => setQuestion(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void askAbout(asking) } }} />
+            <Select label="The model that answers" value={asker?.id ?? ''} onChange={setModel} options={askers.map((m) => ({ value: m.id, label: m.label }))} />
+          </div>
+        )}
+      </Dialog>}
       {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(false)} title={`Remove ${account.address} from Demido?`} text="Its password, its drafts and what Demido kept of its mail are deleted. The mailbox itself is not touched." actions={<><Button onClick={() => setRemoving(false)}>Cancel</Button><Button variant="danger" onClick={() => void removeAccount()}>Remove</Button></>} />}
     </div>
   )
