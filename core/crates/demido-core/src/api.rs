@@ -93,6 +93,8 @@ pub struct Core {
     pub apps: Arc<crate::apps::Apps>,
     /// Demido updating itself (DECISIONS F21 to F23).
     pub updates: Arc<crate::updates::Updates>,
+    /// Signing in from elsewhere (DECISIONS F24 to F27).
+    pub signin: Arc<crate::signin::SignIn>,
 }
 
 impl Core {
@@ -101,7 +103,7 @@ impl Core {
         let db = Arc::new(Db::open(&paths.db())?);
         let events = Arc::new(EventLog::new(db.clone()));
         let settings = Arc::new(Settings::load(db.clone(), events.clone())?);
-        let (settings_for_updates, events_for_updates) = (settings.clone(), events.clone());
+        let (settings_for_updates, events_for_updates, db_for_signin) = (settings.clone(), events.clone(), db.clone());
         let auth = Arc::new(Auth::open(&paths.key())?);
         let runtimes = Arc::new(Runtimes::new(paths.home(), events.clone(), runtime_source())?);
         let engine = Arc::new(Engine::new(paths.home(), runtimes.clone(), settings.clone(), events.clone(), Arc::new(ProcessLauncher)));
@@ -171,7 +173,8 @@ impl Core {
             vaults,
             wallpapers,
             apps,
-            updates: Arc::new(crate::updates::Updates::new(paths.home(), settings_for_updates, events_for_updates)),
+            updates: Arc::new(crate::updates::Updates::new(paths.home(), settings_for_updates, events_for_updates.clone())),
+            signin: Arc::new(crate::signin::SignIn::new(db_for_signin, events_for_updates)),
         })
     }
 }
@@ -226,6 +229,8 @@ pub struct App {
     pub apps: Arc<crate::apps::Apps>,
     /// Demido updating itself (DECISIONS F21 to F23).
     pub updates: Arc<crate::updates::Updates>,
+    /// Signing in from elsewhere (DECISIONS F24 to F27).
+    pub signin: Arc<crate::signin::SignIn>,
     /// Changes to the window, made while it runs (DECISIONS I21).
     pub adapt: Arc<crate::adapt::Adapt>,
     /// Which runtime build suits this computer. Worked out once: the hardware does not change while the server runs.
@@ -298,9 +303,13 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
         return problem(StatusCode::FORBIDDEN, "wrong_host", format!("This server does not answer to \"{host}\". Use {}.", app.hosts[0]));
     }
     let path = req.uri().path();
-    let needs_key = path.starts_with("/api/") && path != "/api/v1/health" && path != "/api/v1/openapi.json";
+    // Signing in from elsewhere (F24 to F26) is how a browser or a device gets in: it cannot need being in already.
+    let signing_in =
+        matches!(path, "/api/v1/sign-in" | "/api/v1/sign-in/passkey/start" | "/api/v1/sign-in/passkey/finish" | "/api/v1/sign-in/password") || (path == "/api/v1/pair" && req.method() == Method::POST);
+    let needs_key = path.starts_with("/api/") && path != "/api/v1/health" && path != "/api/v1/openapi.json" && !signing_in;
     if needs_key {
-        let by_key = app.auth.bearer_ok(text(header::AUTHORIZATION));
+        // The key, or a paired device's token (F26).
+        let by_key = app.auth.bearer_ok(text(header::AUTHORIZATION)) || text(header::AUTHORIZATION).and_then(|h| h.strip_prefix("Bearer ")).is_some_and(|t| app.signin.device(t.trim()).is_some());
         let by_cookie = !by_key && app.auth.cookie_ok(text(header::COOKIE));
         if !by_key && !by_cookie {
             return problem(StatusCode::UNAUTHORIZED, "no_key", "This needs the key. Programs on this computer read it from Demido's data folder; a browser gets in with `demido open`.");
@@ -3310,17 +3319,287 @@ struct EnterQuery {
     code: String,
 }
 
+/// The cookie a session is given in. Beyond this computer a request came over HTTPS (F14), and its cookie is never
+/// sent otherwise.
+fn session_cookie(host: Option<&str>, session: &str) -> String {
+    let name = cookie_name(host);
+    let here = host.is_some_and(|h| ["127.0.0.1:", "localhost:", "[::1]:"].iter().any(|own| h.starts_with(own)));
+    let secure = if here { "" } else { "; Secure" };
+    format!("{name}={session}; HttpOnly; SameSite=Strict; Path=/{secure}")
+}
+
+// ───────── signing in from elsewhere (DECISIONS F24 to F27) ─────────
+
+/// Whether a request came over the HTTPS listener (F15): set on that listener's requests.
+#[derive(Clone, Copy)]
+pub struct OverHttps;
+
+/// The address a connection came from, on either listener.
+#[derive(Clone, Copy, Debug)]
+pub struct Peer(pub std::net::SocketAddr);
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, tokio::net::TcpListener>> for Peer {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, tokio::net::TcpListener>) -> Self {
+        Peer(*stream.remote_addr())
+    }
+}
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, crate::listening::TlsListener>> for Peer {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, crate::listening::TlsListener>) -> Self {
+        Peer(*stream.remote_addr())
+    }
+}
+
+type Connected = Option<axum::Extension<axum::extract::ConnectInfo<Peer>>>;
+
+/// Who a request came from, for holding back guesses (F27): the address it came from. Behind a proxy every request
+/// comes from the proxy (F16: forwarded headers are never read).
+fn caller(connected: Connected) -> String {
+    connected.map_or_else(|| "this computer".to_string(), |c| c.0.0.0.ip().to_string())
+}
+
+/// How one can sign in at the address this browser is at. Needs no sign-in.
+#[utoipa::path(get, path = "/api/v1/sign-in", tag = "server", responses((status = 200, body = crate::signin::Here)))]
+async fn sign_in_here(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>) -> Result<Json<crate::signin::Here>> {
+    Ok(Json(app.signin.here(host_of(&headers, &uri).unwrap_or(""), https.is_some())?))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Ceremony {
+    /// The ceremony's id, given back with what the browser made.
+    pub id: String,
+    /// What the browser's `navigator.credentials` is asked for (WebAuthn's JSON).
+    #[schema(value_type = Object)]
+    pub asked: Value,
+}
+
+/// Starts signing in with a passkey. Needs no sign-in.
+#[utoipa::path(post, path = "/api/v1/sign-in/passkey/start", tag = "server", responses((status = 200, body = Ceremony), (status = 422, body = Problem), (status = 409, body = Problem)))]
+async fn sign_in_passkey_start(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>, connected: Connected) -> Result<Json<Ceremony>> {
+    let (id, asked) = app.signin.sign_in_start(host_of(&headers, &uri).unwrap_or(""), https.is_some(), &caller(connected))?;
+    Ok(Json(Ceremony { id, asked: serde_json::to_value(asked)? }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct Signed {
+    pub id: String,
+    /// What the browser's passkey signed (`PublicKeyCredential.toJSON()`).
+    #[schema(value_type = Object)]
+    pub signed: Value,
+}
+
+/// Finishes signing in with a passkey: the browser gets its session. Needs no sign-in.
+#[utoipa::path(post, path = "/api/v1/sign-in/passkey/finish", tag = "server", request_body = Signed, responses((status = 200, body = bool), (status = 422, body = Problem)))]
+async fn sign_in_passkey_finish(
+    State(app): State<App>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    https: Option<axum::Extension<OverHttps>>,
+    connected: Connected,
+    Json(body): Json<Signed>,
+) -> Result<Response> {
+    let signed: webauthn_rs::prelude::PublicKeyCredential = serde_json::from_value(body.signed).map_err(|_| Error::Invalid("That is not what a passkey signs.".into()))?;
+    app.signin.sign_in_finish(&body.id, &signed, https.is_some(), &caller(connected))?;
+    let session = app.auth.new_session();
+    Ok(([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Json(true)).into_response())
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PasswordAndCode {
+    pub password: String,
+    /// The code the person's authenticator app shows now.
+    pub code: String,
+}
+
+/// Signs in with the password and a code (F25): the browser gets its session. Needs no sign-in.
+#[utoipa::path(post, path = "/api/v1/sign-in/password", tag = "server", request_body = PasswordAndCode, responses((status = 200, body = bool), (status = 422, body = Problem), (status = 409, body = Problem)))]
+async fn sign_in_password(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, connected: Connected, Json(body): Json<PasswordAndCode>) -> Result<Response> {
+    let host = host_of(&headers, &uri).unwrap_or("").to_string();
+    let signin = app.signin.clone();
+    let who = caller(connected);
+    // Argon2 takes a moment of the processor's own: not on the server's threads that answer.
+    tokio::task::spawn_blocking(move || signin.sign_in_with_password(&body.password, &body.code, &host, &who)).await.map_err(|e| Error::Other(e.to_string()))??;
+    let session = app.auth.new_session();
+    Ok(([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Json(true)).into_response())
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct Pairing {
+    pub code: String,
+    /// The device's own name: "The laptop".
+    pub name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Paired {
+    pub device: crate::signin::Device,
+    /// The device's token: sent with each of its requests (`Authorization: Bearer`), shown this once.
+    pub token: String,
+}
+
+/// Pairs a device with a code made in Settings (F26). Needs no sign-in.
+#[utoipa::path(post, path = "/api/v1/pair", tag = "server", request_body = Pairing, responses((status = 200, body = Paired), (status = 422, body = Problem), (status = 409, body = Problem)))]
+async fn pair(State(app): State<App>, connected: Connected, Json(body): Json<Pairing>) -> Result<Json<Paired>> {
+    let (device, token) = app.signin.pair(&body.code, &body.name, &caller(connected))?;
+    Ok(Json(Paired { device, token }))
+}
+
+/// A paired device lets itself go: its token stops working.
+#[utoipa::path(delete, path = "/api/v1/pair", tag = "server", responses((status = 200, body = bool)))]
+async fn unpair(State(app): State<App>, headers: HeaderMap) -> Result<Json<bool>> {
+    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or_default().trim();
+    let Some(id) = app.signin.device(token) else { return Err(Error::Invalid("Only a paired device lets itself go: this request did not come from one.".into())) };
+    Ok(Json(app.signin.forget_device(&id)?))
+}
+
+/// Changing how one signs in needs the key, or a browser that signed in in the last fifteen minutes; never a paired
+/// device's token (F24).
+fn fresh_enough(app: &App, headers: &HeaderMap) -> Result<()> {
+    let text = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+    if app.auth.bearer_ok(text(header::AUTHORIZATION)) {
+        return Ok(());
+    }
+    match app.auth.session_age(text(header::COOKIE)) {
+        Some(age) if age < crate::signin::FRESH => Ok(()),
+        Some(_) => Err(Error::Invalid(
+            "Changing how you sign in needs a recent sign-in: sign in again (on this computer `demido open`; elsewhere with a passkey or the password and a code), then do it within fifteen minutes."
+                .into(),
+        )),
+        None => Err(Error::Invalid("Changing how you sign in needs a browser signed in, or the key: a paired device cannot.".into())),
+    }
+}
+
+/// How one signs in, from where: passkeys, the password and the code, paired devices, browsers signed in.
+#[utoipa::path(get, path = "/api/v1/security", tag = "server", responses((status = 200, body = crate::signin::Security)))]
+async fn security(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>) -> Result<Json<crate::signin::Security>> {
+    Ok(Json(crate::signin::Security {
+        here: app.signin.here(host_of(&headers, &uri).unwrap_or(""), https.is_some())?,
+        passkeys: app.signin.passkeys()?,
+        password: app.signin.password_set()?,
+        code: app.signin.code_set()?,
+        devices: app.signin.devices()?,
+        browsers: app.auth.browsers(),
+        fresh: fresh_enough(&app, &headers).is_ok(),
+        certificate: crate::listening::certificate_fingerprint(&app.settings.value::<String>("server.tlsCert").unwrap_or_default()),
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PasskeyName {
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Starts making a passkey for the name this browser is at (F24).
+#[utoipa::path(post, path = "/api/v1/security/passkeys/start", tag = "server", request_body = PasskeyName, responses((status = 200, body = Ceremony), (status = 422, body = Problem)))]
+async fn passkey_start(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>, Json(body): Json<PasskeyName>) -> Result<Json<Ceremony>> {
+    fresh_enough(&app, &headers)?;
+    let (id, asked) = app.signin.passkey_start(host_of(&headers, &uri).unwrap_or(""), https.is_some(), &body.name)?;
+    Ok(Json(Ceremony { id, asked: serde_json::to_value(asked)? }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct Made {
+    pub id: String,
+    /// What the browser made (`PublicKeyCredential.toJSON()`).
+    #[schema(value_type = Object)]
+    pub made: Value,
+}
+
+/// Keeps the passkey the browser made.
+#[utoipa::path(post, path = "/api/v1/security/passkeys/finish", tag = "server", request_body = Made, responses((status = 200, body = crate::signin::PasskeyFacts), (status = 422, body = Problem)))]
+async fn passkey_finish(State(app): State<App>, headers: HeaderMap, https: Option<axum::Extension<OverHttps>>, Json(body): Json<Made>) -> Result<Json<crate::signin::PasskeyFacts>> {
+    fresh_enough(&app, &headers)?;
+    let made: webauthn_rs::prelude::RegisterPublicKeyCredential = serde_json::from_value(body.made).map_err(|_| Error::Invalid("That is not what a browser makes for a passkey.".into()))?;
+    Ok(Json(app.signin.passkey_finish(&body.id, &made, https.is_some())?))
+}
+
+#[utoipa::path(delete, path = "/api/v1/security/passkeys/{id}", tag = "server", params(("id" = String, Path, description = "The passkey's id")), responses((status = 200, body = bool)))]
+async fn passkey_forget(State(app): State<App>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<bool>> {
+    fresh_enough(&app, &headers)?;
+    Ok(Json(app.signin.forget_passkey(&id)?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewPassword {
+    pub password: String,
+}
+
+/// Sets the password (F25): with a code, how a browser signs in at an address by numbers.
+#[utoipa::path(put, path = "/api/v1/security/password", tag = "server", request_body = NewPassword, responses((status = 200, body = bool), (status = 422, body = Problem)))]
+async fn password_set(State(app): State<App>, headers: HeaderMap, Json(body): Json<NewPassword>) -> Result<Json<bool>> {
+    fresh_enough(&app, &headers)?;
+    let signin = app.signin.clone();
+    tokio::task::spawn_blocking(move || signin.set_password(Some(&body.password))).await.map_err(|e| Error::Other(e.to_string()))??;
+    Ok(Json(true))
+}
+
+#[utoipa::path(delete, path = "/api/v1/security/password", tag = "server", responses((status = 200, body = bool)))]
+async fn password_forget(State(app): State<App>, headers: HeaderMap) -> Result<Json<bool>> {
+    fresh_enough(&app, &headers)?;
+    app.signin.set_password(None)?;
+    Ok(Json(true))
+}
+
+/// Starts setting up the code (F25): a secret for the person's authenticator app, as a picture and in letters.
+#[utoipa::path(post, path = "/api/v1/security/code/start", tag = "server", responses((status = 200, body = crate::signin::CodeSetUp), (status = 422, body = Problem)))]
+async fn code_start(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri) -> Result<Json<crate::signin::CodeSetUp>> {
+    fresh_enough(&app, &headers)?;
+    Ok(Json(app.signin.code_start(host_of(&headers, &uri).unwrap_or("demido"))?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CodeGiven {
+    pub code: String,
+}
+
+/// Keeps the code set up, once the app's first code matches.
+#[utoipa::path(post, path = "/api/v1/security/code/finish", tag = "server", request_body = CodeGiven, responses((status = 200, body = bool), (status = 422, body = Problem)))]
+async fn code_finish(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, Json(body): Json<CodeGiven>) -> Result<Json<bool>> {
+    fresh_enough(&app, &headers)?;
+    app.signin.code_finish(&body.code, host_of(&headers, &uri).unwrap_or("demido"))?;
+    Ok(Json(true))
+}
+
+#[utoipa::path(delete, path = "/api/v1/security/code", tag = "server", responses((status = 200, body = bool)))]
+async fn code_forget(State(app): State<App>, headers: HeaderMap) -> Result<Json<bool>> {
+    fresh_enough(&app, &headers)?;
+    app.signin.forget_code()?;
+    Ok(Json(true))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PairingCode {
+    /// Typed on the device: `demido remote add`.
+    pub code: String,
+    pub expires_in_s: u64,
+}
+
+/// A code a device pairs with, good once for ten minutes (F26).
+#[utoipa::path(post, path = "/api/v1/security/pairing", tag = "server", responses((status = 200, body = PairingCode), (status = 422, body = Problem)))]
+async fn pairing_code(State(app): State<App>, headers: HeaderMap) -> Result<Json<PairingCode>> {
+    fresh_enough(&app, &headers)?;
+    Ok(Json(PairingCode { code: app.signin.pairing_code(), expires_in_s: 600 }))
+}
+
+/// Takes a paired device's token back.
+#[utoipa::path(delete, path = "/api/v1/security/devices/{id}", tag = "server", params(("id" = String, Path, description = "The device's id")), responses((status = 200, body = bool)))]
+async fn device_forget(State(app): State<App>, Path(id): Path<String>) -> Result<Json<bool>> {
+    Ok(Json(app.signin.forget_device(&id)?))
+}
+
+/// Signs every other browser out: how many were.
+#[utoipa::path(post, path = "/api/v1/security/browsers/sign-out", tag = "server", responses((status = 200, body = usize)))]
+async fn browsers_sign_out(State(app): State<App>, headers: HeaderMap) -> Json<usize> {
+    let signed_out = app.auth.sign_out_others(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()));
+    let _ = app.events.append("signin.browsers_signed_out", None, json!({ "count": signed_out }));
+    Json(signed_out)
+}
+
 /// Where a one-use link lands: it is traded for a session cookie, then the UI opens.
 async fn enter(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, Query(q): Query<EnterQuery>) -> Response {
     match app.auth.redeem(&q.code) {
-        Some(session) => {
-            let host = host_of(&headers, &uri);
-            let name = cookie_name(host);
-            // Beyond this computer a request came over HTTPS (F14), and its cookie is never sent otherwise.
-            let here = host.is_some_and(|h| ["127.0.0.1:", "localhost:", "[::1]:"].iter().any(|own| h.starts_with(own)));
-            let secure = if here { "" } else { "; Secure" };
-            ([(header::SET_COOKIE, format!("{name}={session}; HttpOnly; SameSite=Strict; Path=/{secure}"))], Redirect::to("/")).into_response()
-        }
+        Some(session) => ([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Redirect::to("/")).into_response(),
         None => (StatusCode::FORBIDDEN, "This link was already used, or is older than a minute. Run `demido open` again.\n").into_response(),
     }
 }
@@ -3580,7 +3859,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, updates_now, updates_check, updates_install, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, characters_list, character_new, character_change, character_delete, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -3804,6 +4083,22 @@ pub fn router(app: App) -> Router {
         .route("/sessions/{id}/queued/{queued}", axum::routing::delete(session_unqueue))
         .route("/sessions/{id}/queued/{queued}/now", post(session_queued_now))
         .route("/server/stop", post(server_stop))
+        .route("/sign-in", get(sign_in_here))
+        .route("/sign-in/passkey/start", post(sign_in_passkey_start))
+        .route("/sign-in/passkey/finish", post(sign_in_passkey_finish))
+        .route("/sign-in/password", post(sign_in_password))
+        .route("/pair", post(pair).delete(unpair))
+        .route("/security", get(security))
+        .route("/security/passkeys/start", post(passkey_start))
+        .route("/security/passkeys/finish", post(passkey_finish))
+        .route("/security/passkeys/{id}", axum::routing::delete(passkey_forget))
+        .route("/security/password", axum::routing::put(password_set).delete(password_forget))
+        .route("/security/code/start", post(code_start))
+        .route("/security/code/finish", post(code_finish))
+        .route("/security/code", axum::routing::delete(code_forget))
+        .route("/security/pairing", post(pairing_code))
+        .route("/security/devices/{id}", axum::routing::delete(device_forget))
+        .route("/security/browsers/sign-out", post(browsers_sign_out))
         .route("/updates", get(updates_now))
         .route("/updates/check", post(updates_check))
         .route("/updates/install", post(updates_install))
@@ -3954,6 +4249,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         wallpapers: core.wallpapers.clone(),
         apps: core.apps.clone(),
         updates: core.updates.clone(),
+        signin: core.signin.clone(),
         adapt,
         advice: Arc::default(),
         system: Arc::new(Kept::new(SYSTEM_KEEPS)),
@@ -4097,7 +4393,7 @@ pub async fn serve(opts: Options) -> Result<()> {
     // Beyond this computer, over HTTPS: the same API and pages, ended with the rest.
     let remote_served = remote.map(|tls| {
         let mut ends = stopped.clone();
-        let router = router(app.clone());
+        let router = router(app.clone()).layer(axum::Extension(OverHttps)).into_make_service_with_connect_info::<Peer>();
         tokio::spawn(async move {
             axum::serve(tls, router)
                 .with_graceful_shutdown(async move {
@@ -4107,7 +4403,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         })
     });
     let served = tokio::select! {
-        served = axum::serve(listener, router(app)).with_graceful_shutdown(asked_to_stop) => served,
+        served = axum::serve(listener, router(app).into_make_service_with_connect_info::<Peer>()).with_graceful_shutdown(asked_to_stop) => served,
         // Requests under way get a moment to finish. A connection that will not close does not get to keep the server alive.
         _ = async { let _ = stopped.changed().await; tokio::time::sleep(LAST_MOMENT).await } => Ok(()),
     };
@@ -4210,6 +4506,7 @@ mod tests {
             wallpapers: Arc::new(crate::wallpaper::Pictures::new(home)),
             apps: Arc::new(crate::apps::Apps::new(home)),
             updates: Arc::new(crate::updates::Updates::new(home, settings.clone(), events.clone())),
+            signin: Arc::new(crate::signin::SignIn::new(db.clone(), events.clone())),
             adapt: Arc::new(crate::adapt::Adapt::new(home, None, events.clone())),
             vaults: Arc::new(crate::vaults::Vaults::new(Arc::new(crate::places::Places::new(db.clone(), home)), events.clone(), home.join("deleted"))),
             characters: Arc::new(crate::characters::Characters::new(db.clone())),
@@ -4235,6 +4532,46 @@ mod tests {
         let status = res.status();
         let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    /// Signing in from elsewhere (DECISIONS F24 to F27): the ways in need no key, a paired device's token lets it in,
+    /// and changing how one signs in needs the key or a recent sign-in, never a device's token.
+    #[tokio::test]
+    async fn signing_in_from_elsewhere_needs_no_key_and_a_paired_device_cannot_change_how_one_signs_in() {
+        let (r, _, _) = app_and_log();
+        let key = |b: axum::http::request::Builder| b.header("authorization", format!("Bearer {KEY}")).header("content-type", "application/json");
+        // The ways in are open; what is behind them is not.
+        let (status, here) = send(&r, request("GET", "/api/v1/sign-in").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!((here["this_computer"].as_bool(), here["passkeys_possible"].as_bool(), here["password"].as_bool()), (Some(true), Some(false), Some(false)));
+        let (status, _) = send(&r, request("GET", "/api/v1/security").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, said) =
+            send(&r, request("POST", "/api/v1/sign-in/password").header("content-type", "application/json").body(Body::from(r#"{"password":"anything at all here","code":"123456"}"#)).unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        // A device pairs with a code made with the key, and its token gets in.
+        let (status, made) = send(&r, key(request("POST", "/api/v1/security/pairing")).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let (status, paired) =
+            send(&r, request("POST", "/api/v1/pair").header("content-type", "application/json").body(Body::from(json!({ "code": made["code"], "name": "The laptop" }).to_string())).unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{paired}");
+        let token = paired["token"].as_str().unwrap().to_string();
+        let device = |b: axum::http::request::Builder| b.header("authorization", format!("Bearer {token}")).header("content-type", "application/json");
+        let (status, security) = send(&r, device(request("GET", "/api/v1/security")).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(security["devices"][0]["name"], "The laptop");
+        assert_eq!(security["fresh"], false, "a device's token is never fresh enough to change how one signs in");
+        let (status, said) = send(&r, device(request("POST", "/api/v1/security/pairing")).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        let (status, said) = send(&r, device(request("PUT", "/api/v1/security/password")).body(Body::from(r#"{"password":"grey herons wade at dawn"}"#)).unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        // With the key, the password is set; then the device lets itself go, and its token no longer gets in.
+        let (status, _) = send(&r, key(request("PUT", "/api/v1/security/password")).body(Body::from(r#"{"password":"grey herons wade at dawn"}"#)).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(&r, device(request("DELETE", "/api/v1/pair")).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(&r, device(request("GET", "/api/v1/security")).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     /// A window keeps the event stream open for as long as it lives. The server must still be able to stop.

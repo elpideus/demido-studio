@@ -21,6 +21,7 @@ import { useSetting } from '@/data/store'
 import { drawn, SETTING, wallpaperStyle, useWallpapers, watchWallpapers } from '@/data/wallpaper'
 import { iconOf, useApps, watchApps } from '@/data/apps'
 import './desktop.css'
+import { SignInBox } from '@/features/signin'
 
 const featureOf = (id: string) => allFeatures().find((f) => f.id === id)
 
@@ -704,9 +705,7 @@ export function Desktop() {
         <main className="desk__area" ref={area} aria-label="Desktop">
           {core.state === 'locked' && (
             <div className="desk__notice">
-              <Signal level="caution" actions={<Button size="sm" onClick={() => window.location.reload()}>Look again</Button>}>
-                Demido {core.version} is running on this computer, but this browser is not signed in to it, so every window shows the scripted preview. Run <code>demido open</code> in a terminal to sign this browser in.
-              </Signal>
+              <SignInBox version={core.version} />
             </div>
           )}
           {ready && wins.filter((w) => !w.out).map((w) => <Window key={w.id} win={w} front={front?.id === w.id} area={area} />)}

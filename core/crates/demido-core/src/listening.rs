@@ -112,6 +112,19 @@ pub fn remote_url(remote: SocketAddr, names: &[String]) -> String {
     if remote.port() == 443 { format!("https://{host}") } else { format!("https://{host}:{}", remote.port()) }
 }
 
+/// The fingerprint of the certificate this server shows beyond this computer (the first of the chain in
+/// `server.tlsCert`): what a device compares before it trusts a certificate no authority it trusts signed (F26).
+pub fn certificate_fingerprint(cert: &str) -> Option<String> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let cert = cert.trim();
+    if cert.is_empty() {
+        return None;
+    }
+    let first = CertificateDer::pem_file_iter(cert).ok()?.next()?.ok()?;
+    Some(crate::remote::fingerprint(&first))
+}
+
 fn tls_config(cert: &Path, key: &Path) -> Result<rustls::ServerConfig> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};

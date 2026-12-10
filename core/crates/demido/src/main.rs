@@ -22,8 +22,31 @@ use serde_json::{Value, json};
 #[derive(Parser)]
 #[command(name = "demido", version = demido_core::VERSION, about = "Demido Studio: a local-first AI harness. This is its server and its command line.", long_about = None)]
 struct Cli {
+    /// Ask a Demido elsewhere, by the name `demido remote add` paired it under (DECISIONS F26), rather than the one on
+    /// this computer.
+    #[arg(long, global = true, value_name = "NAME")]
+    at: Option<String>,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum RemoteCommand {
+    /// Pair with a Demido elsewhere: a name of your own for it, its address (https://name:port), and the code its
+    /// Settings made, under Signing in (good once, for ten minutes).
+    Add {
+        name: String,
+        address: String,
+        code: String,
+        /// The SHA-256 fingerprint of its certificate, to trust it when no authority this computer trusts signed it
+        /// (its Settings show it, under Signing in). Asked for when left out and it is needed.
+        #[arg(long)]
+        trust: Option<String>,
+    },
+    /// The Demidos this device is paired with.
+    List,
+    /// Let a paired Demido go: its token for this device is taken back there, and forgotten here.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -130,6 +153,12 @@ enum Command {
     },
     /// Stop the running server, as the system's stop signal would, and wait until it has.
     Stop,
+    /// Demidos elsewhere, paired with this device (DECISIONS F26). `add` pairs one with a code made in its Settings,
+    /// under Signing in; then any command asks it: demido --at <name> status.
+    Remote {
+        #[command(subcommand)]
+        what: RemoteCommand,
+    },
     /// Look for a newer version of Demido and install it (DECISIONS F21 to F23): a server running from a release's
     /// folder, checked against the project's key before anything is replaced, then started again as it was. The
     /// desktop app updates itself; a build from the source is updated with git.
@@ -681,6 +710,17 @@ fn pdf_text() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<()> {
     let paths = Paths::resolve()?;
+    // A Demido elsewhere (F26): every command that asks a server asks it; one that works on this computer refuses.
+    if let Some(name) = &cli.at {
+        if matches!(cli.command, Command::Serve { .. } | Command::StartWithComputer { .. } | Command::Remote { .. } | Command::Open { .. }) {
+            bail!("--at is for a command that asks a server; this one works on this computer itself.");
+        }
+        let remotes = demido_core::remote::all(paths.home());
+        let remote = remotes.get(name).with_context(|| format!("No Demido is paired as \"{name}\": `demido remote list` shows them."))?;
+        let server = Server::elsewhere(remote)?;
+        server.get("/api/v1/health").with_context(|| format!("{name} ({}) does not answer", remote.address))?;
+        let _ = ELSEWHERE.set(server);
+    }
     match cli.command {
         // Run before anything else, in `main`.
         Command::PdfText | Command::VoiceEngine { .. } | Command::SandboxSetup { .. } | Command::SandboxLaunch { .. } | Command::SandboxRunner { .. } => {}
@@ -706,8 +746,12 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Status => match Server::find(&paths) {
             Some(s) => {
                 let health = s.get("/api/v1/health")?;
-                println!("Demido {} is running on http://{}.", health["version"].as_str().unwrap_or("?"), s.address);
-                println!("Up for {}. Files: {}", ago(health["uptime_s"].as_u64().unwrap_or(0)), paths.home().display());
+                println!("Demido {} is running on {}.", health["version"].as_str().unwrap_or("?"), s.shown());
+                if s.elsewhere.is_some() {
+                    println!("Up for {}.", ago(health["uptime_s"].as_u64().unwrap_or(0)));
+                } else {
+                    println!("Up for {}. Files: {}", ago(health["uptime_s"].as_u64().unwrap_or(0)), paths.home().display());
+                }
             }
             None => println!("No Demido server is running. Start one with: demido serve\nFiles: {}", paths.home().display()),
         },
@@ -848,6 +892,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             println!("{}", if on { "The changes to the window are used again." } else { "Demido's own window is used again, without the changes. They stay, in the Changes window." });
         }
+        Command::Remote { what } => remote(&paths, what)?,
         Command::Update { check, yes, announcement, now, json } => {
             if now {
                 let state = match Server::find(&paths) {
@@ -897,6 +942,78 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 println!("Opened Demido in your browser.");
             }
+        }
+    }
+    Ok(())
+}
+
+// ───────── Demidos elsewhere ─────────
+
+/// `demido remote` (DECISIONS F26).
+fn remote(paths: &Paths, what: RemoteCommand) -> Result<()> {
+    use demido_core::remote::{self as elsewhere, Refused};
+    let mut remotes = elsewhere::all(paths.home());
+    match what {
+        RemoteCommand::Add { name, address, code, trust } => {
+            let url = elsewhere::address_of(&address)?;
+            let mut pinned = trust.map(|t| t.trim().to_uppercase());
+            // Its certificate first: one this computer trusts, or the one the person says, compared with what its
+            // Settings show.
+            loop {
+                match elsewhere::connect(&url, pinned.as_deref(), Duration::from_secs(15)) {
+                    Ok(_) => break,
+                    Err(Refused::Untrusted(print)) => {
+                        if pinned.is_some() {
+                            bail!("The certificate of {url} is not the one given with --trust: it is {print}.");
+                        }
+                        use std::io::IsTerminal;
+                        let host = url.host_str().unwrap_or_default();
+                        if !std::io::stdin().is_terminal() {
+                            bail!(
+                                "No authority this computer trusts signed the certificate of {host}. Its fingerprint is {print}: compare it with the one its Settings show under Signing in, then add --trust {print}."
+                            );
+                        }
+                        eprintln!(
+                            "No authority this computer trusts signed the certificate of {host}. Its fingerprint is\n\n    {print}\n\nCompare it with the one that Demido's Settings show, under Signing in."
+                        );
+                        eprint!("Is it the same? Trust it for {name}? [y/N] ");
+                        std::io::stderr().flush()?;
+                        let mut answer = String::new();
+                        std::io::stdin().read_line(&mut answer)?;
+                        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+                            bail!("Not paired.");
+                        }
+                        pinned = Some(print);
+                    }
+                    Err(Refused::Other(why)) => bail!("{why}"),
+                }
+            }
+            let address = url.as_str().trim_end_matches('/').to_string();
+            let reaching = Server::elsewhere(&elsewhere::Remote { address: address.clone(), token: String::new(), pinned: pinned.clone(), paired_at: 0 })?;
+            let device = elsewhere::this_device();
+            let paired = reaching.send("POST", "/api/v1/pair", Some(&json!({ "code": code, "name": device })))?;
+            let token = paired["token"].as_str().context("It answered without a token")?.to_string();
+            remotes.insert(name.clone(), elsewhere::Remote { address: address.clone(), token, pinned, paired_at: demido_core::now_ms() });
+            elsewhere::keep(paths.home(), &remotes)?;
+            println!("Paired with {name} ({address}) as \"{device}\". Ask it anything: demido --at {name} status");
+        }
+        RemoteCommand::List => {
+            if remotes.is_empty() {
+                println!("This device is paired with no Demido elsewhere. Pair one: demido remote add <name> <address> <code>");
+            }
+            for (name, r) in &remotes {
+                println!("{name}  {}{}", r.address, if r.pinned.is_some() { "  (its own certificate, trusted by its fingerprint)" } else { "" });
+            }
+        }
+        RemoteCommand::Remove { name } => {
+            let r = remotes.remove(&name).with_context(|| format!("No Demido is paired as \"{name}\"."))?;
+            // Its token is taken back there, when it answers; forgotten here either way.
+            let taken_back = Server::elsewhere(&r).and_then(|s| s.send("DELETE", "/api/v1/pair", None)).is_ok();
+            elsewhere::keep(paths.home(), &remotes)?;
+            println!(
+                "{name} is forgotten here{}",
+                if taken_back { ", and its token for this device taken back there." } else { ". It did not answer: take the device back in its Settings, under Signing in." }
+            );
         }
     }
     Ok(())
@@ -2224,7 +2341,7 @@ async fn ask(paths: &Paths, text: String, session: Option<String>, model: Option
 
     let reading = tokio::task::spawn_blocking({
         let answer_id = answer_id.clone();
-        let (asker, session_for_asking) = (Server { address: server.address.clone(), key: server.key.clone() }, session_id.clone());
+        let (asker, session_for_asking) = (server.clone(), session_id.clone());
         move || -> Result<Value> {
             let mut out = std::io::stdout();
             let mut said_loading = false;
@@ -2836,15 +2953,56 @@ async fn runtime(paths: &Paths, command: Option<RuntimeCommand>) -> Result<()> {
 // ───────── a running server ─────────
 
 /// A Demido server on this computer, found through the file it writes while it runs.
+#[derive(Clone)]
 struct Server {
     address: String,
     key: String,
+    /// A Demido elsewhere (F26): its address, over HTTPS, and the certificate the person trusts for it, if any.
+    elsewhere: Option<(demido_core::remote::Url, Option<String>)>,
 }
 
+/// The Demido elsewhere `--at` names, for every command of this run.
+static ELSEWHERE: std::sync::OnceLock<Server> = std::sync::OnceLock::new();
+
 impl Server {
+    /// A paired Demido elsewhere, as its token reaches it.
+    fn elsewhere(remote: &demido_core::remote::Remote) -> Result<Self> {
+        let url = demido_core::remote::address_of(&remote.address)?;
+        let address = format!("{}:{}", url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(443));
+        Ok(Self { address, key: remote.token.clone(), elsewhere: Some((url, remote.pinned.clone())) })
+    }
+
+    /// Where it is, as a person reads it.
+    fn shown(&self) -> String {
+        match &self.elsewhere {
+            Some((url, _)) => url.as_str().trim_end_matches('/').to_string(),
+            None => format!("http://{}", self.address),
+        }
+    }
+
+    /// A connection to it: plain on this computer, TLS elsewhere, its certificate checked.
+    fn connection(&self, patience: Duration) -> Result<Box<dyn demido_core::remote::Connection>> {
+        match &self.elsewhere {
+            Some((url, pinned)) => demido_core::remote::connect(url, pinned.as_deref(), patience).map_err(|refused| match refused {
+                demido_core::remote::Refused::Untrusted(print) => {
+                    anyhow!("The certificate of {} is not trusted by this computer, and is not the one you trusted for it: it is {print}. If it was changed on purpose, pair again.", self.shown())
+                }
+                demido_core::remote::Refused::Other(why) => anyhow!("{why}"),
+            }),
+            None => {
+                let stream = TcpStream::connect_timeout(&self.address.parse()?, Duration::from_secs(2))?;
+                stream.set_read_timeout(Some(patience))?;
+                Ok(Box::new(stream))
+            }
+        }
+    }
+
     fn find(paths: &Paths) -> Option<Self> {
+        if let Some(elsewhere) = ELSEWHERE.get() {
+            return Some(elsewhere.clone());
+        }
         let note: Value = serde_json::from_str(&std::fs::read_to_string(paths.running()).ok()?).ok()?;
-        let server = Self { address: note["address"].as_str()?.to_string(), key: std::fs::read_to_string(paths.key()).ok()?.trim().to_string() };
+        let server = Self { address: note["address"].as_str()?.to_string(), key: std::fs::read_to_string(paths.key()).ok()?.trim().to_string(), elsewhere: None };
         // The file can be left behind by a server that was killed. Believe it only if something answers.
         server.get("/api/v1/health").ok().filter(|h| h["status"] == "ok").map(|_| server)
     }
@@ -2860,9 +3018,10 @@ impl Server {
     /// The server's news as it happens: each item is what kind of news it is, and the news itself.
     /// Ends when the server goes away.
     fn listen(&self) -> Result<impl Iterator<Item = (String, Value)> + Send + 'static> {
-        let mut stream = TcpStream::connect_timeout(&self.address.parse()?, Duration::from_secs(2))?;
+        let mut stream = self.connection(Duration::from_secs(24 * 60 * 60))?;
         // The older form of the protocol on purpose: the answer then comes as plain lines until the end.
         write!(stream, "GET /api/v1/events/stream HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\nAccept: text/event-stream\r\n\r\n", self.address, self.key)?;
+        stream.flush()?;
         let mut lines = std::io::BufRead::lines(std::io::BufReader::new(stream));
         let status = lines.next().transpose()?.unwrap_or_default();
         if !status.contains(" 200") {
@@ -2886,19 +3045,24 @@ impl Server {
     /// One small HTTP request to this computer. Enough for the command line; no outside library needed.
     /// `patience` is how long to wait for the answer.
     fn send_patiently(&self, method: &str, path: &str, body: Option<&Value>, patience: Duration) -> Result<Value> {
-        let mut stream = TcpStream::connect_timeout(&self.address.parse()?, Duration::from_secs(2))?;
-        stream.set_read_timeout(Some(patience))?;
+        let mut stream = self.connection(patience)?;
         let body = body.map(Value::to_string).unwrap_or_default();
-        let origin = format!("http://{}", self.address);
+        let origin = self.shown();
+        let key = if self.key.is_empty() { String::new() } else { format!("Authorization: Bearer {}\r\n", self.key) };
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\n{key}Accept: application/json\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             self.address,
-            self.key,
             body.len()
         )?;
+        stream.flush()?;
         let mut raw = Vec::new();
-        stream.read_to_end(&mut raw)?;
+        // To the end; a TLS server that closes without saying so first has still said all it had to.
+        if let Err(e) = stream.read_to_end(&mut raw)
+            && !(e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty())
+        {
+            return Err(e.into());
+        }
         let text = String::from_utf8_lossy(&raw);
         let (head, rest) = text.split_once("\r\n\r\n").context("the server's answer was cut short")?;
         let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).context("the server's answer made no sense")?;

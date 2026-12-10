@@ -112,6 +112,12 @@ impl Auth {
         if made.elapsed() >= LINK_LIFETIME {
             return None;
         }
+        Some(self.new_session())
+    }
+
+    /// A new session for a browser that proved it may come in: by a link, a passkey, or the password and a code
+    /// (DECISIONS F24, F25).
+    pub fn new_session(&self) -> String {
         let session = random();
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         sessions.insert(fingerprint(&session), now_ms());
@@ -120,13 +126,56 @@ impl Auth {
             let oldest = sessions.iter().min_by_key(|(_, made)| **made).map(|(print, _)| print.clone()).expect("not empty");
             sessions.remove(&oldest);
         }
+        self.keep(&sessions);
+        session
+    }
+
+    fn keep(&self, sessions: &HashMap<String, i64>) {
         if let Some(kept) = &self.kept {
             let lines: String = sessions.iter().map(|(print, made)| format!("{print} {made}\n")).collect();
             if let Err(e) = write_private(kept, &lines) {
                 tracing::warn!("The sign-in could not be kept on disk, so a restart will ask for it again: {e}");
             }
         }
-        Some(session)
+    }
+
+    /// The sessions the `Cookie` header carries, live: their fingerprints and when each was made.
+    fn carried(&self, header: Option<&str>) -> Vec<(String, i64)> {
+        let Some(header) = header else { return Vec::new() };
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        header
+            .split(';')
+            .filter_map(|p| p.trim().split_once('='))
+            .filter(|(name, _)| {
+                name.strip_prefix(COOKIE).is_some_and(|rest| rest.is_empty() || rest.strip_prefix('_').is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())))
+            })
+            .filter_map(|(_, v)| {
+                let print = fingerprint(v);
+                sessions.get(&print).filter(|made| now_ms() - **made < SESSION_LIFETIME_MS).map(|made| (print, *made))
+            })
+            .collect()
+    }
+
+    /// How long ago the session a `Cookie` header carries was made: a sign-in recent enough may change how one signs
+    /// in (DECISIONS F24).
+    pub fn session_age(&self, header: Option<&str>) -> Option<Duration> {
+        self.carried(header).into_iter().map(|(_, made)| made).max().map(|made| Duration::from_millis((now_ms() - made).max(0) as u64))
+    }
+
+    /// How many browsers are signed in.
+    pub fn browsers(&self) -> usize {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|made| now_ms() - **made < SESSION_LIFETIME_MS).count()
+    }
+
+    /// Signs every browser out but the one whose `Cookie` header this is. How many were signed out.
+    pub fn sign_out_others(&self, header: Option<&str>) -> usize {
+        let keep: Vec<String> = self.carried(header).into_iter().map(|(print, _)| print).collect();
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let before = sessions.len();
+        sessions.retain(|print, _| keep.contains(print));
+        let gone = before - sessions.len();
+        self.keep(&sessions);
+        gone
     }
 
     /// True when the `Cookie` header carries a live session.
@@ -146,7 +195,7 @@ impl Auth {
 }
 
 /// Writes a file that only the user can read.
-pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
+pub fn write_private(path: &Path, text: &str) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;

@@ -64,6 +64,12 @@ libc = "0.2"
 wasmtime = { version = "51", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation"] }
 wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
 minisign-verify = "0.3"
+# Signing in from elsewhere (DECISIONS F24 to F27, note 05 section 4.7). Read from crates.io on 2026-12-10: webauthn-rs
+# 0.6.3, MPL-2.0 (section 3.3 allows combining with the GPL), on RustCrypto (p256), no OpenSSL: passkeys. argon2 0.6.0
+# (MIT OR Apache-2.0): a password, kept as Argon2id. totp-rs 6.0.0 (MIT): the code an authenticator app shows.
+webauthn-rs = "0.6.3"
+argon2 = "0.6.0"
+totp-rs = { version = "6.0.0", features = ["otpauth"] }
 # Email (research note 26, DECISIONS Y). Read from crates.io on 2026-11-24: async-imap 0.12.0 (MIT OR Apache-2.0), on
 # tokio, with TLS from tokio-rustls 0.26 (MIT OR Apache-2.0) and the system's certificates through
 # rustls-platform-verifier 0.7 (MIT OR Apache-2.0), both already in the build through reqwest; lettre 0.11.24 (MIT)

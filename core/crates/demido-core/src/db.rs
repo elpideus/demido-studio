@@ -484,6 +484,28 @@ const MIGRATIONS: &[&str] = &[
         uid     INTEGER NOT NULL,
         PRIMARY KEY (account, uidl)
      ) STRICT;",
+    // 30: signing in from elsewhere (DECISIONS F24 to F26): passkeys, paired devices (a token's fingerprint, never
+    // the token), and the password's Argon2id hash with the code's secret.
+    "CREATE TABLE passkeys (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL,
+        rp_id      TEXT NOT NULL,
+        passkey    TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        used_at    INTEGER
+     ) STRICT;
+     CREATE TABLE devices (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL,
+        token      TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        used_at    INTEGER
+     ) STRICT;
+     CREATE TABLE sign_in_secrets (
+        what       TEXT PRIMARY KEY,
+        value      TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+     ) STRICT;",
 ];
 
 pub struct Db {

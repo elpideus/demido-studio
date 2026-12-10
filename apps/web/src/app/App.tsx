@@ -14,6 +14,7 @@ import { Budget, Button, Glyph, MODEL_STATE_LABEL, RailSide, Signal, Tip, Toolti
 import { allFeatures, GROUPS } from './registry'
 import { CallLayer } from '@/features/messages/calls'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
+import { SignInBox } from '@/features/signin'
 
 /** What every layout of the window does once: the appearance, the right click, and the core behind the pages. */
 export function useAppManners(doc: Document = document) {
@@ -83,9 +84,7 @@ export function App() {
         <main className="app-main" data-notice={locked ? '' : undefined} onPointerDownCapture={(e) => { if (!(e.target as Element).closest('.app-side')) document.documentElement.classList.remove('side-open') }}>
           {locked && (
             <div className="app-locked">
-              <Signal level="caution" actions={<Button size="sm" onClick={() => window.location.reload()}>Look again</Button>}>
-                Demido {core.version} is running on this computer, but this browser is not signed in to it, so every screen shows the scripted preview. Run <code>demido open</code> in a terminal to sign this browser in.
-              </Signal>
+              <SignInBox version={core.version} />
             </div>
           )}
           {/* Another screen comes in with a short fade; moving within one screen does not. */}

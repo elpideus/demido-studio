@@ -5802,3 +5802,7 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 /* The pictures that go with a change (DECISIONS L31): the part's own first, then the person's; the add button last. */
 .ct__pictures { align-items: center; padding: 0; }
 .ct__pictures .chat__picture img { object-fit: contain; }
+
+/* What a browser that is not signed in sees elsewhere (DECISIONS F24, F25). */
+.signin-box { width: min(26rem, 100%); }
+.signin-box .d-input { width: 100%; }
