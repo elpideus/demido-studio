@@ -156,8 +156,11 @@ async fn a_model_opens_a_page_after_its_scripts_ran_presses_and_types_and_only_t
     let said = browser.press("s1", 99, "", &GO_ON).await.unwrap_err();
     assert!(said.contains("there is no number 99"), "{said}");
 
-    // A page the site asks programs not to read is not opened; this computer is not reached at all.
-    let said = browser.open("s1", &format!("http://{page_at}/private"), "", &GO_ON).await.unwrap_err();
+    // A page the site asks programs not to read: a model drives the browser as a person does, so it is opened (Z26);
+    // read for `read_page`, it is not. This computer is not reached at all.
+    let opened = browser.open("s1", &format!("http://{page_at}/private"), "", &GO_ON).await.unwrap();
+    assert!(opened.gave.contains("Not for programs."), "{}", opened.gave);
+    let said = browser.read(&format!("http://{page_at}/private"), "", &GO_ON).await.unwrap_err();
     assert!(said.contains("robots.txt"), "{said}");
     let said = browser.open("s1", &format!("http://{other_at}/"), "", &GO_ON).await.unwrap_err();
     assert!(said.contains(guard::NOT_PUBLIC), "{said}");
@@ -390,7 +393,8 @@ async fn signs_in(request: Request) -> Response {
     let html = |body: &str| ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body.to_string()).into_response();
     let signed = request.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("signed=yes"));
     match request.uri().path() {
-        "/robots.txt" => ([(header::CONTENT_TYPE, "text/plain")], "User-agent: *\nAllow: /\n").into_response(),
+        "/robots.txt" => ([(header::CONTENT_TYPE, "text/plain")], "User-agent: *\nDisallow: /private\n").into_response(),
+        "/private" => html("<html><head><title>Private</title></head><body><p>Not for programs.</p></body></html>"),
         "/sign-in" => (
             [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::SET_COOKIE, "signed=yes; Max-Age=86400; Path=/; SameSite=Lax")],
             "<html><head><title>Signed in</title></head><body><p>You are signed in.</p></body></html>",
@@ -461,6 +465,12 @@ async fn sign_ins_are_kept_between_restarts_and_every_group_of_tabs_is_listed() 
     browser.use_profile("s1", profiles::PRIVATE).await.unwrap();
     assert!(!browser.groups().await.iter().any(|g| g.owner == "s1"));
     assert!(who(&browser, at, "s1").await.contains("Nobody is signed in"));
+    // A page its site asks programs not to read: opened by a model's browser (Z26), until Settings says to follow the
+    // sites' rules again.
+    assert!(browser.open("s1", &format!("http://{at}/private"), "", &GO_ON).await.unwrap().gave.contains("Not for programs."));
+    settings.set("browser.robots", serde_json::json!(true)).unwrap();
+    let said = browser.open("s1", &format!("http://{at}/private"), "", &GO_ON).await.unwrap_err();
+    assert!(said.contains("robots.txt"), "{said}");
     browser.end().await;
 }
 

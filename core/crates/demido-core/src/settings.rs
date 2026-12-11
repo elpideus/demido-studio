@@ -522,6 +522,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "browser.robots",
+            "Follow sites' rules for programs in Demido's browser",
+            "Whether a model's browser keeps away from the pages a site asks programs not to read (its robots.txt).",
+            Some(
+                "Default off (DECISIONS Z26). A model drives Demido's browser as you would, opening pages, pressing and typing, so a site's rules for programs that read pages on their own are not applied to it: it opens the addresses you write and the ones it finds. On, it keeps away from those pages, as it did before. Reading a page for a model (\"Let models read from the internet\") always follows them, in Demido's browser too.",
+            ),
+            Kind::Switch,
+            json!(false),
+            true,
+        ),
+        def(
             "web.brave",
             "Search with Brave, with your key",
             "When you have given a Brave Search key on the Providers screen, a search asks Brave first.",

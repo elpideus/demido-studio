@@ -848,7 +848,7 @@ impl Browser {
         if guard::is_local(&url) && !self.stand_ins.contains(&format!("{}:{}", url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0))) {
             return Err(format!("{} {}, and Demido's browser does not go there", url.host_str().unwrap_or_default(), guard::NOT_PUBLIC));
         }
-        if !self.web.allowed(&url, stop).await {
+        if self.follows_robots(session) && !self.web.allowed(&url, stop).await {
             return Err("the site asks programs not to read this page (its robots.txt), so it was not opened".into());
         }
         // The model's turn on the page (Z23); a page only read is nobody's.
@@ -940,8 +940,9 @@ impl Browser {
         place.used = Instant::now();
         let tab = place.front().ok_or("no page is open in this session: open one first")?;
         let Some(item) = tab.items.iter().find(|i| i.n == n).cloned() else { return Err(self.no_such(n, tab)) };
-        // A link leads to a page of its own: the site's rules for programs hold for it as for any.
-        if let Some(href) = item.href.as_deref().and_then(|h| Url::parse(h).ok())
+        // A link leads to a page of its own: the site's rules for programs hold for it as for any, when they are followed.
+        if self.follows_robots(session)
+            && let Some(href) = item.href.as_deref().and_then(|h| Url::parse(h).ok())
             && matches!(href.scheme(), "http" | "https")
             && !self.web.allowed(&href, stop).await
         {
@@ -1451,6 +1452,14 @@ impl Browser {
                 let _ = cdp.call("Emulation.setDeviceMetricsOverride", metrics(size, place.zoom), Some(&t.session)).await;
             }
         }
+    }
+
+    /// Whether a page a model opens, or a link it presses, is held to its site's rules for programs (`robots.txt`).
+    /// Not by default (DECISIONS Z26, the owner's choice): a model drives a browser as a person does, pressing and
+    /// typing, which is not what those rules are about; "Follow sites' rules for programs" in Settings holds it to
+    /// them again. A page read with its scripts for `read_page` is reading, and always held to them.
+    fn follows_robots(&self, session: &str) -> bool {
+        session == ONLY_READING || self.settings.as_ref().and_then(|s| s.value::<bool>("browser.robots").ok()).unwrap_or(false)
     }
 
     /// Where the person may send a tab: an address of the public internet (N3), as the proxy holds it to anyway.
