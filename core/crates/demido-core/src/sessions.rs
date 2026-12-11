@@ -977,6 +977,8 @@ mod tests {
             model_chose: None,
             picture: None,
             page: None,
+            undo: None,
+            undone_at: None,
         };
         s.set_steps(&answer.id, std::slice::from_ref(&step)).unwrap();
         assert_eq!(s.message(&answer.id).unwrap().steps, vec![step.clone()]);

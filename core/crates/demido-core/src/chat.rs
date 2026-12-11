@@ -51,6 +51,7 @@ mod agents;
 mod apps;
 mod ask;
 mod look;
+pub mod made;
 mod mail;
 mod notes;
 mod program;

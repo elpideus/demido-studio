@@ -148,6 +148,8 @@ impl Scheduler {
         }
         let after = self.schedules.end_run(&run.id, outcome.state, outcome.message.as_deref(), &outcome.note, outcome.watched.as_ref())?;
         let run = self.schedules.run(&run.id)?;
+        // What it changed, said by Demido whatever its answer says (J15).
+        let made = outcome.message.as_deref().and_then(|m| self.chat.made(&schedule.session_id, m).ok()).unwrap_or_default();
         // The window says what a run gave (J6); a monitor that spoke up and a run that failed most of all.
         self.events.append(
             "schedule.ran",
@@ -156,6 +158,7 @@ impl Scheduler {
                 "run": run.id, "session": schedule.session_id, "what": schedule.what, "watch": schedule.watch_said,
                 "state": run.state, "note": run.note, "late": late, "by_hand": by_hand, "message": run.message_id,
                 "paused": after.state == "paused", "paused_why": after.paused_why,
+                "made": made,
             }),
         )?;
         Ok(run)

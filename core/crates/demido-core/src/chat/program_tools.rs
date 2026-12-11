@@ -163,7 +163,7 @@ impl Chat {
                     {
                         return Err("the person said no".to_string());
                     }
-                    self.window_changed(&p, &args, &session.model, Some(&session.id))
+                    self.window_changed(&p, &args, &session.model, Some(&session.id)).map(|(gave, _)| gave)
                 }
                 .await
             }

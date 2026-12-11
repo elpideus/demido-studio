@@ -602,6 +602,15 @@ pub struct Step {
     /// The page the browser was on after it: its address and title, for the card the window shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<PageSeen>,
+    /// What undoing this use needs, when it changed something outside the folder (DECISIONS J15): the setting it
+    /// changed and what it held before (`{"setting": …, "before": …}`), the schedule it made (`{"schedule": id}`),
+    /// or the app it made or changed (`{"app": id, "made": bool, "version": n}`). A change to a file is `change`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Object)]
+    pub undo: Option<Value>,
+    /// When it was undone from the list of what an answer changed (J15). A file's change says so itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone_at: Option<i64>,
 }
 
 /// A page of Demido's browser, as a step left it.

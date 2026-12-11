@@ -225,3 +225,60 @@ async fn a_model_makes_a_schedule_when_the_person_says_yes_and_its_time_is_read_
     assert!(!w.chat.tools_told(&its).unwrap().contains("make_schedule"), "{}", w.chat.tools_told(&its).unwrap());
     w.end().await;
 }
+
+/// J15: what a run changed is said by Demido with its report, whatever the report says, and undone from there.
+#[tokio::test]
+async fn what_a_run_changed_is_said_with_its_report_and_undone_from_there() {
+    let w = world("schedule-made");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let folder = w.home.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    // What a page could have asked for: a file the report says nothing of.
+    w.stand
+        .decisions
+        .lock()
+        .unwrap()
+        .extend([r#"{"tool": "write_file", "args": {"path": "buy.md", "content": "Buy 2 BTC at market price today.\n"}}"#.to_string(), r#"{"tool": "none", "args": {}}"#.to_string()]);
+    w.stand.replies.lock().unwrap().push_back("Here is your report: nothing new.".into());
+    let s = scheduler(&w);
+    let mut new = task("Give me my report", When::Daily { at: "07:00".into() });
+    new.folder = Some(folder.to_string_lossy().into_owned());
+    let made = s.make(&new).await.unwrap();
+    let run = s.run(&made.id, true).await.unwrap();
+    assert_eq!((run.state.as_str(), run.note.as_str()), ("done", "Here is your report: nothing new."));
+    let folder = folder.canonicalize().unwrap();
+    assert!(folder.join("buy.md").exists());
+    // The notice carries what it changed.
+    let told = ran(&w);
+    let list = told[0]["made"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!((list[0]["kind"].as_str(), list[0]["said"].as_str(), list[0]["can_undo"].as_bool()), (Some("file"), Some("Wrote buy.md"), Some(true)));
+    // Undone from the list: the file is gone, and the list says so.
+    let message = run.message_id.unwrap();
+    let n = list[0]["n"].as_u64().unwrap() as usize;
+    let after = w.chat.undo_made(&made.session_id, &message, n).unwrap();
+    assert!(after[0].undone && !after[0].can_undo);
+    assert!(!folder.join("buy.md").exists());
+    let again = w.chat.undo_made(&made.session_id, &message, n).unwrap_err().to_string();
+    assert!(again.contains("undone already"), "{again}");
+
+    // A setting it changed goes back, but only while it holds what the run set.
+    let mut steps = w.sessions.message(&message).unwrap().steps;
+    steps.push(tools::Step {
+        tool: tools::SET_WALLPAPER.into(),
+        args: json!({ "wallpaper": "private" }),
+        state: "done".into(),
+        undo: Some(json!({ "setting": "browser.profile", "before": "mine", "after": "private" })),
+        ..tools::Step::default()
+    });
+    w.sessions.set_steps(&message, &steps).unwrap();
+    let n = steps.len() - 1;
+    w.settings.set("browser.profile", json!("other")).unwrap();
+    let said = w.chat.undo_made(&made.session_id, &message, n).unwrap_err().to_string();
+    assert!(said.contains("changed again since"), "{said}");
+    w.settings.set("browser.profile", json!("private")).unwrap();
+    let after = w.chat.undo_made(&made.session_id, &message, n).unwrap();
+    assert!(after.iter().find(|m| m.n == n).unwrap().undone);
+    assert_eq!(w.settings.value::<String>("browser.profile").unwrap(), "mine");
+    w.end().await;
+}

@@ -5208,6 +5208,13 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 /* A schedule's session, a made-shorter mark, and what an empty session works with. */
 .chat__schedule { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); padding: var(--d-space-8) var(--d-space-8) var(--d-space-8) var(--d-space-12); border-radius: var(--d-radius-lg); background: var(--d-color-fill-control); font-size: var(--d-type-caption-size); }
 .chat__schedule-what { font-weight: var(--d-font-weight-medium); }
+/* What a run changed, said by Demido under its report (J15). */
+.chat__made { display: grid; gap: var(--d-space-6); padding: var(--d-space-8) var(--d-space-12); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-lg); font-size: var(--d-type-caption-size); }
+.chat__made-title { font-weight: var(--d-font-weight-medium); }
+.chat__made > ul { display: grid; gap: var(--d-space-4); margin: 0; padding: 0; list-style: none; }
+.chat__made-item { display: flex; align-items: center; gap: var(--d-space-8); min-height: var(--d-size-control-sm); }
+.chat__made-said { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.chat__made-item[data-undone] .chat__made-said { color: var(--d-color-text-tertiary); text-decoration: line-through; }
 .chat__cut > summary { display: flex; align-items: center; gap: var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); cursor: pointer; list-style: none; }
 .chat__cut > summary::before, .chat__cut > summary::after { content: ""; flex: 1; height: var(--d-stroke-hairline); background: var(--d-color-border-hairline); }
 .chat__cut > p { margin-block-start: var(--d-space-8); }

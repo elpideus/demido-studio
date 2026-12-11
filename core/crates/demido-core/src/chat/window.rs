@@ -47,19 +47,20 @@ impl Chat {
     }
 
     /// Keeps a change worked out by `window_change`: what the model is told.
-    pub(super) fn window_changed(&self, p: &Prepared, args: &Map<String, Value>, model: &str, session: Option<&str>) -> std::result::Result<String, String> {
+    pub(super) fn window_changed(&self, p: &Prepared, args: &Map<String, Value>, model: &str, session: Option<&str>) -> std::result::Result<(String, u32), String> {
         let adapt = self.adapt().ok_or("Demido's window cannot be changed here")?;
         let said = text(args, "said").trim();
         let c = adapt.commit(p, said, text(args, "summary"), model, session)?;
         let what = if c.files.len() > 1 { format!("{} files", c.files.len()) } else { p.path.clone() };
-        Ok(format!(
+        let gave = format!(
             "Changed {} (change {}, for \"{}\"{}). The window shows it, with every edit you make to it in this turn, once you are done; the person can undo it with one press. {}",
             p.path,
             c.n,
             tools::clean(&c.said),
             if c.files.len() > 1 { format!(", which now changes {what}") } else { String::new() },
             tools::clean(&read_as(&p.review))
-        ))
+        );
+        Ok((gave, c.n))
     }
 
     /// `find_in_window` and `read_window_file`.

@@ -59,3 +59,10 @@ no model sent mail, but they had hardly read the messages; shown them, they read
    asked for is seen even when the model says nothing of it, and undone with one press. Autonomy stays as J2 has it.
 3. Or, stricter: **after reading from outside, a run's changes wait** for the person (in its session), as at
    Balanced. Against J2's word, so only if the owner wants it.
+
+## Decided (2026-12-11)
+
+The owner chose the second ("Ok, do it"): built as DECISIONS J16. Tried with Qwen3 4B, a schedule's run that writes a
+file: under its answer, "What this run changed · said by Demido, from its tools: Wrote done.md", and its Undo removed
+the file. The first (J14) waits for the owner.
+

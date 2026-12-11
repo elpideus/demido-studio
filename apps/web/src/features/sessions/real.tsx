@@ -7,12 +7,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
-import { UserRound, Network, Pin, PinOff, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
+import { AppWindow, FilePen, FolderCog, Image as ImageIcon, KeyRound, Mail, MousePointerClick, NotebookPen, Palette, PanelsTopLeft, UserRound, Network, Pin, PinOff, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
 import { Dictation, ReadAloud, getReadyToRead } from '@/data/voice'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, pinMessage, taskAgain, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
+import { answerNow, answerPermission, madeBy, undoMade, type Made, pinMessage, taskAgain, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton, useLayer } from '@/ui'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
@@ -475,6 +475,8 @@ interface MessageProps {
   /** The person's message this answer answers, to ask it again. */
   request?: CoreMessage
   onPage: (shot: Shot) => void
+  /** A schedule's session: what each run changed is said under its answer (J15). */
+  run?: boolean
 }
 
 function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; after: number }) {
@@ -529,7 +531,7 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
   )
 }
 
-function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder, answering, after, request, onPage }: MessageProps) {
+function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder, answering, after, request, onPage, run }: MessageProps) {
   const loading = useLocal((s) => s.list?.models.find((x) => x.id === m.model)?.state === 'loading')
   const at = useProviders(() => elsewhere(m.model))
   const [again, setAgain] = useState(false)
@@ -589,6 +591,7 @@ function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder,
         {text && <Prose text={text} />}
         {m.state === 'stopped' && <Signal level="note">{m.problem ?? 'Stopped.'}</Signal>}
         {m.state === 'failed' && <Signal level="caution">{m.problem ?? 'The answer failed.'}</Signal>}
+        {run && !writing && steps.length > 0 && <RunMade m={m} changes={changes} />}
       </div>
       {!writing && (
         <div className="d-message__actions chat__actions">
@@ -608,6 +611,38 @@ function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder,
       {again && <AgainConfirm count={after + 1} onYes={() => { setAgain(false); ask() }} onNo={() => setAgain(false)} />}
     </article>
     </ContextMenu>
+  )
+}
+
+const MADE_ICON: Record<string, LucideIcon> = {
+  file: FilePen, folder: FolderCog, note: NotebookPen, mail: Mail, chat: MessageSquare, session: MessageSquare, schedule: CalendarClock,
+  wallpaper: ImageIcon, theme: Palette, app: AppWindow, window: PanelsTopLeft, page: MousePointerClick, sign_ins: KeyRound,
+}
+
+/** What a run changed, said by Demido under its report (DECISIONS J15): from the tools' own record, whatever the
+    answer says, each with Undo where it can be undone. Read again when a change is undone elsewhere. */
+function RunMade({ m, changes }: { m: CoreMessage; changes: CoreChange[] }) {
+  const [made, setMade] = useState<Made[] | null>(null)
+  const undoneElsewhere = changes.filter((c) => c.message_id === m.id && c.undone_at).length
+  useEffect(() => { madeBy(m.session_id, m.id).then(setMade, () => setMade(null)) }, [m.session_id, m.id, m.steps?.length, undoneElsewhere])
+  if (!made || made.length === 0) return null
+  return (
+    <section className="chat__made" aria-label="What this run changed">
+      <p className="chat__made-title">What this run changed <span className="d-text-tertiary">· said by Demido, from its tools</span></p>
+      <ul>
+        {made.map((x) => (
+          <li key={x.n} className="chat__made-item" data-undone={x.undone ? '' : undefined}>
+            <Icon icon={MADE_ICON[x.kind] ?? Info} size="sm" />
+            <span className="chat__made-said">{x.said}</span>
+            {x.undone
+              ? <span className="d-text-tertiary">Undone</span>
+              : x.can_undo
+                ? <Button size="sm" variant="ghost" onClick={() => void undoMade(m.session_id, m.id, x.n).then((after) => { if (after) setMade(after) })}>Undo</Button>
+                : <Tip label={`It cannot be undone: ${x.why_not ?? 'nothing of it is kept'}.`}><span className="d-text-tertiary">Cannot be undone</span></Tip>}
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -1046,7 +1081,7 @@ function Chat() {
                 {account && m.seq === covered + 1 && <Cut account={account} />}
                 <MessageView m={m} live={writing[m.id]} doing={working[m.id]} tasks={(detail.tasks ?? []).filter((t) => t.message_id === m.id)} changes={detail.changes ?? []}
                   asking={detail.asking && detail.asking.message_id === m.id ? detail.asking : null} proposal={detail.plan && detail.plan.message_id === m.id ? detail.plan : null} folder={Boolean(session.folder)} answering={answering}
-                  after={messages.length - i - 1} request={m.role === 'assistant' ? messages.slice(0, i).reverse().find((x) => x.role === 'user') : undefined} onPage={openPage} />
+                  after={messages.length - i - 1} request={m.role === 'assistant' ? messages.slice(0, i).reverse().find((x) => x.role === 'user') : undefined} onPage={openPage} run={Boolean(session.schedule_id)} />
               </div>
             ))}
             {account && covered >= (messages.at(-1)?.seq ?? 0) && <Cut account={account} />}

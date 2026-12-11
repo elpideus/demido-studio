@@ -250,6 +250,22 @@ export async function changeDiff(id: string, change: string): Promise<string> {
   return res.text()
 }
 
+/** One thing an answer changed outside the conversation, said by Demido (DECISIONS J15). `n`: its step, which Undo names. */
+export interface Made { n: number; kind: string; said: string; can_undo: boolean; undone: boolean; why_not?: string }
+export const madeBy = (session: string, message: string) => coreGet<Made[]>(`/sessions/${encodeURIComponent(session)}/messages/${encodeURIComponent(message)}/made`)
+/** Undoes one of them; the list as it is after, or nothing when it could not be undone (a toast says why). */
+export async function undoMade(session: string, message: string, n: number): Promise<Made[] | null> {
+  try {
+    const after = await coreSend<Made[]>('POST', `/sessions/${encodeURIComponent(session)}/messages/${encodeURIComponent(message)}/made/${n}/undo`)
+    const done = after.find((x) => x.n === n)
+    toast(done ? `Undone: ${done.said}.` : 'Undone.', undefined, 'task-done')
+    return after
+  } catch (e) {
+    toast(`Not undone. ${(e as Error).message}`, undefined, 'task-failed')
+    return null
+  }
+}
+
 export async function undoChange(id: string, change: string) {
   try {
     const undone = await coreSend<CoreChange>('POST', `/sessions/${id}/changes/${change}/undo`)

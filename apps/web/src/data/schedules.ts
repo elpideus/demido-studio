@@ -94,11 +94,14 @@ export function startSchedules() {
   if (listening) return
   listening = true
   onCoreEvent('schedule.ran', (e) => {
-    const d = e.data as { state: Run['state']; note: string; what: string; watch: string | null; session: string; late: boolean; paused: boolean; paused_why: string | null }
+    const d = e.data as { state: Run['state']; note: string; what: string; watch: string | null; session: string; late: boolean; paused: boolean; paused_why: string | null; made?: { said: string }[] }
     const name = d.watch || d.what || 'A schedule'
     const open = { label: 'Open', run: () => openSession(d.session) }
     const late = d.late ? ' (late: the computer was asleep or Demido was not running at its time)' : ''
-    const say = (text: string, glyph: string) => { toast(text, open, glyph); onTheDesktop(name, text.slice(name.length + 2) || text, d.session) }
+    // What it changed, said by Demido whatever its answer says (J15): the first two, and how many more.
+    const made = d.made ?? []
+    const changed = made.length === 0 ? '' : ` It changed: ${made.slice(0, 2).map((m) => m.said).join('; ')}${made.length > 2 ? `, and ${made.length - 2} more` : ''}.`
+    const say = (text: string, glyph: string) => { text += changed; toast(text, open, glyph); onTheDesktop(name, text.slice(name.length + 2) || text, d.session) }
     if (d.paused) say(`${name}: paused itself. ${d.paused_why ?? d.note}`, 'task-failed')
     else if (d.state === 'told') say(`${name}: ${d.note}`, 'task-needs-input')
     else if (d.state === 'done') say(`${name}: ${d.note}${late}`, 'task-done')

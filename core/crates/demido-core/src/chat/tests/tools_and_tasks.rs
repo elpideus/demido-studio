@@ -120,7 +120,9 @@ async fn the_clock_is_read_for_the_model() {
             artifact: None,
             model_chose: None,
             picture: None,
-            page: None
+            page: None,
+            undo: None,
+            undone_at: None
         }]
     );
     w.end().await;

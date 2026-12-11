@@ -969,6 +969,8 @@ impl Chat {
                     let mut kept_output = None;
                     let mut gave_artifact = None;
                     let (mut picture, mut page) = (None, None);
+                    // What undoing it needs, for a change outside the folder (J15).
+                    let mut undo_with: Option<Value> = None;
                     let outcome = if tool == tools::RUN {
                         // A program is run through the sandbox, for no longer than the person set.
                         let seconds = self.settings.value::<String>("tools.commandSeconds").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(120);
@@ -1113,6 +1115,7 @@ impl Chat {
                                     Some(id) => store.change(id, &app, more),
                                 };
                                 kept.map_err(|e| e.to_string()).map(|s| {
+                                    undo_with = Some(json!({ "app": s.id, "made": id.is_none(), "version": s.version }));
                                     let _ = self.events.append(
                                         if id.is_none() { "app.added" } else { "app.changed" },
                                         Some(&s.id),
@@ -1136,7 +1139,10 @@ impl Chat {
                     } else if tool == tools::CHANGE_WINDOW {
                         // Kept, and the window shows it at once, with Undo (I21).
                         match window_change.take() {
-                            Some(p) => self.window_changed(&p, args.as_object().expect("made as one"), &session.model, Some(&session.id)).map(|gave| tools::Done { gave, changed: None }),
+                            Some(p) => self.window_changed(&p, args.as_object().expect("made as one"), &session.model, Some(&session.id)).map(|(gave, n)| {
+                                undo_with = Some(json!({ "window": n }));
+                                tools::Done { gave, changed: None }
+                            }),
                             None => Err("the change was not worked out".to_string()),
                         }
                     } else if tool == tools::FIND_IN_WINDOW || tool == tools::READ_WINDOW_FILE {
@@ -1152,6 +1158,7 @@ impl Chat {
                             Err(why) => Err(why),
                             Ok((value, said)) => {
                                 let before = self.settings.value::<String>(crate::wallpaper::SETTING).unwrap_or_else(|_| "theme".into());
+                                undo_with = Some(json!({ "setting": crate::wallpaper::SETTING, "before": before, "after": value }));
                                 self.settings.set(crate::wallpaper::SETTING, json!(value)).map_err(|e| e.to_string()).map(|_| {
                                     let _ = self.events.append("wallpaper.changed_by_model", Some(&session.id), json!({ "from": before, "to": value, "said": said }));
                                     tools::Done { gave: format!("The wallpaper is now {said}. The person can undo it with one press, or choose another in Settings, under Appearance."), changed: None }
@@ -1163,7 +1170,9 @@ impl Chat {
                         // which a theme with CSS of its own always waited for.
                         match (self.themes(), theme.take()) {
                             (Some(store), Some(found)) => store.add(&found, theme_css && asks).map_err(|e| e.to_string()).and_then(|kept| {
+                                let before = self.settings.value::<String>("appearance.look").ok();
                                 self.settings.set("appearance.look", json!(kept.id)).map_err(|e| e.to_string())?;
+                                undo_with = Some(json!({ "setting": "appearance.look", "before": before, "after": kept.id }));
                                 let _ = self.events.append("theme.added", None, json!({ "theme": kept.id, "css_allowed": kept.css_allowed, "session": session.id }));
                                 let looked = args.get("audit").and_then(|a| serde_json::from_value::<Audit>(a.clone()).ok());
                                 let looked = match (args.get("audited").and_then(Value::as_bool), looked) {
@@ -1186,13 +1195,16 @@ impl Chat {
                     } else if tool == tools::SCHEDULE {
                         // Made as the Schedules screen makes one, in a session of its own (J1, J13).
                         match (self.schedules(), schedule.take()) {
-                            (Some(store), Some(new)) => crate::schedules::runner::make_with(self, store, &self.events, &new).await.map_err(|e| e.to_string()).map(|made| tools::Done {
+                            (Some(store), Some(new)) => crate::schedules::runner::make_with(self, store, &self.events, &new).await.map_err(|e| e.to_string()).map(|made| {
+                                undo_with = Some(json!({ "schedule": made.id }));
+                                tools::Done {
                                 gave: format!(
                                     "Made: \"{}\", {}. It runs on its own in a session of its own, and what it gives comes to the person each time. They see it on the Schedules screen, where they can pause or delete it.",
                                     tools::clean(&made.what),
                                     made.when_said
                                 ),
                                 changed: None,
+                            }
                             }),
                             _ => Err("schedules cannot be made from here".to_string()),
                         }
@@ -1417,6 +1429,7 @@ impl Chat {
                     match outcome {
                         Ok(done) => {
                             (step.state, step.result) = ("done".into(), self.hide(&done.gave));
+                            step.undo = undo_with;
                             // What a changed file held before is kept, so that the change can be undone.
                             if let Some(made) = done.changed {
                                 // What it changed, made now: later changes to the file are theirs, not this one's.
