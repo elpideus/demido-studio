@@ -429,10 +429,21 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Let models read from the internet",
             "A model can search, and can read a page from its address.",
             Some(
-                "Default on. Demido says who it is to every site (DemidoStudio and this project's address), follows each site's rules for programs (robots.txt), reads at most 2 MB of a page, and keeps what it read for a while so that it asks sites as rarely as it can. A model is given only the parts of a page that match what was asked. A model may open an address you wrote, or one that a search or a page gave it. An address it wrote itself can carry text out of your computer, so Demido asks you first, every time (not at the Autonomous level). A PDF is read for its text (not its pictures), in a process of its own with limits on time and memory. A search goes first to the search services you gave a key for (Providers screen), then to the free ones below. A page that shows its text only after its scripts run is read in Demido's browser, when it is downloaded.",
+                "Default on. Demido reads under the name chosen below (a browser's, or its own), follows each site's rules for programs (robots.txt), reads at most 2 MB of a page, and keeps what it read for a while so that it asks sites as rarely as it can. A model is given only the parts of a page that match what was asked. A model may open an address you wrote, or one that a search or a page gave it. An address it wrote itself can carry text out of your computer, so Demido asks you first, every time (not at the Autonomous level). A PDF is read for its text (not its pictures), in a process of its own with limits on time and memory. A search goes first to the search services you gave a key for (Providers screen), then to the free ones below. A page that shows its text only after its scripts run is read in Demido's browser, when it is downloaded.",
             ),
             Kind::Switch,
             json!(true),
+            true,
+        ),
+        def(
+            "web.name",
+            "Read pages as",
+            "The name Demido gives sites when a model reads a page or searches DuckDuckGo: an ordinary browser's, or Demido's own.",
+            Some(
+                "Default: a browser's (DECISIONS N22). A page is then asked for with what an ordinary Chrome sends when you open an address: its name, of the version of Demido's browser (or Chrome's newest when that is not downloaded), the system it runs on, and your languages. Some sites answer a program less than a person; most answer both alike. Unchanged either way: each site's rules for programs (robots.txt) are followed, and fetched under Demido's own name; interfaces made for programs (Wikipedia, Mwmbl, Exa, the services you gave a key for) are asked under Demido's name, as they ask; nothing about you is sent, no cookie and no sign-in. Demido's own name says who is reading: DemidoStudio and this project's address.",
+            ),
+            choices(&[("browser", "A browser's name"), ("demido", "Demido's name")]),
+            json!("browser"),
             true,
         ),
         def(
@@ -550,7 +561,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Search with DuckDuckGo",
             "DuckDuckGo, through the page it serves to browsers without scripts.",
             Some(
-                "Default on. Asked when Exa is off or will not answer. DuckDuckGo has no interface for programs, so Demido loads its search page and sends its form, as a browser without scripts does, under Demido's own name. DuckDuckGo sometimes answers a program with a puzzle meant for a person; Demido does not try to solve it, leaves DuckDuckGo alone for a quarter of an hour, and asks the next source. The words of a search go to DuckDuckGo.",
+                "Default on. Asked when Exa is off or will not answer. DuckDuckGo has no interface for programs, so Demido loads its search page and sends its form, as a browser without scripts does, under the name chosen in \"Read pages as\". DuckDuckGo sometimes answers a program with a puzzle meant for a person; Demido does not try to solve it, leaves DuckDuckGo alone for a quarter of an hour, and asks the next source. The words of a search go to DuckDuckGo.",
             ),
             Kind::Switch,
             json!(true),

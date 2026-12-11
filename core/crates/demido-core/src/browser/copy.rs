@@ -38,6 +38,16 @@ pub fn platform() -> Option<&'static str> {
     }
 }
 
+/// Where the note of the copy Demido keeps is, in a data folder: Demido's reader takes the browser's version from it
+/// when it reads under a browser's name (DECISIONS N22).
+pub fn note_of(home: &Path) -> PathBuf {
+    note_in(&home.join("programs").join("browser"))
+}
+
+fn note_in(dir: &Path) -> PathBuf {
+    dir.join("browser.json")
+}
+
 /// The copy Demido keeps, as its note says (`browser.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Kept {
@@ -101,7 +111,7 @@ impl Copy {
     }
 
     fn note(&self) -> PathBuf {
-        self.dir.join("browser.json")
+        note_in(&self.dir)
     }
 
     /// The copy Demido keeps, when it is there.

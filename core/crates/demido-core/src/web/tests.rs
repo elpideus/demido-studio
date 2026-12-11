@@ -26,6 +26,8 @@ struct Seen {
     asked: HashMap<String, usize>,
     /// The headers of the last request.
     last: HashMap<String, String>,
+    /// The headers of the last request for each path (a form sent: `POST <path>`).
+    by_path: HashMap<String, HashMap<String, String>>,
     /// Mwmbl's stand-in says it has been asked too much.
     too_much: bool,
     /// Exa's stand-in says its free searches are used up.
@@ -57,6 +59,8 @@ async fn site(State(seen): State<Shared>, headers: HeaderMap, request: Request) 
         // A form's page being loaded and the form being sent are counted apart.
         *seen.asked.entry(if posting { format!("POST {path}") } else { path.clone() }).or_default() += 1;
         seen.last = headers.iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or_default().to_string())).collect();
+        let last = seen.last.clone();
+        seen.by_path.insert(if posting { format!("POST {path}") } else { path.clone() }, last);
         if posting {
             seen.posted = posted;
             seen.posted_with = seen.last.clone();
@@ -222,6 +226,68 @@ pub(crate) async fn world() -> World {
 }
 
 static GO_ON: AtomicBool = AtomicBool::new(false);
+
+#[tokio::test]
+async fn under_a_browsers_name_a_page_and_duckduckgos_form_say_what_chrome_says_and_the_rest_stays_demidos() {
+    let w = world().await;
+    let db = Arc::new(crate::db::Db::memory().unwrap());
+    let settings = Arc::new(crate::settings::Settings::load(db.clone(), Arc::new(crate::events::EventLog::new(db))).unwrap());
+    // The version of Demido's browser, from the note of the copy it keeps.
+    let home = crate::testing::TempDir::new("demido-web-named");
+    let note = crate::browser::copy::note_of(&home);
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    std::fs::write(&note, r#"{"version":"159.0.8200.12","path":"/nowhere","size":1,"checked":"","from":"","kept_at":0}"#).unwrap();
+    let door = w.base.trim_start_matches("http://").to_string();
+    let named = |kept: &str| Web::with(Some(w.kept_in.join(kept)), w.web.sources.clone(), vec![door.clone()]).with_settings(settings.clone(), note.clone());
+    let web = named("a");
+    assert_eq!(settings.value::<String>("web.name").unwrap(), "browser", "a browser's name by default (N22)");
+
+    web.read(&w.at("/article"), "herons", false, &GO_ON).await.unwrap();
+    let page = w.seen.lock().unwrap().by_path["/article"].clone();
+    assert_eq!(
+        page["user-agent"],
+        format!(
+            "Mozilla/5.0 ({}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+            if cfg!(windows) {
+                "Windows NT 10.0; Win64; x64"
+            } else if cfg!(target_os = "macos") {
+                "Macintosh; Intel Mac OS X 10_15_7"
+            } else {
+                "X11; Linux x86_64"
+            }
+        )
+    );
+    assert!(page["sec-ch-ua"].contains("\"Chromium\";v=\"159\"") && page["sec-ch-ua"].contains("\"Google Chrome\";v=\"159\""), "{page:?}");
+    assert_eq!((page["sec-ch-ua-mobile"].as_str(), page["sec-fetch-site"].as_str(), page["sec-fetch-mode"].as_str(), page["upgrade-insecure-requests"].as_str()), ("?0", "none", "navigate", "1"));
+    assert!(page["accept"].starts_with("text/html,application/xhtml+xml") && page.contains_key("accept-language"), "{page:?}");
+    for never in ["cookie", "authorization", "referer"] {
+        assert!(!page.contains_key(never), "{never} is not sent: {page:?}");
+    }
+    // The site's rules for programs are still read, under Demido's name.
+    assert!(w.seen.lock().unwrap().by_path["/robots.txt"]["user-agent"].starts_with("DemidoStudio/"));
+
+    // DuckDuckGo's form is a page's form: sent as Chrome sends one. Wikipedia's interface is for programs: Demido's name.
+    web.search("grey heron", "", &Which { exa: false, ..Which::default() }, &GO_ON).await.unwrap();
+    let (form, sent) = {
+        let seen = w.seen.lock().unwrap();
+        (seen.by_path["/html/"].clone(), seen.by_path["POST /html/"].clone())
+    };
+    assert!(form["user-agent"].contains("Chrome/159.0.0.0") && sent["user-agent"].contains("Chrome/159.0.0.0"));
+    assert_eq!((sent["sec-fetch-site"].as_str(), sent["origin"].as_str()), ("same-origin", w.base.as_str()));
+    web.search("grey heron", "", &the_two(), &GO_ON).await.unwrap();
+    assert!(w.seen.lock().unwrap().by_path["/w/api.php"]["user-agent"].starts_with("DemidoStudio/"));
+
+    // Demido's own name when the person chooses it; without the browser, the version this was written with.
+    settings.set("web.name", serde_json::json!("demido")).unwrap();
+    let web = named("b");
+    web.read(&w.at("/article"), "herons", false, &GO_ON).await.unwrap();
+    let page = w.seen.lock().unwrap().by_path["/article"].clone();
+    assert!(page["user-agent"].starts_with("DemidoStudio/") && !page.contains_key("sec-ch-ua") && !page.contains_key("accept-language"), "{page:?}");
+    settings.set("web.name", serde_json::json!("browser")).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    named("c").read(&w.at("/article"), "herons", false, &GO_ON).await.unwrap();
+    assert!(w.seen.lock().unwrap().by_path["/article"]["user-agent"].contains(&format!("Chrome/{}", CHROME_WHEN_NOTHING_SAYS)));
+}
 
 #[tokio::test]
 async fn a_page_is_read_as_text_under_demidos_own_name_and_kept() {

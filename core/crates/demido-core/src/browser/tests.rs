@@ -275,6 +275,11 @@ fn an_ordinary_chrome_is_named_as_chrome_names_itself() {
     assert_eq!(languages_of(Some("it_IT@euro")), "it-IT,it");
     assert_eq!(languages_of(Some("de")), "de");
     assert_eq!(languages_of(None), "en-US,en");
+    // As Demido's reader sends them under a browser's name (N22): headers, as Chrome writes them.
+    assert_eq!(o.brands_header(), r#""Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158""#);
+    let o = Ordinary { languages: "it-IT,it,en-US,en".into(), ..o };
+    assert_eq!(o.accept_language(), "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7");
+    assert!(["\"Linux\"", "\"Windows\"", "\"macOS\""].contains(&o.platform_header().as_str()));
 }
 
 /// What a site is told and what its scripts read: an ordinary Chrome's, nothing that says a program drives it

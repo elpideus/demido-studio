@@ -254,6 +254,22 @@ impl Ordinary {
         out
     }
 
+    /// The brands as Chrome sends them in `Sec-CH-UA`: `"Not.A/Brand";v="24", "Chromium";v="158", …`.
+    pub(crate) fn brands_header(&self) -> String {
+        self.brands.iter().map(|(b, v)| format!("\"{b}\";v=\"{v}\"")).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The system as Chrome sends it in `Sec-CH-UA-Platform`: `"Linux"`.
+    pub(crate) fn platform_header(&self) -> String {
+        format!("\"{}\"", self.platform)
+    }
+
+    /// The languages as Chrome sends them in `Accept-Language`: the first as it is, each next one a tenth less
+    /// wanted (`it-IT,it;q=0.9`).
+    pub(crate) fn accept_language(&self) -> String {
+        self.languages.split(',').enumerate().map(|(i, l)| if i == 0 { l.to_string() } else { format!("{l};q={:.1}", (10usize.saturating_sub(i)).max(1) as f64 / 10.0) }).collect::<Vec<_>>().join(",")
+    }
+
     /// What `Emulation.setUserAgentOverride` is given for a page.
     pub(crate) fn override_params(&self) -> Value {
         let list = |l: &[(String, String)]| l.iter().map(|(b, v)| json!({ "brand": b, "version": v })).collect::<Vec<_>>();

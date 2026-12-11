@@ -112,7 +112,11 @@ impl Core {
         let sessions = Arc::new(Sessions::new(db.clone()));
         let schedules = Arc::new(crate::schedules::Schedules::new(db.clone()));
         let characters = Arc::new(crate::characters::Characters::new(db.clone()));
-        let web = Arc::new(crate::web::Web::new(Some(paths.home().join("cache").join("web"))).reading_pdfs_apart(std::env::current_exe().ok()));
+        let web = Arc::new(
+            crate::web::Web::new(Some(paths.home().join("cache").join("web")))
+                .reading_pdfs_apart(std::env::current_exe().ok())
+                .with_settings(settings.clone(), crate::browser::copy::note_of(paths.home())),
+        );
         let browser = Arc::new(crate::browser::Browser::new(paths.home(), web.clone(), events.clone()).with_profiles(db.clone(), settings.clone()));
         let mail = Arc::new(crate::email::Mail::new(db.clone(), vault.clone(), events.clone()));
         let bots_db = db.clone();

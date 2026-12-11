@@ -21,9 +21,12 @@
 //!    research note 15). When it does that all the same, Demido leaves it alone for a while.
 //! 5. **Wikipedia and Mwmbl** together: the two that have an interface for programs and need nothing.
 //!
-//! Every rung is asked under Demido's own name. Not here, though the previous Demido had them: reading
-//! Brave's and Bing's result pages (their own `robots.txt` says not to), a browser's name in place of
-//! Demido's, and the built-in browser as the last rung (there is no built-in browser yet).
+//! Every rung is asked under Demido's own name, but DuckDuckGo's pages, which are made for people: under a browser's
+//! name when the person chose that (`web.name`, DECISIONS N22). Not here, though the previous Demido had them:
+//! Brave's and Bing's result pages. The owner asked for them (N21), and they were tried on 2026-12-11 (N23): Brave's
+//! page hides where each result leads behind links only its own scripts open, and Bing answers a caller it does not
+//! take for a person with results for the first word of the search. Getting round either would be getting round a
+//! protection, which Demido does not do.
 //!
 //! A search is kept for an hour (N10), except what Brave and Exa answered: their terms forbid keeping their
 //! results beyond a passing copy (research note 30, N18).
@@ -751,7 +754,7 @@ impl Web {
         let from = match self.kept::<String>("form", form.as_str()) {
             Some((age, page)) if age < A_FORM_IS_FRESH => page,
             _ => {
-                let got = self.get(&form, false, None, BETWEEN_TWO_DUCKDUCKGO, stop).await?;
+                let got = self.get_page(&form, false, None, BETWEEN_TWO_DUCKDUCKGO, stop).await?;
                 let html = String::from_utf8_lossy(&got.body);
                 if puzzle(&html) {
                     return Err(refused());
@@ -767,9 +770,8 @@ impl Web {
             }
         };
         let fields = if lite { vec![("q".to_string(), query.to_string())] } else { vec![("q".to_string(), query.to_string()), ("b".to_string(), String::new())] };
-        let got = self
-            .send(Ask { url: &form, through: Through::Strict, if_changed: None, gap: BETWEEN_TWO_DUCKDUCKGO, sent: Some(Sent::Form { fields, from }), accept: ACCEPT_A_PAGE, key: None }, stop)
-            .await?;
+        let ask = Ask { url: &form, through: Through::Strict, if_changed: None, gap: BETWEEN_TWO_DUCKDUCKGO, sent: Some(Sent::Form { fields, from }), accept: ACCEPT_A_PAGE, key: None };
+        let got = self.send_as(ask, self.as_a_browser(), stop).await?;
         let html = String::from_utf8_lossy(&got.body).into_owned();
         // Sent the form, a 202 is DuckDuckGo having had enough of a caller: the page holds no results.
         if got.status == 202 || puzzle(&html) {

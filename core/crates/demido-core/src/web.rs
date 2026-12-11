@@ -8,7 +8,11 @@
 //!
 //! What it does for every request:
 //!
-//! - says who it is: `DemidoStudio/<version>` with the project's address. It never passes as a browser;
+//! - says who it is: `DemidoStudio/<version>` with the project's address; or, for a page and for the search pages
+//!   made for people (DuckDuckGo's), when the person chose that (`web.name`, DECISIONS N22), what an ordinary Chrome
+//!   of Demido's browser's version says and sends with a page it is told to open: its name, its client hints, the
+//!   person's languages. Interfaces made for programs (Wikipedia's, Mwmbl's, Exa's, the services with a key) and
+//!   every `robots.txt` are always asked under Demido's name;
 //! - goes only to the public internet (`guard`), checked again at every redirect;
 //! - follows the site's `robots.txt` (`robots`);
 //! - asks a site one thing at a time, with a pause between;
@@ -61,6 +65,13 @@ const ROBOTS_ARE_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 const KEPT_AT_MOST: u64 = 200_000_000;
 /// The pause between two requests to one site.
 const BETWEEN_TWO: Duration = Duration::from_millis(500);
+/// The version of Chrome a browser's name is made from when Demido's browser is not downloaded and Chrome for Testing's
+/// list cannot be had: the stable version on 2026-12-11.
+const CHROME_WHEN_NOTHING_SAYS: &str = "158.0.0.0";
+/// Chrome for Testing's list is asked for the stable version once a day.
+const CHROME_IS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// What an ordinary Chrome accepts for a page it is told to open.
+const ACCEPT_AS_CHROME: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
 
 /// Who Demido says it is, to every site.
 pub fn name() -> String {
@@ -212,6 +223,10 @@ pub struct Web {
     /// Where a PDF's text is taken out.
     pdf: pdf::Reader,
     puts: AtomicUsize,
+    /// The person's settings, for the name a page is read under (`web.name`). Without them, Demido's.
+    settings: Option<Arc<crate::settings::Settings>>,
+    /// The note of the copy of the browser Demido keeps, whose version a browser's name is made from.
+    browser_note: Option<PathBuf>,
 }
 
 fn authority(url: &Url) -> String {
@@ -316,9 +331,51 @@ impl Web {
             stand_ins,
             pdf: pdf::Reader::Here,
             puts: AtomicUsize::new(0),
+            settings: None,
+            browser_note: None,
         };
         web.sweep();
         web
+    }
+
+    /// With the person's settings, for the name pages are read under (DECISIONS N22), and the note of the browser Demido
+    /// keeps, whose version a browser's name is made from.
+    pub fn with_settings(mut self, settings: Arc<crate::settings::Settings>, browser_note: PathBuf) -> Self {
+        self.settings = Some(settings);
+        self.browser_note = Some(browser_note);
+        self
+    }
+
+    /// Whether a page is read under a browser's name: the person's choice (`web.name`).
+    fn as_a_browser(&self) -> bool {
+        self.settings.as_ref().is_some_and(|s| s.value::<String>("web.name").is_ok_and(|v| v == "browser"))
+    }
+
+    /// What an ordinary Chrome says of itself on this system (Z18), for the version of Demido's browser when it is
+    /// downloaded, else the stable version Chrome for Testing lists (asked once a day, under Demido's name), else the
+    /// one this was written with.
+    async fn ordinary(&self) -> crate::browser::Ordinary {
+        let kept = self.browser_note.as_ref().and_then(|note| std::fs::read(note).ok()).and_then(|bytes| serde_json::from_slice::<crate::browser::copy::Kept>(&bytes).ok());
+        if let Some(kept) = kept {
+            return crate::browser::Ordinary::of(&kept.version);
+        }
+        let listed = match self.kept::<String>("chrome", crate::browser::copy::LIST) {
+            Some((age, version)) if age < CHROME_IS_FRESH => Some(version),
+            // A test does not reach the internet.
+            _ if !self.stand_ins.is_empty() => None,
+            _ => {
+                let version = async {
+                    let list: serde_json::Value = self.strict.get(crate::browser::copy::LIST).send().await.ok()?.json().await.ok()?;
+                    list.pointer("/channels/Stable/version").and_then(|v| v.as_str()).map(str::to_string)
+                }
+                .await;
+                if let Some(version) = &version {
+                    self.keep("chrome", crate::browser::copy::LIST, version);
+                }
+                version
+            }
+        };
+        crate::browser::Ordinary::of(listed.as_deref().unwrap_or(CHROME_WHEN_NOTHING_SAYS))
     }
 
     /// Forgets that a service with a key refused, so that a new key is tried at once.
@@ -395,14 +452,27 @@ impl Web {
         tokio::time::sleep_until(at.into()).await;
     }
 
-    /// One `GET`. `if_changed`: what the site said last time, so that it can answer "unchanged".
+    /// One `GET` of a page made for people: under a browser's name when the person chose that (N22).
+    async fn get_page(&self, url: &Url, open: bool, if_changed: Option<(&Option<String>, &Option<String>)>, gap: Duration, stop: &AtomicBool) -> Result<Got, String> {
+        let ask = Ask { url, through: if open { Through::Open } else { Through::Strict }, if_changed, gap, sent: None, accept: ACCEPT_A_PAGE, key: None };
+        self.send_as(ask, self.as_a_browser(), stop).await
+    }
+
+    /// One `GET`, under Demido's name. `if_changed`: what the site said last time, so that it can answer "unchanged".
     async fn get(&self, url: &Url, open: bool, if_changed: Option<(&Option<String>, &Option<String>)>, gap: Duration, stop: &AtomicBool) -> Result<Got, String> {
         self.send(Ask { url, through: if open { Through::Open } else { Through::Strict }, if_changed, gap, sent: None, accept: ACCEPT_A_PAGE, key: None }, stop).await
     }
 
-    /// One request, of whatever kind, and what came back.
+    /// One request, of whatever kind, under Demido's name, and what came back.
     async fn send(&self, ask: Ask<'_>, stop: &AtomicBool) -> Result<Got, String> {
+        self.send_as(ask, false, stop).await
+    }
+
+    /// One request, and what came back. `as_a_browser`: with what an ordinary Chrome sends with a page it is told to
+    /// open, or with a form sent from a page (N22): its name, its client hints, the person's languages. Never a key.
+    async fn send_as(&self, ask: Ask<'_>, as_a_browser: bool, stop: &AtomicBool) -> Result<Got, String> {
         let url = ask.url;
+        let chrome = if as_a_browser && ask.key.is_none() { Some(self.ordinary().await) } else { None };
         // A test stays with its stand-in, whatever address turns up in what it reads.
         if ask.through != Through::Open && !self.stand_ins.is_empty() && !self.stand_ins.contains(&authority(url)) {
             return Err("a test does not reach the internet".into());
@@ -413,6 +483,7 @@ impl Web {
             Through::Open => &self.open,
             Through::StrictV4 => &self.strict_v4,
         };
+        let from_a_page = matches!(ask.sent, Some(Sent::Form { .. }));
         let mut request = match ask.sent {
             None => client.get(url.clone()),
             Some(Sent::Json(body)) => client.post(url.clone()).header("content-type", "application/json").body(body),
@@ -420,8 +491,25 @@ impl Web {
                 let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
                 client.post(url.clone()).header("content-type", "application/x-www-form-urlencoded").header("referer", from).body(body)
             }
-        }
-        .header("accept", ask.accept);
+        };
+        request = match &chrome {
+            None => request.header("accept", ask.accept),
+            Some(chrome) => {
+                // The request's own name takes the place of the client's (Demido's).
+                let request = request
+                    .header("user-agent", &chrome.agent)
+                    .header("accept", ACCEPT_AS_CHROME)
+                    .header("accept-language", chrome.accept_language())
+                    .header("sec-ch-ua", chrome.brands_header())
+                    .header("sec-ch-ua-mobile", "?0")
+                    .header("sec-ch-ua-platform", chrome.platform_header())
+                    .header("upgrade-insecure-requests", "1")
+                    .header("sec-fetch-mode", "navigate")
+                    .header("sec-fetch-user", "?1")
+                    .header("sec-fetch-dest", "document");
+                if from_a_page { request.header("sec-fetch-site", "same-origin").header("origin", url.origin().ascii_serialization()) } else { request.header("sec-fetch-site", "none") }
+            }
+        };
         if let Some((name, value)) = ask.key {
             let mut value = reqwest::header::HeaderValue::from_str(&value).map_err(|_| "the key has characters a request cannot carry".to_string())?;
             value.set_sensitive(true);
@@ -606,7 +694,7 @@ impl Web {
             return Err("the site asks programs not to read this page (its robots.txt), so it was not read".into());
         }
         let if_changed = before.as_ref().map(|(_, page)| (&page.etag, &page.changed)).filter(|(etag, changed)| etag.is_some() || changed.is_some());
-        let got = self.get(&url, local, if_changed, BETWEEN_TWO, stop).await?;
+        let got = self.get_page(&url, local, if_changed, BETWEEN_TWO, stop).await?;
         if got.status == 304
             && let Some((_, page)) = before
         {
