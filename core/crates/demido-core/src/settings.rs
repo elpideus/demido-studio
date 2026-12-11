@@ -458,9 +458,9 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         def(
             "web.name",
             "Read pages as",
-            "The name Demido gives sites when a model reads a page or searches DuckDuckGo: an ordinary browser's, or Demido's own.",
+            "The name Demido gives sites when a model reads a page or searches their pages: an ordinary browser's (Safari's), or Demido's own.",
             Some(
-                "Default: a browser's (DECISIONS N22). A page is then asked for with what an ordinary Chrome sends when you open an address: its name, of the version of Demido's browser (or Chrome's newest when that is not downloaded), the system it runs on, and your languages. Some sites answer a program less than a person; most answer both alike. Unchanged either way: each site's rules for programs (robots.txt) are followed, and fetched under Demido's own name; interfaces made for programs (Wikipedia, Mwmbl, Exa, the services you gave a key for) are asked under Demido's name, as they ask; nothing about you is sent, no cookie and no sign-in. Demido's own name says who is reading: DemidoStudio and this project's address.",
+                "Default: a browser's (DECISIONS N22, N24). A page, and the search pages made for people (DuckDuckGo's, Bing's, Yahoo's and Brave's), are then asked for as Safari asks for them: Safari's own TLS and HTTP/2 handshake and its headers, with your languages. Many sites answer a program with a check or a refusal and a browser with the page (measured: 11 of 12 sites known for their protections answered Safari's handshake as they answer a person). A page that answers with a check its own scripts run first is read in Demido's browser, which waits for the check to let it through, as yours would; nothing in it is answered or pressed, and a puzzle for a person is never solved. Unchanged either way: each site's rules for programs (robots.txt) are followed when a page is read, and fetched under Demido's own name; interfaces made for programs (Wikipedia, Mwmbl, Exa, the services you gave a key for) are asked under Demido's name, as they ask; nothing about you is sent, and no cookie is kept. Demido's own name says who is reading: DemidoStudio and this project's address.",
             ),
             choices(&[("browser", "A browser's name"), ("demido", "Demido's name")]),
             json!("browser"),
@@ -574,6 +574,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             ),
             Kind::Text { secret: false, code: true },
             json!(""),
+            true,
+        ),
+        def(
+            "web.engines",
+            "Search with Bing, Yahoo and Brave",
+            "Their own result pages, asked at once as Safari asks for them, and merged.",
+            Some(
+                "Default on (DECISIONS N24, the owner's choice: Demido's own version of sharp-search's search). Each search goes to Bing's, Yahoo's and Brave's pages made for people, at the same time, with Safari's own handshake and the name chosen in \"Read pages as\"; a page more than one of them found, or found high, comes first. Their links are read where they say where they lead (Bing's and Yahoo's); Brave's are followed, one request each, only for results the others did not find. Cookies one of them sets last for that search only. An engine that refuses is left alone for a quarter of an hour. The words of a search go to Microsoft, Yahoo and Brave, in the United States.",
+            ),
+            Kind::Switch,
+            json!(true),
             true,
         ),
         def(

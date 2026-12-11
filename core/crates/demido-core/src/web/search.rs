@@ -13,20 +13,21 @@
 //!    Each answers with passages of the pages it found. What each search cost is said with what was found,
 //!    for the core to count with the providers' spending (U7).
 //! 1. **The person's own SearXNG server**, when its address is set.
-//! 2. **Exa**, through the service it offers assistants: no account, a free limit. It searches the whole
+//! 2. **Bing, Yahoo and Brave**, their own result pages asked at once as Safari asks for them, and merged
+//!    (`engines`, DECISIONS N24): the owner's direction of 2026-12-11, Demido's own version of sharp-search's search.
+//! 3. **Exa**, through the service it offers assistants: no account, a free limit. It searches the whole
 //!    web and answers with passages of the pages it found, which is what a small model needs.
-//! 3. **DuckDuckGo**, through the page it serves to browsers without scripts, and
-//! 4. its lighter page. Both are asked as their own form asks: the form's page is loaded, then the form is
+//! 4. **DuckDuckGo**, through the page it serves to browsers without scripts, and
+//! 5. its lighter page. Both are asked as their own form asks: the form's page is loaded, then the form is
 //!    sent from it. Asked any other way DuckDuckGo answers a program with a puzzle for a person (tried,
 //!    research note 15). When it does that all the same, Demido leaves it alone for a while.
-//! 5. **Wikipedia and Mwmbl** together: the two that have an interface for programs and need nothing.
+//! 6. **Wikipedia and Mwmbl** together: the two that have an interface for programs and need nothing.
 //!
-//! Every rung is asked under Demido's own name, but DuckDuckGo's pages, which are made for people: under a browser's
-//! name when the person chose that (`web.name`, DECISIONS N22). Not here, though the previous Demido had them:
-//! Brave's and Bing's result pages. The owner asked for them (N21), and they were tried on 2026-12-11 (N23): Brave's
-//! page hides where each result leads behind links only its own scripts open, and Bing answers a caller it does not
-//! take for a person with results for the first word of the search. Getting round either would be getting round a
-//! protection, which Demido does not do.
+//! Every rung is asked under Demido's own name, but the pages made for people (DuckDuckGo's, Bing's, Yahoo's and
+//! Brave's): under a browser's name when the person chose that (`web.name`, DECISIONS N22), which is Safari's own
+//! handshake (N24). Tried first under another client's (N23), Brave refused and its links seemed closed; under
+//! Safari's, Brave answers and each of its links is an ordinary redirect to the result (research note 60). A page that
+//! asks for proof that a person is searching (DuckDuckGo's puzzle) is still left alone: Demido never solves one.
 //!
 //! A search is kept for an hour (N10), except what Brave and Exa answered: their terms forbid keeping their
 //! results beyond a passing copy (research note 30, N18).
@@ -42,7 +43,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{ACCEPT_A_PAGE, Ask, SEARCH_IS_FRESH, Sent, Through, Web, guard, page};
+use std::sync::Arc;
+
+use super::{ACCEPT_A_PAGE, Ask, BETWEEN_TWO, SEARCH_IS_FRESH, Sent, Through, Web, engines, guard, page};
 
 /// A search is a few words. Longer than this is not a search but a text being sent somewhere.
 pub const MOST_OF_A_QUERY: usize = 200;
@@ -71,6 +74,12 @@ const SEARXNG: &str = "Your SearXNG";
 const EXA: &str = "Exa";
 const DUCKDUCKGO: &str = "DuckDuckGo";
 const DUCKDUCKGO_LITE: &str = "DuckDuckGo Lite";
+const ENGINES: &str = "Bing, Yahoo and Brave";
+const BING: &str = "Bing";
+const YAHOO: &str = "Yahoo";
+const BRAVE_PAGE: &str = "Brave";
+/// The pause between two of Brave's links followed in one search: each is a short redirect.
+const BETWEEN_TWO_LINKS: Duration = Duration::from_millis(250);
 const WIKIPEDIA: &str = "Wikipedia";
 const MWMBL: &str = "Mwmbl";
 const WIKIPEDIA_AND_MWMBL: &str = "Wikipedia and Mwmbl";
@@ -267,6 +276,8 @@ pub struct Which {
     /// The address of the person's own SearXNG server, when they have one.
     pub searxng: Option<String>,
     pub exa: bool,
+    /// Bing's, Yahoo's and Brave's own result pages (N24).
+    pub engines: bool,
     pub duckduckgo: bool,
     pub wikipedia: bool,
     pub mwmbl: bool,
@@ -279,7 +290,7 @@ pub struct Which {
 
 impl Default for Which {
     fn default() -> Self {
-        Self { searxng: None, exa: true, duckduckgo: true, wikipedia: true, mwmbl: true, language: "en".into(), keyed: Vec::new() }
+        Self { searxng: None, exa: true, engines: true, duckduckgo: true, wikipedia: true, mwmbl: true, language: "en".into(), keyed: Vec::new() }
     }
 }
 
@@ -287,6 +298,7 @@ impl Default for Which {
 enum Rung {
     Keyed(Keyed),
     Searxng,
+    Engines,
     Exa,
     DuckDuckGo,
     DuckDuckGoLite,
@@ -298,6 +310,7 @@ impl Rung {
         match self {
             Rung::Keyed(service) => service.rung_name(),
             Rung::Searxng => SEARXNG,
+            Rung::Engines => ENGINES,
             Rung::Exa => EXA,
             Rung::DuckDuckGo => DUCKDUCKGO,
             Rung::DuckDuckGoLite => DUCKDUCKGO_LITE,
@@ -793,6 +806,126 @@ impl Web {
         Ok(hits)
     }
 
+    /// One engine's result page (N24), read for its results. A refusal leaves that engine alone for a while.
+    async fn engine_page(&self, name: &'static str, url: Url, jar: &Arc<wreq::cookie::Jar>, stop: &AtomicBool) -> Result<Vec<engines::Listed>, String> {
+        if let Some(said) = self.left_alone(name) {
+            return Err(said);
+        }
+        let ask = Ask { url: &url, through: Through::Strict, if_changed: None, gap: BETWEEN_TWO, sent: None, accept: ACCEPT_A_PAGE, key: None };
+        let got = if self.as_a_browser() { self.send_as_safari(ask, Some(jar.clone()), true, stop).await? } else { self.send(ask, stop).await? };
+        if matches!(got.status, 403 | 429 | 503) {
+            return Err(self.leave_alone(name, format!("{name} refused the search ({}): Demido leaves it alone for a quarter of an hour.", got.status)));
+        }
+        if got.status != 200 {
+            return Err(format!("{name} answered {}.", got.status));
+        }
+        let html = String::from_utf8_lossy(&got.body).into_owned();
+        let listed = tokio::task::spawn_blocking(move || match name {
+            BING => engines::bing(&html),
+            YAHOO => engines::yahoo(&html),
+            _ => engines::brave(&html),
+        })
+        .await
+        .map_err(|_| format!("{name}'s page could not be read."))?;
+        if listed.is_empty() {
+            return Err(format!("{name} gave no results Demido could read."));
+        }
+        Ok(listed)
+    }
+
+    /// Bing's, Yahoo's and Brave's own result pages, asked at once and merged (N24): a page more than one found, or
+    /// found high, comes first. Brave's results go through its own links: one Bing or Yahoo also found is known by its
+    /// site and path, and only one Brave alone found, among those a model is given, has its link followed.
+    async fn ask_engines(&self, query: &str, stop: &AtomicBool) -> Gave {
+        let at = |base: &str, key: &str| {
+            let mut url = Url::parse(&format!("{}/search", base.trim_end_matches('/'))).ok()?;
+            url.query_pairs_mut().append_pair(key, query);
+            Some(url)
+        };
+        let (Some(bing), Some(yahoo), Some(brave)) = (at(&self.sources.bing_page, "q"), at(&self.sources.yahoo_page, "p"), at(&self.sources.brave_page, "q")) else {
+            return Err("the engines' addresses are wrong".into());
+        };
+        // Cookies for this one search only (Yahoo sets one on a redirect before its results, as for a browser).
+        let jar = Arc::new(wreq::cookie::Jar::default());
+        let (from_bing, from_yahoo, from_brave) = tokio::join!(self.engine_page(BING, bing, &jar, stop), self.engine_page(YAHOO, yahoo, &jar, stop), self.engine_page(BRAVE_PAGE, brave, &jar, stop));
+        let stand_ins = self.stand_ins.clone();
+        let is_local = |url: &Url| guard::is_local(url) && !stand_ins.contains(&super::authority(url));
+        let mut notes = Vec::new();
+        let mut lists: Vec<(f64, Vec<Hit>)> = Vec::new();
+        let mut plain: Vec<Hit> = Vec::new();
+        for (name, got) in [(BING, from_bing), (YAHOO, from_yahoo)] {
+            match got {
+                Ok(listed) => {
+                    let hits: Vec<Hit> = listed.iter().filter_map(|l| hit(&l.title, l.address.as_deref().unwrap_or_default(), &l.about, MOST_ABOUT, name, None, &is_local)).collect();
+                    if about(query, &hits) {
+                        plain.extend(hits.iter().cloned());
+                        lists.push((1.0, hits));
+                    } else {
+                        notes.push(format!("{name} answered with results for something else."));
+                    }
+                }
+                Err(why) => notes.push(why),
+            }
+        }
+        // Brave's: each one Bing or Yahoo also gave takes that address; the rest wait for their link.
+        let mut waiting: Vec<(String, String)> = Vec::new();
+        match from_brave {
+            Ok(listed) => {
+                let mut hits = Vec::new();
+                for (place, l) in listed.iter().enumerate() {
+                    let address = l.address.clone().or_else(|| plain.iter().find(|h| engines::same_page(l, &h.address)).map(|h| h.address.clone()));
+                    match address {
+                        Some(address) => hits.extend(hit(&l.title, &address, &l.about, MOST_ABOUT, BRAVE_PAGE, None, &is_local)),
+                        None => {
+                            // Not an address yet: a mark that cannot be one, taken out below.
+                            let mark = format!("brave:{place}");
+                            if let Some(go) = &l.go {
+                                waiting.push((mark.clone(), go.clone()));
+                            }
+                            hits.push(Hit { title: l.title.clone(), address: mark, about: l.about.clone(), from: vec![BRAVE_PAGE.into()], date: None });
+                        }
+                    }
+                }
+                if about(query, &hits) {
+                    lists.push((1.0, hits));
+                } else {
+                    notes.push(format!("{BRAVE_PAGE} answered with results for something else."));
+                }
+            }
+            Err(why) => notes.push(why),
+        }
+        if lists.is_empty() {
+            return Err(if notes.is_empty() { format!("{ENGINES} gave nothing") } else { notes.join(" ") });
+        }
+        // Among those a model is given, Brave's own have their link followed; the rest are dropped.
+        let mut all = merged(lists);
+        let mut kept = Vec::new();
+        for mut h in all.drain(..) {
+            if kept.len() >= MOST_RESULTS {
+                break;
+            }
+            if !h.address.starts_with("brave:") {
+                kept.push(h);
+                continue;
+            }
+            let Some((_, go)) = waiting.iter().find(|(mark, _)| *mark == h.address) else { continue };
+            // Its link is a path on Brave's site: from Brave's own address, as written in the sources.
+            let Ok(link) = Url::parse(&format!("{}{go}", self.sources.brave_page.trim_end_matches('/'))) else { continue };
+            let ask = Ask { url: &link, through: Through::Strict, if_changed: None, gap: BETWEEN_TWO_LINKS, sent: None, accept: ACCEPT_A_PAGE, key: None };
+            match self.send_as_safari(ask, Some(jar.clone()), false, stop).await {
+                Ok(got) if (300..400).contains(&got.status) && got.address != link && !is_local(&got.address) && guard::address(got.address.as_str()).is_ok() => {
+                    h.address = got.address.to_string();
+                    kept.push(h);
+                }
+                _ => {}
+            }
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Err("it was stopped".into());
+        }
+        Ok((kept, notes, None))
+    }
+
     async fn ask_wikipedia(&self, query: &str, language: &str, stop: &AtomicBool) -> Result<Vec<Hit>, String> {
         let language: String = language.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(12).collect();
         let base = self.sources.wikipedia.replace("{lang}", if language.is_empty() { "en" } else { &language });
@@ -870,6 +1003,7 @@ impl Web {
                 None => Err("has no key".into()),
             },
             Rung::Searxng => self.ask_searxng(which.searxng.as_deref().unwrap_or_default(), query, stop).await.map(alone),
+            Rung::Engines => self.ask_engines(query, stop).await,
             Rung::Exa => self.ask_exa(query, stop).await.map(alone),
             Rung::DuckDuckGo => self.ask_duckduckgo(false, query, stop).await.map(alone),
             Rung::DuckDuckGoLite => self.ask_duckduckgo(true, query, stop).await.map(alone),
@@ -900,6 +1034,7 @@ impl Web {
             .map(|k| Some(Rung::Keyed(*k)))
             .chain([
                 searxng.map(|_| Rung::Searxng),
+                which.engines.then_some(Rung::Engines),
                 which.exa.then_some(Rung::Exa),
                 which.duckduckgo.then_some(Rung::DuckDuckGo),
                 which.duckduckgo.then_some(Rung::DuckDuckGoLite),
@@ -912,7 +1047,8 @@ impl Web {
         }
         // The services with a key are part of what was asked (by name: a key's value is never written down).
         let with_keys = keyed.iter().map(|k| k.id()).collect::<Vec<_>>().join(",");
-        let key = format!("{}|{}|{}|{}|{}|{}|{}|{with_keys}", query.to_lowercase(), searxng.unwrap_or_default(), which.exa, which.duckduckgo, which.wikipedia, which.mwmbl, which.language);
+        let key =
+            format!("{}|{}|{}|{}|{}|{}|{}|{}|{with_keys}", query.to_lowercase(), searxng.unwrap_or_default(), which.engines, which.exa, which.duckduckgo, which.wikipedia, which.mwmbl, which.language);
         if let Some((age, mut found)) = self.kept::<Found>("search", &key)
             && age < SEARCH_IS_FRESH
         {

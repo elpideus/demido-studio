@@ -87,6 +87,8 @@ async fn site(State(seen): State<Shared>, headers: HeaderMap, request: Request) 
         }
         "/private/diary" => html("<html><body><p>Not for programs.</p></body></html>"),
         "/to-article" => (StatusCode::FOUND, [(header::LOCATION, "/article")]).into_response(),
+        // A check the page's own scripts run first, sent with a refusal (Cloudflare's).
+        "/checked" => (StatusCode::FORBIDDEN, html("<html><head><title>Just a moment...</title><script>window._cf_chl_opt={};</script></head><body><noscript>Enable JavaScript and cookies to continue</noscript></body></html>")).into_response(),
         // Another door on this computer: not the stand-in, so not allowed.
         "/to-inside" => (StatusCode::FOUND, [(header::LOCATION, "http://127.0.0.1:1/keys")]).into_response(),
         "/to-keys" => (StatusCode::FOUND, [(header::LOCATION, "http://169.254.169.254/latest/meta-data/")]).into_response(),
@@ -142,6 +144,24 @@ async fn site(State(seen): State<Shared>, headers: HeaderMap, request: Request) 
         ),
         "/html/" => html(&search::tests::DUCKDUCKGO_PAGE.replace("{here}", &format!("{here}/article"))),
         "/lite/" => html(&search::tests::DUCKDUCKGO_LITE_PAGE.replace("{here}", &format!("{here}/article"))),
+        // The search engines' own result pages (N24), each in its own shape.
+        "/bing/search" => {
+            use base64::Engine;
+            let coded = |path: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{here}{path}"));
+            html(&format!(
+                r#"<ol id="b_results"><li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u=a1{}&amp;ntb=1">Grey heron counts</a></h2><div class="b_caption"><p>Grey herons on the lagoon.</p></div></li><li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;u=a1{}">Grey heron shop</a></h2><div class="b_caption"><p>A grey heron print.</p></div></li></ol>"#,
+                coded("/article"),
+                coded("/shop")
+            ))
+        }
+        "/yahoo/search" => html(&format!(
+            r#"<ol><li><div class="dd algo"><div class="compTitle"><a href="https://r.search.yahoo.com/_ylt=x/RV=2/RO=10/RU={}/RK=2/RS=y-"><h3><span>Grey heron counts rise</span></h3></a></div><div class="compText"><p>Four hundred grey herons.</p></div></div></li></ol>"#,
+            url::form_urlencoded::byte_serialize(format!("{here}/article").as_bytes()).collect::<String>()
+        )),
+        "/bravepage/search" => html(
+            r#"<script>data:[{title:"Grey heron counts",url:"/go/v1/known",description:"Herons \u003Cstrong>counted\u003C/strong>.",type:"search_result",meta_url:{hostname:"127.0.0.1",path:"› article"}},{title:"Grey heron timetable",url:"/go/v1/only-brave",description:"When the grey heron boat leaves.",type:"search_result",meta_url:{hostname:"127.0.0.1",path:"› timetable.pdf"}}]</script>"#,
+        ),
+        "/bravepage/go/v1/only-brave" => (StatusCode::FOUND, [(header::LOCATION, format!("{here}/timetable.pdf"))]).into_response(),
         // A SearXNG server of the person's own.
         "/search" if asked_for.contains("format=json") && no_json => StatusCode::FORBIDDEN.into_response(),
         "/search" if asked_for.contains("format=json") => (
@@ -179,7 +199,12 @@ pub(crate) struct World {
 
 /// Only the last rung: the two sources that have an interface for programs.
 fn the_two() -> Which {
-    Which { exa: false, duckduckgo: false, ..Which::default() }
+    Which { exa: false, duckduckgo: false, ..ladder() }
+}
+
+/// Every source but the engines' own pages (N24): for the tests of the rungs below them.
+fn ladder() -> Which {
+    Which { engines: false, ..Which::default() }
 }
 
 impl World {
@@ -215,6 +240,9 @@ pub(crate) async fn world() -> World {
             exa: format!("{base}/mcp"),
             duckduckgo: base.clone(),
             duckduckgo_lite: base.clone(),
+            bing_page: format!("{base}/bing"),
+            yahoo_page: format!("{base}/yahoo"),
+            brave_page: format!("{base}/bravepage"),
             brave: format!("{base}/brave"),
             exa_api: format!("{base}/exa"),
             tavily: format!("{base}/tavily"),
@@ -228,65 +256,91 @@ pub(crate) async fn world() -> World {
 static GO_ON: AtomicBool = AtomicBool::new(false);
 
 #[tokio::test]
-async fn under_a_browsers_name_a_page_and_duckduckgos_form_say_what_chrome_says_and_the_rest_stays_demidos() {
+async fn under_a_browsers_name_a_page_and_duckduckgos_form_are_asked_as_safari_asks_and_the_rest_stays_demidos() {
     let w = world().await;
     let db = Arc::new(crate::db::Db::memory().unwrap());
     let settings = Arc::new(crate::settings::Settings::load(db.clone(), Arc::new(crate::events::EventLog::new(db))).unwrap());
-    // The version of Demido's browser, from the note of the copy it keeps.
-    let home = crate::testing::TempDir::new("demido-web-named");
-    let note = crate::browser::copy::note_of(&home);
-    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
-    std::fs::write(&note, r#"{"version":"159.0.8200.12","path":"/nowhere","size":1,"checked":"","from":"","kept_at":0}"#).unwrap();
     let door = w.base.trim_start_matches("http://").to_string();
-    let named = |kept: &str| Web::with(Some(w.kept_in.join(kept)), w.web.sources.clone(), vec![door.clone()]).with_settings(settings.clone(), note.clone());
+    let named = |kept: &str| Web::with(Some(w.kept_in.join(kept)), w.web.sources.clone(), vec![door.clone()]).with_settings(settings.clone());
     let web = named("a");
     assert_eq!(settings.value::<String>("web.name").unwrap(), "browser", "a browser's name by default (N22)");
 
+    // Safari's own name and headers (N24), with the person's languages; nothing that says who the person is.
     web.read(&w.at("/article"), "herons", false, &GO_ON).await.unwrap();
     let page = w.seen.lock().unwrap().by_path["/article"].clone();
-    assert_eq!(
-        page["user-agent"],
-        format!(
-            "Mozilla/5.0 ({}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
-            if cfg!(windows) {
-                "Windows NT 10.0; Win64; x64"
-            } else if cfg!(target_os = "macos") {
-                "Macintosh; Intel Mac OS X 10_15_7"
-            } else {
-                "X11; Linux x86_64"
-            }
-        )
-    );
-    assert!(page["sec-ch-ua"].contains("\"Chromium\";v=\"159\"") && page["sec-ch-ua"].contains("\"Google Chrome\";v=\"159\""), "{page:?}");
-    assert_eq!((page["sec-ch-ua-mobile"].as_str(), page["sec-fetch-site"].as_str(), page["sec-fetch-mode"].as_str(), page["upgrade-insecure-requests"].as_str()), ("?0", "none", "navigate", "1"));
-    assert!(page["accept"].starts_with("text/html,application/xhtml+xml") && page.contains_key("accept-language"), "{page:?}");
+    assert!(page["user-agent"].contains("Version/26") && page["user-agent"].contains("Safari/") && !page["user-agent"].contains("Chrome"), "{page:?}");
+    assert!(page["user-agent"].contains("Macintosh"), "{page:?}");
+    assert!(!page.contains_key("sec-ch-ua"), "Safari sends no client hints: {page:?}");
+    assert_eq!(page["accept-language"], crate::browser::accept_language());
+    assert!(page["accept"].starts_with("text/html,application/xhtml+xml"), "{page:?}");
     for never in ["cookie", "authorization", "referer"] {
         assert!(!page.contains_key(never), "{never} is not sent: {page:?}");
     }
     // The site's rules for programs are still read, under Demido's name.
     assert!(w.seen.lock().unwrap().by_path["/robots.txt"]["user-agent"].starts_with("DemidoStudio/"));
 
-    // DuckDuckGo's form is a page's form: sent as Chrome sends one. Wikipedia's interface is for programs: Demido's name.
-    web.search("grey heron", "", &Which { exa: false, ..Which::default() }, &GO_ON).await.unwrap();
+    // DuckDuckGo's form is a page's form: sent as Safari sends one. Wikipedia's interface is for programs: Demido's name.
+    web.search("grey heron", "", &Which { exa: false, engines: false, ..Which::default() }, &GO_ON).await.unwrap();
     let (form, sent) = {
         let seen = w.seen.lock().unwrap();
         (seen.by_path["/html/"].clone(), seen.by_path["POST /html/"].clone())
     };
-    assert!(form["user-agent"].contains("Chrome/159.0.0.0") && sent["user-agent"].contains("Chrome/159.0.0.0"));
-    assert_eq!((sent["sec-fetch-site"].as_str(), sent["origin"].as_str()), ("same-origin", w.base.as_str()));
+    assert!(form["user-agent"].contains("Safari/") && sent["user-agent"].contains("Safari/"));
+    assert_eq!(sent["origin"].as_str(), w.base.as_str());
     web.search("grey heron", "", &the_two(), &GO_ON).await.unwrap();
     assert!(w.seen.lock().unwrap().by_path["/w/api.php"]["user-agent"].starts_with("DemidoStudio/"));
 
-    // Demido's own name when the person chooses it; without the browser, the version this was written with.
+    // The engines' own pages too (N24).
+    web.search("grey heron counts", "", &Which { exa: false, duckduckgo: false, wikipedia: false, mwmbl: false, ..Which::default() }, &GO_ON).await.unwrap();
+    for path in ["/bing/search", "/yahoo/search", "/bravepage/search"] {
+        assert!(w.seen.lock().unwrap().by_path[path]["user-agent"].contains("Safari/"), "{path}");
+    }
+
+    // Demido's own name when the person chooses it.
     settings.set("web.name", serde_json::json!("demido")).unwrap();
     let web = named("b");
     web.read(&w.at("/article"), "herons", false, &GO_ON).await.unwrap();
     let page = w.seen.lock().unwrap().by_path["/article"].clone();
-    assert!(page["user-agent"].starts_with("DemidoStudio/") && !page.contains_key("sec-ch-ua") && !page.contains_key("accept-language"), "{page:?}");
-    settings.set("web.name", serde_json::json!("browser")).unwrap();
-    std::fs::remove_file(&note).unwrap();
-    named("c").read(&w.at("/article"), "herons", false, &GO_ON).await.unwrap();
-    assert!(w.seen.lock().unwrap().by_path["/article"]["user-agent"].contains(&format!("Chrome/{}", CHROME_WHEN_NOTHING_SAYS)));
+    assert!(page["user-agent"].starts_with("DemidoStudio/") && !page.contains_key("accept-language"), "{page:?}");
+}
+
+/// N24: Bing's, Yahoo's and Brave's own pages asked at once and merged; Brave's link followed only for what it alone found.
+#[tokio::test]
+async fn the_engines_pages_are_asked_at_once_merged_and_braves_own_link_followed_only_when_needed() {
+    let w = world().await;
+    let which = Which { exa: false, duckduckgo: false, wikipedia: false, mwmbl: false, ..Which::default() };
+    let found = w.web.search("grey heron counts", "", &which, &GO_ON).await.unwrap();
+    assert_eq!(found.engine, "Bing, Yahoo and Brave");
+    let got: Vec<(&str, Vec<&str>)> = found.hits.iter().map(|h| (h.address.trim_start_matches(&w.base), h.from.iter().map(String::as_str).collect())).collect();
+    assert_eq!(got[0], ("/article", vec!["Bing", "Yahoo", "Brave"]), "found by all three, first: {got:?}");
+    assert!(got.iter().any(|(a, from)| *a == "/timetable.pdf" && *from == ["Brave"]), "Brave's own, through its link: {got:?}");
+    assert!(got.iter().any(|(a, from)| *a == "/shop" && *from == ["Bing"]), "{got:?}");
+    assert_eq!(w.asked("/bravepage/go/v1/only-brave"), 1, "the link of what Brave alone found was followed");
+    assert_eq!(w.asked("/bravepage/go/v1/known"), 0, "what the others found too is known by its site and path");
+    assert!(found.first.as_deref().is_some_and(|f| f.contains("grey herons")), "the first page is read too: {:?}", found.first);
+    // With every source on, they answer before Exa (the rung after the person's own SearXNG).
+    let all = w.web.search("grey heron", "", &Which::default(), &GO_ON).await.unwrap();
+    assert_eq!(all.engine, "Bing, Yahoo and Brave");
+    // Kept for an hour, like any search.
+    let again = w.web.search("grey heron counts", "", &which, &GO_ON).await.unwrap();
+    assert!(again.kept);
+    assert_eq!(w.asked("/bing/search"), 2, "once for each of the two searches");
+}
+
+/// N24: a page that answers with a check its scripts run is handed to Demido's browser, not called a refusal.
+#[tokio::test]
+async fn a_page_that_answers_with_a_check_its_scripts_run_is_for_demidos_browser() {
+    let w = world().await;
+    let read = w.web.read(&w.at("/checked"), "herons", false, &GO_ON).await.unwrap();
+    assert!(read.needs_scripts, "{read:?}");
+    assert!(read.gave.contains("a check that its own scripts run"), "{}", read.gave);
+    // Not kept: asked again, the site is asked again.
+    w.web.read(&w.at("/checked"), "herons", false, &GO_ON).await.unwrap();
+    assert_eq!(w.asked("/checked"), 2);
+    // A refusal without such a check is still a refusal.
+    assert!(!a_script_check(403, "text/html", b"<html><body>Forbidden</body></html>"));
+    assert!(!a_script_check(403, "text/html", b"<html><head><title>Just a moment...</title></head></html>"), "no script, no check");
+    assert!(a_script_check(200, "text/html", b"<html><script src=x></script><div id=\"anubis_version\">1</div></html>"));
 }
 
 #[tokio::test]
@@ -414,7 +468,7 @@ async fn reading_stops_when_the_person_stops_the_answer() {
 async fn a_search_climbs_a_ladder_and_the_first_source_that_answers_ends_it() {
     let w = world().await;
     // With everything turned on and no server of the person's own, Exa is the first rung.
-    let found = w.web.search("how wide are a grey heron's wings", "", &Which::default(), &GO_ON).await.unwrap();
+    let found = w.web.search("how wide are a grey heron's wings", "", &ladder(), &GO_ON).await.unwrap();
     assert_eq!((found.engine.as_str(), found.hits.len()), ("Exa", 2), "{found:?}");
     assert_eq!((found.hits[0].address.clone(), found.hits[0].date.as_deref()), (w.at("/article"), Some("2026-11-18")));
     assert!(found.hits[0].about.contains("155–195 cm (61–77 in) wingspan"), "Exa answers with passages of the pages: {}", found.hits[0].about);
@@ -439,7 +493,7 @@ async fn a_search_climbs_a_ladder_and_the_first_source_that_answers_ends_it() {
 
     // Exa says its free searches are used up: the search goes on to DuckDuckGo, and says why.
     w.seen.lock().unwrap().exa_used_up = true;
-    let found = w.web.search("how long do grey herons live", "", &Which::default(), &GO_ON).await.unwrap();
+    let found = w.web.search("how long do grey herons live", "", &ladder(), &GO_ON).await.unwrap();
     assert_eq!((found.engine.as_str(), found.hits.len()), ("DuckDuckGo", 2), "{found:?}");
     assert_eq!(found.hits[0].address, w.at("/article"));
     assert!(found.notes.len() == 1 && found.notes[0].starts_with("Exa says its free searches are used up for now (429)"), "{:?}", found.notes);
@@ -455,7 +509,7 @@ async fn a_search_climbs_a_ladder_and_the_first_source_that_answers_ends_it() {
     assert!(last["user-agent"].starts_with("DemidoStudio/"), "under Demido's own name");
 
     // While Exa is left alone it is not asked, and the form's page is not loaded a second time.
-    w.web.search("grey heron nest", "", &Which::default(), &GO_ON).await.unwrap();
+    w.web.search("grey heron nest", "", &ladder(), &GO_ON).await.unwrap();
     assert_eq!((w.asked("POST /mcp"), w.asked("/html/"), w.asked("POST /html/")), (2, 1, 2));
 }
 
@@ -463,7 +517,7 @@ async fn a_search_climbs_a_ladder_and_the_first_source_that_answers_ends_it() {
 async fn a_source_that_asks_for_a_person_is_left_alone_and_the_search_goes_on() {
     let w = world().await;
     w.seen.lock().unwrap().wants_a_person = true;
-    let which = Which { exa: false, ..Which::default() };
+    let which = Which { exa: false, ..ladder() };
     let found = w.web.search("grey heron", "", &which, &GO_ON).await.unwrap();
     assert_eq!(found.engine, "Wikipedia and Mwmbl", "{found:?}");
     assert!(
@@ -487,11 +541,11 @@ async fn nothing_found_is_believed_only_when_no_later_source_finds_anything() {
     let w = world().await;
     w.seen.lock().unwrap().nothing = true;
     // DuckDuckGo finds nothing; the two after it do.
-    let found = w.web.search("grey heron", "", &Which { exa: false, ..Which::default() }, &GO_ON).await.unwrap();
+    let found = w.web.search("grey heron", "", &Which { exa: false, ..ladder() }, &GO_ON).await.unwrap();
     assert_eq!(found.engine, "Wikipedia and Mwmbl");
     assert_eq!(found.notes, ["DuckDuckGo found nothing.", "DuckDuckGo Lite found nothing."]);
     // With nobody after it, nothing is the answer, and it is an answer: not an error.
-    let found = w.web.search("grey heron", "", &Which { exa: false, wikipedia: false, mwmbl: false, ..Which::default() }, &GO_ON).await.unwrap();
+    let found = w.web.search("grey heron", "", &Which { exa: false, wikipedia: false, mwmbl: false, ..ladder() }, &GO_ON).await.unwrap();
     assert!(found.hits.is_empty() && found.engine == "DuckDuckGo" && found.told().starts_with("Nothing was found for \"grey heron\"."), "{found:?}");
 
     // Nobody would answer at all: that is said, with why, so that it is not taken for "nothing was found".
@@ -500,14 +554,14 @@ async fn nothing_found_is_believed_only_when_no_later_source_finds_anything() {
         let mut seen = w.seen.lock().unwrap();
         (seen.exa_used_up, seen.wants_a_person) = (true, true);
     }
-    let said = w.web.search("grey heron", "", &Which { wikipedia: false, mwmbl: false, ..Which::default() }, &GO_ON).await.unwrap_err();
+    let said = w.web.search("grey heron", "", &Which { wikipedia: false, mwmbl: false, ..ladder() }, &GO_ON).await.unwrap_err();
     assert!(said.starts_with("No search service would answer. Exa says its free searches are used up") && said.contains("DuckDuckGo asked for proof"), "{said}");
 }
 
 #[tokio::test]
 async fn the_persons_own_searxng_server_is_asked_first() {
     let w = world().await;
-    let which = Which { searxng: Some(format!(" {}/ ", w.base)), ..Which::default() };
+    let which = Which { searxng: Some(format!(" {}/ ", w.base)), ..ladder() };
     let found = w.web.search("grey heron", "", &which, &GO_ON).await.unwrap();
     assert_eq!((found.engine.as_str(), found.hits[0].about.as_str(), found.hits[0].date.as_deref()), ("Your SearXNG", "From your own server.", Some("2026-11-18")));
     assert_eq!((w.asked("/search"), w.asked("POST /mcp")), (1, 0));
@@ -516,7 +570,7 @@ async fn the_persons_own_searxng_server_is_asked_first() {
     let found = w.web.search("herons", "", &which, &GO_ON).await.unwrap();
     assert_eq!((found.engine.as_str(), found.hits[0].about.as_str()), ("Your SearXNG", "From your own server's page."));
     // An address that is none is said to be none, and the search goes on.
-    let found = w.web.search("heron", "", &Which { searxng: Some("not an address at all".into()), ..Which::default() }, &GO_ON).await.unwrap();
+    let found = w.web.search("heron", "", &Which { searxng: Some("not an address at all".into()), ..ladder() }, &GO_ON).await.unwrap();
     assert_eq!((found.engine.as_str(), found.notes.as_slice()), ("Exa", ["Your SearXNG its address in the settings is not a web address.".to_string()].as_slice()));
 }
 
@@ -605,7 +659,7 @@ fn keyed(service: Keyed, key: &str) -> WithKey {
 #[tokio::test]
 async fn a_service_with_the_persons_key_is_asked_first_and_says_what_it_cost() {
     let w = world().await;
-    let which = Which { keyed: vec![keyed(Keyed::Brave, "brave-key-1234"), keyed(Keyed::Tavily, "tvly-9012")], ..Which::default() };
+    let which = Which { keyed: vec![keyed(Keyed::Brave, "brave-key-1234"), keyed(Keyed::Tavily, "tvly-9012")], ..ladder() };
     let found = w.web.search("grey heron count", "", &which, &GO_ON).await.unwrap();
     assert_eq!(found.engine, "Brave Search (your key)", "{found:?}");
     assert_eq!(found.hits.len(), 1, "an address on a private network is not a result: {found:?}");
@@ -631,7 +685,7 @@ async fn a_service_with_the_persons_key_is_asked_first_and_says_what_it_cost() {
 async fn a_refused_key_is_said_and_left_alone_and_the_next_service_answers() {
     let w = world().await;
     // A wrong Brave key: Tavily, the next with a key, answers; Brave is named, and not asked again for a while.
-    let which = Which { keyed: vec![keyed(Keyed::Brave, "a-wrong-key"), keyed(Keyed::Tavily, "tvly-9012")], ..Which::default() };
+    let which = Which { keyed: vec![keyed(Keyed::Brave, "a-wrong-key"), keyed(Keyed::Tavily, "tvly-9012")], ..ladder() };
     let found = w.web.search("grey heron", "", &which, &GO_ON).await.unwrap();
     assert_eq!(found.engine, "Tavily (your key)");
     assert_eq!(found.notes, ["Brave Search (your key) refused the key (401). Check it on the Providers screen. Demido leaves Brave Search alone for a quarter of an hour."]);
@@ -645,13 +699,13 @@ async fn a_refused_key_is_said_and_left_alone_and_the_next_service_answers() {
     assert_eq!((w.asked("/brave/res/v1/llm/context"), w.asked("POST /tavily/search")), (1, 1));
     // A new key is tried at once.
     w.web.fresh_key(Keyed::Brave);
-    let found = w.web.search("herons", "", &Which { keyed: vec![keyed(Keyed::Brave, "brave-key-1234")], ..Which::default() }, &GO_ON).await.unwrap();
+    let found = w.web.search("herons", "", &Which { keyed: vec![keyed(Keyed::Brave, "brave-key-1234")], ..ladder() }, &GO_ON).await.unwrap();
     assert_eq!(found.engine, "Brave Search (your key)");
 
     // Credits used up: said, and the free rungs answer.
     let w = world().await;
     w.seen.lock().unwrap().keyed_says = Some(402);
-    let found = w.web.search("grey heron", "", &Which { keyed: vec![keyed(Keyed::Exa, "exa-key-5678")], ..Which::default() }, &GO_ON).await.unwrap();
+    let found = w.web.search("grey heron", "", &Which { keyed: vec![keyed(Keyed::Exa, "exa-key-5678")], ..ladder() }, &GO_ON).await.unwrap();
     assert_eq!(found.engine, "Exa", "the free service: {found:?}");
     assert_eq!(found.notes, ["Exa (your key) says the key's credits or limit are used up for now (402). Demido leaves Exa alone for a quarter of an hour."]);
     assert!(found.paid.is_none());
@@ -660,7 +714,7 @@ async fn a_refused_key_is_said_and_left_alone_and_the_next_service_answers() {
 #[tokio::test]
 async fn exa_with_a_key_says_its_own_cost_and_exa_is_never_kept() {
     let w = world().await;
-    let which = Which { keyed: vec![keyed(Keyed::Exa, "exa-key-5678")], ..Which::default() };
+    let which = Which { keyed: vec![keyed(Keyed::Exa, "exa-key-5678")], ..ladder() };
     let found = w.web.search("grey heron", "", &which, &GO_ON).await.unwrap();
     assert_eq!(found.engine, "Exa (your key)");
     assert_eq!(found.paid, Some(Paid { service: Keyed::Exa, usd: 0.004, exact: true }));
@@ -669,9 +723,9 @@ async fn exa_with_a_key_says_its_own_cost_and_exa_is_never_kept() {
     assert_eq!(posted, serde_json::json!({ "query": "grey heron", "type": "lite", "numResults": 5, "contents": { "highlights": true } }));
     assert_eq!(w.seen.lock().unwrap().posted_with["x-api-key"], "exa-key-5678");
     // Exa's terms forbid copying what it gives but a browser's own cache: without a key too, nothing is kept.
-    let free = w.web.search("grey heron wings", "", &Which::default(), &GO_ON).await.unwrap();
+    let free = w.web.search("grey heron wings", "", &ladder(), &GO_ON).await.unwrap();
     assert_eq!(free.engine, "Exa");
-    let again = w.web.search("grey heron wings", "", &Which::default(), &GO_ON).await.unwrap();
+    let again = w.web.search("grey heron wings", "", &ladder(), &GO_ON).await.unwrap();
     assert!(!again.kept);
     assert_eq!(w.asked("POST /mcp"), 2);
     // A key never shows in what is printed for a person.

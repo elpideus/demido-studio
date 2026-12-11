@@ -132,6 +132,12 @@ pulldown-cmark = { version = "0.13", default-features = false }
 serde-saphyr = "3"
 # rustls with the system's own list of trusted certificates. No OpenSSL.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "json", "multipart", "system-proxy", "gzip", "brotli"] }
+# Pages made for people, and search engines' own result pages, asked for as Safari asks for them: its TLS and HTTP/2
+# handshake and its headers (DECISIONS N24, the owner's direction of 2026-12-11). wreq 0.16.5 and wreq-util 0.2.1
+# (Apache-2.0) on BoringSSL (Apache-2.0, built from source by btls-sys, MIT); on Windows BoringSSL is built without
+# assembly unless NASM is there.
+wreq = { version = "0.16.5", features = ["gzip", "brotli", "deflate", "zstd", "cookies", "stream"] }
+wreq-util = "0.2.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

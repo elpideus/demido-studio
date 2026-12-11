@@ -61,7 +61,9 @@ async fn a_model_searches_and_then_reads_a_page_the_search_found_without_asking(
     let answer = turn(&w, &session.id, "How many herons were counted on the lagoon this spring?").await;
     assert_eq!((answer.state.as_str(), answer.content.as_str()), ("done", "412 grey herons were counted."));
     assert_eq!(answer.steps.iter().map(|s| (s.tool.as_str(), s.state.as_str())).collect::<Vec<_>>(), [("search_web", "done"), ("read_page", "done")]);
-    assert!(answer.steps[0].result.contains(&format!("1. Grey heron (Wikipedia)\n   {}", net.at("/article"))), "{}", answer.steps[0].result);
+    // From the engines' own pages first, by default (N24).
+    assert!(answer.steps[0].result.contains("from Bing, Yahoo and Brave"), "{}", answer.steps[0].result);
+    assert!(answer.steps[0].result.contains(&format!("1. Grey heron counts\n   {}", net.at("/article"))), "{}", answer.steps[0].result);
     assert!(answer.steps[1].result.contains("four hundred and twelve grey herons"));
     assert!(!kinds(&w.events).contains(&"permission.asked".to_string()), "a search, and a page the search gave: neither asks at Balanced");
 
@@ -72,7 +74,7 @@ async fn a_model_searches_and_then_reads_a_page_the_search_found_without_asking(
             && last.ends_with("The person asked: \"How many herons were counted on the lagoon this spring?\" Answer that from what was found. If it is not there, say that it was not found."),
         "{last}"
     );
-    assert_eq!((net.asked("/api/v2/search/"), net.asked("/article")), (1, 1));
+    assert_eq!((net.asked("/bing/search"), net.asked("/api/v2/search/"), net.asked("/article")), (1, 0, 1), "the ladder stopped at the engines");
     close(w, net).await;
 }
 

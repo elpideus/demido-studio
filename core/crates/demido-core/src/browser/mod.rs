@@ -54,6 +54,10 @@ const LOOK: &str = include_str!("look.js");
 const IDLE: Duration = Duration::from_secs(10 * 60);
 /// How long a page may take to load before it is read as it is.
 const LOADING_TAKES_AT_MOST: Duration = Duration::from_secs(20);
+/// How long a check a page's own scripts run first (Cloudflare's "Just a moment", Anubis's) is waited for (N24).
+const A_CHECK_TAKES_AT_MOST: Duration = Duration::from_secs(15);
+/// Whether the page is such a check now, read in the page as it is.
+const ON_A_CHECK: &str = "(() => { const t = (document.title || '').toLowerCase(); return t.startsWith('just a moment') || !!document.querySelector('#anubis_version, #sec-if-cpt-container, script[src*=\"/cdn-cgi/challenge-platform/\"]'); })()";
 /// The pictures kept for each session.
 const PICTURES_KEPT: usize = 50;
 /// How long a model's script may run before it is given up on.
@@ -271,22 +275,6 @@ impl Ordinary {
         out
     }
 
-    /// The brands as Chrome sends them in `Sec-CH-UA`: `"Not.A/Brand";v="24", "Chromium";v="158", …`.
-    pub(crate) fn brands_header(&self) -> String {
-        self.brands.iter().map(|(b, v)| format!("\"{b}\";v=\"{v}\"")).collect::<Vec<_>>().join(", ")
-    }
-
-    /// The system as Chrome sends it in `Sec-CH-UA-Platform`: `"Linux"`.
-    pub(crate) fn platform_header(&self) -> String {
-        format!("\"{}\"", self.platform)
-    }
-
-    /// The languages as Chrome sends them in `Accept-Language`: the first as it is, each next one a tenth less
-    /// wanted (`it-IT,it;q=0.9`).
-    pub(crate) fn accept_language(&self) -> String {
-        self.languages.split(',').enumerate().map(|(i, l)| if i == 0 { l.to_string() } else { format!("{l};q={:.1}", (10usize.saturating_sub(i)).max(1) as f64 / 10.0) }).collect::<Vec<_>>().join(",")
-    }
-
     /// What `Emulation.setUserAgentOverride` is given for a page.
     pub(crate) fn override_params(&self) -> Value {
         let list = |l: &[(String, String)]| l.iter().map(|(b, v)| json!({ "brand": b, "version": v })).collect::<Vec<_>>();
@@ -311,6 +299,17 @@ impl Ordinary {
             },
         })
     }
+}
+
+/// The person's languages as a browser sends them in `Accept-Language` (`it-IT,it;q=0.9`): for a page Demido reads
+/// as Safari does (N24).
+pub(crate) fn accept_language() -> String {
+    accept_language_of(&languages())
+}
+
+/// Languages as `Accept-Language` gives them: the first as it is, each next one a tenth less wanted.
+fn accept_language_of(languages: &str) -> String {
+    languages.split(',').enumerate().map(|(i, l)| if i == 0 { l.to_string() } else { format!("{l};q={:.1}", (10usize.saturating_sub(i)).max(1) as f64 / 10.0) }).collect::<Vec<_>>().join(",")
 }
 
 /// The person's languages, as their system names them (`LC_ALL`, `LC_MESSAGES`, `LANG`), for the
@@ -742,8 +741,30 @@ impl Browser {
         let _ = std::fs::write(file, Value::Object(kept).to_string());
     }
 
-    /// Waits until the page has loaded and its scripts had a moment, or until it has taken long enough.
+    /// Waits until the page has loaded and its scripts had a moment, or until it has taken long enough. A check its own
+    /// scripts run first (N24) is waited for too: one that lets a browser through goes on to the page by itself, as it
+    /// would for the person. Nothing in it is answered or pressed; a puzzle for a person stays as it is.
     async fn settle(cdp: &cdp::Cdp, page: &str, stop: &AtomicBool) -> Result<(), String> {
+        Self::loaded(cdp, page, stop).await?;
+        let started = Instant::now();
+        let mut waited = false;
+        while started.elapsed() < A_CHECK_TAKES_AT_MOST {
+            stopped(stop)?;
+            let on = cdp.call("Runtime.evaluate", json!({ "expression": ON_A_CHECK, "returnByValue": true }), Some(page)).await;
+            if on.ok().and_then(|v| v.pointer("/result/value").and_then(Value::as_bool)) != Some(true) {
+                break;
+            }
+            waited = true;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if waited {
+            Self::loaded(cdp, page, stop).await?;
+        }
+        Ok(())
+    }
+
+    /// Waits until the page has loaded and its scripts had a moment, or until it has taken long enough.
+    async fn loaded(cdp: &cdp::Cdp, page: &str, stop: &AtomicBool) -> Result<(), String> {
         let started = Instant::now();
         tokio::time::sleep(Duration::from_millis(300)).await;
         while started.elapsed() < LOADING_TAKES_AT_MOST {

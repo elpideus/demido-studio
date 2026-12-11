@@ -128,6 +128,23 @@ impl Resolve for PublicOnly {
     }
 }
 
+/// The same, for the client that asks as Safari does (N24): a name is looked up into public numbers only.
+pub struct PublicOnlyForSafari;
+
+impl wreq::dns::Resolve for PublicOnlyForSafari {
+    fn resolve(&self, name: wreq::dns::Name) -> wreq::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let public: Vec<SocketAddr> = found.iter().copied().filter(|a| is_public(a.ip())).collect();
+            if public.is_empty() {
+                return Err(format!("{host} {NOT_PUBLIC}").into());
+            }
+            Ok(Box::new(public.into_iter()) as wreq::dns::Addrs)
+        })
+    }
+}
+
 /// An address in the form two writings of it are compared in: without `http` or `https`, without a leading
 /// `www.`, without what follows a `#`, and without a last `/`. What follows the `?` is kept: that is where
 /// text can ride out.

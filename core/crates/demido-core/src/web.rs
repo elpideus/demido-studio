@@ -9,10 +9,11 @@
 //! What it does for every request:
 //!
 //! - says who it is: `DemidoStudio/<version>` with the project's address; or, for a page and for the search pages
-//!   made for people (DuckDuckGo's), when the person chose that (`web.name`, DECISIONS N22), what an ordinary Chrome
-//!   of Demido's browser's version says and sends with a page it is told to open: its name, its client hints, the
-//!   person's languages. Interfaces made for programs (Wikipedia's, Mwmbl's, Exa's, the services with a key) and
-//!   every `robots.txt` are always asked under Demido's name;
+//!   made for people (DuckDuckGo's, and Bing's, Yahoo's and Brave's), when the person chose a browser's name
+//!   (`web.name`, DECISIONS N22), as Safari asks for a page (N24): Safari's own TLS and HTTP/2 handshake and its
+//!   headers, with the person's languages, on a client of its own (`wreq`, on BoringSSL). Interfaces made for
+//!   programs (Wikipedia's, Mwmbl's, Exa's, the services with a key), every `robots.txt`, and an address on this
+//!   computer or its network are always asked under Demido's name;
 //! - goes only to the public internet (`guard`), checked again at every redirect;
 //! - follows the site's `robots.txt` (`robots`);
 //! - asks a site one thing at a time, with a pause between;
@@ -27,6 +28,7 @@
 //!
 //! Not built: pages that only show their text after running scripts (that needs the browser).
 
+mod engines;
 pub mod guard;
 pub mod page;
 pub mod pdf;
@@ -47,6 +49,19 @@ pub use search::{Found, Hit, Keyed, Paid, Which, WithKey};
 
 /// Said of a page that shows almost nothing until its scripts have run.
 const NEEDS_SCRIPTS: &str = "This page shows almost nothing until its scripts have run, and Demido's browser was not used for it.";
+/// Said of a page that answered with a check its own scripts run first (N24).
+const SCRIPT_CHECK: &str = "The site answered with a check that its own scripts run before the page (as Cloudflare's \"Just a moment\" does).";
+
+/// Whether a site answered with a check its own scripts run before the page: Cloudflare's "Just a moment", Anubis's,
+/// Akamai's (N24). Demido's browser runs them as any browser does, so the page is read there; a puzzle for a person is
+/// not this, and is never solved.
+fn a_script_check(status: u16, kind: &str, body: &[u8]) -> bool {
+    if !kind.contains("html") || !matches!(status, 200 | 202 | 403 | 429 | 503) {
+        return false;
+    }
+    let start = String::from_utf8_lossy(&body[..body.len().min(200_000)]).to_lowercase();
+    start.contains("<script") && ["<title>just a moment", "/cdn-cgi/challenge-platform/", "id=\"anubis_version\"", "sec-if-cpt-container"].iter().any(|mark| start.contains(mark))
+}
 
 /// How many characters of a page a model is given. About 1,300 tokens: a small model has few to spare.
 pub const MOST_OF_A_PAGE: usize = 5_000;
@@ -65,13 +80,11 @@ const ROBOTS_ARE_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 const KEPT_AT_MOST: u64 = 200_000_000;
 /// The pause between two requests to one site.
 const BETWEEN_TWO: Duration = Duration::from_millis(500);
-/// The version of Chrome a browser's name is made from when Demido's browser is not downloaded and Chrome for Testing's
-/// list cannot be had: the stable version on 2026-12-11.
-const CHROME_WHEN_NOTHING_SAYS: &str = "158.0.0.0";
-/// Chrome for Testing's list is asked for the stable version once a day.
-const CHROME_IS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
-/// What an ordinary Chrome accepts for a page it is told to open.
-const ACCEPT_AS_CHROME: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
+/// The browser a page made for people is asked for as (N24): Safari 26.1 on macOS, as measured on 2026-12-11 (research
+/// note 60). Under its handshake Bing, Yahoo and Brave answered with results; under Chrome's, Brave refused.
+fn as_safari() -> wreq_util::Emulation {
+    wreq_util::Emulation::builder().profile(wreq_util::Profile::Safari26_1).platform(wreq_util::Platform::MacOS).build()
+}
 
 /// Who Demido says it is, to every site.
 pub fn name() -> String {
@@ -89,6 +102,10 @@ pub struct Sources {
     /// DuckDuckGo's page for browsers without scripts, and its lighter one.
     pub duckduckgo: String,
     pub duckduckgo_lite: String,
+    /// The search engines' own result pages (N24): Bing's, Yahoo's and Brave's.
+    pub bing_page: String,
+    pub yahoo_page: String,
+    pub brave_page: String,
     /// The services asked with the person's key (DECISIONS N17).
     pub brave: String,
     pub exa_api: String,
@@ -106,6 +123,9 @@ impl Default for Sources {
             exa: "https://mcp.exa.ai/mcp".into(),
             duckduckgo: "https://html.duckduckgo.com".into(),
             duckduckgo_lite: "https://lite.duckduckgo.com".into(),
+            bing_page: "https://www.bing.com".into(),
+            yahoo_page: "https://search.yahoo.com".into(),
+            brave_page: "https://search.brave.com".into(),
             brave: "https://api.search.brave.com".into(),
             exa_api: "https://api.exa.ai".into(),
             tavily: "https://api.tavily.com".into(),
@@ -225,12 +245,33 @@ pub struct Web {
     puts: AtomicUsize,
     /// The person's settings, for the name a page is read under (`web.name`). Without them, Demido's.
     settings: Option<Arc<crate::settings::Settings>>,
-    /// The note of the copy of the browser Demido keeps, whose version a browser's name is made from.
-    browser_note: Option<PathBuf>,
+    /// Asks as Safari does (N24): only the public internet, checked at every redirect, as `strict`; no cookie kept.
+    safari: wreq::Client,
 }
 
 fn authority(url: &Url) -> String {
     format!("{}:{}", url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0))
+}
+
+/// Why a request on the Safari client failed, in words a model can pass on.
+fn why_as_safari(error: &wreq::Error) -> String {
+    let mut source: Option<&dyn std::error::Error> = Some(error);
+    while let Some(e) = source {
+        let said = e.to_string();
+        if said.contains(guard::NOT_PUBLIC) || said.contains("redirect") && said.contains("not followed") {
+            return said;
+        }
+        source = e.source();
+    }
+    if error.is_timeout() {
+        "the site did not answer in time".into()
+    } else if error.is_connect() {
+        "the site could not be reached".into()
+    } else if error.is_redirect() {
+        "the site sent the request round in circles".into()
+    } else {
+        "the page could not be read".into()
+    }
 }
 
 /// Why a request failed, in words a model can pass on.
@@ -317,6 +358,30 @@ impl Web {
         // A name is looked up into public numbers only. The stand-in of a test is on this computer, so a
         // test's client looks names up as usual; every other check stays.
         let public_only = |client: reqwest::ClientBuilder| if stand_ins.is_empty() { client.dns_resolver(Arc::new(guard::PublicOnly)) } else { client };
+        // The Safari client holds to the same rules at every redirect.
+        let checking_as_safari = |checked: Arc<Vec<String>>| {
+            wreq::redirect::Policy::custom(move |attempt| {
+                if attempt.previous.len() > 5 {
+                    return attempt.error("a redirect was not followed: the site sent the request on more than five times");
+                }
+                let Ok(next) = Url::parse(&attempt.uri.to_string()) else {
+                    return attempt.error("a redirect was not followed: it led to an address that is not read");
+                };
+                if !matches!(next.scheme(), "http" | "https") || !next.username().is_empty() || next.password().is_some() {
+                    return attempt.error("a redirect was not followed: it led to an address that is not read");
+                }
+                if guard::is_local(&next) && !checked.contains(&authority(&next)) {
+                    let said = format!("a redirect was not followed: it led to {}, which {}", next.host_str().unwrap_or_default(), guard::NOT_PUBLIC);
+                    return attempt.error(said);
+                }
+                if !checked.is_empty() && !checked.contains(&authority(&next)) {
+                    return attempt.error("a redirect was not followed: a test does not reach the internet");
+                }
+                attempt.follow()
+            })
+        };
+        let safari = wreq::Client::builder().emulation(as_safari()).connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25)).redirect(checking_as_safari(checked.clone()));
+        let safari = if stand_ins.is_empty() { safari.dns_resolver(Arc::new(guard::PublicOnlyForSafari)) } else { safari };
         let strict = public_only(builder().redirect(checking(checked.clone())));
         let strict_v4 = public_only(builder().redirect(checking(checked)).local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)));
         let open = builder().redirect(reqwest::redirect::Policy::limited(5));
@@ -332,50 +397,21 @@ impl Web {
             pdf: pdf::Reader::Here,
             puts: AtomicUsize::new(0),
             settings: None,
-            browser_note: None,
+            safari: safari.build().expect("a client can be made"),
         };
         web.sweep();
         web
     }
 
-    /// With the person's settings, for the name pages are read under (DECISIONS N22), and the note of the browser Demido
-    /// keeps, whose version a browser's name is made from.
-    pub fn with_settings(mut self, settings: Arc<crate::settings::Settings>, browser_note: PathBuf) -> Self {
+    /// With the person's settings, for the name pages are read under (DECISIONS N22, N24).
+    pub fn with_settings(mut self, settings: Arc<crate::settings::Settings>) -> Self {
         self.settings = Some(settings);
-        self.browser_note = Some(browser_note);
         self
     }
 
     /// Whether a page is read under a browser's name: the person's choice (`web.name`).
     fn as_a_browser(&self) -> bool {
         self.settings.as_ref().is_some_and(|s| s.value::<String>("web.name").is_ok_and(|v| v == "browser"))
-    }
-
-    /// What an ordinary Chrome says of itself on this system (Z18), for the version of Demido's browser when it is
-    /// downloaded, else the stable version Chrome for Testing lists (asked once a day, under Demido's name), else the
-    /// one this was written with.
-    async fn ordinary(&self) -> crate::browser::Ordinary {
-        let kept = self.browser_note.as_ref().and_then(|note| std::fs::read(note).ok()).and_then(|bytes| serde_json::from_slice::<crate::browser::copy::Kept>(&bytes).ok());
-        if let Some(kept) = kept {
-            return crate::browser::Ordinary::of(&kept.version);
-        }
-        let listed = match self.kept::<String>("chrome", crate::browser::copy::LIST) {
-            Some((age, version)) if age < CHROME_IS_FRESH => Some(version),
-            // A test does not reach the internet.
-            _ if !self.stand_ins.is_empty() => None,
-            _ => {
-                let version = async {
-                    let list: serde_json::Value = self.strict.get(crate::browser::copy::LIST).send().await.ok()?.json().await.ok()?;
-                    list.pointer("/channels/Stable/version").and_then(|v| v.as_str()).map(str::to_string)
-                }
-                .await;
-                if let Some(version) = &version {
-                    self.keep("chrome", crate::browser::copy::LIST, version);
-                }
-                version
-            }
-        };
-        crate::browser::Ordinary::of(listed.as_deref().unwrap_or(CHROME_WHEN_NOTHING_SAYS))
     }
 
     /// Forgets that a service with a key refused, so that a new key is tried at once.
@@ -468,14 +504,87 @@ impl Web {
         self.send_as(ask, false, stop).await
     }
 
-    /// One request, and what came back. `as_a_browser`: with what an ordinary Chrome sends with a page it is told to
-    /// open, or with a form sent from a page (N22): its name, its client hints, the person's languages. Never a key.
+    /// One request on the Safari client (N24), and what came back: a page made for people, a form sent from one, or a
+    /// search engine's result page. `jar`: cookies for this one search only (Yahoo sets one on a redirect before its
+    /// results, as it does for a browser), dropped after; else none is sent or kept. `follow`: whether a redirect is
+    /// followed, or its address handed back (Brave's links to its results).
+    async fn send_as_safari(&self, ask: Ask<'_>, jar: Option<Arc<wreq::cookie::Jar>>, follow: bool, stop: &AtomicBool) -> Result<Got, String> {
+        use futures_util::StreamExt;
+        let url = ask.url;
+        if !self.stand_ins.is_empty() && !self.stand_ins.contains(&authority(url)) {
+            return Err("a test does not reach the internet".into());
+        }
+        self.turn_for(url, ask.gap).await;
+        let mut request = match ask.sent {
+            None => self.safari.get(url.as_str()),
+            Some(Sent::Json(body)) => self.safari.post(url.as_str()).header("content-type", "application/json").body(body),
+            Some(Sent::Form { fields, from }) => {
+                let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+                self.safari.post(url.as_str()).header("content-type", "application/x-www-form-urlencoded").header("referer", from).header("origin", url.origin().ascii_serialization()).body(body)
+            }
+        };
+        request = request.header("accept-language", crate::browser::accept_language());
+        if let Some(jar) = jar {
+            request = request.cookie_provider(jar);
+        }
+        if !follow {
+            request = request.redirect(wreq::redirect::Policy::none());
+        }
+        if let Some((etag, changed)) = ask.if_changed {
+            if let Some(etag) = etag {
+                request = request.header("if-none-match", etag.as_str());
+            }
+            if let Some(changed) = changed {
+                request = request.header("if-modified-since", changed.as_str());
+            }
+        }
+        let stopped = async {
+            while !stop.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let read = async {
+            let response = request.send().await.map_err(|e| why_as_safari(&e))?;
+            let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let address = Url::parse(&response.uri().to_string()).map_err(|_| "the page's address could not be read".to_string())?;
+            let (status, kind, etag, changed) = (response.status().as_u16(), header("content-type").unwrap_or_default().to_ascii_lowercase(), header("etag"), header("last-modified"));
+            // Where a redirect that was not followed leads: kept as the address it gave.
+            let address = match (follow, header("location")) {
+                (false, Some(location)) if (300..400).contains(&status) => address.join(&location).unwrap_or(address),
+                _ => address,
+            };
+            let most = if kind.starts_with("application/pdf") { MOST_PDF_BYTES } else { MOST_BYTES };
+            let (mut body, mut cut) = (Vec::new(), false);
+            let mut stream = response.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| why_as_safari(&e))?;
+                let room = most - body.len();
+                if chunk.len() > room {
+                    body.extend_from_slice(&chunk[..room]);
+                    cut = true;
+                    break;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(Got { status, address, kind, etag, changed, body, cut })
+        };
+        tokio::select! {
+            got = read => got,
+            _ = stopped => Err("it was stopped".into()),
+        }
+    }
+
+    /// One request, and what came back. `as_a_browser`: as Safari asks for a page it is told to open, or sends a form
+    /// from a page (N24): on the Safari client, with the person's languages. Never with a key, and never to this
+    /// computer or its network (`Through::Open`), which are asked under Demido's name.
     async fn send_as(&self, ask: Ask<'_>, as_a_browser: bool, stop: &AtomicBool) -> Result<Got, String> {
         let url = ask.url;
-        let chrome = if as_a_browser && ask.key.is_none() { Some(self.ordinary().await) } else { None };
         // A test stays with its stand-in, whatever address turns up in what it reads.
         if ask.through != Through::Open && !self.stand_ins.is_empty() && !self.stand_ins.contains(&authority(url)) {
             return Err("a test does not reach the internet".into());
+        }
+        if as_a_browser && ask.key.is_none() && ask.through == Through::Strict {
+            return self.send_as_safari(ask, None, true, stop).await;
         }
         self.turn_for(url, ask.gap).await;
         let client = match ask.through {
@@ -483,7 +592,6 @@ impl Web {
             Through::Open => &self.open,
             Through::StrictV4 => &self.strict_v4,
         };
-        let from_a_page = matches!(ask.sent, Some(Sent::Form { .. }));
         let mut request = match ask.sent {
             None => client.get(url.clone()),
             Some(Sent::Json(body)) => client.post(url.clone()).header("content-type", "application/json").body(body),
@@ -492,24 +600,7 @@ impl Web {
                 client.post(url.clone()).header("content-type", "application/x-www-form-urlencoded").header("referer", from).body(body)
             }
         };
-        request = match &chrome {
-            None => request.header("accept", ask.accept),
-            Some(chrome) => {
-                // The request's own name takes the place of the client's (Demido's).
-                let request = request
-                    .header("user-agent", &chrome.agent)
-                    .header("accept", ACCEPT_AS_CHROME)
-                    .header("accept-language", chrome.accept_language())
-                    .header("sec-ch-ua", chrome.brands_header())
-                    .header("sec-ch-ua-mobile", "?0")
-                    .header("sec-ch-ua-platform", chrome.platform_header())
-                    .header("upgrade-insecure-requests", "1")
-                    .header("sec-fetch-mode", "navigate")
-                    .header("sec-fetch-user", "?1")
-                    .header("sec-fetch-dest", "document");
-                if from_a_page { request.header("sec-fetch-site", "same-origin").header("origin", url.origin().ascii_serialization()) } else { request.header("sec-fetch-site", "none") }
-            }
-        };
+        request = request.header("accept", ask.accept);
         if let Some((name, value)) = ask.key {
             let mut value = reqwest::header::HeaderValue::from_str(&value).map_err(|_| "the key has characters a request cannot carry".to_string())?;
             value.set_sensitive(true);
@@ -706,6 +797,20 @@ impl Web {
             // Unchanged: what was kept is as good as new.
             self.keep("page", &key, &page);
             return Ok((page, true));
+        }
+        // A check its scripts run first: for Demido's browser, which runs them (N24). Not kept: the page is what counts.
+        if a_script_check(got.status, &got.kind, &got.body) {
+            let page = KeptPage {
+                address: got.address.to_string(),
+                title: String::new(),
+                text: String::new(),
+                etag: None,
+                changed: None,
+                notes: vec![SCRIPT_CHECK.into(), NEEDS_SCRIPTS.into()],
+                product: Vec::new(),
+                offers: Vec::new(),
+            };
+            return Ok((page, false));
         }
         if !(200..300).contains(&got.status) {
             return Err(match got.status {

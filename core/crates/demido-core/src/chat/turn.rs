@@ -1020,6 +1020,7 @@ impl Chat {
                         let which = web::Which {
                             searxng: self.settings.value::<String>("web.searxng").ok().filter(|address| !address.trim().is_empty()),
                             exa: on("web.exa"),
+                            engines: on("web.engines"),
                             duckduckgo: on("web.duckduckgo"),
                             wikipedia: on("web.wikipedia"),
                             mwmbl: on("web.mwmbl"),
@@ -1049,6 +1050,15 @@ impl Chat {
                             // A page with almost no text until its scripts ran is read in Demido's browser, when it
                             // is there and turned on (Z9). Only the public internet: the browser goes nowhere else.
                             Ok(read) if read.needs_scripts && self.browsing() && !may_be_local => match self.browser().expect("browsing means there is one").read(&read.address, request, stop).await {
+                                // A check that did not let the browser through (N24): said plainly, so that the model
+                                // does not take the check for the page.
+                                Ok(seen) if seen.title.to_lowercase().starts_with("just a moment") => Ok(tools::Done {
+                                    gave: tools::clean(&format!(
+                                        "Page: {}\nAddress: {}\n\n(Demido's note: the site answered with a check that its own scripts run before the page, and it did not let Demido's browser through. The page itself was not read: nothing on it is known.)",
+                                        seen.title, seen.address
+                                    )),
+                                    changed: None,
+                                }),
                                 Ok(seen) => Ok(tools::Done {
                                     gave: tools::clean(&format!("{}\n\n(Demido's note: this page shows its text only after its scripts run, so it was read in Demido's browser.)", seen.gave)),
                                     changed: None,
