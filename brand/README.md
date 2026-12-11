@@ -49,7 +49,7 @@ Draft 0.1, for the owner's review. The rules and parts every Demido screen is bu
 ## Status
 
 Proposals awaiting the owner's decision are marked on the kit page and listed in its last section, "For your
-review". Not yet checked on Windows or macOS. Final lockup files (outlined letters) wait for the typeface decision.
+review". Not yet checked on Windows or macOS. The lockups are files with outlined letters (`logo/demido-lockup*.svg`, drawn by `kit/tools/lockups.py`: `pip install uharfbuzz fonttools brotli`, then `python3 brand/kit/tools/lockups.py`).
 
 ## Licences
 

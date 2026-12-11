@@ -96,43 +96,12 @@
   gap: var(--d-space-32);
 }
 .kit-logo__lockup {
-  --_cap: 1.5rem;
-  display: flex;
-  align-items: center;
-  gap: calc(var(--_cap) * 1.7 * 0.45);
+  color: var(--d-color-text-primary);
+  line-height: 0;
 }
-.kit-logo__lockup-mark {
-  flex: none;
-  width: calc(var(--_cap) * 1.7);
-  height: calc(var(--_cap) * 1.7);
-}
-.kit-logo__lockup-mark svg {
-  width: 100%;
-  height: 100%;
-}
-.kit-logo__lockup-word {
-  font-size: calc(var(--_cap) / 0.72);
-  font-weight: var(--d-font-weight-semibold);
-  letter-spacing: -0.02em;
-  line-height: 1;
-  white-space: nowrap;
-}
-.kit-logo__lockup-word span {
-  color: var(--d-color-text-secondary);
-  font-weight: var(--d-font-weight-regular);
-}
-.kit-logo__lockup--sm {
-  --_cap: 0.6875rem;
-}
-.kit-logo__lockup--stack {
-  --_cap: 1rem;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--d-space-12);
-}
-.kit-logo__lockup--stack .kit-logo__lockup-mark {
-  width: 3.5rem;
-  height: 3.5rem;
+/* The files are one colour (currentColor); here "Studio" wears the secondary text, as the white and black files do. */
+.kit-logo__lockup .studio {
+  fill: var(--d-color-text-secondary);
 }
 
 /* icons and tray */
