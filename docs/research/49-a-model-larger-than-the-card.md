@@ -111,8 +111,11 @@ linked read only, three loads one after the other, words written on three reques
 | second | 3,840 MiB | 8,964 MiB, 2,944 free | 2,022 MiB overstated | 45 to 52 |
 | third | 5,888 MiB | 11,013 MiB | nothing more | 48 to 56 |
 
-The first load on a fresh home ran without a cache: what the model takes run that way was not known yet when its
-settings were written, and the runtime's measure as it loaded did not give a cache either. That load is where the model
-is learned, and every load after has one. Worth a look on its own (a first load with a cache), not done here.
+The first load on a fresh home ran without a cache. Watched from its start (six models in the folder, nothing
+loaded), the runtime lists every model as `unmeasured`, then measures them one after another, a few tenths of a second
+each: Qwen4's turn came 2.1 s after it first answered, and a file it could not read ended `failed`. Demido waited
+only while a model said `measuring`, so a load that started the runtime fitted on nothing. It now waits for a model's
+turn too (DECISIONS K40). Run again on a fresh home, Qwen4 loaded first thing: **3,840 MiB of cache at once**, 47, 50
+and 44 tokens a second, and the 2,007 MiB the measure overstated learned at that first load.
 The cache grew past what the owner chose by hand (3,000) to nearly twice that, and the card still keeps its margin.
 

@@ -1111,9 +1111,10 @@ impl Engine {
         let yours = self.yours.of(id);
         // Turned to the other way, fitted, then fitted again at the context worked out for that way.
         for _ in 0..4 {
-            // Just started, the runtime is still measuring it: what is free and what it takes are known in a moment.
+            // Just started, the runtime is still measuring it, or measuring the others first: what is free and what it
+            // takes are known in a moment. A model it cannot measure ends "failed", which is not waited for.
             let started = Instant::now();
-            while seen.measuring && started.elapsed() < Duration::from_secs(30) {
+            while (seen.measuring || seen.unmeasured) && started.elapsed() < Duration::from_secs(30) {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 let Some(l) = live.as_ref() else { break };
                 match l.router.models(false).await?.into_iter().find(|x| x.id == id) {

@@ -164,6 +164,9 @@ pub(super) struct Seen {
     /// started or read its presets again: seen on the real runtime, under a second for Qwen4 35B A3B).
     pub measured: bool,
     pub measuring: bool,
+    /// Not measured yet, its turn to come: just after it starts, the runtime measures each model in turn, a few
+    /// tenths of a second each (b12977, seen 2026-12-11: Qwen4 35B A3B's turn 2.1 s after it answered).
+    pub unmeasured: bool,
 }
 
 fn seen_in(listing: &Value) -> Vec<Seen> {
@@ -193,6 +196,7 @@ fn seen_in(listing: &Value) -> Vec<Seen> {
                 expert_cache_mib: after("--moe-cache-mib"),
                 measured: m["memory"]["status"] == "measured",
                 measuring: m["memory"]["status"] == "measuring",
+                unmeasured: m["memory"]["status"] == "unmeasured",
             })
         })
         .collect()
@@ -473,7 +477,7 @@ mod tests {
               "memory": { "status": "measured", "min": { "n_ctx": 4096, "devices": [
                   { "kind": "device", "name": "CUDA0", "model": 633495552u64, "context": 469762048u64, "compute": 323829760u64, "total": 12486574080u64, "free": 11523850240u64 },
                   { "kind": "host", "name": "Host", "model": 0, "context": 0, "compute": 16793600 } ] } } },
-            { "id": "Qwen3-1.7B-Q8_0", "status": { "value": "unloaded" }, "context_length": 40960 },
+            { "id": "Qwen3-1.7B-Q8_0", "status": { "value": "unloaded" }, "context_length": 40960, "memory": { "status": "unmeasured", "min": null } },
             { "status": { "value": "loaded" } },
         ] });
         let seen = seen_in(&listing);
@@ -497,10 +501,12 @@ mod tests {
                 expert_cache_mib: None,
                 measured: true,
                 measuring: false,
+                unmeasured: false,
             }
         );
-        // Not measured yet: no numbers, and that is not an error.
+        // Not measured yet, its turn to come (as b12977 says just after it starts): no numbers, and that is not an error.
         assert_eq!((seen[1].state.as_str(), seen[1].needs_mb, seen[1].device_total_mb), ("unloaded", None, None));
+        assert!(seen[1].unmeasured && !seen[1].measuring && !seen[1].measured);
         assert!(seen_in(&json!({})).is_empty());
     }
 

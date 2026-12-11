@@ -71,7 +71,7 @@ pub(crate) struct Stand {
     /// The presets as it read them last.
     presets: StdMutex<String>,
     /// For how long after it starts or reads its presets again it is still measuring, in milliseconds, as the real
-    /// router is (0: it knows at once).
+    /// router is (0: it knows at once): the first half of it "unmeasured", its turn to come, then "measuring".
     pub(crate) measures_for_ms: AtomicUsize,
     read_at: StdMutex<Option<std::time::Instant>>,
 }
@@ -184,7 +184,10 @@ async fn models(State(stand): State<Arc<Stand>>, headers: HeaderMap, query: axum
     let host = stand.host_mb.lock().unwrap().clone();
     let kv = *stand.kv_per_token.lock().unwrap();
     // What each model is measured to take, and its command line, as its settings say.
-    let measuring = stand.read_at.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_millis(stand.measures_for_ms.load(Ordering::Relaxed) as u64));
+    let since = stand.read_at.lock().unwrap().map(|at| at.elapsed());
+    let window = Duration::from_millis(stand.measures_for_ms.load(Ordering::Relaxed) as u64);
+    let measuring = since.is_some_and(|s| s < window);
+    let turn_to_come = since.is_some_and(|s| s < window / 2);
     let mut data = Vec::new();
     let mut on_card = Vec::new();
     for entry in std::fs::read_dir(&stand.models_dir).unwrap().filter_map(|e| e.ok()) {
@@ -211,7 +214,11 @@ async fn models(State(stand): State<Arc<Stand>>, headers: HeaderMap, query: axum
             if experts && let Some(h) = host.get(&id) {
                 devices.push(json!({ "kind": "host", "name": "Host", "model": h * MIB, "context": 0, "compute": 0 }));
             }
-            m["memory"] = if measuring && state == "unloaded" { json!({ "status": "measuring", "min": null }) } else { json!({ "status": "measured", "min": { "n_ctx": 8192, "devices": devices } }) };
+            m["memory"] = if measuring && state == "unloaded" {
+                json!({ "status": if turn_to_come { "unmeasured" } else { "measuring" }, "min": null })
+            } else {
+                json!({ "status": "measured", "min": { "n_ctx": 8192, "devices": devices } })
+            };
         }
         data.push(m);
     }
