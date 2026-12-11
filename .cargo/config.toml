@@ -1,0 +1,10 @@
+# Windows: the C runtime linked statically (/MT) into every program here, for all their C and C++ alike.
+# sherpa-onnx ships its Windows library built only that way, and BoringSSL (wreq, DECISIONS N24) has C++ parts: built
+# against the other runtime, the linker refuses the mix (LNK2038, seen in CI on 2026-12-11). Statically linked, the
+# programs also need no Visual C++ runtime installed; Tauri's own `static_vcruntime` recommends the same flag. Here, at
+# the root, because cargo reads this file from the folder it is run in, and the checks run it from the root.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
