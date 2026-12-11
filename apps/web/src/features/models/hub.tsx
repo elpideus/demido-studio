@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { SearchX, AudioLines, Boxes, Brain, Download as DownloadIcon, ExternalLink, Eye, Heart, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { hubModel, readToken, removeToken, saveToken, searchHub, startDownload, stopDownload, useDownloads, type HubDetail as Detail, type HubModel, type HubQuant, type Machine, type Search, type TokenFacts } from '@/data/hub'
-import { Button, Dialog, Facts, Glyph, Icon, NotBuilt, Page, Segmented, Signal, cx, Brief, Empty, Skeleton } from '@/ui'
+import { Button, Dialog, Facts, Glyph, Icon, NotBuilt, Page, Segmented, Signal, cx, Brief, Empty, Skeleton, Tip } from '@/ui'
 import { Prose } from '@/ui/prose'
 import { size } from './local'
 
@@ -71,6 +71,7 @@ export function HubList({ search, open, onOpen }: { search: Search; open: string
                 <span className="d-row__sub">{m.author}{billions(m.params) ? ` · ${billions(m.params)}` : ''} · {many(m.downloads)} downloads</span>
               </span>
               <span className="d-row__meta">
+                {m.measured && m.measured.of > 0 && <Tip label={`Measured on this computer: ${m.measured.model} used tools right in ${m.measured.right} of ${m.measured.of} requests of Demido's trial.`}><span className="d-badge">{m.measured.right} of {m.measured.of} here</span></Tip>}
                 {m.gated ? <span className="d-badge d-badge--outline">Sign-in</span> : m.fits ? <span className={cx('d-badge', m.fits !== 'fits' && 'd-badge--outline')}>{FIT_SAID[m.fits]}</span> : null}
               </span>
             </button>

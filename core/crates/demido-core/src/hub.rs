@@ -194,6 +194,37 @@ pub struct HubModel {
     /// It is made to make pictures, films or speech, which the runtime does not do.
     #[serde(default)]
     pub makes_other_things: bool,
+    /// What Demido measured of it on this computer (IDEAS 120): a file of it downloaded here and tried on its use of
+    /// tools. The best, where several were.
+    #[serde(default)]
+    pub measured: Option<Measured>,
+}
+
+/// What Demido measured of each model listed (IDEAS 120): from the files of it downloaded here (`repos`, local id to
+/// repository) and tried (`score`, right of how many). With `first`, those measured come before the rest, the best
+/// first, the rest in the order they came.
+pub fn measure(models: &mut [HubModel], repos: &std::collections::HashMap<String, String>, score: impl Fn(&str) -> Option<(u32, u32)>, first: bool) {
+    let rate = |m: &Measured| f64::from(m.right) / f64::from(m.of.max(1));
+    for m in models.iter_mut() {
+        m.measured = repos
+            .iter()
+            .filter(|(_, repo)| repo.eq_ignore_ascii_case(&m.id))
+            .filter_map(|(local, _)| score(local).map(|(right, of)| Measured { model: local.clone(), right, of }))
+            .filter(|x| x.of > 0)
+            .max_by(|a, b| rate(a).total_cmp(&rate(b)));
+    }
+    if first {
+        models.sort_by(|a, b| b.measured.as_ref().map_or(-1.0, rate).total_cmp(&a.measured.as_ref().map_or(-1.0, rate)));
+    }
+}
+
+/// A model tried on this computer: how many of its trial's requests it used tools right in (L30).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Measured {
+    /// The model on this computer it was measured as.
+    pub model: String,
+    pub right: u32,
+    pub of: u32,
 }
 
 /// One file of a repository.
@@ -377,6 +408,8 @@ fn model_from(item: &Value, machine: &Machine) -> Option<HubModel> {
         does,
         fits: usual_size.map(|size| fits(needs_mb(size, params, machine.context), machine).to_string()),
         makes_other_things: item.get("pipeline_tag").and_then(Value::as_str).is_some_and(|p| NOT_FOR_THIS_RUNTIME.contains(&p)),
+        // Filled by the core from what it measured here.
+        measured: None,
         usual_size,
         id,
     })

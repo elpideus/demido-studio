@@ -12,6 +12,8 @@ export interface HubModel {
   id: string; author: string; downloads: number; likes: number; trending: number; updated: string | null; params: number | null
   architecture: string | null; context_length: number | null; licence: string | null; gated: boolean; takes: string[]; does: string[]
   usual_size: number | null; fits: 'fits' | 'slow' | 'no' | null
+  /** What Demido measured of it on this computer (IDEAS 120): a file of it downloaded here, tried on its use of tools. */
+  measured?: { model: string; right: number; of: number } | null
 }
 export interface HubFile { path: string; size: number; sha256: string | null }
 export interface HubQuant { name: string; files: HubFile[]; size: number; needs_mb: number; fits: 'fits' | 'slow' | 'no'; recommended: boolean; on_disk: boolean; local_id: string }
@@ -19,7 +21,7 @@ export interface HubDetail { model: HubModel; revision: string; quants: HubQuant
 export interface HubPage { models: HubModel[]; next: string | null; machine: Machine }
 export interface Download { id: string; repo: string; quant: string; local_id: string; files: string[]; total: number; done: number; state: 'waiting' | 'downloading' | 'done' | 'failed' | 'stopped'; problem: string | null; started_at: number }
 
-export interface Search { q: string; sort: 'trending' | 'downloads' | 'likes' | 'updated'; takes: string[]; does: string[]; fits: boolean }
+export interface Search { q: string; sort: 'measured' | 'trending' | 'downloads' | 'likes' | 'updated'; takes: string[]; does: string[]; fits: boolean }
 
 export function searchHub(s: Search, cursor?: string | null): Promise<HubPage> {
   const p = new URLSearchParams({ q: s.q.trim(), sort: s.sort })

@@ -199,7 +199,8 @@ function ModelsPage() {
   const mineForReal = real && view === 'mine'
   // Discover and All, for real: Hugging Face, searched through the core.
   const [openHub, setOpenHub] = useState<string | null>(null)
-  const [hubSort, setHubSort] = useState<HubSearch['sort']>('downloads')
+  // What Demido measured here first (IDEAS 120); popularity a way to sort among others.
+  const [hubSort, setHubSort] = useState<HubSearch['sort']>('measured')
   const hubSearch: HubSearch = {
     q,
     sort: view === 'discover' && !q.trim() ? 'trending' : hubSort,
@@ -265,7 +266,7 @@ function ModelsPage() {
               {view === 'discover' && !q.trim() ? <p className="d-list__label">Rising this week, on Hugging Face</p> : (
                 <div className="models__sort">
                   <span className="d-type-caption d-text-tertiary">On Hugging Face</span>
-                  <Select label="Sort by" value={hubSort} onChange={setHubSort} options={[{ value: 'downloads', label: 'Most downloaded' }, { value: 'trending', label: 'Rising fastest' }, { value: 'likes', label: 'Most liked' }, { value: 'updated', label: 'Updated lately' }]} />
+                  <Select label="Sort by" value={hubSort} onChange={setHubSort} options={[{ value: 'measured', label: 'Measured here first' }, { value: 'downloads', label: 'Most downloaded' }, { value: 'trending', label: 'Rising fastest' }, { value: 'likes', label: 'Most liked' }, { value: 'updated', label: 'Updated lately' }]} />
                 </div>
               )}
               <HubList search={hubSearch} open={openHub} onOpen={setOpenHub} />

@@ -1379,7 +1379,15 @@ pub struct HubQuery {
 async fn hub_search(State(app): State<App>, Query(q): Query<HubQuery>) -> Result<Json<crate::hub::HubPage>> {
     let list = |s: &Option<String>| s.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
     let machine = app.machine().await;
-    Ok(Json(app.hub.search(q.q.as_deref().unwrap_or_default(), q.sort.as_deref().unwrap_or("trending"), &list(&q.takes), &list(&q.does), q.fits.unwrap_or(false), q.cursor.as_deref(), machine).await?))
+    let sort = q.sort.as_deref().unwrap_or("trending");
+    // Measured here first (IDEAS 120): Hugging Face's most downloaded, with what Demido measured put before the rest.
+    let measured_first = sort == "measured";
+    let mut page = app
+        .hub
+        .search(q.q.as_deref().unwrap_or_default(), if measured_first { "downloads" } else { sort }, &list(&q.takes), &list(&q.does), q.fits.unwrap_or(false), q.cursor.as_deref(), machine)
+        .await?;
+    crate::hub::measure(&mut page.models, &app.engine.repos(), |local| app.engine.tried(local).map(|t| t.score()), measured_first);
+    Ok(Json(page))
 }
 
 /// A model's page: its files by quantization, what each would need on this computer, which is
@@ -4952,6 +4960,28 @@ pub async fn serve(opts: Options) -> Result<()> {
     core.bots.start_all();
     core.linked.start_all();
     core.linked.run_schedules();
+    // A model downloaded is tried on its use of tools at once (IDEAS 120, DECISIONS H11): what Demido measured on this
+    // computer is what it recommends models by. Giving way as soon as anyone asks it anything, as after a first answer.
+    let trying = {
+        let (chat, settings, mut news) = (app.chat.clone(), app.settings.clone(), app.events.listen());
+        tokio::spawn(async move {
+            loop {
+                match news.recv().await {
+                    Ok(e) if e.kind == "model.downloaded" => {
+                        let on = |id: &str| settings.value::<bool>(id).unwrap_or(true);
+                        if let Some(model) = e.subject.as_deref()
+                            && on("models.tryTools")
+                            && on("tools.use")
+                        {
+                            chat.start_trial(model, true);
+                        }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        })
+    };
     // The vaults watched, and what changes in them followed (DECISIONS I9, I10); a vault kept in step is stepped
     // once now, for what changed while Demido was not running.
     if let Err(e) = core.vaults.watch_all() {
@@ -4974,6 +5004,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         tracing::info!("Stopping.");
         caretaker.abort();
         schedules_kept.abort();
+        trying.abort();
         following.abort();
         browser.end().await; // the browser ends with its pages and their cookies
         bots.end();

@@ -357,6 +357,13 @@ impl Engine {
     }
 
     /// How a model on this computer uses tools, as a trial of it found (L30). `None`: not tried, or not here.
+    /// The repository each model on this computer was downloaded from, as the downloader wrote it down beside them:
+    /// local id to `owner/name`.
+    pub fn repos(&self) -> HashMap<String, String> {
+        let sources: Value = std::fs::read(self.models_dir.join(".sources.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        sources.as_object().into_iter().flatten().filter_map(|(id, s)| s["repo"].as_str().map(|r| (id.clone(), r.to_string()))).collect()
+    }
+
     pub fn tried(&self, id: &str) -> Option<known::Tried> {
         let m = self.on_disk_named(id).ok()?;
         self.known.about(id, self.identity(&m)).and_then(|f| f.tried)

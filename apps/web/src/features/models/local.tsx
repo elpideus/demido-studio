@@ -3,7 +3,7 @@ import { Box, Power, PowerOff, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { deleteLocal, loadLocal, readModelSettings, setContext, setSetup, resetModelSettings, saveModelSettings, stopTrying, tryModel, unloadLocal, unloadsIn, useLocal, type Chosen, type LocalModel, type ModelSettings, type Sampling, type Tried, type Way } from '@/data/local-models'
 import { toast } from '@/data/store'
-import { Button, Dialog, Facts, Glyph, Page, Segmented, Select, Signal, ContextMenu, Icon, Empty, Skeleton } from '@/ui'
+import { Button, Dialog, Facts, Glyph, Page, Segmented, Select, Signal, ContextMenu, Icon, Empty, Skeleton, Tip } from '@/ui'
 
 const MB = 1024 * 1024
 export const size = (bytes: number) => (bytes >= 1024 * MB ? `${(bytes / 1024 / MB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`)
@@ -30,14 +30,24 @@ export function stateOf(m: LocalModel, waiting?: 'loading' | 'unloading'): { gly
   return m.state === 'loaded' ? { glyph: 'model-loaded', words: 'Loaded', live: true } : { glyph: 'model-unloaded', words: 'Not loaded', live: false }
 }
 
+/** How a model did at its trial of tools (L30), in the words chosen for it: what Demido recommends models by (IDEAS 120). */
+function measuredOf(m: LocalModel): { right: number; of: number; rate: number } | null {
+  if (!m.tried) return null
+  const [a, b] = [m.tried.asks[m.tried.ask] ?? [0, 0], m.tried.asks_next[m.tried.ask_next] ?? [0, 0]]
+  const [right, of] = [a[0] + b[0], a[1] + b[1]]
+  return of > 0 ? { right, of, rate: right / of } : null
+}
+
 export function LocalList({ open, onOpen }: { open: string | null; onOpen: (id: string) => void }) {
   const list = useLocal((s) => s.list)
   const waiting = useLocal((s) => s.waiting)
   if (!list) return <Skeleton rows={3} lead />
   if (!list.models.length) return <Empty icon={Box} title="No model here yet" text="Download one from Discover, or put a GGUF file in the models folder." />
+  // What Demido measured first (IDEAS 120): the best at its trial of tools, then those not tried yet, as they come.
+  const ordered = [...list.models].sort((a, b) => (measuredOf(b)?.rate ?? -1) - (measuredOf(a)?.rate ?? -1))
   return (
     <ul className="d-list">
-      {list.models.map((m) => {
+      {ordered.map((m) => {
         const s = stateOf(m, waiting[m.id])
         return (
           <li key={m.id}>
@@ -52,6 +62,7 @@ export function LocalList({ open, onOpen }: { open: string | null; onOpen: (id: 
             <button type="button" className="d-row" aria-current={m.id === open ? 'true' : undefined} onClick={() => onOpen(m.id)}>
               <span className="d-row__lead"><Glyph name={s.glyph} tone={s.live ? 'live' : undefined} busy={s.glyph === 'model-loading'} label={s.words} /></span>
               <span className="d-row__text"><span className="d-row__title">{m.id}</span><span className="d-row__sub">{size(m.size)} · {s.words.toLowerCase()}{m.needs_mb !== null ? ` · needs ${gb(m.needs_mb)}` : ''}</span></span>
+              {measuredOf(m) && <span className="d-row__meta"><Tip label={`Measured here: it used tools right in ${measuredOf(m)!.right} of ${measuredOf(m)!.of} requests of Demido's trial.`}><span className="d-badge">{measuredOf(m)!.right} of {measuredOf(m)!.of}</span></Tip></span>}
             </button>
             </ContextMenu>
           </li>
@@ -188,7 +199,7 @@ function ToolsPart({ m, canLoad }: { m: LocalModel; canLoad: boolean }) {
     ? `Trying it now: ${trying.of > 1 ? `${trying.done} of ${trying.of} short decisions` : 'starting'}. A minute or two; it stops if you ask it anything.`
     : t
       ? `Tried on ${new Date(t.tried_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}, in ${Math.max(1, Math.round(t.took_ms / 1000))} s. It is asked in the words it did best in.`
-      : 'Not tried yet. Demido tries it on 26 short requests (a clock and a calculator; nothing is searched or sent), to ask it in the words it uses tools best in. It also happens by itself after its first answer.'
+      : 'Not tried yet. Demido tries it on 26 short requests (a clock and a calculator; nothing is searched or sent), to ask it in the words it uses tools best in. It also happens by itself once it is downloaded, or after its first answer.'
   return (
     <div className="d-card"><div className="d-card__body app-stack">
       <div className="app-row">

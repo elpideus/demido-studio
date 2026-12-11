@@ -409,3 +409,25 @@ async fn the_maker_of_a_model_put_in_the_folder_by_hand_is_found_by_its_files_na
     assert_eq!(found.repo, None);
     assert!(found.looked_at > 0 && found.by.contains("\"tiny\""), "{}", found.by);
 }
+
+/// What Demido measured here first (IDEAS 120): a listed model with a file of it downloaded and tried carries its
+/// score, the best of several; with the measured order, those come first, best first, and the rest as they came.
+#[test]
+fn what_demido_measured_here_comes_first_and_the_rest_keep_their_order() {
+    let listed = |id: &str| HubModel { id: id.into(), ..HubModel::default() };
+    let mut models = vec![listed("a/Popular-GGUF"), listed("b/Tried-GGUF"), listed("c/Untried-GGUF"), listed("d/Best-GGUF")];
+    let repos: std::collections::HashMap<String, String> =
+        [("Tried-Q4.gguf", "b/Tried-GGUF"), ("Tried-Q8.gguf", "b/tried-gguf"), ("Best.gguf", "d/Best-GGUF"), ("Untried.gguf", "c/Untried-GGUF")].map(|(l, r)| (l.to_string(), r.to_string())).into();
+    let scores = |local: &str| match local {
+        "Tried-Q4.gguf" => Some((5, 8)),
+        "Tried-Q8.gguf" => Some((6, 8)),
+        "Best.gguf" => Some((8, 8)),
+        _ => None,
+    };
+    measure(&mut models, &repos, scores, false);
+    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a/Popular-GGUF", "b/Tried-GGUF", "c/Untried-GGUF", "d/Best-GGUF"], "no order of its own");
+    assert_eq!(models[1].measured, Some(Measured { model: "Tried-Q8.gguf".into(), right: 6, of: 8 }), "the best of its files");
+    assert_eq!((models[0].measured.clone(), models[2].measured.clone()), (None, None));
+    measure(&mut models, &repos, scores, true);
+    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["d/Best-GGUF", "b/Tried-GGUF", "a/Popular-GGUF", "c/Untried-GGUF"]);
+}

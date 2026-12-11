@@ -232,9 +232,9 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         def(
             "models.tryTools",
             "Try each model's use of tools",
-            "After a model on this computer first answers, Demido tries it on short requests, to ask it in the words it uses tools best in.",
+            "When a model is downloaded, or first answers, Demido tries it on short requests, to ask it in the words it uses tools best in.",
             Some(
-                "Default on. A minute or two on the graphics card, once for each model, with a clock and a calculator (nothing is searched or sent). It stops as soon as you ask the model anything, and goes on another time. A model can be tried again on its page under Models.",
+                "Default on. A minute or two on the graphics card, once for each model, with a clock and a calculator (nothing is searched or sent). It stops as soon as you ask the model anything, and goes on another time. A model can be tried again on its page under Models. What it scores is what Models sorts by first, here and among Hugging Face's (\"Measured here first\").",
             ),
             Kind::Switch,
             json!(true),

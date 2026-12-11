@@ -43,6 +43,15 @@ pub struct Chooses {
     pub tried_at: i64,
 }
 
+impl Tried {
+    /// How it did in the words chosen for it, both questions together (IDEAS 120, H11): right, of how many. What Demido
+    /// recommends models by, measured on this computer.
+    pub fn score(&self) -> (u32, u32) {
+        let (a, b) = (self.asks.get(&self.ask).copied().unwrap_or((0, 0)), self.asks_next.get(&self.ask_next).copied().unwrap_or((0, 0)));
+        (a.0 + b.0, a.1 + b.1)
+    }
+}
+
 impl Chooses {
     /// Whether it may choose: right at least 16 times in 18, with the roster moved too.
     pub fn passed(&self) -> bool {
