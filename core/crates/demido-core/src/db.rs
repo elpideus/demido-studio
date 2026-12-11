@@ -535,6 +535,11 @@ const MIGRATIONS: &[&str] = &[
     // 34: a message the person pinned (DECISIONS L32), given to the model word for word however short the
     // conversation is made.
     "ALTER TABLE messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
+    // 35: a limit for each provider, for the month (DECISIONS U47), besides the one for all of them together.
+    "CREATE TABLE provider_limits (
+        provider TEXT PRIMARY KEY,
+        usd      REAL NOT NULL
+     ) STRICT;",
 ];
 
 pub struct Db {

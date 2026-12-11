@@ -267,7 +267,7 @@ function Asking({ request }: { request: PermissionRequest }) {
   return (
     <section className="d-permission" data-risk={request.reach === 'runs' || request.once_only ? 'high' : request.reach === 'changes' ? 'medium' : 'low'} aria-label={request.what}>
       <header className="d-permission__head">
-        <span className="d-permission__risk">{request.reach === 'runs' ? 'Runs a program' : request.reach === 'changes' ? 'Changes a file' : request.reach === 'looks' ? 'Changes how Demido looks' : request.reach === 'apps' ? 'An app in Demido' : request.reach === 'network' ? (request.tool === 'run_script' ? 'A script the model wrote' : request.tool === 'type_text' && request.once_only ? 'Words the model wrote' : request.once_only ? 'An address the model wrote' : 'Reads the internet') : 'Reads'}</span>
+        <span className="d-permission__risk">{request.tool === 'spend_more' ? 'Costs more than you set for one answer' : request.reach === 'runs' ? 'Runs a program' : request.reach === 'changes' ? 'Changes a file' : request.reach === 'looks' ? 'Changes how Demido looks' : request.reach === 'apps' ? 'An app in Demido' : request.reach === 'network' ? (request.tool === 'run_script' ? 'A script the model wrote' : request.tool === 'type_text' && request.once_only ? 'Words the model wrote' : request.once_only ? 'An address the model wrote' : 'Reads the internet') : 'Reads'}</span>
       </header>
       <pre className="d-permission__what"><code>{request.what}</code></pre>
       <p className="d-permission__why">{request.why}</p>

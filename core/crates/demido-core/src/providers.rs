@@ -363,6 +363,18 @@ pub struct Spending {
     /// When the prices Demido counts with were read.
     pub prices_read_on: String,
     pub by_model: Vec<Spent>,
+    /// The limits the person set for single providers and search services (U47), with what each spent this month.
+    #[serde(default)]
+    pub limits: Vec<ProviderLimit>,
+}
+
+/// One provider's own limit for the month (U47).
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct ProviderLimit {
+    /// The provider's id (`anthropic`), or a search service's (`brave`).
+    pub provider: String,
+    pub usd: f64,
+    pub spent_usd: f64,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -940,8 +952,23 @@ impl Providers {
         if let Err(why) = self.within(dearest) {
             return (Vec::new(), Some(format!("Your keys for search services were not used: {why}")));
         }
+        // And each within its own limit (U47).
+        let mut held = None;
+        let on: Vec<crate::web::Keyed> = on
+            .into_iter()
+            .filter(|k| match self.within_at(k.id(), k.price()) {
+                Ok(()) => true,
+                Err(why) => {
+                    held.get_or_insert(format!("Your key for {} was not used: {why}", k.name()));
+                    false
+                }
+            })
+            .collect();
+        if on.is_empty() {
+            return (Vec::new(), held);
+        }
         let keys = on.into_iter().filter_map(|service| self.vault.get(service.vault_name()).ok().flatten().map(|key| crate::web::WithKey { service, key })).collect();
-        (keys, None)
+        (keys, held)
     }
 
     /// Writes down what a search with the person's key cost. It counts toward the month's limit, as a model's
@@ -1296,7 +1323,84 @@ impl Providers {
             exact: by_model.iter().filter(|s| s.counted).all(|s| s.exact),
             prices_read_on: prices::READ_ON.into(),
             by_model,
+            limits: self.provider_limits()?,
         })
+    }
+
+    /// What one answer has cost so far: every request made for it, at every provider (U47).
+    pub fn spent_on(&self, message_id: &str) -> Result<f64> {
+        Ok(self.db.with(|c| c.query_row("SELECT coalesce(sum(cost_usd), 0) FROM usage WHERE message_id = ?1", [message_id], |r| r.get::<_, f64>(0)))? + 0.0)
+    }
+
+    /// The least a request to a model elsewhere costs: the words it sends, at the model's price for them. `None` for a
+    /// free model, a program, or one Demido knows no price of.
+    pub fn least_cost(&self, model: &str, body: &Value) -> Option<f64> {
+        let (def, _) = split(model)?;
+        if def.program {
+            return None;
+        }
+        let facts = self.chosen_one(model).ok().flatten()?;
+        if facts.free {
+            return None;
+        }
+        let tokens_in: u64 = body["messages"].as_array().into_iter().flatten().filter_map(|m| m["content"].as_str()).map(roughly).sum();
+        Some(facts.price_in? * tokens_in as f64 / 1_000_000.0)
+    }
+
+    /// What was counted this month at one provider or search service.
+    fn spent_at(&self, provider: &str) -> Result<f64> {
+        let (since, _) = this_month();
+        Ok(self.db.with(|c| c.query_row("SELECT coalesce(sum(cost_usd), 0) FROM usage WHERE at >= ?1 AND provider = ?2", rusqlite::params![since, provider], |r| r.get::<_, f64>(0)))? + 0.0)
+    }
+
+    /// A provider's own limit for the month (U47). `None`: only the limit for all of them together holds it.
+    pub fn provider_limit(&self, provider: &str) -> Option<f64> {
+        self.db.with(|c| c.query_row("SELECT usd FROM provider_limits WHERE provider = ?1", [provider], |r| r.get(0))).ok()
+    }
+
+    /// Every provider's own limit, with what each spent this month.
+    pub fn provider_limits(&self) -> Result<Vec<ProviderLimit>> {
+        let set: Vec<(String, f64)> = self.db.with(|c| c.prepare("SELECT provider, usd FROM provider_limits ORDER BY provider")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
+        set.into_iter().map(|(provider, usd)| Ok(ProviderLimit { spent_usd: self.spent_at(&provider)?, provider, usd })).collect()
+    }
+
+    /// Sets a provider's own limit for the month, or takes it away (`None`). A provider of models or a search service.
+    pub fn set_provider_limit(&self, provider: &str, usd: Option<f64>) -> Result<()> {
+        if Self::named(provider).is_none() {
+            return Err(Error::NotFound(format!("There is no provider called \"{provider}\".")));
+        }
+        match usd {
+            Some(usd) if !(usd.is_finite() && usd > 0.0 && usd <= 100_000.0) => Err(Error::Invalid("A limit is a number of dollars above 0.".into())),
+            Some(usd) => {
+                self.db.with(|c| c.execute("INSERT INTO provider_limits (provider, usd) VALUES (?1, ?2) ON CONFLICT (provider) DO UPDATE SET usd = excluded.usd", rusqlite::params![provider, usd]))?;
+                Ok(())
+            }
+            None => {
+                self.db.with(|c| c.execute("DELETE FROM provider_limits WHERE provider = ?1", [provider]))?;
+                Ok(())
+            }
+        }
+    }
+
+    /// A provider's or search service's name, for a person.
+    fn named(provider: &str) -> Option<&'static str> {
+        ALL.iter().find(|d| d.id == provider && !d.program).map(|d| d.name).or_else(|| crate::web::Keyed::ALL.iter().find(|k| k.id() == provider).map(|k| k.name()))
+    }
+
+    /// Says no when what was counted this month at one provider, and `at_least` more, is past its own limit (U47);
+    /// and when the month's limit for all of them says no.
+    fn within_at(&self, provider: &str, at_least: f64) -> Result<()> {
+        self.within(at_least)?;
+        let Some(limit) = self.provider_limit(provider) else { return Ok(()) };
+        let spent = self.spent_at(provider)?;
+        if spent + at_least >= limit {
+            let name = Self::named(provider).unwrap_or(provider);
+            return Err(Error::Invalid(format!(
+                "Demido has counted ${spent:.2} spent this month at {name}{}, and its own limit is ${limit:.2}. Nothing more is sent to {name} until the month ends, or until you raise its limit on the Providers screen.",
+                if at_least > 0.005 { format!(" and this request would cost at least ${at_least:.2} more") } else { String::new() }
+            )));
+        }
+        Ok(())
     }
 
     /// What the requests made for one answer cost, and whether all of it is the providers' own figure.
@@ -1416,7 +1520,7 @@ impl Providers {
         if model.free {
             return Ok(());
         }
-        self.within(model.price_in.unwrap_or(0.0) * tokens_in as f64 / 1_000_000.0)
+        self.within_at(&model.provider, model.price_in.unwrap_or(0.0) * tokens_in as f64 / 1_000_000.0)
     }
 
     /// Says no when what was counted this month, and `at_least` more, is past the limit.
@@ -1585,4 +1689,4 @@ async fn send(provider: &str, request: reqwest::RequestBuilder) -> std::result::
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

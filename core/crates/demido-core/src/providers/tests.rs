@@ -17,12 +17,12 @@ use crate::settings::Settings;
 use crate::vault::Vault;
 
 const ANTHROPIC_KEY: &str = "sk-ant-test-not-real-0001";
-const OPENROUTER_KEY: &str = "sk-or-v1-test-not-real-0002";
+pub(crate) const OPENROUTER_KEY: &str = "sk-or-v1-test-not-real-0002";
 const GEMINI_KEY: &str = "AIzaTEST-not-real-0003";
 
 /// What the stand-in saw, and how it is to answer.
 #[derive(Default)]
-struct Seen {
+pub(crate) struct Seen {
     /// Each request's path, headers and body, in order.
     asked: Vec<(String, HashMap<String, String>, Value)>,
     /// Anthropic's stand-in refuses a way of thinking, once, as Anthropic does for a model that cannot.
@@ -31,7 +31,7 @@ struct Seen {
     wrong_key: bool,
 }
 
-type Shared = Arc<Mutex<Seen>>;
+pub(crate) type Shared = Arc<Mutex<Seen>>;
 
 fn sse(events: &[Value]) -> Response {
     let body: String = events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap_or("message"))).collect();
@@ -112,7 +112,7 @@ async fn stand_in(State(seen): State<Shared>, headers: HeaderMap, request: Reque
 }
 
 /// A stand-in for every provider, on this computer. Returns its address and what it saw.
-async fn stand_ins() -> (String, Shared) {
+pub(crate) async fn stand_ins() -> (String, Shared) {
     let seen: Shared = Arc::default();
     let app = Router::new().fallback(stand_in).with_state(seen.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -600,4 +600,39 @@ fn search_keys_are_offered_while_the_limit_allows_and_each_search_is_counted() {
     let (keys, said) = p.search_keys();
     assert!(keys.is_empty());
     assert!(said.as_deref().is_some_and(|s| s.starts_with("Your keys for search services were not used: Demido has counted $1.00 spent this month")), "{said:?}");
+}
+
+/// A limit for each provider (DECISIONS U47): held at that provider beside the month's for all, kept in Spending; what
+/// an answer has cost so far; the least a request costs, for the ceiling of one answer.
+#[tokio::test]
+async fn a_providers_own_limit_holds_it_and_what_an_answer_cost_is_counted() {
+    let (base, _seen) = stand_ins().await;
+    let (p, settings, _home) = providers(&base);
+    settings.set("providers.monthlyLimit", json!("none")).unwrap();
+    p.add_account("openrouter", None, Some(OPENROUTER_KEY)).unwrap();
+    p.choose("openrouter", "google/gemini-3.5-flash", true).await.unwrap();
+    p.choose("openrouter", "meta-llama/llama-3.3-70b-instruct:free", true).await.unwrap();
+    let body = chat_body(json!([{ "role": "user", "content": "Where is Rome?" }]));
+    p.answer("openrouter/google/gemini-3.5-flash", body.clone(), &AtomicBool::new(false), &mut |_| {}, For { session: None, message: Some("m1"), account: None }).await.unwrap();
+    assert_eq!(p.spent_on("m1").unwrap(), 0.0123);
+    assert_eq!(p.spent_on("nothing").unwrap(), 0.0);
+    assert!(p.least_cost("openrouter/google/gemini-3.5-flash", &body).is_some_and(|c| c > 0.0));
+    assert_eq!(p.least_cost("openrouter/meta-llama/llama-3.3-70b-instruct:free", &body), None, "free costs nothing");
+
+    // Its own limit, reached: nothing more to it, with no limit for all of them.
+    assert!(matches!(p.set_provider_limit("nowhere", Some(1.0)), Err(Error::NotFound(_))));
+    assert!(matches!(p.set_provider_limit("claude-code", Some(1.0)), Err(Error::NotFound(_))), "a program is held by its own plan");
+    assert!(matches!(p.set_provider_limit("openrouter", Some(0.0)), Err(Error::Invalid(_))));
+    p.set_provider_limit("openrouter", Some(1.0)).unwrap();
+    p.set_provider_limit("anthropic", Some(5.0)).unwrap();
+    p.db.with(|c| c.execute("INSERT INTO usage (at, provider, model, input, cached, cache_written, output, cost_usd, exact) VALUES (?1, 'openrouter', 'x', 0, 0, 0, 0, 1.5, 1)", [now_ms()])).unwrap();
+    let stopped = p.answer("openrouter/google/gemini-3.5-flash", body.clone(), &AtomicBool::new(false), &mut |_| {}, For::default()).await.unwrap_err().to_string();
+    assert!(stopped.contains("at OpenRouter") && stopped.contains("its own limit is $1.00"), "{stopped}");
+    let limits = p.spending().unwrap().limits;
+    assert_eq!(limits.iter().map(|l| (l.provider.as_str(), l.usd)).collect::<Vec<_>>(), [("anthropic", 5.0), ("openrouter", 1.0)]);
+    assert!((limits[1].spent_usd - 1.5123).abs() < 1e-9 && limits[0].spent_usd == 0.0);
+    // Taken away, it answers again; the free model never stopped.
+    p.set_provider_limit("openrouter", None).unwrap();
+    p.answer("openrouter/google/gemini-3.5-flash", body, &AtomicBool::new(false), &mut |_| {}, For::default()).await.unwrap();
+    assert_eq!(p.provider_limit("openrouter"), None);
 }

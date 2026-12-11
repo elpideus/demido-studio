@@ -21,6 +21,7 @@ mod notes;
 mod packages;
 mod program_tools;
 mod schedules;
+mod spending;
 // Demido's browser is offered where it runs (not on Windows yet, Z2), and its tools with it.
 #[cfg(unix)]
 mod sign_ins;

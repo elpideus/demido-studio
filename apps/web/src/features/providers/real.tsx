@@ -10,9 +10,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Ellipsis, ExternalLink, KeyRound, ListPlus, Plus, RefreshCw } from 'lucide-react'
 import { useNavigate } from 'react-router'
-import { addAccount, changeAccount, choose, dollars, downloadCopy, holds, latestCopy, listModels, priceOf, readAccount, removeAccount, removeCopy, removeSearchKey, replaceKey, setSearchKey, signIn, stopDownload, useProviders, vaultAct, openCodeIntegrations, openCodeKey, openCodeOAuth, openCodeOAuthState, openCodeOAuthCode, openCodeOAuthCancel, openCodeRemove, type Account, type Attempt, type Integration, type Latest, type PlanLimit, type ProviderAccount, type ProviderView, type RemoteModel, type SearchService, type Spending, type VaultView } from '@/data/providers'
+import { addAccount, changeAccount, choose, dollars, downloadCopy, holds, latestCopy, listModels, priceOf, readAccount, removeAccount, removeCopy, removeSearchKey, replaceKey, setProviderLimit, setSearchKey, signIn, stopDownload, useProviders, vaultAct, openCodeIntegrations, openCodeKey, openCodeOAuth, openCodeOAuthState, openCodeOAuthCode, openCodeOAuthCancel, openCodeRemove, type Account, type Attempt, type Integration, type Latest, type PlanLimit, type ProviderAccount, type ProviderView, type RemoteModel, type SearchService, type Spending, type VaultView } from '@/data/providers'
 import { setSetting, toast } from '@/data/store'
-import { Button, Dialog, Facts, Glyph, Icon, Menu, NotBuilt, Page, Section, Signal, Switch, Tip, Toggle, type MenuEntry, Brief } from '@/ui'
+import { Button, Dialog, Facts, Glyph, Icon, Menu, NotBuilt, Page, Section, Select, Signal, Switch, Tip, Toggle, type MenuEntry, Brief } from '@/ui'
 
 function Meter({ label, used, limit, unit, note }: { label: string; used: number; limit: number | null; unit: string; note?: string }) {
   const pct = limit ? Math.min(100, (used / limit) * 100) : 0
@@ -31,6 +31,8 @@ function Meter({ label, used, limit, unit, note }: { label: string; used: number
 /** This month, all providers together, against the limit the person set. */
 function Month({ spending }: { spending: Spending }) {
   const navigate = useNavigate()
+  const [providers, search] = [useProviders((s) => s.providers), useProviders((s) => s.search)]
+  const named = (id: string) => providers?.find((p) => p.id === id)?.name ?? search?.find((s) => s.id === id)?.name ?? id
   const until = new Date(spending.until).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
   const near = spending.limit_usd !== null && spending.spent_usd >= spending.limit_usd * 0.8
   return (
@@ -38,6 +40,8 @@ function Month({ spending }: { spending: Spending }) {
       <div className="app-stack">
         <Meter label={spending.limit_usd === null ? 'Spent, with no limit set' : `Spent, of the limit you set (it starts again on ${until})`} used={spending.spent_usd} limit={spending.limit_usd} unit="$" />
         {near && <Signal level="caution">Demido sends nothing more to a paid model once its count reaches the limit. Free models are not stopped.</Signal>}
+        {/* Each provider's own limit (U47), beside the one for all of them. */}
+        {(spending.limits ?? []).map((l) => <Meter key={l.provider} label={`Spent at ${named(l.provider)}, of its own limit`} used={l.spent_usd} limit={l.usd} unit="$" />)}
         {spending.by_model.length > 0 && (
           <ul className="prov__spent">
             {spending.by_model.map((s) => (
@@ -504,6 +508,7 @@ function ProviderCard({ p, where }: { p: ProviderView; where: string }) {
         {has && <ul className="prov__accounts">{p.accounts.map((a, i) => <AccountRow key={a.id} p={p} a={a} first={i === 0} onEdit={setEditing} />)}</ul>}
         {p.accounts.length > 1 && <Brief className="d-type-caption d-text-secondary" text={"A session uses the default unless you pick another account in its header. Each key is sent only for the sessions that use it, and what each cost is counted on its own; the month's limit holds them together."} />}
         <Chosen p={p} />
+        <OwnLimit provider={p.id} name={p.name} />
         <div className="app-row" style={{ gap: 'var(--d-space-8)' }}>
           <Button size="sm" disabled={!has && p.id !== 'openrouter'} onClick={() => setChoosing(true)}><Icon icon={ListPlus} size="sm" />Choose models…</Button>
           {!has && <a className="d-button d-button--ghost d-button--sm" href={p.keys_at} target="_blank" rel="noreferrer noopener"><Icon icon={ExternalLink} size="sm" />Get a key</a>}
@@ -513,6 +518,21 @@ function ProviderCard({ p, where }: { p: ProviderView; where: string }) {
       {editing && <AccountDialog p={p} editing={editing} where={where} onClose={() => setEditing(null)} />}
       {choosing && <ModelsDialog p={p} onClose={() => setChoosing(false)} />}
     </article>
+  )
+}
+
+const LIMITS = [1, 2, 5, 10, 20, 50, 100]
+
+/** A provider's own limit for the month (DECISIONS U47), besides "Spend at most" for all of them together. */
+function OwnLimit({ provider, name }: { provider: string; name: string }) {
+  const limit = useProviders((s) => s.spending?.limits?.find((l) => l.provider === provider))
+  const options = [{ value: 'none', label: 'No limit of its own' }, ...[...new Set([...LIMITS, ...(limit ? [limit.usd] : [])])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: `$${n} a month` }))]
+  return (
+    <div className="app-row prov__own-limit" style={{ gap: 'var(--d-space-8)' }}>
+      <span className="d-type-caption d-text-secondary">At most here</span>
+      <Select label={`The most ${name} may cost in a month`} value={limit ? String(limit.usd) : 'none'} onChange={(v) => void setProviderLimit(provider, v === 'none' ? null : Number(v))} options={options} />
+      {limit && <span className="d-type-caption d-text-tertiary">{dollars(limit.spent_usd)} so far</span>}
+    </div>
   )
 }
 
@@ -546,6 +566,8 @@ function SearchCard({ s, where }: { s: SearchService; where: string }) {
         <div className="d-card__body app-row" style={{ gap: 'var(--d-space-8)' }}>
           <Button size="sm" variant="ghost" onClick={() => setAdding(true)}>Replace the key</Button>
           <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>Delete the key</Button>
+          <span className="app-spacer" />
+          <OwnLimit provider={s.id} name={s.name} />
         </div>
       )}
       {adding && (

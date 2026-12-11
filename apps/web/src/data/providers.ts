@@ -45,7 +45,9 @@ export interface ProviderView {
 }
 /** `counted`: whether it counts toward the month's limit. A program's use does not: its plan holds it. */
 export interface Spent { provider: string; model: string; requests: number; input: number; output: number; cost_usd: number; exact: boolean; counted: boolean }
-export interface Spending { since: number; until: number; limit_usd: number | null; spent_usd: number; exact: boolean; prices_read_on: string; by_model: Spent[] }
+/** A provider's own limit for the month (DECISIONS U47), with what it spent. */
+export interface ProviderLimit { provider: string; usd: number; spent_usd: number }
+export interface Spending { since: number; until: number; limit_usd: number | null; spent_usd: number; exact: boolean; prices_read_on: string; by_model: Spent[]; limits?: ProviderLimit[] }
 export interface AccountLine { label: string; used: number; limit: number | null; unit: string; reset: string | null }
 export interface Account { provider: string; lines: AccountLine[]; note: string | null }
 
@@ -121,6 +123,18 @@ export async function changeAccount(provider: string, account: string, change: {
 }
 
 /** Keeps the person's key for a search service, in place of one kept before. False, with the reason shown, when it was not kept. */
+/** Sets a provider's own limit for the month, or takes it away (`null`) (DECISIONS U47). */
+export async function setProviderLimit(provider: string, usd: number | null): Promise<boolean> {
+  try {
+    const spending = await coreSend<Spending>('PUT', `/providers/${encodeURIComponent(provider)}/limit`, { usd })
+    useProviders.setState({ spending })
+    return true
+  } catch (e) {
+    toast(`No limit set. ${(e as Error).message}`, undefined, 'task-failed')
+    return false
+  }
+}
+
 export async function setSearchKey(service: SearchService, value: string): Promise<boolean> {
   try {
     const changed = await coreSend<SearchService>('PUT', `/search/keys/${encodeURIComponent(service.id)}`, { value })

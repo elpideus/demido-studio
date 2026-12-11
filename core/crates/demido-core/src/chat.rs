@@ -120,6 +120,8 @@ pub struct Chat {
     turns: Mutex<HashMap<String, Running>>,
     /// The uses of a tool that are waiting for the person's yes, by session. One at a time in a session.
     asking: Mutex<HashMap<String, Waiting>>,
+    /// The answers the person let go past the ceiling for one answer (U47): not asked again.
+    beyond: Mutex<std::collections::HashSet<String>>,
     /// The plans waiting for the person's yes, by session.
     plans: Mutex<HashMap<String, PlanWaiting>>,
     /// The tools the person said need not ask again, by session. Kept while Demido runs, and no longer.
@@ -305,6 +307,7 @@ impl Chat {
             clock: tools::here,
             turns: Mutex::default(),
             asking: Mutex::default(),
+            beyond: Mutex::default(),
             plans: Mutex::default(),
             granted: Mutex::default(),
             trials: Mutex::default(),
@@ -384,8 +387,38 @@ impl Chat {
             return self.engine.answer(&session.model, body, stop, heard).await;
         }
         let answer = self.turns().get(&session.id).and_then(|r| r.answer.clone());
+        if let Some(answer) = answer.as_deref() {
+            self.within_ceiling(session, answer, &body, stop).await?;
+        }
         let asking = crate::providers::For { session: Some(&session.id), message: answer.as_deref(), account: session.account.as_deref() };
         self.providers()?.answer(&session.model, body, stop, heard, asking).await
+    }
+
+    /// The ceiling for one answer (DECISIONS U47): before a request to a paid model would take the answer past it, the
+    /// person is asked, as for a tool; their yes holds for the rest of that answer, their no stops it.
+    async fn within_ceiling(&self, session: &Session, answer: &str, body: &Value, stop: &AtomicBool) -> Result<()> {
+        let Some(ceiling) = self.settings.value::<String>("providers.answerLimit").ok().and_then(|v| v.parse::<f64>().ok()) else { return Ok(()) };
+        let providers = self.providers()?;
+        let Some(at_least) = providers.least_cost(&session.model, body) else { return Ok(()) };
+        if self.beyond.lock().unwrap_or_else(|e| e.into_inner()).contains(answer) {
+            return Ok(());
+        }
+        let so_far = providers.spent_on(answer)?;
+        if so_far + at_least <= ceiling {
+            return Ok(());
+        }
+        let mut args = serde_json::Map::new();
+        for (k, v) in [("model", json!(session.model)), ("so_far_usd", json!(so_far)), ("at_least_usd", json!(at_least)), ("ceiling_usd", json!(ceiling))] {
+            args.insert(k.into(), v);
+        }
+        let what = format!("Go on with this answer past ${ceiling:.2}: it has cost ${so_far:.2} so far, and the next request to {} costs at least ${at_least:.2}", session.model);
+        let why = "You asked to be asked before one answer costs more than this (Settings: \"Ask me before one answer costs more than\"). Your yes is for the rest of this answer.".to_string();
+        let said = self.ask_person(session, answer, "spend_more", &args, tools::Reach::Nothing, why, true, stop, Some(what)).await?;
+        if said == crate::permissions::Said::No {
+            return Err(Error::Invalid(format!("Not sent: this answer would cost more than ${ceiling:.2}, the most you set for one answer, and you said no.")));
+        }
+        self.beyond.lock().unwrap_or_else(|e| e.into_inner()).insert(answer.to_string());
+        Ok(())
     }
 
     /// What thinking can be set to for a model, besides off: as its runtime or its provider says. `None`

@@ -635,6 +635,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "providers.answerLimit",
+            "Ask me before one answer costs more than",
+            "Before a request to a paid model elsewhere would take one answer past this, Demido asks you, and goes on only with your yes.",
+            Some(
+                "Default: never asks (DECISIONS U47). An answer can be many requests: each tool it uses, each task of a plan, is asked again with all that came before. Demido adds up what the answer has cost so far and what the next request costs at least (the words it sends, at the model's price), and asks before it goes past this. Your yes is for the rest of that answer. Each provider can have a limit for the month of its own, on the Providers screen, besides \"Spend at most\" for all of them.",
+            ),
+            choices(&[("none", "Never ask"), ("0.1", "$0.10"), ("0.25", "$0.25"), ("0.5", "$0.50"), ("1", "$1"), ("2", "$2"), ("5", "$5")]),
+            json!("none"),
+            true,
+        ),
+        def(
             "permissions.level",
             "New sessions start at",
             "How much a model may do in a new session without asking you. Each session can be changed by itself.",
