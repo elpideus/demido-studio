@@ -92,7 +92,7 @@ Status: **Done** (built), **Proposed** (built as a proposal or waiting for a yes
 | 63 | **Only your part is rewritten.** In a reply or a forward, Draft and Improve touch the text above the quoted message and leave the quote alone. | Done in the preview |
 | 64 | **Undo a send.** A sent mail can be taken back for a few seconds, and the writing window comes back with it. The real one has to hold the message for that long before it leaves. | Done in the preview |
 | 65 | **Tones could be yours.** Save an instruction you use often ("short, no greeting, sign with J.") as a tone of your own. | Raised |
-| 66 | **One ask panel everywhere.** The panel beside a chat and the one beside a mail are the same part. Files, a web page in the browser and a chart in Markets could get it too: ask about the thing in front of you without leaving it. | Wanted by the owner, 2026-12-04; not built |
+| 66 | **One ask panel everywhere.** The panel beside a chat and the one beside a mail are the same part. Files, a web page in the browser and a chart in Markets could get it too: ask about the thing in front of you without leaving it. | Built 2026-12-11 (DECISIONS I26) |
 | 67 | **Images per sender.** Between "ask each time" and "always": "always for this sender". Most of the benefit, little of the tracking. | Raised |
 | 68 | **"Find it in the chat".** With media, links and files listed, the model could be asked "find the PDF she sent in October" and open it. | Built 2026-12-05 (DECISIONS G43): found and saved; a PDF's text for a model is not built |
 

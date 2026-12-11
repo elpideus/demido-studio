@@ -49,6 +49,7 @@ use crate::{Error, Result};
 
 mod agents;
 mod apps;
+mod ask;
 mod look;
 mod mail;
 mod notes;
@@ -577,6 +578,10 @@ impl Chat {
                 .filter_map(|n| tools::named(n))
                 .collect();
             all.splice(at..at, chats);
+        }
+        // What the person showed with a question (I26), first: it is what the question is about.
+        if self.sessions.shown(&session.id).is_ok_and(|s| !s.is_empty()) {
+            all.splice(0..0, tools::named(tools::READ_SHOWN));
         }
         if let Some(p) = &self.packages {
             all.extend(p.tools().into_iter().filter(|t| match t.reach {
@@ -1851,4 +1856,5 @@ impl Chat {
 mod tests;
 
 pub use agents::Member;
+pub use ask::Thing;
 pub use mail::{MailHelp, MailHelped};

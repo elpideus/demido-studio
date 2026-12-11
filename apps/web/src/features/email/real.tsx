@@ -12,9 +12,9 @@ import type { LucideIcon } from 'lucide-react'
 import { AlertOctagon, Archive, ChevronDown, Copy, FileText, Folder as FolderIcon, FolderInput, Forward, Inbox, Mail, MailOpen, Mails, MessageCircleQuestion, Paperclip, PenLine, Plus, RefreshCw, Reply, ReplyAll, Search, Send, Star, Tag, Trash2, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { setSetting, toast, useSetting } from '@/data/store'
-import { openSession } from '@/desktop/change-this'
-import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, Page, Segmented, Select, Signal, Skeleton, Switch, Tip, type MenuEntry } from '@/ui'
-import { asBase64, Compose, useMailModel, type Account, type Composing, type KeptDraft } from './real-write'
+import { AskBeside } from '@/features/sessions/ask-beside'
+import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, Page, Segmented, Signal, Skeleton, Switch, Tip, type MenuEntry } from '@/ui'
+import { asBase64, Compose, type Account, type Composing, type KeptDraft } from './real-write'
 
 interface Summary { account: string; folder: string; uid: number; from: string; to: string; cc: string; subject: string; date: number | null; seen: boolean; size: number; flagged: boolean }
 interface Opened extends Summary { text: string; files: string[]; message_id: string | null; references: string[]; labels: string[] }
@@ -107,9 +107,8 @@ export function RealEmail() {
   const [forGood, setForGood] = useState<Summary[] | null>(null)
   /** Messages chosen at once in the list (Y16), by UID, in this place. */
   const [chosen, setChosen] = useState<number[]>([])
-  const [asking, setAsking] = useState<Opened | null>(null)
-  const [question, setQuestion] = useState('')
-  const [askers, asker, setModel] = useMailModel()
+  // The one ask panel (I26), beside the open message.
+  const [askOpen, setAskOpen] = useState(false)
   const [forwarding, setForwarding] = useState(false)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -232,19 +231,6 @@ export function RealEmail() {
       toast(`Labels not changed. ${(e as Error).message}`, undefined, 'task-failed')
     }
   }
-  /** "Ask Demido about this" (Y16): a session of its own, which opens; its model reads the message as someone else's words. */
-  const askAbout = async (m: Opened) => {
-    const said = question.trim()
-    if (!said || !asker) return
-    setModel(asker.id)
-    try {
-      const session = await coreSend<{ id: string }>('POST', `${base(m.account)}/messages/${m.uid}/ask${inFolder(m.folder)}`, { question: said, model: asker.id })
-      setAsking(null); setQuestion('')
-      void openSession(session.id)
-    } catch (e) {
-      toast(`Not asked. ${(e as Error).message}`, undefined, 'task-failed')
-    }
-  }
   const search = async () => {
     if (!account || place === KEPT) return
     const words = q.trim()
@@ -344,7 +330,7 @@ export function RealEmail() {
   const sent = folder?.role === 'sent' || folder?.role === 'drafts'
 
   return (
-    <div className="app-split email">
+    <div className="app-split email" data-ask={askOpen && open ? '' : undefined}>
       <aside className="app-side" aria-label="Accounts and folders">
         <Menu
           trigger={<button type="button" className="email__account"><span className="d-avatar">{account.label.slice(0, 2)}</span><span className="d-row__text"><span className="d-row__title">{account.label}</span><span className="d-row__sub">{account.address} · {account.preset === 'gmail' ? 'Gmail' : account.imap_host}</span></span><Icon icon={ChevronDown} size="sm" /></button>}
@@ -480,7 +466,7 @@ export function RealEmail() {
                 ...mine.map((f) => ({ label: labelOf(f), checked: open.labels.includes(f.name), onSelect: () => void (open.labels.includes(f.name) ? relabel(open, [], [f.name]) : relabel(open, [f.name], [])) })),
               ]} />}
               <span className="browser__sep" />
-              <Tip label="Ask Demido about this, in a session of its own" side="bottom"><Button size="sm" variant="ghost" onClick={() => { setAsking(open); setQuestion('') }}><Icon icon={MessageCircleQuestion} size="sm" />Ask Demido</Button></Tip>
+              <Tip label="Ask about this message, beside it" side="bottom"><Button size="sm" variant="ghost" pressed={askOpen} onClick={() => setAskOpen(!askOpen)}><Icon icon={MessageCircleQuestion} size="sm" />Ask Demido</Button></Tip>
             </div>
             <div className="app-page"><div className="app-page__inner app-page__inner--narrow" style={{ gap: 'var(--d-space-16)' }}>
               <div className="app-row"><span className="d-avatar">{open.from.slice(0, 2)}</span><div className="app-stack" style={{ gap: 0, minWidth: 0 }}><span style={{ fontWeight: 'var(--d-font-weight-medium)' }}>{open.from}</span><span className="d-type-caption d-text-tertiary d-mono">to {open.to}{open.cc ? ` · cc ${open.cc}` : ''} · {when(open.date)}</span></div><span className="app-spacer" /><span className="d-untrusted">From an email · treated as data</span></div>
@@ -508,23 +494,14 @@ export function RealEmail() {
           </div>
         )}
       </section>
+      {askOpen && open && <AskBeside about={{ kind: 'mail', account: open.account, folder: open.folder, uid: open.uid }} title={`About “${open.subject || '(no subject)'}”`} onClose={() => setAskOpen(false)}
+        suggestions={['What do they want from me, and by when?', 'Sum it up in two lines.', 'Draft a reply for me to look at. Do not send it.']} />}
       {composing && <Compose accounts={accounts} composing={composing} onChange={setComposing} onDone={() => { setComposing(null); void readKept(account.id) }} />}
       {adding && <AddAccount onClose={() => setAdding(false)} onAdded={added} />}
       {forGood && <Dialog open onOpenChange={(o) => !o && setForGood(null)} title={forGood.length === 1 ? 'Delete it for good?' : `Delete ${forGood.length} messages for good?`}
         text={`${forGood.length === 1 ? `"${forGood[0].subject || '(no subject)'}" is` : 'They are'} taken off the server${trash ? ` from ${labelOf(trash)}` : pop ? ' (POP3 has no trash)' : ''}. ${forGood.length === 1 ? 'It' : 'They'} cannot be had back.`}
         actions={<><Button onClick={() => setForGood(null)}>Keep {forGood.length === 1 ? 'it' : 'them'}</Button><Button variant="danger" onClick={() => { const ms = forGood; setForGood(null); void remove(ms, true) }}>Delete for good</Button></>} />}
-      {asking && <Dialog open onOpenChange={(o) => !o && setAsking(null)} title="Ask Demido about this" text={`"${asking.subject || '(no subject)'}" from ${asking.from}. A session of its own opens, and its model reads the message there, as someone else's words.`}
-        actions={<><Button onClick={() => setAsking(null)}>Cancel</Button><Button variant="primary" disabled={!question.trim() || !asker} onClick={() => void askAbout(asking)}>Ask</Button></>}>
-        {askers.length === 0 ? (
-          <Signal level="note">No model to ask: download one in Models, or choose one in Providers. Claude Code and OpenCode have no tools for mail.</Signal>
-        ) : (
-          <div className="email__asking">
-            <textarea className="d-input" rows={3} autoFocus placeholder="“What do they want from me, and by when?”" value={question}
-              onChange={(e) => setQuestion(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void askAbout(asking) } }} />
-            <Select label="The model that answers" value={asker?.id ?? ''} onChange={setModel} options={askers.map((m) => ({ value: m.id, label: m.label }))} />
-          </div>
-        )}
-      </Dialog>}
+
       {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(false)} title={`Remove ${account.address} from Demido?`} text="Its password, its drafts and what Demido kept of its mail are deleted. The mailbox itself is not touched." actions={<><Button onClick={() => setRemoving(false)}>Cancel</Button><Button variant="danger" onClick={() => void removeAccount()}>Remove</Button></>} />}
     </div>
   )

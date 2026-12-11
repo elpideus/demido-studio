@@ -1918,6 +1918,90 @@ async fn email_ask(State(app): State<App>, Path((id, uid)): Path<(String, u32)>,
     Ok(Json(app.chat.ask_about_mail(&id, &q.folder.unwrap_or_else(|| "INBOX".into()), uid, &body.question, body.model.as_deref()).await?))
 }
 
+/// What a question asked from the ask panel is about (IDEAS 66, DECISIONS I26).
+#[derive(Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum About {
+    /// One of the person's chats, by the name the chat tools know it by (`whatsapp:Ana`), and as it is shown.
+    Chat { named: String, title: String },
+    /// A message of a mail account.
+    Mail { account: String, folder: Option<String>, uid: u32 },
+    /// A file of one of the places in Files (a session's folder is `session:<id>`).
+    File { place: String, path: String },
+    /// The page in front of one of the browser's places: the person's own (`person:<set>`) or a session's.
+    Page { owner: String },
+    /// A chart in Markets: its symbol, and its candles' interval in minutes.
+    Chart { symbol: String, interval: u32 },
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct AskAbout {
+    pub about: About,
+    pub question: String,
+    /// The model to answer; the default one when not given.
+    pub model: Option<String>,
+}
+
+/// A question about the thing in front of the person, in a session of its own that the window shows beside it (I26):
+/// a mail and a chat are read with their own tools, a file, a page and a chart are shown to its model as someone
+/// else's words (`read_shown`).
+#[utoipa::path(post, path = "/api/v1/ask", tag = "sessions", request_body = AskAbout, responses((status = 200, body = crate::sessions::Session), (status = 404, body = Problem), (status = 422, body = Problem)))]
+async fn ask_about(State(app): State<App>, Json(body): Json<AskAbout>) -> Result<Json<crate::sessions::Session>> {
+    let model = body.model.as_deref().filter(|m| !m.trim().is_empty());
+    let session = match body.about {
+        About::Mail { account, folder, uid } => app.chat.ask_about_mail(&account, &folder.unwrap_or_else(|| "INBOX".into()), uid, &body.question, model).await?,
+        About::Chat { named, title } => app.chat.ask_about_chat(&named, &title, &body.question, model).await?,
+        About::File { place, path } => {
+            let thing = places::file_shown(&app, &place, &path).await?;
+            app.chat.ask_about_shown(thing, &body.question, model).await?
+        }
+        About::Page { owner } => {
+            let (title, address, text) = app.browser.page_text(&owner).await.map_err(Error::Invalid)?;
+            let title = if title.trim().is_empty() { address.clone() } else { title };
+            app.chat.ask_about_shown(crate::chat::Thing { kind: "page", title, address: Some(address), text }, &body.question, model).await?
+        }
+        About::Chart { symbol, interval } => {
+            let candles = app.markets.candles(&symbol, interval, false).await?;
+            app.chat.ask_about_shown(chart_shown(&candles), &body.question, model).await?
+        }
+    };
+    Ok(Json(session))
+}
+
+/// A chart as a model is shown it: what it is, where its prices come from, what it did over the range, and its
+/// candles, newest first, so that what is read first is what is newest.
+fn chart_shown(c: &crate::markets::Candles) -> crate::chat::Thing {
+    let every = match c.interval {
+        m if m % 1440 == 0 => format!("{} day", m / 1440),
+        m if m % 60 == 0 => format!("{} hour", m / 60),
+        m => format!("{m} minute"),
+    };
+    let when = |t: i64| jiff::Timestamp::from_millisecond(t).map(|t| t.strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|_| t.to_string());
+    let mut text = format!("{}, a candle every {every}, from {} (times in UTC).\n", c.symbol, c.from);
+    if let (Some(first), Some(last)) = (c.candles.first(), c.candles.last()) {
+        let high = c.candles.iter().max_by(|a, b| a.h.total_cmp(&b.h)).expect("not empty");
+        let low = c.candles.iter().min_by(|a, b| a.l.total_cmp(&b.l)).expect("not empty");
+        let change = if first.o != 0.0 { (last.c - first.o) / first.o * 100.0 } else { 0.0 };
+        text.push_str(&format!(
+            "{} candles, {} to {}. Last close {} at {}. Over the range: {change:+.2}%, from an open of {}. Highest {} at {}; lowest {} at {}.\n\nNewest first (time, open, high, low, close, volume):\n",
+            c.candles.len(),
+            when(first.t),
+            when(last.t),
+            last.c,
+            when(last.t),
+            first.o,
+            high.h,
+            when(high.t),
+            low.l,
+            when(low.t)
+        ));
+        for k in c.candles.iter().rev() {
+            text.push_str(&format!("{}, {}, {}, {}, {}, {}\n", when(k.t), k.o, k.h, k.l, k.c, k.v));
+        }
+    }
+    crate::chat::Thing { kind: "chart", title: format!("{}, every {every}", c.symbol), address: Some(format!("{} · {}", c.symbol, every)), text }
+}
+
 /// One of a message's files, to save (Y13). Never shown as a page: sent as a download, with `nosniff`.
 #[utoipa::path(get, path = "/api/v1/email/accounts/{id}/messages/{uid}/files/{n}", tag = "email", params(("id" = String, Path, description = "The account's id"), ("uid" = u32, Path, description = "The message's UID"), ("n" = usize, Path, description = "The file's place among the message's files, from 0"), MailboxQuery), responses((status = 200, description = "The file"), (status = 404, body = Problem)))]
 async fn email_file(State(app): State<App>, Path((id, uid, n)): Path<(String, u32, usize)>, Query(q): Query<MailboxQuery>) -> Result<Response> {
@@ -4266,7 +4350,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -4419,6 +4503,7 @@ pub fn router(app: App) -> Router {
         .route("/email/accounts/{id}/chosen/labels", post(email_chosen_labels))
         .route("/email/accounts/{id}/help", post(email_help))
         .route("/email/accounts/{id}/messages/{uid}/ask", post(email_ask))
+        .route("/ask", post(ask_about))
         .route("/email/accounts/{id}/drafts", get(email_drafts).put(email_draft_keep))
         .route("/email/accounts/{id}/drafts/{draft}", axum::routing::delete(email_draft_forget))
         // Up to 25 MB of files, in base64 (Y13).

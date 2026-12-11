@@ -44,6 +44,28 @@ pub(super) fn guarded(app: &App, root: &std::path::Path, path: &str) -> Result<(
     Ok(())
 }
 
+/// A file of a place as a model is shown it (I26): a text file's text, or a PDF's; nothing else.
+pub(crate) async fn file_shown(app: &App, place_id: &str, path: &str) -> Result<crate::chat::Thing> {
+    const MOST: u64 = 20_000_000;
+    let (place, root) = place_root(app, place_id)?;
+    guarded(app, &root, path)?;
+    let (folder, at) = (root.clone(), path.to_string());
+    let opened = blocking(move || crate::folder::open(&folder, &at)).await?;
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string();
+    if opened.size > MOST {
+        return Err(Error::Invalid(format!("{name} is larger than 20 MB: too much to show a model.")));
+    }
+    let bytes = tokio::fs::read(&opened.path).await?;
+    let text = if opened.content_type.starts_with("application/pdf") {
+        app.chat.web().pdf_text(bytes).await.map_err(|why| Error::Invalid(format!("{name} could not be read: {why}.")))?
+    } else if opened.kind.is_text() {
+        String::from_utf8_lossy(&bytes).into_owned()
+    } else {
+        return Err(Error::Invalid(format!("{name} is neither text nor a PDF: a model is shown a file's text.")));
+    };
+    Ok(crate::chat::Thing { kind: "file", title: name, address: Some(format!("{} · {}", place.name, path.trim_start_matches('/'))), text })
+}
+
 /// After Demido changed files of a place: a vault's index read again where it changed, the windows told, and a
 /// session's own panel too.
 fn changed(app: &App, place: &Place, paths: &[String]) {

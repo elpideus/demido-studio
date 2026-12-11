@@ -520,6 +520,18 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE tasks ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE tasks ADD COLUMN note TEXT;
      ALTER TABLE sessions ADD COLUMN agent_model TEXT;",
+    // 33: what the person showed a session's model with a question (DECISIONS I26): a file, a page, a chart, kept
+    // with the session as someone else's words, which the model reads with read_shown.
+    "CREATE TABLE shown (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        n          INTEGER NOT NULL,
+        kind       TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        address    TEXT,
+        text       TEXT NOT NULL,
+        at         INTEGER NOT NULL,
+        PRIMARY KEY (session_id, n)
+     ) STRICT;",
 ];
 
 pub struct Db {

@@ -152,6 +152,19 @@ pub struct Picture {
     pub size: u64,
 }
 
+/// Something the person showed a session's model with a question (I26): a file, a page, a chart.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Shown {
+    pub n: u32,
+    /// `file`, `page` or `chart`.
+    pub kind: String,
+    pub title: String,
+    pub address: Option<String>,
+    /// How long its text is.
+    pub characters: i64,
+    pub at: i64,
+}
+
 /// One task of a piece of work that was split into steps. Demido keeps the list and walks it; the model
 /// is only ever asked to do the task in hand.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
@@ -723,6 +736,38 @@ impl Sessions {
     pub fn set_agent_model(&self, id: &str, model: Option<&str>) -> Result<Session> {
         self.db.with(|c| c.execute("UPDATE sessions SET agent_model = ?2 WHERE id = ?1", rusqlite::params![id, model]))?;
         self.get(id)
+    }
+
+    /// Keeps something the person showed a session's model with a question (I26), and gives back its number there.
+    pub fn show(&self, session_id: &str, kind: &str, title: &str, address: Option<&str>, text: &str) -> Result<u32> {
+        self.db.with(|c| {
+            let n: u32 = c.query_row("SELECT coalesce(max(n), 0) + 1 FROM shown WHERE session_id = ?1", [session_id], |r| r.get(0))?;
+            c.execute("INSERT INTO shown (session_id, n, kind, title, address, text, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", rusqlite::params![session_id, n, kind, title, address, text, now_ms()])?;
+            Ok(n)
+        })
+    }
+
+    /// What the person showed a session's model, without the text: what the window lists, and whether the model is
+    /// offered `read_shown`.
+    pub fn shown(&self, session_id: &str) -> Result<Vec<Shown>> {
+        self.db.with(|c| {
+            let mut q = c.prepare("SELECT n, kind, title, address, length(text), at FROM shown WHERE session_id = ?1 ORDER BY n")?;
+            let rows = q.query_map([session_id], |r| Ok(Shown { n: r.get(0)?, kind: r.get(1)?, title: r.get(2)?, address: r.get(3)?, characters: r.get(4)?, at: r.get(5)? }))?;
+            rows.collect()
+        })
+    }
+
+    /// One thing shown, with its text.
+    pub fn shown_text(&self, session_id: &str, n: u32) -> Result<(Shown, String)> {
+        let found = self.db.with(|c| {
+            c.query_row("SELECT n, kind, title, address, length(text), at, text FROM shown WHERE session_id = ?1 AND n = ?2", rusqlite::params![session_id, n], |r| {
+                Ok((Shown { n: r.get(0)?, kind: r.get(1)?, title: r.get(2)?, address: r.get(3)?, characters: r.get(4)?, at: r.get(5)? }, r.get::<_, String>(6)?))
+            })
+        });
+        match found {
+            Err(Error::Db(rusqlite::Error::QueryReturnedNoRows)) => Err(Error::NotFound(format!("nothing numbered {n} was shown in this session"))),
+            other => other,
+        }
     }
 
     /// The tasks of an answer that were being done are not being done any more: its work ended (`stopped`) or broke (`failed`).

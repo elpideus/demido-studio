@@ -162,7 +162,8 @@ pub fn why_the_model_asked(reach: Reach, around: Around, no_sandbox_because: Opt
 /// Whether a use of a tool needs someone's answer before it goes ahead (the person's; at Smart, the model's).
 pub fn asks(level: Level, reach: Reach, around: Around) -> bool {
     match (reach, level) {
-        (Reach::Nothing, _) => false,
+        // What the person showed with their question is theirs to show: reading it asks nobody (I26).
+        (Reach::Nothing | Reach::Shown, _) => false,
         // A schedule keeps running on its own (J2): after the internet, a page could have asked for one, and it
         // would go on. So then it is asked for even at Autonomous (J13).
         (Reach::Schedules, Level::Autonomous) => around.after_the_internet,
@@ -340,6 +341,15 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_the_person_showed_is_read_without_asking_at_any_level() {
+        use Level::*;
+        let after = Around { after_the_internet: true, ..Around::PLAIN };
+        for level in [Cautious, Balanced, Smart, Autonomous] {
+            assert_eq!(answers(level, Reach::Shown, after), Answers::Nobody, "{level:?}");
+        }
+    }
 
     #[test]
     fn the_persons_sign_ins_are_theirs_to_open_to_a_model() {

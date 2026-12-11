@@ -581,6 +581,11 @@ impl Web {
         robots::Robots::read(&rules).allows(&path)
     }
 
+    /// A PDF's text, taken out as a page's is (N15): for a file the person shows a model (I26).
+    pub(crate) async fn pdf_text(&self, bytes: Vec<u8>) -> Result<String, String> {
+        pdf::read(bytes, &self.pdf).await
+    }
+
     /// The bytes at an address, of any kind, at most `most`: for a tool's update (C11), a wallpaper's picture (I12).
     /// Only the public internet, under Demido's name, as every request.
     pub(crate) async fn fetch_bytes(&self, written: &str, most: usize) -> Result<Vec<u8>, String> {

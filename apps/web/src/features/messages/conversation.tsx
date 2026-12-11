@@ -15,9 +15,8 @@ import {
   Archive, ArchiveRestore, ArrowDown, BadgeCheck, BarChart3, BellOff, Ban, Check, CheckCheck, ChevronDown, Clock, Copy, Download, Eye, UserCog, Users, Volume2, FileText, Forward, Hash, ImageIcon, Info, MessageSquarePlus, MessagesSquare,
   Lock, Megaphone, MessageCircle, Mic, Paperclip, Phone, Timer, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Star, StarOff, Trash2, Video, X,
 } from 'lucide-react'
-import { useNavigate } from 'react-router'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
-import { newSession, say } from '@/data/real-sessions'
+import { AskBeside } from '@/features/sessions/ask-beside'
 import { toast } from '@/data/store'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, Switch, Tip, type MenuEntry } from '@/ui'
 import { EmojiButton, ReactionButton } from '@/ui/emoji'
@@ -251,6 +250,8 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const [pending, setPending] = useState<Pending[]>([])
   const [viewing, setViewing] = useState<{ src: string; kind: 'image' | 'video' } | null>(null)
   const [details, setDetails] = useState(false)
+  // The one ask panel (I26), in the same place as the details.
+  const [askOpen, setAskOpen] = useState(false)
   // A Telegram forum's topics, and the one shown (none: all of them, as one chat); a post's comments (G39).
   const [topics, setTopics] = useState<Topic[]>([])
   const [topic, setTopic] = useState<string | null>(null)
@@ -288,19 +289,11 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const lastTyping = useRef(0)
   const drafts = useRef(new Map<string, string>())
   const recorder = useRecorder()
-  const navigate = useNavigate()
   const chatBase = (chat: string) => `${base(account.id)}/chats/${encodeURIComponent(chat)}`
   const msgBase = (l: { chat: string; id: string }) => `${chatBase(l.chat)}/messages/${encodeURIComponent(l.id)}`
 
   /** A chat handed to a model, in a session of its own: it reads the chat with its tools, and writes only as asked. */
-  const askDemido = async (what: string) => {
-    if (!chat) return
-    const id = await newSession()
-    if (!id) return
-    const named = `${svc.id}:${chat.name}`
-    await say(id, `${what} (My ${svc.name} chat "${named}": read it with read_chat "${named}".)`)
-    navigate(`/sessions/${encodeURIComponent(id)}`)
-  }
+
 
   const readChats = useCallback(() => coreGet<Chat[]>(`${base(account.id)}/chats`).then(setChats, () => {}), [account.id])
   const readLines = useCallback((chat: string, fresh = false) => coreGet<Line[]>(`${chatBase(chat)}/messages?${new URLSearchParams({ ...(fresh ? { fresh: 'true' } : {}), ...(topicRef.current ? { topic: topicRef.current } : {}) })}`).then((l) => setLines((old) => {
@@ -740,7 +733,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const head = chat && (typingIn(chat.id) ?? secretSaid ?? ((chat.place && (discord ? chat.place : `${chat.place} community`)) || (chat.kind === 'group' ? (chat.members?.length ? chat.members.map((m) => m.name ?? '').filter(Boolean).slice(0, 6).join(', ') || `${chat.members.length} members` : 'a group') : chat.kind === 'channel' ? (chat.extra?.followers != null ? `${count(chat.extra.followers)} followers` : 'a channel') : chat.extra?.bot ? 'bot' : seenAt(presence) ?? 'Click for contact info')))
 
   return (
-    <div className="msgs__body wa" data-layout={discord ? 'discord' : 'chat'} data-details={(details || commentsOn) && chat ? '' : undefined}>
+    <div className="msgs__body wa" data-layout={discord ? 'discord' : 'chat'} data-details={(details || commentsOn || askOpen) && chat ? '' : undefined}>
       {discord && (
         <nav className="dc__servers" aria-label="Servers">
           <Tip side="right" label="Direct messages"><button type="button" className="dc__server" aria-current={server === 'home'} onClick={() => setServer('home')}><Icon icon={MessagesSquare} /></button></Tip>
@@ -825,13 +818,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 </span>
               </button>
               <span className="app-spacer" />
-              {!secretChat && <Menu align="end" trigger={<Button size="sm" variant="ghost"><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button>} items={[
-                { kind: 'label', label: 'In a session of its own' },
-                { label: 'What needs my answer here?', onSelect: () => void askDemido('What in this chat needs my answer?') },
-                { label: 'Sum it up', onSelect: () => void askDemido('Sum up this chat: what was said, and what is open.') },
-                { label: 'Draft a reply', onSelect: () => void askDemido('Draft a reply to the newest messages, for me to look at. Do not send it.') },
-                { label: 'Answer it for me', onSelect: () => void askDemido('Answer the newest messages in this chat for me, as I would, and mark the chat read.') },
-              ]} />}
+              {!secretChat && <Tip label="Ask about this chat, beside it" side="bottom"><Button size="sm" variant="ghost" pressed={askOpen} onClick={() => { setAskOpen(!askOpen); setDetails(false); setCommentsOn(null) }}><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button></Tip>}
               {full && scheduled.some((x) => x.state === 'waiting') && <Tip label="Scheduled messages" side="bottom"><Button size="sm" variant="ghost" onClick={() => setScheduledOpen(true)}><Icon icon={Clock} size="sm" />{scheduled.filter((x) => x.state === 'waiting').length}</Button></Tip>}
               {telegram && chat.kind === 'direct' && !chat.extra?.own && !chat.extra?.bot && <Tip label="Start a secret chat, read in Demido only" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Start a secret chat" onClick={() => setSecretAsk(true)}><Icon icon={Lock} size="sm" /></Button></Tip>}
               {secretChat && secretState === 'ready' && <Menu align="end" trigger={<Button size="sm" variant="ghost" aria-label="Disappearing messages"><Icon icon={Timer} size="sm" />{chat.extra?.secret?.ttl ? lasting(chat.extra.secret.ttl) : 'Off'}</Button>} items={[
@@ -844,7 +831,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
               </>}
               <Tip label="Search in this chat" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={finding !== null} aria-label="Search in this chat" onClick={() => setFinding(finding === null ? '' : null)}><Icon icon={Search} size="sm" /></Button></Tip>
               <Tip label={`Ask ${svc.name} for the newest`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void readLines(chat.id, true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
-              <Tip label="Details" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={details && !commentsOn} aria-label="Details" onClick={() => { setDetails(commentsOn ? true : !details); setCommentsOn(null) }}><Icon icon={Info} size="sm" /></Button></Tip>
+              <Tip label="Details" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={details && !commentsOn} aria-label="Details" onClick={() => { setDetails(commentsOn ? true : !details); setCommentsOn(null); setAskOpen(false) }}><Icon icon={Info} size="sm" /></Button></Tip>
             </header>
             {topics.length > 0 && (
               <div className="wa__topics" role="tablist" aria-label="Topics">
@@ -980,6 +967,8 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
         ) : <Empty icon={MessagesSquare} title="No chat open" text="Pick one in the list." />}
       </section>
       {commentsOn && chat && <Comments account={account.id} post={commentsOn} onClose={() => setCommentsOn(null)} onOpen={(src, kind) => setViewing({ src, kind })} onCommented={() => void readLines(commentsOn.chat)} />}
+      {askOpen && chat && !details && !commentsOn && !secretChat && <AskBeside about={{ kind: 'chat', named: `${svc.id}:${chat.name}`, title: nameOf(chat) }} title={`About ${nameOf(chat)}`} onClose={() => setAskOpen(false)}
+        suggestions={['What in this chat needs my answer?', 'Sum up this chat: what was said, and what is open.', 'Draft a reply to the newest messages, for me to look at. Do not send it.', 'Answer the newest messages in this chat for me, as I would, and mark the chat read.']} />}
       {details && chat && !commentsOn && <Details account={account.id} service={svc.id} chat={chat} lines={lines} version={pictures} presence={seenAt(presence)} onClose={() => setDetails(false)} onOpen={(src, kind) => setViewing({ src, kind })} onSet={(c) => setChat(chat, c)} onAsk={setAsking} onLeft={() => { setDetails(false); void readChats() }} />}
       {viewing && <Lightbox src={viewing.src} kind={viewing.kind} onClose={() => setViewing(null)} />}
       {secretAsk && chat && <Dialog open onOpenChange={(o) => !o && setSecretAsk(false)} title={`A secret chat with ${nameOf(chat)}?`}

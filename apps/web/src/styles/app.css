@@ -169,6 +169,10 @@
     grid-template-columns: var(--d-size-sidebar) minmax(0, 1fr);
     min-height: 0;
   }
+  /* the one ask panel beside what is open (I26) */
+  .app-split[data-ask] {
+    grid-template-columns: var(--d-size-sidebar) minmax(0, 1fr) 22rem;
+  }
   .app-split[data-inspector] {
     grid-template-columns: var(--d-size-sidebar) minmax(0, 1fr) 18rem;
   }
@@ -844,6 +848,39 @@
   .app-ask__box .d-input {
     flex: 1;
     min-width: 0;
+  }
+  /* the one ask panel, beside a chat, a mail, a file, a page or a chart (DECISIONS I26) */
+  .app-ask--beside {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    inline-size: 22rem;
+    max-inline-size: 40vw;
+    min-block-size: 0;
+    padding: var(--d-space-8) var(--d-space-12) var(--d-space-12);
+    border-inline-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+    background: var(--d-color-bg-surface);
+  }
+  /* In a layout that gives it a column of its own, the column says how wide. */
+  .mkr > .app-ask--beside,
+  .app-split.email > .app-ask--beside {
+    inline-size: auto;
+    max-inline-size: none;
+  }
+  .app-ask__head {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-6);
+    min-block-size: var(--d-size-control-md);
+  }
+  .app-ask__title {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    font-weight: var(--d-font-weight-semibold);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .app-ask__answer {
+    min-inline-size: 0;
   }
   /* messages as rows with a name, the way Discord shows them */
   .msgs__rows {

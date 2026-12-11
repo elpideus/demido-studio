@@ -5,13 +5,14 @@
    or into a session; Ctrl (or Alt) copies. Files dragged in from the computer are put where they are dropped. */
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { ArrowUp, BookOpen, ChevronRight, Copy, FilePlus, Folder, FolderInput, FolderPlus, Gift, HardDrive, Home, MessageSquare, Network, PenLine, RefreshCw, Upload, Wallpaper, X } from 'lucide-react'
+import { ArrowUp, BookOpen, ChevronRight, Copy, FilePlus, Folder, FolderInput, FolderPlus, Gift, HardDrive, Home, MessageSquare, MessagesSquare, Network, PenLine, RefreshCw, Upload, Wallpaper, X } from 'lucide-react'
 import { useFilesFocus } from '@/data/artifacts'
 import { CoreProblem, isUnder, listFolder, newFile, useFolderTicks, watchFolders, type FolderEntry, type Listing } from '@/data/session-files'
 import { addPlace, DRAGGED, forgetPlace, importVault, keepInStep, moveTo, newFolder, newVault, readPlaces, renamePlace, stepNow, upload, usePlaces, watchPlaces, whereOf, type Dragged, type Place } from '@/data/places'
 import { setSetting, toast } from '@/data/store'
 import { pictureFromPlace, readWallpapers, SETTING } from '@/data/wallpaper'
 import { Button, ContextMenu, Dialog, Glyph, Icon, Signal, Tip, Toggle, type MenuEntry } from '@/ui'
+import { AskBeside } from '@/features/sessions/ask-beside'
 import { ArtifactList, ArtifactView, useArtifacts } from './artifact'
 import { DeletedFiles, ICON, NameIt, size, useEntryMenu, Viewer } from './real'
 
@@ -357,6 +358,8 @@ export function FilesApp() {
   const clearFocus = useFilesFocus((s) => s.clear)
   const [at, setAt] = useState<At | null>(() => { try { return JSON.parse(localStorage.getItem(LAST) ?? 'null') as At | null } catch { return null } })
   const [hidden, setHidden] = useState(false)
+  // The one ask panel (I26), beside an open file of text or a PDF.
+  const [askOpen, setAskOpen] = useState(false)
   const [adding, setAdding] = useState<'place' | 'vault' | 'import' | null>(null)
   const [homeDismissed, setHomeDismissed] = useState(() => localStorage.getItem('demido.files.home') === 'no')
   useEffect(() => { watchFolders(); watchPlaces(); void readPlaces() }, [])
@@ -390,8 +393,9 @@ export function FilesApp() {
   }), [all])
   const go = (p: Place, to = '') => setAt({ where: whereOf(p), path: to, open: null })
   const refresh = () => void readPlaces()
+  const askable = open?.kind === 'file' && ['markdown', 'html', 'text', 'svg', 'pdf'].includes(open.entry.shown_as ?? '')
   return (
-    <div className="app-split">
+    <div className="app-split" data-ask={askOpen && askable ? '' : undefined}>
       <aside className="app-side files__side" aria-label="Places">
         <div className="app-side__head"><span className="d-type-headline">Files</span></div>
         <div className="app-side__scroll">
@@ -432,6 +436,7 @@ export function FilesApp() {
             <Tip label={`Back to ${parentOf(open.entry.path) || place.name}`}><Button size="sm" variant="ghost" iconOnly aria-label="Back to the folder" onClick={() => setAt({ where, path: parentOf(open.entry.path), open: null })}><Icon icon={X} size="sm" /></Button></Tip>
             <Crumbs place={place} where={where} path={parentOf(open.entry.path)} onGo={(p) => setAt({ where, path: p, open: null })} onChanged={() => {}} />
             <span className="files__crumb-sep"><Icon icon={ChevronRight} size="sm" /><span className="files__crumb" aria-current="page">{open.entry.name}</span></span>
+            {askable && <><span className="app-spacer" /><Tip label="Ask about this file, beside it"><Button size="sm" variant="ghost" pressed={askOpen} onClick={() => setAskOpen(!askOpen)}><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button></Tip></>}
           </header>
           <Viewer key={`${where}\u0000${open.entry.path}`} session={where} entry={open.entry} folder={place.path} bare
             onRenamed={(e) => setAt({ where, path: parentOf(e.path), open: { kind: 'file', entry: e } })} onDeleted={() => setAt({ where, path: parentOf(open.entry.path), open: null })} />
@@ -450,6 +455,8 @@ export function FilesApp() {
             : <FolderView place={place} where={where} path={path} hidden={hidden} onGo={(p) => setAt({ where, path: p, open: null })} onOpen={(e) => setAt({ where, path, open: { kind: 'file', entry: e } })} />}
         </div>
       )}
+      {askOpen && askable && place && open?.kind === 'file' && <AskBeside about={{ kind: 'file', place: place.id, path: open.entry.path }} title={`About ${open.entry.name}`} onClose={() => setAskOpen(false)}
+        suggestions={['What is this, in two lines?', 'What does it say about the dates and the people in it?', 'What should I do about it?']} />}
     </div>
   )
 }

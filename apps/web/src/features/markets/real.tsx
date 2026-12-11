@@ -9,10 +9,11 @@
    and nothing reads TradingView. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { ChartCandlestick, ChevronDown, Code, Copy, Eye, EyeOff, LineChart, PanelRight, PanelRightClose, Play, Plus, RefreshCw, Save, Search, Sparkles, Star, Trash2, X } from 'lucide-react'
+import { ChartCandlestick, ChevronDown, Code, Copy, Eye, EyeOff, LineChart, MessagesSquare, PanelRight, PanelRightClose, Play, Plus, RefreshCw, Save, Search, Sparkles, Star, Trash2, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { setSetting, toast, useSetting } from '@/data/store'
 import { Brief, Button, ContextMenu, Dialog, Empty, Facts, Glyph, Icon, Menu, NotBuilt, Segmented, Signal, Skeleton, Tip, cx, type MenuEntry } from '@/ui'
+import { AskBeside } from '@/features/sessions/ask-beside'
 import { Chart, TOOLS, TYPES, fmt, useCandleColours } from './chart'
 import type { ChartType, Drawing, Shown, Tool } from './chart'
 import type { Drawer, Timeframe } from './data'
@@ -247,6 +248,8 @@ export function RealMarkets() {
   const remember = (s: Symbol) => { if (s.kind === 'stock') { keepStock(s); setOpened(keptStocks()) } }
   const [symbol, setSymbolKept] = useState(() => { try { return localStorage.getItem('demido.markets.symbol') ?? 'BTC/EUR' } catch { return 'BTC/EUR' } })
   const [interval, setInterval] = useState(1440)
+  // The one ask panel (I26): in the side column while it is open.
+  const [askOpen, setAskOpen] = useState(false)
   const type = useSetting<ChartType>('markets.type', 'candles')
   const watch = useSetting<string[]>('markets.watch', WATCH_FIRST)
   const [quotes, setQuotes] = useState<Record<string, Quote>>({})
@@ -327,7 +330,7 @@ export function RealMarkets() {
   const myDrawings = drawings[symbol] ?? []
 
   return (
-    <div className="mkr" data-side={side ? '' : undefined} style={colours.vars}>
+    <div className="mkr" data-side={side || askOpen ? '' : undefined} style={colours.vars}>
       <section className="chat mk" data-pine={pine ? '' : undefined} aria-label="Chart">
         <header className="mkr__top">
           <Find symbols={symbols} watch={watch} stocks={stocks} onOpen={(s) => { remember(s); setSymbol(s.id); void readStocks() }} onStar={(s) => { remember(s); star(s.id) }} onStocks={() => setAskingKey(true)} />
@@ -335,6 +338,7 @@ export function RealMarkets() {
           {last && <span className="d-mono mkr__price">{fmt(last.c)}</span>}
           {last && <span className="d-badge mk__change" data-up={moved >= 0 ? '' : undefined}>{moved >= 0 ? '▲' : '▼'} {Math.abs(moved).toFixed(2)}%</span>}
           <span className="app-spacer" />
+          <Tip label="Ask about this chart, beside it"><Button size="sm" variant="ghost" pressed={askOpen} disabled={!candles.length} onClick={() => setAskOpen(!askOpen)}><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button></Tip>
           <Tip label="Ask the feed again now"><Button size="sm" variant="ghost" iconOnly aria-label="Ask the feed again" onClick={() => void read(true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
           <Tip label={side ? 'Hide the watchlist' : 'Show the watchlist'}><Button size="sm" variant="ghost" iconOnly aria-label={side ? 'Hide the watchlist' : 'Show the watchlist'} pressed={side} onClick={() => setSide(!side)}><Icon icon={side ? PanelRightClose : PanelRight} size="sm" /></Button></Tip>
         </header>
@@ -376,7 +380,9 @@ export function RealMarkets() {
         {pine && <PinePanel symbol={symbol} interval={interval} onRan={setEditor} onClose={() => setPine(false)} />}
       </section>
 
-      {side && (
+      {askOpen && candles.length > 0 && <AskBeside about={{ kind: 'chart', symbol, interval }} title={`About ${symbol}, ${tf.label}`} onClose={() => setAskOpen(false)}
+        suggestions={['What did it do over this range?', 'When were its highest and lowest, and what came before each?', 'Describe the last few candles.']} />}
+      {side && !askOpen && (
         <aside className="mkr__side" aria-label="Watchlist">
           <div className="app-side__head"><span className="d-type-headline">Watchlist</span><span className="d-type-caption d-text-tertiary">1D</span></div>
           <div className="mkr__watch">

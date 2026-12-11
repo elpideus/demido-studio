@@ -10,7 +10,7 @@
    downloads, the right-click menu, copying out, typing with an input method, a finger, zoom, finding in the page,
    a tab's history; and turns, so that the person and the model never act on a page at once. */
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, ClipboardPaste, Copy, Download, ExternalLink, FileUp, Globe, Hand, Image as ImageIcon, Link, Maximize2, MessageSquarePlus, Minimize2, MousePointer2, Pencil, Plus, RotateCw, Search, Square, SquareDashedMousePointer, TextSelect, Trash2, Type, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, ClipboardPaste, Copy, Download, ExternalLink, FileUp, Globe, Hand, Image as ImageIcon, Link, Maximize2, MessageSquarePlus, MessagesSquare, Minimize2, MousePointer2, Pencil, Plus, RotateCw, Search, Square, SquareDashedMousePointer, TextSelect, Trash2, Type, X } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { toast } from '@/data/store'
 import { downloadUrl, forgetDownload, isPerson, keepUpload, liveOf, nameOf, readDownloads, readProfiles, sessionProfile, useBrowser, useProfileIn, type Download as Downloaded } from '@/data/browser'
@@ -87,7 +87,7 @@ const TOOLS: { tool: Tool; icon: typeof Pencil; label: string }[] = [
 
 /** A place of Demido's browser, live: a session's tabs (`session` its id), or the person's own (`person:` and a set of
     sign-ins, DECISIONS Z21). `bare`: in the Browser window, which lists the tabs itself. */
-export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, bare }: { session: string; wide: boolean; onWide: () => void; onClose: () => void; leaving?: boolean; resume?: string; bare?: boolean }) {
+export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, bare, onAsk, asking }: { session: string; wide: boolean; onWide: () => void; onClose: () => void; leaving?: boolean; resume?: string; bare?: boolean; onAsk?: () => void; asking?: boolean }) {
   const own = isPerson(session)
   const profiles = useBrowser((s) => s.profiles)
   const [profile, setProfile] = useState<string | null>(own ? session.slice(7) : null)
@@ -489,6 +489,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
         </form>
         {zoom !== 1 && <Tip label="As the site made it (Ctrl+0)"><button type="button" className="lb__zoom" onClick={() => send({ type: 'zoom', by: 0 })}>{Math.round(zoom * 100)}%</button></Tip>}
         <Tip label="Find in the page (Ctrl+F)"><Button size="sm" variant="ghost" iconOnly aria-label="Find in the page" pressed={Boolean(finding)} onClick={() => (finding ? closeFind() : setFinding({ text: '', count: 0, at: 0 }))}><Icon icon={Search} size="sm" /></Button></Tip>
+        {onAsk && tab && !blank(tab.address) && <Tip label="Ask about this page, beside it"><Button size="sm" variant="ghost" iconOnly aria-label="Ask about this page" pressed={asking} onClick={onAsk}><Icon icon={MessagesSquare} size="sm" /></Button></Tip>}
         {!own && <Tip label={turn.held ? 'Give the browser back to Demido' : 'Keep the browser to yourself: Demido waits until you give it back'}><Button size="sm" variant="ghost" iconOnly aria-label={turn.held ? 'Give the browser back to Demido' : 'Keep the browser to yourself'} pressed={turn.held} onClick={() => send({ type: 'hold', on: !turn.held })}><Icon icon={Hand} size="sm" /></Button></Tip>}
         {tab && !blank(tab.address) && <Tip label="In your own browser"><a className="d-button d-button--ghost d-button--sm d-button--icon" aria-label="In your own browser" href={tab.address} target="_blank" rel="noopener noreferrer"><Icon icon={ExternalLink} size="sm" /></a></Tip>}
         {/* Which set of sign-ins it is in (DECISIONS Z20): a session's is chosen here. */}

@@ -885,6 +885,23 @@ impl Browser {
         Ok(url.to_string())
     }
 
+    /// The page in front of a place (a session's, or the person's own: `person:<set>`), as text: its title, its address
+    /// and its readable text, for a model the person shows it to (I26). Read in Demido's own world; nothing on the
+    /// page is changed.
+    pub async fn page_text(&self, owner: &str) -> Result<(String, String, String), String> {
+        let key = self.profile_of(owner);
+        let mut all = self.running.lock().await;
+        let r = all.get_mut(&key).and_then(|r| r.as_mut()).ok_or("no page is open there")?;
+        let tab = r.places.get_mut(owner).and_then(Place::front).ok_or("no page is open there")?;
+        let seen = Self::in_our_world(&r.cdp, &tab.session, "({ address: location.href, title: document.title, html: document.documentElement.outerHTML })").await?;
+        let text = |name: &str| seen.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
+        let (address, html) = (text("address"), text("html"));
+        let at = address.clone();
+        let readable = tokio::task::spawn_blocking(move || crate::web::page::readable(&html, &at)).await.map_err(|_| "the page could not be taken apart".to_string())?;
+        let title = if readable.title.is_empty() { text("title") } else { readable.title };
+        Ok((title, address, readable.text))
+    }
+
     /// The place's tab in front, as it was last read, by its number.
     pub async fn item(&self, session: &str, n: u32) -> Option<Item> {
         let key = self.profile_of(session);

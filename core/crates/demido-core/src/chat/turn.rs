@@ -1318,6 +1318,19 @@ impl Chat {
                                 })
                             }
                         }
+                    } else if tool == tools::READ_SHOWN {
+                        // What the person showed with their question (I26): someone else's words, the parts that match
+                        // what they asked, as a page's are.
+                        let n = args.get("number").and_then(Value::as_u64).unwrap_or(1) as u32;
+                        match self.sessions.shown_text(&session.id, n) {
+                            Err(e) => Err(e.to_string()),
+                            Ok((shown, text)) => {
+                                let given = crate::web::page::passages(&text, request, crate::web::MOST_OF_A_PAGE);
+                                let whole = if given.cut { "the parts that match what was asked" } else { "all of it" };
+                                let at = shown.address.as_deref().map(|a| format!("\n{a}")).unwrap_or_default();
+                                Ok(tools::Done { gave: tools::clean(&self.hide(&format!("Shown {n}: {} ({}; {whole}){at}\n\n{}", shown.title, shown.kind, given.text))), changed: None })
+                            }
+                        }
                     } else if tool == tools::SHOW_PAGE {
                         // A page opened for the person, not read for the model (Z21).
                         match self.browser() {

@@ -11,6 +11,7 @@ import { useReal } from '@/data/real-sessions'
 import { setSetting, toast } from '@/data/store'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Select, Signal, Tip, type MenuEntry } from '@/ui'
 import { LiveBrowser } from '@/features/sessions/live-browser'
+import { AskBeside } from '@/features/sessions/ask-beside'
 import { Program } from './real'
 
 const LAST = 'demido.browser.owner'
@@ -118,6 +119,8 @@ export function BrowserApp() {
   const [yours, setYours] = useState<string>(() => (localStorage.getItem(LAST) ?? '').startsWith(PERSON) ? localStorage.getItem(LAST)!.slice(PERSON.length) : 'mine')
   const [view, setView] = useState<'tabs' | 'program'>('tabs')
   const [managing, setManaging] = useState(false)
+  // The one ask panel (I26), beside the page in front.
+  const [askOpen, setAskOpen] = useState(false)
   const [downloaded, setDownloaded] = useState<boolean | null>(null)
   useEffect(() => { watchBrowser(); void readProfiles(); void readGroups() }, [])
   useEffect(() => { coreGet<{ kept: unknown }>('/browser').then((s) => setDownloaded(Boolean(s.kept)), () => setDownloaded(false)) }, [view])
@@ -142,7 +145,7 @@ export function BrowserApp() {
   const own = shownGroups.filter((g) => isPerson(g.owner))
   const theirs = shownGroups.filter((g) => !isPerson(g.owner))
   return (
-    <div className="app-split bw">
+    <div className="app-split bw" data-ask={askOpen ? '' : undefined}>
       <aside className="app-side" aria-label="Tabs">
         <div className="app-side__head">
           <span className="d-type-headline">Browser</span>
@@ -166,7 +169,9 @@ export function BrowserApp() {
         </div>
       </aside>
       {downloaded === null ? <Empty icon={AppWindow} title="Reading the browser…" text="" />
-        : <LiveBrowser key={owner} session={owner} bare wide onWide={() => {}} onClose={() => {}} />}
+        : <LiveBrowser key={owner} session={owner} bare wide onWide={() => {}} onClose={() => {}} onAsk={() => setAskOpen(!askOpen)} asking={askOpen} />}
+      {askOpen && <AskBeside about={{ kind: 'page', owner }} title={isPerson(owner) ? 'About the page in your tabs' : `About the page in ${titleOf(owner)}`} onClose={() => setAskOpen(false)}
+        suggestions={['What is this page about, in two lines?', 'What does it say I should do next?', 'Is there anything here I should be careful of?']} />}
       {managing && <SignIns onClose={() => setManaging(false)} />}
     </div>
   )
