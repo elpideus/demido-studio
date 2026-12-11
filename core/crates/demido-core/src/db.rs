@@ -532,6 +532,9 @@ const MIGRATIONS: &[&str] = &[
         at         INTEGER NOT NULL,
         PRIMARY KEY (session_id, n)
      ) STRICT;",
+    // 34: a message the person pinned (DECISIONS L32), given to the model word for word however short the
+    // conversation is made.
+    "ALTER TABLE messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub struct Db {

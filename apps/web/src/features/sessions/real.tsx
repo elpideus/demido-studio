@@ -7,12 +7,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
-import { UserRound, Network, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
+import { UserRound, Network, Pin, PinOff, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
 import { Dictation, ReadAloud, getReadyToRead } from '@/data/voice'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
+import { answerNow, answerPermission, pinMessage, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton, useLayer } from '@/ui'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
@@ -376,6 +376,16 @@ function TaskList({ tasks, changes, parent = null }: { tasks: CoreTask[]; change
 }
 
 /** Reads an answer aloud with voice mode's voice (DECISIONS V11), and stops it. */
+/** Pins a message so that it is given to the model word for word however short the conversation is made (L32), or lets
+    it go. Shown pressed while pinned. */
+function PinButton({ m }: { m: CoreMessage }) {
+  return (
+    <Tip label={m.pinned ? 'Pinned: kept word for word, however short the conversation is made. Press to let it go.' : 'Pin: keep it word for word, however short the conversation is made'}>
+      <Button variant="ghost" size="sm" iconOnly aria-label={m.pinned ? 'Let go' : 'Pin'} pressed={m.pinned} onClick={() => void pinMessage(m.session_id, m.id, !m.pinned)}><Icon icon={m.pinned ? PinOff : Pin} size="sm" /></Button>
+    </Tip>
+  )
+}
+
 function ReadItAloud({ m }: { m: CoreMessage }) {
   const voice = useSetting<string>('voice.real', '2181')
   const [state, setState] = useState<'idle' | 'starting' | 'speaking'>('idle')
@@ -482,10 +492,11 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
   return (
     <ContextMenu items={[
       { label: 'Copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => copy(selectedWithin(mine.current) || m.content) },
+      { label: m.pinned ? 'Let go' : 'Pin: kept word for word', lead: <Icon icon={m.pinned ? PinOff : Pin} size="sm" />, onSelect: () => void pinMessage(m.session_id, m.id, !m.pinned) },
       { label: 'Edit', lead: <Icon icon={Pencil} size="sm" />, disabled: answering, onSelect: () => { setText(m.content); setEditing(true) } },
       { label: 'Send again', lead: <Icon icon={RotateCcw} size="sm" />, disabled: answering, onSelect: () => go(null) },
     ]}>
-    <article className="d-message" data-from="user" ref={mine}>
+    <article className="d-message" data-from="user" data-pinned={m.pinned ? '' : undefined} ref={mine}>
       {m.pictures && m.pictures.length > 0 && (
         <div className="chat__pictures chat__pictures--sent">
           {m.pictures.map((p) => <a key={p.id} className="chat__picture" href={pictureUrl(m.session_id, p.id)} target="_blank" rel="noreferrer"><img src={pictureUrl(m.session_id, p.id)} alt="A picture you gave" loading="lazy" /></a>)}
@@ -494,6 +505,7 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
       <div className="d-message__body">{m.content}</div>
       <div className="d-message__actions">
         <Tip label="Copy"><Button variant="ghost" size="sm" iconOnly aria-label="Copy" onClick={() => copy(m.content)}><Icon icon={Copy} size="sm" /></Button></Tip>
+        <PinButton m={m} />
         <Tip label="Edit"><Button variant="ghost" size="sm" iconOnly aria-label="Edit" disabled={answering} onClick={() => { setText(m.content); setEditing(true) }}><Icon icon={Pencil} size="sm" /></Button></Tip>
         <Tip label="Send again"><Button variant="ghost" size="sm" iconOnly aria-label="Send again" disabled={answering} onClick={() => go(null)}><Icon icon={RotateCcw} size="sm" /></Button></Tip>
       </div>
@@ -534,6 +546,7 @@ function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder,
   const pressIn = (label: string) => (article.current?.querySelector(`.chat__actions button[aria-label="${label}"]`) as HTMLButtonElement | null)?.click()
   const menu: MenuEntry[] = writing ? [] : [
     ...(m.content.trim() ? [{ label: 'Copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => copy(selectedWithin(article.current) || m.content) }] : []),
+    ...(m.state === 'done' && m.content.trim() ? [{ label: m.pinned ? 'Let go' : 'Pin: kept word for word', lead: <Icon icon={m.pinned ? PinOff : Pin} size="sm" />, onSelect: () => void pinMessage(m.session_id, m.id, !m.pinned) }] : []),
     ...(request ? [{ label: 'Ask again', lead: <Icon icon={RotateCcw} size="sm" />, disabled: answering, onSelect: () => (after > 0 ? setAgain(true) : ask()) }] : []),
     ...(m.state === 'done' && m.content.trim() ? [
       { label: 'Read aloud', lead: <Icon icon={Volume2} size="sm" />, onSelect: () => pressIn('Read aloud') },
@@ -542,7 +555,7 @@ function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder,
   ]
   return (
     <ContextMenu items={menu}>
-    <article className="d-message" data-from="assistant" ref={article}>
+    <article className="d-message" data-from="assistant" data-pinned={m.pinned ? '' : undefined} ref={article}>
       <div className="d-message__body chat__blocks">
         {writing && !text && !thought && !busy && <p className="d-text-secondary"><Glyph name="model-loading" busy /> {at ? at : loading ? m.model : ''}</p>}
         {steps.map((step, i) => <ToolUse key={i} step={step} at={`${m.id}-${i}`} change={changes.find((c) => c.id === step.change)} session={m.session_id} program={byProgram(m.model)} />)}
@@ -566,6 +579,7 @@ function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder,
       {!writing && (
         <div className="d-message__actions chat__actions">
           {m.content.trim() && <Tip label="Copy"><Button variant="ghost" size="sm" iconOnly aria-label="Copy" onClick={() => copy(m.content)}><Icon icon={Copy} size="sm" /></Button></Tip>}
+          {m.state === 'done' && m.content.trim() && <PinButton m={m} />}
           {request && <Tip label="Ask again"><Button variant="ghost" size="sm" iconOnly aria-label="Ask again" disabled={answering} onClick={() => (after > 0 ? setAgain(true) : ask())}><Icon icon={RotateCcw} size="sm" /></Button></Tip>}
           {m.state === 'done' && m.content.trim() && <><ReadItAloud m={m} /><KeepAsFile m={m} /></>}
           {t && t.written > 0 && (

@@ -32,7 +32,7 @@ export interface AgentMember { id: string; label: string; takes_images: boolean;
 export const agentRoster = () => coreGet<AgentMember[]>('/agents/roster')
 /** A picture a person gave with a message (DECISIONS L27). */
 export interface CorePicture { id: string; mime: string; size: number }
-export interface CoreMessage { id: string; session_id: string; seq: number; role: 'user' | 'assistant' | 'session'; content: string; thought: string | null; state: 'done' | 'answering' | 'stopped' | 'failed'; problem: string | null; model: string | null; timings: CoreTimings | null; steps: CoreStep[]; pictures?: CorePicture[]; created_at: number }
+export interface CoreMessage { id: string; session_id: string; seq: number; role: 'user' | 'assistant' | 'session'; content: string; thought: string | null; state: 'done' | 'answering' | 'stopped' | 'failed'; problem: string | null; model: string | null; timings: CoreTimings | null; steps: CoreStep[]; pictures?: CorePicture[]; created_at: number; pinned?: boolean }
 /** `thinking`: off, on, or one of the model's own levels. */
 /** `account`: the account at its model's provider it goes through; null or missing, the provider's default. */
 export interface CoreSession { id: string; title: string; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null; agent_model?: string | null }
@@ -217,6 +217,20 @@ export async function answerPermission(id: string, request: string, said: 'once'
 
 /** Undoes a change a tool made to a file: what the file held before is put back. */
 /** What a change changed, as a unified diff. Throws with the core's own words when it is not kept. */
+/** Pins a message, or lets it go (DECISIONS L32): a pinned one is given to the model word for word, however short
+    the conversation is made. */
+export async function pinMessage(id: string, message: string, pinned: boolean): Promise<boolean> {
+  try {
+    const m = await coreSend<CoreMessage>('PUT', `/sessions/${id}/messages/${message}/pin`, { pinned })
+    const at = get().open[id]
+    if (at) set({ open: { ...get().open, [id]: { ...at, messages: at.messages.map((x) => (x.id === m.id ? { ...x, pinned: m.pinned } : x)) } } })
+    return true
+  } catch (e) {
+    toast(`Not ${pinned ? 'pinned' : 'let go'}. ${(e as Error).message}`, undefined, 'task-failed')
+    return false
+  }
+}
+
 export async function changeDiff(id: string, change: string): Promise<string> {
   const res = await fetch(`/api/v1/sessions/${id}/changes/${change}/diff`)
   if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message ?? `The core answered ${res.status}.`)

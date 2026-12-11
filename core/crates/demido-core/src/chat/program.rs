@@ -501,6 +501,7 @@ mod tests {
             steps: vec![],
             pictures: vec![],
             created_at: 0,
+            pinned: false,
         }
     }
 

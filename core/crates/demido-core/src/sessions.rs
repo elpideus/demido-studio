@@ -141,6 +141,9 @@ pub struct Message {
     #[serde(default)]
     pub pictures: Vec<Picture>,
     pub created_at: i64,
+    /// The person pinned it (L32): the model is given it word for word, however short the conversation is made.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// A picture a person gave with a message: its file is kept in Demido's folder, by session, under its id.
@@ -268,6 +271,7 @@ fn message_from(r: &rusqlite::Row) -> rusqlite::Result<Message> {
         created_at: r.get(10)?,
         steps: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
         pictures: r.get::<_, Option<String>>(12)?.and_then(|p| serde_json::from_str(&p).ok()).unwrap_or_default(),
+        pinned: r.get::<_, i64>(13)? != 0,
     })
 }
 
@@ -307,7 +311,7 @@ fn task_from(r: &rusqlite::Row) -> rusqlite::Result<Task> {
 }
 
 const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id, s.agent_model FROM sessions s";
-const MESSAGE: &str = "SELECT id, session_id, seq, role, content, thought, state, problem, model, timings, created_at, steps, pictures FROM messages";
+const MESSAGE: &str = "SELECT id, session_id, seq, role, content, thought, state, problem, model, timings, created_at, steps, pictures, pinned FROM messages";
 const TASK: &str = "SELECT id, session_id, message_id, parent_id, position, title, state, result, steps, created_at, updated_at, kind, model, chosen_by, fresh, note FROM tasks";
 
 /// A title from the first thing said: its first line, cut at a word.
@@ -736,6 +740,15 @@ impl Sessions {
     pub fn set_agent_model(&self, id: &str, model: Option<&str>) -> Result<Session> {
         self.db.with(|c| c.execute("UPDATE sessions SET agent_model = ?2 WHERE id = ?1", rusqlite::params![id, model]))?;
         self.get(id)
+    }
+
+    /// Pins a message of a session, or lets it go (L32).
+    pub fn set_pinned(&self, session_id: &str, message_id: &str, pinned: bool) -> Result<Message> {
+        let changed = self.db.with(|c| c.execute("UPDATE messages SET pinned = ?3 WHERE id = ?2 AND session_id = ?1", rusqlite::params![session_id, message_id, pinned]))?;
+        if changed == 0 {
+            return Err(Error::NotFound("There is no such message in this session.".into()));
+        }
+        self.message(message_id)
     }
 
     /// Keeps something the person showed a session's model with a question (I26), and gives back its number there.

@@ -38,6 +38,18 @@
     opacity: 0;
     transition: opacity var(--d-duration-fast) var(--d-ease-standard);
   }
+  /* Pinned: kept word for word however short the conversation is made (the app's DECISIONS L32). A hairline in the
+     accent round the bubble, or along an answer's edge; its actions stay in view, the pin pressed among them. */
+  .d-message[data-from="user"][data-pinned] > .d-message__body {
+    box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-accent-base);
+  }
+  .d-message[data-from="assistant"][data-pinned] > .d-message__body {
+    padding-inline-start: var(--d-space-12);
+    box-shadow: inset var(--d-stroke-hairline) 0 0 var(--d-color-accent-base);
+  }
+  .d-message[data-pinned] > .d-message__actions {
+    opacity: 1;
+  }
   /* Shown on hover, and always when anything inside has focus or on touch screens: never unreachable. */
   .d-message:hover > .d-message__actions,
   .d-message:focus-within > .d-message__actions {

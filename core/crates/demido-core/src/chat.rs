@@ -805,8 +805,20 @@ impl Chat {
         Ok((account, self.sessions.messages(session_id)?.into_iter().filter(|m| m.seq > after).collect()))
     }
 
+    /// What the person pinned (L32) that an account now stands for: given word for word after the account, oldest
+    /// first. Empty without an account: every message is still given word for word then.
+    fn pinned_told(&self, session_id: &str, account: &Option<Summary>) -> String {
+        let Some(account) = account else { return String::new() };
+        let pinned: Vec<Message> = self.sessions.messages(session_id).unwrap_or_default().into_iter().filter(|m| m.pinned && m.seq <= account.upto_seq && !m.content.trim().is_empty()).collect();
+        if pinned.is_empty() {
+            return String::new();
+        }
+        let said = pinned.iter().map(|m| format!("{}:\n{}", if m.role == "assistant" { "You answered" } else { "The person said" }, tools::clean(&m.content))).collect::<Vec<_>>().join("\n\n");
+        format!("\n\nPinned by the person, word for word, however short this conversation is made:\n\n{said}")
+    }
+
     /// About how many tokens the next prompt of a session will be.
-    fn tokens_in_view(account: &Option<Summary>, messages: &[Message]) -> u64 {
+    fn tokens_in_view(account: &Option<Summary>, messages: &[Message], pinned: u64) -> u64 {
         // The last answer the runtime timed says exactly how long the conversation was up to and including it,
         // as long as nothing was made shorter since. From there on it is an estimate.
         let counted = messages.iter().rposition(|m| m.timings.is_some());
@@ -816,7 +828,10 @@ impl Chat {
                 t.reused + t.read + t.written + messages[at + 1..].iter().map(|m| roughly(&m.content) + 4 + m.pictures.len() as u64 * PICTURE_TOKENS).sum::<u64>()
             }
             None => {
-                roughly(INSTRUCTIONS) + account.as_ref().map_or(0, |a| roughly(&a.content)) + messages.iter().map(|m| roughly(&m.content) + 4 + m.pictures.len() as u64 * PICTURE_TOKENS).sum::<u64>()
+                roughly(INSTRUCTIONS)
+                    + account.as_ref().map_or(0, |a| roughly(&a.content))
+                    + pinned
+                    + messages.iter().map(|m| roughly(&m.content) + 4 + m.pictures.len() as u64 * PICTURE_TOKENS).sum::<u64>()
             }
         }
     }
@@ -824,6 +839,7 @@ impl Chat {
     /// How much of what the model can hold this session is using.
     pub fn context_use(&self, session_id: &str) -> Result<ContextUse> {
         let (account, messages) = self.in_view(session_id)?;
+        let pinned = roughly(&self.pinned_told(session_id, &account));
         let (limit, compact_at) = self.limits(&self.sessions.get(session_id)?.model);
         // An account made after the last timed answer makes that count too high: estimate from scratch then.
         let stale = account.as_ref().is_some_and(|a| messages.iter().all(|m| m.timings.is_none() || m.created_at < a.created_at));
@@ -838,9 +854,10 @@ impl Chat {
                         m
                     })
                     .collect::<Vec<_>>(),
+                pinned,
             )
         } else {
-            Self::tokens_in_view(&account, &messages)
+            Self::tokens_in_view(&account, &messages, pinned)
         };
         Ok(ContextUse { used, limit, compact_at, auto: self.settings.value::<bool>("context.autoCompact").unwrap_or(true) })
     }
@@ -1494,7 +1511,7 @@ impl Chat {
     fn before(&self, session: &Session, answer_id: &str) -> Result<(Vec<Value>, String)> {
         let (account, in_view) = self.in_view(&session.id)?;
         let told = match &account {
-            Some(account) => format!("{}\n\nEarlier in this conversation, in short:\n{}", self.told_first(session), tools::clean(&account.content)),
+            Some(summary) => format!("{}\n\nEarlier in this conversation, in short:\n{}{}", self.told_first(session), tools::clean(&summary.content), self.pinned_told(&session.id, &account)),
             None => self.told_first(session),
         };
         let mut messages = vec![json!({ "role": "system", "content": told })];

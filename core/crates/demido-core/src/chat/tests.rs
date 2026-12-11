@@ -501,6 +501,37 @@ async fn a_message_said_again_takes_the_session_back_to_it() {
 }
 
 #[tokio::test]
+async fn a_pinned_message_is_given_word_for_word_after_the_account_and_let_go_is_not() {
+    let w = world("pinned");
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    turn(&w, &session.id, "Rules: answer in French, and never more than two sentences.").await;
+    turn(&w, &session.id, "I live in Turin.").await;
+    turn(&w, &session.id, "What do I like?").await;
+    let rules = w.sessions.messages(&session.id).unwrap()[0].id.clone();
+    let pinned = w.sessions.set_pinned(&session.id, &rules, true).unwrap();
+    assert!(pinned.pinned && w.sessions.message(&rules).unwrap().pinned);
+    assert!(matches!(w.sessions.set_pinned("not-this-session", &rules, true), Err(Error::NotFound(_))));
+    *w.stand.reply.lock().unwrap() = "The person lives in Turin.".into();
+    w.chat.compact(&session.id, "asked").await.unwrap();
+
+    // The account stands for the older messages; the pinned one comes after it, word for word.
+    *w.stand.reply.lock().unwrap() = "Turin.".into();
+    turn(&w, &session.id, "Where do I live?").await;
+    let told = |w: &World| w.stand.asked.lock().unwrap().last().cloned().unwrap()["messages"][0]["content"].as_str().unwrap().to_string();
+    assert!(
+        told(&w).ends_with("Earlier in this conversation, in short:\nThe person lives in Turin.\n\nPinned by the person, word for word, however short this conversation is made:\n\nThe person said:\nRules: answer in French, and never more than two sentences."),
+        "{}",
+        told(&w)
+    );
+    assert!(w.chat.context_use(&session.id).unwrap().used > 0);
+    // Let go: only the account.
+    w.sessions.set_pinned(&session.id, &rules, false).unwrap();
+    turn(&w, &session.id, "And again?").await;
+    assert!(told(&w).ends_with("Earlier in this conversation, in short:\nThe person lives in Turin."), "{}", told(&w));
+    w.end().await;
+}
+
+#[tokio::test]
 async fn a_conversation_is_made_shorter_by_hand_and_the_model_gets_the_account() {
     let w = world("shorter");
     let session = w.chat.start(None, Some("small")).await.unwrap();
