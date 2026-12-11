@@ -278,6 +278,12 @@ struct Waiting {
     answer: Option<tokio::sync::oneshot::Sender<Said>>,
 }
 
+/// How a turn goes: a new request, or one task of the last answer done again (L33).
+enum How {
+    Say { plan: bool, watched: bool },
+    Again { task: String, said: String },
+}
+
 /// An answer that is being written.
 #[derive(Clone)]
 struct Running {
@@ -1098,6 +1104,46 @@ impl Chat {
         self.say_watched(session_id, &text, plan, false, &pictures)
     }
 
+    /// Does one task of the session's last answer again (IDEAS 100, DECISIONS L33), by itself: with what the person
+    /// says was wrong, on the model it was done on; the tasks before it are not done again, and the answer is then
+    /// written anew from the results. Returns the answer, being written again; the rest follows as news.
+    pub fn task_again(self: &Arc<Self>, session_id: &str, task_id: &str, said: &str) -> Result<Message> {
+        let task = self.sessions.task(task_id)?;
+        if task.session_id != session_id {
+            return Err(Error::NotFound("There is no such task in this session.".into()));
+        }
+        let last = self.sessions.messages(session_id)?.into_iter().rev().find(|m| m.role == "assistant");
+        if last.as_ref().map(|m| m.id.as_str()) != Some(task.message_id.as_str()) {
+            return Err(Error::Invalid("Only a task of the last answer can be done again: what was said after it rests on it.".into()));
+        }
+        let session = self.sessions.get(session_id)?;
+        let running = Running { stop: Arc::new(AtomicBool::new(false)), named: Arc::default(), answer: Some(task.message_id.clone()) };
+        {
+            let mut turns = self.turns();
+            if turns.contains_key(session_id) {
+                return Err(Error::Busy("This session is still writing its last answer. Wait for it, or stop it.".into()));
+            }
+            turns.insert(session_id.to_string(), running.clone());
+        }
+        let reopened = (|| -> Result<Message> {
+            self.sessions.drop_parts(task_id)?;
+            let answer = self.sessions.reopen(&task.message_id)?;
+            self.events.append("message.again", Some(session_id), json!({ "answer": answer.id, "task": task_id, "said": !said.trim().is_empty() }))?;
+            Ok(answer)
+        })();
+        let answer = match reopened {
+            Ok(answer) => answer,
+            Err(e) => {
+                self.turns().remove(session_id);
+                return Err(e);
+            }
+        };
+        let how = How::Again { task: task_id.to_string(), said: said.trim().to_string() };
+        let (me, answer_id) = (self.clone(), answer.id.clone());
+        tokio::spawn(async move { me.write_answer(session, answer_id, running, how).await });
+        Ok(answer)
+    }
+
     /// Writes down what the person said and starts the answer. Returns at once; the answer follows as news.
     pub fn say(self: &Arc<Self>, session_id: &str, text: &str) -> Result<Turn> {
         self.say_with(session_id, text, false)
@@ -1162,7 +1208,7 @@ impl Chat {
             }
         };
         let (me, answer_id) = (self.clone(), turn.answer.id.clone());
-        tokio::spawn(async move { me.write_answer(session, answer_id, running, plan, watched).await });
+        tokio::spawn(async move { me.write_answer(session, answer_id, running, How::Say { plan, watched }).await });
         Ok(turn)
     }
 
@@ -1611,7 +1657,7 @@ impl Chat {
         m.pictures.iter().filter_map(|p| self.picture(&m.session_id, &p.id).ok().map(|(bytes, mime)| (mime.to_string(), bytes))).collect()
     }
 
-    async fn write_answer(self: Arc<Self>, session: Session, answer_id: String, running: Running, plan: bool, watched: bool) {
+    async fn write_answer(self: Arc<Self>, session: Session, answer_id: String, running: Running, how: How) {
         self.turns_started.fetch_add(1, Ordering::Relaxed);
         // Gathered as they arrive, told every few tens of milliseconds.
         let mut waiting = (String::new(), String::new());
@@ -1655,8 +1701,13 @@ impl Chat {
                     }
                 }
                 // What the model needs before it can answer: a tool, or the work split into tasks and done.
-                if self.settings.value::<bool>("tools.use").unwrap_or(true) {
-                    self.work(&session, &answer_id, plan, watched, &running.stop).await?;
+                match &how {
+                    How::Say { plan, watched } => {
+                        if self.settings.value::<bool>("tools.use").unwrap_or(true) {
+                            self.work(&session, &answer_id, *plan, *watched, &running.stop).await?;
+                        }
+                    }
+                    How::Again { task, said } => self.redo_task(&session, &answer_id, task, said, &running.stop).await?,
                 }
                 if running.stop.load(Ordering::Relaxed) {
                     return Ok(Answer { stopped: true, ..Answer::default() });

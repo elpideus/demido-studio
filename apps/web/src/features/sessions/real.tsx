@@ -12,7 +12,7 @@ import { Dictation, ReadAloud, getReadyToRead } from '@/data/voice'
 import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, pinMessage, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
+import { answerNow, answerPermission, pinMessage, taskAgain, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton, useLayer } from '@/ui'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
@@ -350,8 +350,11 @@ function agentWords(t: CoreTask): string | null {
 const TASK_SAID: Record<CoreTask['state'], [string, string]> = { pending: ['pending', 'Pending'], running: ['running', 'In progress'], done: ['done', 'Done'], failed: ['failed', 'Failed'], stopped: ['skipped', 'Stopped'] }
 
 /** The tasks a piece of work was split into: a checklist, each task with what it gave and the tools it used. */
-function TaskList({ tasks, changes, parent = null }: { tasks: CoreTask[]; changes: CoreChange[]; parent?: string | null }) {
+function TaskList({ tasks, changes, parent = null, again }: { tasks: CoreTask[]; changes: CoreChange[]; parent?: string | null; again?: (task: CoreTask, said: string) => void }) {
   const mine = tasks.filter((t) => t.parent_id === parent).sort((a, b) => a.position - b.position)
+  // The task being done again (L33): what the person says was wrong, before it goes.
+  const [redoing, setRedoing] = useState<string | null>(null)
+  const [said, setSaid] = useState('')
   if (!mine.length) return null
   return (
     <ul className="d-tasks">
@@ -361,21 +364,31 @@ function TaskList({ tasks, changes, parent = null }: { tasks: CoreTask[]; change
             <span className="d-glyph" role="img" aria-label={TASK_SAID[t.state][1]} />
             <span className="d-task__label">{t.title}</span>
             {agentWords(t) && <Tip label={t.note ?? agentWords(t)!}><span className="d-badge d-badge--outline">{agentWords(t)}</span></Tip>}
+            {again && ['done', 'failed', 'stopped'].includes(t.state) && redoing !== t.id && (
+              <Tip label="Do this task again, by itself: the ones before it stay"><Button variant="ghost" size="sm" iconOnly aria-label={`Do “${t.title}” again`} onClick={() => { setRedoing(t.id); setSaid('') }}><Icon icon={RotateCcw} size="sm" /></Button></Tip>
+            )}
           </div>
+          {again && redoing === t.id && (
+            <form className="chat__task-again" onSubmit={(e) => { e.preventDefault(); again(t, said.trim()); setRedoing(null) }}>
+              <input className="d-input" autoFocus aria-label="What was wrong with it" placeholder="What was wrong with it? (you may leave it empty)" value={said} onChange={(e) => setSaid(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') setRedoing(null) }} />
+              <Button size="sm" variant="primary" type="submit">Do it again</Button>
+              <Button size="sm" variant="ghost" onClick={() => setRedoing(null)}>Cancel</Button>
+            </form>
+          )}
           {(t.result || t.steps.length > 0) && (
             <div className="chat__task-gave">
               {t.steps.map((step, i) => <ToolUse key={i} step={step} at={`${t.id}-${i}`} change={changes.find((c) => c.id === step.change)} session={t.session_id} />)}
               {t.result && <p className="d-type-small d-text-secondary" style={{ whiteSpace: 'pre-wrap' }}>{t.result}</p>}
             </div>
           )}
-          <TaskList tasks={tasks} changes={changes} parent={t.id} />
+          <TaskList tasks={tasks} changes={changes} parent={t.id} again={again} />
         </li>
       ))}
     </ul>
   )
 }
 
-/** Reads an answer aloud with voice mode's voice (DECISIONS V11), and stops it. */
 /** Pins a message so that it is given to the model word for word however short the conversation is made (L32), or lets
     it go. Shown pressed while pinned. */
 function PinButton({ m }: { m: CoreMessage }) {
@@ -386,6 +399,7 @@ function PinButton({ m }: { m: CoreMessage }) {
   )
 }
 
+/** Reads an answer aloud with voice mode's voice (DECISIONS V11), and stops it. */
 function ReadItAloud({ m }: { m: CoreMessage }) {
   const voice = useSetting<string>('voice.real', '2181')
   const [state, setState] = useState<'idle' | 'starting' | 'speaking'>('idle')
@@ -560,7 +574,7 @@ function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder,
         {writing && !text && !thought && !busy && <p className="d-text-secondary"><Glyph name="model-loading" busy /> {at ? at : loading ? m.model : ''}</p>}
         {steps.map((step, i) => <ToolUse key={i} step={step} at={`${m.id}-${i}`} change={changes.find((c) => c.id === step.change)} session={m.session_id} program={byProgram(m.model)} />)}
         {page && <BrowserCard session={m.session_id} shot={page} onOpen={() => onPage(page)} />}
-        {split.length > 0 && <TaskList tasks={split} changes={changes} />}
+        {split.length > 0 && <TaskList tasks={split} changes={changes} again={!writing && !answering && after === 0 ? (t, said) => void taskAgain(m.session_id, t.id, said) : undefined} />}
         {writing && proposal && <PlanForYes key={proposal.asked_at} proposal={proposal} />}
         {writing && asking && <Asking request={asking} />}
         {thought && (

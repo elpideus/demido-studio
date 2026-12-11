@@ -158,3 +158,43 @@ async fn a_models_choice_of_another_for_copying_work_is_held_to_the_copying_tria
     }
     w.end().await;
 }
+
+/// A task done again (DECISIONS L33): only it, with the person's word about what was wrong; the answer written anew.
+#[tokio::test]
+async fn a_task_is_done_again_by_itself_with_the_persons_word_and_the_answer_is_written_anew() {
+    let w = world("task-again");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    w.settings.set("agents.choose", json!("never")).unwrap();
+    w.settings.set("agents.fastForCopying", json!("off")).unwrap();
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    w.stand.decisions.lock().unwrap().extend([r#"{"steps": ["Count the herons", "Count the egrets"]}"#, NONE, NONE].map(String::from));
+    w.stand.replies.lock().unwrap().extend(["12 herons.", "3 egrets.", "12 herons and 3 egrets."].map(String::from));
+    w.chat.say_with(&session.id, "Count the herons and the egrets in my notes: herons 12, egrets 7.", true).unwrap();
+    let answer = w.answered(&session.id).await;
+    let tasks = w.sessions.tasks_of(&answer.id).unwrap();
+    let asked_before = w.stand.asked.lock().unwrap().len();
+
+    // The second gave the wrong count: done again, by itself, with the person's word.
+    w.stand.decisions.lock().unwrap().push_back(NONE.into());
+    w.stand.replies.lock().unwrap().extend(["7 egrets.", "12 herons and 7 egrets."].map(String::from));
+    let again = w.chat.task_again(&session.id, &tasks[1].id, "The notes say 7 egrets, not 3.").unwrap();
+    assert_eq!((again.id.as_str(), again.state.as_str(), again.content.as_str()), (answer.id.as_str(), "answering", ""));
+    assert!(matches!(w.chat.task_again(&session.id, &tasks[1].id, ""), Err(Error::Busy(_))), "one at a time");
+    let rewritten = w.answered(&session.id).await;
+    assert_eq!((rewritten.id.as_str(), rewritten.content.as_str(), rewritten.state.as_str()), (answer.id.as_str(), "12 herons and 7 egrets.", "done"));
+    let after = w.sessions.tasks_of(&answer.id).unwrap();
+    assert_eq!((after[0].result.as_deref(), after[1].result.as_deref()), (Some("12 herons."), Some("7 egrets.")));
+    // Only the task in question was asked of the model again, with the person's word; the first was not done again.
+    let asked = w.stand.asked.lock().unwrap()[asked_before..].to_vec();
+    let redo = asked.iter().find(|r| holds(r, "Do task 2 only")).expect("task 2 asked again");
+    assert!(holds(redo, "The notes say 7 egrets, not 3."), "{redo}");
+    assert!(!asked.iter().any(|r| holds(r, "Do task 1 only")), "task 1 is not done again");
+    assert_eq!(w.sessions.messages(&session.id).unwrap().len(), 2, "no new message: the same answer, written anew");
+
+    // Only a task of the last answer.
+    w.stand.replies.lock().unwrap().push_back("Fine.".into());
+    w.chat.say(&session.id, "Thanks.").unwrap();
+    w.answered(&session.id).await;
+    assert!(matches!(w.chat.task_again(&session.id, &tasks[0].id, ""), Err(Error::Invalid(_))));
+    w.end().await;
+}

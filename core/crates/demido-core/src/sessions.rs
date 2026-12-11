@@ -742,6 +742,27 @@ impl Sessions {
         self.get(id)
     }
 
+    /// One task, by its id.
+    pub fn task(&self, id: &str) -> Result<Task> {
+        let found = self.db.with(|c| c.query_row(&format!("{TASK} WHERE id = ?1"), [id], task_from));
+        match found {
+            Err(Error::Db(rusqlite::Error::QueryReturnedNoRows)) => Err(Error::NotFound("There is no such task.".into())),
+            other => other,
+        }
+    }
+
+    /// An answer is written again (L33): its words, its thought and how long it took go; its steps and tasks stay.
+    pub fn reopen(&self, id: &str) -> Result<Message> {
+        self.db.with(|c| c.execute("UPDATE messages SET content = '', thought = NULL, state = 'answering', problem = NULL, timings = NULL WHERE id = ?1", [id]))?;
+        self.message(id)
+    }
+
+    /// The parts a task was split into go, when it is done again as one (L33).
+    pub fn drop_parts(&self, task_id: &str) -> Result<()> {
+        self.db.with(|c| c.execute("DELETE FROM tasks WHERE parent_id = ?1", [task_id]))?;
+        Ok(())
+    }
+
     /// Pins a message of a session, or lets it go (L32).
     pub fn set_pinned(&self, session_id: &str, message_id: &str, pinned: bool) -> Result<Message> {
         let changed = self.db.with(|c| c.execute("UPDATE messages SET pinned = ?3 WHERE id = ?2 AND session_id = ?1", rusqlite::params![session_id, message_id, pinned]))?;

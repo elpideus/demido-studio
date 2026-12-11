@@ -1651,6 +1651,45 @@ impl Chat {
         Ok(())
     }
 
+    /// One task of an answer done again (L33), in place of the turn's own work: by itself, on the model it was done
+    /// on, with what the person said was wrong after the request. The plan's outcome is then counted again, and the
+    /// answer is written from the results as they are now.
+    pub(super) async fn redo_task(&self, session: &Session, answer_id: &str, task_id: &str, said: &str, stop: &AtomicBool) -> Result<()> {
+        let (before, request) = self.before(session, answer_id)?;
+        let tasks = self.sessions.tasks_of(answer_id)?;
+        let task = tasks.iter().find(|t| t.id == task_id).cloned().ok_or_else(|| crate::Error::NotFound("There is no such task in this answer.".into()))?;
+        // The person's word goes with the task itself, in the words a model reads last ("Do task 2 only: …"): put after
+        // the request, Qwen3 4B kept to the task as it was written and gave the same again (DECISIONS L33).
+        let mut asked = task.clone();
+        asked.title = if said.is_empty() {
+            format!("{} (done again: what it gave the first time was not right)", task.title)
+        } else {
+            format!("{} (done again. What was wrong the first time, in the person's words: {said})", task.title)
+        };
+        // The model it was done on, made room for again, and its fresh context if it had one (O17, O23).
+        let agent = super::agents::Agent { model: task.model.clone(), chosen_by: "session", fresh: task.fresh, note: None };
+        let agent = self.make_room(session, agent).await;
+        let doer = agent.model.as_deref().map(|m| super::agents::as_agent(session, m)).unwrap_or_else(|| session.clone());
+        let context: Vec<Value> = if task.fresh { before.iter().take(1).cloned().collect() } else { before.clone() };
+        // `plan` is not offered: done again as one, never split.
+        let walked = self.do_one(&doer, answer_id, &context, &request, &asked, &self.offer(session, false), stop).await;
+        if agent.model.is_some() && crate::providers::split(&session.model).is_none() {
+            let _ = self.ready(session).await;
+        }
+        walked?.map_err(|_| crate::Error::Other("The task was split again, which is not done here.".into()))?;
+        let all = self.sessions.tasks_of(answer_id)?;
+        let mut steps = self.sessions.message(answer_id)?.steps;
+        if let Some(plan) = steps.iter_mut().rev().find(|s| s.tool == tools::PLAN) {
+            plan.result = outcome_of(&all);
+            plan.state = "done".into();
+        }
+        self.sessions.set_steps(answer_id, &steps)?;
+        self.events.tell("message.steps", Some(&session.id), json!({ "message": answer_id, "steps": steps }));
+        let done = all.iter().find(|t| t.id == task_id).map(|t| t.state.clone()).unwrap_or_default();
+        self.events.append("task.again", Some(&session.id), json!({ "message": answer_id, "task": task_id, "state": done }))?;
+        Ok(())
+    }
+
     /// Whether the request this answer is for came with a picture (O21).
     fn request_has_pictures(&self, session: &Session, answer_id: &str) -> bool {
         let messages = self.sessions.messages(&session.id).unwrap_or_default();

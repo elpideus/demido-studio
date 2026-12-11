@@ -5092,6 +5092,18 @@
 /* What a task gave, and the tools it used, under its line in the checklist. A task's title is an
    instruction a model wrote: it may be long, and here it is read, so it wraps. */
 .chat__task-gave { display: grid; gap: var(--d-space-4); margin-block: var(--d-space-2) var(--d-space-6); margin-inline-start: calc(var(--d-size-icon-md) + var(--d-space-8)); min-width: 0; }
+  /* a task done again (L33): what was wrong with it, then the press */
+  .chat__task-again {
+    display: flex;
+    gap: var(--d-space-6);
+    align-items: center;
+    margin-block: var(--d-space-4);
+    margin-inline-start: calc(var(--d-size-icon-md) + var(--d-space-8));
+  }
+  .chat__task-again .d-input {
+    flex: 1;
+    min-inline-size: 0;
+  }
 .chat__task-gave > p { margin: 0; }
 .chat__pictures { display: flex; flex-wrap: wrap; gap: var(--d-space-6); padding: var(--d-space-6) var(--d-space-8) 0; }
 /* What was sent while the model worked (DECISIONS L25): waiting above the box, each with Send now and Take back. */

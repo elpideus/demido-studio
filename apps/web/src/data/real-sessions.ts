@@ -217,6 +217,19 @@ export async function answerPermission(id: string, request: string, said: 'once'
 
 /** Undoes a change a tool made to a file: what the file held before is put back. */
 /** What a change changed, as a unified diff. Throws with the core's own words when it is not kept. */
+/** Does one task of the last answer again, by itself, with what the person says was wrong (DECISIONS L33); the answer
+    is then written anew, and comes as news. */
+export async function taskAgain(id: string, task: string, said: string): Promise<boolean> {
+  try {
+    await coreSend('POST', `/sessions/${id}/tasks/${task}/again`, { said })
+    await readSession(id)
+    return true
+  } catch (e) {
+    toast(`Not done again. ${(e as Error).message}`, undefined, 'task-failed')
+    return false
+  }
+}
+
 /** Pins a message, or lets it go (DECISIONS L32): a pinned one is given to the model word for word, however short
     the conversation is made. */
 export async function pinMessage(id: string, message: string, pinned: boolean): Promise<boolean> {
@@ -324,7 +337,7 @@ export function startSessions() {
     set({ shortening })
     if (get().open[e.subject]) void readSession(e.subject)
   })
-  for (const kind of ['message.added', 'message.done', 'message.stopped', 'message.failed'])
+  for (const kind of ['message.added', 'message.again', 'message.done', 'message.stopped', 'message.failed'])
     onCoreEvent(kind, (e) => {
       void readSessions()
       if (e.subject && get().open[e.subject]) void readSession(e.subject)
