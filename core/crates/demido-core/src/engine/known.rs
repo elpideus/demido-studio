@@ -130,6 +130,10 @@ pub(super) struct Facts {
     pub experts_kv_per_token: Option<f64>,
     #[serde(default)]
     pub experts_host_mb: Option<u64>,
+    /// How much less the card held than the runtime's measure said, once it was loaded so (K39), in MiB: found free
+    /// beyond the margin after a load. Taken off that measure the next time its experts' cache is worked out.
+    #[serde(default)]
+    pub experts_spare_mb: Option<u64>,
 }
 
 impl Facts {
@@ -192,6 +196,12 @@ impl Known {
             facts.experts_host_mb = host_mb;
             facts.card_mb = Some(card);
         });
+    }
+
+    /// Writes down how much the runtime's measure overstated what the model takes on the card, run with its experts
+    /// in the computer's memory (K39).
+    pub fn learn_experts_spare(&self, id: &str, file: Identity, spare_mb: u64) {
+        self.learn_with(id, file, |facts| facts.experts_spare_mb = Some(spare_mb));
     }
 
     /// Writes down what the runtime said the model can do.

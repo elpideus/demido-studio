@@ -320,6 +320,34 @@ async fn a_runtime_that_dies_is_noticed_and_started_again_when_needed() {
     std::fs::remove_dir_all(&w.home).ok();
 }
 
+/// What a load leaves free on the card beyond the margin is learned (DECISIONS K39): the runtime's measure overstated
+/// what the model takes, and its next cache fills that room. Nothing is learned when the load took nothing.
+#[tokio::test]
+async fn what_a_load_leaves_free_is_learned_and_the_next_cache_fills_it() {
+    let w = world("experts-spare", false);
+    experts_model(&w);
+    w.stand.measures_for_ms.store(300, Ordering::Relaxed);
+    let m = w.engine.load("Moe").await.unwrap();
+    assert_eq!(m.setup.cache_mib, Some(7_424));
+    // The stand-in's card reads the same before and after: nothing was learned.
+    let file = w.engine.identity(&w.engine.on_disk_named("Moe").unwrap());
+    assert_eq!(w.engine.known.about("Moe", file).unwrap().experts_spare_mb, None);
+    // Had the card had 3,000 free after it (of 11,000 before): 2,078 beyond the 922 kept free was overstated.
+    w.engine.fit_spare_with("Moe", Some(11_000), Some(3_000));
+    assert_eq!(w.engine.known.about("Moe", file).unwrap().experts_spare_mb, Some(2_078));
+    assert!(kinds(&w.events).iter().any(|k| k == "model.experts.spare"));
+    // Loaded again, its cache is fitted with that taken off the measure: 2,048 more, by steps of 256.
+    w.engine.unload("Moe", "test").await.unwrap();
+    let again = w.engine.load("Moe").await.unwrap();
+    assert_eq!(again.setup.cache_mib, Some(7_424 + 2_048));
+    // Too little to tell from the card's own coming and going, or nothing taken: nothing more learned.
+    w.engine.fit_spare_with("Moe", Some(11_000), Some(1_100));
+    w.engine.fit_spare_with("Moe", Some(3_000), Some(5_000));
+    assert_eq!(w.engine.known.about("Moe", file).unwrap().experts_spare_mb, Some(2_078));
+    w.engine.shutdown().await;
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
 #[tokio::test]
 async fn a_model_of_experts_too_big_for_the_card_keeps_them_in_memory_and_their_cache_is_fitted_as_it_loads() {
     let w = world("experts", false);

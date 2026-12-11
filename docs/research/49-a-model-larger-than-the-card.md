@@ -97,3 +97,22 @@ only), the card with about 1.9 GB taken by the desktop's programs, nothing else 
   macOS; a context past 32k with the experts in memory; the tool trial (L30) on Qwen4, which was stopped for the
   measures (it starts again after each answer until it has run whole, and while it runs a change waits for the next
   load).
+
+## Fitted on what a load takes (DECISIONS K39, measured 2026-12-11)
+
+The gap above closed: Demido reads what the card has free before a model with its experts in memory loads and again
+once it has loaded; what is still free beyond the memory kept free is what the runtime's measure overstated, and it is
+kept and taken off the measure the next time the cache is fitted. A scratch Demido, b12977, the owner's Qwen4 35B A3B
+linked read only, three loads one after the other, words written on three requests of about 200 words:
+
+| Load | Cache of the experts on the card | Card used after (of 12,288 MiB) | Learned | Tokens a second |
+|---|---|---|---|---|
+| first, fresh home | none | 4,795 MiB | nothing (no cache fitted) | 29, 30, 28 |
+| second | 3,840 MiB | 8,964 MiB, 2,944 free | 2,022 MiB overstated | 45 to 52 |
+| third | 5,888 MiB | 11,013 MiB | nothing more | 48 to 56 |
+
+The first load on a fresh home ran without a cache: what the model takes run that way was not known yet when its
+settings were written, and the runtime's measure as it loaded did not give a cache either. That load is where the model
+is learned, and every load after has one. Worth a look on its own (a first load with a cache), not done here.
+The cache grew past what the owner chose by hand (3,000) to nearly twice that, and the card still keeps its margin.
+

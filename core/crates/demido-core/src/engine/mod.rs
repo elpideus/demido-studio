@@ -583,7 +583,9 @@ impl Engine {
         let facts = self.known.about(&m.id, self.identity(m));
         let (Some(free), Some(f)) = (free_mb, facts) else { return 0 };
         let (Some(fixed), Some(per)) = (f.experts_fixed_mb, f.experts_kv_per_token) else { return 0 };
-        let rest = fixed + (per * context as f64 / router::MIB as f64).ceil() as u64;
+        // The runtime's measure, less what a load showed it to overstate (K39): its working memory is measured larger
+        // than it takes once loaded.
+        let rest = (fixed + (per * context as f64 / router::MIB as f64).ceil() as u64).saturating_sub(f.experts_spare_mb.unwrap_or(0));
         setups::cache_for(free, self.margin_mb(), rest, f.experts_host_mb)
     }
 
@@ -989,7 +991,9 @@ impl Engine {
         let seen = if seen.state == "unloaded" { self.fit_setup(&mut live, &on_disk, seen).await? } else { seen };
         if seen.state != "loaded" {
             // The runtime loads a model that cannot fit anyway, and it then fails or crawls. Say no first.
-            if let (Some(needs), Some(total)) = (seen.needs_mb, seen.device_total_mb)
+            // With its experts in the computer's memory, less what a load showed the runtime's measure to overstate (K39).
+            let spare = if seen.cpu_moe { self.known.about(id, self.identity(&on_disk)).and_then(|f| f.experts_spare_mb).unwrap_or(0) } else { 0 };
+            if let (Some(needs), Some(total)) = (seen.needs_mb.map(|n| n.saturating_sub(spare)), seen.device_total_mb)
                 && needs + self.margin_mb() > total
             {
                 // A model made of experts that is run all on the card could run with them in the computer's memory.
@@ -1004,6 +1008,8 @@ impl Engine {
                     self.margin_mb()
                 )));
             }
+            // What the card had free before, to see what the load really took (K39).
+            let free_before = (self.computer)().card_free_mb;
             live.as_ref().expect("still there").router.load(id).await?;
             let started = Instant::now();
             loop {
@@ -1028,6 +1034,7 @@ impl Engine {
             }
             // How long it took is worth knowing the next time someone weighs loading it.
             self.known.learn(id, self.identity(&on_disk), None, None, Some(started.elapsed().as_millis() as u64));
+            self.fit_spare(id, &on_disk, free_before);
         }
         let l = live.as_mut().expect("still there");
         l.used.insert(id.to_string(), Instant::now());
@@ -1042,6 +1049,43 @@ impl Engine {
         }
         drop(live);
         self.list().await?.models.into_iter().find(|m| m.id == id).ok_or_else(|| Error::Other(format!("\"{id}\" was loaded and then could not be found.")))
+    }
+
+    /// After a model with its experts in the computer's memory has loaded (K39): what the card still has free beyond
+    /// the margin is what the runtime's measure overstated, added to what was found before and kept, so that its next
+    /// cache fills it. Only when the load visibly took memory, and never past what the measure was.
+    fn fit_spare(&self, id: &str, m: &LocalModel, free_before: Option<u64>) {
+        self.fit_spare_at(id, m, free_before, (self.computer)().card_free_mb);
+    }
+
+    /// The same, with the card's free memory after as read. For a test, by the model's name.
+    #[cfg(test)]
+    pub(crate) fn fit_spare_with(&self, id: &str, before: Option<u64>, after: Option<u64>) {
+        let m = self.on_disk_named(id).expect("a model of the test");
+        self.fit_spare_at(id, &m, before, after);
+    }
+
+    fn fit_spare_at(&self, id: &str, m: &LocalModel, free_before: Option<u64>, free_after: Option<u64>) {
+        let cache = self.given.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.experts.get(id).copied());
+        let (Some(cache), Some(before), Some(after)) = (cache, free_before, free_after) else { return };
+        if after >= before {
+            return;
+        }
+        let file = self.identity(m);
+        let Some(facts) = self.known.about(id, file) else { return };
+        let Some(fixed) = facts.experts_fixed_mb else { return };
+        // A cache that holds all its experts already leaves the card free for that reason: nothing was overstated.
+        if facts.experts_host_mb.is_none_or(|host| cache + setups::CACHE_STEP >= host) {
+            return;
+        }
+        let spare = after.saturating_sub(self.margin_mb());
+        // Less than this is the card's own coming and going.
+        if spare < 256 {
+            return;
+        }
+        let total = (facts.experts_spare_mb.unwrap_or(0) + spare).min(fixed);
+        self.known.learn_experts_spare(id, file, total);
+        let _ = self.events.append("model.experts.spare", Some(id), json!({ "free_after_mb": after, "spare_mb": spare, "kept_mb": total }));
     }
 
     /// Writes down what the runtime measured a model to take: run all on the card, or with its experts in the
@@ -1084,7 +1128,9 @@ impl Engine {
                 (true, Some(own)) => Some(own),
                 // Measured that way: what is free now, less what the rest of it takes (its cache is counted in its context).
                 (true, None) if seen.cpu_moe && seen.measured && seen.needs_mb.is_some() && seen.free_mb.is_some() => {
-                    let rest = seen.needs_mb.unwrap_or(0).saturating_sub(seen.expert_cache_mib.unwrap_or(0));
+                    // Less what a load showed the measure to overstate (K39).
+                    let spare = self.known.about(id, self.identity(m)).and_then(|f| f.experts_spare_mb).unwrap_or(0);
+                    let rest = seen.needs_mb.unwrap_or(0).saturating_sub(seen.expert_cache_mib.unwrap_or(0)).saturating_sub(spare);
                     Some(setups::cache_for(seen.free_mb.unwrap_or(0), self.margin_mb(), rest, seen.host_mb))
                 }
                 (true, None) => Some(self.cache_worked_out(m, self.context_of(id), seen.free_mb)),
