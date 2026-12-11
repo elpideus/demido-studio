@@ -230,6 +230,26 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "models.folders",
+            "Other folders of models",
+            "Folders of yours that Demido also finds models in, besides its own: on another disk, or shared with other programs.",
+            Some(
+                "Default: none (DECISIONS K38). Written as a list of paths is (separated by : here, by ; on Windows); the Models screen's Folders keeps it for you. Demido reads models there and never deletes them: a model of yours stays yours. A model whose name one in Demido's own folder has is named with its folder too. Changing it starts the runtime again when nothing is being answered.",
+            ),
+            Kind::Text { secret: false, code: true },
+            json!(""),
+            true,
+        ),
+        def(
+            "models.downloadTo",
+            "Download models into",
+            "The folder a model downloaded from Hugging Face goes into: Demido's own, or one of your other folders of models.",
+            Some("Default: Demido's own models folder. A folder that is not among your other folders of models, or is not there now, is not used: Demido's own is."),
+            Kind::Text { secret: false, code: true },
+            json!(""),
+            true,
+        ),
+        def(
             "models.tryTools",
             "Try each model's use of tools",
             "When a model is downloaded, or first answers, Demido tries it on short requests, to ask it in the words it uses tools best in.",

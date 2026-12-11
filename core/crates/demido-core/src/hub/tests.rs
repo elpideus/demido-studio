@@ -431,3 +431,30 @@ fn what_demido_measured_here_comes_first_and_the_rest_keep_their_order() {
     measure(&mut models, &repos, scores, true);
     assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["d/Best-GGUF", "b/Tried-GGUF", "a/Popular-GGUF", "c/Untried-GGUF"]);
 }
+
+/// A download goes into the folder the person chose among their folders of models (DECISIONS K38), from its start to
+/// its end, with the note of where it came from there; another folder, or none, is Demido's own.
+#[tokio::test]
+async fn a_download_goes_into_the_folder_chosen_for_downloads() {
+    let w = world().await;
+    let db = Arc::new(crate::db::Db::memory().unwrap());
+    let settings = Arc::new(crate::settings::Settings::load(db.clone(), Arc::new(crate::events::EventLog::new(db))).unwrap());
+    let theirs = w.models.parent().unwrap().join("other disk");
+    std::fs::create_dir_all(&theirs).unwrap();
+    // Chosen, but not among the person's folders: Demido's own.
+    settings.set("models.downloadTo", json!(theirs.display().to_string())).unwrap();
+    let hub = Arc::new(Hub::at(w.hub_base(), w.models.clone(), w.events.clone()).with_settings(settings.clone()));
+    assert_eq!(hub.download_folder(), w.models);
+    settings.set("models.folders", json!(std::env::join_paths([&theirs]).unwrap().to_string_lossy())).unwrap();
+    assert_eq!(hub.download_folder(), theirs);
+    let started = hub.start("test/tiny-GGUF", "Q8_0", MACHINE).await.unwrap();
+    assert_eq!(started.folder, theirs.display().to_string());
+    let done = hub.wait_for(&started.id, Duration::from_secs(10)).await.unwrap();
+    assert_eq!(done.state, "done", "{:?}", done.problem);
+    assert_eq!(std::fs::read(theirs.join("tiny-Q8_0.gguf")).unwrap(), TINY);
+    assert!(!w.models.join("tiny-Q8_0.gguf").exists());
+    let note: serde_json::Value = serde_json::from_slice(&std::fs::read(theirs.join(SOURCES)).unwrap()).unwrap();
+    assert_eq!(note["tiny-Q8_0"]["repo"], "test/tiny-GGUF");
+    // Already there: a second time is refused as for Demido's own folder.
+    assert!(hub.start("test/tiny-GGUF", "Q8_0", MACHINE).await.is_err());
+}

@@ -125,6 +125,49 @@ async fn a_model_is_deleted_from_the_folder_loaded_or_not_with_what_was_kept_abo
     std::fs::remove_dir_all(&w.home).ok();
 }
 
+/// Folders of the person's (DECISIONS K38): their models listed with the folder, a name already taken named with its
+/// folder too, each named by its file in the runtime's presets (with its vision part), and never deleted by Demido.
+#[tokio::test]
+async fn models_in_the_persons_own_folders_are_found_named_by_their_files_and_never_deleted() {
+    let w = world("folders", false);
+    let other = w.home.join("other disk");
+    std::fs::create_dir_all(other.join("eyes")).unwrap();
+    std::fs::write(other.join("small.gguf"), vec![0u8; 120]).unwrap();
+    std::fs::write(other.join("Shared.gguf"), vec![0u8; 200]).unwrap();
+    std::fs::write(other.join("eyes/eyes.gguf"), vec![0u8; 300]).unwrap();
+    std::fs::write(other.join("eyes/mmproj-eyes.gguf"), vec![0u8; 30]).unwrap();
+    let missing = w.home.join("not attached");
+    let list = std::env::join_paths([other.clone(), missing]).unwrap();
+    w.settings.set("models.folders", json!(list.to_string_lossy())).unwrap();
+    assert_eq!(w.engine.folders().len(), 2, "Demido's own, and the one that is there");
+
+    let found: Vec<(String, Option<String>)> = w.engine.list().await.unwrap().models.into_iter().map(|m| (m.id, m.folder)).collect();
+    let theirs = Some(other.display().to_string());
+    assert_eq!(
+        found,
+        [
+            ("Big".to_string(), None),
+            ("eyes".to_string(), theirs.clone()),
+            ("Shared".to_string(), theirs.clone()),
+            ("small".to_string(), None),
+            ("small (other disk)".to_string(), theirs.clone()),
+            ("vision".to_string(), None),
+        ]
+    );
+    // The runtime reads Demido's own folder: the others are named by their files.
+    w.engine.load("small").await.unwrap();
+    let presets = std::fs::read_to_string(w.home.join("engine/presets.ini")).unwrap();
+    assert!(presets.contains(&format!("[Shared]\nmodel = {}\n", other.join("Shared.gguf").display())), "{presets}");
+    assert!(presets.contains(&format!("[small (other disk)]\nmodel = {}\n", other.join("small.gguf").display())), "{presets}");
+    assert!(presets.contains(&format!("[eyes]\nmodel = {}\nmmproj = {}\n", other.join("eyes").join("eyes.gguf").display(), other.join("eyes").join("mmproj-eyes.gguf").display())), "{presets}");
+    assert!(!presets.contains("[small]\nmodel"), "Demido's own are the runtime's to find");
+    // A model of the person's folder is theirs: never deleted here.
+    assert!(matches!(w.engine.delete("Shared").await, Err(Error::Invalid(_))));
+    assert!(other.join("Shared.gguf").exists());
+    w.engine.shutdown().await;
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
 #[tokio::test]
 async fn a_model_can_have_a_context_of_its_own_and_the_runtime_starts_again_for_it() {
     let w = world("context", false);

@@ -3,11 +3,11 @@
    Right: the model card of the one you picked, with its files and what it does on this computer. */
 import { useCore } from '@/data/core'
 import { useLocal } from '@/data/local-models'
-import { LocalDetail, LocalList } from './local'
+import { FoldersDialog, LocalDetail, LocalList } from './local'
 import { HubDetail, HubList } from './hub'
 import type { Search as HubSearch } from '@/data/hub'
 import { useEffect, useMemo, useState } from 'react'
-import { SearchX, AudioLines, Box, Boxes, Brain, ChevronLeft, ChevronRight, Download, Eye, Heart, Search, Star, TrendingUp, Wrench } from 'lucide-react'
+import { SearchX, AudioLines, Box, Boxes, Brain, ChevronLeft, ChevronRight, Download, Eye, FolderOpen, Heart, Search, Star, TrendingUp, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { SYSTEM } from '@/data/fixtures'
@@ -196,6 +196,8 @@ function ModelsPage() {
   const real = useCore().state === 'ready'
   const local = useLocal((s) => s.list)
   const [openLocal, setOpenLocal] = useState<string | null>(null)
+  // The folders models are found in (DECISIONS K38).
+  const [foldersOpen, setFoldersOpen] = useState(false)
   const mineForReal = real && view === 'mine'
   // Discover and All, for real: Hugging Face, searched through the core.
   const [openHub, setOpenHub] = useState<string | null>(null)
@@ -258,8 +260,12 @@ function ModelsPage() {
         <div className="app-side__scroll">
           {mineForReal ? (
             <>
-              <p className="d-list__label">In Demido's models folder{local ? ` · ${local.models.length}` : ''}</p>
+              <div className="models__sort">
+                <span className="d-list__label" style={{ padding: 0 }}>{local?.models.some((m) => m.folder) ? 'In the models folders' : "In Demido's models folder"}{local ? ` · ${local.models.length}` : ''}</span>
+                <Button size="sm" variant="ghost" onClick={() => setFoldersOpen(true)}><Icon icon={FolderOpen} size="sm" />Folders</Button>
+              </div>
               <LocalList open={openLocal ?? local?.models[0]?.id ?? null} onOpen={setOpenLocal} />
+              {foldersOpen && <FoldersDialog onClose={() => setFoldersOpen(false)} />}
             </>
           ) : real ? (
             <>

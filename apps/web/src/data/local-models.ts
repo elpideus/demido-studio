@@ -8,7 +8,7 @@ import { coreGet, coreSend, onCoreEvent } from './core'
 import { toast } from './store'
 
 /** `context`: what it is loaded with room for; `own_context`: whether that is its own, or the one for every model. */
-export interface LocalModel { id: string; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null; chooses?: { listed: number; moved: number; of: number; tried_at: number } | null; copies?: [number, number] | null; setup: Setup }
+export interface LocalModel { id: string; folder?: string | null; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null; chooses?: { listed: number; moved: number; of: number; tried_at: number } | null; copies?: [number, number] | null; setup: Setup }
 /** How a model is run (DECISIONS K37). `experts`: how many it is made of, `null` for a model that is not (it runs one
     way). `cache_mib`: the card's memory for the experts used most, as the runtime has it or the person set it; `null`
     while it is fitted as the model loads. */
@@ -42,6 +42,21 @@ let reading: Promise<void> | null = null
 let again = false
 /** Asks the core for the list. Several askers in the same moment share one answer; one who asks while an
     answer is on its way gets one more, read after theirs, so that news that came meanwhile is not missed. */
+/** Where models are (DECISIONS K38): Demido's own folder, the person's others, and where downloads go. */
+export interface ModelFolders { own: string; folders: { path: string; there: boolean; models: number }[]; download_to: string | null }
+export const readFolders = () => coreGet<ModelFolders>('/models/folders')
+/** Sets the person's other folders of models and where downloads go; the list of models is read again. */
+export async function setFolders(folders: string[], download_to: string | null): Promise<ModelFolders | null> {
+  try {
+    const kept = await coreSend<ModelFolders>('PUT', '/models/folders', { folders, download_to })
+    void readLocal()
+    return kept
+  } catch (e) {
+    toast(`Not kept. ${(e as Error).message}`, undefined, 'task-failed')
+    return null
+  }
+}
+
 export function readLocal(): Promise<void> {
   if (reading) {
     again = true

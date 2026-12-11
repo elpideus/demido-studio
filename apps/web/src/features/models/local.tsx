@@ -1,7 +1,7 @@
 /* "On this computer", for real: the models in Demido's folder, and loading and unloading them through the core. */
 import { Box, Power, PowerOff, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { deleteLocal, loadLocal, readModelSettings, setContext, setSetup, resetModelSettings, saveModelSettings, stopTrying, tryModel, unloadLocal, unloadsIn, useLocal, type Chosen, type LocalModel, type ModelSettings, type Sampling, type Tried, type Way } from '@/data/local-models'
+import { deleteLocal, loadLocal, readFolders, setFolders, type ModelFolders, readModelSettings, setContext, setSetup, resetModelSettings, saveModelSettings, stopTrying, tryModel, unloadLocal, unloadsIn, useLocal, type Chosen, type LocalModel, type ModelSettings, type Sampling, type Tried, type Way } from '@/data/local-models'
 import { toast } from '@/data/store'
 import { Button, Dialog, Facts, Glyph, Page, Segmented, Select, Signal, ContextMenu, Icon, Empty, Skeleton, Tip } from '@/ui'
 
@@ -38,6 +38,48 @@ function measuredOf(m: LocalModel): { right: number; of: number; rate: number } 
   return of > 0 ? { right, of, rate: right / of } : null
 }
 
+/** The folders models are found in (DECISIONS K38): Demido's own, the person's others, and where downloads go. */
+export function FoldersDialog({ onClose }: { onClose: () => void }) {
+  const [now, setNow] = useState<ModelFolders | null>(null)
+  const [folders, setFoldersHere] = useState<string[]>([])
+  const [downloadTo, setDownloadTo] = useState<string>('')
+  const [adding, setAdding] = useState('')
+  const [saving, setSaving] = useState(false)
+  useEffect(() => { readFolders().then((f) => { setNow(f); setFoldersHere(f.folders.map((x) => x.path)); setDownloadTo(f.download_to ?? '') }, () => {}) }, [])
+  const counted = (path: string) => now?.folders.find((f) => f.path === path)
+  const save = async () => {
+    setSaving(true)
+    const kept = await setFolders(folders, downloadTo || null)
+    setSaving(false)
+    if (kept) onClose()
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Folders of models"
+      text="Demido finds models in its own folder and in the folders of yours you add here: on another disk, or shared with other programs. It only reads yours: a model there is never deleted by Demido."
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={saving || !now} onClick={() => void save()}>{saving ? 'Keeping…' : 'Keep'}</Button></>}>
+      {!now ? <Skeleton rows={2} /> : (
+        <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-12)' }}>
+          <Facts rows={[['Demido’s own', now.own]]} />
+          <ul className="d-list">
+            {folders.map((f) => (
+              <li key={f} className="app-row" style={{ gap: 'var(--d-space-8)' }}>
+                <span className="d-mono" style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{f}</span>
+                <span className="d-type-caption d-text-tertiary">{counted(f) ? (counted(f)!.there ? `${counted(f)!.models} ${counted(f)!.models === 1 ? 'model' : 'models'}` : 'not there now') : 'new'}</span>
+                <Button size="sm" variant="ghost" onClick={() => { setFoldersHere(folders.filter((x) => x !== f)); if (downloadTo === f) setDownloadTo('') }}>Take away</Button>
+              </li>
+            ))}
+          </ul>
+          <form className="app-row" style={{ gap: 'var(--d-space-8)' }} onSubmit={(e) => { e.preventDefault(); const p = adding.trim(); if (p && !folders.includes(p)) setFoldersHere([...folders, p]); setAdding('') }}>
+            <input className="d-input d-input--mono" style={{ flex: 1 }} aria-label="A folder of yours, its whole path" placeholder="/mnt/disk/models" value={adding} onChange={(e) => setAdding(e.target.value)} />
+            <Button type="submit" disabled={!adding.trim()}>Add</Button>
+          </form>
+          <Select label="Download models into" value={downloadTo} onChange={setDownloadTo} options={[{ value: '', label: 'Demido’s own folder' }, ...folders.map((f) => ({ value: f, label: f }))]} />
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
 export function LocalList({ open, onOpen }: { open: string | null; onOpen: (id: string) => void }) {
   const list = useLocal((s) => s.list)
   const waiting = useLocal((s) => s.waiting)
@@ -61,7 +103,7 @@ export function LocalList({ open, onOpen }: { open: string | null; onOpen: (id: 
             ]}>
             <button type="button" className="d-row" aria-current={m.id === open ? 'true' : undefined} onClick={() => onOpen(m.id)}>
               <span className="d-row__lead"><Glyph name={s.glyph} tone={s.live ? 'live' : undefined} busy={s.glyph === 'model-loading'} label={s.words} /></span>
-              <span className="d-row__text"><span className="d-row__title">{m.id}</span><span className="d-row__sub">{size(m.size)} · {s.words.toLowerCase()}{m.needs_mb !== null ? ` · needs ${gb(m.needs_mb)}` : ''}</span></span>
+              <span className="d-row__text"><span className="d-row__title">{m.id}</span><span className="d-row__sub">{size(m.size)} · {s.words.toLowerCase()}{m.needs_mb !== null ? ` · needs ${gb(m.needs_mb)}` : ''}{m.folder ? ` · in ${m.folder}` : ''}</span></span>
               {measuredOf(m) && <span className="d-row__meta"><Tip label={`Measured here: it used tools right in ${measuredOf(m)!.right} of ${measuredOf(m)!.of} requests of Demido's trial.`}><span className="d-badge">{measuredOf(m)!.right} of {measuredOf(m)!.of}</span></Tip></span>}
             </button>
             </ContextMenu>

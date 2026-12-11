@@ -61,6 +61,9 @@ const AUTO_MOST: u64 = 32_768;
 pub struct LocalModel {
     /// Its name: the file's name without `.gguf`, or the folder's name for a model of several files.
     pub id: String,
+    /// The folder of the person's it is in (IDEAS 86, DECISIONS K38), when it is not in Demido's own models folder.
+    #[serde(default)]
+    pub folder: Option<String>,
     /// The file or folder, inside the models folder.
     pub file: String,
     /// Bytes on disk.
@@ -266,7 +269,7 @@ impl Engine {
         {
             return header.clone();
         }
-        let header = sampling::first_file(&self.models_dir.join(&m.file)).and_then(|f| gguf::read(&f));
+        let header = sampling::first_file(&self.path_of(m)).and_then(|f| gguf::read(&f));
         self.headers.lock().unwrap_or_else(|e| e.into_inner()).insert(m.id.clone(), (identity, header.clone()));
         header
     }
@@ -274,8 +277,8 @@ impl Engine {
     /// Which model a file is, and what its maker says: from the repository it was downloaded from, which
     /// the downloader wrote down beside the models, or else from the file's own names.
     fn maker_of(&self, m: &LocalModel, header: Option<gguf::Header>) -> Option<sampling::MakerSays> {
-        let sources: Value = std::fs::read(self.models_dir.join(".sources.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-        let source = &sources[&m.id];
+        let sources: Value = std::fs::read(self.path_of(m).with_file_name(".sources.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        let source = &sources[Self::noted_as(m)];
         // The model it was made from: as its repository's card names it, or the repository's own name
         // without "-GGUF", or what the file names.
         let repo = source["base_model"].as_str().map(str::to_string).or_else(|| source["repo"].as_str().map(|r| r.trim_end_matches("-GGUF").trim_end_matches("-gguf").to_string()));
@@ -360,8 +363,15 @@ impl Engine {
     /// The repository each model on this computer was downloaded from, as the downloader wrote it down beside them:
     /// local id to `owner/name`.
     pub fn repos(&self) -> HashMap<String, String> {
-        let sources: Value = std::fs::read(self.models_dir.join(".sources.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-        sources.as_object().into_iter().flatten().filter_map(|(id, s)| s["repo"].as_str().map(|r| (id.clone(), r.to_string()))).collect()
+        // The note is by file, in each folder the downloader put models in.
+        let mut out = HashMap::new();
+        for m in self.on_disk() {
+            let sources: Value = std::fs::read(self.path_of(&m).with_file_name(".sources.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+            if let Some(repo) = sources[Self::noted_as(&m)]["repo"].as_str() {
+                out.insert(m.id.clone(), repo.to_string());
+            }
+        }
+        out
     }
 
     pub fn tried(&self, id: &str) -> Option<known::Tried> {
@@ -622,6 +632,24 @@ impl Engine {
         for (model, cache) in &given.experts {
             sections.entry(model.clone()).or_default().extend(setups::experts_keys(*cache, computer.cores, computer.threads));
         }
+        // A model in a folder of the person's (K38) is named by its file: the runtime reads only Demido's own folder.
+        // Its vision part, when it has one, with it.
+        for m in self.on_disk().into_iter().filter(|m| m.folder.is_some()) {
+            let path = self.path_of(&m);
+            let Some(first) = sampling::first_file(&path).filter(|f| !f.display().to_string().contains(['\n', '\r', ';'])) else { continue };
+            let keys = sections.entry(m.id.clone()).or_default();
+            keys.push(("model", first.display().to_string()));
+            if path.is_dir()
+                && let Some(vision) = std::fs::read_dir(&path)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("mmproj")))
+            {
+                keys.push(("mmproj", vision.display().to_string()));
+            }
+        }
         for (model, keys) in sections {
             // A name that would break the file's sections is left at the context for every model, run all on the card.
             if model.contains([']', '[', '\n', '\r', ';', '=']) {
@@ -712,7 +740,7 @@ impl Engine {
 
     /// Which file a model's facts are about.
     fn identity(&self, m: &LocalModel) -> known::Identity {
-        known::Identity::of(&self.models_dir.join(&m.file), m.size)
+        known::Identity::of(&self.path_of(m), m.size)
     }
 
     /// The runtime in use, by its id. Empty when none is installed.
@@ -725,11 +753,69 @@ impl Engine {
         EngineStatus { running, runtime, context: self.context(), automatic: self.automatic(), margin_mb: self.margin_mb(), idle_unload_min: self.idle_unload().map(|d| d.as_secs() / 60) }
     }
 
-    /// Every model in the models folder, as the folder shows it: nothing is asked of the runtime.
+    /// The folders models are found in (K38): Demido's own first, then the person's own (`models.folders`, one a
+    /// line), each once, each a folder that is there now.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let mut all = vec![self.models_dir.clone()];
+        let chosen = self.settings.value::<String>("models.folders").unwrap_or_default();
+        for dir in std::env::split_paths(chosen.trim()).filter(|d| !d.as_os_str().is_empty()) {
+            let same = |d: &PathBuf| d == &dir || std::fs::canonicalize(d).ok().is_some_and(|c| std::fs::canonicalize(&dir).ok().as_ref() == Some(&c));
+            if dir.is_absolute() && dir.is_dir() && !all.iter().any(same) {
+                all.push(dir);
+            }
+        }
+        all
+    }
+
+    /// The name the downloader's note (`.sources.json`) knows a model by: its file's without `.gguf`, or its folder's.
+    fn noted_as(m: &LocalModel) -> String {
+        Path::new(&m.file)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
+            .then(|| Path::new(&m.file).file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .flatten()
+            .unwrap_or_else(|| m.file.clone())
+    }
+
+    /// The person's other folders of models were changed (K38): the runtime is started again when it is answering
+    /// nothing, so that it reads them (else at its next start). Whether it was.
+    pub async fn folders_changed(&self) -> bool {
+        let mut live = self.live.lock().await;
+        let restarted = matches!(&*live, Some(l) if l.answering.values().all(|n| *n == 0));
+        if restarted && let Some(stopping) = self.gone(&mut live, false) {
+            let _ = stopping.await;
+        }
+        restarted
+    }
+
+    /// Where a model's file or folder is: in Demido's own models folder, or in the person's own it was found in.
+    fn path_of(&self, m: &LocalModel) -> PathBuf {
+        m.folder.as_ref().map(PathBuf::from).unwrap_or_else(|| self.models_dir.clone()).join(&m.file)
+    }
+
+    /// Every model in the models folders, as the folders show them: nothing is asked of the runtime. A model whose
+    /// name one in an earlier folder has is named with its folder too.
     fn on_disk(&self) -> Vec<LocalModel> {
+        let mut found: Vec<LocalModel> = Vec::new();
+        for (i, dir) in self.folders().into_iter().enumerate() {
+            let folder = (i > 0).then(|| dir.display().to_string());
+            for mut m in self.on_disk_in(&dir) {
+                if found.iter().any(|f| f.id == m.id) {
+                    m.id = format!("{} ({})", m.id, dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                }
+                m.folder = folder.clone();
+                found.push(m);
+            }
+        }
+        found.sort_by_key(|m| m.id.to_lowercase());
+        found
+    }
+
+    /// The models in one folder.
+    fn on_disk_in(&self, dir: &Path) -> Vec<LocalModel> {
         let is_model = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf")) && p.is_file();
-        let Ok(entries) = std::fs::read_dir(&self.models_dir) else { return Vec::new() };
-        let mut found: Vec<LocalModel> = entries
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+        let found: Vec<LocalModel> = entries
             .filter_map(|e| e.ok())
             .filter_map(|e| {
                 let path = e.path();
@@ -748,6 +834,7 @@ impl Engine {
                 };
                 Some(LocalModel {
                     id,
+                    folder: None,
                     file: name,
                     size,
                     state: "unloaded".into(),
@@ -768,7 +855,6 @@ impl Engine {
                 })
             })
             .collect();
-        found.sort_by_key(|m| m.id.to_lowercase());
         found
     }
 
@@ -1086,6 +1172,10 @@ impl Engine {
     /// downloaded through Demido can be downloaded again.
     pub async fn delete(&self, id: &str) -> Result<LocalModel> {
         let m = self.on_disk_named(id)?;
+        // A folder of the person's (K38) may be another program's too: Demido deletes only from its own.
+        if let Some(folder) = &m.folder {
+            return Err(Error::Invalid(format!("{id} is in a folder of yours ({folder}), which Demido only reads models from: delete it there.")));
+        }
         {
             let live = self.live.lock().await;
             if let Some(l) = &*live

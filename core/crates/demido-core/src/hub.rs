@@ -23,7 +23,7 @@
 //! Not built: other sources than Hugging Face.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -299,6 +299,8 @@ pub struct Download {
     pub state: String,
     pub problem: Option<String>,
     pub started_at: i64,
+    /// The folder it goes into (K38), from its start to its end: Demido's own, or one of the person's.
+    pub folder: String,
 }
 
 /// Where a downloaded model came from, kept beside the models.
@@ -528,6 +530,8 @@ pub struct Hub {
     one_at_a_time: Arc<tokio::sync::Semaphore>,
     /// Where the person's Hugging Face token is kept, for gated models.
     vault: Option<Arc<crate::vault::Vault>>,
+    /// The person's settings: where downloads go (K38). None in a test: Demido's own folder.
+    settings: Option<Arc<crate::settings::Settings>>,
 }
 
 /// The name the Hugging Face token is kept under in the vault.
@@ -552,7 +556,24 @@ impl Hub {
             stops: Mutex::default(),
             one_at_a_time: Arc::new(tokio::sync::Semaphore::new(1)),
             vault: None,
+            settings: None,
         }
+    }
+
+    /// The same, with the person's settings: where downloads go (K38).
+    pub fn with_settings(mut self, settings: Arc<crate::settings::Settings>) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// The folder a new download goes into (K38): the one the person chose among their other folders of models,
+    /// when it is there now; else Demido's own.
+    fn download_folder(&self) -> PathBuf {
+        let Some(settings) = &self.settings else { return self.models_dir.clone() };
+        let chosen = settings.value::<String>("models.downloadTo").unwrap_or_default();
+        let folders = settings.value::<String>("models.folders").unwrap_or_default();
+        let dir = PathBuf::from(chosen.trim());
+        if !chosen.trim().is_empty() && dir.is_absolute() && dir.is_dir() && std::env::split_paths(folders.trim()).any(|f| f == dir) { dir } else { self.models_dir.clone() }
     }
 
     /// The same, with the vault that keeps the person's Hugging Face token.
@@ -691,7 +712,8 @@ impl Hub {
         let model = model_from(&answer, &machine).ok_or_else(|| Error::Net("Hugging Face's answer could not be read.".into()))?;
         let revision = answer.get("sha").and_then(Value::as_str).unwrap_or("main").to_string();
         let siblings = answer.get("siblings").and_then(Value::as_array).cloned().unwrap_or_default();
-        let on_disk = |name: &str| self.models_dir.join(name).exists();
+        let into = self.download_folder();
+        let on_disk = |name: &str| self.models_dir.join(name).exists() || into.join(name).exists();
         let (quants, vision_part, others) = quants_from(&siblings, model.params, &machine, &on_disk);
         let has_readme = siblings.iter().any(|s| s.get("rfilename").and_then(Value::as_str) == Some("README.md"));
         let card = if has_readme { self.text_of(repo, &revision, "README.md").await.map(|t| card_from(&t)) } else { None };
@@ -716,7 +738,7 @@ impl Hub {
 
     /// Free bytes on the disk the models folder is on. `None` when it cannot be told.
     fn room_on_disk(&self) -> Option<u64> {
-        crate::system::free_bytes(&self.models_dir)
+        crate::system::free_bytes(&self.download_folder())
     }
 
     /// Starts downloading a quantization of a model. Gives the download back at once; it goes on by itself.
@@ -779,6 +801,7 @@ impl Hub {
             state: "waiting".into(),
             problem: None,
             started_at: now_ms(),
+            folder: self.download_folder().display().to_string(),
         };
         self.downloads.lock().expect("not poisoned").push(download.clone());
         let stop = Arc::new(AtomicBool::new(false));
@@ -808,7 +831,8 @@ impl Hub {
     async fn carry_out(&self, id: &str, files: Vec<HubFile>, several: bool, mut source: Source, stop: &AtomicBool, token: Option<&str>, page: &str) {
         let Ok(_turn) = self.one_at_a_time.clone().acquire_owned().await else { return };
         let Some(download) = self.update(id, |d| d.state = "downloading".into()) else { return };
-        let incoming = self.models_dir.join(INCOMING).join(&download.local_id);
+        let into = PathBuf::from(&download.folder);
+        let incoming = into.join(INCOMING).join(&download.local_id);
         let result: Result<()> = async {
             tokio::fs::create_dir_all(&incoming).await?;
             let mut before = 0u64;
@@ -855,14 +879,14 @@ impl Hub {
             }
             // Complete and checked: into its place, where Demido and the runtime see it.
             if several {
-                tokio::fs::rename(&incoming, self.models_dir.join(&download.local_id)).await?;
+                tokio::fs::rename(&incoming, into.join(&download.local_id)).await?;
             } else {
-                tokio::fs::rename(incoming.join(&download.files[0]), self.models_dir.join(&download.files[0])).await?;
+                tokio::fs::rename(incoming.join(&download.files[0]), into.join(&download.files[0])).await?;
                 tokio::fs::remove_dir(&incoming).await.ok();
             }
             source.downloaded_at = now_ms();
             source.maker_sampling = self.maker_sampling(source.base_model.as_deref()).await;
-            self.note_source(&download.local_id, &source);
+            self.note_source(&into, &download.local_id, &source);
             Ok(())
         }
         .await;
@@ -945,9 +969,9 @@ impl Hub {
         }
     }
 
-    /// Writes down where a model came from, beside the models.
-    fn note_source(&self, local_id: &str, source: &Source) {
-        let path = self.models_dir.join(SOURCES);
+    /// Writes down where a model came from, beside the models of the folder it went into.
+    fn note_source(&self, folder: &Path, local_id: &str, source: &Source) {
+        let path = folder.join(SOURCES);
         let mut all: HashMap<String, Source> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         all.insert(local_id.to_string(), source.clone());
         if let Ok(text) = serde_json::to_vec_pretty(&all) {
@@ -965,7 +989,7 @@ impl Hub {
             self.downloads.lock().expect("not poisoned").retain(|d| d.id != id);
         }
         if discard && download.state != "done" {
-            let _ = std::fs::remove_dir_all(self.models_dir.join(INCOMING).join(&download.local_id));
+            let _ = std::fs::remove_dir_all(PathBuf::from(&download.folder).join(INCOMING).join(&download.local_id));
         }
         Ok(download)
     }
