@@ -20,6 +20,7 @@ mod notes;
 mod packages;
 mod program_tools;
 mod schedules;
+mod sign_ins;
 mod the_internet;
 mod themes;
 mod tools_and_tasks;

@@ -122,6 +122,15 @@ async fn a_model_opens_a_page_after_its_scripts_ran_presses_and_types_and_only_t
     assert!(opened.gave.contains("2. field \"Search herons\""), "{}", opened.gave);
     assert!(opened.gave.contains("3. button \"Show more\""), "{}", opened.gave);
     assert!(opened.gave.contains("5. field \"Password\" (a password: never typed in)"), "{}", opened.gave);
+    // A password box: the model is told to tell the person, who signs in themselves (Z19). This browser has no sets
+    // of sign-ins, so the session's is Private.
+    assert!(
+        opened
+            .gave
+            .starts_with("This page asks to sign in to 127.0.0.1. This session's browser uses Private, which holds none of the person's sign-ins. Demido has put the page in front of the person"),
+        "{}",
+        opened.gave
+    );
     let picture = opened.picture.clone().expect("a picture for the person");
     assert!(browser.picture("s1", &picture).is_some_and(|b| b.starts_with(&[0xFF, 0xD8])), "a JPEG");
     // An ordinary Chrome's name (Z18).
@@ -264,6 +273,27 @@ async fn the_person_has_tabs_goes_to_public_addresses_and_a_point_is_described()
 
 /// Chrome's own brands, in Chrome's own order, as Chromium 158 gives them (measured: the headless shell, with
 /// its own name in Google Chrome's place); the person's language from the system's.
+/// A page that asks to sign in is told apart (Z19): by its password box, or by a sign-in page's address with a box.
+#[test]
+fn a_page_that_asks_to_sign_in_is_told_apart() {
+    let item = |kind: &str, password: bool| Item { n: 1, kind: kind.into(), words: "Email".into(), password, ..Item::default() };
+    let (field, password, link) = ([item("field", false)], [item("field", true)], [item("link", false)]);
+    assert!(asks_to_sign_in("https://example.com/anything", &password), "a password box is a sign-in, wherever it is");
+    for address in [
+        "https://accounts.google.com/v3/signin/identifier?continue=x",
+        "https://github.com/login",
+        "https://example.com/users/sign_in",
+        "https://shop.example/auth",
+        "https://login.microsoftonline.com/common/oauth2",
+    ] {
+        assert!(asks_to_sign_in(address, &field), "{address}");
+        assert!(!asks_to_sign_in(address, &link), "a sign-in page's address with nothing to fill: {address}");
+    }
+    for address in ["https://example.com/authors/ana", "https://news.example/blog/logging-tips", "https://en.wikipedia.org/wiki/Grey_heron"] {
+        assert!(!asks_to_sign_in(address, &field), "{address}");
+    }
+}
+
 #[test]
 fn an_ordinary_chrome_is_named_as_chrome_names_itself() {
     let o = Ordinary::of("158.0.8127.88");

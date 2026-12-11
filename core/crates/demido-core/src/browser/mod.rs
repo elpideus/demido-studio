@@ -98,6 +98,23 @@ fn metrics(size: (u32, u32), zoom: f64) -> Value {
     json!({ "width": (f64::from(size.0) / zoom).round() as u32, "height": (f64::from(size.1) / zoom).round() as u32, "deviceScaleFactor": zoom, "mobile": false })
 }
 
+/// Whether a page asks to sign in (Z19): a password box on it, or a box to fill on a page whose address is a sign-in
+/// page's (`accounts.google.com/v3/signin/identifier`, `example.com/login`), which asks for a name before the password.
+fn asks_to_sign_in(address: &str, items: &[Item]) -> bool {
+    if items.iter().any(|i| i.password) {
+        return true;
+    }
+    let Ok(url) = Url::parse(address) else { return false };
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host_signs_in = ["accounts.", "login.", "signin.", "auth.", "sso."].iter().any(|p| host.starts_with(p));
+    let path_signs_in = url
+        .path()
+        .to_ascii_lowercase()
+        .split('/')
+        .any(|part| matches!(part, "auth" | "sso" | "oauth") || ["login", "log-in", "logon", "signin", "sign-in", "sign_in", "servicelogin"].iter().any(|w| part.starts_with(w)));
+    (host_signs_in || path_signs_in) && items.iter().any(|i| i.kind == "field")
+}
+
 /// One thing on a page that can be pressed or filled, as the model is shown it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Item {
@@ -769,9 +786,36 @@ impl Browser {
         if picture && let Ok(taken) = r.cdp.call("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 60 }), Some(&tab.session)).await {
             shot = self.keep_picture(session, taken.get("data").and_then(Value::as_str).unwrap_or_default());
         }
-        let gave = format!("{text}\n\n{}", listed(&items));
+        let mut gave = format!("{text}\n\n{}", listed(&items));
+        // A sign-in in the way: the model is told to tell the person, who signs in themselves (Z19).
+        let signing_in = session != ONLY_READING && asks_to_sign_in(&address, &items);
         (tab.items, tab.address, tab.title, tab.picture) = (items, address.clone(), title.clone(), shot.clone());
+        if signing_in {
+            let (note, site, set) = self.sign_in_note(session, &address);
+            gave = format!("{note}\n\n{gave}");
+            // The window puts the session's browser beside the conversation, and tells the person.
+            let _ = self.events.append("browser.sign_in_asked", Some(session), json!({ "address": address, "site": site, "set": set, "profile": self.profile_of(session) }));
+        }
         Ok(Seen { address, title, gave, picture: shot })
+    }
+
+    /// What a model is told of a page that asks to sign in (Z19), for the set of sign-ins its session uses; and the
+    /// site and the set's name, for the person. The page is put in front of the person by Demido itself (the window
+    /// opens the session's browser beside the conversation and says why): a small model does not do that reliably.
+    fn sign_in_note(&self, session: &str, address: &str) -> (String, String, String) {
+        let site = Url::parse(address).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_else(|| "this site".into());
+        let id = self.profile_of(session);
+        if id == profiles::PRIVATE {
+            let note = format!(
+                "This page asks to sign in to {site}. This session's browser uses Private, which holds none of the person's sign-ins. Demido has put the page in front of the person, beside the conversation, and never types a password. End your answer by telling them that {site} needs them to sign in there, for this session only, and to say when they have; or that they can let you use their own sign-ins (use_sign_ins). Once they say so, open the page again."
+            );
+            return (note, site, "Private".into());
+        }
+        let name = self.profiles.as_ref().and_then(|p| p.get(&id).ok()).map(|p| p.name).unwrap_or(id);
+        let note = format!(
+            "This page asks to sign in to {site}: the person is not signed in to it in \"{name}\", the sign-ins this session uses, or has been signed out. Demido has put the page in front of the person, beside the conversation, and never types a password. End your answer by telling them that {site} needs them to sign in there, and to say when they have (it is kept in \"{name}\" for next time). Once they say so, open the page again."
+        );
+        (note, site, name)
     }
 
     /// Writes a picture into the session's pictures, keeping the newest only.

@@ -916,6 +916,21 @@ function Chat() {
     toldShown.add(e.id)
     toast(`The model opened ${host || 'a page'} for you, in this session's browser.`, undefined, 'task-done')
   }), [id])
+  // A page the model met asks the person to sign in (DECISIONS Z19): Demido puts it in front of them, beside the
+  // conversation, and says why, whatever the model then writes.
+  useEffect(() => onCoreEvent('browser.sign_in_asked', (e) => {
+    if (e.subject !== id) return
+    setPanel('browser')
+    if (toldShown.has(e.id)) return
+    toldShown.add(e.id)
+    const site = String(e.data.site ?? 'A site')
+    const set = String(e.data.set ?? '')
+    // With an action it stays longer: a sign-in is the person's to do.
+    toast(set === 'Private'
+      ? `${site} asks you to sign in. Its page is open beside the conversation: sign in there, for this session only, then tell the model.`
+      : `${site} asks you to sign in. Its page is open beside the conversation: sign in there, then tell the model. It is kept in "${set}" for next time.`,
+    { label: 'Show it', run: () => setPanel('browser') }, 'task-done')
+  }), [id])
   // Only a session the list knows is asked for: the address may still name one that is gone, or one of the preview's.
   useEffect(() => { if (known) void readSession(id) }, [id, known])
   // Follow the answer down as it is written.

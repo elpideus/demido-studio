@@ -906,9 +906,17 @@ impl Chat {
                     let granted = self.granted(&session.id, &tool) && !once_only;
                     // Private holds nothing of the person's: moving to it needs no yes (Z20).
                     let to_private = tool == tools::USE_SIGN_INS && args.get("name").and_then(Value::as_str).is_some_and(|n| n.trim().trim_matches(['"', '\'']).eq_ignore_ascii_case("private"));
+                    // A set that does not exist, or the one the session already uses, is not asked about: nothing would
+                    // change, and the model is told why.
+                    let nothing_to_ask = tool == tools::USE_SIGN_INS && !to_private && {
+                        let named = args.get("name").and_then(Value::as_str).unwrap_or_default().trim().trim_matches(['"', '\'']).to_lowercase();
+                        let sets = self.browser().and_then(|b| b.profiles().cloned()).and_then(|p| p.list().ok()).unwrap_or_default();
+                        let in_use = self.browser().map(|b| b.profile_of(&session.id)).unwrap_or_default();
+                        !sets.iter().any(|p| (p.name.to_lowercase() == named || p.id == named) && p.id != in_use)
+                    };
                     let answers = if theme_css || app_powers || window_asks {
                         permissions::Answers::ThePerson
-                    } else if to_private {
+                    } else if to_private || nothing_to_ask {
                         permissions::Answers::Nobody
                     } else {
                         permissions::answers(level, reach, around)
@@ -1315,7 +1323,7 @@ impl Chat {
                         match self.browser() {
                             None => Err("Demido's browser is not downloaded. The person can download it on the Browser screen".to_string()),
                             Some(browser) => browser.show(&session.id, args.get("url").and_then(Value::as_str).unwrap_or_default()).await.map(|shown| tools::Done {
-                                gave: format!("{shown} is open for the person in this session's browser, in front, beside the conversation. You are not given what it shows."),
+                                gave: format!("{shown} is open for the person in this session's browser, in front, beside the conversation. You are not given what it shows: tell them it is open there, and what to do on it."),
                                 changed: None,
                             }),
                         }
@@ -1328,6 +1336,11 @@ impl Chat {
                                 let all = profiles.list().unwrap_or_default();
                                 match all.iter().find(|p| p.name.to_lowercase() == named || p.id == named) {
                                     None => Err(format!("there is no set of sign-ins named \"{named}\"; there are: {}", all.iter().map(|p| format!("\"{}\"", p.name)).collect::<Vec<_>>().join(", "))),
+                                    // Nothing to change (Z19): the site needs the person, not another set.
+                                    Some(p) if !p.private && browser.profile_of(&session.id) == p.id => Ok(tools::Done {
+                                        gave: format!("This session's browser already uses the person's sign-ins in \"{}\". A site that still asks for a sign-in needs the person: tell them to sign in to it, beside the conversation, and to say when they have.", p.name),
+                                        changed: None,
+                                    }),
                                     Some(p) => browser.use_profile(&session.id, &p.id).await.map(|()| tools::Done {
                                         gave: if p.private { "This session's browser uses Private from its next page: none of the person's sign-ins.".into() } else { format!("This session's browser uses the person's sign-ins in \"{}\" from its next page. When a site still asks for a sign-in, tell them, and open it for them with show_page.", p.name) },
                                         changed: None,
