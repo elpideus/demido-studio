@@ -314,8 +314,13 @@ function InWindow({ win, feature }: { win: Win; feature: Feature }) {
     if (app) open(path)
     navigate(own.current, { replace: true })
   }, [loc, feature.id, navigate, win.id])
-  // Sent somewhere from outside (a link elsewhere, the address bar): go there.
+  // Sent somewhere from outside (a link elsewhere, the address bar): go there. Only when the window's path itself
+  // changed: `navigate` is a new function after every move, and this runs then too, while `win.path` still names the
+  // place just left; going back to it and forward again lost what the move carried (its state: a line, a message).
+  const told = useRef(win.path)
   useEffect(() => {
+    if (win.path === told.current) return
+    told.current = win.path
     if (win.path !== own.current) {
       own.current = win.path
       navigate(win.path, { replace: true })
