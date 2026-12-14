@@ -1674,6 +1674,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -1737,6 +1738,7 @@ dependencies = [
  "totp-rs",
  "tower",
  "tracing",
+ "unicode-normalization",
  "url",
  "utoipa",
  "uuid",

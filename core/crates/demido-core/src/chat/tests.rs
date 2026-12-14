@@ -17,6 +17,7 @@ mod characters;
 mod folders_and_permissions;
 mod mail;
 mod markets;
+mod naming;
 mod notes;
 mod packages;
 mod program_tools;
@@ -74,6 +75,8 @@ fn world_where(name: &str, idle_after: Option<Duration>) -> World {
     settings.set("tools.artifacts", serde_json::json!("never")).unwrap();
     // Nor is a model tried on its use of tools by itself after its first answer: that has a test of its own.
     settings.set("models.tryTools", serde_json::json!(false)).unwrap();
+    // Nor is a session named by its model after it, which is a request of its own: so has that.
+    settings.set("sessions.name", serde_json::json!("never")).unwrap();
     let kept_settings = settings.clone();
     let runtimes = Arc::new(Runtimes::new(&home, events.clone(), Source::default()).unwrap());
     let stand = Stand::new(models);

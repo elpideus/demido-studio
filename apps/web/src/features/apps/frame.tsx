@@ -10,7 +10,7 @@ import { newSession, useReal } from '@/data/real-sessions'
 import { toast, useSetting } from '@/data/store'
 import { useLook } from '@/desktop/themes'
 import { useInsert } from '@/features/sessions/draft'
-import { firstModel } from '@/features/sessions/real'
+import { firstModel } from '@/data/model-choices'
 
 /** Demido's own tokens an app is given, so that it can look as Demido does. */
 const TOKENS = [

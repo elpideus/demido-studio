@@ -540,6 +540,27 @@ const MIGRATIONS: &[&str] = &[
         provider TEXT PRIMARY KEY,
         usd      REAL NOT NULL
      ) STRICT;",
+    // 36: the person's groups of sessions, and each session's tags (DECISIONS S1, S13). `title_by` and `tags_by`:
+    // who gave them (`first`: the first line said; `model`; `person`; `given`: Demido, when it made the session for
+    // something), null in a session older than this. `named_at`: when a model was asked for them.
+    "CREATE TABLE session_groups (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL,
+        open       INTEGER NOT NULL DEFAULT 1,
+        position   INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE session_tags (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        tag        TEXT NOT NULL,
+        n          INTEGER NOT NULL,       -- its place among the session's tags
+        PRIMARY KEY (session_id, tag)
+     ) STRICT;
+     CREATE INDEX session_tags_by_tag ON session_tags (tag);
+     ALTER TABLE sessions ADD COLUMN group_id TEXT REFERENCES session_groups (id) ON DELETE SET NULL;
+     ALTER TABLE sessions ADD COLUMN title_by TEXT;
+     ALTER TABLE sessions ADD COLUMN tags_by TEXT;
+     ALTER TABLE sessions ADD COLUMN named_at INTEGER;",
 ];
 
 pub struct Db {

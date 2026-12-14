@@ -735,6 +735,101 @@ async fn sessions_list(State(app): State<App>) -> Result<Json<Vec<Session>>> {
     Ok(Json(app.sessions.list()?))
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct SessionSearch {
+    /// Words that must all be there, `"a phrase"`, `-word`, `tag:a`, `group:a`, `model:a`, `folder:a`. Capitals and
+    /// accents do not matter.
+    pub q: String,
+    /// Read what was said too, message by message: slower. Left out: only titles, tags and groups.
+    #[serde(default)]
+    pub inside: bool,
+}
+
+/// The sessions a search finds (DECISIONS S12): those found by their name first, then those found by what was said.
+#[utoipa::path(get, path = "/api/v1/sessions/search", tag = "sessions", params(SessionSearch), responses((status = 200, body = Vec<crate::sessions::find::Found>)))]
+async fn sessions_search(State(app): State<App>, Query(q): Query<SessionSearch>) -> Result<Json<Vec<crate::sessions::find::Found>>> {
+    // Reading every message takes a moment, on a thread of its own.
+    let found = tokio::task::spawn_blocking(move || app.sessions.find(&q.q, q.inside)).await.map_err(|e| crate::Error::Other(e.to_string()))??;
+    Ok(Json(found))
+}
+
+/// The person's groups of sessions, in their order (DECISIONS S1).
+#[utoipa::path(get, path = "/api/v1/sessions/groups", tag = "sessions", responses((status = 200, body = Vec<crate::sessions::groups::Group>)))]
+async fn session_groups(State(app): State<App>) -> Result<Json<Vec<crate::sessions::groups::Group>>> {
+    Ok(Json(app.sessions.groups()?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewGroup {
+    pub name: String,
+}
+
+/// Makes a group, after the others.
+#[utoipa::path(post, path = "/api/v1/sessions/groups", tag = "sessions", request_body = NewGroup, responses((status = 200, body = crate::sessions::groups::Group), (status = 422, body = Problem)))]
+async fn session_group_new(State(app): State<App>, Json(body): Json<NewGroup>) -> Result<Json<crate::sessions::groups::Group>> {
+    let made = app.sessions.new_group(&body.name)?;
+    app.events.append("session.groups", Some(&made.id), json!({ "made": made.name }))?;
+    Ok(Json(made))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct GroupChange {
+    pub name: Option<String>,
+    /// Whether its sessions are shown under it.
+    pub open: Option<bool>,
+    /// Its place among the groups, from 1. The others make room.
+    pub position: Option<u32>,
+}
+
+/// Changes what is given: a group's name, whether it is open, its place.
+#[utoipa::path(patch, path = "/api/v1/sessions/groups/{id}", tag = "sessions", params(("id" = String, Path, description = "The group's id")), request_body = GroupChange, responses((status = 200, body = crate::sessions::groups::Group), (status = 404, body = Problem), (status = 422, body = Problem)))]
+async fn session_group_change(State(app): State<App>, Path(id): Path<String>, Json(body): Json<GroupChange>) -> Result<Json<crate::sessions::groups::Group>> {
+    let changed = app.sessions.change_group(&id, body.name.as_deref(), body.open, body.position)?;
+    // Folding one is told to the other windows, and is nothing to keep a record of.
+    let data = json!({ "name": changed.name, "open": changed.open, "position": changed.position });
+    if body.name.is_some() || body.position.is_some() {
+        app.events.append("session.groups", Some(&id), data)?;
+    } else {
+        app.events.tell("session.groups", Some(&id), data);
+    }
+    Ok(Json(changed))
+}
+
+/// Deletes a group. Its sessions stay, in no group.
+#[utoipa::path(delete, path = "/api/v1/sessions/groups/{id}", tag = "sessions", params(("id" = String, Path, description = "The group's id")), responses((status = 200, body = crate::sessions::groups::Group), (status = 404, body = Problem)))]
+async fn session_group_delete(State(app): State<App>, Path(id): Path<String>) -> Result<Json<crate::sessions::groups::Group>> {
+    let gone = app.sessions.delete_group(&id)?;
+    app.events.append("session.groups", Some(&id), json!({ "deleted": gone.name }))?;
+    Ok(Json(gone))
+}
+
+/// How naming the older sessions stands: running, or how many have no name of a model's yet (DECISIONS S13).
+#[utoipa::path(get, path = "/api/v1/sessions/naming", tag = "sessions", responses((status = 200, body = crate::chat::naming::Naming)))]
+async fn sessions_naming(State(app): State<App>) -> Result<Json<crate::chat::naming::Naming>> {
+    Ok(Json(app.chat.naming_older()?))
+}
+
+/// Names and tags the older sessions in the background, with one model on this computer. What you named or tagged
+/// yourself is left as it is.
+#[utoipa::path(post, path = "/api/v1/sessions/naming", tag = "sessions", responses((status = 202, body = crate::chat::naming::Naming), (status = 422, body = Problem)))]
+async fn sessions_naming_start(State(app): State<App>) -> Result<(StatusCode, Json<crate::chat::naming::Naming>)> {
+    app.chat.name_older().await?;
+    Ok((StatusCode::ACCEPTED, Json(app.chat.naming_older()?)))
+}
+
+/// Stops it after the one in hand.
+#[utoipa::path(delete, path = "/api/v1/sessions/naming", tag = "sessions", responses((status = 200, body = crate::chat::naming::Naming)))]
+async fn sessions_naming_stop(State(app): State<App>) -> Result<Json<crate::chat::naming::Naming>> {
+    app.chat.stop_naming_older();
+    Ok(Json(app.chat.naming_older()?))
+}
+
+/// Gives a session a title and tags by a model, now, in place of those it has.
+#[utoipa::path(post, path = "/api/v1/sessions/{id}/name", tag = "sessions", params(("id" = String, Path, description = "The session's id")), responses((status = 200, body = Session), (status = 404, body = Problem), (status = 422, body = Problem)))]
+async fn session_name(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Session>> {
+    Ok(Json(app.chat.name_now(&id).await?))
+}
+
 #[derive(Deserialize, ToSchema, Default)]
 pub struct NewSession {
     /// Left out: the session takes its title from the first thing said in it.
@@ -858,10 +953,16 @@ pub struct SessionChange {
     /// The model for this session's agents (DECISIONS O20); an empty text: chosen for each task again.
     #[serde(default)]
     pub agent_model: Option<String>,
+    /// The person's tags for it, in place of those it has (DECISIONS S13). A model does not change them after.
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    /// The group it is in, by its id; an empty text: none (DECISIONS S1).
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// Changes what is given: the title, the model, whether the model thinks before it answers, the folder
-/// its tools may work in, how much it may do without asking, the account it goes through.
+/// its tools may work in, how much it may do without asking, the account it goes through, its tags, its group.
 #[utoipa::path(patch, path = "/api/v1/sessions/{id}", tag = "sessions", params(("id" = String, Path, description = "The session's id")), request_body = SessionChange, responses((status = 200, body = Session), (status = 404, body = Problem)))]
 async fn session_change(State(app): State<App>, Path(id): Path<String>, Json(body): Json<SessionChange>) -> Result<Json<Session>> {
     let mut session = app.chat.change(&id, body.title.as_deref(), body.model.as_deref(), body.thinking.as_deref()).await?;
@@ -877,6 +978,14 @@ async fn session_change(State(app): State<App>, Path(id): Path<String>, Json(bod
     if let Some(model) = body.agent_model.as_deref() {
         session = app.sessions.set_agent_model(&id, Some(model.trim()).filter(|m| !m.is_empty()))?;
         app.events.append("session.changed", Some(&id), json!({ "agent_model": session.agent_model }))?;
+    }
+    if let Some(tags) = &body.tags {
+        session = app.sessions.set_tags(&id, tags, "person")?;
+        app.events.append("session.changed", Some(&id), json!({ "tags": session.tags }))?;
+    }
+    if let Some(group) = body.group.as_deref() {
+        session = app.sessions.set_group(&id, Some(group.trim()).filter(|g| !g.is_empty()))?;
+        app.events.append("session.changed", Some(&id), json!({ "group": session.group_id }))?;
     }
     if let Some(character) = body.character.as_deref() {
         if character.is_empty() {
@@ -4501,7 +4610,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_lines, linked_topics, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice_sample, voice_read_ready, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -4680,6 +4789,11 @@ pub fn router(app: App) -> Router {
         .route("/search/keys/{id}", axum::routing::put(search_key_set).delete(search_key_remove))
         .route("/models/{id}/unload", post(model_unload))
         .route("/sessions", get(sessions_list).post(session_new))
+        .route("/sessions/search", get(sessions_search))
+        .route("/sessions/groups", get(session_groups).post(session_group_new))
+        .route("/sessions/groups/{id}", axum::routing::patch(session_group_change).delete(session_group_delete))
+        .route("/sessions/naming", get(sessions_naming).post(sessions_naming_start).delete(sessions_naming_stop))
+        .route("/sessions/{id}/name", post(session_name))
         .route("/sessions/{id}", get(session_get).patch(session_change).delete(session_delete))
         .route("/sessions/{id}/messages", post(session_say))
         .route("/sessions/{id}/messages/{message}/again", post(session_say_again))

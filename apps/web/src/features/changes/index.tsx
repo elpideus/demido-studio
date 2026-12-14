@@ -13,7 +13,7 @@ import { changeSession, newSession, say } from '@/data/real-sessions'
 import { toast } from '@/data/store'
 import { AuditShown } from '@/desktop/audit'
 import { openSession, rememberedChoice, startPointing } from '@/desktop/change-this'
-import { firstModel } from '@/features/sessions/real'
+import { firstModel } from '@/data/model-choices'
 import { Button, Empty, Glyph, Icon, Page, Signal, Switch } from '@/ui'
 
 const when = (ms: number) => new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })

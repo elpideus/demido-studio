@@ -330,8 +330,14 @@ enum Command {
         #[command(subcommand)]
         command: Option<AgentsCommand>,
     },
-    /// The conversations kept on this computer: list them, read one, delete one.
+    /// The conversations kept on this computer: list them, find, read, name, tag or delete one, and your groups of them.
     Sessions {
+        /// Only those with this tag.
+        #[arg(long)]
+        tag: Option<String>,
+        /// Only those in this group, by its name.
+        #[arg(long)]
+        group: Option<String>,
         #[command(subcommand)]
         command: Option<SessionsCommand>,
     },
@@ -375,6 +381,59 @@ enum AgentsCommand {
 
 #[derive(Subcommand)]
 enum SessionsCommand {
+    /// Find sessions by their titles, tags and groups: words that must all be there, "a phrase", -word, tag:a,
+    /// group:a, model:a, folder:a. Capitals and accents do not matter.
+    Search {
+        #[arg(required = true, allow_hyphen_values = true, trailing_var_arg = true)]
+        words: Vec<String>,
+        /// Read what was said in them too, message by message. Slower. Write it before the words.
+        #[arg(long)]
+        inside: bool,
+    },
+    /// Rename a session.
+    Rename {
+        /// Its id, or the first letters of it.
+        id: String,
+        /// Its new title. Quotes are not needed.
+        #[arg(required = true)]
+        title: Vec<String>,
+    },
+    /// Give a session its tags, in place of those it has. A model does not change them after.
+    Tag {
+        /// Its id, or the first letters of it.
+        id: String,
+        /// Its tags, with quotes around one of two words.
+        #[arg(required_unless_present = "none")]
+        tags: Vec<String>,
+        /// Take every tag away.
+        #[arg(long, conflicts_with = "tags")]
+        none: bool,
+    },
+    /// Let a model give a session a title and tags, in place of those it has.
+    Name {
+        /// Its id, or the first letters of it.
+        #[arg(required_unless_present = "older")]
+        id: Option<String>,
+        /// Every session a model has not named yet, one by one, in the background. Titles and tags of yours stay.
+        #[arg(long, conflicts_with = "id")]
+        older: bool,
+    },
+    /// Put a session in one of your groups, or take it out.
+    Group {
+        /// Its id, or the first letters of it.
+        id: String,
+        /// The group's name. Made when there is none of that name.
+        #[arg(required_unless_present = "out")]
+        name: Vec<String>,
+        /// Take it out of its group.
+        #[arg(long, conflicts_with = "name")]
+        out: bool,
+    },
+    /// Your groups of sessions. With no more words: what they are.
+    Groups {
+        #[command(subcommand)]
+        command: Option<GroupsCommand>,
+    },
     /// Print everything said in a session.
     Show {
         /// Its id, or the first letters of it.
@@ -396,6 +455,27 @@ enum SessionsCommand {
     Delete {
         /// Its id, or the first letters of it.
         id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum GroupsCommand {
+    /// Make a group.
+    Add {
+        #[arg(required = true)]
+        name: Vec<String>,
+    },
+    /// Rename a group.
+    Rename {
+        /// Its name now.
+        name: String,
+        /// Its new name.
+        to: String,
+    },
+    /// Delete a group. Its sessions stay.
+    Delete {
+        #[arg(required = true)]
+        name: Vec<String>,
     },
 }
 
@@ -953,7 +1033,7 @@ async fn run(cli: Cli) -> Result<()> {
             };
             ask(&paths, text.join(" "), session, model, thinking, plan, folder, level, character).await?
         }
-        Command::Sessions { command } => sessions(&paths, command)?,
+        Command::Sessions { tag, group, command } => sessions(&paths, tag.as_deref(), group.as_deref(), command)?,
         Command::Agents { command } => agents(&paths, command.unwrap_or(AgentsCommand::List { json: false })).await?,
         Command::Schedules { command } => schedules(&paths, command)?,
         Command::Events { follow: true, .. } => {
@@ -2407,20 +2487,144 @@ fn schedules(paths: &Paths, command: Option<SchedulesCommand>) -> Result<()> {
     Ok(())
 }
 
-fn sessions(paths: &Paths, command: Option<SessionsCommand>) -> Result<()> {
+/// The group meant by its name, whatever its capitals and accents.
+fn group_meant(groups: &Value, name: &str) -> Option<Value> {
+    let name = demido_core::sessions::find::fold(name.trim());
+    groups.as_array().into_iter().flatten().find(|g| demido_core::sessions::find::fold(g["name"].as_str().unwrap_or("")) == name).cloned()
+}
+
+fn no_group(name: &str) -> String {
+    format!("There is no group \"{name}\". `demido sessions groups` lists yours.")
+}
+
+/// The sessions with a tag, in a group: those asked for, all of them when neither is given.
+fn only(all: &Value, groups: &Value, tag: Option<&str>, group: Option<&str>) -> Result<Value> {
+    let group = group.map(|g| group_meant(groups, g).with_context(|| no_group(g))).transpose()?;
+    let tag = tag.map(|t| demido_core::sessions::groups::tag_from(t).unwrap_or_default());
+    Ok(all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| tag.as_ref().is_none_or(|t| s["tags"].as_array().is_some_and(|ts| ts.iter().any(|x| x == t))) && group.as_ref().is_none_or(|g| s["group_id"] == g["id"]))
+        .cloned()
+        .collect())
+}
+
+fn print_found(found: &Value, all: &Value, inside: bool) {
+    let found = found.as_array().cloned().unwrap_or_default();
+    if found.is_empty() {
+        println!("Nothing found.{}", if inside { "" } else { " Titles, tags and groups were searched. What was said in them: demido sessions search --inside <words>" });
+    }
+    for f in &found {
+        let Some(s) = all.as_array().into_iter().flatten().find(|s| s["id"] == f["session"]) else { continue };
+        print_session(s);
+        for b in f["said"].as_array().into_iter().flatten() {
+            let who = if b["role"] == "user" { "you" } else { "model" };
+            println!("    {who:>5}: {}{}{}", b["before"].as_str().unwrap_or(""), b["hit"].as_str().unwrap_or(""), b["after"].as_str().unwrap_or(""));
+        }
+        let more = f["messages"].as_u64().unwrap_or(0).saturating_sub(f["said"].as_array().map_or(0, |s| s.len() as u64));
+        if more > 0 {
+            println!("           and {more} more");
+        }
+    }
+}
+
+fn sessions(paths: &Paths, tag: Option<&str>, group: Option<&str>, command: Option<SessionsCommand>) -> Result<()> {
+    if command.is_some() && (tag.is_some() || group.is_some()) {
+        bail!("--tag and --group narrow the list. In a search, write tag:… and group:….");
+    }
+    // What was typed after `search` was split by the shell: a word with a space in it was in quotes.
+    let typed = |words: &[String]| words.iter().map(|w| if w.contains(char::is_whitespace) && !w.contains('"') { quoted(w) } else { w.clone() }).collect::<Vec<_>>().join(" ");
     let Some(server) = Server::find(paths) else {
         // Without a server the conversations can still be read: they are in the same file.
         let core = Core::open(paths)?;
-        return match command {
-            None => {
-                print_sessions(&serde_json::to_value(core.sessions.list()?)?);
-                Ok(())
-            }
+        let all = serde_json::to_value(core.sessions.list()?)?;
+        match command {
+            None => print_sessions(&only(&all, &serde_json::to_value(core.sessions.groups()?)?, tag, group)?, tag.is_some() || group.is_some()),
+            Some(SessionsCommand::Search { words, inside }) => print_found(&serde_json::to_value(core.sessions.find(&typed(&words), inside)?)?, &all, inside),
             Some(_) => bail!("Start a server for that: demido serve"),
-        };
+        }
+        return Ok(());
+    };
+    let renamed = |s: &Value| {
+        let tags = s["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect::<Vec<_>>().join(", ");
+        println!("\"{}\"{}", s["title"].as_str().unwrap_or("?"), if tags.is_empty() { " · no tags".to_string() } else { format!(" · {tags}") });
     };
     match command {
-        None => print_sessions(&server.get("/api/v1/sessions")?),
+        None => print_sessions(&only(&server.get("/api/v1/sessions")?, &server.get("/api/v1/sessions/groups")?, tag, group)?, tag.is_some() || group.is_some()),
+        Some(SessionsCommand::Search { words, inside }) => {
+            let q: String = url::form_urlencoded::byte_serialize(typed(&words).as_bytes()).collect();
+            print_found(&server.get(&format!("/api/v1/sessions/search?q={q}&inside={inside}"))?, &server.get("/api/v1/sessions")?, inside);
+        }
+        Some(SessionsCommand::Rename { id, title }) => renamed(&server.send("PATCH", &format!("/api/v1/sessions/{}", session_meant(&server, &id)?), Some(&json!({ "title": title.join(" ") })))?),
+        Some(SessionsCommand::Tag { id, tags, none }) => {
+            let tags = if none { Vec::new() } else { tags };
+            renamed(&server.send("PATCH", &format!("/api/v1/sessions/{}", session_meant(&server, &id)?), Some(&json!({ "tags": tags })))?);
+        }
+        Some(SessionsCommand::Name { id: Some(id), .. }) => {
+            renamed(&server.send_patiently("POST", &format!("/api/v1/sessions/{}/name", session_meant(&server, &id)?), None, Duration::from_secs(300))?);
+        }
+        Some(SessionsCommand::Name { id: None, .. }) => {
+            let now = server.send("POST", "/api/v1/sessions/naming", None)?;
+            if now["running"] != true {
+                println!("Every session that can be named has been.");
+                return Ok(());
+            }
+            println!("Naming {} sessions, newest first. It goes on if you leave this (Ctrl+C).", now["of"]);
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let now = server.get("/api/v1/sessions/naming")?;
+                if now["running"] != true {
+                    println!("\rDone. `demido sessions` lists them.      ");
+                    break;
+                }
+                print!("\r{} of {}", now["done"], now["of"]);
+                std::io::stdout().flush().ok();
+            }
+        }
+        Some(SessionsCommand::Group { id, name, out }) => {
+            let id = session_meant(&server, &id)?;
+            let name = name.join(" ");
+            let group = match (out, group_meant(&server.get("/api/v1/sessions/groups")?, &name)) {
+                (true, _) => json!({ "id": "", "name": "" }),
+                (false, Some(g)) => g,
+                (false, None) => server.send("POST", "/api/v1/sessions/groups", Some(&json!({ "name": name })))?,
+            };
+            let s = server.send("PATCH", &format!("/api/v1/sessions/{id}"), Some(&json!({ "group": group["id"] })))?;
+            let title = s["title"].as_str().unwrap_or("?");
+            match group["name"].as_str().filter(|g| !g.is_empty()) {
+                Some(group) => println!("\"{title}\" is in the group \"{group}\"."),
+                None => println!("\"{title}\" is in no group."),
+            }
+        }
+        Some(SessionsCommand::Groups { command }) => {
+            let groups = server.get("/api/v1/sessions/groups")?;
+            let meant = |name: &str| group_meant(&groups, name).with_context(|| no_group(name)).map(|g| g["id"].as_str().unwrap_or("").to_string());
+            match command {
+                None => {
+                    let all = server.get("/api/v1/sessions")?;
+                    if groups.as_array().is_none_or(Vec::is_empty) {
+                        println!("No groups yet. Put a session in one: demido sessions group <id> <name>");
+                    }
+                    for g in groups.as_array().into_iter().flatten() {
+                        let n = all.as_array().into_iter().flatten().filter(|s| s["group_id"] == g["id"]).count();
+                        println!("{:<30} {n} session{}", g["name"].as_str().unwrap_or("?"), if n == 1 { "" } else { "s" });
+                    }
+                }
+                Some(GroupsCommand::Add { name }) => {
+                    let made = server.send("POST", "/api/v1/sessions/groups", Some(&json!({ "name": name.join(" ") })))?;
+                    println!("Made the group \"{}\".", made["name"].as_str().unwrap_or("?"));
+                }
+                Some(GroupsCommand::Rename { name, to }) => {
+                    let made = server.send("PATCH", &format!("/api/v1/sessions/groups/{}", meant(&name)?), Some(&json!({ "name": to })))?;
+                    println!("It is \"{}\" now.", made["name"].as_str().unwrap_or("?"));
+                }
+                Some(GroupsCommand::Delete { name }) => {
+                    let gone = server.send("DELETE", &format!("/api/v1/sessions/groups/{}", meant(&name.join(" "))?), None)?;
+                    println!("Deleted the group \"{}\". Its sessions stay.", gone["name"].as_str().unwrap_or("?"));
+                }
+            }
+        }
         Some(SessionsCommand::Show { id }) => {
             let detail = server.get(&format!("/api/v1/sessions/{}", session_meant(&server, &id)?))?;
             println!("{} · {} · {}", detail["session"]["title"].as_str().unwrap_or("?"), detail["session"]["model"].as_str().unwrap_or("?"), detail["session"]["id"].as_str().unwrap_or("?"));
@@ -2540,24 +2744,39 @@ fn sessions(paths: &Paths, command: Option<SessionsCommand>) -> Result<()> {
     Ok(())
 }
 
-fn print_sessions(list: &Value) {
+/// A phrase as a search reads it.
+fn quoted(words: &str) -> String {
+    // `tag:two words` was typed as "tag:two words": the quotes go after the field.
+    match words.split_once(':') {
+        Some((field, rest)) if ["tag", "group", "model", "folder"].contains(&field.trim_start_matches('-')) => format!("{field}:\"{rest}\""),
+        _ => format!("\"{words}\""),
+    }
+}
+
+fn print_session(s: &Value) {
+    let age_s = (demido_core::now_ms() - s["updated_at"].as_i64().unwrap_or(0)).max(0) as u64 / 1000;
+    let tags = s["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect::<Vec<_>>().join(", ");
+    println!(
+        "{}  {:<44}  {:<20} {:>3} messages · {} ago{}",
+        s["id"].as_str().unwrap_or("?").chars().take(13).collect::<String>(),
+        s["title"].as_str().unwrap_or("?").chars().take(44).collect::<String>(),
+        s["model"].as_str().unwrap_or("?").chars().take(20).collect::<String>(),
+        s["messages"],
+        ago(age_s),
+        if tags.is_empty() { String::new() } else { format!(" · {tags}") }
+    );
+}
+
+fn print_sessions(list: &Value, narrowed: bool) {
     let all = list.as_array().cloned().unwrap_or_default();
     if all.is_empty() {
-        println!("No sessions yet. Start one with: demido ask <your question>");
+        println!("{}", if narrowed { "No session is like that." } else { "No sessions yet. Start one with: demido ask <your question>" });
         return;
     }
     for s in &all {
-        let age_s = (demido_core::now_ms() - s["updated_at"].as_i64().unwrap_or(0)).max(0) as u64 / 1000;
-        println!(
-            "{}  {:<44}  {:<20} {:>3} messages · {} ago",
-            s["id"].as_str().unwrap_or("?").chars().take(13).collect::<String>(),
-            s["title"].as_str().unwrap_or("?").chars().take(44).collect::<String>(),
-            s["model"].as_str().unwrap_or("?").chars().take(20).collect::<String>(),
-            s["messages"],
-            ago(age_s)
-        );
+        print_session(s);
     }
-    println!("\nRead one: demido sessions show <id>. Go on in one: demido ask --session <id> <your question>");
+    println!("\nRead one: demido sessions show <id>. Go on in one: demido ask --session <id> <your question>. Find one: demido sessions search <words>");
 }
 
 /// Text on one line, cut where it gets long.

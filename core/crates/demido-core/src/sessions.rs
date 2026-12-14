@@ -16,6 +16,8 @@ use crate::tools::Step;
 use crate::{Error, Result, now_ms};
 
 pub mod artifacts;
+pub mod find;
+pub mod groups;
 pub use artifacts::{Artifact, Version, VersionFacts};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
@@ -51,6 +53,16 @@ pub struct Session {
     /// one task. `null`: none.
     #[serde(default)]
     pub agent_model: Option<String>,
+    /// Its tags (DECISIONS S13): a word or two each, in lower case.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The person's group it is in (DECISIONS S1). `null`: none.
+    #[serde(default)]
+    pub group_id: Option<String>,
+    /// Who gave it its title: `first` (the first line said in it), `model`, `person`, or `given` (Demido, when it
+    /// made the session for something). `null`: it is older than Demido keeping this.
+    #[serde(default)]
+    pub title_by: Option<String>,
 }
 
 /// A change a tool made to a file in a session's folder. What the file held before is kept with it, so the
@@ -252,6 +264,9 @@ fn session_from(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         schedule_id: r.get(11)?,
         character_id: r.get(12)?,
         agent_model: r.get(13)?,
+        tags: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or_default(),
+        group_id: r.get(15)?,
+        title_by: r.get(16)?,
     })
 }
 
@@ -310,7 +325,7 @@ fn task_from(r: &rusqlite::Row) -> rusqlite::Result<Task> {
     })
 }
 
-const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id, s.agent_model FROM sessions s";
+const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id, s.agent_model, (SELECT json_group_array(t.tag ORDER BY t.n) FROM session_tags t WHERE t.session_id = s.id), s.group_id, s.title_by FROM sessions s";
 const MESSAGE: &str = "SELECT id, session_id, seq, role, content, thought, state, problem, model, timings, created_at, steps, pictures, pinned FROM messages";
 const TASK: &str = "SELECT id, session_id, message_id, parent_id, position, title, state, result, steps, created_at, updated_at, kind, model, chosen_by, fresh, note FROM tasks";
 
@@ -340,8 +355,14 @@ impl Sessions {
 
     pub fn create(&self, title: Option<&str>, model: &str) -> Result<Session> {
         let (id, now) = (uuid::Uuid::now_v7().to_string(), now_ms());
-        let title = title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or("New session");
-        self.db.with(|c| c.execute("INSERT INTO sessions (id, title, model, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)", rusqlite::params![id, title, model, now]))?;
+        let title = title.map(str::trim).filter(|t| !t.is_empty());
+        let by = if title.is_some() { "given" } else { "first" };
+        self.db.with(|c| {
+            c.execute(
+                "INSERT INTO sessions (id, title, model, created_at, updated_at, title_by) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                rusqlite::params![id, title.unwrap_or("New session"), model, now, by],
+            )
+        })?;
         self.get(&id)
     }
 
@@ -354,12 +375,12 @@ impl Sessions {
         self.db.with(|c| c.prepare(&format!("{SESSION} WHERE s.id = ?1"))?.query_map([id], session_from)?.next().transpose())?.ok_or_else(|| Self::missing(id))
     }
 
-    /// Changes what is given: the title, the model, whether the model thinks first.
+    /// Changes what is given: the title (the person's), the model, whether the model thinks first.
     pub fn change(&self, id: &str, title: Option<&str>, model: Option<&str>, thinking: Option<&str>) -> Result<Session> {
         self.get(id)?;
         self.db.with(|c| {
             if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
-                c.execute("UPDATE sessions SET title = ?2 WHERE id = ?1", rusqlite::params![id, title])?;
+                c.execute("UPDATE sessions SET title = ?2, title_by = 'person' WHERE id = ?1", rusqlite::params![id, title])?;
             }
             if let Some(model) = model {
                 c.execute("UPDATE sessions SET model = ?2 WHERE id = ?1", rusqlite::params![id, model])?;
@@ -370,6 +391,28 @@ impl Sessions {
             Ok(())
         })?;
         self.get(id)
+    }
+
+    /// Gives a session its title, and says who gave it (`Session::title_by`).
+    pub fn set_title(&self, id: &str, title: &str, by: &str) -> Result<Session> {
+        self.get(id)?;
+        self.db.with(|c| c.execute("UPDATE sessions SET title = ?2, title_by = ?3 WHERE id = ?1", rusqlite::params![id, title, by]))?;
+        self.get(id)
+    }
+
+    /// Whether a model was asked for a session's title and tags, and who gave the tags it has.
+    pub(crate) fn named(&self, id: &str) -> Result<(bool, Option<String>)> {
+        self.db.with(|c| c.query_row("SELECT named_at IS NOT NULL, tags_by FROM sessions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))))
+    }
+
+    pub(crate) fn mark_named(&self, id: &str) -> Result<()> {
+        self.db.with(|c| c.execute("UPDATE sessions SET named_at = ?2 WHERE id = ?1", rusqlite::params![id, now_ms()]))?;
+        Ok(())
+    }
+
+    /// Whether a session is a bot's or a schedule's: named by Demido for what it is, not by what is said in it.
+    pub(crate) fn runs_by_itself(&self, id: &str) -> Result<bool> {
+        self.db.with(|c| c.query_row("SELECT EXISTS (SELECT 1 FROM schedules WHERE session_id = ?1) OR EXISTS (SELECT 1 FROM bots WHERE session_id = ?1)", [id], |r| r.get(0)))
     }
 
     /// Gives a session its folder, or takes it away.

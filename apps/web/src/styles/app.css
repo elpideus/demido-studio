@@ -3858,6 +3858,144 @@
     color: var(--d-color-text-tertiary);
     font-size: var(--d-type-caption-size);
   }
+  /* A group, or the rest of the list, with a session held over it. */
+  .sess__group,
+  .sess__loose {
+    border-radius: var(--d-radius-md);
+  }
+  .sess__loose {
+    min-height: 3rem;
+  }
+  .sess__group[data-over],
+  .sess__loose[data-over] {
+    background: var(--d-color-accent-tint);
+  }
+  .sess__group > .d-list {
+    padding-inline-start: var(--d-space-12);
+  }
+  /* Its time gives way to the button that comes over it. */
+  .sess__row:has(> .sess__more) .d-row__meta {
+    transition: opacity var(--d-duration-fast) var(--d-ease-out);
+  }
+  .sess__row:has(> .sess__more[data-popup-open]) .d-row__meta {
+    opacity: 0;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .sess__row:hover:has(> .sess__more) .d-row__meta {
+      opacity: 0;
+    }
+  }
+  @media (hover: none) {
+    .sess__row:has(> .sess__more) .d-row {
+      padding-inline-end: var(--d-space-32);
+    }
+  }
+  .sess__tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--d-space-4);
+  }
+  .sess__tags > button.d-badge {
+    border: 0;
+    font: inherit;
+    font-size: var(--d-type-caption-size);
+    cursor: pointer;
+  }
+  .sess__filter {
+    padding-inline: var(--d-space-6);
+  }
+  .sess__filter > .d-badge,
+  .chat__tags > .d-badge {
+    max-width: 9rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sess__inside {
+    padding-inline: var(--d-space-8);
+  }
+  /* The list's own button clears it: not the browser's beside it. */
+  .d-input[aria-label="Search the sessions"]::-webkit-search-cancel-button {
+    display: none;
+  }
+  .sess__tagging {
+    display: grid;
+    gap: var(--d-space-12);
+    margin-block-start: var(--d-space-16);
+  }
+  .sess__untag {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+  }
+  .sess__untag > .d-icon {
+    --d-icon-size: 0.75rem;
+  }
+  .chat__tags {
+    flex: none;
+    flex-wrap: nowrap;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
+  /* The title comes first: where there is no room for both, the tags are in the list and the menu. */
+  @container screen (max-width: 56rem) {
+    .chat__tags {
+      display: none;
+    }
+  }
+  /* What was said where a search matched, under the session it was said in. */
+  .sess__said {
+    display: grid;
+    margin-block: 0 var(--d-space-6);
+    padding-inline-start: var(--d-space-12);
+  }
+  .sess__bit {
+    display: -webkit-box;
+    overflow: hidden;
+    padding: var(--d-space-4) var(--d-space-8);
+    border: 0;
+    border-radius: var(--d-radius-sm);
+    background: none;
+    color: var(--d-color-text-secondary);
+    font: inherit;
+    font-size: var(--d-type-caption-size);
+    line-height: 1.4;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+  .sess__bit > mark {
+    border-radius: var(--d-radius-xs);
+    background: var(--d-color-accent-tint);
+    color: var(--d-color-accent-text);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .sess__bit:hover {
+      background: var(--d-color-fill-hover);
+    }
+  }
+  .sess__bits-more {
+    padding: var(--d-space-2) var(--d-space-8);
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+  }
+  /* What a search found, once the conversation is open at it. */
+  ::highlight(found) {
+    background-color: var(--d-color-accent-tint);
+    color: var(--d-color-accent-text);
+  }
+  .chat__blocks[data-found] {
+    border-radius: var(--d-radius-md);
+    background: var(--d-color-accent-tint);
+  }
   /* The permission shield. "Never asks" is the one level that carries a colour. */
   .sess__shield {
     display: inline-flex;

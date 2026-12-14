@@ -35,7 +35,13 @@ export interface CorePicture { id: string; mime: string; size: number }
 export interface CoreMessage { id: string; session_id: string; seq: number; role: 'user' | 'assistant' | 'session'; content: string; thought: string | null; state: 'done' | 'answering' | 'stopped' | 'failed'; problem: string | null; model: string | null; timings: CoreTimings | null; steps: CoreStep[]; pictures?: CorePicture[]; created_at: number; pinned?: boolean }
 /** `thinking`: off, on, or one of the model's own levels. */
 /** `account`: the account at its model's provider it goes through; null or missing, the provider's default. */
-export interface CoreSession { id: string; title: string; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null; agent_model?: string | null }
+export interface CoreSession { id: string; title: string; tags?: string[]; group_id?: string | null; title_by?: 'first' | 'model' | 'person' | 'given' | null; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null; agent_model?: string | null }
+/** A group of the person's (DECISIONS S1). `open`: its sessions are shown under it. */
+export interface CoreGroup { id: string; name: string; open: boolean; position: number }
+/** A session a search found (DECISIONS S12): by its name, tags or group (`by_name`), or by what was said in it. */
+export interface FoundSession { session: string; by_name: boolean; said: { message: string; seq: number; role: CoreMessage['role']; before: string; hit: string; after: string }[]; messages: number }
+/** Naming the older sessions: how far it is, or (not running) how many a model has not named yet. */
+export interface Naming { running: boolean; done: number; of: number }
 /** An account of the older part of a session. The model is given it in place of the messages up to `upto_seq`. */
 export interface CoreSummary { id: string; session_id: string; upto_seq: number; content: string; why: 'asked' | 'auto' | 'overflow'; tokens_before: number; created_at: number }
 /** How much of what the model can hold a session is using, in tokens. */
@@ -50,6 +56,8 @@ export interface SessionDetail { session: CoreSession; messages: CoreMessage[]; 
 interface Real {
   /** `null` until the core has answered. */
   list: CoreSession[] | null
+  groups: CoreGroup[]
+  naming: Naming
   /** The sessions that were opened, with everything said in them. */
   open: Record<string, SessionDetail>
   /** The answers being written right now, by message id: the words that have arrived so far. */
@@ -61,16 +69,91 @@ interface Real {
   error: string | null
 }
 
-export const useReal = create<Real>(() => ({ list: null, open: {}, writing: {}, working: {}, shortening: {}, error: null }))
+export const useReal = create<Real>(() => ({ list: null, groups: [], naming: { running: false, done: 0, of: 0 }, open: {}, writing: {}, working: {}, shortening: {}, error: null }))
 const set = useReal.setState
 const get = useReal.getState
 
 export async function readSessions() {
   try {
-    set({ list: await coreGet<CoreSession[]>('/sessions'), error: null })
+    const list = await coreGet<CoreSession[]>('/sessions')
+    // A session that is open has its name, its tags and its group from here too: a model may have given them since.
+    const open = { ...get().open }
+    for (const s of list) if (open[s.id]) open[s.id] = { ...open[s.id], session: { ...open[s.id].session, title: s.title, tags: s.tags, group_id: s.group_id, title_by: s.title_by } }
+    set({ list, open, error: null })
   } catch (e) {
     set({ error: (e as Error).message })
   }
+}
+
+/** The groups, and how naming the older sessions stands. A core older than this window has neither. */
+async function readGroups() {
+  const [groups, naming] = await Promise.all([coreGet<CoreGroup[]>('/sessions/groups').catch(() => []), coreGet<Naming>('/sessions/naming').catch(() => get().naming)])
+  set({ groups, naming })
+}
+
+/** The sessions a search finds. `inside`: what was said is read too, which is slower. */
+export const findSessions = (q: string, inside: boolean) => coreGet<FoundSession[]>(`/sessions/search?q=${encodeURIComponent(q)}&inside=${inside}`)
+
+export async function newGroup(name: string): Promise<CoreGroup | null> {
+  try {
+    const made = await coreSend<CoreGroup>('POST', '/sessions/groups', { name })
+    await readGroups()
+    return made
+  } catch (e) {
+    toast(`No group was made. ${(e as Error).message}`, undefined, 'task-failed')
+    return null
+  }
+}
+
+export async function changeGroup(id: string, change: { name?: string; open?: boolean; position?: number }) {
+  // Folding answers the press at once; the core is told after.
+  if (change.open !== undefined) set({ groups: get().groups.map((g) => (g.id === id ? { ...g, open: change.open! } : g)) })
+  await coreSend('PATCH', `/sessions/groups/${id}`, change).catch((e: Error) => toast(`Not changed. ${e.message}`, undefined, 'task-failed'))
+  await readGroups()
+}
+
+/** Deletes a group; its sessions stay. With a way back: the group made again, with the sessions it had. */
+export async function deleteGroup(id: string) {
+  const group = get().groups.find((g) => g.id === id)
+  const its = (get().list ?? []).filter((s) => s.group_id === id).map((s) => s.id)
+  try {
+    await coreSend('DELETE', `/sessions/groups/${id}`)
+  } catch (e) {
+    toast(`Not deleted. ${(e as Error).message}`, undefined, 'task-failed')
+    return
+  }
+  await Promise.all([readSessions(), readGroups()])
+  if (group) toast(`Deleted the group “${group.name}”. Its sessions stay.`, { label: 'Undo', run: () => void (async () => {
+    const made = await newGroup(group.name)
+    if (!made) return
+    await changeGroup(made.id, { position: group.position })
+    for (const s of its) await coreSend('PATCH', `/sessions/${s}`, { group: made.id }).catch(() => {})
+    await readSessions()
+  })() })
+}
+
+/** Has a model give a session a title and tags now, in place of those it has. */
+export async function nameSession(id: string) {
+  const before = get().list?.find((s) => s.id === id)
+  try {
+    const s = await coreSend<CoreSession>('POST', `/sessions/${id}/name`)
+    await readSessions()
+    toast(`Named “${s.title}”.`, before ? { label: 'Undo', run: () => void changeSession(id, { title: before.title, tags: before.tags ?? [] }) } : undefined, 'task-done')
+  } catch (e) {
+    toast(`Not named. ${(e as Error).message}`, undefined, 'task-failed')
+  }
+}
+
+/** Has a model on this computer name and tag the older sessions, in the background; told as it goes. */
+export async function nameOlder() {
+  try {
+    set({ naming: await coreSend<Naming>('POST', '/sessions/naming') })
+  } catch (e) {
+    toast((e as Error).message, undefined, 'task-failed')
+  }
+}
+export async function stopNamingOlder() {
+  await coreSend<Naming>('DELETE', '/sessions/naming').then((naming) => set({ naming }), (e: Error) => toast(e.message, undefined, 'task-failed'))
 }
 
 export async function readSession(id: string) {
@@ -278,7 +361,7 @@ export async function undoChange(id: string, change: string) {
 
 /** `folder`: a full path on the computer the core runs on; an empty text takes the folder away. `account`: an
     account's id at the model's provider; an empty text, the provider's default. */
-export async function changeSession(id: string, change: { title?: string; model?: string; thinking?: string; folder?: string; permission?: Level; account?: string; character?: string; agent_model?: string }) {
+export async function changeSession(id: string, change: { title?: string; model?: string; thinking?: string; folder?: string; permission?: Level; account?: string; character?: string; agent_model?: string; tags?: string[]; group?: string }) {
   try {
     await coreSend('PATCH', `/sessions/${id}`, change)
     await Promise.all([readSessions(), readSession(id)])
@@ -316,6 +399,13 @@ export function startSessions() {
   if (started) return
   started = true
   void readSessions()
+  void readGroups()
+  onCoreEvent('session.groups', () => void readGroups())
+  onCoreEvent('sessions.naming', (e) => {
+    if (e.data.running) { set({ naming: { running: true, done: Number(e.data.done), of: Number(e.data.of) } }); return }
+    if (e.data.problem) toast(`Naming the older sessions stopped. ${String(e.data.problem)}`, undefined, 'task-failed')
+    void readGroups()
+  })
   for (const kind of ['session.created', 'session.deleted', 'session.changed', 'session.artifact_kept']) onCoreEvent(kind, () => void readSessions())
   onCoreEvent('message.delta', (e) => {
     const id = String(e.data.message)

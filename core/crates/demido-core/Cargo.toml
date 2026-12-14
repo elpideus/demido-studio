@@ -65,6 +65,7 @@ tokio-stream.workspace = true
 tracing.workspace = true
 url.workspace = true
 percent-encoding.workspace = true
+unicode-normalization.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 tokio-util.workspace = true

@@ -147,3 +147,18 @@ The desktop the owner asked for on 2026-12-07 (research note 44: "a full OS Desk
 4. The rest, then what the owner marked "Later": the browser on Windows, the shell on Windows and macOS. (The system accent on Windows and macOS was already built: DECISIONS K33.)
 
 Added in the second round, placed here: ideas 41 and 43 go with wave 2's voice work; ideas 57 and 68 with wave 3 (both built 2026-12-05, DECISIONS G43); agents, search, sign-ins, the lockup files and the other ideas with wave 4.
+
+## In the brief, and on no list until 2026-12-14
+
+Found by reading the brief against the code, when the owner asked how far the version is. The owner's order: session
+search first.
+
+- [x] Sessions grouped, searched, named and tagged by themselves (brief 4.21): done 2026-12-14, DECISIONS S1, S12 to S14, research note 61; a model elsewhere naming one not tried.
+- [ ] Mermaid charts in answers (4.5).
+- [ ] Markets: history download and backtesting (4.30), with Pine's `strategy`; alerts, saved layouts and comparing symbols are drawn in the preview only.
+- [ ] A model starts a local web server and works with it (4.26). Nothing found in the code.
+- [ ] Tools: a list to browse and install from, and an audit by a model the person picks, before an install or an update (4.12, DECISIONS C13).
+- [ ] Adding abilities to a model that lacks them, such as sight (4.8): never researched (DECISIONS, section D).
+- [ ] Voices: a browser of voices, and cloning one's own with consent (4.22). The owner chose donated voices only for the first build (V7): ask before building.
+- [ ] Dictation tidied of "ehm", repeated words and self-corrections (4.22): it writes what was said word for word (V11).
+- [ ] The README says "Nothing runs models yet", and that there is no desktop window and no installer: to be rewritten before the first release.

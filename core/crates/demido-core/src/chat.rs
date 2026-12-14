@@ -53,6 +53,7 @@ mod ask;
 mod look;
 pub mod made;
 mod mail;
+pub mod naming;
 mod notes;
 mod program;
 mod program_tools;
@@ -133,6 +134,10 @@ pub struct Chat {
     mail_listed: Mutex<HashMap<String, Vec<mail::Where>>>,
     /// How many turns were begun: a trial Demido started by itself gives way when this moves.
     turns_started: std::sync::atomic::AtomicU64,
+    /// The sessions being named now (S13), each with how to stop it: it gives way to whatever is said.
+    naming_stops: Mutex<Vec<std::sync::Weak<AtomicBool>>>,
+    /// How naming the older sessions stands.
+    naming_older: Mutex<naming::Naming>,
     /// The sandbox this computer has for running programs, found once.
     /// Replaced when the person sets one up (Windows).
     sandbox: std::sync::RwLock<crate::sandbox::Sandbox>,
@@ -313,6 +318,8 @@ impl Chat {
             granted: Mutex::default(),
             trials: Mutex::default(),
             turns_started: std::sync::atomic::AtomicU64::new(0),
+            naming_stops: Mutex::default(),
+            naming_older: Mutex::default(),
             // Looked for where the server starts, once (`with_sandbox`): looking starts a program.
             sandbox: std::sync::RwLock::new(crate::sandbox::Sandbox::not_looked_for()),
             kept_in: std::env::temp_dir().join("demido-saved-folders"),
@@ -1223,7 +1230,7 @@ impl Chat {
                 self.sessions.message(&said.id)?
             };
             if session.messages == 0 && session.title == "New session" {
-                self.sessions.change(session_id, Some(&title_from(text)), None, None)?;
+                self.sessions.set_title(session_id, &title_from(text), "first")?;
             }
             let answer = self.sessions.add(session_id, "assistant", "", "answering", Some(&session.model))?;
             self.events.append("message.added", Some(session_id), json!({ "message": said.id, "answer": answer.id }))?;
@@ -1693,6 +1700,7 @@ impl Chat {
 
     async fn write_answer(self: Arc<Self>, session: Session, answer_id: String, running: Running, how: How) {
         self.turns_started.fetch_add(1, Ordering::Relaxed);
+        self.stop_naming();
         // Gathered as they arrive, told every few tens of milliseconds.
         let mut waiting = (String::new(), String::new());
         let mut last_told = Instant::now();
@@ -1910,16 +1918,14 @@ impl Chat {
             }
             Err(why) => self.sessions.finish(&answer_id, "", None, "failed", Some(&why.to_string()), None).map(|_| ("message.failed", json!({ "message": answer_id, "problem": why.to_string() }))),
         };
-        // A model on this computer that answered and was never tried is tried on its use of tools now (L30), giving
-        // way as soon as anyone asks it anything.
-        if matches!(ended, Ok(("message.done", _)))
+        // A model on this computer that answered and was never tried is tried on its use of tools (L30), giving way as
+        // soon as anyone asks it anything.
+        let answered = matches!(ended, Ok(("message.done", _)));
+        let try_it = answered
             && crate::providers::split(&session.model).is_none()
             && self.settings.value::<bool>("models.tryTools").unwrap_or(true)
             && self.settings.value::<bool>("tools.use").unwrap_or(true)
-            && self.engine.tried(&session.model).is_none()
-        {
-            self.start_trial(&session.model, true);
-        }
+            && self.engine.tried(&session.model).is_none();
         // A change to the window this turn made is shown now, whole (DECISIONS I21): not each of its edits as it was
         // made. Before the answer is said to be done, so the window hears of the change first.
         if let Some(adapt) = self.adapt()
@@ -1950,6 +1956,16 @@ impl Chat {
             self.say_queued(&session.id, false);
         } else if self.sessions.hold_queued(&session.id).is_ok() {
             self.tell_queued(&session.id);
+        }
+        // The session is named and tagged once its first answer is there (S13), a moment's work; then the trial, which
+        // is minutes. Not when the next answer has begun already: both are for when nobody waits.
+        if answered && !self.answering(&session.id) {
+            tokio::spawn(async move {
+                self.name_after(&session.id).await;
+                if try_it {
+                    self.start_trial(&session.model, true);
+                }
+            });
         }
     }
 }

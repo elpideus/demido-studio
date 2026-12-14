@@ -124,7 +124,8 @@ pub async fn run(mut socket: WebSocket, voice: Arc<Voice>, chat: Arc<Chat>, sess
             }
         },
         None => match chat.start(Some("Spoken conversation"), opened.model.as_deref()).await {
-            Ok(s) => s,
+            // A name to begin with: what is talked about names it after the first answer (DECISIONS S13).
+            Ok(s) => sessions.set_title(&s.id, &s.title, "first").unwrap_or(s),
             Err(e) => {
                 tell(&mut socket, json!({ "type": "error", "message": e.to_string() })).await;
                 return;

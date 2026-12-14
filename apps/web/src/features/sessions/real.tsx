@@ -7,19 +7,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
-import { AppWindow, FilePen, FolderCog, Image as ImageIcon, KeyRound, Mail, MousePointerClick, NotebookPen, Palette, PanelsTopLeft, UserRound, Network, Pin, PinOff, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon } from 'lucide-react'
+import { Tags, AppWindow, FilePen, FolderCog, Image as ImageIcon, KeyRound, Mail, MousePointerClick, NotebookPen, Palette, PanelsTopLeft, UserRound, Network, Pin, PinOff, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon, Sparkles } from 'lucide-react'
 import { Dictation, ReadAloud, getReadyToRead } from '@/data/voice'
-import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
+import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, madeBy, undoMade, type Made, pinMessage, taskAgain, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
-import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, Empty, Skeleton, useLayer } from '@/ui'
+import { answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
+import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, useLayer } from '@/ui'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
 import { toast, useSetting } from '@/data/store'
 import { runSchedule, scheduleRuns, whenFromNow, type Schedule } from '@/data/schedules'
 import { BrowserCard, FolderPanel, shotsOf, type Shot } from './panels'
+import { List, RenameSession, TagsDialog, copy } from './list'
 import { LiveBrowser } from './live-browser'
+import { firstModel } from '@/data/model-choices'
 import { useInsert } from './draft'
 import { pictureOf, useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
@@ -37,29 +39,6 @@ function shownPath(path: string): string {
 }
 import { fileUrl } from '@/data/session-files'
 
-/** How long ago, short: "now", "5 min", "3 h", "2 d". */
-function ago(at: number): string {
-  const min = Math.max(0, Math.round((Date.now() - at) / 60_000))
-  return min < 1 ? 'now' : min < 60 ? `${min} min` : min < 60 * 48 ? `${Math.round(min / 60)} h` : `${Math.round(min / 60 / 24)} d`
-}
-
-/** Which part of the list a session sits in, by when it was last used: Today, Yesterday, This week, Earlier. */
-function when(at: number): string {
-  const day = new Date(); day.setHours(0, 0, 0, 0)
-  const start = day.getTime()
-  if (at >= start) return 'Today'
-  if (at >= start - 86_400_000) return 'Yesterday'
-  if (at >= start - 6 * 86_400_000) return 'This week'
-  return 'Earlier'
-}
-
-/** The model a new session starts with: the core picks one on this computer. With none here, the first one
-    the person chose elsewhere, named, so that it is their choice and not the core's. */
-export function firstModel(): string | undefined {
-  if (useLocal.getState().list?.models.length) return undefined
-  return chosenModels(useProviders.getState().providers)[0]?.id
-}
-
 /** The provider a session's model runs at, by name. `null` for a model on this computer. */
 function elsewhere(model: string | null | undefined): string | null {
   if (!model || !model.includes('/')) return null
@@ -73,74 +52,6 @@ function byProgram(model: string | null | undefined): boolean {
 }
 
 const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder
-
-/** A session's new name. */
-function RenameSession({ id, title, onClose }: { id: string; title: string; onClose: () => void }) {
-  const [name, setName] = useState(title)
-  const save = async () => { if (name.trim() && name.trim() !== title) await changeSession(id, { title: name.trim() }); onClose() }
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title="Rename the session"
-      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!name.trim()} onClick={() => void save()}>Rename</Button></>}>
-      <form onSubmit={(e) => { e.preventDefault(); void save() }}>
-        <input className="d-input" aria-label="The session's name" autoFocus value={name} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.currentTarget.select()} style={{ width: '100%' }} />
-      </form>
-    </Dialog>
-  )
-}
-
-function List() {
-  const list = useReal((s) => s.list)
-  const { '*': rest } = useParams()
-  const current = rest?.split('/')[0]
-  const navigate = useNavigate()
-  const live = useLiveList()
-  const providers = useProviders((p) => p.providers)
-  const remote = chosenModels(providers)
-  const named = (model: string | null | undefined) => (model ? remote.find((r) => r.id === model)?.name ?? model : '')
-  const allCharacters = useCharacters((c) => c.list)
-  const characterNames = new Map((allCharacters ?? []).map((c) => [c.id, c.name]))
-  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null)
-  const [deleting, setDeleting] = useState<{ id: string; title: string } | null>(null)
-  const start = async () => {
-    const id = await newSession(firstModel())
-    if (id) navigate(`/sessions/${id}`)
-  }
-  return (
-    <aside className="app-side" aria-label="Sessions">
-      <div className="app-side__head">
-        <span className="d-type-headline">Sessions</span>
-        <Tip label="New session"><Button size="sm" variant="ghost" iconOnly aria-label="New session" onClick={start}><Icon icon={Plus} /></Button></Tip>
-      </div>
-      <div className="app-side__scroll">
-        {!list && <Skeleton rows={5} />}
-        {list && !list.length && <Empty icon={MessageSquare} title="No sessions yet" />}
-        <ul className="d-list" ref={live}>
-          {list?.map((s, i) => (
-            <li key={s.id}>
-              {(i === 0 || when(list[i - 1].updated_at) !== when(s.updated_at)) && <p className="d-list__label">{when(s.updated_at)}</p>}
-              <ContextMenu items={[
-                { label: 'Open', lead: <Icon icon={MessageSquare} size="sm" />, onSelect: () => navigate(`/sessions/${s.id}`) },
-                { label: 'Rename…', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => setRenaming({ id: s.id, title: s.title }) },
-                { label: 'Copy the title', lead: <Icon icon={Copy} size="sm" />, onSelect: () => copy(s.title) },
-                { kind: 'sep' },
-                { label: 'Delete…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setDeleting({ id: s.id, title: s.title }) },
-              ]}>
-                <button type="button" className="d-row" aria-current={s.id === current ? 'true' : undefined} onClick={() => navigate(`/sessions/${s.id}`)}>
-                  {s.schedule_id && <span className="d-row__lead"><Icon icon={CalendarClock} size="sm" label="A schedule's session" /></span>}
-                  <span className="d-row__text"><span className="d-row__title">{s.title}</span><span className="d-row__sub">{[characterNames.get(s.character_id ?? ''), named(s.model)].filter(Boolean).join(' · ')}</span></span>
-                  <span className="d-row__meta">{ago(s.updated_at)}</span>
-                </button>
-              </ContextMenu>
-            </li>
-          ))}
-        </ul>
-      </div>
-      {renaming && <RenameSession id={renaming.id} title={renaming.title} onClose={() => setRenaming(null)} />}
-      {deleting && <Dialog open onOpenChange={(o) => !o && setDeleting(null)} title={`Delete “${deleting.title}”?`} text="Everything said in it goes. Files in its folder stay."
-        actions={<><Button onClick={() => setDeleting(null)}>Keep</Button><Button variant="danger" onClick={async () => { const gone = deleting.id; setDeleting(null); await deleteSession(gone); if (gone === current) navigate('/sessions') }}>Delete</Button></>} />}
-    </aside>
-  )
-}
 
 /** What a tool is called when it is used, in plain words, and which of its arguments says what it was used on. */
 const TOOL_SAID: Record<string, [string, string]> = {
@@ -172,7 +83,6 @@ const LEVELS: Record<Level, { label: string; hint: string; text: string; icon: L
   autonomous: { label: 'Autonomous', icon: ShieldOff, hint: 'Never asks', text: 'Never asks. A model that obeys something it read can then send what it has read to any address.' },
 }
 const flat = (text: string, most: number) => { const one = text.replace(/\s+/g, ' ').trim(); return one.length > most ? `${one.slice(0, most)}…` : one }
-const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('Not copied: this browser would not let the page write to the clipboard.', undefined, 'task-failed'))
 
 /** What a change changed, fetched when it is opened: the lines that went, and the lines that came. */
 function ChangeShown({ change }: { change: CoreChange }) {
@@ -893,6 +803,27 @@ function ScheduleStrip({ id }: { id: string }) {
   )
 }
 
+/** Scrolls a conversation to what a search found in one of its messages, and marks it: the words themselves where the
+    page can mark words, or else the message. Gives back how to take the mark away. */
+function showFound(thread: HTMLElement, message: Element, hit: string): () => void {
+  const words = document.createTreeWalker(message, NodeFilter.SHOW_TEXT)
+  let range: Range | null = null
+  for (let node = words.nextNode(); hit && node && !range; node = words.nextNode()) {
+    const i = (node.textContent ?? '').indexOf(hit)
+    // Not in a part folded away, which has no place on the page.
+    if (i >= 0 && node.parentElement?.getClientRects().length) { range = document.createRange(); range.setStart(node, i); range.setEnd(node, i + hit.length) }
+  }
+  const place = (range ?? message).getBoundingClientRect()
+  const view = thread.getBoundingClientRect()
+  thread.scrollTo({ top: thread.scrollTop + place.top - view.top - view.height * (range ? 0.35 : 0.1) })
+  const marks = range && 'highlights' in CSS ? CSS.highlights : null
+  if (marks && range) marks.set('found', new Highlight(range))
+  else message.setAttribute('data-found', '')
+  const clear = () => { marks?.delete('found'); message.removeAttribute('data-found') }
+  const later = setTimeout(clear, 6000)
+  return () => { clearTimeout(later); clear() }
+}
+
 /** What the model is told, word for word. */
 function Told({ detail, onClose }: { detail: NonNullable<ReturnType<typeof useReal.getState>['open'][string]>; onClose: () => void }) {
   const program = byProgram(detail.session.model)
@@ -935,6 +866,7 @@ function Chat() {
   const [told, setTold] = useState(false)
   const [sure, setSure] = useState(false)
   const [renamingThis, setRenamingThis] = useState(false)
+  const [tagging, setTagging] = useState(false)
   useEffect(() => { const t = detail?.session.title; if (t) document.title = `${t} · Demido Studio` }, [detail?.session.title])
   // What is open beside the conversation, whether it takes the whole view, and the page chosen in the browser.
   const [panel, setPanel] = useState<'browser' | 'files' | null>(null)
@@ -1008,6 +940,17 @@ function Chat() {
     if (el && stuck.current) el.scrollTop = el.scrollHeight
   }, [height, id])
   useEffect(() => { stuck.current = true; setAway(false); const el = thread.current; if (el) el.scrollTop = el.scrollHeight }, [id])
+  // Opened from a search, at a message and what was found in it: brought into view and marked for a moment.
+  const asked = useLocation().state as { at?: string; hit?: string; asked?: number } | null
+  const loaded = Boolean(detail)
+  useEffect(() => {
+    const el = thread.current
+    const at = asked?.at && el?.querySelector(`[data-message="${CSS.escape(asked.at)}"]`)
+    if (!el || !at) return
+    stuck.current = false
+    setAway(true)
+    return showFound(el, at, asked.hit ?? '')
+  }, [asked?.at, asked?.asked, asked?.hit, loaded, id])
   if (listed && !known && !detail) return <Navigate to="/sessions" replace />
   if (!detail) return <section className="chat" aria-label="Conversation" />
   const { session, messages } = detail
@@ -1048,6 +991,7 @@ function Chat() {
         <header className="chat__head">
           <h1 className="chat__title" onDoubleClick={() => setRenamingThis(true)} title="Double-click to rename">{session.title}</h1>
           {character && <Tip label={character.about || 'The character this session is'}><span className="d-badge d-badge--outline">{character.picture ? <span className="d-avatar d-avatar--sm" style={{ '--_s': '1rem' } as React.CSSProperties}><img src={pictureOf(character) ?? ''} alt="" /></span> : <Icon icon={UserRound} size="sm" />} {character.name}</span></Tip>}
+          {!session.schedule_id && (session.tags?.length ?? 0) > 0 && <Tip label="Tags"><button type="button" className="sess__tags chat__tags" aria-label={`Tags: ${session.tags!.join(', ')}. Change them`} onClick={() => setTagging(true)}>{session.tags!.slice(0, 3).map((t) => <span key={t} className="d-badge d-badge--outline">{t}</span>)}</button></Tip>}
           {session.schedule_id && <Tip label="A schedule's session: it runs on its own, with every tool, and asks nothing."><span className="d-badge d-badge--outline"><Icon icon={CalendarClock} size="sm" /> Runs on its own</span></Tip>}
           <span className="app-spacer" />
           {!session.schedule_id && <Tip label="Voice mode, in this session"><Button variant="ghost" size="sm" iconOnly aria-label="Voice mode" onClick={() => navigate(`/voice/talk?session=${encodeURIComponent(session.id)}`)}><Icon icon={AudioLines} size="sm" /></Button></Tip>}
@@ -1055,6 +999,8 @@ function Chat() {
           <Tip label={session.folder ? folderName(session.folder) : 'Files'}><Button variant="ghost" size="sm" iconOnly aria-label="Files" pressed={panel === 'files'} onClick={() => toggle('files')}><Icon icon={session.folder ? FolderOpen : Folder} size="sm" /></Button></Tip>
           <Menu align="end" trigger={<Button variant="ghost" size="sm" iconOnly aria-label="More"><Icon icon={MoreHorizontal} size="sm" /></Button>} items={[
             { label: 'Rename…', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => setRenamingThis(true) },
+            { label: 'Tags…', lead: <Icon icon={Tags} size="sm" />, onSelect: () => setTagging(true) },
+            ...(messages.length >= 2 && !session.schedule_id ? [{ label: 'Let a model name it', lead: <Icon icon={Sparkles} size="sm" />, disabled: answering, onSelect: () => void nameSession(session.id) }] : []),
             { label: 'What the model is told', lead: <Icon icon={Brain} size="sm" />, onSelect: () => setTold(true) },
             { kind: 'sep' },
             { label: 'Delete the session', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setSure(true) },
@@ -1077,7 +1023,7 @@ function Chat() {
               </div>
             )}
             {messages.map((m, i) => (
-              <div key={m.id} className="chat__blocks" style={m.seq <= covered ? { opacity: 0.55 } : undefined}>
+              <div key={m.id} data-message={m.id} className="chat__blocks" style={m.seq <= covered ? { opacity: 0.55 } : undefined}>
                 {account && m.seq === covered + 1 && <Cut account={account} />}
                 <MessageView m={m} live={writing[m.id]} doing={working[m.id]} tasks={(detail.tasks ?? []).filter((t) => t.message_id === m.id)} changes={detail.changes ?? []}
                   asking={detail.asking && detail.asking.message_id === m.id ? detail.asking : null} proposal={detail.plan && detail.plan.message_id === m.id ? detail.plan : null} folder={Boolean(session.folder)} answering={answering}
@@ -1118,6 +1064,7 @@ function Chat() {
       {shownPanel === 'files' && <FolderPanel leaving={panelLeaving} session={id} folder={session.folder ?? null} focus={artifact} wide={wide} onWide={() => setWide(!wide)} onClose={() => setPanel(null)}
         empty={<><p>No folder.</p><FolderForm id={id} folder={null} sandbox={detail.sandbox} /></>} />}
       {told && <Told detail={detail} onClose={() => setTold(false)} />}
+      {tagging && <TagsDialog session={session} onClose={() => setTagging(false)} />}
       {renamingThis && <RenameSession id={id} title={session.title} onClose={() => setRenamingThis(false)} />}
       {sure && <Dialog open onOpenChange={(o) => !o && setSure(false)} title="Delete this session?" text="Everything said in it goes. Files in its folder stay."
         actions={<><Button onClick={() => setSure(false)}>Keep</Button><Button variant="danger" onClick={async () => { setSure(false); await deleteSession(id); navigate('/sessions') }}>Delete</Button></>} />}

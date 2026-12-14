@@ -10,3 +10,10 @@ export function useModelChoices(): { value: string; label: string }[] {
   const api = chosenModels(providers?.filter((p) => p.kind === 'api') ?? null)
   return [...local.map((m) => ({ value: m.id, label: m.state === 'loaded' ? `${m.id}, loaded` : m.id })), ...api.map((m) => ({ value: m.id, label: `${m.name}, through ${m.provider}` }))]
 }
+
+/** The model a new session starts with: the core picks one on this computer. With none here, the first one
+    the person chose elsewhere, named, so that it is their choice and not the core's. */
+export function firstModel(): string | undefined {
+  if (useLocal.getState().list?.models.length) return undefined
+  return chosenModels(useProviders.getState().providers)[0]?.id
+}

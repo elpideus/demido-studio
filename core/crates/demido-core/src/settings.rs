@@ -99,6 +99,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
     let sections = vec![
         section("appearance", "Appearance", None),
         section("apps", "Apps", Some("Windows a model makes when you ask, or you add from a file. Each runs in a frame of its own, with only what you grant it.")),
+        section("sessions", "Sessions", Some("The list of your conversations: their names, their tags, and finding one again.")),
         section("models", "Models and memory", Some("Models load only when needed and unload when idle.")),
         section("context", "Context and compaction", Some("A model can only hold so much of a conversation in mind. When a session gets long, the older part is replaced by a short account of it.")),
         section("tools", "Tools and tasks", Some("What a model may ask Demido to do for it, and how work with several steps is kept in order.")),
@@ -258,6 +259,18 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             ),
             Kind::Switch,
             json!(true),
+            true,
+        ),
+        def(
+            "sessions.name",
+            "Name and tag sessions by themselves",
+            "After its first answer, a model gives a session a title and one to three tags, to find it by.",
+            Some(&format!(
+                "Default By a model on this computer: the session's own, or one that is loaded; with none loaded, the session keeps the first line you wrote as its title. It takes a fraction of a second on a graphics card, is free, and stops as soon as you write anything. \"Also by a model elsewhere\" lets a session's own model at a provider do it, which costs a few hundred tokens for each session. A title or tags you give are never changed. The model is shown how the conversation began and told: \"{}\"",
+                crate::chat::naming::QUESTION
+            )),
+            choices(&[("local", "By a model on this computer"), ("any", "Also by a model elsewhere"), ("never", "Never")]),
+            json!("local"),
             true,
         ),
         def(
