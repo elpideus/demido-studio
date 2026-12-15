@@ -351,7 +351,7 @@ impl Chat {
 
     /// Who does a task (O17 to O22), before the room for it is made.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn agent_for(&self, session: &Session, task: &Task, kind: &str, person: Option<&str>, pictures: bool, roster: &[Member], stop: &AtomicBool) -> Agent {
+    pub(super) async fn agent_for(&self, session: &Session, task: &Task, kind: &str, person: Option<&str>, pictures: bool, seen_by: Option<&str>, roster: &[Member], stop: &AtomicBool) -> Agent {
         let copying = kind == "copying";
         let fresh = copying && !pictures && self.settings.value::<bool>("agents.freshContext").unwrap_or(true);
         let setting = |id: &str| self.settings.value::<String>(id).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
@@ -375,7 +375,12 @@ impl Chat {
             if let Some(m) = roster.iter().filter(|r| r.takes_images).max_by_key(|r| r.loaded) {
                 return Agent { model: Some(m.id.clone()), chosen_by: "pictures", fresh: false, note: None };
             }
-            return Agent { model: None, chosen_by: "session", fresh: false, note: Some("A picture came with the request, and no model agents may use reads images.".into()) };
+            // The session's model cannot see either: it was given what a model that sees wrote of the picture (L37).
+            let note = match seen_by {
+                Some(seer) => format!("A picture came with the request, and no model agents may use reads images: {session_model} was given what {seer} saw in it."),
+                None => "A picture came with the request, and no model agents may use reads images.".into(),
+            };
+            return Agent { model: None, chosen_by: "session", fresh: false, note: Some(note) };
         }
         // 3. The session's model, from the roster, once it may choose. Told only what helps it choose (O2, note 20): the
         // fastest, the most careful, and one that reads images; never the whole list.

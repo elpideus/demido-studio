@@ -268,6 +268,18 @@ impl Sight {
         self.keep(model, f);
     }
 
+    /// Takes a vision part Demido lent away again, as the person asks: its file is deleted, the model is as it was, and
+    /// the part is not offered again (lending it again is still allowed).
+    pub async fn take_away(&self, model: &str) -> Result<crate::engine::LocalModel> {
+        let back = self.engine.take_vision_part(model).await?;
+        let mut f = self.kept(model).unwrap_or_else(|| Found { looked_at: now_ms(), ..Found::default() });
+        f.declined = true;
+        self.keep(model, f);
+        self.lendings.lock().unwrap_or_else(|e| e.into_inner()).remove(model);
+        self.events.tell("model.sight", Some(model), json!({ "state": "taken_away" }));
+        Ok(back)
+    }
+
     /// Lends a model the vision part found for it: downloads it, gives it to the model, tries it, and takes it away
     /// again if the model does not see with it. Returns at once; `state` says how it goes.
     pub async fn lend(self: &Arc<Self>, model: &str, machine: Machine) -> Result<Lending> {
@@ -355,7 +367,8 @@ pub fn size(bytes: u64) -> String {
 }
 
 /// The model offered when no model on this computer sees (note 64: it described best of three).
-pub const SEER_TO_GET: (&str, &str, u64) = ("Qwen/Qwen3-VL-2B-Instruct-GGUF", "Q4_K_M", 1_552_000_000);
+/// Repository, quantization, vision part (as measured: in 8 bits), bytes of both.
+pub const SEER_TO_GET: (&str, &str, &str, u64) = ("Qwen/Qwen3-VL-2B-Instruct-GGUF", "Q4_K_M", "Q8_0", 1_552_463_168);
 
 #[cfg(test)]
 mod tests;

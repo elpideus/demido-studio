@@ -264,6 +264,9 @@ pub struct HubDetail {
     pub quants: Vec<HubQuant>,
     /// The part that lets it see images, downloaded with whichever quantization is chosen.
     pub vision_part: Option<HubFile>,
+    /// Every vision part in it, when it has several (in half precision, in 8 bits): a download may name another one.
+    #[serde(default)]
+    pub vision_parts: Vec<HubFile>,
     /// GGUF files in it that are not this model: smaller models that come with it (a draft model, for
     /// example) and calibration data. Not offered.
     pub others: Vec<HubFile>,
@@ -747,7 +750,19 @@ impl Hub {
         if vision_part.is_some() && !model.takes.contains(&"images".to_string()) {
             model.takes.insert(0, "images".into());
         }
-        Ok(HubDetail { page: format!("https://huggingface.co/{repo}"), model, revision, quants, vision_part, others, card, machine })
+        let vision_parts: Vec<HubFile> = siblings
+            .iter()
+            .filter_map(|s| {
+                let path = s.get("rfilename").and_then(Value::as_str)?;
+                let low = path.to_lowercase();
+                (low.contains("mmproj") && low.ends_with(".gguf")).then(|| HubFile {
+                    size: s.get("size").and_then(Value::as_u64).or_else(|| s.pointer("/lfs/size").and_then(Value::as_u64)).unwrap_or(0),
+                    sha256: s.pointer("/lfs/sha256").and_then(Value::as_str).map(str::to_string),
+                    path: path.to_string(),
+                })
+            })
+            .collect();
+        Ok(HubDetail { page: format!("https://huggingface.co/{repo}"), model, revision, quants, vision_part, vision_parts, others, card, machine })
     }
 
     /// The downloads of this run, the newest last.
@@ -769,6 +784,11 @@ impl Hub {
 
     /// Starts downloading a quantization of a model. Gives the download back at once; it goes on by itself.
     pub async fn start(self: &Arc<Self>, repo: &str, quant: &str, machine: Machine) -> Result<Download> {
+        self.start_with(repo, quant, None, machine).await
+    }
+
+    /// The same, with the vision part whose file name holds `vision` (`Q8_0`) in place of the one in half precision.
+    pub async fn start_with(self: &Arc<Self>, repo: &str, quant: &str, vision: Option<&str>, machine: Machine) -> Result<Download> {
         let detail = self.detail(repo, machine).await?;
         // A gated model is downloaded with the person's token, and only once its maker's terms are accepted.
         let token = if detail.model.gated {
@@ -804,7 +824,12 @@ impl Hub {
             return Ok(going);
         }
         let mut files = chosen.files.clone();
-        files.extend(detail.vision_part.clone());
+        files.extend(match vision {
+            Some(kind) => Some(
+                detail.vision_parts.iter().find(|f| f.path.to_uppercase().contains(&kind.to_uppercase())).cloned().ok_or_else(|| Error::NotFound(format!("{repo} has no vision part in {kind}.")))?,
+            ),
+            None => detail.vision_part.clone(),
+        });
         let total: u64 = files.iter().map(|f| f.size).sum();
         if let Some(room) = self.room_on_disk()
             && room < total + ROOM_TO_SPARE
@@ -911,7 +936,12 @@ impl Hub {
             return Ok(None);
         }
         let address = format!("{}/api/models/{repo}?expand[]=cardData&expand[]=tags", self.base);
-        let (answer, _) = self.ask(&address, PAGE_IS_FRESH).await?;
+        // A repository taken down, or made private, says nothing of its family.
+        let answer = match self.ask(&address, PAGE_IS_FRESH).await {
+            Ok((answer, _)) => answer,
+            Err(Error::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let card = answer.pointer("/cardData/base_model").and_then(|b| b.as_str().map(str::to_string).or_else(|| b.as_array().and_then(|a| a.first()).and_then(Value::as_str).map(str::to_string)));
         let tagged = answer.get("tags").and_then(Value::as_array).and_then(|tags| {
             ["finetune", "merge", "adapter", "quantized"].iter().find_map(|kind| tags.iter().filter_map(Value::as_str).find_map(|t| t.strip_prefix(&format!("base_model:{kind}:")).map(str::to_string)))

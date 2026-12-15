@@ -36,8 +36,9 @@ pub struct Seers {
     pub seers: Vec<Seer>,
     /// The person's choice (the setting), when there is one.
     pub chosen: Option<String>,
-    /// With no model that sees on this computer: the one Demido offers to download (repository, quantization, bytes).
-    pub offer: Option<(String, String, u64)>,
+    /// With no model that sees on this computer: the one Demido offers to download (repository, quantization, the
+    /// vision part's kind to download with it, bytes of both).
+    pub offer: Option<(String, String, String, u64)>,
 }
 
 /// How a model that cannot see is told what another model saw.
@@ -75,7 +76,10 @@ impl Chat {
         let rate = |s: &Seer| s.sight.map_or(0.5, |(r, of)| f64::from(r) / f64::from(of.max(1)));
         seers.sort_by(|a, b| rate(b).total_cmp(&rate(a)).then(b.loaded.cmp(&a.loaded)).then(a.size.cmp(&b.size)));
         let chosen = self.settings.value::<String>("models.describedBy").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        let offer = (seers.is_empty() && chosen.is_none()).then(|| (crate::sight::SEER_TO_GET.0.to_string(), crate::sight::SEER_TO_GET.1.to_string(), crate::sight::SEER_TO_GET.2));
+        let offer = (seers.is_empty() && chosen.is_none()).then(|| {
+            let (repo, quant, vision, bytes) = crate::sight::SEER_TO_GET;
+            (repo.to_string(), quant.to_string(), vision.to_string(), bytes)
+        });
         Ok(Seers { seers, chosen, offer })
     }
 

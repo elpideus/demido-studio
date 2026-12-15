@@ -153,6 +153,7 @@ const GOOD_TOKEN: &str = "hf_test_token_that_accepted_the_terms";
 
 async fn site(State(seen): State<Arc<Mutex<Seen>>>, headers: HeaderMap, request: Request) -> Response {
     let path = request.uri().path().to_string();
+    let query = request.uri().query().unwrap_or_default().to_string();
     let (too_much, wrong) = {
         let mut seen = seen.lock().unwrap();
         *seen.asked.entry(path.clone()).or_default() += 1;
@@ -182,6 +183,9 @@ async fn site(State(seen): State<Arc<Mutex<Seen>>>, headers: HeaderMap, request:
     };
     let entry = |name: &str, bytes: &[u8]| json!({ "rfilename": name, "size": bytes.len(), "lfs": { "sha256": sha(bytes), "size": bytes.len() } });
     match path.as_str() {
+        // The copies of a model made by quantizing it (L37): someone's first, as the most downloaded, then ggml-org's.
+        "/api/models" if query.contains("base_model:quantized:test/seer") => json(json!([{ "id": "someone/seer-GGUF" }, { "id": "ggml-org/seer-GGUF" }])),
+        "/api/models" if query.contains("base_model:quantized:") => json(json!([])),
         "/api/models" => {
             let here = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default().to_string();
             let page = json!([
@@ -196,6 +200,22 @@ async fn site(State(seen): State<Arc<Mutex<Seen>>>, headers: HeaderMap, request:
         }
         "/api/models/test/tiny-GGUF" => model("test/tiny-GGUF", json!(false), vec![entry("README.md", b"x"), entry("tiny-Q8_0.gguf", TINY)]),
         "/api/models/test/seeing-GGUF" => model("test/seeing-GGUF", json!(false), vec![entry("seeing-Q4_K_M.gguf", TINY), entry("mmproj-seeing-f16.gguf", VISION)]),
+        // A model's family, as Hugging Face tells it (L37): a GGUF copy of a fine-tune of a model that sees, whose own
+        // repository holds no GGUF file; its copies do, one by ggml-org with two vision parts.
+        "/api/models/test/abliterated-GGUF" => model("test/abliterated-GGUF", json!(false), vec![entry("abliterated-Q4_K_M.gguf", TINY)]),
+        "/api/models/test/abliterated" => {
+            json(json!({ "id": "test/abliterated", "tags": ["transformers", "base_model:finetune:test/seer", "base_model:test/seer"], "cardData": { "license": "mit" } }))
+        }
+        "/api/models/test/seer" => {
+            json(json!({ "id": "test/seer", "sha": "def456", "tags": ["image-text-to-text"], "cardData": { "license": "mit" }, "siblings": [entry("model.safetensors", b"weights")] }))
+        }
+        "/api/models/test/self-named" => json(json!({ "id": "test/self-named", "cardData": { "base_model": "test/self-named" } })),
+        "/api/models/someone/seer-GGUF" => model("someone/seer-GGUF", json!(false), vec![entry("seer-Q4_K_M.gguf", TINY), entry("mmproj-seer-f16.gguf", VISION)]),
+        "/api/models/ggml-org/seer-GGUF" => {
+            model("ggml-org/seer-GGUF", json!(false), vec![entry("seer-Q4_K_M.gguf", TINY), entry("mmproj-seer-Q8_0.gguf", &VISION[..20]), entry("mmproj-seer-f16.gguf", VISION)])
+        }
+        "/ggml-org/seer-GGUF/resolve/abc123/seer-Q4_K_M.gguf" => file(TINY),
+        "/ggml-org/seer-GGUF/resolve/abc123/mmproj-seer-Q8_0.gguf" => file(&VISION[..20]),
         "/api/models/test/gated-GGUF" => model("test/gated-GGUF", json!("manual"), vec![entry("gated-Q4_K_M.gguf", TINY)]),
         "/test/tiny-GGUF/resolve/abc123/README.md" => "---\nlicense: mit\n---\n# Tiny\n\nA model for tests.".into_response(),
         // As long as the real file, and not it: something between here and there changed it.
@@ -457,4 +477,54 @@ async fn a_download_goes_into_the_folder_chosen_for_downloads() {
     assert_eq!(note["tiny-Q8_0"]["repo"], "test/tiny-GGUF");
     // Already there: a second time is refused as for Demido's own folder.
     assert!(hub.start("test/tiny-GGUF", "Q8_0", MACHINE).await.is_err());
+}
+
+#[tokio::test]
+async fn the_model_a_model_was_made_from_is_read_from_its_card_else_its_tags() {
+    let w = world().await;
+    // A GGUF copy names the model it was made from on its card; that one, a fine-tune, only in its tags.
+    assert_eq!(w.hub.base_of("test/abliterated-GGUF").await.unwrap().as_deref(), Some("test/abliterated"));
+    assert_eq!(w.hub.base_of("test/abliterated").await.unwrap().as_deref(), Some("test/seer"));
+    // The top of the family names nothing; a card that names the repository itself is no answer; a repository that is
+    // not on Hugging Face is none; a name that is not a repository is not asked about.
+    assert_eq!(w.hub.base_of("test/seer").await.unwrap(), None);
+    assert_eq!(w.hub.base_of("test/self-named").await.unwrap(), None);
+    assert_eq!(w.hub.base_of("test/missing").await.unwrap(), None);
+    assert_eq!(w.hub.base_of("../etc").await.unwrap(), None);
+    // Asked again within the hour: from what was kept.
+    w.hub.base_of("test/abliterated-GGUF").await.unwrap();
+    assert_eq!(w.asked("/api/models/test/abliterated-GGUF"), 1);
+}
+
+#[tokio::test]
+async fn the_vision_part_made_for_a_model_is_found_in_its_quantized_copies_ggml_orgs_first() {
+    let w = world().await;
+    // The model's own repository has no GGUF file: its copies are looked in, llama.cpp's own (ggml-org) first though
+    // someone's is downloaded more; the part in half precision, as llama.cpp's own builds use.
+    let found = w.hub.vision_part_for("test/seer", MACHINE).await.unwrap().expect("a vision part");
+    assert_eq!((found.repo.as_str(), found.file.path.as_str(), found.base.as_str()), ("ggml-org/seer-GGUF", "mmproj-seer-f16.gguf", "test/seer"));
+    assert_eq!(found.file.size, VISION.len() as u64);
+    assert_eq!(w.asked("/api/models/someone/seer-GGUF"), 0, "once one is found, nobody else is asked");
+    // A model whose own repository holds its vision part: that one, without looking for copies.
+    let own = w.hub.vision_part_for("test/seeing-GGUF", MACHINE).await.unwrap().expect("its own");
+    assert_eq!((own.repo.as_str(), own.file.path.as_str()), ("test/seeing-GGUF", "mmproj-seeing-f16.gguf"));
+    // None made for it anywhere; not a repository's name.
+    assert_eq!(w.hub.vision_part_for("test/tiny-GGUF", MACHINE).await.unwrap(), None);
+    assert_eq!(w.hub.vision_part_for("not a name", MACHINE).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_download_may_name_the_vision_part_it_takes_of_several() {
+    let w = world().await;
+    let detail = w.hub.detail("ggml-org/seer-GGUF", MACHINE).await.unwrap();
+    assert_eq!(detail.vision_part.as_ref().map(|v| v.path.as_str()), Some("mmproj-seer-f16.gguf"));
+    assert_eq!(detail.vision_parts.iter().map(|v| v.path.as_str()).collect::<Vec<_>>(), ["mmproj-seer-Q8_0.gguf", "mmproj-seer-f16.gguf"]);
+    assert!(w.hub.start_with("ggml-org/seer-GGUF", "Q4_K_M", Some("Q2_K"), MACHINE).await.unwrap_err().to_string().contains("no vision part in Q2_K"));
+    let started = w.hub.start_with("ggml-org/seer-GGUF", "Q4_K_M", Some("q8_0"), MACHINE).await.unwrap();
+    assert_eq!(started.files, ["seer-Q4_K_M.gguf", "mmproj-seer-Q8_0.gguf"]);
+    assert_eq!(started.total, (TINY.len() + 20) as u64);
+    let done = w.hub.wait_for(&started.id, Duration::from_secs(10)).await.unwrap();
+    assert_eq!(done.state, "done", "{:?}", done.problem);
+    assert_eq!(std::fs::read(w.models.join("seer-Q4_K_M").join("mmproj-seer-Q8_0.gguf")).unwrap(), &VISION[..20]);
+    assert!(!w.models.join("seer-Q4_K_M").join("mmproj-seer-f16.gguf").exists());
 }

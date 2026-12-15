@@ -591,6 +591,10 @@ enum ModelsCommand {
         repo: String,
         /// The quantization, as `demido models show` names it. Without it: the one recommended.
         quant: Option<String>,
+        /// For a repository with several vision parts: the one whose file name holds this (`Q8_0`), in place of the
+        /// one in half precision.
+        #[arg(long)]
+        vision: Option<String>,
     },
     /// Whether a model sees, and for one that cannot, the vision part of the model it was made from, with its size
     /// (DECISIONS L37). Asks Hugging Face once a week at most.
@@ -607,6 +611,9 @@ enum ModelsCommand {
         /// Try a model that sees at describing six drawn pictures whose facts are known, and keep how it did.
         #[arg(long = "try", conflicts_with_all = ["lend", "decline"])]
         try_it: bool,
+        /// Take away a vision part Demido lent it: its file is deleted and the model is as it was.
+        #[arg(long, conflicts_with_all = ["lend", "decline", "try_it"])]
+        take_away: bool,
         /// Ask Hugging Face again.
         #[arg(long)]
         fresh: bool,
@@ -3302,9 +3309,12 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
                 );
             }
         }
-        (Some(ModelsCommand::Sight { id, lend, decline, try_it, fresh }), Some(s)) => {
+        (Some(ModelsCommand::Sight { id, lend, decline, try_it, take_away, fresh }), Some(s)) => {
             let at = format!("/api/v1/models/{id}/sight");
-            if decline {
+            if take_away {
+                s.send_patiently("DELETE", &format!("{at}/part"), None, Duration::from_secs(120))?;
+                println!("The vision part lent to {id} is taken away: it cannot see again.");
+            } else if decline {
                 s.send("DELETE", &at, None)?;
                 println!("The vision part is not offered for {id} again.");
             } else if try_it {
@@ -3380,11 +3390,12 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
             if list.is_empty() {
                 let o = &seers["offer"];
                 println!(
-                    "No model on this computer sees. Demido suggests {} ({}): demido models download {} {}",
+                    "No model on this computer sees. Demido suggests {} ({}): demido models download {} {} --vision {}",
                     o[0].as_str().unwrap_or("?"),
-                    mb(o[2].as_u64().unwrap_or(0)),
+                    mb(o[3].as_u64().unwrap_or(0)),
                     o[0].as_str().unwrap_or("?"),
-                    o[1].as_str().unwrap_or("")
+                    o[1].as_str().unwrap_or(""),
+                    o[2].as_str().unwrap_or("")
                 );
             }
             for m in list {
@@ -3392,7 +3403,7 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
                 println!("{}  {}{}", m["id"].as_str().unwrap_or("?"), score, if m["loaded"] == true { "  loaded" } else { "" });
             }
         }
-        (Some(ModelsCommand::Download { repo, quant }), Some(s)) => {
+        (Some(ModelsCommand::Download { repo, quant, vision }), Some(s)) => {
             let quant = match quant {
                 Some(q) => q,
                 None => {
@@ -3401,7 +3412,7 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
                     chosen.context("No quantization of it fits this computer. Name one: demido models show shows them.")?
                 }
             };
-            let started = s.send("POST", "/api/v1/hub/downloads", Some(&json!({ "repo": repo, "quant": quant })))?;
+            let started = s.send("POST", "/api/v1/hub/downloads", Some(&json!({ "repo": repo, "quant": quant, "vision": vision })))?;
             let id = started["id"].as_str().context("the server gave no download")?.to_string();
             println!(
                 "Downloading {} ({}): {}.",

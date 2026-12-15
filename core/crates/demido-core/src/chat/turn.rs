@@ -1634,13 +1634,13 @@ impl Chat {
         // Agents (DECISIONS O16 to O24): what kind of work each task is, and who does it, on what.
         let kinds = self.kinds(session, request, &tasks, stop).await;
         let roster = self.roster().await.unwrap_or_default();
-        let pictures = self.request_has_pictures(session, answer_id);
+        let (pictures, seen_by) = self.request_has_pictures(session, answer_id);
         for (i, task) in tasks.iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
             let kind = kinds.get(i).map(String::as_str).unwrap_or("thinking");
-            let agent = self.agent_for(session, task, kind, chosen.get(i).cloned().flatten().as_deref(), pictures, &roster, stop).await;
+            let agent = self.agent_for(session, task, kind, chosen.get(i).cloned().flatten().as_deref(), pictures, seen_by.as_deref(), &roster, stop).await;
             let agent = self.make_room(session, agent).await;
             self.sessions.set_task_agent(&task.id, agent.model.as_deref(), agent.chosen_by, agent.fresh, agent.note.as_deref())?;
             self.tell_tasks(session, answer_id);
@@ -1718,10 +1718,14 @@ impl Chat {
     }
 
     /// Whether the request this answer is for came with a picture (O21).
-    fn request_has_pictures(&self, session: &Session, answer_id: &str) -> bool {
+    /// Whether the request this answer is for came with pictures, and the model that described them all for a session's
+    /// model that cannot see (L37), when one did.
+    fn request_has_pictures(&self, session: &Session, answer_id: &str) -> (bool, Option<String>) {
         let messages = self.sessions.messages(&session.id).unwrap_or_default();
         let at = messages.iter().position(|m| m.id == answer_id).unwrap_or(messages.len());
-        messages[..at].iter().rev().find(|m| m.role == "user").is_some_and(|m| !m.pictures.is_empty())
+        let Some(asked) = messages[..at].iter().rev().find(|m| m.role == "user") else { return (false, None) };
+        let seen_by = asked.pictures.iter().map(|p| p.described.as_ref().map(|d| d.by.clone())).collect::<Option<Vec<_>>>().and_then(|by| by.first().cloned());
+        (!asked.pictures.is_empty(), seen_by)
     }
 
     /// Everything a turn does before its answer is written. What it did is kept with the answer (its steps,

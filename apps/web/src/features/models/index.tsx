@@ -7,6 +7,7 @@ import { FoldersDialog, LocalDetail, LocalList } from './local'
 import { HubDetail, HubList } from './hub'
 import type { Search as HubSearch } from '@/data/hub'
 import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { SearchX, AudioLines, Box, Boxes, Brain, ChevronLeft, ChevronRight, Download, Eye, FolderOpen, Heart, Search, Star, TrendingUp, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Feature } from '@/app/registry'
@@ -196,6 +197,15 @@ function ModelsPage() {
   const real = useCore().state === 'ready'
   const local = useLocal((s) => s.list)
   const [openLocal, setOpenLocal] = useState<string | null>(null)
+  // A model on this computer asked for by name (`/models?model=<id>`, from a session's word about a picture).
+  const [asked, setAsked] = useSearchParams()
+  useEffect(() => {
+    const id = asked.get('model')
+    if (!id) return
+    setOpenLocal(id)
+    setView('mine')
+    setAsked({}, { replace: true })
+  }, [asked, setAsked])
   // The folders models are found in (DECISIONS K38).
   const [foldersOpen, setFoldersOpen] = useState(false)
   const mineForReal = real && view === 'mine'
