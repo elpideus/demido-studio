@@ -134,3 +134,28 @@ When a picture comes for a model that cannot see, instead of refusing it:
 3. **Not now**: vision parts trained by Demido, and sounds.
 
 This changes L27's refusal and extends O21 (pictures to a model that sees) from agents' tasks to the session's own model.
+
+## Through Demido (2026-12-15, after L37 was built)
+
+The same eleven pictures, asked as a person would: a Demido server on a scratch home, a session of its own for each
+picture, thinking off, the picture given with the question ("… Answer in one short sentence."), tools on as a
+session has them. `core/dev/sight-l37-trial.py`.
+
+| Session's model | Who saw | Right | Each turn |
+|---|---|---|---|
+| Qwen3 4B | Qwen3-VL 2B described | 10 of 11 | 3 to 8 s |
+| Qwen3 1.7B | Qwen3-VL 2B described | 8 of 11 | 1 to 12 s |
+| Gemma 3 4B abliterated, lent Gemma 3 4B's vision part by Demido | itself | 10 of 11 | 2 to 4 s |
+
+On the runtime alone (above) the two Qwen3 got 11 and 10 from Qwen3-VL's words. Through Demido every description
+held the facts asked for; each miss is the answering model's: Qwen3 4B took Q4's 15 for the most over Q2's 18; Qwen3
+1.7B read 110 off the receipt, and twice reached for a tool (the note tool, a calculator) instead of reading the words
+it was given, which the bare runtime gave it no way to do. The turn that describes costs about 5 s more the first
+time (Qwen3-VL loads beside the session's model; both fit on 12 GB).
+
+Lending, from the window: the abliterated Gemma's file names `google/gemma-3-4b-it` (gated); Demido found its vision
+part in ggml-org's copy, `mmproj-model-f16.gguf`, 812 MB, offered it once with its size, downloaded and checked it,
+made the model a folder, and tried it: 6 of 6, in 18 s. In sessions it then saw for itself, 10 of 11 (it read 83.44 off
+the receipt, whose total its trial had got right). Taken away again, the model was one file as before, and the part
+was not offered again. Qwen3-VL 2B was tried by itself after its first description: 6 of 6.
+

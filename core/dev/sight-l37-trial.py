@@ -7,6 +7,7 @@ Demido having a model that sees (Qwen3-VL 2B) describe it first. Each picture in
 
     python3 core/dev/sight-l37-trial.py setup <home>        a scratch home (reflink copies of the models, real runtime)
     python3 core/dev/sight-l37-trial.py describe <home> [out.json]   the measurement, against the server on that home
+    TRIAL_MODELS=gemma-3-4b-it-abliterated.q4_k_m python3 …   a model that was lent a vision part, seeing for itself
 
 `setup` copies (reflinks, on btrfs: no room taken) Qwen3 4B and 1.7B from the real models folder, and from
 ~/.cache/demido-sight-trial/models Qwen3-VL 2B with its vision part (a folder) and the abliterated Gemma 3 4B (a file,
@@ -70,7 +71,8 @@ def png(im):
 def describe(home, out):
     s = Server(home)
     rows = []
-    blind = [m for m in ("Qwen3-4B-Q4_K_M", "Qwen3-1.7B-Q8_0") if not os.environ.get("TRIAL_MODELS") or any(w in m for w in os.environ["TRIAL_MODELS"].split(","))]
+    # TRIAL_MODELS=<a,b>: other models, by their names (the lent Gemma: gemma-3-4b-it-abliterated.q4_k_m).
+    blind = os.environ["TRIAL_MODELS"].split(",") if os.environ.get("TRIAL_MODELS") else ["Qwen3-4B-Q4_K_M", "Qwen3-1.7B-Q8_0"]
     for model in blind:
         right = 0
         for name, make, q, keys in note64.CASES:
