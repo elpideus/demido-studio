@@ -58,6 +58,8 @@ pub mod naming;
 mod notes;
 mod program;
 mod program_tools;
+mod sight;
+pub use sight::{Seer, Seers};
 mod trial;
 mod turn;
 mod window;
@@ -457,7 +459,7 @@ impl Chat {
         if bytes.len() > PICTURE_AT_MOST {
             return Err(Error::Invalid(format!("A picture can be at most 5 MB; this one is {:.1} MB.", bytes.len() as f64 / 1e6)));
         }
-        let picture = crate::sessions::Picture { id: uuid::Uuid::now_v7().simple().to_string(), mime: mime.into(), size: bytes.len() as u64 };
+        let picture = crate::sessions::Picture { id: uuid::Uuid::now_v7().simple().to_string(), mime: mime.into(), size: bytes.len() as u64, described: None };
         let folder = self.pictures.join(session_id);
         std::fs::create_dir_all(&folder)?;
         std::fs::write(folder.join(&picture.id), bytes)?;
@@ -473,6 +475,21 @@ impl Chat {
         let bytes = std::fs::read(self.pictures.join(session_id).join(id)).map_err(|_| gone())?;
         let mime = picture_kind(&bytes).ok_or_else(gone)?;
         Ok((bytes, mime))
+    }
+
+    /// What a model that sees wrote of a kept picture (L37), kept beside it so that a picture said again is not
+    /// described twice.
+    pub(crate) fn description_of(&self, session_id: &str, id: &str) -> Option<crate::sessions::Described> {
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        std::fs::read(self.pictures.join(session_id).join(format!("{id}.described.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    pub(crate) fn keep_description(&self, session_id: &str, id: &str, described: &crate::sessions::Described) {
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()) {
+            let _ = std::fs::write(self.pictures.join(session_id).join(format!("{id}.described.json")), serde_json::to_vec(described).unwrap_or_default());
+        }
     }
 
     /// Lets go of a session's pictures: when it is deleted.
@@ -494,7 +511,7 @@ impl Chat {
             let model = self.providers.as_ref().and_then(|p| p.chosen_one(&session.model).ok().flatten())?;
             return Some(model.takes.iter().any(|t| t == "images"));
         }
-        self.engine.takes(&session.model).map(|t| t.iter().any(|x| x == "images"))
+        self.engine.sees(&session.model)
     }
 
     /// The same, keeping the whole of what programs printed under `place`.
@@ -1228,10 +1245,11 @@ impl Chat {
         let mut given = Vec::new();
         for id in pictures {
             let (bytes, mime) = self.picture(session_id, id)?;
-            given.push(crate::sessions::Picture { id: id.clone(), mime: mime.into(), size: bytes.len() as u64 });
+            given.push(crate::sessions::Picture { id: id.clone(), mime: mime.into(), size: bytes.len() as u64, described: None });
         }
-        if !given.is_empty() && self.reads_pictures(&session) == Some(false) {
-            return Err(Error::Invalid(format!("{} does not read pictures. Choose a model that does for this session, or send the words alone.", session.model)));
+        // A picture said again keeps what a model that sees wrote of it (L37): it is not described twice.
+        for p in &mut given {
+            p.described = self.description_of(session_id, &p.id);
         }
         let running = Running { stop: Arc::new(AtomicBool::new(false)), named: Arc::default(), answer: None };
         {
@@ -1280,12 +1298,9 @@ impl Chat {
         if text.is_empty() {
             return Err(Error::Invalid("Nothing was written.".into()));
         }
-        let session = self.sessions.get(session_id)?;
+        self.sessions.get(session_id)?;
         for id in pictures {
             self.picture(session_id, id)?;
-        }
-        if !pictures.is_empty() && self.reads_pictures(&session) == Some(false) {
-            return Err(Error::Invalid(format!("{} does not read pictures. Choose a model that does for this session, or send the words alone.", session.model)));
         }
         let queued = self.sessions.queue(session_id, text, plan, pictures)?;
         self.tell_queued(session_id);
@@ -1707,9 +1722,9 @@ impl Chat {
         if m.pictures.is_empty() {
             return json!(text);
         }
+        // A model that cannot see is given what a model that sees wrote of each (L37).
         if self.reads_pictures(session) == Some(false) {
-            let n = m.pictures.len();
-            return json!(format!("{text}\n\n(The person gave {} here, which you cannot see.)", if n == 1 { "a picture".to_string() } else { format!("{n} pictures") }));
+            return json!(format!("{text}{}", sight::pictures_told(m)));
         }
         with_pictures(json!(text), &self.pictures_of(m))
     }
@@ -1739,6 +1754,8 @@ impl Chat {
             let tried: Result<Answer> = async {
                 // The model is loaded if it is not: its loading is told by the engine's own news. One elsewhere is checked.
                 self.ready(&session).await?;
+                // A picture for a model that cannot see is described first, by one that sees (L37).
+                self.see_for(&session, &answer_id, &running.stop).await?;
                 // A program on this computer runs its own loop: it is given the message, and watched.
                 if crate::providers::split(&session.model).is_some_and(|(d, _)| d.program) {
                     let mut heard = |piece: Piece| {

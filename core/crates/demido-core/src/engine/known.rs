@@ -114,6 +114,9 @@ pub(super) struct Facts {
     /// How many of ten copying tasks with known answers it got right on a fresh context (O22), of how many.
     #[serde(default)]
     pub copies: Option<(u32, u32)>,
+    /// How many of the sight trial's pictures its descriptions held the facts of (L37), of how many. `None`: not tried.
+    #[serde(default)]
+    pub sight: Option<(u32, u32)>,
     /// What one token of context takes on the graphics card, in bytes, as the runtime measured it.
     #[serde(default)]
     pub kv_per_token: Option<f64>,
@@ -226,6 +229,25 @@ impl Known {
     /// Writes down how it did at copying work (O22).
     pub fn learn_copies(&self, id: &str, file: Identity, right: u32, of: u32) {
         self.learn_with(id, file, |facts| facts.copies = Some((right, of)));
+    }
+
+    /// Writes down how it did at the sight trial (L37).
+    pub fn learn_sight(&self, id: &str, file: Identity, right: u32, of: u32) {
+        self.learn_with(id, file, |facts| facts.sight = Some((right, of)));
+    }
+
+    /// The same model in another file or folder (a vision part was added to it, or taken away, L37): what was tried of
+    /// its words (tools, choosing, copying) is carried over, for its language part is the same; what it takes on the
+    /// card, and whether it sees, are learned again.
+    pub fn carry(&self, id: &str, from: Identity, to: Identity) {
+        let Some(old) = self.about(id, from) else { return };
+        self.learn_with(id, to, |facts| {
+            facts.tried = old.tried.clone();
+            facts.chooses = old.chooses.clone();
+            facts.copies = old.copies;
+            facts.per_second = old.per_second;
+            facts.context_length = old.context_length;
+        });
     }
 
     /// Adds to what is known, and writes it down if anything is new.

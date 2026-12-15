@@ -99,6 +99,10 @@ pub struct LocalModel {
     pub chooses: Option<known::Chooses>,
     /// Of ten copying tasks with known answers, how many it got right (O22). `null` until tried.
     pub copies: Option<(u32, u32)>,
+    /// How many of the sight trial's pictures its descriptions held the facts of (L37). `null` until tried.
+    pub sight: Option<(u32, u32)>,
+    /// The file of its vision part, when its folder has one (H6): what lets it see (L37).
+    pub vision_part: Option<String>,
     /// How it is run (K37): all of it on the graphics card, or its experts in the computer's memory.
     pub setup: SetupState,
 }
@@ -131,6 +135,30 @@ pub struct SetupState {
 struct Given {
     contexts: HashMap<String, u64>,
     experts: HashMap<String, u64>,
+}
+
+/// What a model's files say of where it comes from (L37).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
+pub struct Origins {
+    /// The repository of the model it was made from, as its file names it (`general.base_model.0.repo_url`).
+    pub in_file: Option<String>,
+    /// The same, as the card of the repository it was downloaded from names it.
+    pub in_card: Option<String>,
+    /// The repository it was downloaded from.
+    pub downloaded_from: Option<String>,
+    /// Its kind, as its file says (`gemma3`, `qwen3`).
+    pub architecture: Option<String>,
+    /// Where its vision part came from, when Demido lent it one.
+    pub vision_part: Option<Value>,
+}
+
+/// Where a model is made a folder with its vision part, inside the folder it is in: a dot folder, so that nothing takes
+/// it for a model meanwhile.
+const INCOMING_PARTS: &str = ".incoming";
+
+/// The vision part in a model's folder: the file with `mmproj` in its name, as llama.cpp names them.
+fn vision_file_in(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok().map(|e| e.path())).find(|p| p.is_file() && p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("mmproj")))
 }
 
 /// Where what was found of the makers of models put in the folder by hand is kept, beside the models (K36).
@@ -384,6 +412,153 @@ impl Engine {
         let m = self.on_disk_named(id)?;
         self.known.learn_tried(id, self.identity(&m), tried);
         Ok(())
+    }
+
+    /// The folder a model is in: Demido's own models folder, or the person's own it was found in.
+    pub fn folder_of(&self, id: &str) -> Result<PathBuf> {
+        let m = self.on_disk_named(id)?;
+        Ok(m.folder.map(PathBuf::from).unwrap_or_else(|| self.models_dir.clone()))
+    }
+
+    /// How a model did at the sight trial (L37): right, of how many. `None`: not tried, or not here.
+    pub fn sight(&self, id: &str) -> Option<(u32, u32)> {
+        let m = self.on_disk_named(id).ok()?;
+        self.known.about(id, self.identity(&m)).and_then(|f| f.sight)
+    }
+
+    pub fn keep_sight(&self, id: &str, right: u32, of: u32) -> Result<()> {
+        let m = self.on_disk_named(id)?;
+        self.known.learn_sight(id, self.identity(&m), right, of);
+        Ok(())
+    }
+
+    /// Whether a model on this computer sees (L37, H3): as the runtime said when it loaded it, else by its files, for the
+    /// runtime gives a model sight only with a vision part beside it. `None`: there is no such model.
+    pub fn sees(&self, id: &str) -> Option<bool> {
+        let m = self.on_disk().into_iter().find(|m| m.id == id)?;
+        let said = self.known.about(id, self.identity(&m)).and_then(|f| f.takes);
+        Some(match said {
+            Some(takes) => takes.iter().any(|t| t == "images"),
+            None => m.vision_part.is_some(),
+        })
+    }
+
+    /// What a model's files say it was made from (L37): the repository its file names (`general.base_model.0`), else
+    /// the one its download's card named; and the repository it was downloaded from, as `.sources.json` says.
+    pub fn origins(&self, id: &str) -> Result<Origins> {
+        let m = self.on_disk_named(id)?;
+        let header = self.header(&m);
+        let sources: Value = std::fs::read(self.path_of(&m).with_file_name(".sources.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        let source = &sources[Self::noted_as(&m)];
+        Ok(Origins {
+            in_file: header.as_ref().and_then(|h| h.base_repo.clone()),
+            in_card: source["base_model"].as_str().map(str::to_string),
+            downloaded_from: source["repo"].as_str().map(str::to_string),
+            architecture: header.and_then(|h| h.architecture),
+            vision_part: source.get("vision_part").cloned().filter(|v| !v.is_null()),
+        })
+    }
+
+    /// Gives a model the vision part downloaded for it (L37, H6): unloaded first, a model of one file becomes a folder
+    /// of its name holding it and the part, and the part goes into a folder model; where it came from is written in
+    /// `.sources.json`; what was tried of its words is carried over. The runtime is started again, when it answers
+    /// nothing, so that it reads it.
+    pub async fn add_vision_part(&self, id: &str, part: &Path, note: Value) -> Result<LocalModel> {
+        let m = self.on_disk_named(id)?;
+        if m.vision_part.is_some() {
+            return Err(Error::Invalid(format!("{id} has a vision part already.")));
+        }
+        let before = self.identity(&m);
+        self.unload_and_wait(id).await;
+        let path = self.path_of(&m);
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.models_dir.clone());
+        let name = part.file_name().ok_or_else(|| Error::Invalid("The vision part has no name.".into()))?;
+        if path.is_dir() {
+            std::fs::rename(part, path.join(name))?;
+        } else {
+            // Made beside, complete, then given the model's name: never half a model under it.
+            let making = dir.join(INCOMING_PARTS).join(id);
+            std::fs::create_dir_all(&making)?;
+            std::fs::rename(part, making.join(name))?;
+            std::fs::rename(&path, making.join(&m.file))?;
+            std::fs::rename(&making, dir.join(id))?;
+        }
+        self.note_vision_part(&dir, &m, Some(note));
+        self.headers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let after = self.on_disk_named(id)?;
+        self.known.carry(id, before, self.identity(&after));
+        self.folders_changed().await;
+        self.events.append("model.vision_part.added", Some(id), json!({ "file": name.to_string_lossy() }))?;
+        Ok(after)
+    }
+
+    /// Takes a model's vision part away again (L37): one that was lent and did not see. A folder left with one file is
+    /// that file again, as it was before. The part's file is deleted; a part that was not lent cannot be taken.
+    pub async fn take_vision_part(&self, id: &str) -> Result<LocalModel> {
+        let m = self.on_disk_named(id)?;
+        let path = self.path_of(&m);
+        let (Some(file), true) = (m.vision_part.clone(), self.origins(id)?.vision_part.is_some()) else {
+            return Err(Error::Invalid(format!("{id} has no vision part that Demido lent it.")));
+        };
+        let before = self.identity(&m);
+        self.unload_and_wait(id).await;
+        std::fs::remove_file(path.join(&file))?;
+        let rest: Vec<PathBuf> = std::fs::read_dir(&path)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.models_dir.clone());
+        if let [only] = rest.as_slice()
+            && only.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
+            && let Some(stem) = only.file_stem().filter(|s| s.to_string_lossy() == id)
+        {
+            let file = dir.join(format!("{}.gguf", stem.to_string_lossy()));
+            let moved_out = dir.join(INCOMING_PARTS).join(format!("{id}.gguf"));
+            std::fs::create_dir_all(dir.join(INCOMING_PARTS))?;
+            std::fs::rename(only, &moved_out)?;
+            std::fs::remove_dir(&path)?;
+            std::fs::rename(moved_out, file)?;
+        }
+        self.note_vision_part(&dir, &m, None);
+        self.headers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let after = self.on_disk_named(id)?;
+        self.known.carry(id, before, self.identity(&after));
+        self.folders_changed().await;
+        self.events.append("model.vision_part.removed", Some(id), json!({ "file": file }))?;
+        Ok(after)
+    }
+
+    /// Unloads a model, if it is loaded, and waits until it is.
+    async fn unload_and_wait(&self, id: &str) {
+        if self.unload(id, "its vision part changes").await.is_ok() {
+            for _ in 0..100 {
+                let gone = match &*self.live.lock().await {
+                    Some(l) => l.router.models(false).await.map(|all| all.iter().all(|x| x.id != id || x.state == "unloaded")).unwrap_or(true),
+                    None => true,
+                };
+                if gone {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+
+    /// Writes down (or, with `None`, takes away) where a model's vision part came from, in `.sources.json` beside it.
+    fn note_vision_part(&self, dir: &Path, m: &LocalModel, note: Option<Value>) {
+        let path = dir.join(".sources.json");
+        let mut all: serde_json::Map<String, Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let entry = all.entry(Self::noted_as(m)).or_insert_with(|| json!({}));
+        if let Some(obj) = entry.as_object_mut() {
+            match note {
+                Some(n) => obj.insert("vision_part".into(), n),
+                None => obj.remove("vision_part"),
+            };
+            // A model put there by hand has no other note: an empty one is not kept.
+            if obj.is_empty() {
+                all.remove(&Self::noted_as(m));
+            }
+        }
+        if let Ok(text) = serde_json::to_vec_pretty(&all) {
+            let _ = std::fs::write(path, text);
+        }
     }
 
     /// Whether a model would fit on the graphics card beside those loaded now, without unloading any (O23): from what
@@ -642,12 +817,7 @@ impl Engine {
             let keys = sections.entry(m.id.clone()).or_default();
             keys.push(("model", first.display().to_string()));
             if path.is_dir()
-                && let Some(vision) = std::fs::read_dir(&path)
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("mmproj")))
+                && let Some(vision) = vision_file_in(&path)
             {
                 keys.push(("mmproj", vision.display().to_string()));
             }
@@ -853,6 +1023,8 @@ impl Engine {
                     tried: None,
                     chooses: None,
                     copies: None,
+                    sight: None,
+                    vision_part: path.is_dir().then(|| vision_file_in(&path)).flatten().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
                     setup: SetupState::default(),
                 })
             })
@@ -934,6 +1106,7 @@ impl Engine {
                 m.tried = facts.tried;
                 m.chooses = facts.chooses;
                 m.copies = facts.copies;
+                m.sight = facts.sight;
             }
         }
         Ok(ModelList { folder: self.models_dir.display().to_string(), models, engine: self.status_with(live.is_some()) })

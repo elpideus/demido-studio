@@ -165,6 +165,19 @@ pub struct Picture {
     /// `image/png`, `image/jpeg`, `image/webp` or `image/gif`.
     pub mime: String,
     pub size: u64,
+    /// What a model that sees wrote of it, for a model that cannot see (L37): made once, and given to every later turn
+    /// word for word. `null` until a model that cannot see was given it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub described: Option<Described>,
+}
+
+/// A picture described by a model that sees (L37).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Described {
+    /// The model that described it.
+    pub by: String,
+    pub text: String,
+    pub at: i64,
 }
 
 /// Something the person showed a session's model with a question (I26): a file, a page, a chart.
