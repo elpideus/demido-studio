@@ -1,5 +1,5 @@
 //! Demido Studio's desktop shell (DECISIONS C1 to C3 and F1 to F8; research note 35): a window on the core this
-//! computer runs, the core started when none is; a tray; notices on the desktop for what schedules did (J6).
+//! computer runs, the core started when none is; a tray; notices on the desktop for what schedules did (J6) and for price alerts (M29).
 //!
 //! It holds no product logic and links nothing of the core. It speaks to the core through the `demido` program
 //! beside it (`open --print` for a sign-in link, `serve` to start one, `events --follow` for its news, `stop`),
@@ -41,6 +41,7 @@ struct Shell {
     /// `host:port` of the core the window shows, once it is joined.
     address: Mutex<Option<String>>,
     /// The session each notice opens when it is clicked.
+    /// Each notice shown, and where its click goes in the window (`#/sessions/…`, `#/markets?symbol=…`).
     notices: Mutex<HashMap<i32, String>>,
     next_notice: AtomicI32,
     /// A newer version, once one is offered, and the tray's line for it.
@@ -235,11 +236,21 @@ fn follow_the_news(app: &AppHandle, shell: &Arc<Shell>) {
 /// spoke up, a run that failed or did not run, a schedule that paused itself. A monitor with nothing new says
 /// nothing. Shown only while the window is not being looked at.
 fn said_by_a_run(event: &Value) -> Option<(String, String, String)> {
+    let d = &event["data"];
+    let text = |k: &str| d[k].as_str().unwrap_or_default().to_string();
+    // A price alert that fired (M29): what the core said of it, and its chart when the notice is clicked.
+    if event["kind"] == "markets.alert" {
+        let symbol = text("symbol");
+        let said = text("said");
+        if symbol.is_empty() || said.is_empty() {
+            return None;
+        }
+        let query: String = symbol.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'-' || b == b'.' { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        return Some((format!("{symbol}: alert"), said, format!("#/markets?symbol={query}")));
+    }
     if event["kind"] != "schedule.ran" {
         return None;
     }
-    let d = &event["data"];
-    let text = |k: &str| d[k].as_str().unwrap_or_default().to_string();
     let name = [text("watch"), text("what")].into_iter().find(|n| !n.is_empty()).unwrap_or_else(|| "A schedule".into());
     let late = if d["late"] == true { " (late: the computer was asleep or Demido was not running at its time)" } else { "" };
     let note = text("note");
@@ -254,11 +265,11 @@ fn said_by_a_run(event: &Value) -> Option<(String, String, String)> {
             _ => return None,
         }
     };
-    Some((name, body.trim().to_string(), text("session")))
+    Some((name, body.trim().to_string(), format!("#/sessions/{}", text("session"))))
 }
 
 fn notice(app: &AppHandle, shell: &Shell, event: &Value) {
-    let Some((title, body, session)) = said_by_a_run(event) else { return };
+    let Some((title, body, route)) = said_by_a_run(event) else { return };
     let looked_at = app.get_webview_window(MAIN).is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
     #[cfg(debug_assertions)]
     eprintln!("demido-desktop: a run said \"{title}: {body}\"; the window is {}looked at", if looked_at { "" } else { "not " });
@@ -266,7 +277,7 @@ fn notice(app: &AppHandle, shell: &Shell, event: &Value) {
         return;
     }
     let id = shell.next_notice.fetch_add(1, Ordering::Relaxed);
-    shell.notices.lock().unwrap_or_else(|e| e.into_inner()).insert(id, session);
+    shell.notices.lock().unwrap_or_else(|e| e.into_inner()).insert(id, route);
     let _ = app.notification().builder().id(id).title(title).body(body.chars().take(300).collect::<String>()).show();
 }
 
@@ -288,13 +299,13 @@ fn out_place(url: &tauri::Url) -> Option<(f64, f64, f64, f64)> {
     }
 }
 
-/// Opens a session in the window, from a notice.
-fn open_session(app: &AppHandle, session: &str) {
+/// Opens what a notice was about in the window: a session, or a chart.
+fn open_route(app: &AppHandle, route: &str) {
     #[cfg(debug_assertions)]
-    eprintln!("demido-desktop: opened session {session}");
+    eprintln!("demido-desktop: opened {route}");
     show_window(app);
     if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.eval(format!("window.location.hash = {}", serde_json::to_string(&format!("#/sessions/{session}")).unwrap_or_default()));
+        let _ = w.eval(format!("window.location.hash = {}", serde_json::to_string(route).unwrap_or_default()));
     }
 }
 
@@ -349,9 +360,9 @@ fn main() {
                         if done.action_id() != "tap" {
                             return;
                         }
-                        let session = done.notification().and_then(|n| shell.notices.lock().unwrap_or_else(|e| e.into_inner()).get(&n.id()).cloned());
-                        match session {
-                            Some(session) => open_session(&handle, &session),
+                        let route = done.notification().and_then(|n| shell.notices.lock().unwrap_or_else(|e| e.into_inner()).get(&n.id()).cloned());
+                        match route {
+                            Some(route) => open_route(&handle, &route),
                             None => show_window(&handle),
                         }
                     })?;
@@ -508,7 +519,7 @@ mod tests {
         let ran = |data: Value| serde_json::json!({ "kind": "schedule.ran", "data": data });
         assert_eq!(
             said_by_a_run(&ran(serde_json::json!({ "state": "done", "what": "Morning report", "note": "3 new emails.", "session": "s1" }))),
-            Some(("Morning report".into(), "3 new emails.".into(), "s1".into()))
+            Some(("Morning report".into(), "3 new emails.".into(), "#/sessions/s1".into()))
         );
         assert_eq!(
             said_by_a_run(&ran(serde_json::json!({ "state": "failed", "watch": "Price of oats", "what": "x", "note": "No answer.", "late": true, "session": "s2" }))).unwrap().1,
@@ -521,5 +532,8 @@ mod tests {
         // A monitor with nothing new, and other news, say nothing.
         assert_eq!(said_by_a_run(&ran(serde_json::json!({ "state": "quiet", "session": "s4" }))), None);
         assert_eq!(said_by_a_run(&serde_json::json!({ "kind": "session.message", "data": {} })), None);
+        // A price alert: what the core said, and its chart.
+        let fired = serde_json::json!({ "kind": "markets.alert", "data": { "symbol": "BTC/EUR", "said": "BTC/EUR crossing up 65000: now 65012.", "price": 65012.0 } });
+        assert_eq!(said_by_a_run(&fired), Some(("BTC/EUR: alert".into(), "BTC/EUR crossing up 65000: now 65012.".into(), "#/markets?symbol=BTC%2FEUR".into())));
     }
 }

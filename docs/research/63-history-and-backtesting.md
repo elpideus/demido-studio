@@ -99,3 +99,20 @@ For Demido:
   and in the window.
 - **Layouts are the core's** too, so that every window has them; the drawings with them (no drawing was kept so far).
 - **Comparing** follows TradingView: each line from the first candle shown, in percent.
+
+## The window, and a first measurement of models writing strategies (2026-12-15)
+
+Built as TradingView lays it out: the strategy tester shares the place under the chart with the Pine editor, and the
+editor's script keeps running while the tester is in front, so a new candle, symbol or timeframe gives new figures.
+The chart can show the kept history up to now (`GET /markets/candles?history=true`: the kept candles, then the feed's
+newest), and every script then runs over the same candles, so a trade from two years ago has its arrows on the chart.
+Comparing rebases each line at the first candle shown and turns the price axis to percent; a market closed at weekends
+keeps its last close, as TradingView draws it.
+
+**Models writing strategies** (`core/dev/strategy-trial.py`: ten requests, two in Italian, through the write-run-mend
+loop on BTC/EUR's daily candles), first run, before any change: Qwen3 0.6B wrote none that ran (it gave back the list
+of what the engine reads as a block of code, three times); Granite 3.3 2B one in ten, because the loop's session
+offered it every tool and it used them (it wrote its strategies into the person's notes with `write_note`); Qwen3 1.7B
+none of the two reached (it wrote both `indicator(…)` and `strategy(…)`, `strategy.entry(…, when=cond)` and semicolons).
+The loop now offers no tools while it writes (`Chat::without_tools`). A clearer ask, with an example of the right kind,
+and the measurement again, are next.

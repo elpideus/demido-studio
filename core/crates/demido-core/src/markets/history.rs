@@ -154,6 +154,27 @@ impl Markets {
         Ok(Candles { symbol: symbol.into(), interval, from: facts.source, candles, age_ms: (crate::now_ms() - facts.updated_at).max(0) as u64 })
     }
 
+    /// The kept history with the feed's newest candles after it (M24), so that a chart and a backtest over years
+    /// still end at the candle being made now. Without the feed, the kept candles alone.
+    pub async fn history_to_now(&self, symbol: &str, interval: u32) -> Result<Candles> {
+        let mut kept = self.kept_history(symbol, interval)?;
+        if let Ok(live) = self.candles(symbol, interval, false).await {
+            let last = kept.candles.last().map(|c| c.t).unwrap_or(i64::MIN);
+            let before = kept.candles.len();
+            for c in live.candles.into_iter().filter(|c| c.t >= last) {
+                if c.t == last {
+                    kept.candles.pop();
+                }
+                kept.candles.push(c);
+            }
+            if kept.candles.len() > before {
+                kept.from = format!("{}, then {}", kept.from, live.from);
+                kept.age_ms = live.age_ms;
+            }
+        }
+        Ok(kept)
+    }
+
     pub fn forget_history(&self, symbol: &str, interval: u32) -> Result<()> {
         self.db.with(|c| {
             c.execute("DELETE FROM market_history WHERE symbol = ?1 AND interval = ?2", rusqlite::params![symbol, interval])?;

@@ -5728,7 +5728,91 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .mkr__details .app-facts > div { grid-template-columns: minmax(5rem, 7rem) minmax(0, 1fr); }
 @container screen (max-width: 70rem) { .mkr[data-side] { grid-template-columns: minmax(0, 1fr) 15rem; } }
 @container screen (max-width: 52rem) { .mkr[data-side] { grid-template-columns: minmax(0, 1fr); } .mkr__side { display: none; } }
-.mkr__details .d-notbuilt { white-space: normal; }
+/* Under the chart: the editor and the strategy tester share one place (M25, M26); the one behind keeps running. */
+.mk__pine[hidden] { display: none; }
+.mk__pine-bar .d-segmented { flex: none; }
+.mk [data-sign='up'] { color: var(--mk-up); }
+.mk [data-sign='down'] { color: var(--mk-down); }
+.mk__summary { display: grid; justify-items: start; gap: var(--d-space-6); }
+.mk__summary p { margin: 0; }
+/* A strategy's orders on the chart: entries in blue (long) or red (short), exits in purple. */
+.mk__mark path { fill: var(--mk-blue); }
+.mk__mark[data-kind='short'] path { fill: var(--mk-down); }
+.mk__mark[data-kind='exit'] path { fill: var(--mk-purple); }
+.mk__mark text { fill: var(--d-color-text-secondary); font-size: 0.625rem; font-family: var(--d-font-family-mono); pointer-events: none; }
+.mk__alert[data-off] { opacity: 0.4; }
+.mkt.mk__pine { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+.mkt__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mkt__none { display: grid; place-content: center; padding: var(--d-space-16); }
+.mkt__none code { font-family: var(--d-font-family-mono); font-size: var(--d-type-code-size); }
+.mkt__body { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+.mkt__tabs { display: flex; align-items: center; gap: var(--d-space-8); padding: var(--d-space-6) var(--d-space-12) 0; }
+.mkt__overview { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--d-space-8); min-height: 0; padding: var(--d-space-8) var(--d-space-12) var(--d-space-6); }
+.mkt__strip { display: flex; flex-wrap: wrap; gap: var(--d-space-6) var(--d-space-24); }
+.mkt__figure { display: grid; gap: var(--d-space-2); min-width: 6.5rem; }
+.mkt__value { font-size: var(--d-type-headline-size); font-variant-numeric: tabular-nums; }
+.mkt__equity { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 6rem; }
+.mkt__equity-head { display: flex; align-items: center; gap: var(--d-space-16); font-size: var(--d-type-caption-size); }
+.mkt__key { display: inline-flex; align-items: center; gap: var(--d-space-6); color: var(--d-color-text-secondary); }
+.mkt__key b { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-mono); }
+.mkt__key::before { content: ''; inline-size: 0.75rem; block-size: 2px; border-radius: 1px; background: var(--mk-blue); }
+.mkt__key[data-kind='hold']::before { background: var(--mk-gray); }
+.mkt__check { display: inline-flex; align-items: center; gap: var(--d-space-4); color: var(--d-color-text-secondary); cursor: pointer; }
+.mkt__equity-box { position: relative; min-height: 0; }
+.mkt__equity-box svg { position: absolute; inset: 0; }
+.mkt__line { fill: none; stroke-width: 1.5; stroke-linejoin: round; }
+.mkt__line[data-kind='equity'] { stroke: var(--mk-blue); }
+.mkt__line[data-kind='hold'] { stroke: var(--mk-gray); stroke-width: 1; stroke-dasharray: 4 3; }
+.mkt__fill { fill: color-mix(in oklch, var(--mk-blue) 12%, transparent); stroke: none; }
+.mkt__start { stroke: var(--d-color-border-default); stroke-width: 1; stroke-dasharray: 2 3; }
+.mkt__cross { stroke: var(--d-color-text-tertiary); stroke-width: 1; stroke-dasharray: 3 3; }
+.mkt__scroll { min-height: 0; padding: var(--d-space-8) var(--d-space-12) var(--d-space-12); overflow: auto; scrollbar-width: thin; }
+.mkt__table { font-size: var(--d-type-caption-size); }
+.mkt__table th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--d-color-bg-canvas); white-space: nowrap; }
+.mkt__table td { padding-block: var(--d-space-4); white-space: nowrap; }
+.mkt__table td[data-num], .mkt__table th[data-num] { padding-inline-start: var(--d-space-12); }
+.mkt__trades tbody { cursor: pointer; }
+.mkt__trades tbody:hover td { background: var(--d-color-fill-hover); }
+.mkt__trades tbody tr:first-child td { border-block-end: 0; }
+.mkt__trades tbody tr:last-child td { border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+.mkt__props { display: grid; align-content: start; gap: var(--d-space-10); max-width: 44rem; }
+/* The history dialog (M24). */
+.mkh { display: grid; gap: var(--d-space-12); margin-block-start: var(--d-space-12); }
+.mkh p { margin: 0; }
+.mkh__ask { display: flex; flex-wrap: wrap; align-items: end; gap: var(--d-space-12); }
+.mkh__ask .d-field { gap: var(--d-space-4); }
+.mkh__ask select { min-width: 9rem; }
+.mkh__this { display: grid; gap: var(--d-space-10); padding: var(--d-space-12); border: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-radius: var(--d-radius-lg); }
+.mkh__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-6); }
+.mkh__head { margin: var(--d-space-8) 0 var(--d-space-4); }
+.mkh__table { font-size: var(--d-type-caption-size); }
+.mkh__row-acts { display: flex; justify-content: end; gap: var(--d-space-2); padding-inline-end: 0 !important; }
+/* Alerts in the side column (M29). */
+.mkr__side[data-view='alerts'] { grid-template-rows: auto minmax(0, 1fr); }
+.mkr__side .app-side__head .d-segmented { flex: none; }
+.mka { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
+.mka__head { padding: var(--d-space-6) var(--d-space-12); }
+.mka__list { align-content: start; min-height: 0; padding: 0 var(--d-space-6); overflow-y: auto; scrollbar-width: thin; }
+.mka__item { display: flex; align-items: center; gap: var(--d-space-2); }
+.mka__item > :first-child { flex: 1; min-width: 0; }
+.mka__row .d-row__title { white-space: normal; }
+.mka__item[data-state='off'] .d-row__title, .mka__item[data-state='fired'] .d-row__title { color: var(--d-color-text-tertiary); }
+.mka__acts { display: inline-flex; align-items: center; gap: var(--d-space-2); padding-inline-end: var(--d-space-4); }
+.mka__note { padding: var(--d-space-10) var(--d-space-16) var(--d-space-12); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+.mka__form { margin-block-start: var(--d-space-12); }
+.mka__pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--d-space-12); }
+.mkr__row .d-row__title .d-icon { margin-inline-start: var(--d-space-4); color: var(--d-color-caution-base); vertical-align: -0.125em; }
+/* Layouts and comparing (M30). */
+.mkr__layout { max-inline-size: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mkc { display: grid; gap: var(--d-space-8); margin-block-start: var(--d-space-12); }
+.mkc p { margin: 0; }
+.mkc__on { display: flex; flex-wrap: wrap; gap: var(--d-space-6); margin: 0; padding: 0; list-style: none; }
+.mkc__on li { display: inline-flex; align-items: center; gap: var(--d-space-6); padding: var(--d-space-2) var(--d-space-2) var(--d-space-2) var(--d-space-8); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-full, 999px); }
+.mkc__hits { display: grid; max-height: 16rem; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.mkc__hit { display: flex; align-items: baseline; gap: var(--d-space-8); width: 100%; padding: var(--d-space-6) var(--d-space-8); border: 0; border-radius: var(--d-radius-md); background: none; color: var(--d-color-text-primary); font: inherit; text-align: start; cursor: pointer; }
+.mkc__hit:hover, .mkc__hit:focus-visible { background: var(--d-color-fill-hover); }
+.mkc__hit .d-text-tertiary { font-size: var(--d-type-caption-size); }
+
 
 /* Characters (DECISIONS E): the editor and the cards. */
 .chr__form { display: grid; gap: var(--d-space-12); margin-block-start: var(--d-space-12); }

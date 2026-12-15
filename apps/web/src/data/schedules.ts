@@ -86,6 +86,24 @@ function onTheDesktop(title: string, body: string, session: string) {
   } catch {}
 }
 
+/** A price alert that fired (M29): a notice in the window wherever the person is, and on the desktop as for a
+    schedule. The core checks the alerts whether a window is open or not; the desktop app shows its own notice. */
+let hearingAlerts = false
+export function startAlerts() {
+  if (hearingAlerts) return
+  hearingAlerts = true
+  onCoreEvent('markets.alert', (e) => {
+    const d = e.data as { symbol: string; said: string }
+    const open = () => { try { localStorage.setItem('demido.markets.symbol', d.symbol) } catch {} window.location.hash = '#/markets' }
+    toast(`Alert: ${d.said}`, { label: 'Open the chart', run: open }, 'task-needs-input')
+    if (desktopNotices() !== 'on' || !document.hidden) return
+    try {
+      const n = new Notification(`${d.symbol}: alert`, { body: d.said, tag: `demido-alert-${e.subject ?? d.symbol}` })
+      n.onclick = () => { window.focus(); open(); n.close() }
+    } catch {}
+  })
+}
+
 /** A notice in the window for each run that has something to say (J6): what a task gave, a monitor that
     spoke up, a run that failed or was skipped, a schedule that paused itself. A monitor that found nothing
     new says nothing. Started once, when the window finds a core. */

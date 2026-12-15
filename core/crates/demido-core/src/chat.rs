@@ -139,6 +139,9 @@ pub struct Chat {
     naming_stops: Mutex<Vec<std::sync::Weak<AtomicBool>>>,
     /// How naming the older sessions stands.
     naming_older: Mutex<naming::Naming>,
+    /// Sessions written in by a loop of Demido's own that wants text back (a script for the chart, M28): their
+    /// model is offered no tools while it runs.
+    bare: Mutex<HashSet<String>>,
     /// The sandbox this computer has for running programs, found once.
     /// Replaced when the person sets one up (Windows).
     sandbox: std::sync::RwLock<crate::sandbox::Sandbox>,
@@ -321,6 +324,7 @@ impl Chat {
             turns_started: std::sync::atomic::AtomicU64::new(0),
             naming_stops: Mutex::default(),
             naming_older: Mutex::default(),
+            bare: Mutex::default(),
             // Looked for where the server starts, once (`with_sandbox`): looking starts a program.
             sandbox: std::sync::RwLock::new(crate::sandbox::Sandbox::not_looked_for()),
             kept_in: std::env::temp_dir().join("demido-saved-folders"),
@@ -574,9 +578,24 @@ impl Chat {
         tools::named(name).or_else(|| self.packages.as_ref().and_then(|p| p.tool(name)))
     }
 
+    /// Offers a session's model no tools, or its tools again (M28): for a loop of Demido's own that wants the
+    /// answer itself, where a small model offered tools would use them instead (Granite 3.3 wrote its strategies
+    /// into the person's notes).
+    pub fn without_tools(&self, session_id: &str, bare: bool) {
+        let mut all = self.bare.lock().unwrap_or_else(|e| e.into_inner());
+        if bare {
+            all.insert(session_id.to_string());
+        } else {
+            all.remove(session_id);
+        }
+    }
+
     /// Every tool a session is offered: Demido's own as the settings and the session allow, and the installed
     /// ones whose reach the session has (a folder for those that ask for one, the internet for those that read it).
     pub(crate) fn offer(&self, session: &Session, may_plan: bool) -> Vec<&'static tools::Tool> {
+        if self.bare.lock().unwrap_or_else(|e| e.into_inner()).contains(&session.id) {
+            return Vec::new();
+        }
         let has_folder = session.folder.is_some();
         let mut all = tools::offered_all(has_folder, may_plan, self.internet(), self.artifacts(has_folder), self.browsing(), self.mail_account().is_some(), !self.others_in_folder(session).is_empty());
         // A schedule is made from a person's own session: never from a schedule's run, which would then make more.

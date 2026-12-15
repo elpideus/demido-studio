@@ -3,7 +3,7 @@
    Indices are positions in the whole kept history (`all`), so drawings stay put when you zoom or move. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react'
-import { Eraser, Eye, EyeOff, Minus, MousePointer2, Plus, RectangleHorizontal, Ruler, Slash, X } from 'lucide-react'
+import { Eraser, Eye, EyeOff, Minus, MousePointer2, Plus, RectangleHorizontal, Ruler, Slash, X, X as Cross } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { useSetting } from '@/data/store'
@@ -16,6 +16,12 @@ export type Tool = 'cursor' | 'trend' | 'hline' | 'rect' | 'measure' | 'erase'
 export interface Point { i: number; p: number }
 export interface Drawing { id: number; type: 'trend' | 'hline' | 'rect'; a: Point; b: Point }
 export interface Shown extends OnChart { drawer: Drawer; refused?: boolean; canLocal?: boolean }
+/** A strategy's order on the chart (M26): an arrow under or over the candle it filled in, as TradingView marks them. */
+export interface Mark { i: number; long: boolean; exit: boolean; label: string; title: string }
+/** Another symbol drawn over this one (M30), its closes put on this chart's candles; rebased at the first one shown. */
+export interface Compared { key: string; name: string; color: string; values: (number | null)[] }
+/** Drawn at once when comparing: more candles than this are not useful to look at and slow to draw. */
+const MOST_SHOWN = 2000
 export const fmt = (v: number) => (Math.abs(v) < 10 ? v.toFixed(4) : Math.abs(v) < 1000 ? v.toFixed(2) : v.toLocaleString(undefined, { maximumFractionDigits: 0 }))
 
 export type CandleStyle = 'classic' | 'hollow' | 'custom'
@@ -126,7 +132,7 @@ interface Props {
   drawings: Drawing[]
   onDrawings: (d: Drawing[]) => void
   hideDrawings: boolean
-  alerts: { id: number; price: number }[]
+  alerts: { id: number | string; price: number; off?: boolean }[]
   /** Where alerts can be set: without it, the chart offers none. */
   onAlert?: (price: number) => void
   title: string
@@ -141,6 +147,13 @@ interface Props {
   warm?: number
   /** Real prices, said so to a screen reader. */
   real?: boolean
+  /** A strategy's orders, by candle. */
+  marks?: Mark[]
+  /** Other symbols over this one: the price axis then says how far each moved, in percent. */
+  compare?: Compared[]
+  onUncompare?: (key: string) => void
+  /** Brings a candle into view (a trade picked in the list); `at` changes each time it is asked. */
+  focus?: { i: number; at: number } | null
 }
 
 /** A real candle's time, in the person's own time zone, as the axis and the crosshair say it. */
@@ -153,8 +166,8 @@ function realLabel(t: number, minutes: number, long = false): string {
   return long ? `${day}, ${clock}` : clock === '00:00' ? day : clock
 }
 
-export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings, onDrawings, hideDrawings, alerts, onAlert, title, split, onHide, onRemove, onLocal, times, warm = WARM_UP, real }: Props) {
-  const history = times ? Math.max(24, all.length) : HISTORY
+export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings, onDrawings, hideDrawings, alerts, onAlert, title, split, onHide, onRemove, onLocal, times, warm = WARM_UP, real, marks = [], compare = [], onUncompare, focus }: Props) {
+  const history = times ? Math.min(MOST_SHOWN, Math.max(24, all.length)) : HISTORY
   const label = (i: number, long = false) => (times ? realLabel(times[Math.max(0, Math.min(times.length - 1, i))], tf.minutes, long) : timeLabel(timeOf(i, all.length, tf), tf, long))
   const [box, size] = useSize<HTMLDivElement>()
   const [view, setView] = useState({ end: all.length + 6, count: 120 })
@@ -165,6 +178,10 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
   const data = useMemo(() => (type === 'heikin' ? heikin(all) : all), [all, type])
   const plots = useMemo(() => shown.map((s) => ({ ...s, plot: s.drawer.plot(all) })), [shown, all])
   useEffect(() => { setDraft(null); if (tool !== 'cursor') setMeasure(null) }, [tool])
+  useEffect(() => {
+    if (focus) setView((v) => clamp(focus.i + Math.round(v.count / 2), v.count))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.at])
 
   const AXIS = 68, TIME = 22
   const W = Math.max(1, size.w - AXIS)
@@ -180,8 +197,17 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
   const X: Scale = (i) => (i - start + 0.5) * step
   const vis: number[] = []
   for (let i = first; i < last; i++) vis.push(i)
-  let lo = Math.min(...vis.map((i) => data[i].l))
-  let hi = Math.max(...vis.map((i) => data[i].h))
+  // Comparing: every symbol rebased at the first candle shown, in this one's units, so the axis can say percent.
+  const pct = compare.length > 0
+  const base = all[first]?.c ?? 1
+  const rebased = compare.map((s) => {
+    let b: number | null = null
+    for (let i = first; i < last && b == null; i++) b = s.values[i] ?? null
+    return { ...s, line: { values: s.values.map((v) => (v == null || b == null ? null : (base * v) / b)), color: s.color } as Line }
+  })
+  const axis = (v: number) => { if (!pct) return fmt(v); const p = (v / base - 1) * 100; return `${p >= 0 ? '+' : '−'}${Math.abs(p).toFixed(2)}%` }
+  let lo = Math.min(...vis.map((i) => data[i].l), ...rebased.flatMap((s) => vis.map((i) => s.line.values[i] ?? Infinity)))
+  let hi = Math.max(...vis.map((i) => data[i].h), ...rebased.flatMap((s) => vis.map((i) => s.line.values[i] ?? -Infinity)))
   const pad = (hi - lo) * 0.08 || hi * 0.01
   lo -= pad
   hi += pad
@@ -261,7 +287,7 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
           {ticks.map((t) => (
             <g key={t}>
               <line className="mk__grid" x1={0} x2={W} y1={Y(t)} y2={Y(t)} />
-              <text className="mk__tick" x={W + 8} y={Y(t) + 4}>{fmt(t)}</text>
+              <text className="mk__tick" x={W + 8} y={Y(t) + 4}>{axis(t)}</text>
             </g>
           ))}
           <g clipPath="url(#mk-main)">
@@ -295,8 +321,29 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
               )
             })()}
             {overlays.flatMap((p) => (p.plot.lines ?? []).map((l, k) => <Series key={`${p.key}-${k}`} line={l} first={first} last={last} X={X} Y={Y} />))}
+            {rebased.map((s) => <Series key={`cmp-${s.key}`} line={s.line} first={first} last={last} X={X} Y={Y} />)}
+            {(() => {
+              // Orders: entries in blue (long) or red (short), exits in purple; under the candle when buying, over it when selling.
+              const stack = new Map<string, number>()
+              return marks.filter((m) => m.i >= first && m.i < last).map((m, k) => {
+                const under = m.long !== m.exit
+                const key = `${m.i}${under ? 'u' : 'o'}`
+                const n = stack.get(key) ?? 0
+                stack.set(key, n + 1)
+                const x = X(m.i), y = under ? Y(data[m.i].l) + 6 + n * 26 : Y(data[m.i].h) - 6 - n * 26
+                const s = 5
+                const arrow = under ? `M${x} ${y}l${s} ${s * 1.6}h${-2 * s}z` : `M${x} ${y}l${s} ${-s * 1.6}h${-2 * s}z`
+                return (
+                  <g key={k} className="mk__mark" data-kind={m.exit ? 'exit' : m.long ? 'long' : 'short'}>
+                    <title>{m.title}</title>
+                    <path d={arrow} />
+                    {step > 5 && <text x={x} y={under ? y + s * 1.6 + 11 : y - s * 1.6 - 4} textAnchor="middle">{m.label}</text>}
+                  </g>
+                )
+              })
+            })()}
 
-            {alerts.map((a) => <line key={a.id} className="mk__alert" x1={0} x2={W} y1={Y(a.price)} y2={Y(a.price)} />)}
+            {alerts.map((a) => <line key={a.id} className="mk__alert" data-off={a.off ? '' : undefined} x1={0} x2={W} y1={Y(a.price)} y2={Y(a.price)} />)}
             {!hideDrawings && drawings.map((d) => {
               const hit = { onPointerDown: (e: ReactPointerEvent) => { if (erase) { e.stopPropagation(); onDrawings(drawings.filter((x) => x.id !== d.id)) } } }
               const x1 = X(d.a.i), y1 = Y(d.a.p), x2 = X(d.b.i), y2 = Y(d.b.p)
@@ -326,14 +373,14 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
             })()}
           </g>
           {!hideDrawings && drawings.filter((d) => d.type === 'hline').map((d) => (
-            <g key={d.id}><rect className="mk__tag" x={W} y={Y(d.a.p) - 9} width={AXIS} height={18} rx={3} /><text className="mk__tick mk__tick--tag" x={W + 8} y={Y(d.a.p) + 4}>{fmt(d.a.p)}</text></g>
+            <g key={d.id}><rect className="mk__tag" x={W} y={Y(d.a.p) - 9} width={AXIS} height={18} rx={3} /><text className="mk__tick mk__tick--tag" x={W + 8} y={Y(d.a.p) + 4}>{axis(d.a.p)}</text></g>
           ))}
           {alerts.map((a) => (
-            <g key={a.id}><rect className="mk__tag mk__tag--alert" x={W} y={Y(a.price) - 9} width={AXIS} height={18} rx={3} /><text className="mk__tick mk__tick--last" x={W + 8} y={Y(a.price) + 4}>{fmt(a.price)}</text></g>
+            <g key={a.id} data-off={a.off ? '' : undefined}><rect className="mk__tag mk__tag--alert" x={W} y={Y(a.price) - 9} width={AXIS} height={18} rx={3} /><text className="mk__tick mk__tick--last" x={W + 8} y={Y(a.price) + 4}>{fmt(a.price)}</text></g>
           ))}
           <line className="mk__now" x1={0} x2={W} y1={Y(newest.c)} y2={Y(newest.c)} data-up={newest.c >= newest.o ? '' : undefined} />
           <rect className="mk__last" x={W} y={Y(newest.c) - 9} width={AXIS} height={18} rx={3} data-up={newest.c >= newest.o ? '' : undefined} />
-          <text className="mk__tick mk__tick--last" x={W + 8} y={Y(newest.c) + 4}>{fmt(newest.c)}</text>
+          <text className="mk__tick mk__tick--last" x={W + 8} y={Y(newest.c) + 4}>{axis(newest.c)}</text>
 
           {panes.map((p, k) => {
             const top = mainH + k * paneH
@@ -379,7 +426,7 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
                 <>
                   <line x1={0} x2={W} y1={inside.y} y2={inside.y} />
                   <rect className="mk__tag" x={W} y={inside.y - 9} width={AXIS} height={18} rx={3} />
-                  <text className="mk__tick mk__tick--tag" x={W + 8} y={inside.y + 4}>{fmt(P(inside.y))}</text>
+                  <text className="mk__tick mk__tick--tag" x={W + 8} y={inside.y + 4}>{axis(P(inside.y))}</text>
                 </>
               )}
             </g>
@@ -392,6 +439,17 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
       <div className="mk__legend">
         <p className="d-mono mk__ohlc">O {fmt(cur.o)}  H {fmt(cur.h)}  L {fmt(cur.l)}  C {fmt(cur.c)}  <span className="mk__change" data-up={cur.c >= cur.o ? '' : undefined}>{cur.c >= cur.o ? '+' : '−'}{Math.abs(((cur.c - cur.o) / cur.o) * 100).toFixed(2)}%</span></p>
         {listed.map((p) => <LegendRow key={p.key} item={p} value={p.plot.read(at)} split={split} onHide={() => onHide(p.key)} onRemove={() => onRemove(p.key)} onLocal={() => onLocal(p.key)} />)}
+        {rebased.map((s) => {
+          const v = s.line.values[at]
+          return (
+            <div key={s.key} className="mk__row">
+              <span className="mk__dot" style={{ background: s.color }} />
+              <span className="d-mono">{s.name}</span>
+              <span className="d-mono d-text-secondary">{v == null ? '–' : `${axis(v)} · ${fmt(s.values[at] as number)}`}</span>
+              {onUncompare && <button type="button" className="mk__mini" aria-label={`Stop comparing ${s.name}`} onClick={() => onUncompare(s.key)}><Icon icon={Cross} size="sm" /></button>}
+            </div>
+          )
+        })}
       </div>
       {panes.map((p, k) => (
         <div key={p.key} className="mk__legend" style={{ top: mainH + k * paneH + 2 }}>

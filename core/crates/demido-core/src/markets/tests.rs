@@ -214,7 +214,8 @@ async fn history_is_downloaded_from_one_source_kept_and_only_the_new_part_asked_
     // A backtest over it, and a file of it.
     let (candles, ran) =
         m.run("strategy(\"x\")\nif bar_index % 10 == 0\n    strategy.entry(\"L\", strategy.long)\nif bar_index % 10 == 5\n    strategy.close(\"L\")", "BTC/EUR", 240, true).await.unwrap();
-    assert_eq!(candles.from, "Coinbase");
+    assert!(candles.from.starts_with("Coinbase"), "{}", candles.from);
+    assert!(candles.candles.windows(2).all(|w| w[1].t > w[0].t), "the newest after the kept, each once");
     assert!(ran.unwrap().strategy.unwrap().figures.closed_trades > 100);
     let csv = history::csv(&k[..2]);
     assert_eq!(csv.lines().next(), Some("time,open,high,low,close,volume"));

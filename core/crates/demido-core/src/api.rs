@@ -3021,11 +3021,17 @@ pub struct CandlesQuery {
     pub interval: u32,
     /// `true` asks the feed again now.
     pub fresh: Option<bool>,
+    /// `true` gives the history kept on this computer (M24), with the feed's newest candles after it.
+    pub history: Option<bool>,
 }
 
 /// The candles of a symbol, oldest first, from its public feed; kept a quarter of their interval, and 15 s at least.
+/// With `history`, the kept history up to now.
 #[utoipa::path(get, path = "/api/v1/markets/candles", tag = "markets", params(CandlesQuery), responses((status = 200, body = crate::markets::Candles), (status = 404, body = Problem), (status = 502, body = Problem)))]
 async fn markets_candles(State(app): State<App>, Query(q): Query<CandlesQuery>) -> Result<Json<crate::markets::Candles>> {
+    if q.history.unwrap_or(false) {
+        return Ok(Json(app.markets.history_to_now(&q.symbol, q.interval).await?));
+    }
     Ok(Json(app.markets.candles(&q.symbol, q.interval, q.fresh.unwrap_or(false)).await?))
 }
 

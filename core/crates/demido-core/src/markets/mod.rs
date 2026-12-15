@@ -328,9 +328,9 @@ impl Markets {
         Ok(out)
     }
 
-    /// Runs a script on a symbol's candles: the chart's, or its history kept on this computer (M24).
+    /// Runs a script on a symbol's candles: the chart's, or its history kept on this computer (M24) up to now.
     pub async fn run(&self, source: &str, symbol: &str, interval: u32, history: bool) -> Result<(Candles, std::result::Result<pine::Ran, pine::PineError>)> {
-        let candles = if history { self.kept_history(symbol, interval)? } else { self.candles(symbol, interval, false).await? };
+        let candles = if history { self.history_to_now(symbol, interval).await? } else { self.candles(symbol, interval, false).await? };
         let ctx = pine::Context { whole_units: !CRYPTO.iter().any(|c| c.0 == symbol) && !CURRENCIES.iter().any(|c| c.0 == symbol) && is_stock(symbol) };
         let source = source.to_string();
         let bars = candles.candles.clone();
@@ -346,6 +346,14 @@ impl Markets {
             Some(id) => id.clone(),
             None => chat.start(Some("Pine scripts"), ask.model.as_deref()).await?.id,
         };
+        // What is wanted is the script in the answer: no tools while it is written (M28).
+        chat.without_tools(&session, true);
+        let written = self.write_in(chat, ask, session.clone()).await;
+        chat.without_tools(&session, false);
+        written
+    }
+
+    async fn write_in(&self, chat: &std::sync::Arc<crate::chat::Chat>, ask: &Write, session: String) -> Result<Written> {
         let candles = self.candles(&ask.symbol, ask.interval, false).await?;
         let mut source = ask.source.clone().unwrap_or_default();
         let mut error: Option<String> = None;

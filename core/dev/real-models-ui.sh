@@ -5,7 +5,7 @@
 # nothing that deletes a model is tried here (own-models-trial.sh is for that). Stays running until stopped.
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-D="$REPO/core/target/debug/demido"
+D="${DEMIDO_BIN:-$REPO/core/target/debug/demido}"
 REAL="${DEMIDO_REAL_HOME:-$HOME/.local/share/demido}"
 [ -x "$D" ] || { echo "Build first: cargo build --manifest-path core/Cargo.toml" >&2; exit 1; }
 [ -d "$REAL/models" ] || { echo "No models in $REAL/models" >&2; exit 1; }
