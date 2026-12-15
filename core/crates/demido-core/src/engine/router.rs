@@ -383,6 +383,8 @@ pub struct Answer {
     pub went_round: bool,
     /// True when what was written is a request for a tool where an answer should be. Set by whoever was listening.
     pub not_an_answer: bool,
+    /// A chart in it could not be drawn, and the model wrote that chart again (DECISIONS L36).
+    pub chart_again: bool,
 }
 
 /// Asks a loaded model and passes on its answer piece by piece. Ends when the model is done, when `stop` is

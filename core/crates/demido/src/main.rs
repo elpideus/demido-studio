@@ -3,7 +3,7 @@
 //! `demido serve` runs the core. Every other command either asks a running server (so the window and
 //! the command line always agree), or, when no server runs, works straight on the files.
 
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -284,6 +284,17 @@ enum Command {
         /// a running server. What the desktop shell reads its notices from.
         #[arg(long)]
         follow: bool,
+    },
+    /// Draw a chart written in Mermaid: in the terminal, or as a picture (SVG). Needs no server.
+    Chart {
+        /// The file that holds it, or `-` for what is piped in. Of a Markdown file, its first chart.
+        file: String,
+        /// Write it as a picture, to this file.
+        #[arg(long, value_name = "FILE.svg")]
+        svg: Option<PathBuf>,
+        /// The picture for a dark page.
+        #[arg(long, requires = "svg")]
+        dark: bool,
     },
     /// Ask a model something and read its answer as it is written. Needs a running server.
     Ask {
@@ -1033,6 +1044,7 @@ async fn run(cli: Cli) -> Result<()> {
             };
             ask(&paths, text.join(" "), session, model, thinking, plan, folder, level, character).await?
         }
+        Command::Chart { file, svg, dark } => chart(&file, svg, dark)?,
         Command::Sessions { tag, group, command } => sessions(&paths, tag.as_deref(), group.as_deref(), command)?,
         Command::Agents { command } => agents(&paths, command.unwrap_or(AgentsCommand::List { json: false })).await?,
         Command::Schedules { command } => schedules(&paths, command)?,
@@ -1217,7 +1229,6 @@ fn remote(paths: &Paths, what: RemoteCommand) -> Result<()> {
                         if pinned.is_some() {
                             bail!("The certificate of {url} is not the one given with --trust: it is {print}.");
                         }
-                        use std::io::IsTerminal;
                         let host = url.host_str().unwrap_or_default();
                         if !std::io::stdin().is_terminal() {
                             bail!(
@@ -1321,7 +1332,6 @@ async fn update(paths: &Paths, only_check: bool, yes: bool, announcement: bool, 
         return Ok(());
     }
     if !yes {
-        use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() {
             bail!("Not installed. To install it without being asked, add --yes.");
         }
@@ -1391,7 +1401,6 @@ async fn update(paths: &Paths, only_check: bool, yes: bool, announcement: bool, 
 
 /// Reads a line from the terminal without showing it, or from a pipe.
 fn read_hidden(prompt: &str) -> Result<String> {
-    use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         let mut line = String::new();
         std::io::stdin().read_line(&mut line)?;
@@ -2423,7 +2432,6 @@ fn schedules(paths: &Paths, command: Option<SchedulesCommand>) -> Result<()> {
                 println!("It runs on its own, with every tool, and asks nobody anything. Everything a run did is in its session.");
             }
             if !yes {
-                use std::io::IsTerminal;
                 if !std::io::stdin().is_terminal() {
                     bail!("Not kept. To keep it without being asked, add --yes.");
                 }
@@ -2485,6 +2493,44 @@ fn schedules(paths: &Paths, command: Option<SchedulesCommand>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Draws the chart in a file, or piped in.
+fn chart(file: &str, svg: Option<PathBuf>, dark: bool) -> Result<()> {
+    let mut text = String::new();
+    if file == "-" {
+        std::io::stdin().read_to_string(&mut text)?;
+    } else {
+        text = std::fs::read_to_string(file).with_context(|| format!("{file} could not be read"))?;
+    }
+    let source = demido_core::charts::charts_in(&text).first().map_or(text.as_str(), |(_, s)| *s).to_string();
+    let drawn = demido_core::charts::draw(&source, &demido_core::charts::Look { dark, ..Default::default() })?;
+    if !drawn.mended.is_empty() {
+        eprintln!("Mended: {}.", drawn.mended.join(", "));
+    }
+    match svg {
+        Some(to) => {
+            std::fs::write(&to, &drawn.svg).with_context(|| format!("{} could not be written", to.display()))?;
+            println!("Wrote {} ({:.0} by {:.0}).", to.display(), drawn.width, drawn.height);
+        }
+        None => match demido_core::charts::in_text(&source) {
+            Some(text) => println!("{text}"),
+            None => bail!("A chart of this kind ({}) does not read well in a terminal. Write it as a picture: demido chart {file} --svg chart.svg", drawn.kind),
+        },
+    }
+    Ok(())
+}
+
+/// The charts of an answer, under it, where there is a terminal to see them in.
+fn print_charts(answer: &str) {
+    if !std::io::stdout().is_terminal() {
+        return;
+    }
+    for (_, source) in demido_core::charts::charts_in(answer) {
+        if let Some(text) = demido_core::charts::in_text(source) {
+            println!("\n{text}\n");
+        }
+    }
 }
 
 /// The group meant by its name, whatever its capitals and accents.
@@ -2988,6 +3034,17 @@ async fn ask(
         }
     };
     let data = &end["data"];
+    // As it is kept: a chart that could not be drawn was written again after it was printed.
+    if end["kind"] == "message.done" {
+        if let Some(note) = data["problem"].as_str() {
+            eprintln!("{note}");
+        }
+        if let Ok(detail) = server.get(&format!("/api/v1/sessions/{session_id}"))
+            && let Some(answer) = detail["messages"].as_array().into_iter().flatten().find(|m| m["id"] == answer_id.as_str())
+        {
+            print_charts(answer["content"].as_str().unwrap_or(""));
+        }
+    }
     // In a session with a folder, an answer about files that read no file is an answer from nowhere. Say so.
     if let Ok(detail) = server.get(&format!("/api/v1/sessions/{session_id}"))
         && detail["session"]["folder"].is_string()

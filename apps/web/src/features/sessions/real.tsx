@@ -498,8 +498,10 @@ function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder,
         )}
         {/* A provider's model cannot be told from outside to end its thought. */}
         {writing && thought && !text && !at && <div><Button size="sm" onClick={() => void answerNow(m.session_id)}>Answer now</Button></div>}
-        {text && <Prose text={text} />}
+        {text && <Prose text={text} writing={writing} />}
         {m.state === 'stopped' && <Signal level="note">{m.problem ?? 'Stopped.'}</Signal>}
+        {/* Something Demido did about a whole answer: a chart the model was asked to write again. */}
+        {m.state === 'done' && m.problem && <Signal level="note">{m.problem}</Signal>}
         {m.state === 'failed' && <Signal level="caution">{m.problem ?? 'The answer failed.'}</Signal>}
         {run && !writing && steps.length > 0 && <RunMade m={m} changes={changes} />}
       </div>
@@ -855,12 +857,21 @@ function Chat() {
   const thread = useRef<HTMLDivElement>(null)
   const stuck = useRef(true)
   const [away, setAway] = useState(false)
+  const lastTop = useRef(0)
+  // When the person last moved it themselves: the wheel, a finger, a key, or the pointer held on the scroll bar.
+  const meant = useRef(0)
+  const means = () => { meant.current = Date.now() }
   const onScroll = () => {
     const el = thread.current
     if (!el) return
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48
-    stuck.current = bottom
-    if (away === bottom) setAway(!bottom)
+    // Let go of the end only when they scroll up. What is there also grows and shrinks by itself (a chart drawn in
+    // place of its text), and the browser then moves the page to keep its place.
+    if (bottom) stuck.current = true
+    else if (el.scrollTop < lastTop.current - 1 && Date.now() - meant.current < 1000) stuck.current = false
+    lastTop.current = el.scrollTop
+    const left = !bottom && !stuck.current
+    if (away !== left) setAway(left)
   }
   const toLatest = () => { const el = thread.current; if (el) { stuck.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }) } }
   const [told, setTold] = useState(false)
@@ -939,6 +950,15 @@ function Chat() {
     const el = thread.current
     if (el && stuck.current) el.scrollTop = el.scrollHeight
   }, [height, id])
+  // And when what is there grows by itself: a chart is drawn, or a picture arrives, after its words are shown.
+  const here = Boolean(detail)
+  useEffect(() => {
+    const el = thread.current, inside = el?.firstElementChild
+    if (!el || !inside) return
+    const seen = new ResizeObserver(() => { if (stuck.current) el.scrollTop = el.scrollHeight })
+    seen.observe(inside)
+    return () => seen.disconnect()
+  }, [id, here])
   useEffect(() => { stuck.current = true; setAway(false); const el = thread.current; if (el) el.scrollTop = el.scrollHeight }, [id])
   // Opened from a search, at a message and what was found in it: brought into view and marked for a moment.
   const asked = useLocation().state as { at?: string; hit?: string; asked?: number } | null
@@ -1006,7 +1026,7 @@ function Chat() {
             { label: 'Delete the session', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setSure(true) },
           ]} />
         </header>
-        <div className="chat__thread" ref={thread} onScroll={onScroll}>
+        <div className="chat__thread" ref={thread} onScroll={onScroll} onWheel={means} onTouchMove={means} onKeyDown={means} onPointerDown={() => { meant.current = Infinity }} onPointerUp={means} onPointerCancel={means}>
           <div className="chat__col" ref={liveThread}>
             {session.schedule_id && <ScheduleStrip id={session.schedule_id} />}
             {!messages.length && (

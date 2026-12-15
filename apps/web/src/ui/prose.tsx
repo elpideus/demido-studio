@@ -1,9 +1,10 @@
 /* Text written by someone else (a model, a model card), drawn as Markdown and never as HTML. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { ContextMenu, Icon } from '@/ui'
+import { Chart } from '@/ui/chart'
 import { toast } from '@/data/store'
-import Markdown from 'react-markdown'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 /** A block of code in the language it names, highlighted once the highlighter and the language are loaded;
@@ -46,25 +47,49 @@ function Block({ children }: { children?: ReactNode }) {
   )
 }
 
+/** Whether a block of code's fence is closed: one being written has none yet. */
+const closed = (block: string) => /\n[ \t>]*(`{3,}|~{3,})[ \t]*$/.test(block)
+
+/** The text being shown, for the parts of it that must know: whether it is still arriving. */
+const Shown = createContext({ text: '', writing: false })
+
+/** A block of code, or the chart it is. */
+function Pre({ node, children }: { node?: { position?: { start: { offset?: number }; end: { offset?: number } } }; children?: ReactNode }) {
+  const { text, writing } = useContext(Shown)
+  const block = <Block>{children}</Block>
+  const inside = (children as { props?: { className?: string; children?: ReactNode } } | undefined)?.props
+  if (!/\blanguage-mermaid\b/i.test(inside?.className ?? '')) return block
+  const [from, to] = [node?.position?.start.offset, node?.position?.end.offset]
+  if (writing && from !== undefined && to !== undefined && !closed(text.slice(from, to))) return block
+  return <Chart source={String(inside?.children ?? '').replace(/\n$/, '')} code={block} />
+}
+
+/** What draws each part. The same functions for every drawing: with new ones, React would take everything down and put
+    it up again each time the text around it is drawn, and a chart looked at closely would close by itself. */
+const PARTS: Components = {
+  img: ({ src, alt }) => <span className="d-type-caption d-text-tertiary">[A picture{alt ? ` (${alt})` : ''} that Demido did not load: <code>{typeof src === 'string' ? src : ''}</code>]</span>,
+  a: ({ href, children }) => <a href={href} title={href} target="_blank" rel="noreferrer noopener">{children}</a>,
+  code: ({ className, children }) => <Code className={className}>{children}</Code>,
+  pre: Pre,
+}
+const PLUGINS = [remarkGfm]
+
 /** A model's words, as markdown. Never as HTML: whatever a model writes is text to be shown, not code to be run.
 
     A picture is never loaded from an address in an answer. A browser fetches a picture by itself, and the
     address can carry text: a file that told a model to end its answer with a picture at
     `…/?d=<what it had read>` would have sent that away with no tool used at all. The address is shown instead.
-    A link is only followed when the person presses it, and it opens outside Demido. */
-export function Prose({ text }: { text: string }) {
+    A link is only followed when the person presses it, and it opens outside Demido.
+
+    `writing`: the text is still arriving, so a chart whose block is not closed yet is shown as its text, and drawn
+    when it is whole. */
+export function Prose({ text, writing = false }: { text: string; writing?: boolean }) {
+  const shown = useMemo(() => ({ text, writing }), [text, writing])
   return (
     <div className="d-prose">
-      <Markdown
-        remarkPlugins={[remarkGfm]}
-        skipHtml
-        components={{
-          img: ({ src, alt }) => <span className="d-type-caption d-text-tertiary">[A picture{alt ? ` (${alt})` : ''} that Demido did not load: <code>{typeof src === 'string' ? src : ''}</code>]</span>,
-          a: ({ href, children }) => <a href={href} title={href} target="_blank" rel="noreferrer noopener">{children}</a>,
-          code: ({ className, children }) => <Code className={className}>{children}</Code>,
-          pre: ({ children }) => <Block>{children}</Block>,
-        }}
-      >{text}</Markdown>
+      <Shown.Provider value={shown}>
+        <Markdown remarkPlugins={PLUGINS} skipHtml components={PARTS}>{text}</Markdown>
+      </Shown.Provider>
     </div>
   )
 }

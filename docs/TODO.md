@@ -154,7 +154,7 @@ Found by reading the brief against the code, when the owner asked how far the ve
 search first.
 
 - [x] Sessions grouped, searched, named and tagged by themselves (brief 4.21): done 2026-12-14, DECISIONS S1, S12 to S14, research note 61; a model elsewhere naming one not tried.
-- [ ] Mermaid charts in answers (4.5).
+- [x] Mermaid charts in answers (4.5): done 2026-12-14, DECISIONS L34 to L36, research note 62; a model at a provider and a program (Claude Code) writing one not tried.
 - [ ] Markets: history download and backtesting (4.30), with Pine's `strategy`; alerts, saved layouts and comparing symbols are drawn in the preview only.
 - [ ] A model starts a local web server and works with it (4.26). Nothing found in the code.
 - [ ] Tools: a list to browse and install from, and an audit by a model the person picks, before an install or an update (4.12, DECISIONS C13).

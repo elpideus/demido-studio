@@ -37,6 +37,7 @@ tokio-tungstenite.workspace = true
 grammers-client.workspace = true
 grammers-session.workspace = true
 qrcode.workspace = true
+merman.workspace = true
 md5.workspace = true
 grammers-crypto.workspace = true
 num-bigint.workspace = true

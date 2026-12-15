@@ -5,7 +5,7 @@
    ticked, callouts, rules). Typing `[[` offers the vault's notes. Loaded the first time a note is opened. */
 import { useEffect, useRef, type RefObject } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { EditorState, type Range } from '@codemirror/state'
+import { EditorState, StateEffect, StateField, type Range } from '@codemirror/state'
 import { Decoration, drawSelection, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { search, searchKeymap, highlightSelectionMatches } from '@codemirror/search'
@@ -17,6 +17,7 @@ import type { InlineContext, MarkdownConfig } from '@lezer/markdown'
 import { tags } from '@lezer/highlight'
 import { codeHighlighter } from '../../ui/code-highlighter'
 import { Prose } from '../../ui/prose'
+import { Chart } from '../../ui/chart'
 
 /* ───────── Obsidian's marks, for the grammar ───────── */
 
@@ -140,6 +141,64 @@ class NoteEmbedWidget extends WidgetType {
   }
   ignoreEvent() { return true }
   destroy() { const r = this.root; this.root = null; queueMicrotask(() => r?.unmount()) }
+}
+
+/** Whether the note is being written in: the editor has the keys. */
+const focused = StateEffect.define<boolean>()
+
+/** A chart in the note (a block fenced as `mermaid`), drawn. A double press on it goes into its text. */
+class ChartWidget extends WidgetType {
+  root: Root | null = null
+  constructor(readonly source: string) { super() }
+  eq(o: ChartWidget) { return o.source === this.source }
+  toDOM(view: EditorView) {
+    const box = document.createElement('div')
+    box.className = 'cm-chart'
+    this.root = createRoot(box)
+    const write = () => {
+      // The end of its first line: the next are its text.
+      const at = view.state.doc.lineAt(view.posAtDOM(box)).to
+      view.focus()
+      view.dispatch({ selection: { anchor: at }, effects: focused.of(true) })
+    }
+    this.root.render(<Chart source={this.source} onWrite={view.state.readOnly ? undefined : write} />)
+    // It is measured again once it is drawn: until then it is as high as its text.
+    const seen = new ResizeObserver(() => view.requestMeasure())
+    seen.observe(box)
+    return box
+  }
+  ignoreEvent() { return true }
+  destroy() { const r = this.root; this.root = null; queueMicrotask(() => r?.unmount()) }
+}
+
+/** The note's charts, each drawn in place of its text while the cursor is elsewhere. Kept apart from the rest of the
+    preview: what stands for whole lines is the editor's state, not its view's. */
+const charts = StateField.define<{ drawn: DecorationSet; focus: boolean }>({
+  create: (state) => ({ drawn: chartsIn(state, false), focus: false }),
+  update(was, tr) {
+    const told = tr.effects.find((e) => e.is(focused))
+    const focus = told ? (told.value as boolean) : was.focus
+    if (!tr.docChanged && !tr.selection && focus === was.focus && syntaxTree(tr.startState) === syntaxTree(tr.state)) return was
+    return { drawn: chartsIn(tr.state, focus), focus }
+  },
+  provide: (f) => EditorView.decorations.from(f, (v) => v.drawn),
+})
+
+function chartsIn(state: EditorState, focus: boolean): DecorationSet {
+  const out: Range<Decoration>[] = []
+  const { doc, selection } = state
+  syntaxTree(state).iterate({
+    enter: (node) => {
+      if (node.name !== 'FencedCode') return
+      const first = doc.lineAt(node.from), last = doc.lineAt(node.to)
+      if (!/^\s*(`{3,}|~{3,})\s*mermaid\s*$/i.test(first.text) || last.number - first.number < 2) return false
+      if (focus && selection.ranges.some((r) => r.from <= last.to && r.to >= first.from)) return false
+      const source = doc.sliceString(first.to + 1, last.from - 1)
+      if (source.trim()) out.push(Decoration.replace({ widget: new ChartWidget(source), block: true }).range(first.from, last.to))
+      return false
+    },
+  })
+  return Decoration.set(out, true)
 }
 
 /** Obsidian's links in an embedded note, as the words they show: the renderer does not read them. */
@@ -419,7 +478,7 @@ export default function NoteEditor({ text, readOnly, source, hooks, onChange, on
           search({ top: true }),
           markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [wikiLinks, hashTags] }),
           syntaxHighlighting(codeHighlighter),
-          source ? [] : livePreview(hooks),
+          source ? [] : [livePreview(hooks), charts, EditorView.focusChangeEffect.of((_, focus) => focused.of(focus))],
           autocompletion({ override: [linkCompletions(hooks)], icons: false }),
           closeBrackets(),
           look,

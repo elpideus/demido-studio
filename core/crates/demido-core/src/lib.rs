@@ -33,6 +33,7 @@ pub mod bots;
 pub mod browser;
 pub mod certificates;
 pub mod characters;
+pub mod charts;
 pub mod chat;
 pub mod checkpoint;
 pub mod db;

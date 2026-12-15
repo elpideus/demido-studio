@@ -103,7 +103,7 @@ export function AskBeside({ about, title, suggestions, onClose }: { about: About
           return (
             <div key={m.id} className="app-ask__line" data-who="demido">
               <Glyph name="model-loaded" busy={m.state === 'answering'} tone="live" />
-              {text ? <div className="app-ask__answer"><Prose text={text} /></div> : <p className="d-text-tertiary">{m.state === 'answering' ? 'Reading…' : m.state === 'failed' ? 'It could not answer.' : ''}</p>}
+              {text ? <div className="app-ask__answer"><Prose text={text} writing={m.state === 'answering'} /></div> : <p className="d-text-tertiary">{m.state === 'answering' ? 'Reading…' : m.state === 'failed' ? 'It could not answer.' : ''}</p>}
             </div>
           )
         })}

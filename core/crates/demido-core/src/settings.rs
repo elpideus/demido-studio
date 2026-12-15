@@ -318,6 +318,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "tools.charts",
+            "Show models how to write a chart",
+            "When you ask for a chart or a diagram, the model is shown a few lines of that kind of chart after your words, so that what it writes can be drawn.",
+            Some(
+                "Default on. Charts are written in Mermaid and drawn by Demido. Small models do not write Mermaid by themselves, and get its form wrong: with an example of the kind you asked for, four small models wrote 100 charts of 112 that could be drawn, against 81 told only to use Mermaid. The example is about something else (dogs, rain), is sent only with such a request, and is not shown in your message. Charts are drawn whether this is on or off.",
+            ),
+            Kind::Switch,
+            json!(true),
+            true,
+        ),
+        def(
             "tools.folderNotes",
             "Show a folder's own notes to the model",
             "A session's folder that has an AGENTS.md (or a CLAUDE.md) at its top: the model is shown it when it decides which tool to use.",

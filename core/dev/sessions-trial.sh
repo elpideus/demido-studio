@@ -48,11 +48,24 @@ def add(at, turns, model="Qwen3-4B-Q4_K_M"):
 for i, talk in enumerate(TALKS):
     extra = [("And if I have only half an hour?", "Then " + "take the shortest of the steps above. " * 25 + "The boiler waits."), ("Thanks", "Good luck.")] if i == 2 else []
     add(now - int(hour * (1 + i * i * 0.9)), [talk] + extra)
+# A conversation with charts of every kind in it (DECISIONS L34): as small models write them, some wrong, one hostile.
+CHARTS = [
+ ("Draw a flowchart of making tea", "A few steps.\n\n```mermaid\nflowchart TD\n    A[\"Boil 250 ml of water\"] --> B{\"Milk?\"}\n    B -->|Yes| C[Warm 50 ml of milk (not boiling)]\n    B -->|No| D[\"Pour over the leaves\"]\n    C --> D\n    D --> E((Drink))\n    style E fill:#f9f,stroke:#333\n```\n\nSteep for 3 minutes."),
+ ("A pie of my spending", "```mermaid\npie title Spending in March\n    Rent 900\n    Food 400\n    Transport 150\n    Fun 120\n    Phone 35\n```"),
+ ("A plan for repainting", "```mermaid\ngantt\n    title Repainting a room\n    dateFormat YYYY-MM-DD\n    buy paint : 2027-03-01, 1d\n    cover furniture : after buy paint, 1d\n    paint : crit, after cover furniture, 2d\n    dry : after paint, 1d\n```"),
+ ("A mind map about Italian, and the order's states", "```mermaid\nmindmap\n  root((Italian))\n    Words\n      Food\n      Family\n    Grammar\n      Verbs\n      Articles\n    Listening\n```\n\nAnd:\n\n```mermaid\nstateDiagram-v2\n    [*] --> Placed\n    Placed --> Paid : card\n    Paid --> Shipped\n    Shipped --> Delivered\n    Placed --> Cancelled\n    Delivered --> [*]\n```"),
+ ("My runs as bars, and a timeline", "```mermaid\nxychart-beta\n    title \"Runs\"\n    x-axis [\"Mon\", \"Wed\", \"Fri\", \"Sun\"]\n    y-axis \"km\"\n    bar [5, 8, 3, 12]\n```\n\n```mermaid\ntimeline\n    title Moon landings\n    1969 : Apollo 11 : Apollo 12\n    1971 : Apollo 14 : Apollo 15\n    1972 : Apollo 16 : Apollo 17\n```"),
+ ("Ordering a pizza, and a library", "```mermaid\nsequenceDiagram\n    participant C as Customer\n    participant P as Pizzeria\n    C->>P: One margherita, please\n    P-->>C: Twenty minutes\n    loop every evening\n        P->>P: Bake\n    end\n```\n\n```mermaid\nclassDiagram\n    class Book {\n        +String title\n        +List<Author> authors\n    }\n    Author \"1\" * \"many\" Book\n```"),
+ ("One that is wrong and one that means harm", "```mermaid\nbar chart\n  data [5, 8]\n```\n\n```mermaid\nflowchart LR\n    A[\"<img src=x onerror=alert(1)>\"] --> B[\"<script>alert(2)</script>ok\"]\n    click B href \"https://example.com/?d=secret\"\n    C@{ img: \"https://example.com/p.png\", label: \"hi\" }\n    B --> C\n```"),
+]
+add(now - 60_000, CHARTS)
 words = "the of a to in is for it with on as at by from step file boiler water time model answer table value garden letter".split(); random.seed(1)
 text = lambda: " ".join(random.choice(words) for _ in range(250))
 for k in range(many // 40): add(now - hour * 24 * (400 + k), [(text(), text()) for _ in range(20)])
 db.commit()
 PY
+mkdir -p "$SCRATCH/vault"
+printf '# Tea\n\nBefore the chart.\n\n```mermaid\nflowchart LR\n    A[Boil] --> B[Pour] --> C[Drink]\n```\n\nAfter the chart.\n' > "$SCRATCH/vault/Tea.md"
 "$D" serve --listen 127.0.0.1:7398 --ui-dir "$REPO/apps/web/dist" > "$SCRATCH/server.log" 2>&1 &
 SERVER=$!
 # The links are removed, never what they lead to.

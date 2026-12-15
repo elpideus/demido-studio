@@ -395,6 +395,15 @@
   .app-dialog--wide {
     width: min(40rem, calc(100vw - 2 * var(--d-space-16)));
   }
+  /* As large as the window lets it be: a chart looked at closely. */
+  .app-dialog--full {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    width: calc(100vw - 2 * var(--d-space-16));
+    max-width: none;
+    height: calc(100dvh - 2 * var(--d-space-16));
+    max-height: none;
+  }
   .app-dialog[data-starting-style],
   .app-dialog[data-ending-style] {
     opacity: 0;
@@ -459,6 +468,8 @@
   }
   .chat__blocks {
     display: grid;
+    /* Never wider than the conversation, whatever is in it: what is wider is scrolled in its own box. */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--d-space-12);
   }
   .chat__blocks > .d-step + .d-step {
@@ -3995,6 +4006,100 @@
   .chat__blocks[data-found] {
     border-radius: var(--d-radius-md);
     background: var(--d-color-accent-tint);
+  }
+  /* A chart an answer, a note or a file holds, drawn (ui/chart.tsx). */
+  .chart {
+    margin: 0;
+    border-radius: var(--d-radius-md);
+    background: var(--d-color-bg-surface);
+    box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline);
+    overflow: hidden;
+  }
+  .d-prose > .chart:not(:first-child),
+  .d-prose > .chart__failed:not(:first-child) {
+    margin-block-start: var(--d-space-16);
+  }
+  .d-prose > .chart:not(:last-child),
+  .d-prose > .chart__failed:not(:last-child) {
+    margin-block-end: var(--d-space-16);
+  }
+  .chart > figcaption {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-8);
+    min-height: var(--d-size-control-lg);
+    padding: 0 var(--d-space-6) 0 var(--d-space-12);
+    border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+  }
+  .chart > figcaption > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chart > .d-code {
+    margin: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .chart__view {
+    display: flex;
+    padding: var(--d-space-16);
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .chart__view > img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: auto;
+  }
+  .chart__why {
+    margin: 0;
+    padding: var(--d-space-8) var(--d-space-12);
+    color: var(--d-color-text-secondary);
+    font-size: var(--d-type-caption-size);
+  }
+  .chart__failed {
+    display: grid;
+  }
+  .chart__large {
+    display: grid;
+    margin-block-start: var(--d-space-12);
+    border-radius: var(--d-radius-md);
+    background: var(--d-color-bg-surface);
+    box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline);
+    overflow: auto;
+    cursor: grab;
+    touch-action: pan-x pan-y;
+    user-select: none;
+  }
+  .chart__large:active {
+    cursor: grabbing;
+  }
+  .chart__large > img {
+    max-width: none;
+    margin: auto;
+  }
+  .chart__zoom {
+    position: absolute;
+    inset-block-end: var(--d-space-24);
+    inset-inline-start: var(--d-space-24);
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-4);
+  }
+  .chart__percent {
+    min-width: 3rem;
+    color: var(--d-color-text-secondary);
+    font-size: var(--d-type-caption-size);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+  .cm-chart {
+    padding: var(--d-space-8) var(--d-space-24);
   }
   /* The permission shield. "Never asks" is the one level that carries a colour. */
   .sess__shield {

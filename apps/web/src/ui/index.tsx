@@ -186,13 +186,13 @@ export function selectedWithin(el: Element | null): string {
 }
 
 // ───────────── dialog ─────────────
-export function Dialog({ open, onOpenChange, title, text, children, actions, wide }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; text?: ReactNode; children?: ReactNode; actions?: ReactNode; wide?: boolean }) {
+export function Dialog({ open, onOpenChange, title, text, children, actions, wide, full }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; text?: ReactNode; children?: ReactNode; actions?: ReactNode; wide?: boolean; full?: boolean }) {
   const layer = useLayer()
   return (
     <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
       <BaseDialog.Portal container={layer}>
         <BaseDialog.Backdrop className="app-scrim" />
-        <BaseDialog.Popup className={cx('d-dialog app-dialog', wide && 'app-dialog--wide')}>
+        <BaseDialog.Popup className={cx('d-dialog app-dialog', wide && 'app-dialog--wide', full && 'app-dialog--full')}>
           <BaseDialog.Title className="d-dialog__title">{title}</BaseDialog.Title>
           {text && <BaseDialog.Description className="d-dialog__text">{text}</BaseDialog.Description>}
           {children}

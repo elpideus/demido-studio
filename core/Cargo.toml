@@ -142,6 +142,10 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+# Mermaid charts drawn in Rust, as Mermaid 12.4.1 draws them, with no script (charts.rs, DECISIONS L34, research note
+# 62): merman 0.12.4, MIT OR Apache-2.0, read from crates.io on 2026-12-14. Without its `layout-elk`, which is
+# EPL-2.0 and cannot be joined with GPL-3.0. `ascii`: the same charts in a terminal.
+merman = { version = "0.12.4", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre", "ascii"] }
 # Line diffs of what a change changed. Read from crates.io on 2026-11-21: 3.2.1, Apache-2.0.
 similar = "3"
 # TypeScript and JSX into JavaScript, for a change to Demido's window made while it runs (DECISIONS I21): oxc (MIT).
@@ -168,6 +172,46 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 [profile.release]
 lto = "thin"
 strip = true
+
+# The charts' drawing code, built small: 28 MB in the program in place of 36, and still 2.6 ms for a chart.
+[profile.release.package.merman]
+opt-level = "s"
+[profile.release.package.merman-ascii]
+opt-level = "s"
+[profile.release.package.merman-ascii-core]
+opt-level = "s"
+[profile.release.package.merman-ascii-graph]
+opt-level = "s"
+[profile.release.package.merman-ascii-sequence]
+opt-level = "s"
+[profile.release.package.merman-ascii-structured]
+opt-level = "s"
+[profile.release.package.merman-core]
+opt-level = "s"
+[profile.release.package.merman-core-flow]
+opt-level = "s"
+[profile.release.package.merman-core-graph]
+opt-level = "s"
+[profile.release.package.merman-core-preprocess]
+opt-level = "s"
+[profile.release.package.merman-core-sequence]
+opt-level = "s"
+[profile.release.package.merman-core-structured]
+opt-level = "s"
+[profile.release.package.merman-render]
+opt-level = "s"
+[profile.release.package.merman-render-charts]
+opt-level = "s"
+[profile.release.package.merman-render-core]
+opt-level = "s"
+[profile.release.package.merman-render-flow]
+opt-level = "s"
+[profile.release.package.merman-render-graph]
+opt-level = "s"
+[profile.release.package.merman-render-sequence]
+opt-level = "s"
+[profile.release.package.merman-render-structured]
+opt-level = "s"
 
 # Argon2 in a development build: unoptimised it takes seconds where it takes a fraction of one, for the vault's
 # passphrase (DECISIONS U41) and the sign-in password (F25).

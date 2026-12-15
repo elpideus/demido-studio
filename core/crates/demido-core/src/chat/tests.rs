@@ -14,6 +14,7 @@ mod ask;
 mod between;
 mod bots;
 mod characters;
+mod charts;
 mod folders_and_permissions;
 mod mail;
 mod markets;

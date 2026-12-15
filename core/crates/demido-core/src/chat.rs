@@ -50,6 +50,7 @@ use crate::{Error, Result};
 mod agents;
 mod apps;
 mod ask;
+mod charts;
 mod look;
 pub mod made;
 mod mail;
@@ -1683,6 +1684,7 @@ impl Chat {
     /// A person's message as the session's model is given it: with its pictures where the model reads them;
     /// where it is known not to (the session's model was changed since), a word that one was there.
     fn as_seen(&self, session: &Session, text: String, m: &Message) -> Value {
+        let text = if m.role == "user" { self.with_chart_form(session, text, &m.content) } else { text };
         if m.pictures.is_empty() {
             return json!(text);
         }
@@ -1851,6 +1853,15 @@ impl Chat {
                     // Held back while it was written; told now, whole.
                     waiting.0 = answer.content.clone();
                 }
+                // A chart that cannot be drawn is written again by the model, once (L36).
+                if !answer.stopped
+                    && ends_at.is_none()
+                    && !answer.not_an_answer
+                    && let Some(again) = self.charts_again(&session, &answer.content, &running.stop).await
+                {
+                    answer.content = again;
+                    answer.chart_again = true;
+                }
                 if let Some(end) = ends_at {
                     // Kept up to the first of the repeats. The rest said nothing new.
                     answer.content.truncate(end.min(answer.content.len()));
@@ -1900,6 +1911,8 @@ impl Chat {
                     Some("The model began to repeat itself, so Demido stopped it here.")
                 } else if answer.not_an_answer {
                     Some("The model wrote a request for a tool where its answer should be. Nothing more was run. Ask again, or try another model.")
+                } else if answer.chart_again {
+                    Some("A chart in this answer could not be drawn as it was first written, so the model wrote it again.")
                 } else {
                     None
                 };

@@ -166,7 +166,7 @@ impl Sealed {
 
 /// What a systemd credential holds: the key, in base64, as text.
 pub(super) fn credential_text(key: &Key) -> Zeroizing<String> {
-    Zeroizing::new(b64().encode(key.as_ref()))
+    Zeroizing::new(b64().encode(key.as_slice()))
 }
 
 pub(super) fn key_of_credential(text: &str) -> Option<Key> {

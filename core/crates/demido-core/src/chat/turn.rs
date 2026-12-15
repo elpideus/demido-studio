@@ -1733,8 +1733,11 @@ impl Chat {
         let always = self.settings.value::<String>("tools.plan").is_ok_and(|v| v == "always");
         let mut planned = if plan_first || always { self.split(session, &before, &request, if plan_first { 2 } else { 1 }, stop).await? } else { None };
         if planned.is_none() {
-            planned =
-                self.use_tools(session, answer_id, &before, &request, &Words::request_in(&request, self.wording_of(&session.model)), &self.offer(session, true), &mut steps, stop, &shown).await?;
+            let offered = self.tools_for_chart(session, &request, self.offer(session, true));
+            if offered.is_empty() {
+                return Ok(());
+            }
+            planned = self.use_tools(session, answer_id, &before, &request, &Words::request_in(&request, self.wording_of(&session.model)), &offered, &mut steps, stop, &shown).await?;
         }
         let Some(mut titles) = planned else { return Ok(()) };
         let mut chosen: Vec<Option<String>> = Vec::new();

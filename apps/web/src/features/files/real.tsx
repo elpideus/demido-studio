@@ -13,6 +13,7 @@ import { compareText, CoreProblem, deleteFile, draftKey, fileUrl, listDeleted, l
 import { Button, ContextMenu, Dialog, Glyph, Icon, Segmented, Signal, Tip, type MenuEntry } from '@/ui'
 import { toast } from '@/data/store'
 import { Prose } from '@/ui/prose'
+import { Chart } from '@/ui/chart'
 import { PdfPages } from './pdf'
 
 /** The editor, loaded the first time a text file is opened. */
@@ -30,6 +31,8 @@ export const ICON: Record<ShownAs, LucideIcon> = { markdown: FileText, html: Fil
 
 /** Text that reads as prose, whose long lines are wrapped. Code is not. */
 const PROSE = /\.(txt|text|log)$/i
+/** A chart by itself, in Mermaid. */
+export const CHART = /\.(mmd|mermaid)$/i
 
 /** A name asked for in a dialog: for a new file, or a new name. `done` gives the core's words when it says no. */
 export function NameIt({ title, text, initial, action, done, onClose }: { title: string; text: string; initial: string; action: string; done: (name: string) => Promise<string | null>; onClose: () => void }) {
@@ -315,7 +318,8 @@ function TextFile({ session, entry, onRenamed, onDeleted, bare }: { session: str
   // Written since it was edited here, before the edit was saved.
   const stale = Boolean(draft && opened?.version && draft.version !== opened.version)
   const shown = draft?.text ?? opened?.text ?? ''
-  const previewable = kind === 'markdown' || kind === 'html'
+  const chart = CHART.test(entry.name)
+  const previewable = kind === 'markdown' || kind === 'html' || chart
   const panes = previewable ? view : 'source'
   const bytes = useMemo(() => (opened && !partial ? new TextEncoder().encode(opened.text).length : entry.size), [opened, partial, entry.size])
   const modified = opened?.modified ?? entry.modified
@@ -355,8 +359,8 @@ function TextFile({ session, entry, onRenamed, onDeleted, bare }: { session: str
   const preview = useMemo(() => {
     if (opened === null) return null
     // A page in a frame that runs nothing and reaches nothing: no scripts, no forms, no address of its own.
-    return kind === 'markdown' ? <Prose text={shown} /> : <iframe className="files__frame" title={`${entry.name}, as a page`} sandbox="" srcDoc={shown} />
-  }, [kind, shown, opened, entry.name])
+    return chart ? <Chart source={shown} /> : kind === 'markdown' ? <Prose text={shown} /> : <iframe className="files__frame" title={`${entry.name}, as a page`} sandbox="" srcDoc={shown} />
+  }, [kind, chart, shown, opened, entry.name])
 
   const conflict = Boolean(refused?.changed || stale)
   return (
@@ -368,7 +372,7 @@ function TextFile({ session, entry, onRenamed, onDeleted, bare }: { session: str
           {partial ? ` · the first ${size(MOST_TEXT)} are shown, so it is not edited here` : ''}
         </span>
         <span className="app-spacer" />
-        {previewable && <Segmented small label="View" value={view} onChange={setView} options={[{ value: 'preview', label: kind === 'html' ? 'As a page' : 'As it reads' }, { value: 'split', label: 'Side by side' }, { value: 'source', label: 'Source' }]} />}
+        {previewable && <Segmented small label="View" value={view} onChange={setView} options={[{ value: 'preview', label: kind === 'html' ? 'As a page' : chart ? 'Drawn' : 'As it reads' }, { value: 'split', label: 'Side by side' }, { value: 'source', label: 'Source' }]} />}
         <Rename session={session} entry={entry} onRenamed={onRenamed} />
         <Delete session={session} entry={entry} onDeleted={onDeleted} />
         {editable && (

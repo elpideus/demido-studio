@@ -9,6 +9,8 @@ import { keepAsFile, listArtifacts, putIntoFolder, readArtifact, readVersion, ve
 import { CoreProblem, useFolderTicks, type FolderEntry } from '@/data/session-files'
 import { Button, Dialog, Glyph, Icon, Segmented, Select, Signal, ContextMenu } from '@/ui'
 import { Prose } from '@/ui/prose'
+import { Chart } from '@/ui/chart'
+import { CHART } from './real'
 
 const Code = lazy(() => import('./code'))
 
@@ -160,7 +162,8 @@ export function ArtifactView({ session, id, n: asked, folder, onPut }: { session
   if (error) return <section className="chat" aria-label="Artifact"><div className="files__preview"><Signal level="caution">{error}</Signal></div></section>
   if (!facts || !version || version.n !== shown) return <section className="chat" aria-label="Artifact"><p className="app-empty"><Glyph name="task-running" busy /> Reading…</p></section>
   const a = facts.artifact
-  const previewable = a.shown_as !== 'text'
+  const chart = CHART.test(a.name)
+  const previewable = a.shown_as !== 'text' || chart
   const panes = previewable ? view : 'source'
   const made = facts.versions.find((v) => v.n === version.n)
   const text = editing?.text ?? version.text
@@ -190,7 +193,7 @@ export function ArtifactView({ session, id, n: asked, folder, onPut }: { session
           <Select label="Version" value={String(version.n)} onChange={(v) => setN(Number(v) === last ? null : Number(v))}
             options={[...facts.versions].reverse().map((v) => ({ value: String(v.n), label: v.n === last ? `Version ${v.n}, the latest` : `Version ${v.n}` }))} />
         )}
-        {previewable && <Segmented small label="View" value={view} onChange={setView} options={[{ value: 'preview', label: a.shown_as === 'html' ? 'As a page' : a.shown_as === 'svg' ? 'As a picture' : 'As it reads' }, { value: 'split', label: 'Side by side' }, { value: 'source', label: 'Source' }]} />}
+        {previewable && <Segmented small label="View" value={view} onChange={setView} options={[{ value: 'preview', label: chart ? 'Drawn' : a.shown_as === 'html' ? 'As a page' : a.shown_as === 'svg' ? 'As a picture' : 'As it reads' }, { value: 'split', label: 'Side by side' }, { value: 'source', label: 'Source' }]} />}
         {editing ? <>
           <Button size="sm" variant="ghost" onClick={() => { setEditing(null); setRefused(null) }}>Cancel</Button>
           <Button size="sm" variant="primary" disabled={saving || editing.text === version.text} onClick={() => void save()} title="Save as a new version (Ctrl+S, or ⌘S on a Mac). The one you edited stays.">Save as a new version</Button>
@@ -208,7 +211,7 @@ export function ArtifactView({ session, id, n: asked, folder, onPut }: { session
         </Suspense>
         {previewable && (
           <div className="files__preview">
-            {a.shown_as === 'markdown' ? <Prose text={text}/>
+            {chart ? <Chart source={text} /> : a.shown_as === 'markdown' ? <Prose text={text}/>
               : a.shown_as === 'svg' ? <Drawing text={text} name={a.name} />
               : <RunningPage text={text} title={`${a.name}, as a page`} />}
           </div>
