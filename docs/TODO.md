@@ -161,4 +161,4 @@ search first.
 - [ ] Adding abilities to a model that lacks them, such as sight (4.8). *(2026-12-15: researched and measured, research note 64; a proposal waits for the owner, DECISIONS L37: a vision part lent where one was made for the model, else a description by a model that sees. Nothing built.)*
 - [ ] Voices: a browser of voices, and cloning one's own with consent (4.22). The owner chose donated voices only for the first build (V7): ask before building.
 - [ ] Dictation tidied of "ehm", repeated words and self-corrections (4.22): it writes what was said word for word (V11).
-- [ ] The README says "Nothing runs models yet", and that there is no desktop window and no installer: to be rewritten before the first release.
+- [x] The README says "Nothing runs models yet", and that there is no desktop window and no installer: to be rewritten before the first release. *(Rewritten 2026-12-15: what is built, how to run it from the source, the checks, the releases; `core/README.md` and `apps/web/README.md` no longer say nothing runs.)*

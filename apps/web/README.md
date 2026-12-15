@@ -1,7 +1,8 @@
 # Demido Studio web UI
 
 One web app for three places: the desktop shell, a browser talking to a Demido server, and the stand-alone
-interactive preview with fake data. Right now it is the preview only: no core exists yet.
+interactive preview with fake data. Served by the core it is the real window; run alone (`pnpm app:dev`) it is the
+preview, where each screen's `index.tsx` stands in for its `real.tsx`.
 
 ```bash
 pnpm install

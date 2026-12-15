@@ -3,7 +3,9 @@
 Everything that is not a window: storage, settings, the log of what happened, reading the computer's
 hardware, and the one API every client talks to. Written in Rust.
 
-**Status: the first slice.** It runs, it is tested, and it does little yet. No model runs through it.
+**Status: pre-alpha.** Models run through it, on this computer and elsewhere; most of what the window shows is real.
+The table below is the core of the command line; `demido --help` lists every command, and `demido <command> --help` says
+what each takes.
 
 ## Run it
 

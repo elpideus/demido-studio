@@ -2,63 +2,89 @@
 
 A local-first, open-source AI harness that makes small models behave.
 
-**Status: pre-alpha.** Nothing runs models yet. The repository holds the brief, the brand kit, the research,
-an interactive preview of the app on fake data, and the first slice of the real core.
+Demido runs language models on your own computer and gives them what small models need to be useful: a short
+question first (does this need a tool, and which) before any tool is used, plans walked one task at a time, what they
+write checked and mended (a tool request, a chart), and rules in code where a small model would guess. It also works
+with models elsewhere (Anthropic, Gemini, OpenRouter, Claude Code, OpenCode), with your own keys and a limit you set.
 
-## What is here
+**Status: pre-alpha.** Most of it is built and runs, and much of it has been tried with real models on one Linux
+computer (an RTX 3060 with Qwen3 0.6B, 1.7B and 4B and Granite 3.3 2B). No release has been published yet. Where
+something was not tried with the real service (a real mailbox, a real provider key, a phone), `docs/DECISIONS.md`
+says so on its line, and `docs/TODO.md` lists what is left.
 
-| Path | What |
-|---|---|
-| `docs/BRIEF.md` | What Demido Studio is meant to be. |
-| `docs/PLAN.md` | The order of work and where it stands. |
-| `docs/DECISIONS.md` | Every decision, its reason and its status. |
-| `docs/IDEAS.md` | Ideas and pushback, logged as they come up. |
-| `docs/LATER.md` | Plans the owner has set aside to try later, written out far enough to pick up cold. |
-| `docs/research/` | Research reports behind the technical direction. |
-| `brand/` | The brand kit: logo, tokens, fonts, reference components, voice. |
-| `apps/web/` | The web UI. Today: the interactive preview with fake data. |
-| `core/` | The core, in Rust: server, command line, settings, event log, hardware detection. See `core/README.md`. |
-| `scripts/` | Putting a release archive together; checking every dependency's licence. |
-| `.github/workflows/` | The checks on every change, and the release builds. |
+## What it does
 
-## Try the interactive preview
+**Models on this computer.** Demido installs the model runtime (llama.cpp's server, the build that suits your
+graphics card), finds models on Hugging Face, recommends the quantization that fits, downloads it checked, and loads
+and unloads models as work needs them. A model of experts larger than the card runs with its experts kept in the
+computer's memory. Each model is tried on its use of tools after it is downloaded, and models are recommended by what Demido
+measured here.
+
+**Sessions.** Conversations kept by the core, the same in the window and on the command line. A model can read the
+clock, calculate, split work into tasks you see ticked off, show a plan for your yes, do copying work on a fresh
+context (and hand it to a faster model when a trial says it does as well), write charts (Mermaid, drawn by the core as pictures that run nothing), and read pictures
+when it can see. Long conversations are made shorter without losing anything. Sessions are found by title, tag and
+group, and named and tagged by a model.
+
+**Reaching outside, with permission.** Give a session a folder and its model reads and changes files there and runs
+programs there, and nowhere else: on Linux inside a sandbox (bubblewrap), and everything it changed can be undone.
+It can search the internet and read pages (several sources, tried in turn, with or without a key), and drive a
+browser of its own. Each session has a level that says what it may do without asking; text from outside is given to
+the model as data, not as instructions.
+
+**Models elsewhere.** Anthropic, Gemini and OpenRouter keys kept in your system's keyring; what each answer costs is
+counted, with limits for the month, per provider and per answer. Claude Code and OpenCode run inside Demido, in
+copies it downloads for itself (never ones installed on the system), signed in with your own account; what they do
+is shown and their questions are put to you.
+
+**Around it.** Voice mode, reading answers aloud and dictation, all on this computer. Email (IMAP, POP3 and SMTP,
+Gmail by app password). WhatsApp, Telegram and Discord with your own account or a bot, with a model beside the chat
+that drafts and improves what you write. Markets: live prices, Demido's own chart and indicators, a Pine-compatible engine
+with strategies and backtesting on downloaded history, alerts and layouts. Files and an Obsidian-compatible vault
+with its graph. Schedules and monitors that run with nobody there. Characters. Tools other people write (WebAssembly
+packages checked against their publisher's signature, MCP servers, skills).
+
+**The window.** A desktop of windows you can drag, pin and resize, with themes that can move things, wallpapers, apps
+a model makes for you, and changes to Demido's own window made by a model when you ask, each with Undo. It is a web
+app served by the core, so it works in a browser, from another device when you let it, and in the desktop app.
+
+## Run it from the source
+
+You need Rust (the version in `rust-toolchain.toml`; rustup installs it), Node.js (the version in `.node-version`)
+and pnpm.
 
 ```bash
 pnpm install
 ```
 
 ```bash
-pnpm app:dev
-```
-
-Then open <http://127.0.0.1:5173>. Every screen is clickable. Answers are scripted; no model runs.
-
-## Run the core
-
-```bash
 pnpm core:serve
 ```
 
-Then, in another terminal:
+That builds the window and starts the server on <http://127.0.0.1:7341>. Then, in another terminal:
 
 ```bash
 cargo run --manifest-path core/Cargo.toml -- open
 ```
 
-The same UI opens, served by the real core. Five screens are real then (Sessions, Models, Providers, Setup
-and part of Settings); every other screen is still the scripted preview and says so. In a session the model can read
-the clock, calculate, and do work as a list of tasks. Give the session a folder and it can read and change
-the files in it and run programs there, and nowhere else, asking first where the session's level says so.
-On Linux the programs run shut in a sandbox; everything a model changed can be undone. It can also
-search the internet without an account (it tries Exa, DuckDuckGo, and Wikipedia with Mwmbl in turn) and
-read a page from its address: it only
-reads there, and it asks before opening an address it wrote itself. To talk to a model, the core needs
-a model runtime (Setup installs it) and a GGUF model: Models › Discover finds and downloads one from
-Hugging Face, or `demido models download <owner/name>`. Or a model elsewhere, with your own key: Providers
-keeps an Anthropic, Gemini or OpenRouter key in your system's keyring (or `demido keys add anthropic`), you
-choose the models a session may use, and Demido counts what each answer costs and stops at the month's limit
-you set (`demido usage`). Or your own Claude Code or OpenCode, if they are installed: Demido runs them as
-they are, shows what they do, and asks you what they ask.
+The window opens in your browser, signed in. Setup installs the model runtime; Models › Discover finds and downloads
+a model. Everything is also on the command line (`demido --help`; see `core/README.md`), for example:
+
+```bash
+cargo run --manifest-path core/Cargo.toml -- ask "What is 18% of 2,340?"
+```
+
+The desktop app (`apps/desktop`, Tauri 2: a window and a tray, with the core inside) is built into installers by the
+release workflow; `core/dev/desktop-trial.sh` shows how to run a development build of it.
+
+## Try the preview
+
+```bash
+pnpm app:dev
+```
+
+Then open <http://127.0.0.1:5173>. This is the window on fake data, with no core: answers are scripted, and anything
+that does nothing there says so. It is how the design was agreed before the real work.
 
 ## See the brand kit
 
@@ -66,18 +92,58 @@ they are, shows what they do, and asks you what they ask.
 pnpm brand:serve
 ```
 
-Then open <http://127.0.0.1:4173/kit/>. Or open `brand/kit/index.html` straight from disk.
+Then open <http://127.0.0.1:4173/kit/>, or open `brand/kit/index.html` straight from disk. Rebuild after editing
+tokens, components or sections with `node brand/build.mjs`.
 
-Rebuild after editing tokens, components or sections:
+## What is here
+
+| Path | What |
+|---|---|
+| `docs/BRIEF.md` | What Demido Studio is meant to be. |
+| `docs/DECISIONS.md` | Every decision, its reason and its status, including what is not built or not tried. |
+| `docs/TODO.md` | The work list and the owner's standing rules for it. |
+| `docs/PLAN.md` | The order of work. |
+| `docs/IDEAS.md` | Ideas and pushback, logged as they come up. |
+| `docs/LATER.md` | Plans set aside to try later, written out far enough to pick up cold. |
+| `docs/research/` | The research and measurements behind the decisions. |
+| `core/` | The core, in Rust: the server and the command line. See `core/README.md`. |
+| `core/dev/` | Trials and recipes that run real models and scratch servers, to measure and try things. |
+| `apps/web/` | The window (React), served by the core; also the preview on fake data. |
+| `apps/desktop/` | The desktop app (Tauri 2). |
+| `brand/` | The brand kit: logo, tokens, fonts, reference components, voice. |
+| `tools/` | The interface tools are written to (`wit/`) and one tool of Demido's own, as a package. |
+| `scripts/` | Putting a release together; checking every dependency's licence. |
+| `.github/workflows/` | The checks on every change, and the release builds. |
+
+## Checks
+
+Every change is checked on Linux, Windows and macOS. The same checks here:
 
 ```bash
-node brand/build.mjs
+cargo fmt --manifest-path core/Cargo.toml --all --check
+```
+
+```bash
+cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
+```
+
+```bash
+cargo test --manifest-path core/Cargo.toml --workspace
+```
+
+```bash
+pnpm app:typecheck && pnpm app:build
+```
+
+```bash
+pnpm licences
 ```
 
 ## Releases
 
-Pushing a version tag, or publishing a release on GitHub, builds Demido Studio for Linux, Windows and macOS
-(x64 and arm64 each) and attaches the archives and their checksums to the release.
+Pushing a version tag, or publishing a release on GitHub, builds Demido Studio for Linux, Windows and macOS (x64 and
+arm64 each): an archive of the server, the command line and the window, and the desktop app's installers (.deb,
+.rpm and .AppImage, a setup .exe, a .dmg), with their checksums.
 
 ```bash
 git tag v0.1.0
@@ -87,12 +153,9 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The version comes from the tag. A tag with a hyphen (`v0.1.0-alpha.1`) becomes a pre-release.
-To try the whole build without publishing anything, start the "Release" workflow by hand on GitHub: it keeps
-the files with the run.
-
-What a release holds today: the core and the web UI, as one archive to unpack and start. There is no desktop
-window and no installer yet, and the builds are not signed. The note inside each archive says the same.
+The version comes from the tag; a tag with a hyphen (`v0.1.0-alpha.1`) becomes a pre-release. To try the whole build
+without publishing anything, start the "Release" workflow by hand on GitHub: it keeps the files with the run. The
+builds are not signed for Windows or macOS, and the key that signs updates is not made yet.
 
 ## Licence
 
