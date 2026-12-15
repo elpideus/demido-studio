@@ -158,7 +158,7 @@ search first.
 - [ ] Markets: history download and backtesting (4.30), with Pine's `strategy`; alerts, saved layouts and comparing symbols are drawn in the preview only. *(2026-12-15: the core built and tested, research note 63, DECISIONS M24 to M30: history kept and written as CSV, `strategy` backtested, `if` blocks, alerts checked by the core, layouts; 2026-12-15: the window's part built (strategy tester, markers, history dialog, alerts, layouts, comparing) and the desktop notice; models writing strategies measured once, before two fixes: measuring again is next.)*
 - [ ] A model starts a local web server and works with it (4.26). Nothing found in the code.
 - [ ] Tools: a list to browse and install from, and an audit by a model the person picks, before an install or an update (4.12, DECISIONS C13).
-- [ ] Adding abilities to a model that lacks them, such as sight (4.8): never researched (DECISIONS, section D).
+- [ ] Adding abilities to a model that lacks them, such as sight (4.8). *(2026-12-15: researched and measured, research note 64; a proposal waits for the owner, DECISIONS L37: a vision part lent where one was made for the model, else a description by a model that sees. Nothing built.)*
 - [ ] Voices: a browser of voices, and cloning one's own with consent (4.22). The owner chose donated voices only for the first build (V7): ask before building.
 - [ ] Dictation tidied of "ehm", repeated words and self-corrections (4.22): it writes what was said word for word (V11).
 - [ ] The README says "Nothing runs models yet", and that there is no desktop window and no installer: to be rewritten before the first release.
