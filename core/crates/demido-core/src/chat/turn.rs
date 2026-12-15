@@ -472,6 +472,10 @@ impl Chat {
                 // What another session said is text from outside: once it is there, a change asks (N4, S5).
                 "session" => so_far.read_the_internet = true,
                 "user" => {
+                    // What a model that sees wrote of a picture is text from outside: the picture may hold anyone's words (L37).
+                    if message.pictures.iter().any(|p| p.described.is_some()) {
+                        so_far.read_the_internet = true;
+                    }
                     so_far.by_the_person.extend(guard::addresses_in(&message.content, true));
                     so_far.person_wrote.push_str(&message.content.to_lowercase());
                     so_far.person_wrote.push('\n');

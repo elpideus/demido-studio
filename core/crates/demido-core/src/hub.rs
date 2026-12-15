@@ -301,6 +301,32 @@ pub struct Download {
     pub started_at: i64,
     /// The folder it goes into (K38), from its start to its end: Demido's own, or one of the person's.
     pub folder: String,
+    /// For a vision part lent to a model on this computer (L37): that model. The part is left in `.incoming` when it is
+    /// complete, and the model is given it from there.
+    #[serde(default)]
+    pub part_for: Option<String>,
+}
+
+/// Where a download's files go when they are complete.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    /// One file, under its own name.
+    File,
+    /// A model of several files: a folder named after it.
+    Folder,
+    /// A vision part for a model on this computer (L37): left where it was downloaded, for the model to be given it.
+    Part,
+}
+
+/// A vision part found for a model's base (L37): where it is and how large.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct FoundPart {
+    /// The repository it is in: the base's own, or a copy of the base made by quantizing it.
+    pub repo: String,
+    pub revision: String,
+    pub file: HubFile,
+    /// The model it was made for (`owner/name`).
+    pub base: String,
 }
 
 /// Where a downloaded model came from, kept beside the models.
@@ -802,6 +828,7 @@ impl Hub {
             problem: None,
             started_at: now_ms(),
             folder: self.download_folder().display().to_string(),
+            part_for: None,
         };
         self.downloads.lock().expect("not poisoned").push(download.clone());
         let stop = Arc::new(AtomicBool::new(false));
@@ -822,13 +849,108 @@ impl Hub {
             },
         );
         let page = detail.page.clone();
-        tokio::spawn(async move { hub.carry_out(&id, files, several, source, &stop, token.as_deref(), &page).await });
+        let place = if several { Place::Folder } else { Place::File };
+        tokio::spawn(async move { hub.carry_out(&id, files, place, source, &stop, token.as_deref(), &page).await });
         Ok(download)
+    }
+
+    /// Starts downloading a vision part for a model on this computer (L37): checked and resumable as a model's files
+    /// are, into `.incoming` of the folder the model is in, and left there for the model to be given it. Never with the
+    /// person's token: a gated base's part is not offered.
+    pub async fn start_part(self: &Arc<Self>, found: &FoundPart, model: &str, folder: &Path) -> Result<Download> {
+        if let Some(going) = self.downloads().into_iter().find(|d| d.part_for.as_deref() == Some(model) && matches!(d.state.as_str(), "waiting" | "downloading")) {
+            return Ok(going);
+        }
+        if let Some(room) = crate::system::free_bytes(folder)
+            && room < found.file.size + ROOM_TO_SPARE
+        {
+            return Err(Error::Invalid(format!("There is not room for it: it needs {:.1} GB, and the disk has {:.1} GB free.", (found.file.size + ROOM_TO_SPARE) as f64 / 1e9, room as f64 / 1e9)));
+        }
+        let download = Download {
+            id: uuid::Uuid::now_v7().to_string(),
+            repo: found.repo.clone(),
+            quant: "vision part".into(),
+            local_id: format!("{model}.vision"),
+            files: vec![base_name(&found.file.path).to_string()],
+            total: found.file.size,
+            done: 0,
+            state: "waiting".into(),
+            problem: None,
+            started_at: now_ms(),
+            folder: folder.display().to_string(),
+            part_for: Some(model.to_string()),
+        };
+        self.downloads.lock().expect("not poisoned").push(download.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stops.lock().expect("not poisoned").insert(download.id.clone(), stop.clone());
+        self.events.append("model.download.started", Some(model), json!({ "repo": found.repo, "quant": "vision part", "files": download.files, "total": download.total }))?;
+        let source = Source {
+            repo: found.repo.clone(),
+            revision: found.revision.clone(),
+            quant: "vision part".into(),
+            files: vec![found.file.clone()],
+            licence: None,
+            downloaded_at: 0,
+            base_model: Some(found.base.clone()),
+            maker_sampling: None,
+        };
+        let (hub, id, files, page) = (self.clone(), download.id.clone(), vec![found.file.clone()], format!("https://huggingface.co/{}", found.repo));
+        tokio::spawn(async move { hub.carry_out(&id, files, Place::Part, source, &stop, None, &page).await });
+        Ok(download)
+    }
+
+    /// Where a vision part's download left its file (L37).
+    pub fn part_file(download: &Download) -> PathBuf {
+        PathBuf::from(&download.folder).join(INCOMING).join(&download.local_id).join(&download.files[0])
+    }
+
+    /// The model a repository on Hugging Face was made from (L37): its card's `base_model`, else its tags
+    /// (`base_model:finetune:…`, `merge`, `adapter`, `quantized`). Asked once an hour at most (P).
+    pub async fn base_of(&self, repo: &str) -> Result<Option<String>> {
+        if !is_repo(repo) {
+            return Ok(None);
+        }
+        let address = format!("{}/api/models/{repo}?expand[]=cardData&expand[]=tags", self.base);
+        let (answer, _) = self.ask(&address, PAGE_IS_FRESH).await?;
+        let card = answer.pointer("/cardData/base_model").and_then(|b| b.as_str().map(str::to_string).or_else(|| b.as_array().and_then(|a| a.first()).and_then(Value::as_str).map(str::to_string)));
+        let tagged = answer.get("tags").and_then(Value::as_array).and_then(|tags| {
+            ["finetune", "merge", "adapter", "quantized"].iter().find_map(|kind| tags.iter().filter_map(Value::as_str).find_map(|t| t.strip_prefix(&format!("base_model:{kind}:")).map(str::to_string)))
+        });
+        Ok(card.or(tagged).filter(|b| is_repo(b) && !b.eq_ignore_ascii_case(repo)))
+    }
+
+    /// The vision part made for a model (L37): in its own repository, else in the copies of it made by quantizing it
+    /// (ggml-org's first, then the most downloaded; five asked at most). `None`: there is none. Each answer is kept an
+    /// hour (P).
+    pub async fn vision_part_for(&self, base: &str, machine: Machine) -> Result<Option<FoundPart>> {
+        if !is_repo(base) {
+            return Ok(None);
+        }
+        let mut candidates = vec![base.to_string()];
+        let address = format!("{}/api/models?filter=base_model:quantized:{}&filter=gguf&sort=downloads&direction=-1&limit=20", self.base, urlencoding(base).replace("%2F", "/"));
+        if let Ok((listed, _)) = self.ask(&address, PAGE_IS_FRESH).await {
+            let mut copies: Vec<String> = listed.as_array().into_iter().flatten().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string)).collect();
+            // ggml-org is llama.cpp's own: its copies are made with the runtime's own tools.
+            copies.sort_by_key(|id| !id.starts_with("ggml-org/"));
+            candidates.extend(copies);
+        }
+        for repo in candidates.into_iter().take(6) {
+            match self.detail(&repo, machine).await {
+                Ok(detail) if !detail.model.gated => {
+                    if let Some(file) = detail.vision_part {
+                        return Ok(Some(FoundPart { repo, revision: detail.revision, file, base: base.to_string() }));
+                    }
+                }
+                Ok(_) | Err(Error::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
     }
 
     /// Does a download: each file in turn, then the whole into its place.
     #[allow(clippy::too_many_arguments)]
-    async fn carry_out(&self, id: &str, files: Vec<HubFile>, several: bool, mut source: Source, stop: &AtomicBool, token: Option<&str>, page: &str) {
+    async fn carry_out(&self, id: &str, files: Vec<HubFile>, place: Place, mut source: Source, stop: &AtomicBool, token: Option<&str>, page: &str) {
         let Ok(_turn) = self.one_at_a_time.clone().acquire_owned().await else { return };
         let Some(download) = self.update(id, |d| d.state = "downloading".into()) else { return };
         let into = PathBuf::from(&download.folder);
@@ -877,8 +999,12 @@ impl Hub {
                 before += file.size;
                 self.update(id, |d| d.done = before);
             }
+            // A vision part is given to its model from where it is (L37).
+            if place == Place::Part {
+                return Ok(());
+            }
             // Complete and checked: into its place, where Demido and the runtime see it.
-            if several {
+            if place == Place::Folder {
                 tokio::fs::rename(&incoming, into.join(&download.local_id)).await?;
             } else {
                 tokio::fs::rename(incoming.join(&download.files[0]), into.join(&download.files[0])).await?;

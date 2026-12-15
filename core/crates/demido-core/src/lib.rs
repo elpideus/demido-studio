@@ -60,6 +60,7 @@ pub mod sandbox;
 pub mod schedules;
 pub mod sessions;
 pub mod settings;
+pub mod sight;
 pub mod signin;
 pub mod spawn;
 pub mod startup;
