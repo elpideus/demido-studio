@@ -69,7 +69,7 @@ interface PineError { line: number; col: number; message: string }
 interface PineRan { ran: Ran | null; error: PineError | null; times: number[] }
 interface BuiltIn { id: string; name: string; source: string }
 interface Script { id: string; name: string; source: string; updated_at: number }
-interface Written { session: string; source: string; tries: number; ran: Ran | null; error: string | null }
+interface Written { session: string; source: string; tries: number; ran: Ran | null; error: string | null; mended: string[] }
 /** A symbol's last price, and how far it moved since the day before. */
 interface Quote { last: number; change: number }
 /** A script on the chart: a built-in, a kept one, or the one in the editor. */
@@ -274,6 +274,7 @@ function PinePanel({ symbol, interval, whole, stamp, source, onSource, runAsk, h
         </label>
         <Button size="sm" disabled={writing || !request.trim()} onClick={() => void write()}><Icon icon={writing ? RefreshCw : Sparkles} size="sm" />{writing ? 'Writing…' : 'Write with Demido'}</Button>
         {written && <Button size="sm" variant="ghost" onClick={() => navigate(`/sessions/${encodeURIComponent(written.session)}`)}>{written.tries} {written.tries === 1 ? 'try' : 'tries'}, in its session</Button>}
+        {written && written.mended.length > 0 && <p className="d-type-caption d-text-secondary">Mended by Demido so that it runs: {written.mended.join('; ')}.</p>}
         <Brief className="d-type-caption d-text-tertiary" text={"Demido's engine reads a part of the language (research notes 33 and 63), indicators and strategies with if blocks, and is not TradingView's: a script can behave differently there. Pine Script is TradingView's trademark; Demido is not affiliated with TradingView. A model writes, Demido runs it, and hands the error back to be mended, three tries at most. Ctrl+Enter runs the script."} />
       </div>
     </section>

@@ -138,8 +138,24 @@ async fn stocks_come_from_tiingo_with_the_persons_token_and_are_kept_under_its_h
 fn the_script_in_an_answer_is_its_block_of_code_and_scripts_are_kept() {
     assert_eq!(script_in("Here it is:\n```pine\nindicator(\"x\")\nplot(close)\n```\nEnjoy."), "indicator(\"x\")\nplot(close)");
     assert_eq!(script_in("plot(close)"), "plot(close)");
+    assert_eq!(script_in("The flow:\n```mermaid\nflowchart TD\n  A --> B\n```\nThe script:\n```\nstrategy(\"x\")\n```"), "strategy(\"x\")");
+    assert_eq!(script_in("Sorry about that. Here it is:\n//@version=6\nindicator(\"x\")\nplot(close)"), "//@version=6\nindicator(\"x\")\nplot(close)");
+    assert_eq!(script_in("```pinescript\nplot(close)\n```"), "plot(close)");
     let asked = asked_to_write("an EMA of 10", Some("plot(ta.wma(close, 10))"), Some("line 1, column 6: ta.wma is not known"));
     assert!(asked.contains("The script so far:") && asked.contains("ta.wma is not known") && asked.ends_with("mended, in one block of code, and nothing else."));
+    // An example of the kind asked for, the three slips small models made, and the ask last (M28, L13).
+    assert!(asked.contains("indicator(\"RSI and its levels\"") && !asked.contains("EMA cross") && !asked.contains("strategy.exit("));
+    for (asked, lang) in [("Buy when RSI(14) crosses above 30, sell above 70", "en"), ("Strategia: compra quando la EMA 20 incrocia la EMA 50", "it"), ("Achète quand le RSI passe sous 30", "fr")] {
+        let a = asked_to_write(asked, None, None);
+        assert!(a.contains(EXAMPLE_STRATEGY) && a.contains("strategy.exit(\"Exit\""), "{lang}");
+        assert!(a.contains("never both") && a.contains("Never when=") && a.contains("no semicolons"));
+        assert!(a.find(EXAMPLE_STRATEGY) < a.find("The person asked") && a.ends_with("Write the whole script, in one block of code, and nothing else."));
+    }
+    assert!(asked_to_write("make the lines thicker", Some("strategy(\"x\")\nplot(close)"), None).contains("EMA cross"), "a strategy to change is still a strategy");
+    assert!(!asked_to_write("a 200-day moving average and the price's highest of the year", None, None).contains("EMA cross"));
+    // A strategy that never trades because its close is compared with a level holding the bar's own high.
+    assert_eq!(own_bar_level("h = ta.highest(high, 20)\nif ta.crossover(close, h)\n    strategy.entry(\"L\", strategy.long)"), Some("ta.highest"));
+    assert_eq!(own_bar_level("h = ta.highest(high, 20)[1]\nl = ta.lowest(low, math.max(10, 2)) [1]"), None);
     let db = crate::db::Db::memory().unwrap();
     let kept = keep(&db, None, "  My EMA ", "plot(close)").unwrap();
     assert_eq!(kept.name, "My EMA");

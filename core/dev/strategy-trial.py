@@ -78,8 +78,9 @@ try:
             did = runs and test is not None and all(re.search(p, source, re.I) for p in parts)
             row["runs"] += runs; row["strategy"] += test is not None; row["trades"] += trades > 0; row["asked"] += did
             row["tries"].append(w.get("tries", 0)); row["seconds"].append(round(took, 1))
-            row["cases"].append({"asked": asked, "runs": runs, "strategy": test is not None, "trades": trades, "did": did, "tries": w.get("tries"), "error": w.get("error"), "source": source, "seconds": round(took, 1)})
-            print(f"{model}: {'runs' if runs else 'error'}, {'strategy' if test else 'no strategy'}, {trades} trades, {'did it' if did else 'not what was asked'}, {w.get('tries')} tries, {took:.0f} s: {asked[:60]}")
+            row["mended"] = row.get("mended", 0) + bool(w.get("mended"))
+            row["cases"].append({"asked": asked, "runs": runs, "strategy": test is not None, "trades": trades, "did": did, "tries": w.get("tries"), "error": w.get("error"), "mended": w.get("mended"), "source": source, "seconds": round(took, 1)})
+            print(f"{model}: {'runs' if runs else 'error'}, {'strategy' if test else 'no strategy'}, {trades} trades, {'did it' if did else 'not what was asked'}, {w.get('tries')} tries, {took:.0f} s{', mended: ' + '; '.join(w['mended']) if w.get('mended') else ''}: {asked[:60]}")
             if os.environ.get("TRIAL_SHOW"): print(source, "\n", w.get("error") or "", "\n")
         n = len(CASES)
         print(f"== {model}: runs {row['runs']}/{n}, strategies {row['strategy']}/{n}, trading {row['trades']}/{n}, as asked {row['asked']}/{n}, tries {sum(row['tries'])}, median {sorted(row['seconds'])[len(row['seconds']) // 2] if row['seconds'] else 0} s\n")
@@ -89,7 +90,7 @@ finally:
     try: server.wait(timeout=20)
     except subprocess.TimeoutExpired: server.kill()
     if OUT: json.dump(kept, open(OUT, "w"), indent=1)
-print("model | runs | strategy | trades | as asked | tries | median s")
+print("model | runs | strategy | trades | as asked | mended | tries | median s")
 for r in kept:
     n = len(r["cases"])
-    print(f"{r['model']} | {r['runs']}/{n} | {r['strategy']}/{n} | {r['trades']}/{n} | {r['asked']}/{n} | {sum(r['tries'])} | {sorted(r['seconds'])[len(r['seconds']) // 2] if r['seconds'] else 0}")
+    print(f"{r['model']} | {r['runs']}/{n} | {r['strategy']}/{n} | {r['trades']}/{n} | {r['asked']}/{n} | {r.get('mended', 0)} | {sum(r['tries'])} | {sorted(r['seconds'])[len(r['seconds']) // 2] if r['seconds'] else 0}")

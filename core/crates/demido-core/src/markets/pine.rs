@@ -222,6 +222,17 @@ enum Expr {
 }
 
 impl Expr {
+    /// Where it is in the script: where its first name or call is, so that an error in `a == b` has a line.
+    fn at(&self) -> (usize, usize) {
+        match self {
+            Expr::Name(_, l, c) | Expr::Index(_, _, l, c) | Expr::Call(_, _, l, c) => (*l, *c),
+            Expr::Unary(_, x) => x.at(),
+            Expr::Binary(_, a, b) => Some(a.at()).filter(|p| p.0 > 0).unwrap_or_else(|| b.at()),
+            Expr::Ternary(c, a, b) => [c.at(), a.at(), b.at()].into_iter().find(|p| p.0 > 0).unwrap_or((0, 0)),
+            Expr::Num(_) | Expr::Str(_) | Expr::Color(_) => (0, 0),
+        }
+    }
+
     /// Whether it reads `name`; `back`: only as `name[n]`.
     fn reads(&self, name: &str, back: bool) -> bool {
         match self {
@@ -740,15 +751,18 @@ impl Run<'_> {
             Expr::Name(n, l, c) => self.name(n, *l, *c),
             Expr::Unary(op, x) => {
                 let v = self.eval(x)?;
-                self.unop(op, v, 0, 0)
+                let (line, col) = e.at();
+                self.unop(op, v, line, col)
             }
             Expr::Binary(op, a, b) => {
                 let (a, b) = (self.eval(a)?, self.eval(b)?);
-                self.binop(op, a, b, 0, 0)
+                let (line, col) = e.at();
+                self.binop(op, a, b, line, col)
             }
             Expr::Ternary(c, a, b) => {
                 let (c, a, b) = (self.eval(c)?, self.eval(a)?, self.eval(b)?);
-                self.choose(c, a, b, 0, 0)
+                let (line, col) = e.at();
+                self.choose(c, a, b, line, col)
             }
             Expr::Index(x, n, line, col) => {
                 let v = self.eval(x)?;

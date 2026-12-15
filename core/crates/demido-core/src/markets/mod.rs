@@ -15,6 +15,7 @@
 pub mod alerts;
 pub mod backtest;
 pub mod history;
+pub mod mend;
 pub mod pine;
 pub mod ta;
 
@@ -357,6 +358,12 @@ impl Markets {
         let candles = self.candles(&ask.symbol, ask.interval, false).await?;
         let mut source = ask.source.clone().unwrap_or_default();
         let mut error: Option<String> = None;
+        // A script that ran but did not do what was asked (a strategy that never trades, an indicator when a
+        // strategy was asked for): handed back once more, and given if nothing better comes.
+        let mut best: Option<Written> = None;
+        let trading = trading_asked(&ask.request, ask.source.as_deref());
+        // A strategy that runs is nearer what was asked than an indicator; of two alike, the later.
+        let is_strategy = |w: &Written| w.ran.as_ref().is_some_and(|r| r.strategy.is_some());
         for tries in 1..=3 {
             let said = asked_to_write(&ask.request, Some(&source), error.as_deref());
             chat.say(&session, &said)?;
@@ -368,12 +375,51 @@ impl Markets {
             }
             let answer = chat.sessions().messages(&session)?.into_iter().rev().find(|m| m.role == "assistant").map(|m| m.content).unwrap_or_default();
             source = script_in(&answer);
-            match pine::run(&source, &candles.candles) {
-                Ok(ran) => return Ok(Written { session, source, tries, ran: Some(ran), error: None }),
+            let mut mended = Vec::new();
+            let ran = match pine::run(&source, &candles.candles) {
+                Ok(ran) => Ok(ran),
+                // What small models get wrong is mended, when that makes it run (M28).
+                Err(e) => match mend::mend(&source).and_then(|(m, said)| pine::run(&m, &candles.candles).ok().map(|ran| (m, said, ran))) {
+                    Some((m, said, ran)) => {
+                        source = m;
+                        mended = said.into_iter().map(String::from).collect();
+                        Ok(ran)
+                    }
+                    None => Err(e),
+                },
+            };
+            match ran {
+                Ok(ran) => {
+                    let short = match &ran.strategy {
+                        Some(test) if test.trades.is_empty() => Some(format!(
+                            "it ran over the chart's {} candles and placed no order: the condition of its entry never held. Check the conditions of its if blocks{}",
+                            candles.candles.len(),
+                            own_bar_level(&source)
+                                .map(|f| format!(". A level worked out with this bar's own price, {f}(…), is never passed by its close: compare with the bar before's, {f}(…)[1]"))
+                                .unwrap_or_default()
+                        )),
+                        None if trading => Some("it is an indicator, and what was asked trades: it starts with strategy(…) and places its orders inside if blocks".to_string()),
+                        _ => None,
+                    };
+                    let written = Written { session: session.clone(), source: source.clone(), tries, ran: Some(ran), error: None, mended };
+                    match short {
+                        Some(why) if tries < 3 => {
+                            error = Some(why);
+                            if best.as_ref().is_none_or(|b| is_strategy(&written) || !is_strategy(b)) {
+                                best = Some(written);
+                            }
+                        }
+                        Some(_) if best.as_ref().is_some_and(|b| is_strategy(b) && !is_strategy(&written)) => return Ok(Written { tries, ..best.unwrap_or(written) }),
+                        _ => return Ok(written),
+                    }
+                }
                 Err(e) => error = Some(e.to_string()),
             }
         }
-        Ok(Written { session, source, tries: 3, ran: None, error })
+        Ok(match best {
+            Some(best) => Written { tries: 3, ..best },
+            None => Written { session, source, tries: 3, ran: None, error, mended: Vec::new() },
+        })
     }
 
     /// The candles of a symbol at an interval: kept from before while fresh, otherwise asked of its feed.
@@ -527,6 +573,8 @@ pub struct Written {
     pub tries: u32,
     pub ran: Option<pine::Ran>,
     pub error: Option<String>,
+    /// What Demido mended in the model's script so that it runs (M28), said in the window.
+    pub mended: Vec<String>,
 }
 
 /// A script of the person's, kept on this computer (M12).
@@ -617,24 +665,130 @@ pub fn forget_layout(db: &crate::db::Db, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The script in a model's answer: its one block of code when it wrote one, or else the whole of it.
+/// The script in a model's answer: its block of code that is Pine (one block, or one that says so, not a chart in
+/// Mermaid), or else the answer from its first line of Pine (`//@version`, `indicator(`, `strategy(`), or the whole.
 pub fn script_in(answer: &str) -> String {
-    let mut blocks = answer.split("```").skip(1).step_by(2);
-    match blocks.next() {
-        Some(block) => block.trim_start_matches(|c: char| c.is_alphanumeric() || c == '-').trim_start_matches('\n').trim().to_string(),
+    let blocks: Vec<(&str, &str)> = answer
+        .split("```")
+        .skip(1)
+        .step_by(2)
+        .map(|block| {
+            let lang = block.split('\n').next().unwrap_or_default().trim();
+            let lang = if lang.chars().all(|c| c.is_alphanumeric() || c == '-') { lang } else { "" };
+            (lang, block[lang.len()..].trim_start_matches('\n').trim())
+        })
+        .collect();
+    let pine = |b: &&(&str, &str)| b.0.to_lowercase().starts_with("pine") || ["indicator(", "strategy(", "plot("].iter().any(|w| b.1.contains(w));
+    if let Some((_, block)) = blocks.iter().find(pine).or_else(|| blocks.iter().find(|b| b.0 != "mermaid")).or(blocks.first()) {
+        return block.to_string();
+    }
+    let lines: Vec<&str> = answer.lines().collect();
+    match lines.iter().position(|l| ["//@version", "indicator(", "strategy(", "study("].iter().any(|w| l.trim_start().starts_with(w))) {
+        Some(at) => lines[at..].join("\n").trim().to_string(),
         None => answer.trim().to_string(),
     }
 }
 
-/// What a model is asked, to write a script for the person (M3, M28): the engine's part of the language, said
-/// shortly, indicators and strategies alike, the request, and the script it is to mend when there is one. Material
-/// first, the ask last (L13).
+/// A strategy written as Demido's engine wants it, and the window's example: shown to a model asked for one (M28).
+pub const EXAMPLE_STRATEGY: &str = "//@version=6
+strategy(\"EMA cross\", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_value=0.1)
+fast = ta.ema(close, input.int(9, \"Fast\"))
+slow = ta.ema(close, input.int(21, \"Slow\"))
+plot(fast, \"Fast\", color=color.green)
+plot(slow, \"Slow\", color=color.red)
+if ta.crossover(fast, slow)
+    strategy.entry(\"Long\", strategy.long)
+if ta.crossunder(fast, slow)
+    strategy.close(\"Long\")";
+
+/// An indicator written the same way, shown when what is asked is not about trading.
+const EXAMPLE_INDICATOR: &str = "//@version=6
+indicator(\"RSI and its levels\", overlay=false)
+r = ta.rsi(close, input.int(14, \"Length\"))
+plot(r, \"RSI\", color=color.purple)
+hline(70, \"Overbought\")
+hline(30, \"Oversold\")";
+
+/// Whether a request asks for something that trades (a strategy), in the languages Demido's people write in; or
+/// the script to change is one already.
+fn trading_asked(request: &str, current: Option<&str>) -> bool {
+    let r = format!(" {} ", request.to_lowercase());
+    const WORDS: [&str; 30] = [
+        "strateg",
+        "backtest",
+        "buy",
+        "sell",
+        "go long",
+        "go short",
+        "long and short",
+        "entry",
+        "entries",
+        "exit",
+        "stop loss",
+        "stop-loss",
+        "take profit",
+        "take-profit",
+        " trade",
+        "compra",
+        "vend",
+        " entra ",
+        "esci",
+        "posizion",
+        "comprar",
+        "vender",
+        "acheter",
+        "vendre",
+        "achète",
+        "kaufen",
+        "verkauf",
+        "einstieg",
+        "ausstieg",
+        "trading",
+    ];
+    WORDS.iter().any(|w| r.contains(w)) || current.is_some_and(|c| c.contains("strategy("))
+}
+
+/// The `ta.highest` or `ta.lowest` a script compares the close with on the same bar, which it can never pass (the
+/// level holds this bar's own high or low): the commonest strategy that never trades.
+fn own_bar_level(source: &str) -> Option<&'static str> {
+    ["ta.highest", "ta.lowest"].into_iter().find(|f| {
+        source.match_indices(f).any(|(at, _)| {
+            let rest = &source[at..];
+            let mut depth = 0;
+            let end = rest.char_indices().find(|&(_, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0 && c == ')'
+            });
+            end.is_some_and(|(e, _)| !rest[e + 1..].trim_start().starts_with('['))
+        })
+    })
+}
+
+/// What a model is asked, to write a script for the person (M3, M28): a script of the kind asked for, written as
+/// the engine wants it; the three ways small models were seen to go wrong; the rest of what the engine reads, as a
+/// list; then the script to mend and its error when there are, and the request. Material first, the ask last (L13).
 pub fn asked_to_write(request: &str, current: Option<&str>, error: Option<&str>) -> String {
-    let mut out = String::from(
-        "Demido's chart runs a part of Pine Script v6. An indicator starts with indicator(\"Title\", overlay=true|false); a strategy, which Demido backtests, with strategy(\"Title\", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=100). Then: name = expression, var name = …, name := …; if, else if and else, with the lines under them indented by 4 spaces; input.int(default), input.float(default); the series open, high, low, close, volume, hl2, hlc3, ohlc4, time, bar_index; x[n]; + - * / %; < > <= >= == !=; and, or, not; cond ? a : b; ta.sma, ta.ema, ta.rma, ta.wma, ta.rsi, ta.stdev, ta.highest, ta.lowest, ta.change, ta.crossover, ta.crossunder, ta.atr, ta.cum, ta.barssince, ta.valuewhen; math.abs, math.max, math.min, math.sqrt, math.pow, math.log, math.round; nz; plot(series, \"title\", color=color.green) and hline(price, \"title\"), never inside an if. A strategy places orders inside if blocks: strategy.entry(\"Long\", strategy.long), strategy.entry(\"Short\", strategy.short), strategy.close(\"Long\"), strategy.close_all(), strategy.exit(\"Exit\", \"Long\", stop=price, limit=price); it can read strategy.position_size, strategy.position_avg_price and strategy.equity. No for, while, switch, functions of your own, request.*, plotshape, labels or tables\n\n",
+    let strategy = trading_asked(request, current);
+    let mut out = format!(
+        "Demido's chart runs a part of Pine Script v6. {} written for it:\n```pine\n{}\n```\n\n",
+        if strategy { "A strategy (Demido backtests it on the chart's candles)" } else { "An indicator" },
+        if strategy { EXAMPLE_STRATEGY } else { EXAMPLE_INDICATOR }
     );
+    out.push_str("Write it the same way:\n");
+    out.push_str("- after //@version=6, one line: strategy(…) for a script that trades, or indicator(…) for one that only draws. One of them, never both.\n");
+    out.push_str("- an order (strategy.entry, strategy.close, strategy.exit) goes inside an if block, its line indented by 4 spaces. Never when=.\n");
+    out.push_str("- one statement on each line, with no semicolons. plot(…) and hline(…) at the left edge, never inside an if.\n\n");
+    out.push_str("It also knows: open, high, low, close, volume, hl2, hlc3, bar_index; x[1], the bar before; ta.sma, ta.ema, ta.rma, ta.wma, ta.rsi, ta.stdev, ta.atr(length), ta.highest, ta.lowest, ta.change, ta.crossover, ta.crossunder, ta.barssince, ta.valuewhen; math.abs, math.max, math.min, math.round; nz; input.int, input.float; a ? b : c; and, or, not; else if and else; var and :=.");
+    if strategy {
+        out.push_str(" Orders: strategy.entry(\"Short\", strategy.short), strategy.close(\"Long\"), strategy.close_all(), strategy.exit(\"Exit\", \"Long\", stop=strategy.position_avg_price * 0.95, limit=strategy.position_avg_price * 1.1) for a stop 5% under the entry and a target 10% over it; read strategy.position_size and strategy.position_avg_price. In strategy(…): initial_capital, default_qty_type=strategy.percent_of_equity or strategy.fixed or strategy.cash, default_qty_value, commission_value (percent), pyramiding.");
+    }
+    out.push_str(" Not known: for, while, switch, functions of your own, request.*, ta.macd and ta.bb (work them out with ta.ema, ta.sma and ta.stdev), plotshape, labels, tables.\n\n");
     if let Some(current) = current.filter(|c| !c.trim().is_empty()) {
-        out.push_str(&format!("The script so far:\n```\n{}\n```\n\n", current.trim()));
+        out.push_str(&format!("The script so far:\n```pine\n{}\n```\n\n", current.trim()));
     }
     if let Some(error) = error {
         out.push_str(&format!("When it was run, Demido's chart said: {error}\n\n"));

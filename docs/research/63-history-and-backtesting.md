@@ -116,3 +116,35 @@ offered it every tool and it used them (it wrote its strategies into the person'
 none of the two reached (it wrote both `indicator(…)` and `strategy(…)`, `strategy.entry(…, when=cond)` and semicolons).
 The loop now offers no tools while it writes (`Chat::without_tools`). A clearer ask, with an example of the right kind,
 and the measurement again, are next.
+
+## Models writing strategies, measured again (2026-12-15, morning)
+
+What the model is asked was written again (`asked_to_write`, still material first and the ask last, L13): a whole
+script of the kind asked for, written as the engine wants it (the window's EMA-cross strategy when the request is about
+trading, in six languages' words or because the script to change is one; an RSI indicator otherwise); then three
+lines for the three slips the first run showed (one of `indicator(…)` or `strategy(…)`, never both; orders inside `if`
+blocks, never `when=`; one statement a line, no semicolons); then the rest of what the engine reads, as a shorter list.
+The loop changed in three ways. A strategy that runs and never trades, or an indicator when a strategy was asked for, is
+handed back with why (for a close compared with `ta.highest(high, n)` on its own bar, which it can never pass, with that
+said); if no later try does better, the best that ran is given, a strategy before an indicator. What small models get
+wrong is mended when a script does not run as written, and the window says so (as L36 does for charts): semicolons,
+both declarations, a line indented by a stray space; and the script is found in an answer that has a Mermaid chart
+beside it or no block of code at all. The engine's error for `a == b` with a text in it now has its line.
+
+Three runs of the same ten requests on BTC/EUR's daily candles (scripts that run, that trade, and that do what was
+asked as the trial checks it, of ten):
+
+| model | first run, before (night) | second, new ask | third, all of it | median time |
+|---|---|---|---|---|
+| Qwen3 0.6B | 0 run | 9 run, 9 trade, 1 asked | 9, 9, 1 | 0.8 s |
+| Granite 3.3 2B | 1 run | 6, 6, 4 | 10, 9, 6 | 1.7 s |
+| Qwen3 1.7B | 0 of 2 reached | 9, 9, 5 | 10, 10, 6 | 1.4 s |
+| Qwen3 4B | not reached | 10, 10, 9 | 10, 10, 9 | 1.7 s |
+
+The ask did almost all of it: none of the mends was needed in the third run (they stay, tried by tests, for what the
+next model does), and Granite's 6 then 10 is mostly chance in ten requests. What is left is the model's own: Qwen3 0.6B
+gives back the example strategy whatever is asked (it runs and trades, and it is not what was asked); in the second run
+two models copied `stop=price` from the list word for word, so the list now shows a real price
+(`strategy.position_avg_price * 0.95`); Qwen3 4B's breakout never traded until the hint about the bar's own high. The
+first request is the example's own strategy, so its "as asked" says little. Qwen3 4B writes what was asked nine times in
+ten, in under two seconds, and is the one to suggest for it.
