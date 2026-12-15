@@ -25,7 +25,7 @@ async fn a_script_the_engine_refuses_is_handed_back_with_its_error_and_mended() 
     // tools.use is off in this world: each try is one answer.
     let _ = NONE;
     w.stand.replies.lock().unwrap().extend([
-        "```pine\nindicator(\"Fast\")\nplot(ta.wma(close, 10))\n```".to_string(),
+        "```pine\nindicator(\"Fast\")\nplot(ta.vwma(close, 10))\n```".to_string(),
         "Mended:\n```\n//@version=6\nindicator(\"Fast\", overlay=true)\nplot(ta.ema(close, 10), \"EMA 10\")\n```".to_string(),
     ]);
     let session = w.chat.start(None, Some("small")).await.unwrap();
@@ -39,6 +39,6 @@ async fn a_script_the_engine_refuses_is_handed_back_with_its_error_and_mended() 
     // The second ask held the first script and the engine's words about it, for the model to mend.
     let messages = w.sessions.messages(&session.id).unwrap();
     let second = &messages[2].content;
-    assert!(second.contains("plot(ta.wma(close, 10))") && second.contains("line 2, column 6: ta.wma is not known to Demido's engine"), "{second}");
+    assert!(second.contains("plot(ta.vwma(close, 10))") && second.contains("line 2, column 6: ta.vwma is not known to Demido's engine"), "{second}");
     w.end().await;
 }

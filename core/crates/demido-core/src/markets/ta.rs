@@ -135,6 +135,59 @@ pub fn tr(h: &[f64], l: &[f64], c: &[f64]) -> Vec<f64> {
     (0..h.len()).map(|i| if i == 0 { h[0] - l[0] } else { (h[i] - l[i]).max((h[i] - c[i - 1]).abs()).max((l[i] - c[i - 1]).abs()) }).collect()
 }
 
+/// `ta.wma`: weights n, n-1, … 1, the newest the heaviest.
+pub fn wma(x: &[f64], n: usize) -> Vec<f64> {
+    let mut out = vec![f64::NAN; x.len()];
+    if n == 0 {
+        return out;
+    }
+    let total = (n * (n + 1) / 2) as f64;
+    for i in (n - 1)..x.len() {
+        let w = &x[i + 1 - n..=i];
+        out[i] = if w.iter().any(|v| v.is_nan()) { f64::NAN } else { w.iter().enumerate().map(|(k, v)| v * (k + 1) as f64).sum::<f64>() / total };
+    }
+    out
+}
+
+/// `ta.cum`: the running total, `na` read as nothing added.
+pub fn cum(x: &[f64]) -> Vec<f64> {
+    let mut total = 0.0;
+    x.iter()
+        .map(|v| {
+            if !v.is_nan() {
+                total += v;
+            }
+            total
+        })
+        .collect()
+}
+
+/// `ta.barssince`: bars since the condition last held (0 on a bar where it holds), `na` before it ever did.
+pub fn barssince(cond: &[f64]) -> Vec<f64> {
+    let mut last: Option<usize> = None;
+    (0..cond.len())
+        .map(|i| {
+            if cond[i] != 0.0 && !cond[i].is_nan() {
+                last = Some(i);
+            }
+            last.map_or(f64::NAN, |l| (i - l) as f64)
+        })
+        .collect()
+}
+
+/// `ta.valuewhen`: the source's value on the bar the condition held, `occurrence` times back (0: the latest).
+pub fn valuewhen(cond: &[f64], src: &[f64], occurrence: usize) -> Vec<f64> {
+    let mut seen: Vec<f64> = Vec::new();
+    (0..cond.len())
+        .map(|i| {
+            if cond[i] != 0.0 && !cond[i].is_nan() {
+                seen.push(src[i]);
+            }
+            if seen.len() > occurrence { seen[seen.len() - 1 - occurrence] } else { f64::NAN }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +208,11 @@ mod tests {
         assert!(close(&highest(&x, 2), &[f64::NAN, 2.0, 3.0, 4.0, 5.0, 6.0]));
         assert!(close(&change(&x, 2), &[f64::NAN, f64::NAN, 2.0, 2.0, 2.0, 2.0]));
         assert!(close(&crossover(&[1.0, 3.0, 2.0], &[2.0, 2.0, 2.0]), &[0.0, 1.0, 0.0]));
+        // (1·1 + 2·2 + 3·3) / 6
+        assert!(close(&wma(&x, 3), &[f64::NAN, f64::NAN, 14.0 / 6.0, 20.0 / 6.0, 26.0 / 6.0, 32.0 / 6.0]));
+        assert!(close(&cum(&[1.0, f64::NAN, 2.0]), &[1.0, 1.0, 3.0]));
+        assert!(close(&barssince(&[0.0, 1.0, 0.0, 0.0, 1.0]), &[f64::NAN, 0.0, 1.0, 2.0, 0.0]));
+        assert!(close(&valuewhen(&[1.0, 0.0, 1.0, 0.0], &x[..4], 1), &[f64::NAN, f64::NAN, 1.0, 1.0]));
     }
 
     #[test]

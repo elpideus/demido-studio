@@ -12,6 +12,9 @@
 //! consolidated feed; symbols from its search. Its free plan answers 50 requests an hour, so a stock's candles are
 //! kept 5 to 30 minutes, and Demido stops asking a little before the hour's 50, showing what it kept instead.
 
+pub mod alerts;
+pub mod backtest;
+pub mod history;
 pub mod pine;
 pub mod ta;
 
@@ -281,10 +284,14 @@ impl Markets {
     /// A stock's candles from Tiingo (M21): end-of-day prices for a day or a week, adjusted for splits and dividends;
     /// the 24x5 consolidated feed's below a day, in regular hours.
     async fn stock_candles(&self, ticker: &str, interval: u32) -> Result<Vec<Candle>> {
+        self.stock_since(ticker, interval, None).await
+    }
+
+    /// A stock's candles from a day on (`since`, in ms), or as far back as the chart shows.
+    async fn stock_since(&self, ticker: &str, interval: u32, since: Option<i64>) -> Result<Vec<Candle>> {
         let day = |days_back: i64| {
-            jiff::Timestamp::from_millisecond(crate::now_ms() - days_back * 86_400_000)
-                .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::UTC).strftime("%Y-%m-%d").to_string())
-                .unwrap_or_else(|_| "2025-01-01".into())
+            let at = since.unwrap_or(crate::now_ms() - days_back * 86_400_000);
+            jiff::Timestamp::from_millisecond(at).map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::UTC).strftime("%Y-%m-%d").to_string()).unwrap_or_else(|_| "2025-01-01".into())
         };
         let ticker = ticker.to_ascii_lowercase();
         let (said, adjusted) = match interval {
@@ -321,10 +328,14 @@ impl Markets {
         Ok(out)
     }
 
-    /// Runs a script on a symbol's candles.
-    pub async fn run(&self, source: &str, symbol: &str, interval: u32) -> Result<(Candles, std::result::Result<pine::Ran, pine::PineError>)> {
-        let candles = self.candles(symbol, interval, false).await?;
-        let ran = pine::run(source, &candles.candles);
+    /// Runs a script on a symbol's candles: the chart's, or its history kept on this computer (M24).
+    pub async fn run(&self, source: &str, symbol: &str, interval: u32, history: bool) -> Result<(Candles, std::result::Result<pine::Ran, pine::PineError>)> {
+        let candles = if history { self.kept_history(symbol, interval)? } else { self.candles(symbol, interval, false).await? };
+        let ctx = pine::Context { whole_units: !CRYPTO.iter().any(|c| c.0 == symbol) && !CURRENCIES.iter().any(|c| c.0 == symbol) && is_stock(symbol) };
+        let source = source.to_string();
+        let bars = candles.candles.clone();
+        // A backtest over years of minutes is arithmetic enough to keep off the async threads.
+        let ran = tokio::task::spawn_blocking(move || pine::run_with(&source, &bars, ctx)).await.map_err(|e| Error::Other(e.to_string()))?;
         Ok((candles, ran))
     }
 
@@ -404,7 +415,7 @@ impl Markets {
             if interval != 1440 {
                 return Err(Error::Invalid(format!("{symbol} comes from the ECB's daily rates: only daily candles.")));
             }
-            ("the European Central Bank".to_string(), self.ecb(symbol).await?)
+            ("the European Central Bank".to_string(), self.ecb(symbol, crate::now_ms() - 365 * 86_400_000).await?)
         } else {
             return Err(Error::NotFound(format!("Demido has no prices for \"{symbol}\".")));
         };
@@ -459,10 +470,10 @@ impl Markets {
         Ok(out)
     }
 
-    /// A year of the ECB's daily rates for a pair, as candles whose four prices are the day's rate.
-    async fn ecb(&self, symbol: &str) -> Result<Vec<Candle>> {
+    /// The ECB's daily rates for a pair from a day on, as candles whose four prices are the day's rate.
+    async fn ecb(&self, symbol: &str, since_ms: i64) -> Result<Vec<Candle>> {
         let (base, quote) = symbol.split_once('/').ok_or_else(|| Error::Invalid("a currency pair is two codes".into()))?;
-        let since = jiff::Timestamp::from_millisecond(crate::now_ms() - 365 * 86_400_000)
+        let since = jiff::Timestamp::from_millisecond(since_ms.max(915_408_000_000))
             .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::UTC).strftime("%Y-%m-%d").to_string())
             .unwrap_or_else(|_| "2025-01-01".into());
         let mut url = url::Url::parse(&format!("{}/v1/{since}..", self.feeds.frankfurter)).map_err(|_| Error::Other("Frankfurter's address is wrong".into()))?;
@@ -550,6 +561,54 @@ pub fn forget(db: &crate::db::Db, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A saved layout of the chart (M30): its name, and what it holds, as the window gives it (symbol, timeframe, chart
+/// type, indicators, drawings, compared symbols).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Layout {
+    pub id: String,
+    pub name: String,
+    pub layout: Value,
+    pub updated_at: i64,
+}
+
+/// The saved layouts, the newest first.
+pub fn layouts(db: &crate::db::Db) -> Result<Vec<Layout>> {
+    db.with(|c| {
+        c.prepare("SELECT id, name, layout, updated_at FROM market_layouts ORDER BY updated_at DESC")?
+            .query_map([], |r| Ok(Layout { id: r.get(0)?, name: r.get(1)?, layout: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or(Value::Null), updated_at: r.get(3)? }))?
+            .collect()
+    })
+}
+
+/// Saves a layout: a new one without an id, or in place of the one with it. Two may not share a name.
+pub fn keep_layout(db: &crate::db::Db, id: Option<&str>, name: &str, layout: &Value) -> Result<Layout> {
+    let name: String = name.trim().chars().take(80).collect();
+    if name.is_empty() {
+        return Err(Error::Invalid("A layout needs a name.".into()));
+    }
+    let text = layout.to_string();
+    if text.len() > 1_000_000 {
+        return Err(Error::Invalid("A layout is kept up to 1 MB.".into()));
+    }
+    if layouts(db)?.iter().any(|l| l.name.to_lowercase() == name.to_lowercase() && Some(l.id.as_str()) != id) {
+        return Err(Error::Invalid(format!("A layout is already called \"{name}\".")));
+    }
+    let id = id.map(str::to_string).unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..10].to_string());
+    let at = crate::now_ms();
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO market_layouts (id, name, layout, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET name = ?2, layout = ?3, updated_at = ?4",
+            rusqlite::params![id, name, text, at],
+        )
+    })?;
+    Ok(Layout { id, name, layout: layout.clone(), updated_at: at })
+}
+
+pub fn forget_layout(db: &crate::db::Db, id: &str) -> Result<()> {
+    db.with(|c| c.execute("DELETE FROM market_layouts WHERE id = ?1", [id]))?;
+    Ok(())
+}
+
 /// The script in a model's answer: its one block of code when it wrote one, or else the whole of it.
 pub fn script_in(answer: &str) -> String {
     let mut blocks = answer.split("```").skip(1).step_by(2);
@@ -559,11 +618,12 @@ pub fn script_in(answer: &str) -> String {
     }
 }
 
-/// What a model is asked, to write a script for the person (M3): the engine's part of the language, said
-/// shortly, the request, and the script it is to mend when there is one. Material first, the ask last (L13).
+/// What a model is asked, to write a script for the person (M3, M28): the engine's part of the language, said
+/// shortly, indicators and strategies alike, the request, and the script it is to mend when there is one. Material
+/// first, the ask last (L13).
 pub fn asked_to_write(request: &str, current: Option<&str>, error: Option<&str>) -> String {
     let mut out = String::from(
-        "Demido's chart runs a part of Pine Script v6: indicator(title, overlay=true|false); name = expression; input.int(default) and input.float(default); the series open, high, low, close, volume, hl2, hlc3, ohlc4; x[n]; + - * / %; < > <= >= == !=; and, or, not; cond ? a : b; ta.sma, ta.ema, ta.rma, ta.rsi, ta.stdev, ta.highest, ta.lowest, ta.change, ta.crossover, ta.crossunder, ta.atr; math.abs, math.max, math.min, math.sqrt, math.pow, math.log, math.round; nz; plot(series, \"title\", color=color.green); hline(price, \"title\"). No if, for, while, functions of your own, request.* or strategies.\n\n",
+        "Demido's chart runs a part of Pine Script v6. An indicator starts with indicator(\"Title\", overlay=true|false); a strategy, which Demido backtests, with strategy(\"Title\", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=100). Then: name = expression, var name = …, name := …; if, else if and else, with the lines under them indented by 4 spaces; input.int(default), input.float(default); the series open, high, low, close, volume, hl2, hlc3, ohlc4, time, bar_index; x[n]; + - * / %; < > <= >= == !=; and, or, not; cond ? a : b; ta.sma, ta.ema, ta.rma, ta.wma, ta.rsi, ta.stdev, ta.highest, ta.lowest, ta.change, ta.crossover, ta.crossunder, ta.atr, ta.cum, ta.barssince, ta.valuewhen; math.abs, math.max, math.min, math.sqrt, math.pow, math.log, math.round; nz; plot(series, \"title\", color=color.green) and hline(price, \"title\"), never inside an if. A strategy places orders inside if blocks: strategy.entry(\"Long\", strategy.long), strategy.entry(\"Short\", strategy.short), strategy.close(\"Long\"), strategy.close_all(), strategy.exit(\"Exit\", \"Long\", stop=price, limit=price); it can read strategy.position_size, strategy.position_avg_price and strategy.equity. No for, while, switch, functions of your own, request.*, plotshape, labels or tables\n\n",
     );
     if let Some(current) = current.filter(|c| !c.trim().is_empty()) {
         out.push_str(&format!("The script so far:\n```\n{}\n```\n\n", current.trim()));

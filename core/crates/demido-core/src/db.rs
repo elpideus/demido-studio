@@ -561,6 +561,46 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE sessions ADD COLUMN title_by TEXT;
      ALTER TABLE sessions ADD COLUMN tags_by TEXT;
      ALTER TABLE sessions ADD COLUMN named_at INTEGER;",
+    // 37: Markets (DECISIONS M24, M29, M30): a symbol's history, kept once downloaded; price alerts, checked by the
+    // core; the person's saved layouts of the chart.
+    "CREATE TABLE market_history (
+        symbol   TEXT NOT NULL,
+        interval INTEGER NOT NULL,
+        t        INTEGER NOT NULL,
+        o        REAL NOT NULL,
+        h        REAL NOT NULL,
+        l        REAL NOT NULL,
+        c        REAL NOT NULL,
+        v        REAL NOT NULL,
+        PRIMARY KEY (symbol, interval, t)
+     ) STRICT, WITHOUT ROWID;
+     CREATE TABLE market_histories (
+        symbol     TEXT NOT NULL,
+        interval   INTEGER NOT NULL,
+        source     TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (symbol, interval)
+     ) STRICT;
+     CREATE TABLE market_alerts (
+        id         TEXT PRIMARY KEY,
+        symbol     TEXT NOT NULL,
+        price      REAL NOT NULL,
+        direction  TEXT NOT NULL,          -- up, down, cross
+        every_time INTEGER NOT NULL,
+        message    TEXT NOT NULL DEFAULT '',
+        state      TEXT NOT NULL,          -- on, fired, off
+        last_price REAL,
+        checked_at INTEGER,
+        fired_at   INTEGER,
+        fired      INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE market_layouts (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL UNIQUE,
+        layout     TEXT NOT NULL,          -- JSON: symbol, timeframe, chart type, indicators, drawings, compared symbols
+        updated_at INTEGER NOT NULL
+     ) STRICT;",
 ];
 
 pub struct Db {
