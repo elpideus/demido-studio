@@ -52,9 +52,10 @@ export async function readDownloads() {
   } catch { /* the core says why when asked again */ }
 }
 
-export async function startDownload(repo: string, quant: string): Promise<boolean> {
+/** `vision`: of several vision parts, the one whose file name holds it (`Q8_0`) in place of the one in half precision. */
+export async function startDownload(repo: string, quant: string, vision?: string): Promise<boolean> {
   try {
-    put(await coreSend<Download>('POST', '/hub/downloads', { repo, quant }))
+    put(await coreSend<Download>('POST', '/hub/downloads', { repo, quant, vision }))
     return true
   } catch (e) {
     toast((e as Error).message, undefined, 'model-error')

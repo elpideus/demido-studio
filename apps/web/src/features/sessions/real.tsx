@@ -11,6 +11,8 @@ import { Tags, AppWindow, FilePen, FolderCog, Image as ImageIcon, KeyRound, Mail
 import { Dictation, ReadAloud, getReadyToRead, type Dictated } from '@/data/voice'
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
+import { getSeer, lendSight, readSeers, readSight, seerName, seesOf, size, useSight, type Seers, type SightState } from '@/data/sight'
+import { useDownloads } from '@/data/hub'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
 import { answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, useLayer } from '@/ui'
@@ -428,6 +430,7 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
           {m.pictures.map((p) => <a key={p.id} className="chat__picture" href={pictureUrl(m.session_id, p.id)} target="_blank" rel="noreferrer"><img src={pictureUrl(m.session_id, p.id)} alt="A picture you gave" loading="lazy" /></a>)}
         </div>
       )}
+      <Described m={m} />
       <div className="d-message__body">{m.content}</div>
       <div className="d-message__actions">
         <Tip label="Copy"><Button variant="ghost" size="sm" iconOnly aria-label="Copy" onClick={() => copy(m.content)}><Icon icon={Copy} size="sm" /></Button></Tip>
@@ -438,6 +441,30 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
       {asking !== undefined && <AgainConfirm count={after} onYes={() => go(asking)} onNo={() => setAsking(undefined)} />}
     </article>
     </ContextMenu>
+  )
+}
+
+/** Under a message whose pictures a model that sees described for a session's model that cannot see (DECISIONS L37):
+    who described them, and their words, which open under it. While it looks: who is looking. */
+function Described({ m }: { m: CoreMessage }) {
+  const looking = useReal((s) => s.describing[m.id])
+  const [open, setOpen] = useState(false)
+  const described = (m.pictures ?? []).filter((p) => p.described)
+  if (looking) return <p className="d-type-caption d-text-secondary chat__described"><Glyph name="task-running" busy /> {looking} is looking at the {(m.pictures?.length ?? 0) > 1 ? 'pictures' : 'picture'}…</p>
+  if (!described.length) return null
+  const by = [...new Set(described.map((p) => p.described!.by))].join(' and ')
+  return (
+    <div className="chat__described">
+      <button type="button" className="d-type-caption d-text-secondary chat__described-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon icon={ImageIcon} size="sm" /> Described by {by}<span className="chat__described-chevron" data-open={open ? '' : undefined}><Icon icon={ChevronDown} size="sm" /></span>
+      </button>
+      {open && (
+        <div className="app-stack chat__described-text">
+          <span className="d-type-caption d-text-tertiary">The model of this session cannot see, so {by} looked at {described.length > 1 ? 'the pictures' : 'the picture'} and wrote what it saw. The model was given these words, marked as another model's and not yours.</span>
+          {described.map((p, i) => <Prose key={p.id} text={(described.length > 1 ? `**Picture ${i + 1}.** ` : '') + p.described!.text} />)}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -634,7 +661,7 @@ function Room({ id, context, busy, canShorten }: { id: string; context: ContextU
   )
 }
 
-function Composer({ id, answering, tools, program, children }: { id: string; answering: boolean; tools: boolean; program?: boolean; children: React.ReactNode }) {
+function Composer({ id, model, answering, tools, program, children }: { id: string; model: string; answering: boolean; tools: boolean; program?: boolean; children: React.ReactNode }) {
   const [text, setText] = useState('')
   const [plan, setPlan] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -724,6 +751,7 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
           ))}
         </ul>
       )}
+      {pictures.length > 0 && <SightNotice model={model} count={pictures.length} />}
       <form className="d-composer" onSubmit={(e) => { e.preventDefault(); void send() }}
         onDragOver={(e) => { if ([...e.dataTransfer.types].some((t) => t === 'Files' || t === DRAGGED)) e.preventDefault() }}
         onDrop={(e) => {
@@ -788,6 +816,50 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
         </div>
       </form>
       <div className="chat__controls">{children}</div>
+    </div>
+  )
+}
+
+/** Above the box, while pictures wait in it for a model that cannot see (DECISIONS L37): what will happen to them. A
+    model that sees describes them and the session's model is given its words; the vision part made for the model is
+    offered where there is one; with no model here that sees, the one Demido suggests is offered. */
+function SightNotice({ model, count }: { model: string; count: number }) {
+  const local = useLocal((s) => s.list?.models)
+  const providers = useProviders((s) => s.providers)
+  const changed = useSight((s) => s.changed)
+  const lending = useSight((s) => s.lending[model])
+  const downloads = useDownloads((s) => s.list)
+  const navigate = useNavigate()
+  const sees = seesOf(model, local)
+  const [seers, setSeers] = useState<Seers | null>(null)
+  const [offer, setOffer] = useState<SightState | null>(null)
+  useEffect(() => {
+    if (sees !== false) return
+    let alive = true
+    readSeers(model).then((r) => { if (alive) setSeers(r) }, () => {})
+    if (!model.includes('/')) readSight(model).then((r) => { if (alive) setOffer(r) }, () => {})
+    return () => { alive = false }
+  }, [model, sees, changed, providers])
+  if (sees !== false || !seers) return null
+  const name = useProviders.getState().providers?.flatMap((p) => p.chosen).find((m) => m.id === model)?.name ?? model
+  const seer = seers.chosen ?? seers.seers[0]?.id
+  const part = offer?.offer && offer.found?.part
+  const getting = seers.offer && downloads.find((d) => d.repo === seers.offer![0] && (d.state === 'waiting' || d.state === 'downloading'))
+  const going = lending && (lending.state === 'downloading' || lending.state === 'trying')
+  return (
+    <div className="chat__sight" role="status">
+      <Icon icon={ImageIcon} size="sm" />
+      <span className="chat__sight-text">
+        {seer
+          ? <>{name} cannot see. <strong>{seer}</strong> looks at {count > 1 ? 'the pictures' : 'the picture'} first and writes what it sees, every text in it copied; {name} is given its words.</>
+          : getting
+            ? <>{name} cannot see. Downloading {seerName(seers.offer![0])} to describe pictures: {getting.total ? `${Math.round((getting.done / getting.total) * 100)}%` : 'starting'}. Until it is here, {name} is only told a picture is there.</>
+            : <>{name} cannot see, and no model on this computer does: it is only told a picture is there.{seers.offer ? <> {seerName(seers.offer[0])} ({size(seers.offer[3])}) describes pictures well for models that cannot see.</> : null}</>}
+        {going ? <> Its vision part is being {lending.state === 'trying' ? 'tried' : 'downloaded'}.</> : part ? <> Or {name} can see by itself, with the vision part made for {part.base.split('/').pop()} ({size(part.file.size)}).</> : null}
+      </span>
+      {!going && part && <Button size="sm" variant="ghost" onClick={() => navigate(`/models?model=${encodeURIComponent(model)}`)}>See it…</Button>}
+      {!going && part && <Button size="sm" onClick={() => void lendSight(model)}>Lend it</Button>}
+      {!seer && !getting && seers.offer && <Button size="sm" onClick={() => void getSeer(seers.offer!)}>Download it</Button>}
     </div>
   )
 }
@@ -1069,7 +1141,7 @@ function Chat() {
             </div>
           </div>
         </div>
-        <Composer id={id} answering={answering} tools={Boolean(detail.tools_told)} program={program}>
+        <Composer id={id} model={session.model} answering={answering} tools={Boolean(detail.tools_told)} program={program}>
           <FolderChip id={id} folder={session.folder ?? null} sandbox={detail.sandbox} disabled={answering} />
           <Chip icon={at ? Globe : Brain} title="Model" label={modelLabel} items={modelItems} tone={modelState(session.model) === 'loaded' ? 'live' : undefined} />
           {!session.schedule_id && <Chip icon={UserRound} title="Character" label={character?.name ?? 'No character'} tone={character ? 'set' : undefined} items={[

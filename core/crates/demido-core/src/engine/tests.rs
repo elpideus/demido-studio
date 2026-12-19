@@ -481,3 +481,40 @@ fn the_routers_news_becomes_demidos() {
     let kept = events.after(0, 10).unwrap();
     assert_eq!(kept.iter().map(|e| (e.kind.as_str(), e.data["crashed"].as_bool())).collect::<Vec<_>>(), [("model.loaded", None), ("model.unloaded", Some(false)), ("model.unloaded", Some(true))]);
 }
+
+/// A vision part lent to a model made without it (L37): the model of one file becomes a folder of its name holding it
+/// and the part, keeps its name and what was tried of its words, is said to see, and is that file again when the part is
+/// taken away. A part the model came with is never taken.
+#[tokio::test]
+async fn a_lent_vision_part_makes_a_model_a_folder_that_sees_and_can_be_taken_away_again() {
+    let w = world("lend", false);
+    let models = w.home.join("models");
+    std::fs::write(models.join(".sources.json"), r#"{"small": {"repo": "test/small-GGUF", "base_model": "test/small"}}"#).unwrap();
+    assert_eq!((w.engine.sees("small"), w.engine.sees("vision"), w.engine.sees("nothing")), (Some(false), Some(true), None), "by its files, before any load");
+    w.engine.keep_copies("small", 7, 10).unwrap();
+    w.engine.load("small").await.unwrap();
+    let part = w.home.join("downloaded/mmproj-test-f16.gguf");
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, vec![1u8; 40]).unwrap();
+    let given = w.engine.add_vision_part("small", &part, json!({ "repo": "test/base-GGUF", "file": "mmproj-test-f16.gguf" })).await.unwrap();
+    assert_eq!((given.id.as_str(), given.file.as_str(), given.size, given.vision_part.as_deref()), ("small", "small", 140, Some("mmproj-test-f16.gguf")));
+    assert!(models.join("small/small.gguf").is_file() && models.join("small/mmproj-test-f16.gguf").is_file() && !models.join("small.gguf").exists());
+    assert_eq!(w.engine.sees("small"), Some(true));
+    assert_eq!(w.engine.copies("small"), Some((7, 10)), "what was tried of its words is carried over");
+    let origins = w.engine.origins("small").unwrap();
+    assert_eq!((origins.in_card.as_deref(), origins.vision_part.as_ref().map(|v| v["repo"].clone())), (Some("test/small"), Some(json!("test/base-GGUF"))));
+    assert!(w.engine.add_vision_part("small", &part, json!({})).await.is_err(), "it has one already");
+    assert!(kinds(&w.events).contains(&"model.vision_part.added".to_string()));
+    // Taken away: the file it was, its note as before.
+    let back = w.engine.take_vision_part("small").await.unwrap();
+    assert_eq!((back.file.as_str(), back.size, back.vision_part), ("small.gguf", 100, None));
+    assert!(models.join("small.gguf").is_file() && !models.join("small").exists());
+    assert_eq!((w.engine.sees("small"), w.engine.copies("small")), (Some(false), Some((7, 10))));
+    let sources: Value = serde_json::from_slice(&std::fs::read(models.join(".sources.json")).unwrap()).unwrap();
+    assert_eq!(sources["small"], json!({ "repo": "test/small-GGUF", "base_model": "test/small" }));
+    // A model that came with its vision part keeps it.
+    assert!(w.engine.take_vision_part("vision").await.is_err());
+    assert!(models.join("vision/mmproj-f16.gguf").exists());
+    w.engine.shutdown().await;
+    std::fs::remove_dir_all(&w.home).ok();
+}

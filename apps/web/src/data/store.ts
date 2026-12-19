@@ -4,6 +4,7 @@
    functions; the components do not change. */
 import { create } from 'zustand'
 import { startLocal } from './local-models'
+import { startSight } from './sight'
 import { startHub } from './hub'
 import { startProviders } from './providers'
 import { startSessions } from './real-sessions'
@@ -208,6 +209,7 @@ export function startCore(): Promise<void> {
     }
     void readSystemAccent()
     startLocal()
+    startSight()
     startHub()
     startProviders()
     startSessions()

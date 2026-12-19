@@ -591,7 +591,35 @@ enum ModelsCommand {
         repo: String,
         /// The quantization, as `demido models show` names it. Without it: the one recommended.
         quant: Option<String>,
+        /// For a repository with several vision parts: the one whose file name holds this (`Q8_0`), in place of the
+        /// one in half precision.
+        #[arg(long)]
+        vision: Option<String>,
     },
+    /// Whether a model sees, and for one that cannot, the vision part of the model it was made from, with its size
+    /// (DECISIONS L37). Asks Hugging Face once a week at most.
+    Sight {
+        /// Its name, as `demido models` shows it.
+        id: String,
+        /// Download the vision part offered, give it to the model, and try it; it is taken away if the model does not
+        /// see with it.
+        #[arg(long)]
+        lend: bool,
+        /// Say no to the vision part offered: it is not offered again.
+        #[arg(long, conflicts_with = "lend")]
+        decline: bool,
+        /// Try a model that sees at describing six drawn pictures whose facts are known, and keep how it did.
+        #[arg(long = "try", conflicts_with_all = ["lend", "decline"])]
+        try_it: bool,
+        /// Take away a vision part Demido lent it: its file is deleted and the model is as it was.
+        #[arg(long, conflicts_with_all = ["lend", "decline", "try_it"])]
+        take_away: bool,
+        /// Ask Hugging Face again.
+        #[arg(long)]
+        fresh: bool,
+    },
+    /// The models on this computer that would describe a picture for a model that cannot see, the best first.
+    Seers,
 }
 
 #[derive(Subcommand)]
@@ -3281,7 +3309,101 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
                 );
             }
         }
-        (Some(ModelsCommand::Download { repo, quant }), Some(s)) => {
+        (Some(ModelsCommand::Sight { id, lend, decline, try_it, take_away, fresh }), Some(s)) => {
+            let at = format!("/api/v1/models/{id}/sight");
+            if take_away {
+                s.send_patiently("DELETE", &format!("{at}/part"), None, Duration::from_secs(120))?;
+                println!("The vision part lent to {id} is taken away: it cannot see again.");
+            } else if decline {
+                s.send("DELETE", &at, None)?;
+                println!("The vision part is not offered for {id} again.");
+            } else if try_it {
+                eprintln!("Trying {id} on six pictures…");
+                let t = s.send_patiently("POST", &format!("{at}/trial"), None, Duration::from_secs(960))?;
+                println!(
+                    "{id} described {} of {} rightly ({}), in {:.1} s.",
+                    t["right"],
+                    t["of"],
+                    t["seen"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                    t["took_ms"].as_f64().unwrap_or(0.0) / 1000.0
+                );
+            } else if lend {
+                s.send("POST", &at, None)?;
+                println!("Downloading the vision part for {id}…");
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let now = s.get(&at)?;
+                    let l = &now["lending"];
+                    match l["state"].as_str() {
+                        Some("done") => {
+                            eprintln!();
+                            println!("{id} sees now: it described {} of {} test pictures rightly.", l["trial"]["right"], l["trial"]["of"]);
+                            break;
+                        }
+                        Some("failed") => {
+                            eprintln!();
+                            bail!("{}", l["problem"].as_str().unwrap_or("It did not work."));
+                        }
+                        Some("trying") => eprint!("\rDownloaded; trying it on six pictures…          "),
+                        _ => {
+                            let downloads = s.get("/api/v1/hub/downloads")?;
+                            if let Some(d) = downloads.as_array().into_iter().flatten().find(|d| d["id"] == l["download"]) {
+                                let (done, total) = (d["done"].as_u64().unwrap_or(0), d["total"].as_u64().unwrap_or(1).max(1));
+                                eprint!("\r{} of {} ({}%)   ", mb(done), mb(total), done * 100 / total);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let st = s.get(&format!("{at}{}", if fresh { "?fresh=true" } else { "" }))?;
+                if st["sees"] == true {
+                    let lent = st["lent"]["repo"].as_str().map(|r| format!(", with a vision part lent from {r}")).unwrap_or_default();
+                    let score =
+                        st["sight"].as_array().map(|a| format!(" It described {} of {} test pictures rightly.", a[0], a[1])).unwrap_or_else(|| " Not tried yet: demido models sight --try".into());
+                    println!("{id} sees{lent}.{score}");
+                } else {
+                    println!("{id} cannot see.");
+                    let f = &st["found"];
+                    match f["base"].as_str() {
+                        Some(base) => println!("It was made from {base} ({}).", f["base_by"].as_str().unwrap_or("")),
+                        None => println!("Neither its file nor Hugging Face names a model it was made from."),
+                    }
+                    if let Some(offer) = st["offer"].as_str() {
+                        println!("{offer} From {}. Lend it with: demido models sight {id} --lend", st["found"]["part"]["repo"].as_str().unwrap_or("?"));
+                    } else if let Some(why) = f["failed"].as_str() {
+                        println!("It was lent one before: {why}");
+                    } else if f["declined"] == true {
+                        println!("You said no to its vision part.");
+                    } else if f["base"].is_string() {
+                        println!("No vision part made for that model was found on Hugging Face.");
+                    }
+                    println!("A picture given to it is described by a model that sees: demido models seers");
+                }
+            }
+        }
+        (Some(ModelsCommand::Seers), Some(s)) => {
+            let seers = s.get("/api/v1/pictures/seers")?;
+            if let Some(chosen) = seers["chosen"].as_str() {
+                println!("You chose {chosen} to describe pictures (Settings).");
+            }
+            let list = seers["seers"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                let o = &seers["offer"];
+                println!(
+                    "No model on this computer sees. Demido suggests {} ({}): demido models download {} {} --vision {}",
+                    o[0].as_str().unwrap_or("?"),
+                    mb(o[3].as_u64().unwrap_or(0)),
+                    o[0].as_str().unwrap_or("?"),
+                    o[1].as_str().unwrap_or(""),
+                    o[2].as_str().unwrap_or("")
+                );
+            }
+            for m in list {
+                let score = m["sight"].as_array().map(|a| format!("{} of {}", a[0], a[1])).unwrap_or_else(|| "not tried".into());
+                println!("{}  {}{}", m["id"].as_str().unwrap_or("?"), score, if m["loaded"] == true { "  loaded" } else { "" });
+            }
+        }
+        (Some(ModelsCommand::Download { repo, quant, vision }), Some(s)) => {
             let quant = match quant {
                 Some(q) => q,
                 None => {
@@ -3290,7 +3412,7 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
                     chosen.context("No quantization of it fits this computer. Name one: demido models show shows them.")?
                 }
             };
-            let started = s.send("POST", "/api/v1/hub/downloads", Some(&json!({ "repo": repo, "quant": quant })))?;
+            let started = s.send("POST", "/api/v1/hub/downloads", Some(&json!({ "repo": repo, "quant": quant, "vision": vision })))?;
             let id = started["id"].as_str().context("the server gave no download")?.to_string();
             println!(
                 "Downloading {} ({}): {}.",

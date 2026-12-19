@@ -11,6 +11,7 @@ import { readPlaces, usePlaces } from '@/data/places'
 import { readProfiles, useBrowser, watchBrowser } from '@/data/browser'
 import { readLocal, useLocal } from '@/data/local-models'
 import { chosenModels, useProviders } from '@/data/providers'
+import { readSeers, useSight, type Seers } from '@/data/sight'
 
 // ───────────── the accent control: the one setting with a shape of its own ─────────────
 function AccentControl() {
@@ -145,7 +146,7 @@ function Row({ def, preview }: { def: SettingDef; preview: boolean }) {
 
 // ───────────── settings the core declares: drawn from the core's own description ─────────────
 /** Controls with a shape of their own, by setting id. Everything else is drawn from the setting's kind. */
-const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile, 'appearance.wallpaper': WallpaperPicker, 'apps.model': AppsModel }
+const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile, 'appearance.wallpaper': WallpaperPicker, 'apps.model': AppsModel, 'models.describedBy': DescribedBy }
 
 /** Which vault models keep notes in (DECISIONS I11): one of the vaults, or none. */
 function NotesVault() {
@@ -170,6 +171,23 @@ function AppsModel() {
   ]
   if (chosen && !options.some((o) => o.value === chosen)) options.push({ value: chosen, label: `${chosen} (not here now)` })
   return <Select label="The model apps ask" value={chosen} onChange={(v) => setSetting('apps.model', v || undefined)} options={options} />
+}
+/** The model that describes pictures for models that cannot see (DECISIONS L37): one that sees here, the best measured
+    first, or one elsewhere that reads pictures, which costs money; or Demido's choice. */
+function DescribedBy() {
+  const chosen = useSetting<string>('models.describedBy', '')
+  const changed = useSight((s) => s.changed)
+  const local = useLocal((s) => s.list)
+  const providers = useProviders((s) => s.providers)
+  const [seers, setSeers] = useState<Seers | null>(null)
+  useEffect(() => { readSeers().then(setSeers, () => setSeers(null)) }, [changed, local])
+  const options = [
+    { value: '', label: seers?.seers.length ? `The best here that sees (now ${seers.seers[0].id})` : 'The best here that sees (none now)' },
+    ...(seers?.seers ?? []).map((m) => ({ value: m.id, label: `${m.id} · ${m.sight ? `${m.sight[0]} of ${m.sight[1]} right` : 'not tried yet'}` })),
+    ...chosenModels(providers).filter((m) => m.takes.includes('images')).map((m) => ({ value: m.id, label: `${m.name} · ${m.provider}, costs money` })),
+  ]
+  if (chosen && !options.some((o) => o.value === chosen)) options.push({ value: chosen, label: seers ? `${chosen} (not here now, or it cannot see)` : chosen })
+  return <Select label="Pictures for models that cannot see are described by" value={chosen} onChange={(v) => setSetting('models.describedBy', v)} options={options} />
 }
 /** The sign-ins a new session's browser uses (DECISIONS Z20): one of the person's sets, or Private. */
 function BrowserProfile() {

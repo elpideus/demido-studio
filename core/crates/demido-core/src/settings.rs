@@ -263,6 +263,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "models.describedBy",
+            "Pictures for models that cannot see are described by",
+            "A model's name: when a picture is given to a model that cannot see, this model looks at it and writes what it sees, and the other model is given its words. Empty: the best model on this computer that sees and fits beside, a loaded one first.",
+            Some(
+                "Default empty. \"Best\" is measured: each model that sees is tried on six drawn pictures whose facts are known (a receipt, a chart, an error, a sign, a table, some code), after it first describes one, and the one whose descriptions held the most facts is chosen. A model elsewhere is used only when you name it here: it costs money. The description is kept with the message, so it is made once.",
+            ),
+            Kind::Text { secret: false, code: true },
+            json!(""),
+            true,
+        ),
+        def(
             "models.tryTools",
             "Try each model's use of tools",
             "When a model is downloaded, or first answers, Demido tries it on short requests, to ask it in the words it uses tools best in.",

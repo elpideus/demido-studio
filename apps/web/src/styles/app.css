@@ -5360,6 +5360,17 @@
 .chat__pictures--sent .chat__picture { inline-size: 9rem; block-size: 9rem; }
 .chat__picture img { inline-size: 100%; block-size: 100%; object-fit: cover; }
 .chat__picture .d-button { position: absolute; inset-block-start: 2px; inset-inline-end: 2px; background: var(--d-color-bg-overlay, var(--d-color-bg-raised)); }
+/* A picture described for a model that cannot see (DECISIONS L37): who described it, the words opening under it. */
+.chat__described { display: flex; flex-direction: column; align-items: flex-end; gap: var(--d-space-4); margin: 0; padding: 0 0 var(--d-space-4); }
+.chat__described-toggle { display: inline-flex; align-items: center; gap: var(--d-space-4); padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.chat__described-toggle:hover { color: var(--d-color-text-primary); }
+.chat__described-chevron { display: inline-flex; transition: transform var(--d-duration-fast) var(--d-ease-out); }
+.chat__described-chevron[data-open] { transform: rotate(180deg); }
+.chat__described-text { align-self: stretch; padding: var(--d-space-8) var(--d-space-12); border-radius: var(--d-radius-md); background: var(--d-color-bg-sunken); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); text-align: start; }
+/* What happens to a picture given to a model that cannot see: above the box while pictures wait in it. */
+.chat__sight { display: flex; align-items: center; flex-wrap: wrap; gap: var(--d-space-6); margin: 0 0 var(--d-space-6); padding: var(--d-space-6) var(--d-space-8) var(--d-space-6) var(--d-space-12); border-radius: var(--d-radius-md); background: var(--d-color-bg-sunken); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+.chat__sight-text { flex: 1 1 16rem; min-width: 0; }
+@media (prefers-reduced-motion: reduce) { .chat__described-chevron { transition: none; } }
 .chat__plan-steps { list-style: none; display: grid; gap: var(--d-space-4); margin: 0; padding: 0; counter-reset: plan-step; }
 .chat__plan-step { display: flex; align-items: center; gap: var(--d-space-6); min-width: 0; counter-increment: plan-step; }
 .chat__plan-step::before { content: counter(plan-step) "."; min-width: 1.5em; text-align: end; color: var(--d-color-text-tertiary); font-variant-numeric: tabular-nums; }

@@ -30,8 +30,9 @@ export interface CoreTask { id: string; session_id: string; message_id: string; 
 /** A model agents may use (O18), as a model is told it. */
 export interface AgentMember { id: string; label: string; takes_images: boolean; loaded: boolean; elsewhere: boolean }
 export const agentRoster = () => coreGet<AgentMember[]>('/agents/roster')
-/** A picture a person gave with a message (DECISIONS L27). */
-export interface CorePicture { id: string; mime: string; size: number }
+/** A picture a person gave with a message (DECISIONS L27). `described`: what a model that sees wrote of it, for a session's
+    model that cannot see (L37). */
+export interface CorePicture { id: string; mime: string; size: number; described?: { by: string; text: string; at: number } | null }
 export interface CoreMessage { id: string; session_id: string; seq: number; role: 'user' | 'assistant' | 'session'; content: string; thought: string | null; state: 'done' | 'answering' | 'stopped' | 'failed'; problem: string | null; model: string | null; timings: CoreTimings | null; steps: CoreStep[]; pictures?: CorePicture[]; created_at: number; pinned?: boolean }
 /** `thinking`: off, on, or one of the model's own levels. */
 /** `account`: the account at its model's provider it goes through; null or missing, the provider's default. */
@@ -66,10 +67,12 @@ interface Real {
   working: Record<string, { steps?: CoreStep[]; tasks?: CoreTask[] }>
   /** The sessions whose older part is being written up right now. */
   shortening: Record<string, boolean>
+  /** Messages whose pictures a model that sees is describing right now (L37), by message id: that model. */
+  describing: Record<string, string>
   error: string | null
 }
 
-export const useReal = create<Real>(() => ({ list: null, groups: [], naming: { running: false, done: 0, of: 0 }, open: {}, writing: {}, working: {}, shortening: {}, error: null }))
+export const useReal = create<Real>(() => ({ list: null, groups: [], naming: { running: false, done: 0, of: 0 }, open: {}, writing: {}, working: {}, shortening: {}, describing: {}, error: null }))
 const set = useReal.setState
 const get = useReal.getState
 
@@ -442,6 +445,17 @@ export function startSessions() {
     delete shortening[e.subject]
     set({ shortening })
     if (get().open[e.subject]) void readSession(e.subject)
+  })
+  // A picture described for a model that cannot see (L37): who is looking at it, then their words on the message.
+  onCoreEvent('message.describing', (e) => {
+    if (e.data.message && e.data.by) set({ describing: { ...get().describing, [String(e.data.message)]: String(e.data.by) } })
+  })
+  onCoreEvent('message.described', (e) => {
+    const describing = { ...get().describing }
+    delete describing[String(e.data.message)]
+    set({ describing })
+    if (e.data.problem) toast(`The picture was not described. ${String(e.data.problem)}`, undefined, 'task-failed')
+    if (e.subject && get().open[e.subject]) void readSession(e.subject)
   })
   for (const kind of ['message.added', 'message.again', 'message.done', 'message.stopped', 'message.failed'])
     onCoreEvent(kind, (e) => {

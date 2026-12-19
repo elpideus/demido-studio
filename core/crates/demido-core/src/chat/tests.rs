@@ -715,18 +715,35 @@ async fn a_picture_given_with_a_message_is_kept_and_goes_to_the_model_with_it() 
     let parts = asked["messages"].as_array().unwrap().iter().find(|m| m["content"].is_array()).unwrap()["content"].clone();
     assert_eq!(parts[0]["text"], "What is this?");
     assert!(parts[1]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,iVBORw0KGgo"));
-    // A model known not to read pictures (the session moved to it): one is refused, and those given before
-    // reach it as a word.
+    // A model known not to read pictures (the session moved to it), L37: a picture is not refused but described by
+    // the model that sees (here `small`), kept with the message, and given to it marked as what another model saw.
+    // Pictures given before, never described, reach it as a word.
     w.stand.sees.store(false, Ordering::Relaxed);
     w.engine.load("big").await.unwrap();
     w.chat.change(&session.id, None, Some("big"), None).await.unwrap();
+    assert_eq!(w.chat.seers("big").await.unwrap().seers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["small"]);
     let again = w.chat.keep_picture(&session.id, &png).unwrap();
-    let refused = w.chat.say_watched(&session.id, "And this?", false, true, std::slice::from_ref(&again.id));
-    assert!(refused.unwrap_err().to_string().contains("does not read pictures"));
-    w.chat.say(&session.id, "Say it again.").unwrap();
+    w.chat.say_watched(&session.id, "And this?", false, true, std::slice::from_ref(&again.id)).unwrap();
+    assert_eq!(w.answered(&session.id).await.state, "done");
+    let with_it = w.sessions.messages(&session.id).unwrap().into_iter().rfind(|m| m.role == "user").unwrap();
+    let described = with_it.pictures[0].described.clone().expect("described");
+    assert_eq!(described.by, "small");
+    assert!(!described.text.is_empty());
+    let asked = w.stand.asked.lock().unwrap().clone();
+    let to_small = asked.iter().rfind(|a| a["model"] == "small").unwrap();
+    assert!(to_small["messages"][0]["content"][1]["text"].as_str().unwrap().starts_with("Describe this picture in detail"), "{to_small}");
+    let last = asked.last().unwrap();
+    assert_eq!(last["model"], "big");
+    let all: Vec<String> = last["messages"].as_array().unwrap().iter().filter_map(|m| m["content"].as_str().map(str::to_string)).collect();
+    assert!(all.iter().any(|c| c.contains("another model, small, looked at it") && c.contains("<result>")), "{all:?}");
+    assert!(all.iter().any(|c| c.contains("which you cannot see")), "the first picture was never described: {all:?}");
+    // Said again, it is not described twice: the same words go with it.
+    let before = w.stand.asked.lock().unwrap().iter().filter(|a| a["model"] == "small").count();
+    w.chat.again(&session.id, &with_it.id, None, false).unwrap();
     w.answered(&session.id).await;
-    let last = w.stand.asked.lock().unwrap().last().cloned().unwrap();
-    assert!(last["messages"].as_array().unwrap().iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("which you cannot see"))), "{last}");
+    assert_eq!(w.stand.asked.lock().unwrap().iter().filter(|a| a["model"] == "small").count(), before, "not described again");
+    let said_again = w.sessions.messages(&session.id).unwrap().into_iter().rfind(|m| m.role == "user").unwrap();
+    assert_eq!(said_again.pictures[0].described.as_ref().map(|d| d.text.clone()), Some(described.text));
     // Deleted with the session.
     w.chat.forget_pictures(&session.id);
     assert!(w.chat.picture(&session.id, &picture.id).is_err());

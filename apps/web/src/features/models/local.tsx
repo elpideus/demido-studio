@@ -3,6 +3,8 @@ import { Box, Power, PowerOff, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { deleteLocal, loadLocal, readFolders, setFolders, type ModelFolders, readModelSettings, setContext, setSetup, resetModelSettings, saveModelSettings, stopTrying, tryModel, unloadLocal, unloadsIn, useLocal, type Chosen, type LocalModel, type ModelSettings, type Sampling, type Tried, type Way } from '@/data/local-models'
 import { toast } from '@/data/store'
+import { declineSight, lendSight, readSeers, readSight, takeSightAway, trySight, useSight, type Seers, type SightState } from '@/data/sight'
+import { useDownloads } from '@/data/hub'
 import { Button, Dialog, Facts, Glyph, Page, Segmented, Select, Signal, ContextMenu, Icon, Empty, Skeleton, Tip } from '@/ui'
 
 const MB = 1024 * 1024
@@ -272,6 +274,117 @@ function ToolsPart({ m, canLoad }: { m: LocalModel; canLoad: boolean }) {
   )
 }
 
+/** The pictures of the sight trial, by the name the core gives each (L37). */
+const SIGHT_PICTURES: Record<string, string> = { receipt: 'a receipt', bars: 'a bar chart', error: 'an error message', sign: 'a street sign', table: 'a table', code: 'some code' }
+const shortRepo = (repo: string) => repo.split('/').pop() ?? repo
+
+/** Whether a model sees (DECISIONS L37): for one that does, how it did at describing six drawn pictures; for one that
+    cannot, the vision part made for the model it came from, offered once with its size, lent and tried; and who
+    describes a picture for it meanwhile. */
+function SightPart({ m, canLoad }: { m: LocalModel; canLoad: boolean }) {
+  const changed = useSight((s) => s.changed)
+  const lending = useSight((s) => s.lending[m.id])
+  const trying = useSight((s) => Boolean(s.trying[m.id]))
+  const downloads = useDownloads((s) => s.list)
+  const [st, setSt] = useState<SightState | null>(null)
+  const [seers, setSeers] = useState<Seers | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [asking, setAsking] = useState(false)
+  const [sure, setSure] = useState(false)
+  const read = (fresh = false) => {
+    setAsking(fresh)
+    return readSight(m.id, fresh).then((r) => { setSt(r); setError(null) }, (e: Error) => setError(e.message)).finally(() => setAsking(false))
+  }
+  useEffect(() => {
+    let alive = true
+    setSt(null)
+    setSeers(null)
+    setSure(false)
+    readSight(m.id).then((r) => { if (alive) { setSt(r); setError(null) } }, (e: Error) => { if (alive) setError(e.message) })
+    return () => { alive = false }
+  }, [m.id])
+  // Read again when the core says its sight changed (a part lent, taken away, a trial done).
+  useEffect(() => { if (changed) void read() }, [changed]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (st && !st.sees) readSeers(m.id).then(setSeers, () => setSeers(null))
+  }, [st, m.id])
+  const title = <h3 className="d-card__title">Sight</h3>
+  if (error) return <div className="d-card"><div className="d-card__body app-stack">{title}<Signal level="caution">The core did not say whether {m.id} sees: {error}</Signal></div></div>
+  if (!st) return null
+  const l = lending ?? st.lending
+  const going = l && (l.state === 'downloading' || l.state === 'trying')
+  const score = st.sight ?? m.sight ?? null
+  const download = l?.download ? downloads.find((d) => d.id === l.download) : undefined
+  const part = st.found?.part
+  const describer = seers?.chosen ?? seers?.seers[0]?.id ?? null
+  const describedBy = describer
+    ? <>A picture given to it is described by <strong>{describer}</strong>{seers?.chosen ? ' (your choice, in Settings)' : ', the best model here that sees'}, and it is given its words.</>
+    : <>No model on this computer sees, so a picture given to it is only said to be there. A session offers to download one that does.</>
+
+  if (st.sees) {
+    const lead = st.lent
+      ? `It sees with ${shortRepo(st.lent.base)}'s vision part, which Demido lent it from ${st.lent.repo}${st.lent.lent_at ? ` on ${new Date(st.lent.lent_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}` : ''}.`
+      : 'It sees: it came with a vision part, so it reads the pictures given to it.'
+    return (
+      <div className="d-card"><div className="d-card__body app-stack">
+        <div className="app-row">
+          <span className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1 }}>{title}<span className="d-type-caption d-text-secondary">{lead}</span></span>
+          <Tip label="Six drawn pictures whose facts are known: a few seconds on the card"><Button size="sm" disabled={!canLoad || trying} onClick={() => void trySight(m.id)}>{trying ? 'Trying…' : score ? 'Try again' : 'Try it'}</Button></Tip>
+          {st.lent && <Button size="sm" variant="ghost" disabled={trying} onClick={() => setSure(true)}>Take it away…</Button>}
+        </div>
+        {sure && (
+          <Signal level="warning" actions={<><Button size="sm" onClick={() => setSure(false)}>Keep it</Button><Button size="sm" variant="danger" onClick={() => { setSure(false); void takeSightAway(m.id) }}>Take it away</Button></>}>
+            The vision part's file{st.lent ? ` (${size(st.lent.size)})` : ''} is deleted{m.state === 'loaded' ? ', after the model is unloaded' : ''}, and {m.id} is as it was: it cannot see. A picture given to it is then described by a model that sees.
+          </Signal>
+        )}
+        <Facts rows={[
+          ['Vision part', st.vision_part ?? 'in its file'],
+          ['Describing pictures', score ? `${score[0]} of ${score[1]} right` : trying ? 'being tried' : 'not tried yet',
+            `Demido has it describe ${Object.values(SIGHT_PICTURES).join(', ')}, and checks each description for the facts in it. What chooses the model that describes pictures for models that cannot see.${!score ? ' It is also tried by itself after it first describes one.' : ''}`],
+        ]} />
+        {l?.state === 'done' && l.trial && <span className="d-type-caption d-text-secondary"><Glyph name="task-done" /> Lent and tried: {l.trial.right} of {l.trial.of} pictures described rightly ({l.trial.seen.map((x) => SIGHT_PICTURES[x] ?? x).join(', ')}).</span>}
+      </div></div>
+    )
+  }
+
+  const said = st.found?.base
+    ? <>It was made from <span className="d-mono">{st.found.base}</span>{st.found.base_by ? ` (${st.found.base_by})` : ''}.</>
+    : <>Neither its file nor Hugging Face names a model it was made from.</>
+  return (
+    <div className="d-card"><div className="d-card__body app-stack">
+      <div className="app-row">
+        <span className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1 }}>{title}<span className="d-type-caption d-text-secondary">It cannot see: it was published without a vision part. {said}</span></span>
+        {!going && <Tip label="Ask Hugging Face again, not what was found this week"><Button size="sm" variant="ghost" disabled={asking} onClick={() => void read(true)}>{asking ? 'Asking…' : 'Look again'}</Button></Tip>}
+      </div>
+      {going && (
+        <span className="d-type-caption d-text-secondary"><Glyph name="task-running" busy /> {l.state === 'trying'
+          ? `Downloaded and given to ${m.id}; trying it on six pictures. If ${m.id} does not see with it, it is taken away again.`
+          : `Downloading the vision part${download && download.total ? `: ${size(download.done)} of ${size(download.total)} (${Math.round((download.done / download.total) * 100)}%)` : ''}. It is among the downloads.`}</span>
+      )}
+      {!going && st.offer && part && (
+        <div className="app-stack" style={{ gap: 'var(--d-space-8)' }}>
+          <span>{m.id} can see with the vision part made for <span className="d-mono">{shortRepo(part.base)}</span>, the model it was made from: <span className="d-mono">{part.file.path}</span> from {part.repo}, {size(part.file.size)}. Demido downloads it, gives it to {m.id}, and tries it on six drawn pictures; if {m.id} does not see with it, it is taken away again.</span>
+          <span className="app-row" style={{ gap: 'var(--d-space-8)' }}>
+            <span className="app-spacer" />
+            <Tip label="It is not offered again; a picture given to it is described by a model that sees"><Button size="sm" onClick={() => void declineSight(m.id)}>Not now</Button></Tip>
+            <Button size="sm" variant="primary" onClick={() => void lendSight(m.id)}>Lend it · {size(part.file.size)}</Button>
+          </span>
+        </div>
+      )}
+      {!going && l?.state === 'failed' && <Signal level="caution">{l.problem}</Signal>}
+      {!going && !l && st.found?.failed && <Signal level="caution">It was lent a vision part before: {st.found.failed}</Signal>}
+      {!going && st.found?.declined && part && !st.found.failed && (
+        <span className="app-row" style={{ gap: 'var(--d-space-8)' }}>
+          <span className="d-type-caption d-text-secondary" style={{ flex: 1 }}>You said no to {shortRepo(part.base)}'s vision part ({size(part.file.size)}): it is not offered again.</span>
+          <Button size="sm" variant="ghost" onClick={() => void lendSight(m.id)}>Lend it after all</Button>
+        </span>
+      )}
+      {!going && st.found?.base && !part && <span className="d-type-caption d-text-secondary">No vision part made for that model was found on Hugging Face.</span>}
+      <span className="d-type-caption d-text-secondary">{describedBy}</span>
+    </div></div>
+  )
+}
+
 /** The card's memory a person can give the experts used most, in MiB, besides fitting it as the model loads. */
 const CACHES = [1024, 2048, 3072, 4096, 6144, 8192]
 
@@ -370,6 +483,7 @@ export function LocalDetail({ id }: { id: string | null }) {
         )
       })()}
       {m && <SetupPart m={m} />}
+      {m && <SightPart m={m} canLoad={Boolean(e.runtime)} />}
       {m && <ToolsPart m={m} canLoad={Boolean(e.runtime)} />}
       {m && <SamplingPart id={m.id} />}
       <div>
