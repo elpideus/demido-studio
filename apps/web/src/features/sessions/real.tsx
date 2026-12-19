@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
 import { Tags, AppWindow, FilePen, FolderCog, Image as ImageIcon, KeyRound, Mail, MousePointerClick, NotebookPen, Palette, PanelsTopLeft, UserRound, Network, Pin, PinOff, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon, Sparkles } from 'lucide-react'
-import { Dictation, ReadAloud, getReadyToRead } from '@/data/voice'
+import { Dictation, ReadAloud, getReadyToRead, type Dictated } from '@/data/voice'
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
@@ -650,14 +650,25 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
   // Dictation (DECISIONS V11): each finished sentence is put at the end of what is in the box; nothing is sent by it.
   const [dictating, setDictating] = useState<'off' | 'starting' | 'listening' | 'hearing' | 'waiting'>('off')
   const dictation = useRef<Dictation | null>(null)
+  // The last sentence dictated, when tidying took words out of it (V16): "As said" puts it back word for word.
+  const [tidied, setTidied] = useState<Dictated | null>(null)
+  const asSaid = () => {
+    if (!tidied) return
+    setText((t) => { const at = t.lastIndexOf(tidied.text); return at < 0 ? t : t.slice(0, at) + tidied.said + t.slice(at + tidied.text.length) })
+    setTidied(null)
+  }
   useEffect(() => () => dictation.current?.stop(), [])
   const dictate = () => {
     if (dictation.current) { dictation.current.stop(); dictation.current = null; setDictating('off'); return }
     dictation.current = new Dictation(
-      (heard) => setText((t) => (t.trim() ? `${t.trimEnd()} ${heard}` : heard)),
+      (heard) => {
+        setText((t) => (t.trim() ? `${t.trimEnd()} ${heard.text}` : heard.text))
+        setTidied(heard.cut.length > 0 ? heard : null)
+      },
       (state, why) => {
         if (state === 'closed') { dictation.current = null; setDictating('off'); if (why) toast(`Dictation stopped. ${why}`, undefined, 'task-failed') } else setDictating(state)
       },
+      id,
     )
     void dictation.current.start()
   }
@@ -679,6 +690,7 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
     const mine = text.trim()
     if (!mine || adding) return
     setText('')
+    setTidied(null)
     const given = pictures
     setPictures([])
     // "Plan first" is for the one message it was pressed for. While the model works, the message waits for its answer.
@@ -764,6 +776,7 @@ function Composer({ id, answering, tools, program, children }: { id: string; ans
           </Tip>
           <input ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => { void addPictures([...(e.target.files ?? [])]); e.target.value = '' }} />
           <span className="d-composer__spacer" />
+          {tidied && text.includes(tidied.text) && <Tip label={`Taken out: ${tidied.cut.join(', ')}${tidied.by && tidied.by !== 'words' ? ` (tidied by ${tidied.by})` : ''}. Put the last sentence back as it was said.`}><Button variant="ghost" size="sm" onClick={asSaid}>As said</Button></Tip>}
           {dictating === 'waiting' && <Tip label="Write it down now"><Button variant="ghost" size="sm" onClick={() => dictation.current?.done()}>Done</Button></Tip>}
           <Tip label={dictating === 'off' ? 'Dictate' : 'Stop dictating'}>
             <Button variant="ghost" iconOnly pressed={dictating !== 'off'} aria-label={dictating === 'off' ? 'Dictate' : 'Stop dictating'} onClick={dictate}><Icon icon={dictating === 'off' ? Mic : dictating === 'starting' ? Loader : MicOff} size="sm" /></Button>

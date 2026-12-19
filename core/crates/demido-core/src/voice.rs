@@ -21,6 +21,7 @@ use crate::events::EventLog;
 use crate::{Error, Result};
 
 pub mod talk;
+pub mod tidy;
 
 /// One file the engine needs, from where its makers publish it, with the sum they publish for it.
 #[derive(Clone, Debug)]

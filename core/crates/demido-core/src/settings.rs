@@ -114,12 +114,24 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         section("email", "Email", Some("Your own mail accounts, read and sent from by Demido. Reading marks nothing as read; sending cannot be undone.")),
         section("providers", "Providers and spending", Some("Models that run elsewhere, with your own keys. They cost money: this is how much Demido may spend, and Demido stops there.")),
         section("permissions", "Permission levels", Some("How much a model may do without asking you first. Each session has its own level; this is where new ones start.")),
+        section("voice", "Voice", Some("Speaking with Demido, having answers read aloud, and dictating into the message box. Everything is heard and spoken on this computer.")),
         section("server", "Server and remote use", Some("How this computer offers Demido to its own window, to browsers and to other devices.")),
         section("events", "The log of what happened", None),
         section("updates", "Updates", None),
         section("desktop", "The desktop app", Some("The window and tray of Demido on this computer. A server on its own has neither.")),
     ];
     let defs = vec![
+        def(
+            "voice.tidy",
+            "How dictation is tidied",
+            "What the microphone in the message box writes. Only words are taken out; \"As said\" beside the microphone puts the last sentence back word for word.",
+            Some(
+                "Words: without \"uh\", \"um\", words said twice by a slip and, in English, \"you know\" and \"I mean\" set off by commas. With a model as well: a model on this computer also takes out false starts (the session's own when it is loaded, else one that is), half a second slower; what it gives is used only if it took words out and did nothing else, and a small model may take out a word you meant (research note 65). Word for word: as it was heard.",
+            ),
+            choices(&[("words", "Without \"uh\" and words said twice"), ("model", "And without false starts, by a model"), ("off", "Word for word")]),
+            json!("words"),
+            true,
+        ),
         def(
             "appearance.theme",
             "Light or dark",

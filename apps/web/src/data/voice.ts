@@ -273,14 +273,19 @@ export class ReadAloud {
   }
 }
 
+/** A finished sentence of dictation (DECISIONS V16, V17): as it goes into the box, tidied as the person chose; what
+    was said, word for word; the words taken out; and who tidied it (`words`: Demido's rules, or a model's name). */
+export interface Dictated { text: string; said: string; cut: string[]; by: string }
+
 /** Dictation into the message box (DECISIONS V11): the microphone, heard by voice mode's ears; each finished
-    sentence is given to `onHeard`, to be put into the box. Nothing is sent by it. */
+    sentence is given to `onHeard`, to be put into the box. Nothing is sent by it. `session`: the session whose box
+    it writes in, whose model on this computer may tidy it (V17). */
 export class Dictation {
   private socket: WebSocket | null = null
   private capture: AudioContext | null = null
   private stream: MediaStream | null = null
 
-  constructor(private onHeard: (text: string) => void, private onState: (state: 'starting' | 'listening' | 'hearing' | 'waiting' | 'closed', why?: string) => void) {}
+  constructor(private onHeard: (heard: Dictated) => void, private onState: (state: 'starting' | 'listening' | 'hearing' | 'waiting' | 'closed', why?: string) => void, private session?: string) {}
 
   async start() {
     this.onState('starting')
@@ -295,17 +300,17 @@ export class Dictation {
     const mic = this.capture.createMediaStreamSource(this.stream)
     const worklet = new AudioWorkletNode(this.capture, 'demido-capture')
     mic.connect(worklet)
-    const socket = socketTo('dictate', new URLSearchParams())
+    const socket = socketTo('dictate', new URLSearchParams(this.session ? { session: this.session } : {}))
     socket.binaryType = 'arraybuffer'
     this.socket = socket
     worklet.port.onmessage = (e: MessageEvent<{ pcm: ArrayBuffer }>) => { if (socket.readyState === WebSocket.OPEN) socket.send(e.data.pcm) }
     socket.onmessage = (m) => {
       if (typeof m.data !== 'string') return
-      const e = JSON.parse(m.data) as { type: string; text?: string; message?: string }
+      const e = JSON.parse(m.data) as { type: string; text?: string; said?: string; cut?: string[]; by?: string; message?: string }
       if (e.type === 'ready') this.onState('listening')
       if (e.type === 'speech') this.onState('hearing')
       if (e.type === 'waiting') this.onState('waiting')
-      if (e.type === 'heard' && e.text) { this.onHeard(String(e.text)); this.onState('listening') }
+      if (e.type === 'heard' && e.text) { this.onHeard({ text: String(e.text), said: String(e.said ?? e.text), cut: e.cut ?? [], by: e.by ?? '' }); this.onState('listening') }
       if (e.type === 'heard_nothing') this.onState('listening')
       if (e.type === 'error') { this.onState('closed', String(e.message)); this.stop() }
     }

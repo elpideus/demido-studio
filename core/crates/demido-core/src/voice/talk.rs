@@ -358,6 +358,8 @@ pub struct ReadOpened {
     pub message: Option<String>,
     /// The voice, by its id. Left out: the first.
     pub voice: Option<String>,
+    /// For dictation: the session whose message box it writes in, whose model may tidy it (V17).
+    pub session: Option<String>,
 }
 
 /// The voice files are there, and the engine can be started with one of its halves; or why not, said to the window.
@@ -600,11 +602,12 @@ pub async fn read_aloud(mut socket: WebSocket, voice: Arc<Voice>, sessions: Arc<
 }
 
 /// Dictation into the message box, with voice mode's ears: the window sends the microphone's sound (16 kHz mono
-/// 16-bit) as binary messages, and is told each sentence once it is finished (`heard`), to put into the box.
+/// 16-bit) as binary messages, and is told each sentence once it is finished (`heard`, tidied as the person chose,
+/// with what was `said` and what was `cut`), to put into the box.
 /// Nothing is said in a session: the person sends it, or not. `{"type":"answer_now"}` ends the sentence being
 /// spoken; closing the socket ends dictation. To the window: `ready`, `speech`, `waiting`, `heard`,
 /// `heard_nothing`, `error`.
-pub async fn dictate(mut socket: WebSocket, voice: Arc<Voice>, events: Arc<EventLog>, opened: ReadOpened) {
+pub async fn dictate(mut socket: WebSocket, voice: Arc<Voice>, events: Arc<EventLog>, chat: Arc<crate::chat::Chat>, opened: ReadOpened) {
     let Some((engine, mut stdin, mut stdout, _)) = engine_for(&mut socket, &voice, opened.voice.as_deref(), "hear").await else { return };
     let _ = events.append("voice.dictation", None, json!({}));
     tell(&mut socket, json!({ "type": "ready" })).await;
@@ -641,7 +644,13 @@ pub async fn dictate(mut socket: WebSocket, voice: Arc<Voice>, events: Arc<Event
                 let e = event_of(&payload);
                 let kind = e["event"].as_str().unwrap_or_default().to_string();
                 match kind.as_str() {
-                    "heard" => { tell(&mut socket, json!({ "type": "heard", "text": e["text"] })).await; }
+                    // Tidied as the person chose (V16, V17): what was taken out goes with it, and what was said.
+                    "heard" => {
+                        let said = e["text"].as_str().unwrap_or_default().to_string();
+                        let how = chat.dictation_tidied();
+                        let tidied = if how == "off" { crate::voice::tidy::Tidied { text: said.clone(), ..Default::default() } } else { chat.tidy_dictation(&said, opened.session.as_deref(), None, how == "model").await };
+                        tell(&mut socket, json!({ "type": "heard", "text": tidied.text, "said": said, "cut": tidied.cut, "by": tidied.by })).await;
+                    }
                     "speech" | "waiting" | "finished" | "heard_nothing" => { tell(&mut socket, json!({ "type": kind })).await; }
                     "error" => { tell(&mut socket, json!({ "type": "error", "message": e["message"] })).await; }
                     _ => {}

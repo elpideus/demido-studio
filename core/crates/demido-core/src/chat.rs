@@ -51,6 +51,7 @@ mod agents;
 mod apps;
 mod ask;
 mod charts;
+pub mod dictation;
 mod look;
 pub mod made;
 mod mail;

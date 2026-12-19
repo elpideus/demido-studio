@@ -38,6 +38,7 @@ function RealVoiceHome() {
   const [problem, setProblem] = useState<string | null>(null)
   const voice = useSetting<string>('voice.real', '2181')
   const model = useSetting<string>('voice.model', '')
+  const tidy = useSetting<string>('voice.tidy', 'words')
   const choices = useModelChoices()
   const read = () => voiceStatus().then(setStatus, (e: Error) => setProblem(e.message))
   useEffect(() => { void read() }, [])
@@ -107,6 +108,19 @@ function RealVoiceHome() {
             <Select label="The model that answers in voice mode" value={choices.some((c) => c.value === model) ? model : ''} onChange={(v) => setSetting('voice.model', v)}
               options={[{ value: '', label: 'One that is loaded, or else the first on this computer' }, ...choices]} /></div>
           <Brief className="d-type-caption d-text-secondary" text={"A small model answers sooner; a larger one says more that is right. One through an API costs what that provider charges for each answer."} />
+        </div></div>
+      </Section>
+
+      <Section title="Dictation" hint="The microphone in a session's message box.">
+        <div className="d-card"><div className="d-card__body app-stack">
+          <div className="d-field"><span className="d-field__label">What is written</span>
+            <Select label="How dictation is tidied" value={tidy} onChange={(v) => setSetting('voice.tidy', v)}
+              options={[
+                { value: 'words', label: 'Without "uh", "um" and words said twice' },
+                { value: 'model', label: 'And without false starts, by a model on this computer' },
+                { value: 'off', label: 'Word for word, as it was said' },
+              ]} /></div>
+          <Brief className="d-type-caption d-text-secondary" text={"Only words are taken out: nothing is added or changed, and \"As said\" beside the microphone puts the last sentence back as you said it. With a model, the session's own tidies it when it is loaded on this computer, else one that is; what it gives is used only if it took words out and did nothing else. It is half a second slower, and nothing leaves this computer. A small model may take out words you meant: measured on 250 recordings, the rules alone came closest but for Qwen3 4B, which took out a few more meant words (research note 65)."} />
         </div></div>
       </Section>
 
