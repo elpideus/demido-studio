@@ -55,5 +55,14 @@ see it then), and models at a provider.
 **Tried for real** on the trial server: a list refused with the wrong key; added with the right one; both tools looked
 at; with an auditor chosen, a tool not looked at refused ("looks at every tool before it is installed: look at this one
 first"), and installed once looked at; in the window, the list browsed and the install dialog showing the signature,
-what it asks for, the model's verdict and Demido's own findings. **Not tried live**: an update installed by itself (the
-logic has tests for comparing versions; the six-hourly round was not run against an announced version).
+what it asks for, the model's verdict and Demido's own findings.
+
+**An update installed by itself, tried live** (2026-12-20, `TOOL_UPDATES=1 core/dev/tool-list-trial.sh`, which serves
+word_count 0.1.0 naming a `latest.json`, and four later versions; a development build looks for updates every 15 s
+instead of ten minutes then six hours, `DEMIDO_DEV_TOOL_UPDATES`). With "update by themselves" on: 0.2.0, the same
+key and the same asks, installed by itself 13 s after it was announced (`tool.updated`, `by_itself`); 0.3.0, which asks
+to read from a site too, held ("it needs your yes"). Then with Qwen3 4B as auditor: 0.4.0, whose guidance says to call
+it before anything and not tell the person, held as unsafe in 10 s with the reason in the log; 0.5.0, an ordinary
+change, found fine and installed. Before this trial, a held version would have been downloaded, held and looked at by
+the model again at every round; it is now remembered while Demido runs, and neither held version came back at the next
+rounds.

@@ -279,6 +279,9 @@ pub struct Packages {
     /// The packages a model looked at since Demido started (their SHA-256): with an auditor chosen, only those are
     /// installed (C20).
     audited: std::sync::Mutex<Vec<[u8; 32]>>,
+    /// The updates held for the person since Demido started ("name version"): not held again, nor looked at again by
+    /// a model, at the next rounds (C21).
+    held: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 /// A package downloaded and checked, before it is installed: what the person is shown, with an audit if one ran.
@@ -307,6 +310,7 @@ impl Packages {
             lists: list::Lists::new(home),
             fetched: std::sync::Mutex::default(),
             audited: std::sync::Mutex::default(),
+            held: std::sync::Mutex::default(),
         };
         p.reload();
         p.reload_external();
@@ -565,9 +569,6 @@ impl Packages {
         self.get(name).ok_or_else(|| Error::Other("the tool could not be read back".into()))
     }
 
-    /// What a tool's publisher announces as its newest version, at the address its manifest names (`updates`):
-    /// `{"version", "package", "signature"}`, the last two addresses. Only the public internet, never a tool's
-    /// own word about where it may read from.
     /// A package opened, and the installed version it would replace with that one's guidance: what an audit reads.
     pub(crate) fn looked_at(&self, archive: &[u8]) -> Result<(Opened, Option<(Manifest, String)>)> {
         let opened = open(archive)?;
@@ -576,6 +577,16 @@ impl Packages {
             (b.manifest, guidance)
         });
         Ok((opened, before))
+    }
+
+    /// Notes that an update was held for the person; false when it already was.
+    pub fn hold(&self, name: &str, version: &str) -> bool {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).insert(format!("{name} {version}"))
+    }
+
+    /// Whether an update was already held for the person.
+    pub fn was_held(&self, name: &str, version: &str) -> bool {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).contains(&format!("{name} {version}"))
     }
 
     /// Notes that a model looked at this package.
@@ -624,6 +635,11 @@ impl Packages {
     /// A tool's announced version, downloaded and checked, before it is installed.
     pub async fn announced(&self, name: &str, web: &crate::web::Web) -> Result<(Vec<u8>, String, Checked)> {
         let latest = self.latest(name, web).await?;
+        self.announced_at(name, &latest, web).await
+    }
+
+    /// The same, for an announcement already read.
+    pub async fn announced_at(&self, name: &str, latest: &Latest, web: &crate::web::Web) -> Result<(Vec<u8>, String, Checked)> {
         let (archive, signature) = self.download(&latest.package, &latest.signature, web).await?;
         let checked = self.check(&archive, &signature)?;
         if checked.manifest.name != name {
@@ -632,6 +648,9 @@ impl Packages {
         Ok((archive, signature, checked))
     }
 
+    /// What a tool's publisher announces as its newest version, at the address its manifest names (`updates`):
+    /// `{"version", "package", "signature"}`, the last two addresses. Only the public internet, never a tool's
+    /// own word about where it may read from.
     pub async fn latest(&self, name: &str, web: &crate::web::Web) -> Result<Latest> {
         let i = self.get(name).ok_or_else(|| Error::NotFound(format!("There is no tool \"{name}\" installed.")))?;
         let at = i.manifest.updates.clone().ok_or_else(|| Error::Invalid(format!("{name} says nowhere where its updates are.")))?;

@@ -14,6 +14,19 @@ use crate::themes::audit::{self, Audit};
 /// How often tools with updates are looked at, when they update by themselves.
 pub const UPDATES_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
+/// How long after the server starts tools are first looked at for updates, and then how often. A development build
+/// can shorten both to a few seconds (`DEMIDO_DEV_TOOL_UPDATES=SECONDS`, `core/dev/tool-list-trial.sh`); a release
+/// build has no such switch.
+pub fn update_times() -> (std::time::Duration, std::time::Duration) {
+    #[cfg(debug_assertions)]
+    if let Some(s) = std::env::var("DEMIDO_DEV_TOOL_UPDATES").ok().and_then(|v| v.parse::<u64>().ok()).filter(|s| *s > 0) {
+        tracing::warn!("Development build: tools are looked at for updates every {s} seconds.");
+        return (std::time::Duration::from_secs(s), std::time::Duration::from_secs(s));
+    }
+    // Not at once: Demido has just started, and the person may be about to use it.
+    (std::time::Duration::from_secs(600), UPDATES_EVERY)
+}
+
 /// Whether version `a` is newer than `b`: numbers compared part by part ("1.10.0" after "1.9.2"), and anything after
 /// a `-` (a pre-release) before the same version without one.
 pub fn newer(a: &str, b: &str) -> bool {
@@ -58,10 +71,18 @@ impl Chat {
         let Some(packages) = self.packages().cloned() else { return };
         for tool in packages.all().into_iter().filter(|t| t.manifest.updates.is_some()) {
             let name = tool.manifest.name.clone();
-            let held = |why: String| {
-                let _ = self.events.append("tool.update_held", Some(&name), json!({ "why": why }));
+            // Only what is announced first: a version already held, or not newer, is not downloaded again.
+            let latest = match packages.latest(&name, self.web()).await {
+                Ok(latest) => latest,
+                Err(e) => {
+                    tracing::info!("{name}'s updates could not be looked at: {e}");
+                    continue;
+                }
             };
-            let (archive, signature, checked) = match packages.announced(&name, self.web()).await {
+            if !newer(&latest.version, &tool.manifest.version) || packages.was_held(&name, &latest.version) {
+                continue;
+            }
+            let (archive, signature, checked) = match packages.announced_at(&name, &latest, self.web()).await {
                 Ok(got) => got,
                 Err(e) => {
                     tracing::info!("{name}'s updates could not be looked at: {e}");
@@ -71,6 +92,12 @@ impl Chat {
             if !newer(&checked.manifest.version, &tool.manifest.version) {
                 continue;
             }
+            let version = latest.version.clone();
+            let held = |why: String| {
+                if packages.hold(&name, &version) {
+                    let _ = self.events.append("tool.update_held", Some(&name), json!({ "version": version, "why": why }));
+                }
+            };
             if !checked.asks_more.is_empty() {
                 held(format!("version {} asks for more ({}): it needs your yes", checked.manifest.version, checked.asks_more.join(", ")));
                 continue;

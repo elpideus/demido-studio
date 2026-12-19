@@ -5511,9 +5511,9 @@ pub async fn serve(opts: Options) -> Result<()> {
     let tools_updated = {
         let chat = core.chat.clone();
         tokio::spawn(async move {
-            // Not at once: Demido has just started, and the person may be about to use it.
-            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-            let mut every = tokio::time::interval(crate::chat::tools_look::UPDATES_EVERY);
+            let (first, then) = crate::chat::tools_look::update_times();
+            tokio::time::sleep(first).await;
+            let mut every = tokio::time::interval(then);
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 every.tick().await;
