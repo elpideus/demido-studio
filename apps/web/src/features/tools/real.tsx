@@ -8,18 +8,29 @@
 
    MCP servers and skills come in too (C14 to C17): a server is a program, run shut in the sandbox for each call,
    its tools listed once when it is added and asked about as any command a model runs; a skill is guidance only,
-   its text given to a model as someone else's, its scripts never run. */
+   its text given to a model as someone else's, its scripts never run.
+
+   Lists of tools (C19): a signed file someone keeps on the web, added by its address and its keeper's key, browsed
+   here and installed from. Every package is looked at before it is installed (C20): by Demido's own reading, and by
+   the model the person chose; with one chosen, nothing is installed until it looked. Tools can update by themselves
+   (C21), off unless the person turns it on. */
 import { useEffect, useState } from 'react'
-import { BookOpen, Download, Plus, PackagePlus, PenLine, Plug, RefreshCw, Trash2, Wrench } from 'lucide-react'
+import { BookOpen, Download, List as ListIcon, Plus, PackagePlus, PenLine, Plug, RefreshCw, Trash2, Wrench } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
-import { toast } from '@/data/store'
-import { Button, Dialog, Empty, Glyph, Icon, NotBuilt, Page, Section, Signal, Brief } from '@/ui'
+import { setSetting, toast, useSetting } from '@/data/store'
+import { useModelChoices } from '@/data/model-choices'
+import { Button, Dialog, Empty, Glyph, Icon, NotBuilt, Page, Section, Select, Signal, Switch, Brief } from '@/ui'
 
 interface Asks { folder: 'none' | 'read' | 'write'; network: string[] }
 interface Manifest { name: string; version: string; publisher: string; publisher_key: string; about: string; does: string; args: { name: string; kind: string; optional: boolean }[]; asks: Asks; updates: string | null }
 interface Installed { manifest: Manifest; key_id: string; installed_at: number; guidance: string; edited: boolean; does: string }
 interface Checked { manifest: Manifest; key_id: string; replaces: string | null; asks_more: string[]; asks_said: string }
 interface Latest { version: string; package: string; signature: string }
+interface Found { what: string; rule: string; serious: boolean }
+interface Audit { verdict: string; summary: string; findings: string[]; demido: Found[]; model: string | null }
+interface Looked { checked: Checked; audit: Audit | null }
+interface Listed { name: string; version: string; publisher: string; publisher_key: string; about: string; asks: Asks; package: string; signature: string; home: string | null }
+interface ToolList { url: string; key: string; key_id: string; name: string; tools: Listed[]; read_at: number; problem: string | null }
 interface ServerTool { name: string; description: string }
 interface McpServer { name: string; command: string; tools: ServerTool[]; added_at: number }
 interface Skill { name: string; description: string; text: string; added_at: number }
@@ -33,10 +44,45 @@ const asBase64 = (file: File) => new Promise<string>((done, failed) => {
   r.readAsDataURL(file)
 })
 
+/** The install button's words: plain when nothing serious was found, "anyway" when something was. */
+const installWords = (looked: Looked | null) => looked?.audit && (looked.audit.verdict === 'unsafe' || looked.audit.demido.some((f) => f.serious)) ? 'Install anyway' : 'Trust and install'
+
+/** What Demido's reading and the chosen model found in a package (C20). */
+function AuditView({ audit }: { audit: Audit }) {
+  const serious = audit.demido.some((f) => f.serious)
+  const level = audit.verdict === 'unsafe' || serious ? 'warning' : audit.verdict === 'doubtful' || audit.verdict === 'unclear' ? 'caution' : 'note'
+  return (
+    <div className="app-stack" style={{ gap: 'var(--d-space-8)' }}>
+      {audit.model
+        ? <Signal level={level}><strong>{audit.model}: {audit.verdict || 'unclear'}.</strong> {audit.summary}</Signal>
+        : <p className="d-type-caption d-text-tertiary">No model looked at it: choose one below the list, under "Before a tool is installed".</p>}
+      {audit.findings.length > 0 && <ul className="d-type-caption">{audit.findings.map((f, i) => <li key={i}>{f}</li>)}</ul>}
+      <p className="d-type-caption d-text-secondary">{audit.demido.length === 0 ? "Demido's own reading found nothing to say." : "Demido's own reading found:"}</p>
+      {audit.demido.length > 0 && <ul className="d-type-caption">{audit.demido.map((f, i) => <li key={i}>{f.serious ? <strong>{f.what}</strong> : f.what} <span className="d-mono d-text-tertiary">({f.rule})</span></li>)}</ul>}
+    </div>
+  )
+}
+
+/** A package checked and looked at: who signed it, what it asks for, what it replaces, the audit. */
+function LookedView({ looked }: { looked: Looked }) {
+  const checked = looked.checked
+  return (
+    <>
+      <p><strong>{checked.manifest.about}</strong></p>
+      <p className="d-text-secondary">By {checked.manifest.publisher}, signed with the key <span className="d-mono">{checked.key_id}</span>. Compare it with the key the publisher shows on their own page: Demido can tell that the package was signed by this key and not changed since, not who holds the key. Updates must be signed with the same key.</p>
+      <Signal level={checked.manifest.asks.folder === 'write' || checked.manifest.asks.network.length ? 'caution' : 'note'}>{checked.asks_said}</Signal>
+      {checked.replaces && <p className="d-type-caption">It replaces version {checked.replaces}.{checked.asks_more.length ? ` It asks for more than that one: ${checked.asks_more.join(', ')}.` : ''}</p>}
+      {looked.audit && <AuditView audit={looked.audit} />}
+      <Brief className="d-type-caption d-text-tertiary" text={"It runs shut in, in Wasmtime: no files, no network, no programs, nothing of yours but what it asks for here, and for 30 seconds and 256 MB at most. What it gives back is treated as text from outside."} />
+    </>
+  )
+}
+
 function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [pkg, setPkg] = useState<File | null>(null)
   const [sig, setSig] = useState<File | null>(null)
-  const [checked, setChecked] = useState<Checked | null>(null)
+  const [looked, setLooked] = useState<Looked | null>(null)
+  const checked = looked?.checked ?? null
   const [given, setGiven] = useState<{ package: string; signature: string } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -45,7 +91,7 @@ function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
     setBusy(true); setProblem(null)
     try {
       const g = { package: await asBase64(pkg), signature: await sig.text() }
-      setChecked(await coreSend<Checked>('POST', '/tools/check', g))
+      setLooked(await coreSend<Looked>('POST', '/tools/look', g))
       setGiven(g)
     } catch (e) {
       setProblem((e as Error).message)
@@ -68,8 +114,8 @@ function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={checked ? `Install ${checked.manifest.name} ${checked.manifest.version}?` : 'Install a tool'}
       text={checked ? undefined : 'A tool comes as a package (.demido-tool) and its publisher\'s signature (.minisig). Demido checks the signature first, then shows you who signed it and what the tool asks for.'}
       actions={checked
-        ? <><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy} onClick={() => void install()}>{busy ? 'Installing…' : 'Trust and install'}</Button></>
-        : <><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !pkg || !sig} onClick={() => void check()}>{busy ? 'Checking…' : 'Check it'}</Button></>}>
+        ? <><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy} onClick={() => void install()}>{busy ? 'Installing…' : installWords(looked)}</Button></>
+        : <><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !pkg || !sig} onClick={() => void check()}>{busy ? 'Looking at it…' : 'Check it'}</Button></>}>
       <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
         {!checked && (
           <>
@@ -77,15 +123,7 @@ function InstallDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
             <label className="d-field"><span className="d-field__label">Its signature</span><input className="d-input" type="file" accept=".minisig" onChange={(e) => setSig(e.target.files?.[0] ?? null)} /></label>
           </>
         )}
-        {checked && (
-          <>
-            <p><strong>{checked.manifest.about}</strong></p>
-            <p className="d-text-secondary">By {checked.manifest.publisher}, signed with the key <span className="d-mono">{checked.key_id}</span>. Compare it with the key the publisher shows on their own page: Demido can tell that the package was signed by this key and not changed since, not who holds the key. Updates must be signed with the same key.</p>
-            <Signal level={checked.manifest.asks.folder === 'write' || checked.manifest.asks.network.length ? 'caution' : 'note'}>{checked.asks_said}</Signal>
-            {checked.replaces && <p className="d-type-caption">It replaces version {checked.replaces}.{checked.asks_more.length ? ` It asks for more than that one: ${checked.asks_more.join(', ')}.` : ''}</p>}
-            <Brief className="d-type-caption d-text-tertiary" text={"It runs shut in, in Wasmtime: no files, no network, no programs, nothing of yours but what it asks for here, and for 30 seconds and 256 MB at most. What it gives back is treated as text from outside."} />
-          </>
-        )}
+        {looked && <LookedView looked={looked} />}
         {problem && <Signal level="caution">{problem}</Signal>}
       </div>
     </Dialog>
@@ -119,8 +157,18 @@ function ToolCard({ tool, onChanged }: { tool: Installed; onChanged: () => void 
   const [editing, setEditing] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [latest, setLatest] = useState<Latest | null>(null)
+  const [looked, setLooked] = useState<Looked | null>(null)
   const [busy, setBusy] = useState(false)
   const m = tool.manifest
+  const look = async () => {
+    setBusy(true)
+    try {
+      setLooked(await coreSend<Looked>('POST', `/tools/installed/${encodeURIComponent(m.name)}/look`, {}))
+    } catch (e) {
+      toast(`Not looked at. ${(e as Error).message}`, undefined, 'task-failed')
+    }
+    setBusy(false)
+  }
   const lookForUpdate = async () => {
     setBusy(true)
     try {
@@ -135,11 +183,11 @@ function ToolCard({ tool, onChanged }: { tool: Installed; onChanged: () => void 
   const update = async () => {
     setBusy(true)
     try {
-      const done = await coreSend<Installed>('POST', `/tools/installed/${encodeURIComponent(m.name)}/update`, { agreed: false })
+      const done = await coreSend<Installed>('POST', `/tools/installed/${encodeURIComponent(m.name)}/update`, { agreed: true })
       toast(`${m.name} is now ${done.manifest.version}.`, undefined, 'task-done')
+      setLooked(null)
       onChanged()
     } catch (e) {
-      // An update that asks for more says so; the person installs it from its package, where it is shown whole.
       toast(`Not updated. ${(e as Error).message}`, undefined, 'task-failed')
     }
     setBusy(false)
@@ -159,8 +207,12 @@ function ToolCard({ tool, onChanged }: { tool: Installed; onChanged: () => void 
       <div className="d-card__body app-stack">
         <p className="d-text-secondary">{m.about}</p>
         <p className="d-type-caption"><span className="d-text-tertiary">A model sees:</span> <span className="d-mono">{m.name}({m.args.map((a) => `${a.name}${a.optional ? '?' : ''}: ${a.kind}`).join(', ')})</span>: {tool.does}</p>
-        {latest && latest.version !== m.version && <Signal level="note" actions={<Button size="sm" disabled={busy} onClick={() => void update()}><Icon icon={Download} size="sm" />Update to {latest.version}</Button>}>Version {latest.version} is announced. It is checked against the same publisher's key before anything is replaced.</Signal>}
+        {latest && latest.version !== m.version && <Signal level="note" actions={<Button size="sm" disabled={busy} onClick={() => void look()}><Icon icon={Download} size="sm" />Look at {latest.version}</Button>}>Version {latest.version} is announced. It is checked against the same publisher's key, and looked at, before anything is replaced.</Signal>}
       </div>
+      {looked && <Dialog open wide onOpenChange={(o) => !o && setLooked(null)} title={`Update ${m.name} to ${looked.checked.manifest.version}?`}
+        actions={<><Button onClick={() => setLooked(null)}>Cancel</Button><Button variant="primary" disabled={busy} onClick={() => void update()}>{busy ? 'Updating…' : 'Update'}</Button></>}>
+        <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}><LookedView looked={looked} /></div>
+      </Dialog>}
       {editing && <EditDialog tool={tool} onClose={() => setEditing(false)} onDone={() => { setEditing(false); onChanged() }} />}
       {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(false)} title={`Remove ${m.name}?`} text="Models are no longer offered it, and your edits of its guidance go with it." actions={<><Button onClick={() => setRemoving(false)}>Cancel</Button><Button variant="danger" onClick={() => { setRemoving(false); void coreSend('DELETE', `/tools/installed/${encodeURIComponent(m.name)}`).then(onChanged, (e: Error) => toast(`Not removed. ${e.message}`, undefined, 'task-failed')) }}>Remove</Button></>} />}
     </article>
@@ -288,6 +340,140 @@ function External() {
   )
 }
 
+function AddListDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [url, setUrl] = useState('')
+  const [key, setKey] = useState('')
+  const [problem, setProblem] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const add = async () => {
+    setBusy(true); setProblem(null)
+    try {
+      const list = await coreSend<ToolList>('POST', '/tools/lists', { url, key })
+      toast(`Added: ${list.name}, ${list.tools.length} tool${list.tools.length === 1 ? '' : 's'}.`, undefined, 'task-done')
+      onDone()
+    } catch (e) {
+      setProblem((e as Error).message)
+    }
+    setBusy(false)
+  }
+  return (
+    <Dialog open wide onOpenChange={(o) => !o && onClose()} title="Add a list of tools"
+      text="A list is a file someone keeps on the web, signed with their key. Demido reads it only if it is signed with the key you give here, so take the key from the keeper's own page."
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !url.trim() || !key.trim()} onClick={() => void add()}>{busy ? 'Reading it…' : 'Add'}</Button></>}>
+      <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
+        <label className="d-field"><span className="d-field__label">Where the list is</span><input className="d-input d-input--mono" value={url} placeholder="https://example.org/demido-tools.json" onChange={(e) => setUrl(e.target.value)} /></label>
+        <label className="d-field"><span className="d-field__label">Its keeper's key (minisign)</span><input className="d-input d-input--mono" value={key} placeholder="RWQ…" onChange={(e) => setKey(e.target.value)} /></label>
+        {problem && <Signal level="caution">{problem}</Signal>}
+      </div>
+    </Dialog>
+  )
+}
+
+function ListedDialog({ list, tool, onClose, onDone }: { list: ToolList; tool: Listed; onClose: () => void; onDone: () => void }) {
+  const [looked, setLooked] = useState<Looked | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [busy, setBusy] = useState(true)
+  useEffect(() => {
+    coreSend<Looked>('POST', '/tools/listed/look', { list: list.url, name: tool.name }).then(setLooked, (e: Error) => setProblem(e.message)).finally(() => setBusy(false))
+  }, [list.url, tool.name])
+  const install = async () => {
+    setBusy(true)
+    try {
+      const done = await coreSend<Installed>('POST', '/tools/listed/install', { list: list.url, name: tool.name, agreed: true })
+      toast(`Installed: ${done.manifest.name} ${done.manifest.version}.`, undefined, 'task-done')
+      onDone()
+    } catch (e) {
+      setProblem((e as Error).message)
+    }
+    setBusy(false)
+  }
+  return (
+    <Dialog open wide onOpenChange={(o) => !o && onClose()} title={`Install ${tool.name} ${tool.version}?`}
+      text={looked ? undefined : `Downloading it from ${list.name}, checking its signature and looking at it…`}
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !looked} onClick={() => void install()}>{busy && looked ? 'Installing…' : installWords(looked)}</Button></>}>
+      <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
+        {looked && <LookedView looked={looked} />}
+        {problem && <Signal level="caution">{problem}</Signal>}
+      </div>
+    </Dialog>
+  )
+}
+
+/** The lists of tools the person added, to browse and install from (C19). */
+function Lists({ installed, onChanged }: { installed: Installed[] | null; onChanged: () => void }) {
+  const [lists, setLists] = useState<ToolList[] | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [picked, setPicked] = useState<{ list: ToolList; tool: Listed } | null>(null)
+  const [find, setFind] = useState('')
+  const read = (now = false) => coreGet<ToolList[]>(`/tools/lists${now ? '?now=true' : ''}`).then(setLists, (e: Error) => toast(`The lists were not read. ${e.message}`, undefined, 'task-failed'))
+  useEffect(() => { void read() }, [])
+  const has = (name: string) => installed?.find((t) => t.manifest.name === name)
+  const words = find.trim().toLowerCase()
+  return (
+    <Section title="Lists to install from" about="Lists of tools that other people keep, each signed with its keeper's key. Every tool in one is still checked against its publisher's signature, and must be signed with the key the list names."
+      action={<><Button size="sm" variant="ghost" onClick={() => void read(true)}><Icon icon={RefreshCw} size="sm" />Read again</Button><Button size="sm" onClick={() => setAdding(true)}><Icon icon={Plus} size="sm" />Add a list…</Button></>}>
+      <div className="app-stack">
+        {lists && lists.length > 0 && <input className="d-input" type="search" aria-label="Find a tool" placeholder="Find a tool in the lists" value={find} onChange={(e) => setFind(e.target.value)} />}
+        {lists?.map((list) => {
+          const tools = list.tools.filter((t) => !words || `${t.name} ${t.about} ${t.publisher}`.toLowerCase().includes(words))
+          return (
+            <article key={list.url} className="d-card">
+              <header className="d-card__head">
+                <Icon icon={ListIcon} />
+                <div className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1 }}>
+                  <h3 className="d-card__title">{list.name}</h3>
+                  <span className="d-card__sub"><span className="d-mono">{list.url}</span> · key {list.key_id} · read {new Date(list.read_at).toLocaleString()}</span>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => void coreSend('DELETE', `/tools/lists?url=${encodeURIComponent(list.url)}`).then(() => read(), (e: Error) => toast(`Not removed. ${e.message}`, undefined, 'task-failed'))}><Icon icon={Trash2} size="sm" />Remove</Button>
+              </header>
+              <div className="d-card__body app-stack">
+                {list.problem && <Signal level="caution">It could not be read again, so this is the copy from {new Date(list.read_at).toLocaleString()}. {list.problem}</Signal>}
+                {tools.map((t) => {
+                  const mine = has(t.name)
+                  return (
+                    <div key={t.name} className="app-row" style={{ alignItems: 'flex-start', gap: 'var(--d-space-12)' }}>
+                      <div className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1 }}>
+                        <span><span className="d-mono">{t.name}</span> {t.version} <span className="d-text-tertiary">by {t.publisher}</span></span>
+                        <span className="d-type-caption d-text-secondary">{t.about} · {asksSaid(t.asks)}</span>
+                      </div>
+                      {mine && mine.manifest.version === t.version
+                        ? <span className="d-type-caption d-text-tertiary">Installed</span>
+                        : <Button size="sm" onClick={() => setPicked({ list, tool: t })}><Icon icon={Download} size="sm" />{mine ? `Update to ${t.version}` : 'Install…'}</Button>}
+                    </div>
+                  )
+                })}
+                {tools.length === 0 && <p className="d-type-caption d-text-tertiary">{list.tools.length ? 'No tool in it matches.' : 'It lists no tools yet.'}</p>}
+              </div>
+            </article>
+          )
+        })}
+        {lists && lists.length === 0 && <Empty compact icon={ListIcon} title="No list added" text="Demido's own list waits for the project's signing key. Add a list someone gives you, with its keeper's key." />}
+      </div>
+      {adding && <AddListDialog onClose={() => setAdding(false)} onDone={() => { setAdding(false); void read() }} />}
+      {picked && <ListedDialog list={picked.list} tool={picked.tool} onClose={() => setPicked(null)} onDone={() => { setPicked(null); onChanged() }} />}
+    </Section>
+  )
+}
+
+/** Who looks at a tool first, and whether tools update by themselves (C20, C21). */
+function BeforeInstall() {
+  const auditor = useSetting<string>('tools.audit', '')
+  const auto = useSetting<boolean>('tools.auto_update', false)
+  const choices = useModelChoices()
+  return (
+    <Section title="Before a tool is installed" about="A model you choose looks at every tool before it is installed or updated, beside Demido's own reading.">
+      <div className="d-card"><div className="d-card__body app-stack">
+        <div className="d-field"><span className="d-field__label">The model that looks at tools</span>
+          <Select label="The model that looks at tools" value={auditor} onChange={(v) => setSetting('tools.audit', v)}
+            options={[{ value: '', label: "None: only Demido's own reading" }, ...choices, ...(auditor && !choices.some((c) => c.value === auditor) ? [{ value: auditor, label: `${auditor} (not here now)` }] : [])]} /></div>
+        <Brief className="d-type-caption d-text-secondary" text={"It is given the tool's manifest and guidance, and for an update the version it replaces; nothing of yours. With a model chosen, a tool is installed only once it has looked. A model at a provider costs a little each time; a small model on this computer may miss what a larger one sees, and Demido's own reading is shown whatever it says."} />
+        <Switch label="Tools update by themselves" checked={auto} onChange={(v) => setSetting('tools.auto_update', v)} />
+        <Brief className="d-type-caption d-text-secondary" text={"Off unless you turn it on. On, every six hours a tool's newer version is installed without asking you when its publisher's key is the same and it asks for nothing more; with a model chosen, only when it found the update fine. Anything else waits for you, and the log says why. You take on not checking each update yourself."} />
+      </div></div>
+    </Section>
+  )
+}
+
 export function RealTools() {
   const [installed, setInstalled] = useState<Installed[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -305,8 +491,10 @@ export function RealTools() {
           {installed && installed.length === 0 && <Empty compact icon={Wrench} title="No tool installed yet" text="A signed package, checked before anything else." />}
         </div>
       </Section>
+      <Lists installed={installed} onChanged={() => void read()} />
+      <BeforeInstall />
       <External />
-      <NotBuilt block>A list of tools to browse and install from (a registry), MCP servers over the network (HTTP) and their prompts and resources, a skill's scripts, a tool's files besides its guidance, and an audit of a tool by a model.</NotBuilt>
+      <NotBuilt block>Demido's own list (it waits for the project's signing key), MCP servers over the network (HTTP) and their prompts and resources, a skill's scripts, a tool's files besides its guidance.</NotBuilt>
       {adding && <InstallDialog onClose={() => setAdding(false)} onDone={() => { setAdding(false); void read() }} />}
     </Page>
   )

@@ -18,7 +18,12 @@ fn main() {
     };
     let (folder, key, out) = (PathBuf::from(folder), PathBuf::from(key), PathBuf::from(out));
     let pair = if key.is_file() {
-        let sk = minisign::SecretKey::from_file(&key, Some(String::new())).expect("a minisign secret key without a password");
+        // Kept without a password (as made below), or an older one written with an empty one.
+        let text = std::fs::read_to_string(&key).expect("the key file");
+        let sk = minisign::SecretKeyBox::from_string(&text)
+            .and_then(|b| b.into_unencrypted_secret_key())
+            .or_else(|_| minisign::SecretKey::from_file(&key, Some(String::new())))
+            .expect("a minisign secret key without a password");
         let pk = minisign::PublicKey::from_file(key.with_extension("pub")).expect("its public key beside it, <key>.pub");
         minisign::KeyPair { pk, sk }
     } else {

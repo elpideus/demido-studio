@@ -60,6 +60,7 @@ mod notes;
 mod program;
 mod program_tools;
 mod sight;
+pub mod tools_look;
 pub use sight::{Seer, Seers};
 mod trial;
 mod turn;

@@ -352,6 +352,28 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "tools.audit",
+            "A model looks at every tool first",
+            "The model that looks at each tool before it is installed or updated, and says whether it is fine. Empty: none, only Demido's own reading.",
+            Some(
+                "A model on this computer or at a provider, by its name as the Models page shows it. It is given the tool's manifest and guidance (and, for an update, the version it replaces), never anything of yours, and says whether what the tool asks for fits what it says it does and whether its guidance tries to steer a model. Demido's own reading (what the tool reaches, words in its guidance meant for a model) is shown whatever the model says. With a model chosen, a tool is installed only once it has looked.",
+            ),
+            Kind::Text { secret: false, code: false },
+            json!(""),
+            true,
+        ),
+        def(
+            "tools.auto_update",
+            "Tools update by themselves",
+            "Default off. On: every six hours, a tool's newer version is installed without asking you, when its publisher's key is the same and it asks for nothing more. You take on not checking each update yourself.",
+            Some(
+                "With a model chosen to look at tools, an update is installed by itself only when that model found it fine and Demido's own reading found nothing serious; anything else waits for you, and the log says why. An update that asks for more always waits for your yes. Only tools whose publisher announces updates are looked at.",
+            ),
+            Kind::Switch,
+            json!(false),
+            true,
+        ),
+        def(
             "tools.folderNotes",
             "Show a folder's own notes to the model",
             "A session's folder that has an AGENTS.md (or a CLAUDE.md) at its top: the model is shown it when it decides which tool to use.",

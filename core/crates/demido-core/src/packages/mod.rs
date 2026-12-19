@@ -16,7 +16,9 @@
 //!   It is stopped after 30 s and 256 MB.
 //! - **Its guidance is the person's to change** (X2): an edit is kept beside it and survives updates.
 
+pub mod audit;
 pub mod external;
+pub mod list;
 pub mod run;
 
 use std::io::Read;
@@ -269,6 +271,21 @@ pub struct Packages {
     installed: RwLock<Vec<(Installed, &'static Tool)>>,
     /// MCP servers and skills (C14 to C17), each tool with what it came from.
     external: RwLock<Vec<(External, &'static Tool)>>,
+    /// The lists of tools the person added (C19).
+    pub lists: list::Lists,
+    /// The last package downloaded from a list or announced, with its signature, kept for the install that follows
+    /// its look (P: downloaded once).
+    fetched: std::sync::Mutex<Option<(String, Vec<u8>, String)>>,
+    /// The packages a model looked at since Demido started (their SHA-256): with an auditor chosen, only those are
+    /// installed (C20).
+    audited: std::sync::Mutex<Vec<[u8; 32]>>,
+}
+
+/// A package downloaded and checked, before it is installed: what the person is shown, with an audit if one ran.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Looked {
+    pub checked: Checked,
+    pub audit: Option<crate::themes::audit::Audit>,
 }
 
 /// What an external tool came from.
@@ -280,7 +297,17 @@ pub enum External {
 
 impl Packages {
     pub fn new(home: &Path, events: Arc<EventLog>) -> Self {
-        let p = Self { dir: home.join("tools"), home: home.to_path_buf(), events, runtime: run::Runtime::new(), installed: RwLock::default(), external: RwLock::default() };
+        let p = Self {
+            dir: home.join("tools"),
+            home: home.to_path_buf(),
+            events,
+            runtime: run::Runtime::new(),
+            installed: RwLock::default(),
+            external: RwLock::default(),
+            lists: list::Lists::new(home),
+            fetched: std::sync::Mutex::default(),
+            audited: std::sync::Mutex::default(),
+        };
         p.reload();
         p.reload_external();
         p
@@ -541,6 +568,70 @@ impl Packages {
     /// What a tool's publisher announces as its newest version, at the address its manifest names (`updates`):
     /// `{"version", "package", "signature"}`, the last two addresses. Only the public internet, never a tool's
     /// own word about where it may read from.
+    /// A package opened, and the installed version it would replace with that one's guidance: what an audit reads.
+    pub(crate) fn looked_at(&self, archive: &[u8]) -> Result<(Opened, Option<(Manifest, String)>)> {
+        let opened = open(archive)?;
+        let before = self.get(&opened.manifest.name).map(|b| {
+            let guidance = std::fs::read_to_string(self.dir.join(&b.manifest.name).join(&b.manifest.version).join("guidance.md")).unwrap_or_else(|_| b.guidance.clone());
+            (b.manifest, guidance)
+        });
+        Ok((opened, before))
+    }
+
+    /// Notes that a model looked at this package.
+    pub fn audited(&self, archive: &[u8]) {
+        use sha2::Digest as _;
+        let mut all = self.audited.lock().unwrap_or_else(|e| e.into_inner());
+        all.push(sha2::Sha256::digest(archive).into());
+        let over = all.len().saturating_sub(64);
+        all.drain(..over);
+    }
+
+    /// Whether a model looked at this package.
+    pub fn was_audited(&self, archive: &[u8]) -> bool {
+        use sha2::Digest as _;
+        let hash: [u8; 32] = sha2::Sha256::digest(archive).into();
+        self.audited.lock().unwrap_or_else(|e| e.into_inner()).contains(&hash)
+    }
+
+    /// Downloads a package and its signature, or takes them from the last download of the same address.
+    async fn download(&self, package: &str, signature: &str, web: &crate::web::Web) -> Result<(Vec<u8>, String)> {
+        if let Some((at, bytes, sig)) = self.fetched.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            && at == package
+        {
+            return Ok((bytes, sig));
+        }
+        let archive = web.fetch_bytes(package, MOST_BYTES).await.map_err(|e| Error::Net(format!("The package could not be downloaded: {e}")))?;
+        let sig = String::from_utf8_lossy(&web.fetch_bytes(signature, 10_000).await.map_err(|e| Error::Net(format!("The signature could not be downloaded: {e}")))?).into_owned();
+        *self.fetched.lock().unwrap_or_else(|e| e.into_inner()) = Some((package.to_string(), archive.clone(), sig.clone()));
+        Ok((archive, sig))
+    }
+
+    /// A tool a list offers, downloaded and checked: signed with the key its entry names, and as any package (C7).
+    pub async fn from_list(&self, url: &str, name: &str, web: &crate::web::Web) -> Result<(Vec<u8>, String, Checked)> {
+        let listed = self.lists.find(url, name)?;
+        let (archive, signature) = self.download(&listed.package, &listed.signature, web).await?;
+        let checked = self.check(&archive, &signature)?;
+        if checked.manifest.name != listed.name {
+            return Err(Error::Invalid(format!("The list says {}, but the package is {}.", listed.name, checked.manifest.name)));
+        }
+        if checked.manifest.publisher_key.trim() != listed.publisher_key.trim() {
+            return Err(Error::Invalid(format!("The package is signed with another key ({}) than the one the list names ({}): it is not installed.", checked.key_id, key_id(&listed.publisher_key))));
+        }
+        Ok((archive, signature, checked))
+    }
+
+    /// A tool's announced version, downloaded and checked, before it is installed.
+    pub async fn announced(&self, name: &str, web: &crate::web::Web) -> Result<(Vec<u8>, String, Checked)> {
+        let latest = self.latest(name, web).await?;
+        let (archive, signature) = self.download(&latest.package, &latest.signature, web).await?;
+        let checked = self.check(&archive, &signature)?;
+        if checked.manifest.name != name {
+            return Err(Error::Invalid(format!("The announced package is {}, not {name}.", checked.manifest.name)));
+        }
+        Ok((archive, signature, checked))
+    }
+
     pub async fn latest(&self, name: &str, web: &crate::web::Web) -> Result<Latest> {
         let i = self.get(name).ok_or_else(|| Error::NotFound(format!("There is no tool \"{name}\" installed.")))?;
         let at = i.manifest.updates.clone().ok_or_else(|| Error::Invalid(format!("{name} says nowhere where its updates are.")))?;
@@ -552,13 +643,7 @@ impl Packages {
     /// Downloads an announced version, checks it as any package is checked (the same publisher's key, what it asks
     /// for), and installs it: at once when it asks for nothing more, otherwise only with the person's yes.
     pub async fn update(&self, name: &str, web: &crate::web::Web, agreed: bool) -> Result<Installed> {
-        let latest = self.latest(name, web).await?;
-        let archive = web.fetch_bytes(&latest.package, MOST_BYTES).await.map_err(|e| Error::Net(format!("The package could not be downloaded: {e}")))?;
-        let signature = String::from_utf8_lossy(&web.fetch_bytes(&latest.signature, 10_000).await.map_err(|e| Error::Net(format!("The signature could not be downloaded: {e}")))?).into_owned();
-        let checked = self.check(&archive, &signature)?;
-        if checked.manifest.name != name {
-            return Err(Error::Invalid(format!("The announced package is {}, not {name}.", checked.manifest.name)));
-        }
+        let (archive, signature, checked) = self.announced(name, web).await?;
         if !checked.asks_more.is_empty() && !agreed {
             return Err(Error::Invalid(format!("Version {} asks for more: {}. It needs your yes.", checked.manifest.version, checked.asks_more.join(", "))));
         }

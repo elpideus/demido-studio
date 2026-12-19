@@ -316,7 +316,16 @@ fn hex(bytes: &[u8]) -> String {
 impl Web {
     /// `kept_in`: where pages and searches are kept. `None` keeps nothing.
     pub fn new(kept_in: Option<PathBuf>) -> Self {
-        Self::with(kept_in, Sources::default(), Vec::new())
+        #[allow(unused_mut)]
+        let mut stand_ins = Vec::new();
+        // A development build can read lists of tools and their packages from a stand-in on this computer
+        // (`DEMIDO_DEV_TOOLS=127.0.0.1:PORT`, `core/dev/tool-list-trial.sh`). A release build has no such switch.
+        #[cfg(debug_assertions)]
+        if let Ok(at) = std::env::var("DEMIDO_DEV_TOOLS") {
+            tracing::warn!("Development build: {at} on this computer is read as if it were on the internet.");
+            stand_ins.push(at);
+        }
+        Self::with(kept_in, Sources::default(), stand_ins)
     }
 
     /// The same, taking a PDF's text out in a process of its own, `<program> pdf-text`, when `program` is
@@ -693,6 +702,28 @@ impl Web {
             return Err(format!("it is larger than {} MB", most / 1_000_000));
         }
         Ok(got.body)
+    }
+
+    /// As `fetch_bytes`, asking the server whether it changed since `etag`: `None` when it said it did not; else the
+    /// bytes and the server's new ETag (a list of tools, C19, kept between reads).
+    pub(crate) async fn fetch_if_changed(&self, written: &str, etag: Option<&str>, most: usize) -> Result<Option<(Vec<u8>, Option<String>)>, String> {
+        let url = guard::address(written)?;
+        if self.is_local(&url) {
+            return Err(format!("{} {}", url.host_str().unwrap_or_default(), guard::NOT_PUBLIC));
+        }
+        let stop = AtomicBool::new(false);
+        let (tag, none) = (etag.map(str::to_string), None);
+        let got = self.send(Ask { url: &url, through: Through::Strict, if_changed: Some((&tag, &none)), gap: BETWEEN_TWO, sent: None, accept: "*/*", key: None }, &stop).await?;
+        if got.status == 304 && etag.is_some() {
+            return Ok(None);
+        }
+        if got.status != 200 {
+            return Err(format!("the server answered {}", got.status));
+        }
+        if got.cut || got.body.len() > most {
+            return Err(format!("it is larger than {} MB", most / 1_000_000));
+        }
+        Ok(Some((got.body, got.etag)))
     }
 
     /// A request an app makes to one of the sites the person let it reach (DECISIONS I16): the public internet only,
