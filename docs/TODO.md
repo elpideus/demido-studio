@@ -9,6 +9,21 @@ How each item goes: research first where nothing is researched yet (a note in `d
 decisions written down in DECISIONS, then built and tested, and what is not built or not tried said so.
 Marked **(needs you)**: skipped, and left for the owner.
 
+## What a first release needs from you (written 2026-12-21)
+
+Everything else for 0.1.0 is built and checked on every change. These five are yours, in this order:
+
+1. **The key updates are signed with** (F11, F21): you make it (`pnpm tauri signer generate`), keep its private half
+   as the release workflow's secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and its
+   public half as the repository variable `DEMIDO_UPDATE_KEY`. Without it `demido update` and the desktop app's updater
+   have nothing to trust. A minisign key of the project's (C7) also signs Demido's own list of tools (C19).
+2. **Signing the Windows and macOS builds** (R7): it costs money every year; without it Windows warns and macOS needs
+   a right-click to open. You said "not now" on 2026-12-04; a first release can go out without it, with a line saying so.
+3. **The name-and-logo policy** (A13): `brand/NAME-AND-LOGO.md` waits for your yes.
+4. **A last look on your own desktop**: the desktop app on your computer, and a first run there (Getting started, F31).
+5. **The version tag**: `git tag v0.1.0` and pushing it starts the release workflow, which publishes the release.
+   Nothing does this but you.
+
 ## How to work (the owner's standing rules)
 
 - Technical decisions are made here. Research first where nothing is researched yet (the next note in `docs/research/`); decisions go in `docs/DECISIONS.md`, progress in `docs/PLAN.md`, ideas in `docs/IDEAS.md`. Say plainly what is not built and what is not tried; never claim more than was tried.
