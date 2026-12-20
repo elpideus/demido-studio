@@ -837,6 +837,35 @@ impl Chat {
                     let app_powers = app_made.as_ref().is_some_and(|(_, new, _, _)| !new.is_empty());
                     // A theme's own CSS can make these very questions lie: it is asked for at every level, each time.
                     let theme_css = theme.as_ref().is_some_and(|t| t["css"].is_string());
+                    // A server's address as models write it, a path alone or the port inside, made the address it has on
+                    // this computer (T34).
+                    if (tool == tools::READ_PAGE || tool == tools::OPEN_PAGE)
+                        && let Some(at) = self.servers().and_then(|s| s.address_for(&session.id, args.get("url").and_then(Value::as_str).unwrap_or_default()))
+                    {
+                        args.insert("url".into(), json!(at));
+                    }
+                    // A server run as a command would be waited on until its time is up: it goes back at once, where a server
+                    // can be started instead (T33).
+                    if tool == tools::RUN
+                        && let Some(folder) = session.folder.as_deref()
+                        && let Some(command) = args.get("command").and_then(Value::as_str).filter(|c| crate::servers::looks_like_a_server(c, std::path::Path::new(folder)))
+                        && self.offer(session, false).iter().any(|t| t.name == tools::START_SERVER)
+                    {
+                        let problem =
+                            format!("{command} starts a server, which keeps running until it is stopped: run_command would wait for it to end. Start it with start_server, command {command}.");
+                        steps.push(Step { tool, args: Value::Object(args), result: problem, state: "failed".into(), ..Step::default() });
+                        changed(steps);
+                        continue;
+                    }
+                    // A server's command that is not one (a tool's name, an address) goes back with the folder's own (T33).
+                    if tool == tools::START_SERVER
+                        && let Some(folder) = session.folder.as_deref()
+                        && let Some(problem) = crate::servers::command_problem(args.get("command").and_then(Value::as_str).unwrap_or_default(), std::path::Path::new(folder))
+                    {
+                        steps.push(Step { tool, args: Value::Object(args), result: problem, state: "failed".into(), ..Step::default() });
+                        changed(steps);
+                        continue;
+                    }
                     let args = Value::Object(args);
                     // A key Demido keeps is never sent anywhere by a tool, whatever the model was told. It can
                     // only have come from something it read, so nothing more is asked of it.
@@ -886,7 +915,9 @@ impl Chat {
                         {
                             let same = guard::same_as(&url);
                             by_the_person = so_far.by_the_person.contains(&same);
-                            address = if by_the_person || so_far.from_the_internet.contains(&same) { Address::Given } else { Address::Written };
+                            // A running server's address carries nothing away: what is behind it reaches nowhere (T34).
+                            let a_server = self.servers().is_some_and(|s| s.open().contains(url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0)));
+                            address = if by_the_person || a_server || so_far.from_the_internet.contains(&same) { Address::Given } else { Address::Written };
                         }
                         // Words typed into a page can carry what the model has read, as an address can: unless they
                         // are the person's own (Z7).
@@ -986,11 +1017,67 @@ impl Chat {
                                     // The whole of what it printed is kept, as a terminal would show it; the model
                                     // is told the short view. What a program prints is text from outside, like a file's.
                                     kept_output = self.keep_output(&session.id, &self.hide(&tools::output::as_a_terminal_shows(&ran.output)));
-                                    let told = tools::clean(&ran.told());
+                                    let mut told = tools::clean(&ran.told());
+                                    // A server never ends by itself: said, where one can be started instead (T33).
+                                    if ran.stopped.as_deref().is_some_and(|why| why.contains("seconds")) && self.offer(session, false).iter().any(|t| t.name == tools::START_SERVER) {
+                                        told.push_str(" If it is a server, which keeps running until stopped, start it with start_server instead.");
+                                    }
                                     if ran.stopped.is_none() { Ok(tools::Done { gave: told, changed: None }) } else { Err(told) }
                                 }
                                 Err(why) => Err(why),
                             },
+                        }
+                    } else if tool == tools::START_SERVER {
+                        // A server is a program too: run through the sandbox, its folder saved first (T32).
+                        let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
+                        match (folder, self.servers()) {
+                            (None, _) => Err("this session has no folder. The person can give it one".to_string()),
+                            (_, None) => Err("servers cannot be started here".to_string()),
+                            (Some(_), Some(_)) if command.trim().is_empty() => Err("say the command that starts the server".to_string()),
+                            (Some(folder), Some(servers)) => match servers.start(&session.id, folder, command, &self.sandbox()).await {
+                                Err(why) => Err(why),
+                                Ok(started) => {
+                                    let mut told = crate::servers::told(&started);
+                                    // Its home page, read at once: small models answer from what they were given, and
+                                    // often do not read on (research note 67).
+                                    if started.shown.ended.is_none()
+                                        && let Some(port) = started.shown.ports.first()
+                                    {
+                                        match self.web.read(&port.address, request, true, stop).await {
+                                            Ok(read) => {
+                                                let page: String = read.gave.chars().take(2_500).collect();
+                                                told.push_str(&format!("\nIts home page, {}, read now:\n{page}\nAnother page of it: read_page with url {}<path>.", port.address, port.address));
+                                            }
+                                            Err(why) => told.push_str(&format!("\nIts home page, {}, could not be read: {why}.", port.address)),
+                                        }
+                                        // And the pages of it the person named in the request.
+                                        for path in crate::servers::paths_named(request) {
+                                            let at = format!("{}{}", port.address, path.trim_start_matches('/'));
+                                            match self.web.read(&at, request, true, stop).await {
+                                                Ok(read) => told.push_str(&format!("\n{path}, which you were asked about, read now ({at}):\n{}", read.gave.chars().take(2_000).collect::<String>())),
+                                                Err(why) => told.push_str(&format!("\n{path}, which you were asked about, could not be read ({at}): {why}.")),
+                                            }
+                                        }
+                                    }
+                                    Ok(tools::Done { gave: tools::clean(&self.hide(&told)), changed: None })
+                                }
+                            },
+                        }
+                    } else if tool == tools::SERVER_LOG || tool == tools::STOP_SERVER {
+                        let n = args.get("server").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches(['#', ' ']).parse().ok()))).map(|n| n as u32);
+                        match self.servers().and_then(|s| s.output(&session.id, n)) {
+                            None => Err(match n {
+                                Some(n) => format!("there is no server {n} in this session"),
+                                None => "no server was started in this session".to_string(),
+                            }),
+                            Some((shown, output)) if tool == tools::SERVER_LOG => Ok(tools::Done { gave: tools::clean(&self.hide(&crate::servers::told_log(&shown, &output))), changed: None }),
+                            Some((shown, _)) => {
+                                if self.servers().is_some_and(|s| s.stop(&session.id, Some(shown.n), "The model stopped it.")) {
+                                    Ok(tools::Done { gave: format!("Server {} is stopped.", shown.n), changed: None })
+                                } else {
+                                    Ok(tools::Done { gave: format!("Server {} had already ended: {}", shown.n, shown.ended.unwrap_or_default()), changed: None })
+                                }
+                            }
                         }
                     } else if tool == tools::READ_OUTPUT {
                         // The last command of this request whose output was kept.
@@ -1048,8 +1135,11 @@ impl Chat {
                     } else if tool == tools::READ_PAGE {
                         // This computer and its own network are read only at an address the person wrote, and
                         // only when the person turned that on.
-                        let may_be_local = by_the_person && self.settings.value::<bool>("web.local").unwrap_or(false);
                         let address = args.get("url").and_then(Value::as_str).unwrap_or_default();
+                        // A server a model started, while it runs, is read as this computer is (T34).
+                        let a_server =
+                            url::Url::parse(address).ok().is_some_and(|u| self.servers().is_some_and(|s| s.open().contains(u.host_str().unwrap_or_default(), u.port_or_known_default().unwrap_or(0))));
+                        let may_be_local = a_server || (by_the_person && self.settings.value::<bool>("web.local").unwrap_or(false));
                         match self.web.read(address, request, may_be_local, stop).await {
                             // A page with almost no text until its scripts ran is read in Demido's browser, when it
                             // is there and turned on (Z9). Only the public internet: the browser goes nowhere else.

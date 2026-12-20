@@ -369,6 +369,8 @@ pub struct Browser {
     settings: Option<Arc<crate::settings::Settings>>,
     /// Addresses on this computer that count as the public internet. Only a test fills this.
     stand_ins: Vec<String>,
+    /// The addresses of servers models started (DECISIONS T34): open while their server runs.
+    servers: crate::servers::Open,
     /// A program to run in place of the downloaded copy: a test's, or a development build's
     /// (`DEMIDO_DEV_BROWSER`).
     program: Option<PathBuf>,
@@ -450,6 +452,7 @@ impl Browser {
             profiles: None,
             settings: None,
             stand_ins: Vec::new(),
+            servers: crate::servers::Open::default(),
             program,
             downloads: Arc::default(),
             downloads_dir,
@@ -548,7 +551,7 @@ impl Browser {
         }
         *running = None;
         let program = self.program().ok_or("Demido's browser is not downloaded. It can be downloaded on the Browser screen (about 130 MB), or with: demido browser install")?;
-        let proxy = proxy::Proxy::start(self.stand_ins.clone()).await.map_err(|e| format!("the browser's proxy could not start ({e})"))?;
+        let proxy = proxy::Proxy::start(self.stand_ins.clone(), self.servers.clone()).await.map_err(|e| format!("the browser's proxy could not start ({e})"))?;
         let profile = match (&self.profiles, key) {
             (Some(p), k) if k != profiles::PRIVATE => p.folder(k),
             _ => self.copy.profile(),
@@ -861,12 +864,24 @@ impl Browser {
         (plain(session) && plain(name) && name.ends_with(".jpg")).then(|| std::fs::read(self.pictures.join(session).join(name)).ok()).flatten()
     }
 
+    /// The same, opening the addresses of servers models started (T34).
+    pub fn with_servers(mut self, servers: crate::servers::Open) -> Self {
+        self.servers = servers;
+        self
+    }
+
+    /// Whether an address on this computer may be opened all the same: a test's stand-in, or a running server's.
+    fn may_open_here(&self, url: &Url) -> bool {
+        let (host, port) = (url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0));
+        self.stand_ins.contains(&format!("{host}:{port}")) || self.servers.contains(host, port)
+    }
+
     /// Opens an address in the session's page. Whether it may be opened at all was decided before (N2, N3);
     /// the proxy holds the browser to the public internet whatever the page then loads.
     pub async fn open(&self, session: &str, written: &str, about: &str, stop: &AtomicBool) -> Result<Seen, String> {
         let mut url = guard::address(written)?;
         url.set_fragment(None);
-        if guard::is_local(&url) && !self.stand_ins.contains(&format!("{}:{}", url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0))) {
+        if guard::is_local(&url) && !self.may_open_here(&url) {
             return Err(format!("{} {}, and Demido's browser does not go there", url.host_str().unwrap_or_default(), guard::NOT_PUBLIC));
         }
         if self.follows_robots(session) && !self.web.allowed(&url, stop).await {
@@ -1494,7 +1509,7 @@ impl Browser {
         }
         let with_scheme = if written.contains("://") { written.to_string() } else { format!("https://{written}") };
         let url = guard::address(&with_scheme)?;
-        if guard::is_local(&url) && !self.stand_ins.contains(&format!("{}:{}", url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0))) {
+        if guard::is_local(&url) && !self.may_open_here(&url) {
             return Err(format!("{} {}, and Demido's browser does not go there", url.host_str().unwrap_or_default(), guard::NOT_PUBLIC));
         }
         Ok(url)

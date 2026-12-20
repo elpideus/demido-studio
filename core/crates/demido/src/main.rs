@@ -87,6 +87,16 @@ enum Command {
     /// apart from itself, so that a strange file ends this process and not the server.
     #[command(name = "pdf-text", hide = true)]
     PdfText,
+    /// The bridge to a server a model started, inside the sandbox (DECISIONS T32): starts the server and carries
+    /// connections to its ports from a Unix socket.
+    #[cfg(unix)]
+    #[command(name = "server-bridge", hide = true)]
+    ServerBridge {
+        socket: PathBuf,
+        /// The server's program and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        program: Vec<std::ffi::OsString>,
+    },
     /// A stand-in mail server on this computer, for a trial of email in a development build (DECISIONS Y).
     #[cfg(debug_assertions)]
     #[command(name = "mail-stand-in", hide = true)]
@@ -838,6 +848,10 @@ fn main() -> ExitCode {
     if let Command::PdfText = cli.command {
         return pdf_text();
     }
+    #[cfg(unix)]
+    if let Command::ServerBridge { socket, program } = &cli.command {
+        return ExitCode::from(demido_core::servers::bridge::main(socket, program).clamp(0, 255) as u8);
+    }
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the runtime can be started").block_on(async_main(cli))
 }
 
@@ -927,6 +941,8 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         // Run before anything else, in `main`.
         Command::PdfText | Command::VoiceEngine { .. } | Command::SandboxSetup { .. } | Command::SandboxLaunch { .. } | Command::SandboxRunner { .. } => {}
+        #[cfg(unix)]
+        Command::ServerBridge { .. } => {}
         Command::Serve { listen, remote, ui_dir, if_not_running, after_update, home: _ } => {
             let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
             tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();

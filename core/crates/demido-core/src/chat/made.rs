@@ -58,6 +58,7 @@ pub fn of(steps: &[Step], undone_change: impl Fn(&str) -> Option<bool>) -> Vec<M
             "edit_file" => ("file", format!("Edited {}", arg("path")), None),
             tools::SAVE_CHAT_FILE => ("file", format!("Saved a file from the chat {}", arg("chat")), None),
             tools::RUN => ("folder", format!("Ran {}", arg("command")), None),
+            tools::START_SERVER => ("folder", format!("Started the server {}", arg("command")), None),
             tools::WRITE_NOTE => ("note", format!("Wrote the note {}", arg("note")), None),
             tools::ADD_TO_NOTE => ("note", format!("Added to the note {}", arg("note")), None),
             tools::SEND_MAIL => ("mail", format!("Sent a mail to {}: {}", arg("to"), arg("subject")), Some(SENT)),
@@ -85,7 +86,7 @@ pub fn of(steps: &[Step], undone_change: impl Fn(&str) -> Option<bool>) -> Vec<M
             },
             (None, Some(_)) => (false, false),
             // What a program did without a folder kept: nothing to put back.
-            (None, None) if step.tool == tools::RUN => (false, false),
+            (None, None) if step.tool == tools::RUN || step.tool == tools::START_SERVER => (false, false),
             (None, None) => (step.undo.is_some() && step.undone_at.is_none(), step.undone_at.is_some()),
         };
         let why_not = match (why_not, can_undo, undone) {

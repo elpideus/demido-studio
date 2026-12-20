@@ -66,7 +66,11 @@ fn target(line: &str) -> Option<(bool, String, u16, String)> {
 
 /// The public numbers a name stands for; none when it is on this computer or its network. `allowed` are
 /// addresses on this computer that count as public: a test's stand-in only.
-async fn public(host: &str, port: u16, allowed: &[String]) -> Vec<SocketAddr> {
+async fn public(host: &str, port: u16, allowed: &[String], servers: &crate::servers::Open) -> Vec<SocketAddr> {
+    // A server a model started (T34), while it runs: carried by Demido to its sandbox, nowhere else.
+    if servers.contains(host, port) {
+        return vec![SocketAddr::from(([127, 0, 0, 1], port))];
+    }
     if allowed.iter().any(|a| *a == format!("{host}:{port}")) {
         return tokio::net::lookup_host((host, port)).await.map(|a| a.collect()).unwrap_or_default();
     }
@@ -92,7 +96,7 @@ async fn refuse(client: &mut TcpStream, why: &str, counts: &Counts) {
     let _ = client.write_all(format!("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
 }
 
-async fn serve(mut client: TcpStream, allowed: Arc<Vec<String>>, counts: Arc<Counts>) {
+async fn serve(mut client: TcpStream, allowed: Arc<Vec<String>>, servers: crate::servers::Open, counts: Arc<Counts>) {
     let mut head = Vec::new();
     let mut piece = [0u8; 4096];
     let end = loop {
@@ -113,7 +117,7 @@ async fn serve(mut client: TcpStream, allowed: Arc<Vec<String>>, counts: Arc<Cou
     let Some((tunnel, host, port, first_line)) = lines.next().and_then(target) else {
         return refuse(&mut client, "only web pages are opened", &counts).await;
     };
-    let addresses = public(&host, port, &allowed).await;
+    let addresses = public(&host, port, &allowed, &servers).await;
     let Some(upstream_at) = addresses.first().copied() else {
         return refuse(&mut client, &format!("{host} {}", guard::NOT_PUBLIC), &counts).await;
     };
@@ -163,7 +167,7 @@ async fn serve(mut client: TcpStream, allowed: Arc<Vec<String>>, counts: Arc<Cou
 impl Proxy {
     /// Starts the proxy on this computer, on a port of its own. `allowed`: addresses on this computer that
     /// count as the public internet, for a test's stand-in; empty otherwise.
-    pub async fn start(allowed: Vec<String>) -> std::io::Result<Self> {
+    pub async fn start(allowed: Vec<String>, servers: crate::servers::Open) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let (allowed, counts) = (Arc::new(allowed), Arc::new(Counts::default()));
@@ -174,7 +178,7 @@ impl Proxy {
                 if !from.ip().is_loopback() {
                     continue;
                 }
-                tokio::spawn(serve(client, allowed.clone(), told.clone()));
+                tokio::spawn(serve(client, allowed.clone(), servers.clone(), told.clone()));
             }
         });
         Ok(Self { port, counts, task })
@@ -228,7 +232,7 @@ mod tests {
                 });
             }
         });
-        let proxy = Proxy::start(vec![at.to_string()]).await.unwrap();
+        let proxy = Proxy::start(vec![at.to_string()], crate::servers::Open::default()).await.unwrap();
         // Plain HTTP is passed on, in the form a server expects.
         let got = ask(proxy.port, &format!("GET http://{at}/page?x=1 HTTP/1.1\r\nHost: {at}\r\nProxy-Connection: keep-alive\r\n\r\n")).await;
         assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("GET /page?x=1 HTTP/1.1"), "{got}");

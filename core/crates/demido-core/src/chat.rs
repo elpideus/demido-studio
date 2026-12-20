@@ -165,6 +165,8 @@ pub struct Chat {
     characters: Option<Arc<crate::characters::Characters>>,
     /// The tools the person installed (DECISIONS C6).
     packages: Option<Arc<crate::packages::Packages>>,
+    /// The servers models started (brief 4.26, DECISIONS T32), when Demido has them.
+    servers: Option<Arc<crate::servers::Servers>>,
     /// The themes the person added (DECISIONS I7): a model can add one when asked.
     themes: Option<Arc<crate::themes::Themes>>,
     /// The pictures the person added as wallpapers (DECISIONS I12): a model can add one when asked.
@@ -341,6 +343,7 @@ impl Chat {
             schedules: None,
             characters: None,
             packages: None,
+            servers: None,
             themes: None,
             wallpapers: None,
             apps: None,
@@ -583,6 +586,15 @@ impl Chat {
     }
 
     /// The same, with the tools the person installed.
+    pub fn with_servers(mut self, servers: Arc<crate::servers::Servers>) -> Self {
+        self.servers = Some(servers);
+        self
+    }
+
+    pub fn servers(&self) -> Option<&Arc<crate::servers::Servers>> {
+        self.servers.as_ref()
+    }
+
     pub fn with_packages(mut self, packages: Arc<crate::packages::Packages>) -> Self {
         self.packages = Some(packages);
         self
@@ -664,6 +676,19 @@ impl Chat {
                 .filter_map(|n| tools::named(n))
                 .collect();
             all.splice(at..at, chats);
+        }
+        // Servers, after running a command, where this computer can shut one in (T33): never from a schedule's run. Reading
+        // and stopping one, once the session has one.
+        if has_folder
+            && session.schedule_id.is_none()
+            && let Some(servers) = self.servers()
+            && servers.why_not(&self.sandbox()).is_none()
+        {
+            let at = all.iter().position(|t| t.name == tools::RUN).map(|i| i + 1).unwrap_or(all.len());
+            let started = !servers.of(&session.id).is_empty();
+            let more: Vec<&'static tools::Tool> =
+                std::iter::once(tools::START_SERVER).chain(started.then_some([tools::SERVER_LOG, tools::STOP_SERVER]).into_iter().flatten()).filter_map(tools::named).collect();
+            all.splice(at..at, more);
         }
         // What the person showed with a question (I26), first: it is what the question is about.
         if self.sessions.shown(&session.id).is_ok_and(|s| !s.is_empty()) {

@@ -812,8 +812,10 @@ impl Web {
         }
         let key = url.as_str().to_string();
         let before = self.kept::<KeptPage>("page", &key);
+        // A page on this computer is always asked for again: it is often a server being worked on (T34).
         if let Some((age, page)) = &before
             && *age < PAGE_IS_FRESH
+            && !local
         {
             return Ok((page.clone(), true));
         }

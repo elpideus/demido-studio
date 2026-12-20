@@ -283,6 +283,7 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         "edit_file" => format!("Change {}: \"{}\" becomes \"{}\"", text("path"), short(text("find")), short(text("replace"))),
         // A command is shown whole: every character of it matters.
         "run_command" => format!("Run this command in the folder: {}", text("command")),
+        "start_server" => format!("Start this server in the folder and keep it running: {}", text("command")),
         "search_web" => format!("Search the internet for \"{}\"", short(text("query"))),
         // An address is shown whole, for the same reason.
         "read_page" => format!("Read the page at {}", text("url")),

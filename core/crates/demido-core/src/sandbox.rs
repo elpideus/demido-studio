@@ -254,32 +254,8 @@ impl Sandbox {
         let folder = folder.canonicalize().map_err(|e| format!("the session's folder cannot be opened: {e}"))?;
         #[cfg(target_os = "linux")]
         if let Some(program) = &self.program {
-            let mut command = std::process::Command::new(program);
-            command.args(walls(&folder));
-            // The filter goes to bubblewrap on a pipe, as its descriptor 3, and is put in place just before
-            // the program starts. Where none can be made (a processor it is not written for), there is none.
-            let mut kept = Scratch::none();
-            if let Ok(filter) = kernel_filter() {
-                let read = filter_pipe(&filter).map_err(|e| format!("the kernel filter could not be handed over: {e}"))?;
-                let fd = std::os::fd::AsRawFd::as_raw_fd(&read);
-                // SAFETY: only async-signal-safe calls between fork and exec: dup2 and fcntl.
-                unsafe {
-                    std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
-                        if fd == 3 {
-                            if libc::fcntl(3, libc::F_SETFD, 0) == -1 {
-                                return Err(std::io::Error::last_os_error());
-                            }
-                        } else if libc::dup2(fd, 3) == -1 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                        Ok(())
-                    });
-                }
-                command.args(["--seccomp", "3"]);
-                kept.1 = Some(read);
-            }
-            command.args(["--", "/bin/sh", "-c", script]);
-            return Ok((command, Some(kept)));
+            let inside = [std::ffi::OsStr::new("/bin/sh"), std::ffi::OsStr::new("-c"), std::ffi::OsStr::new(script)];
+            return linux_command(program, &folder, &[], &inside);
         }
         #[cfg(target_os = "macos")]
         if let Some(program) = &self.program {
@@ -344,6 +320,31 @@ impl Sandbox {
             command.args(["-c", script]).current_dir(&folder);
             Ok((command, None))
         }
+    }
+
+    /// The command line that starts a server (`servers`): Demido's bridge first, in the sandbox as `run` makes it,
+    /// with Demido's program and the folder for the bridge's socket inside, at `/run/demido`, and the script after it.
+    #[allow(unused_variables)]
+    pub(crate) fn server_command(&self, folder: &Path, script: &str, demido: &Path, dir: &Path) -> Result<(std::process::Command, Option<Scratch>), String> {
+        #[cfg(target_os = "linux")]
+        if let (Some(program), "bubblewrap") = (&self.program, self.kind.as_str()) {
+            use std::ffi::{OsStr, OsString};
+            let extra: Vec<OsString> = [OsStr::new("--ro-bind"), demido.as_os_str(), OsStr::new("/run/demido/demido"), OsStr::new("--bind"), dir.as_os_str(), OsStr::new("/run/demido/bridge")]
+                .iter()
+                .map(|p| p.to_os_string())
+                .collect();
+            let inside = [
+                OsStr::new("/run/demido/demido"),
+                OsStr::new("server-bridge"),
+                OsStr::new("/run/demido/bridge/bridge.sock"),
+                OsStr::new("--"),
+                OsStr::new("/bin/sh"),
+                OsStr::new("-c"),
+                OsStr::new(script),
+            ];
+            return linux_command(program, folder, &extra, &inside);
+        }
+        Err("a server runs only in Linux's sandbox".into())
     }
 
     /// Starts a program shut in as `run` shuts it, with its input and output piped for talking to it (an MCP
@@ -431,6 +432,39 @@ impl Sandbox {
         }
         Ok(Ran { output, code: status.and_then(|s| s.code()), stopped, took_ms: started.elapsed().as_millis() as u64 })
     }
+}
+
+/// bubblewrap's command line for `inside` (a program and its arguments) in `folder`, with `extra` arguments of its own
+/// (more folders inside) before the program, and the kernel filter handed over.
+#[cfg(target_os = "linux")]
+fn linux_command(program: &str, folder: &Path, extra: &[std::ffi::OsString], inside: &[&std::ffi::OsStr]) -> Result<(std::process::Command, Option<Scratch>), String> {
+    let mut command = std::process::Command::new(program);
+    command.args(walls(folder));
+    command.args(extra);
+    // The filter goes to bubblewrap on a pipe, as its descriptor 3, and is put in place just before
+    // the program starts. Where none can be made (a processor it is not written for), there is none.
+    let mut kept = Scratch::none();
+    if let Ok(filter) = kernel_filter() {
+        let read = filter_pipe(&filter).map_err(|e| format!("the kernel filter could not be handed over: {e}"))?;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&read);
+        // SAFETY: only async-signal-safe calls between fork and exec: dup2 and fcntl.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
+                if fd == 3 {
+                    if libc::fcntl(3, libc::F_SETFD, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if libc::dup2(fd, 3) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.args(["--seccomp", "3"]);
+        kept.1 = Some(read);
+    }
+    command.arg("--").args(inside);
+    Ok((command, Some(kept)))
 }
 
 /// What one command needs kept until it has started and ended: a temporary folder of its own (macOS),

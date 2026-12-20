@@ -22,6 +22,7 @@ import { toast, useSetting } from '@/data/store'
 import { runSchedule, scheduleRuns, whenFromNow, type Schedule } from '@/data/schedules'
 import { BrowserCard, FolderPanel, shotsOf, type Shot } from './panels'
 import { List, RenameSession, TagsDialog, copy } from './list'
+import { ServersBar } from './servers'
 import { LiveBrowser } from './live-browser'
 import { firstModel } from '@/data/model-choices'
 import { useInsert } from './draft'
@@ -58,7 +59,7 @@ const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).at(
 /** What a tool is called when it is used, in plain words, and which of its arguments says what it was used on. */
 const TOOL_SAID: Record<string, [string, string]> = {
   time: ['Read the clock', ''], calculate: ['Calculated', 'expression'], list_files: ['Listed the files', ''], read_file: ['Read', 'path'], search_files: ['Searched the files for', 'text'],
-  add_to_file: ['Added to', 'path'], write_file: ['Wrote', 'path'], edit_file: ['Changed', 'path'], run_command: ['Ran', 'command'],
+  add_to_file: ['Added to', 'path'], write_file: ['Wrote', 'path'], edit_file: ['Changed', 'path'], run_command: ['Ran', 'command'], start_server: ['Started the server', 'command'], server_log: ['Read what the server printed', 'server'], stop_server: ['Stopped the server', 'server'],
   message_session: ['Told another session', 'to'], make_schedule: ['Made a schedule:', 'what'], install_theme: ['Installed the theme', 'name'], set_wallpaper: ['Changed the wallpaper to', 'wallpaper'],
   make_app: ['Made the app', 'name'], change_app: ['Changed the app', 'app'], read_app: ['Read the app', 'app'],
   // Demido's own window, changed when the person asks (DECISIONS I21).
@@ -751,6 +752,7 @@ function Composer({ id, model, answering, tools, program, children }: { id: stri
           ))}
         </ul>
       )}
+      <ServersBar id={id} />
       {pictures.length > 0 && <SightNotice model={model} count={pictures.length} />}
       <form className="d-composer" onSubmit={(e) => { e.preventDefault(); void send() }}
         onDragOver={(e) => { if ([...e.dataTransfer.types].some((t) => t === 'Files' || t === DRAGGED)) e.preventDefault() }}

@@ -43,6 +43,10 @@ pub const NONE: &str = "none";
 pub const PLAN: &str = "plan";
 /// The tool that runs a program. It is run by `chat`, through the sandbox.
 pub const RUN: &str = "run_command";
+/// Servers a model starts and works with (brief 4.26, DECISIONS T32 to T35). Run by `chat`, through `servers`.
+pub const START_SERVER: &str = "start_server";
+pub const SERVER_LOG: &str = "server_log";
+pub const STOP_SERVER: &str = "stop_server";
 /// The tools that read from the internet. They are run by `chat`, through `web`.
 pub const SEARCH: &str = "search_web";
 pub const READ_PAGE: &str = "read_page";
@@ -206,6 +210,19 @@ const TOOLS: &[Tool] = &[
         args: &[arg("command", Kind::Text)],
         reach: Reach::Runs,
     },
+    Tool {
+        name: START_SERVER,
+        does: "Starts a server in the folder and keeps it running: a website, a web app's development server, an API. command is what starts it in a terminal (python3 -m http.server 8000, node server.js, npm run dev). Use it, not run_command, for anything that keeps running. You get its address on this computer; then read it with read_page or open_page. It cannot reach the internet, so packages must already be installed.",
+        args: &[arg("command", Kind::Text)],
+        reach: Reach::Runs,
+    },
+    Tool {
+        name: SERVER_LOG,
+        does: "What a server you started printed: its requests and its errors, newest last. The number of the server, if there are several.",
+        args: &[maybe("server", Kind::Whole)],
+        reach: Reach::Nothing,
+    },
+    Tool { name: STOP_SERVER, does: "Stops a server you started. The number of the server, if there are several.", args: &[maybe("server", Kind::Whole)], reach: Reach::Nothing },
     Tool {
         name: SEARCH,
         does: "Searches the internet: pages with their addresses. Use it for what is recent, and for facts you are not sure of.",
@@ -489,6 +506,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
         .filter(|t| !of_the_notes(t.name))
         // Only after a command whose output was shortened (`chat`): offered before that, a model would ask for it.
         .filter(|t| t.name != READ_OUTPUT)
+        // Offered by the conversation where a server can run, the last two once one was started (`Chat::offer`, T32).
+        .filter(|t| ![START_SERVER, SERVER_LOG, STOP_SERVER].contains(&t.name))
         .map(|t| if has_folder && t.name == GIVE { &GIVE_BESIDE_A_FOLDER } else { t })
         .collect()
 }
@@ -1105,7 +1124,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, search_web, read_page, open_page, press, type_text, run_script, page_log, show_page, use_sign_ins, read_shown, message_session, list_mail, search_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, start_server, server_log, stop_server, search_web, read_page, open_page, press, type_text, run_script, page_log, show_page, use_sign_ins, read_shown, message_session, list_mail, search_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));
