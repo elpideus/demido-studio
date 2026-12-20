@@ -123,6 +123,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       PROGRAM: core/target/release/demido${{ startsWith(matrix.platform, 'windows') && '.exe' || '' }}
       HELPER: core/helpers/whatsapp/target/release/demido-whatsapp${{ startsWith(matrix.platform, 'windows') && '.exe' || '' }}
+      # Only a Windows ARM64 build reads it (the name carries the target): BoringSSL without assembly there.
+      CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc: ${{ github.workspace }}/.github/cmake/windows-arm64-no-asm.cmake
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
