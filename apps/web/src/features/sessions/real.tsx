@@ -26,6 +26,7 @@ import { ServersBar } from './servers'
 import { LiveBrowser } from './live-browser'
 import { firstModel } from '@/data/model-choices'
 import { useInsert } from './draft'
+import { GettingStarted, useSetupPlan } from './start'
 import { pictureOf, useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { AuditShown, type Audit } from '@/desktop/audit'
@@ -1182,7 +1183,17 @@ function Chat() {
 function NoSession() {
   const list = useReal((s) => s.list)
   const navigate = useNavigate()
+  const { plan, again } = useSetupPlan()
+  const elsewhere = chosenModels(useProviders((s) => s.providers)).length > 0
   if (list?.length) return <Navigate to={`/sessions/${list[0].id}`} replace />
+  // A first run: nothing can answer yet, so what is missing comes first (F31). A model elsewhere answers too.
+  if (plan && !plan.ready && !elsewhere) {
+    return (
+      <section className="chat" aria-label="Getting started">
+        <div className="chat__thread"><div className="chat__col"><GettingStarted plan={plan} again={again} /></div></div>
+      </section>
+    )
+  }
   return (
     <section className="chat" aria-label="Conversation">
       <div className="chat__thread"><div className="chat__col">

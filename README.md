@@ -67,8 +67,14 @@ That builds the window and starts the server on <http://127.0.0.1:7341>. Then, i
 cargo run --manifest-path core/Cargo.toml -- open
 ```
 
-The window opens in your browser, signed in. Setup installs the model runtime; Models › Discover finds and downloads
-a model. Everything is also on the command line (`demido --help`; see `core/README.md`), for example:
+The window opens in your browser, signed in, on "Getting started": one button installs the model runtime that suits
+your computer and downloads a first model chosen for it (Models › Discover finds others). In a terminal the same is:
+
+```bash
+cargo run --manifest-path core/Cargo.toml -- setup
+```
+
+Everything is also on the command line (`demido --help`; see `core/README.md`), for example:
 
 ```bash
 cargo run --manifest-path core/Cargo.toml -- ask "What is 18% of 2,340?"

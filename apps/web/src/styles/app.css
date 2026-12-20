@@ -6252,3 +6252,13 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 /* What a browser that is not signed in sees elsewhere (DECISIONS F24, F25). */
 .signin-box { width: min(26rem, 100%); }
 .signin-box .d-input { width: 100%; }
+
+/* Getting started (F31): a first run's steps, where the empty conversation would be. */
+.start {
+  display: grid;
+  gap: var(--d-space-12);
+  max-width: 34rem;
+  margin: var(--d-space-32) auto 0;
+}
+.start .d-tasks { margin: 0; }
+.start__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-8); }

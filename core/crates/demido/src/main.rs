@@ -372,6 +372,13 @@ enum Command {
         #[command(subcommand)]
         command: Option<ModelsCommand>,
     },
+    /// A first run (DECISIONS F31): installs the model runtime this computer suits and downloads a first model
+    /// chosen for it, whichever is missing, then says how to ask. Needs a running server.
+    Setup {
+        /// Start at once, without asking first.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// The program that runs models: what is installed, what is offered, installing it.
     Runtime {
         #[command(subcommand)]
@@ -1074,6 +1081,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Browser { command } => browser(&paths, command.unwrap_or(BrowserCommand::Status)).await?,
         Command::Tools { command } => tools_command(&paths, command.unwrap_or(ToolsCommand::List)).await?,
+        Command::Setup { yes } => setup(&paths, yes).await?,
         Command::Runtime { command } => runtime(&paths, command).await?,
         Command::Models { command } => models(&paths, command).await?,
         Command::Characters { command } => characters::run(&paths, command.unwrap_or(characters::CharactersCommand::List { json: false })).await?,
@@ -3522,6 +3530,87 @@ fn progress_words(p: &Value) -> String {
 }
 
 /// Shows progress on one line that rewrites itself, when there is a terminal to rewrite.
+/// A first run, in the terminal: what is missing, asked once, then started and followed to the end.
+async fn setup(paths: &Paths, yes: bool) -> Result<()> {
+    let server = Server::find(paths).ok_or_else(|| anyhow!("No Demido server is running. Start one first: demido serve"))?;
+    let plan = server.get("/api/v1/setup")?;
+    let runtime = &plan["runtime"];
+    let first = &plan["first_model"];
+    if plan["ready"] == true {
+        println!("Demido is ready: a runtime is installed and {} model(s) are in the models folder. Ask with: demido ask \"…\"", plan["models"]);
+        return Ok(());
+    }
+    let mut steps = Vec::new();
+    if runtime["installed"] != true && runtime["installing"].is_null() {
+        match runtime["offer"].as_object() {
+            Some(o) => steps.push(format!("install {} ({}): {}", o["name"].as_str().unwrap_or("?"), mb(o["size"].as_u64().unwrap_or(0)), o["why"].as_str().unwrap_or(""))),
+            None => bail!("No runtime can be offered: {}", runtime["problem"].as_str().unwrap_or("the publisher did not answer")),
+        }
+    }
+    if plan["models"] == 0 && plan["downloading"].is_null() {
+        match first.as_object() {
+            Some(m) => steps.push(format!(
+                "download {} {} ({}): {}",
+                m["repo"].as_str().unwrap_or("?"),
+                m["quant"].as_str().unwrap_or(""),
+                mb(m["size"].as_u64().unwrap_or(0)),
+                m["why"].as_str().unwrap_or("")
+            )),
+            None => println!("No first model can be offered: {}", plan["first_model_problem"].as_str().unwrap_or("?")),
+        }
+    }
+    if !steps.is_empty() {
+        println!("To answer here, Demido will:");
+        for s in &steps {
+            println!("  - {s}");
+        }
+        if !yes {
+            print!("Start? [Y/n] ");
+            std::io::stdout().flush().ok();
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if matches!(answer.trim().to_lowercase().as_str(), "n" | "no") {
+                println!("Nothing was started.");
+                return Ok(());
+            }
+        }
+        server.send("POST", "/api/v1/setup", Some(&json!({})))?;
+    }
+    // Followed until both have ended: the runtime's installation and the model's download.
+    let mut last = String::new();
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = server.get("/api/v1/setup")?;
+        let installing = &now["runtime"]["installing"];
+        let downloading = &now["downloading"];
+        if installing.is_null() && downloading.is_null() {
+            println!();
+            if now["ready"] == true {
+                println!("Demido is ready. Ask with: demido ask \"…\", or open the window with: demido open");
+                return Ok(());
+            }
+            let log = server.get("/api/v1/events?limit=30")?;
+            let failed = log.as_array().into_iter().flatten().rev().find(|e| e["kind"].as_str().is_some_and(|k| k.ends_with(".failed") || k.ends_with(".stopped")));
+            bail!("{}", failed.and_then(|e| e["data"]["message"].as_str()).unwrap_or("Setup ended without a model to answer with. `demido events` shows the log."));
+        }
+        let words = if !installing.is_null() {
+            progress_words(installing)
+        } else {
+            let (done, total) = (downloading["done"].as_u64().unwrap_or(0), downloading["total"].as_u64().unwrap_or(0));
+            format!("downloading {}: {} of {}", downloading["local_id"].as_str().unwrap_or("the model"), mb(done), mb(total))
+        };
+        if words != last {
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                print!("\r\x1b[2K  {words}");
+                std::io::stdout().flush().ok();
+            } else if words.split(':').next() != last.split(':').next() {
+                println!("  {words}");
+            }
+            last = words;
+        }
+    }
+}
+
 fn show_progress(p: &Value, last: &mut String) {
     let words = progress_words(p);
     if words == *last {
