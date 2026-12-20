@@ -42,6 +42,7 @@ async fn until<T>(mut ask: impl FnMut() -> Option<T>) -> T {
 #[derive(Default)]
 struct Dc {
     identified: Option<Value>,
+    ops: Vec<Value>,
     sent: Vec<(String, String, String)>,
 }
 
@@ -82,6 +83,7 @@ async fn discord_stand_in() -> (String, String, Arc<Mutex<Dc>>) {
                 }
             }),
         )
+        .route("/api/users/@me/channels", axum::routing::post(|body: axum::Json<Value>| async move { axum::Json(json!({ "id": "dm-22", "type": 1, "recipients": [{ "id": body["recipients"][0], "username": "percy", "global_name": "Percy" }] })) }))
         .route("/api/channels/{channel}/messages/{message}/ack", axum::routing::post(|| async { axum::Json(json!({ "token": null })) }))
         .route(
             "/gateway",
@@ -100,7 +102,9 @@ async fn discord_stand_in() -> (String, String, Arc<Mutex<Dc>>) {
                                 { "id": "dm-1", "type": 1, "recipients": [{ "id": "9", "username": "charles", "global_name": "Charles" }] },
                                 { "id": "group-1", "type": 3, "name": "", "recipient_ids": ["21", "22"] },
                             ],
-                            "guilds": [{ "id": "g1", "name": "Heron Watch", "channels": [
+                            "guilds": [{ "id": "g1", "name": "Heron Watch", "owner_id": "1", "member_count": 2,
+                                "roles": [{ "id": "g1", "name": "@everyone", "position": 0, "permissions": "1024" }, { "id": "r-mod", "name": "Wardens", "position": 1, "hoist": true, "permissions": "8" }],
+                                "members": [{ "user": { "id": "7" }, "roles": [] }], "channels": [
                                 { "id": "c-voice", "type": 2, "name": "Talk", "position": 0 },
                                 { "id": "c-gen", "type": 0, "name": "general", "position": 1 },
                             ], "voice_states": [{ "user_id": "21", "channel_id": "c-voice" }] }],
@@ -111,7 +115,21 @@ async fn discord_stand_in() -> (String, String, Arc<Mutex<Dc>>) {
                         // Someone comes into the voice channel.
                         let came = json!({ "guild_id": "g1", "user_id": "22", "channel_id": "c-voice", "member": { "user": { "id": "22", "username": "percy", "global_name": "Percy" } } });
                         let _ = socket.send(WsMessage::Text(json!({ "op": 0, "s": 3, "t": "VOICE_STATE_UPDATE", "d": came }).to_string().into())).await;
-                        while let Some(Ok(_)) = socket.recv().await {}
+                        // The member list (G48): the recent members (op 35), or those found by name (op 8).
+                        while let Some(Ok(WsMessage::Text(t))) = socket.recv().await {
+                            let op: Value = serde_json::from_str(&t).unwrap_or_default();
+                            gd.lock().unwrap().ops.push(op.clone());
+                            let nonce = op["d"]["nonce"].clone();
+                            let chunk = match op["op"].as_u64() {
+                                Some(35) => json!({ "guild_id": "g1", "nonce": nonce, "chunk_index": 0, "chunk_count": 1, "members": [
+                                    { "user": { "id": "21", "username": "mary" }, "nick": "Warden Mary", "roles": ["r-mod"], "joined_at": "2026-01-01T00:00:00+00:00" },
+                                    { "user": { "id": "22", "username": "percy", "global_name": "Percy" }, "roles": [], "joined_at": "2026-02-01T00:00:00+00:00" },
+                                ] }),
+                                Some(8) => json!({ "guild_id": "g1", "nonce": nonce, "chunk_index": 0, "chunk_count": 1, "members": [{ "user": { "id": "22", "username": "percy", "global_name": "Percy" }, "roles": [] }], "presences": [{ "user": { "id": "22" }, "status": "online" }] }),
+                                _ => continue,
+                            };
+                            let _ = socket.send(WsMessage::Text(json!({ "op": 0, "s": 4, "t": "GUILD_MEMBERS_CHUNK", "d": chunk }).to_string().into())).await;
+                        }
                     })
                 }
             }),
@@ -174,6 +192,22 @@ async fn a_discord_account_is_linked_by_its_token_its_chats_and_messages_kept_an
     assert_eq!(d.lock().unwrap().sent, [("person-token".to_string(), "dm-1".to_string(), "On my way.".to_string())]);
     assert!(linked.send(&account.id, "dm-1", &"x".repeat(2_001)).await.unwrap_err().to_string().contains("2000"));
     assert_eq!(linked.chats(&account.id).unwrap()[0].last_text, "On my way.");
+
+    // The member list (G48): not a moderator, so the recent members (op 35), laid out as Discord's; found by name
+    // (op 8, with presences); a direct message opened from it.
+    let list = linked.members(&account.id, "c-gen", "", None).await.unwrap();
+    assert_eq!((list["how"].as_str(), list["shown"].as_u64(), list["server"].as_str()), (Some("recent"), Some(2), Some("Heron Watch")));
+    let found = linked.members(&account.id, "c-gen", "per", None).await.unwrap();
+    assert_eq!((found["groups"][0]["name"].as_str(), found["groups"][0]["members"][0]["name"].as_str()), (Some("Online"), Some("Percy")));
+    let list = linked.members(&account.id, "g1", "", None).await.unwrap();
+    assert_eq!(list["groups"][0]["members"][0]["name"], "Percy", "online now, as the search's presence said");
+    assert_eq!(list["groups"][1]["members"][0]["name"], "Warden Mary", "offline: shown under Offline, not under the role");
+    let ops = d.lock().unwrap().ops.clone();
+    assert_eq!(ops.iter().map(|o| o["op"].as_u64().unwrap()).collect::<Vec<_>>(), [35, 8, 35]);
+    assert_eq!((ops[1]["d"]["query"].as_str(), ops[1]["d"]["limit"].as_u64(), ops[1]["d"]["presences"].as_bool()), (Some("per"), Some(100), Some(true)));
+    assert!(linked.members(&account.id, "dm-1", "", None).await.unwrap_err().to_string().contains("not a server"));
+    let direct = linked.open_direct(&account.id, "22").await.unwrap();
+    assert_eq!((direct.id.as_str(), direct.name.as_str(), direct.kind.as_str()), ("dm-22", "Percy", "direct"));
 
     // Removed: its token, its chats and what was said are gone.
     linked.unlink(&account.id).await.unwrap();

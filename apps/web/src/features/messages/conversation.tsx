@@ -13,7 +13,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Archive, ArchiveRestore, ArrowDown, BadgeCheck, BarChart3, BellOff, Ban, Check, CheckCheck, ChevronDown, Clock, Copy, Download, Eye, UserCog, Users, Volume2, FileText, Forward, Hash, ImageIcon, Info, MessageSquarePlus, MessagesSquare,
-  Lock, Megaphone, MessageCircle, Mic, Paperclip, Phone, Timer, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Star, StarOff, Trash2, Video, X,
+  Lock, Megaphone, MessageCircle, Mic, Paperclip, Phone, Timer, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Star, StarOff, Trash2, UsersRound, Video, X,
 } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { AskBeside } from '@/features/sessions/ask-beside'
@@ -30,6 +30,7 @@ import { posters, StoriesRow, StoryComposer, StoryViewer, type Story } from './s
 import { StickerButton, type Chosen } from './stickers'
 import { Words, type Entity } from './words'
 import { Comments } from './comments'
+import { MemberList } from './members'
 import { startCall } from './calls'
 import type { Service } from './data'
 import type { LinkedAccount } from './linked'
@@ -257,6 +258,8 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const [topic, setTopic] = useState<string | null>(null)
   const topicRef = useRef<string | null>(null)
   const [commentsOn, setCommentsOn] = useState<Line | null>(null)
+  // A Discord server's member list beside its channels, shown as Discord shows it until hidden (G48).
+  const [membersOn, setMembersOn] = useState(true)
   const [secretAsk, setSecretAsk] = useState(false)
   const [typing, setTyping] = useState<Record<string, { state: string; who: string; until: number }>>({})
   const [pictures, setPictures] = useState(0)
@@ -730,10 +733,12 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const pinnedNow = pinnedLines[pinnedAt % Math.max(1, pinnedLines.length)]
   const preview = (l: Line) => l.text.replace(/([*_~`])(\S(?:.*?\S)?)\1/g, '$2') || (l.media ? (l.media.kind === 'poll' ? `📊 ${l.media.question ?? 'Poll'}` : l.media.kind === 'sticker' ? `${l.media.emoji ?? ''} Sticker` : `[${l.media.kind}]`) : '')
   const secretSaid = chat?.kind === 'secret' ? `Secret chat · read in Demido only${chat.extra?.secret?.ttl ? ` · disappears ${lasting(chat.extra.secret.ttl)} after seen` : ''}` : null
+  // Shown when nothing else is beside the chat, in a server's channel.
+  const showMembers = discord && membersOn && !!chat?.place && !details && !commentsOn && !askOpen
   const head = chat && (typingIn(chat.id) ?? secretSaid ?? ((chat.place && (discord ? chat.place : `${chat.place} community`)) || (chat.kind === 'group' ? (chat.members?.length ? chat.members.map((m) => m.name ?? '').filter(Boolean).slice(0, 6).join(', ') || `${chat.members.length} members` : 'a group') : chat.kind === 'channel' ? (chat.extra?.followers != null ? `${count(chat.extra.followers)} followers` : 'a channel') : chat.extra?.bot ? 'bot' : seenAt(presence) ?? 'Click for contact info')))
 
   return (
-    <div className="msgs__body wa" data-layout={discord ? 'discord' : 'chat'} data-details={(details || commentsOn || askOpen) && chat ? '' : undefined}>
+    <div className="msgs__body wa" data-layout={discord ? 'discord' : 'chat'} data-details={(details || commentsOn || askOpen || showMembers) && chat ? '' : undefined}>
       {discord && (
         <nav className="dc__servers" aria-label="Servers">
           <Tip side="right" label="Direct messages"><button type="button" className="dc__server" aria-current={server === 'home'} onClick={() => setServer('home')}><Icon icon={MessagesSquare} /></button></Tip>
@@ -829,6 +834,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 <Tip label={`Voice call with ${nameOf(chat)}`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label={`Voice call with ${nameOf(chat)}`} onClick={() => void startCall(account.id, chat.id)}><Icon icon={Phone} size="sm" /></Button></Tip>
                 <Tip label={`Video call with ${nameOf(chat)}`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label={`Video call with ${nameOf(chat)}`} onClick={() => void startCall(account.id, chat.id, true)}><Icon icon={Video} size="sm" /></Button></Tip>
               </>}
+              {discord && chat.place && <Tip label={membersOn ? 'Hide the member list' : 'Show the member list'} side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={showMembers} aria-label="Member list" onClick={() => { setMembersOn(!showMembers); if (!showMembers) { setDetails(false); setAskOpen(false); setCommentsOn(null) } }}><Icon icon={UsersRound} size="sm" /></Button></Tip>}
               <Tip label="Search in this chat" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={finding !== null} aria-label="Search in this chat" onClick={() => setFinding(finding === null ? '' : null)}><Icon icon={Search} size="sm" /></Button></Tip>
               <Tip label={`Ask ${svc.name} for the newest`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void readLines(chat.id, true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
               <Tip label="Details" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={details && !commentsOn} aria-label="Details" onClick={() => { setDetails(commentsOn ? true : !details); setCommentsOn(null); setAskOpen(false) }}><Icon icon={Info} size="sm" /></Button></Tip>
@@ -873,7 +879,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
               if (el.scrollTop < 60) void loadOlder()
             }}>
               <div className="chat__col wa__col">
-                {older === 'asked' && <p className="wa__note">Older messages were asked of your phone. They come here as it sends them.</p>}
+                {older === 'asked' && <p className="wa__note">{svc.id === 'whatsapp' ? 'Older messages were asked of your phone. They come here as it sends them.' : 'There are no older messages.'}</p>}
                 {older === 'loading' && <p className="wa__note"><Glyph name="task-running" busy /> Reading older messages…</p>}
                 <p className="wa__note"><span className="d-untrusted">What others write · treated as data</span></p>
                 {rows}
@@ -966,6 +972,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
           </>
         ) : <Empty icon={MessagesSquare} title="No chat open" text="Pick one in the list." />}
       </section>
+      {showMembers && chat && <MemberList account={account.id} chat={chat.id} version={pictures} onClose={() => setMembersOn(false)} onOpened={(id) => { setServer('home'); void readChats().then(() => openChat(id)) }} />}
       {commentsOn && chat && <Comments account={account.id} post={commentsOn} onClose={() => setCommentsOn(null)} onOpen={(src, kind) => setViewing({ src, kind })} onCommented={() => void readLines(commentsOn.chat)} />}
       {askOpen && chat && !details && !commentsOn && !secretChat && <AskBeside about={{ kind: 'chat', named: `${svc.id}:${chat.name}`, title: nameOf(chat) }} title={`About ${nameOf(chat)}`} onClose={() => setAskOpen(false)}
         suggestions={['What in this chat needs my answer?', 'Sum up this chat: what was said, and what is open.', 'Draft a reply to the newest messages, for me to look at. Do not send it.', 'Answer the newest messages in this chat for me, as I would, and mark the chat read.']} />}

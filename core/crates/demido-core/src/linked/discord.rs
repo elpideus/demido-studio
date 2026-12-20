@@ -37,7 +37,7 @@ fn http() -> reqwest::Client {
 }
 
 /// A person's name as Discord shows it: their display name, or their username.
-fn name_of(user: &Value) -> String {
+pub(crate) fn name_of(user: &Value) -> String {
     user["global_name"].as_str().filter(|s| !s.is_empty()).or_else(|| user["username"].as_str()).unwrap_or("someone").to_string()
 }
 
@@ -345,7 +345,7 @@ fn out(line: &Line) -> Value {
 }
 
 /// What the window asks of the account, done by REST.
-async fn answer(client: &Client, me: &str, what: &Value) -> Result<Value> {
+async fn answer(client: &Client, shared: &super::members::Shared, me: &str, what: &Value) -> Result<Value> {
     let text = |k: &str| what[k].as_str().unwrap_or_default().to_string();
     let (chat, id) = (text("chat"), text("id"));
     let raw = || what["raw"].as_str().and_then(|r| serde_json::from_str::<Value>(r).ok()).ok_or_else(|| Error::NotFound("Demido kept no way to fetch this file.".into()));
@@ -426,6 +426,14 @@ async fn answer(client: &Client, me: &str, what: &Value) -> Result<Value> {
             let profile = client.ask(client.http.get(client.url(&format!("/users/{uid}/profile")))).await.unwrap_or(Value::Null);
             Ok(json!({ "name": name_of(&user), "username": user["username"], "about": profile["user_profile"]["bio"].as_str().or(profile["user"]["bio"].as_str()) }))
         }
+        // A server's member list, as Discord documents it for a person's account (G48).
+        "members" => shared.members(&chat, me, what["q"].as_str().unwrap_or_default(), what["after"].as_str()).await,
+        // A direct message with someone, opened (or the one there is): Discord's own `POST /users/@me/channels`.
+        "open_direct" => {
+            let c = client.ask(client.http.post(client.url("/users/@me/channels")).json(&json!({ "recipients": [id] }))).await?;
+            let chat = chats_of(&json!({ "private_channels": [c] })).into_iter().next().ok_or_else(|| Error::Net("Discord opened no chat.".into()))?;
+            Ok(json!({ "chat": { "id": chat.id, "name": chat.name, "kind": chat.kind } }))
+        }
         other => Err(Error::Invalid(format!("Not done for Discord: \"{other}\"."))),
     }
 }
@@ -486,13 +494,14 @@ fn voice_of(guild: &Value, users: &HashMap<&str, String>) -> HashMap<String, (St
 /// (each on its own, so a slow one keeps nothing waiting: G32).
 pub async fn run(gateway: String, api: String, token: String, me: String, to: mpsc::Sender<Heard>, mut orders: mpsc::Receiver<Order>) -> Result<()> {
     let client = Client::new(&api, &token);
-    let listening = tokio::spawn(listen(gateway, client.clone(), token, me.clone(), to));
+    let (shared, ops) = super::members::Shared::new();
+    let listening = tokio::spawn(listen(gateway, client.clone(), shared.clone(), ops, token, me.clone(), to));
     while let Some(order) = orders.recv().await {
-        let (client, me) = (client.clone(), me.clone());
+        let (client, me, shared) = (client.clone(), me.clone(), shared.clone());
         match order {
             Order::Ask { what, done } => {
                 tokio::spawn(async move {
-                    let _ = done.send(answer(&client, &me, &what).await);
+                    let _ = done.send(answer(&client, &shared, &me, &what).await);
                 });
             }
             Order::Send { chat, text, done } => {
@@ -532,7 +541,7 @@ fn reread_reactions(client: &Client, me: &str, to: &mpsc::Sender<Heard>, chat: S
 }
 
 /// Listens on the Gateway as the person and passes on their chats and what happens in them, until it ends.
-async fn listen(gateway: String, client: Client, token: String, me: String, to: mpsc::Sender<Heard>) -> Result<()> {
+async fn listen(gateway: String, client: Client, shared: super::members::Shared, mut ops: mpsc::UnboundedReceiver<Value>, token: String, me: String, to: mpsc::Sender<Heard>) -> Result<()> {
     let (mut out, mut inn) = crate::bots::discord::open_gateway(&gateway).await?.split();
     let hello: Value = match inn.next().await {
         Some(Ok(Message::Text(t))) => serde_json::from_str(&t).unwrap_or(Value::Null),
@@ -551,6 +560,12 @@ async fn listen(gateway: String, client: Client, token: String, me: String, to: 
         tokio::select! {
             _ = beat.tick() => {
                 if out.send(Message::Text(json!({ "op": 1, "d": last_seq }).to_string().into())).await.is_err() {
+                    return Err(Error::Net("Discord's Gateway closed.".into()));
+                }
+            }
+            // An op asked by the REST side (the member list's, G48).
+            Some(op) = ops.recv() => {
+                if out.send(Message::Text(op.to_string().into())).await.is_err() {
                     return Err(Error::Net("Discord's Gateway closed.".into()));
                 }
             }
@@ -573,6 +588,7 @@ async fn listen(gateway: String, client: Client, token: String, me: String, to: 
                     (Some(0), Some("READY")) => {
                         let users: HashMap<&str, String> = d["users"].as_array().into_iter().flatten().filter_map(|u| Some((u["id"].as_str()?, name_of(u)))).collect();
                         in_voice = d["guilds"].as_array().into_iter().flatten().flat_map(|g| voice_of(g, &users)).collect();
+                        shared.ready(d, &me);
                         vec![Heard::Chats(chats_of(d))]
                     }
                     (Some(0), Some("VOICE_STATE_UPDATE")) if d["guild_id"].is_string() => {
@@ -594,8 +610,12 @@ async fn listen(gateway: String, client: Client, token: String, me: String, to: 
                             .collect();
                         vec![Heard::Chats(chats)]
                     }
+                    (Some(0), Some("GUILD_MEMBERS_CHUNK")) => { shared.chunk(d); Vec::new() }
                     (Some(0), Some("MESSAGE_CREATE")) => {
                         let line = line_of(d, &me);
+                        if let (Some(g), Some(who)) = (d["guild_id"].as_str(), d["author"]["id"].as_str()) {
+                            shared.saw(g, who);
+                        }
                         // A new direct message from someone not in the list yet: named after them.
                         let chat = NewChat { id: line.chat.clone(), name: if line.mine { String::new() } else { line.from_name.clone() }, kind: if d["guild_id"].is_null() { "direct" } else { "channel" }.into(), weak: true, ..NewChat::default() };
                         vec![Heard::Said { chat, line: Box::new(line), count: true }]
@@ -620,7 +640,7 @@ async fn listen(gateway: String, client: Client, token: String, me: String, to: 
                     // Read on another of the person's devices.
                     (Some(0), Some("MESSAGE_ACK")) => vec![Heard::ReadElsewhere { chat: s("channel_id") }],
                     (Some(0), Some("PRESENCE_UPDATE")) => match d["user"]["id"].as_str() {
-                        Some(who) => vec![Heard::Presence { who: who.into(), online: !matches!(d["status"].as_str(), Some("offline" | "invisible") | None), last_seen: None }],
+                        Some(who) => { shared.presence(who, d["status"].as_str().unwrap_or("offline")); vec![Heard::Presence { who: who.into(), online: !matches!(d["status"].as_str(), Some("offline" | "invisible") | None), last_seen: None }] }
                         None => Vec::new(),
                     },
                     (Some(0), Some("CHANNEL_CREATE")) if e.pointer("/d/guild_id").is_none_or(Value::is_null) => {

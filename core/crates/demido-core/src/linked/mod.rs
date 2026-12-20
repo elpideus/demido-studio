@@ -567,6 +567,13 @@ impl Linked {
             me.telegram = telegram::Way::StandIn(Arc::new(telegram::StandIn { code: "12345".into(), password: Some("heron".into()), rich: true, secret_ring: true, ..telegram::StandIn::default() }));
             me.whatsapp = whatsapp::Way::StandIn(Arc::new(whatsapp::StandIn { rich: true, ring: true, ..whatsapp::StandIn::default() }));
         }
+        // And Discord, at a stand-in's address (`core/dev/discord-stand-in.mjs`).
+        #[cfg(debug_assertions)]
+        if let Ok(at) = std::env::var("DEMIDO_DEV_DISCORD") {
+            tracing::warn!("Development build: Discord is the stand-in at {at}.");
+            me.discord_at = format!("{at}/api");
+            me.discord_gateway = format!("{}/gateway", at.replacen("http", "ws", 1));
+        }
         me
     }
 
@@ -1417,6 +1424,7 @@ fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
 pub mod act;
 pub mod calls;
 pub mod gifs;
+pub mod members;
 pub mod models;
 pub mod more;
 pub mod ogg;

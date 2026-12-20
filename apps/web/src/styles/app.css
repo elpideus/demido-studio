@@ -3365,6 +3365,47 @@
   .dc__person[data-status="offline"] .d-avatar i {
     background: var(--d-color-text-tertiary);
   }
+  .dc__person[data-status="dnd"] .dc__face i {
+    background: var(--d-color-danger-base);
+  }
+  /* a server's member list (G48), in the place of the details */
+  .dc__list {
+    grid-template-rows: auto auto minmax(0, 1fr);
+    gap: var(--d-space-6);
+  }
+  .dc__list > .d-input-wrap {
+    margin-inline: var(--d-space-8);
+  }
+  .dc__list-scroll {
+    min-height: 0;
+    padding: 0 var(--d-space-6) var(--d-space-8);
+    overflow-y: auto;
+    display: grid;
+    align-content: start;
+    gap: var(--d-space-2);
+  }
+  .dc__list-how {
+    margin: 0;
+    padding: 0 var(--d-space-8);
+  }
+  .dc__member {
+    width: 100%;
+    border: 0;
+    border-radius: var(--d-radius-6, 6px);
+    background: none;
+    text-align: start;
+    cursor: pointer;
+  }
+  .dc__member:hover,
+  .dc__member[data-state="open"] {
+    background: var(--d-color-fill-control);
+  }
+  .dc__member-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .dc__me {
     display: flex;
     align-items: center;
