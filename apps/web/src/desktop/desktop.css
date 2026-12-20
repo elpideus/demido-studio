@@ -166,6 +166,9 @@
     inset-block-start: 0;
     inset-inline-start: 0;
     display: grid;
+    /* One column that may be narrower than what is in it: left to itself, the column takes the widest line's
+       width, and on a phone the window ran some 80 px past the screen. */
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     min-width: 0;
     border-radius: var(--desk-radius, var(--d-radius-lg));
