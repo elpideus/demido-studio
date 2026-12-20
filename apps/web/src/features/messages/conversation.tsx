@@ -830,9 +830,9 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 { kind: 'label', label: 'Messages disappear after they are seen' },
                 ...TIMERS.map((t) => ({ label: t ? lasting(t) : 'Off', onSelect: () => void coreSend('PUT', `${chatBase(chat.id)}/secret/timer`, { seconds: t }).catch(failed('Not set.')) })),
               ]} />}
-              {svc.id === 'whatsapp' && chat.kind === 'direct' && !chat.extra?.own && <>
-                <Tip label={`Voice call with ${nameOf(chat)}`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label={`Voice call with ${nameOf(chat)}`} onClick={() => void startCall(account.id, chat.id)}><Icon icon={Phone} size="sm" /></Button></Tip>
-                <Tip label={`Video call with ${nameOf(chat)}`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label={`Video call with ${nameOf(chat)}`} onClick={() => void startCall(account.id, chat.id, true)}><Icon icon={Video} size="sm" /></Button></Tip>
+              {(svc.id === 'whatsapp' || (telegram && !secretChat && !chat.extra?.bot)) && chat.kind === 'direct' && !chat.extra?.own && <>
+                <Tip label={`Voice call with ${nameOf(chat)}`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label={`Voice call with ${nameOf(chat)}`} onClick={() => void startCall(account.id, chat.id, false, svc.id)}><Icon icon={Phone} size="sm" /></Button></Tip>
+                <Tip label={`Video call with ${nameOf(chat)}`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label={`Video call with ${nameOf(chat)}`} onClick={() => void startCall(account.id, chat.id, true, svc.id)}><Icon icon={Video} size="sm" /></Button></Tip>
               </>}
               {discord && chat.place && <Tip label={membersOn ? 'Hide the member list' : 'Show the member list'} side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={showMembers} aria-label="Member list" onClick={() => { setMembersOn(!showMembers); if (!showMembers) { setDetails(false); setAskOpen(false); setCommentsOn(null) } }}><Icon icon={UsersRound} size="sm" /></Button></Tip>}
               <Tip label="Search in this chat" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={finding !== null} aria-label="Search in this chat" onClick={() => setFinding(finding === null ? '' : null)}><Icon icon={Search} size="sm" /></Button></Tip>

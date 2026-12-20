@@ -37,3 +37,44 @@ locale)` (one pack from `static.whatsapp.net`, by its id, as 0.7 had), favourite
 through app state (`favoriteSticker`, `removeRecentSticker`, as WhatsApp Web's own sync actions), and sticker pack
 messages (`create_sticker_pack_zip`, `build_sticker_pack_message`: a pack sent in a chat as one message). The list of
 packs WhatsApp's store shows is still not in it, nor documented anywhere found. So G40 stands: no store.
+
+## Telegram's calls
+
+G42 put Telegram's calls off "until there is a documented or Rust way to carry their media": Telegram documents how a
+call is set up (`phone.requestCall` and the rest, and the key exchange), not its media, which in Telegram's own apps is
+`tgcalls` on Google's WebRTC, speaking its own protocol to Telegram's UDP reflectors. Read again on 2026-12-20:
+
+- **Telegram Web A now makes 1-on-1 calls in the browser** (Ajaxy/telegram-tt, GPL-3.0-or-later; "Calls: Rewrite
+  1-on-1 calls", #7763, 2026-12-19; **Read**, its source at commit ebbfd41). It speaks tgcalls 13.0.0's protocol over
+  the browser's own WebRTC: `phone.requestCall` with `library_versions: ["13.0.0"]` and layers 65 to 92, ICE through
+  the `phoneConnectionWebrtc` TURN and STUN servers Telegram gives (STUN only when `p2p_allowed`, else relay only),
+  and the signaling tgcalls 13 expects: JSON messages (`InitialSetup`, `NegotiateChannels`, `Candidates`,
+  `MediaState`), gzip'd, encrypted with the call's key (AES-256-CTR, a message key from SHA-256 over part of the key,
+  sequence numbers and a replay window of 64), carried over a small SCTP association of its own inside
+  `phone.sendSignalingData` / `updatePhoneCallSignalingData`. Telegram's settings for calls (`phone.getCallConfig`
+  and the call's own `custom_parameters`) say whether SCTP is used and its timers. Native apps answer it; that is the
+  point of the rewrite. The code is in `src/lib/calls/{p2p,sdp,signaling}` (about 107 KB of TypeScript) with the steps
+  in `src/global/actions/apiUpdaters/calls.async.ts`, `src/api/gramjs/methods/phoneCallState.ts` and
+  `src/util/phoneCallEngine.ts`.
+- The key exchange is Telegram's documented one: the caller sends `sha256(g_a)`, the callee its `g_b`, the caller then
+  `g_a` and the key's fingerprint (the last 8 bytes of SHA-1 of the key); both check the prime is Telegram's own
+  2048-bit one, the public values are in the safe range, and `g_a` matches the hash promised. The key is shown as four
+  emojis from SHA-256 of the key and `g_a`, from Telegram's table.
+- grammers 0.12 (Demido's Telegram library) has every `phone.*` function and both updates in its schema.
+
+So Telegram's calls can be built as Vesktop-style clients build such things: with the service's own client code
+(research note 41). Telegram Web A's call code is GPL-3.0-or-later, as Demido is, so it is ported, not rewritten: copied
+unchanged into the window (`apps/web/src/features/messages/tgcalls/lib/calls`), with small stand-ins for the parts of
+Telegram Web A it took from elsewhere (its buffer helpers, its gramjs hashes and AES-CTR, now the browser's WebCrypto,
+which answers later, so two calls are awaited). The core relays; it never holds the key. **Built: G49.**
+
+Measured, in Node, with the ported code itself (`apps/web/scripts/check-tgcalls.mjs`): two phones' key exchange
+agree on one key and the same four emojis; a prime not Telegram's, a `g_a` that is not the one promised, a wrong
+fingerprint and a second key in one call are refused; two signaling channels carry 20 and 10 messages both ways in
+order and a 34 KB one in pieces, with one packet in five lost and sent again by the SCTP; a packet under another key is
+dropped. In the window, between two development servers with stand-in accounts and a stand-in of Telegram's side of
+calls (`core/dev/telegram-calls-stand-in.mjs`): both directions rang, were answered, connected over WebRTC and
+showed the same four emojis on both sides; hung up, declined and stopped before an answer left "Voice call · 22 s",
+"Voice call declined" / "Voice call, not answered" and "Voice call, not answered" / "Missed voice call" in the chats.
+The browser pane blocks the microphone and the camera, so no voice or picture went through, and no real Telegram
+call was made.

@@ -997,6 +997,12 @@
     color: var(--d-color-text-primary);
     font-size: var(--d-type-caption-size);
   }
+  /* A Telegram call's key as its four emojis (G49), for the two people to compare. */
+  .call__emojis {
+    font-size: var(--d-type-body-size);
+    letter-spacing: 0.15em;
+    cursor: default;
+  }
   /* A video call's pictures (G46): theirs filling the panel, the person's own small in a corner, mirrored. */
   .call-video {
     position: fixed;

@@ -25,6 +25,7 @@
     "@lezer/markdown": "^1.8.3",
     "d3-force": "^3.0.1",
     "emojibase-data": "18.0.0",
+    "fflate": "0.8.4",
     "force-graph": "^1.52.1",
     "frimousse": "0.4.0",
     "lottie-web": "5.13.0",

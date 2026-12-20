@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use utoipa::ToSchema;
 
+pub use super::tgcalls::CallKey;
 use super::{Heard, Line, Linked, NewChat, Order};
 use crate::{Error, Result, now_ms};
 
@@ -26,6 +27,8 @@ pub const FRAME_BYTES: usize = 960 * 2;
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct Call {
     pub account: String,
+    /// `whatsapp` or `telegram`: who carries the call.
+    pub service: String,
     pub id: String,
     /// The chat of the one on the other side.
     pub chat: String,
@@ -47,13 +50,18 @@ pub struct Call {
     pub problem: Option<String>,
     /// Why it ended: declined, hung up, missed, taken on another device.
     pub why: Option<String>,
+    /// A Telegram call's own state (G49): what Telegram says of it (`tg::phone_call_json`: its access hash, the key
+    /// exchange's public values, where to connect) and the key's emojis once the window has them.
+    #[schema(value_type = Option<Object>)]
+    pub telegram: Option<Value>,
 }
 
 impl Call {
     /// A call that rings (someone calls the person) or that the person makes.
-    fn new(account: &str, id: &str, chat: String, name: String, incoming: bool, video: bool, at: i64) -> Call {
+    pub(super) fn new(account: &str, id: &str, chat: String, name: String, incoming: bool, video: bool, at: i64) -> Call {
         Call {
             account: account.into(),
+            service: "whatsapp".into(),
             id: id.into(),
             chat,
             name,
@@ -67,6 +75,7 @@ impl Call {
             their_camera: if video && incoming { "on".into() } else { "off".into() },
             problem: None,
             why: None,
+            telegram: None,
         }
     }
 }
@@ -77,11 +86,15 @@ pub(crate) struct Going {
     pub voice: broadcast::Sender<Vec<u8>>,
     /// Each picture as `[keyframe 0 or 1][orientation 0 to 3]` then one H.264 access unit, Annex B.
     pub pictures: broadcast::Sender<Vec<u8>>,
+    /// A Telegram call's signaling from the other side (G49), for the window that runs it.
+    pub signals: broadcast::Sender<Vec<u8>>,
+    /// Signaling that came before that window listened: given to it first, in order.
+    pub early: Vec<Vec<u8>>,
 }
 
 impl Going {
-    fn new(call: Call) -> Going {
-        Going { call, voice: broadcast::channel(64).0, pictures: broadcast::channel(32).0 }
+    pub(super) fn new(call: Call) -> Going {
+        Going { call, voice: broadcast::channel(64).0, pictures: broadcast::channel(32).0, signals: broadcast::channel(256).0, early: Vec::new() }
     }
 }
 
@@ -109,7 +122,7 @@ pub enum Said {
 }
 
 impl Linked {
-    fn calls_held(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<(String, String), Going>> {
+    pub(super) fn calls_held(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<(String, String), Going>> {
         self.calls.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -120,7 +133,7 @@ impl Linked {
         all
     }
 
-    fn call_of(&self, id: &str, call: &str) -> Result<Call> {
+    pub(super) fn call_of(&self, id: &str, call: &str) -> Result<Call> {
         self.calls_held().get(&(id.to_string(), call.to_string())).map(|g| g.call.clone()).ok_or_else(|| Error::NotFound("There is no such call now.".into()))
     }
 
@@ -137,12 +150,16 @@ impl Linked {
         Ok(ids.iter().find(|i| chats.iter().any(|c| &c.id == *i)).or_else(|| ids.iter().find(|i| i.ends_with("@s.whatsapp.net"))).or(ids.first()).cloned().unwrap_or_default())
     }
 
-    fn told(&self, id: &str, call: &Call) {
+    pub(super) fn told(&self, id: &str, call: &Call) {
         self.events.tell("linked.call", Some(id), serde_json::to_value(call).unwrap_or_default());
     }
 
-    /// The person calls someone, by their chat; with the camera on, a video call.
-    pub async fn call(&self, id: &str, chat: &str, video: bool) -> Result<Call> {
+    /// The person calls someone, by their chat; with the camera on, a video call. A Telegram call needs the hash
+    /// of the window's half of the key (G49).
+    pub async fn call(&self, id: &str, chat: &str, video: bool, key: &CallKey) -> Result<Call> {
+        if self.get(id)?.service == "telegram" {
+            return self.tg_call(id, chat, video, key).await;
+        }
         self.whatsapp_calls(id)?;
         if !chat.ends_with("@s.whatsapp.net") && !chat.ends_with("@lid") {
             return Err(Error::Invalid("Only a person is called from here, not a group.".into()));
@@ -162,10 +179,13 @@ impl Linked {
     }
 
     /// The person answers a call ringing; a video call with their camera on, or with voice only.
-    pub async fn answer_call(&self, id: &str, call: &str, video: bool) -> Result<Call> {
+    pub async fn answer_call(&self, id: &str, call: &str, video: bool, key: &CallKey) -> Result<Call> {
         let c = self.call_of(id, call)?;
         if c.state != "ringing" {
             return Err(Error::Invalid("That call is not ringing.".into()));
+        }
+        if c.service == "telegram" {
+            return self.tg_answer(id, call, video, key).await;
         }
         let camera = video && c.video;
         self.ask(id, json!({ "do": "call_accept", "call": call, "video": camera }), Duration::from_secs(30)).await?;
@@ -176,8 +196,15 @@ impl Linked {
     /// or says yes to their asking.
     pub async fn camera(&self, id: &str, call: &str, on: bool) -> Result<Call> {
         let c = self.call_of(id, call)?;
-        if c.state != "connected" && c.state != "calling" {
+        if c.state != "connected" && c.state != "calling" && c.state != "connecting" {
             return Err(Error::Invalid("The camera goes on in a call going.".into()));
+        }
+        // A Telegram call's camera is the window's own, in its WebRTC connection (G49).
+        if c.service == "telegram" {
+            return self.changed(id, call, |c| {
+                c.camera = on;
+                c.video |= on;
+            });
         }
         self.ask(id, json!({ "do": "call_camera", "call": call, "on": on }), Duration::from_secs(20)).await?;
         self.changed(id, call, |c| {
@@ -192,7 +219,7 @@ impl Linked {
     }
 
     /// A call changed here, and every window told.
-    fn changed(&self, id: &str, call: &str, change: impl FnOnce(&mut Call)) -> Result<Call> {
+    pub(super) fn changed(&self, id: &str, call: &str, change: impl FnOnce(&mut Call)) -> Result<Call> {
         let mut held = self.calls_held();
         let going = held.get_mut(&(id.to_string(), call.to_string())).ok_or_else(|| Error::NotFound("There is no such call now.".into()))?;
         change(&mut going.call);
@@ -204,13 +231,17 @@ impl Linked {
 
     /// The person declines a call ringing.
     pub async fn decline_call(&self, id: &str, call: &str) -> Result<()> {
-        self.call_of(id, call)?;
+        if self.call_of(id, call)?.service == "telegram" {
+            return self.tg_end(id, call, "busy", "declined").await;
+        }
         self.ask(id, json!({ "do": "call_decline", "call": call }), Duration::from_secs(30)).await.map(|_| ())
     }
 
     /// The person hangs up, or stops calling.
     pub async fn hang_up(&self, id: &str, call: &str) -> Result<()> {
-        self.call_of(id, call)?;
+        if self.call_of(id, call)?.service == "telegram" {
+            return self.tg_end(id, call, "hangup", "you hung up").await;
+        }
         let went = self.ask(id, json!({ "do": "call_hangup", "call": call }), Duration::from_secs(30)).await;
         // Ended here whatever WhatsApp answered: the person asked for it.
         self.call_said(id, call, Said::State { state: "ended".into(), why: Some("you hung up".into()) })?;
@@ -219,7 +250,9 @@ impl Linked {
 
     /// The person's microphone muted in a call, or not.
     pub async fn mute_call(&self, id: &str, call: &str, muted: bool) -> Result<Call> {
-        self.call_of(id, call)?;
+        if self.call_of(id, call)?.service == "telegram" {
+            return self.changed(id, call, |c| c.muted = muted);
+        }
         self.ask(id, json!({ "do": "call_mute", "call": call, "muted": muted }), Duration::from_secs(10)).await?;
         self.changed(id, call, |c| c.muted = muted)
     }

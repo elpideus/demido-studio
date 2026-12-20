@@ -180,6 +180,73 @@ pub struct StandIn {
     /// Charles asks for a secret chat after linking, and writes in it once it is accepted (the window's trial, G45).
     pub secret_ring: bool,
     pub secret_a: Mutex<Option<Vec<u8>>>,
+    /// Who the stand-in is, if not Ada ("42"): another phone, for a call between two stand-ins (G49).
+    pub me: Option<(String, String)>,
+    /// Where calls go: a stand-in of Telegram's side of calls (`core/dev/telegram-calls-stand-in.mjs`) that
+    /// carries them between two stand-in accounts.
+    pub calls_at: Option<String>,
+}
+
+#[cfg(any(test, debug_assertions))]
+impl StandIn {
+    fn done(&self) -> Went {
+        let (me, name) = self.me.clone().unwrap_or_else(|| ("42".into(), "Ada".into()));
+        Went::Done { handle: format!("@{}", name.to_lowercase()), me, name, secret: "{\"stand_in\":true}".into() }
+    }
+
+    /// A call's step on Telegram's side: given to the calls' stand-in when there is one, else answered here as
+    /// Telegram would, for the tests (the other phone played by the test).
+    async fn call_step(&self, what: &serde_json::Value) -> Result<serde_json::Value> {
+        use serde_json::json;
+        let me = self.me.clone().map_or_else(|| "42".to_string(), |m| m.0);
+        if let Some(at) = &self.calls_at {
+            let got = reqwest::Client::new().post(format!("{at}/ask?me={me}")).json(what).send().await.map_err(|e| Error::Net(e.to_string()))?;
+            let answer: serde_json::Value = got.json().await.map_err(|e| Error::Net(e.to_string()))?;
+            return match answer["error"].as_str() {
+                Some(e) => Err(Error::Net(format!("Telegram said no ({e})."))),
+                None => Ok(answer),
+            };
+        }
+        Ok(match what["do"].as_str().unwrap_or_default() {
+            "call_dh" => {
+                use base64::Engine;
+                json!({ "g": 3, "p": base64::engine::general_purpose::STANDARD.encode(super::tgcalls::TELEGRAM_PRIME), "random": base64::engine::general_purpose::STANDARD.encode([7u8; 256]) })
+            }
+            "call_config" => json!({ "data": "{}" }),
+            "call_request" => json!({ "call": { "id": "7001", "state": "waiting", "access_hash": "5", "admin": me, "participant": what["user"], "video": what["video"] == true } }),
+            "call_accept" => json!({ "call": { "id": what["call"], "state": "waiting", "access_hash": what["access_hash"] } }),
+            "call_confirm" => {
+                json!({ "call": { "id": what["call"], "state": "active", "access_hash": what["access_hash"], "g_a_or_b": "Yg==", "fingerprint": what["fingerprint"], "p2p": true, "connections": [] } })
+            }
+            _ => json!({}),
+        })
+    }
+
+    /// What the calls' stand-in says to this phone, as Telegram's updates, until the account ends.
+    async fn hear_calls(at: String, me: String, tx: mpsc::Sender<Heard>) {
+        use base64::Engine;
+        let client = reqwest::Client::new();
+        loop {
+            let got = match client.get(format!("{at}/updates?me={me}")).send().await {
+                Ok(r) => r.json::<Vec<serde_json::Value>>().await.unwrap_or_default(),
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            for u in got {
+                let heard = if u["call"].is_object() {
+                    Heard::TgCall(u["call"].clone())
+                } else {
+                    let data = u["signal"]["data"].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()).unwrap_or_default();
+                    Heard::CallSignal { call: u["signal"]["call"].as_str().unwrap_or_default().to_string(), data }
+                };
+                if tx.send(heard).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -233,7 +300,7 @@ impl Way {
                 if s.password.is_some() {
                     return Went::Again { pending: Pending::StandIn { asked: "password", phone }, step: step("password", Some("the heron".into()), None) };
                 }
-                Went::Done { me: "42".into(), name: "Ada".into(), handle: "@ada".into(), secret: "{\"stand_in\":true}".into() }
+                s.done()
             }
             other => Went::Again { pending: other, step: step("password", None, Some("Telegram asks for the account's password now.".into())) },
         }
@@ -261,7 +328,7 @@ impl Way {
                         step: step("password", Some("the heron".into()), Some("That password is not the account's.".into())),
                     };
                 }
-                Went::Done { me: "42".into(), name: "Ada".into(), handle: "@ada".into(), secret: "{\"stand_in\":true}".into() }
+                s.done()
             }
             other => Went::Again { pending: other, step: step("code", None, Some("Give the code Telegram sent first.".into())) },
         }
@@ -288,6 +355,14 @@ impl Way {
                     NewChat { id: "-200".into(), name: "Heron Watch".into(), kind: "group".into(), ..NewChat::default() },
                 ];
                 let _ = tx.send(Heard::Chats(chats)).await;
+                // Another phone than Ada's knows her, to call her (G49).
+                if s.me.is_some() {
+                    let _ = tx.send(Heard::Chats(vec![NewChat { id: "42".into(), name: "Ada".into(), kind: "direct".into(), ..NewChat::default() }])).await;
+                }
+                if let Some(at) = s.calls_at.clone() {
+                    let me = s.me.clone().map_or_else(|| "42".to_string(), |m| m.0);
+                    tokio::spawn(StandIn::hear_calls(at, me, tx.clone()));
+                }
                 let line = Line {
                     chat: "100".into(),
                     id: "1".into(),
@@ -407,6 +482,10 @@ impl Way {
                                 }
                             }
                             s.asked.lock().unwrap().push(what.clone());
+                            if what["do"].as_str().is_some_and(|d| d.starts_with("call_")) {
+                                let _ = done.send(s.call_step(&what).await);
+                                continue;
+                            }
                             let answer = match what["do"].as_str() {
                                 Some("download") => std::fs::write(what["path"].as_str().unwrap_or_default(), b"photo").map(|_| serde_json::json!({})).map_err(Error::from),
                                 // A thumbnail Telegram will not give, as it often will not ("-503 Timeout").
@@ -460,6 +539,11 @@ impl Way {
                                 } else {
                                     serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "18", "from_id": "100", "from_name": "Charles", "mine": false, "text": "An old sighting.", "at": 900 }] })
                                 }),
+                                // What Telegram says of a call, as the test plays the other phone (G49).
+                                Some("stand_in_heard") => {
+                                    let _ = tx.send(Heard::TgCall(what["call"].clone())).await;
+                                    Ok(serde_json::json!({}))
+                                }
                                 // Secret chats (G45): Telegram's side only; the other phone is played by the test.
                                 Some("secret_dh") => {
                                     use base64::Engine;

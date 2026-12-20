@@ -4,15 +4,20 @@
    that answers or starts a call carries it: the microphone, echo-cancelled by the browser, brought to 16 kHz by the
    same worklet as voice mode, and the other side's voice played as it comes; for video, the camera encoded to H.264
    (WhatsApp's own codec, Constrained Baseline) and the other side's pictures decoded, both with the browser's
-   WebCodecs, in a panel of their own. Another window shows the call without its sound or pictures. */
+   WebCodecs, in a panel of their own. Another window shows the call without its sound or pictures.
+
+   Telegram's calls (DECISIONS G49) are run here too, as Telegram Web A runs them (tgcalls/telegramCall): the key
+   exchange, its four emojis, the encrypted signaling and the call itself over WebRTC, the voice and the cameras
+   included. The card is the same. */
 import { useEffect, useRef, useState } from 'react'
 import { Maximize2, Mic, MicOff, Minimize2, Phone, PhoneOff, Video, VideoOff } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { toast } from '@/data/store'
 import { Button, Icon, Tip } from '@/ui'
+import { TelegramCall, type TelegramState } from './tgcalls/telegramCall'
 
 export interface Call {
-  account: string; id: string; chat: string; name: string; state: 'ringing' | 'calling' | 'connected' | 'ended'; incoming: boolean; video: boolean; at: number
+  account: string; service?: string; telegram?: TelegramState | null; id: string; chat: string; name: string; state: 'ringing' | 'calling' | 'connecting' | 'connected' | 'ended'; incoming: boolean; video: boolean; at: number
   connected_at: number | null; muted: boolean; camera: boolean; their_camera: 'off' | 'on' | 'paused' | 'asked' | 'declined'; problem: string | null; why: string | null
 }
 
@@ -27,6 +32,8 @@ const keyOf = (c: { account: string; id: string }) => `${c.account}/${c.id}`
 const wanting = new Set<(c: Call) => void>()
 /** A camera opened before its call was known here (a video call starting, or answered with video). */
 const opened = new Map<string, MediaStream>()
+/** The Telegram calls this window runs (G49). */
+const telegramCalls = new Map<string, TelegramCall>()
 
 /* ---- Video: WhatsApp's H.264, through WebCodecs ---- */
 
@@ -220,7 +227,18 @@ class Pictures {
 }
 
 /** The person calls someone from a chat, by voice or with the camera on: this window carries it. */
-export async function startCall(account: string, chat: string, video = false) {
+export async function startCall(account: string, chat: string, video = false, service = 'whatsapp') {
+  if (service === 'telegram') {
+    try {
+      const { call, engine } = await TelegramCall.place<Call>(account, chat, video)
+      carried.add(keyOf(call))
+      telegramCalls.set(keyOf(call), engine)
+      wanting.forEach((w) => w(call))
+    } catch (e) {
+      toast(`The call did not start. ${(e as Error).message}`, undefined, 'task-failed')
+    }
+    return
+  }
   const stream = video ? await openCamera() : null
   if (video && !stream) return
   try {
@@ -349,6 +367,26 @@ function VideoPanel({ call, pictures, canShow }: { call: Call; pictures: Picture
   )
 }
 
+/** A Telegram call's pictures, from its WebRTC connection: the other side's, large, and the person's own. */
+function TelegramVideo({ call, engine }: { call: Call; engine: TelegramCall }) {
+  const theirs = useRef<HTMLVideoElement>(null)
+  const mine = useRef<HTMLVideoElement>(null)
+  const [large, setLarge] = useState(false)
+  const { remoteVideo, ownVideo } = engine.streams
+  useEffect(() => { if (theirs.current && theirs.current.srcObject !== (remoteVideo ?? null)) theirs.current.srcObject = remoteVideo ?? null }, [remoteVideo])
+  useEffect(() => { if (mine.current && mine.current.srcObject !== (ownVideo ?? null)) mine.current.srcObject = ownVideo ?? null }, [ownVideo])
+  const showing = !!remoteVideo && call.their_camera === 'on'
+  const waiting = call.their_camera === 'paused' ? `${call.name}'s camera is paused` : !showing ? `${call.name}'s camera is off` : null
+  return (
+    <section className="call-video" data-large={large || undefined} aria-label={`Video with ${call.name}`}>
+      <video ref={theirs} className="call-video__theirs" playsInline autoPlay muted hidden={!showing} />
+      {waiting && <p className="call-video__waiting">{waiting}</p>}
+      <video ref={mine} className="call-video__mine" muted playsInline autoPlay hidden={!call.camera || !ownVideo} aria-label="Your camera" />
+      <Tip label={large ? 'Smaller' : 'Larger'}><Button className="call-video__size" size="sm" variant="ghost" iconOnly aria-label={large ? 'Smaller' : 'Larger'} onClick={() => setLarge(!large)}><Icon icon={large ? Minimize2 : Maximize2} size="sm" /></Button></Tip>
+    </section>
+  )
+}
+
 /** The calls, over every screen. */
 export function CallLayer() {
   const [calls, setCalls] = useState<Call[]>([])
@@ -373,6 +411,8 @@ export function CallLayer() {
         pictures.current.delete(key)
         opened.get(key)?.getTracks().forEach((t) => t.stop())
         opened.delete(key)
+        telegramCalls.get(key)?.stop()
+        telegramCalls.delete(key)
         carried.delete(key)
         setEnded({ call: c, at: Date.now() })
         window.setTimeout(() => setEnded((e) => (e && keyOf(e.call) === key ? null : e)), 2500)
@@ -380,6 +420,18 @@ export function CallLayer() {
         return
       }
       if (!carried.has(key)) return
+      // A Telegram call: its engine takes each step as Telegram says it; it carries its own voice and pictures.
+      if (c.service === 'telegram') {
+        const engine = telegramCalls.get(key)
+        if (engine) {
+          engine.onShow = () => picturesChanged((n) => n + 1)
+          void engine.update(c.telegram).catch((e: Error) => {
+            toast(`The call could not go on. ${e.message}`, undefined, 'task-failed')
+            void coreSend('POST', `${base(c.account, c.id)}/hangup`).catch(() => {})
+          })
+        }
+        return
+      }
       if (c.state !== 'ringing' && !sounds.current.has(key)) {
         const sound = new Sound()
         sounds.current.set(key, sound)
@@ -408,6 +460,8 @@ export function CallLayer() {
     return () => {
       off(); wanting.delete(take); window.clearInterval(timer)
       held.sounds.forEach((s) => s.stop())
+      telegramCalls.forEach((t) => t.stop())
+      telegramCalls.clear()
       held.pictures.forEach((p) => p.stop())
     }
   }, [])
@@ -424,6 +478,18 @@ export function CallLayer() {
   const here = carried.has(key)
   const shown = (x: Call) => setCalls((all) => all.map((y) => (keyOf(y) === keyOf(x) ? x : y)))
   const act = async (what: 'answer' | 'decline' | 'hangup', video = false) => {
+    if (what === 'answer' && c.service === 'telegram') {
+      carried.add(key)
+      try {
+        const engine = await TelegramCall.answer(c.account, c.id, c.telegram ?? {}, video)
+        telegramCalls.set(key, engine)
+        engine.onShow = () => picturesChanged((n) => n + 1)
+      } catch (e) {
+        carried.delete(key)
+        toast(`Not answered. ${(e as Error).message}`, undefined, 'task-failed')
+      }
+      return
+    }
     if (what === 'answer') {
       // A camera opened first, so a video answer never goes out without one.
       const stream = video ? await openCamera() : null
@@ -439,13 +505,17 @@ export function CallLayer() {
   const mute = () => {
     const sound = sounds.current.get(key)
     if (sound) sound.muted = !c.muted
+    void telegramCalls.get(key)?.setMuted(!c.muted)
     void coreSend<Call>('PUT', `${base(c.account, c.id)}/mute`, { muted: !c.muted }).then(shown, () => {})
   }
   const camera = async (on: boolean) => {
     if (busy) return
     setBusy(true)
     try {
-      if (on) {
+      const engine = telegramCalls.get(key)
+      if (engine) {
+        await engine.setCamera(on)
+      } else if (on) {
         const stream = await openCamera()
         if (!stream) return
         opened.set(key, stream)
@@ -460,10 +530,13 @@ export function CallLayer() {
     }
   }
   const kind = c.video ? 'video call' : 'voice call'
-  const said = c.state === 'ringing' ? `WhatsApp ${kind}` : c.state === 'calling' ? 'Calling…' : c.connected_at ? clock(Date.now() - c.connected_at) : 'Connecting…'
+  const said = c.state === 'ringing' ? `${c.service === 'telegram' ? 'Telegram' : 'WhatsApp'} ${kind}` : c.state === 'calling' ? 'Calling…' : c.connected_at ? clock(Date.now() - c.connected_at) : 'Connecting…'
   const asking = here && c.state === 'connected' && c.their_camera === 'asked' && !c.camera && notNow !== key
   const p = pictures.current.get(key)
-  const going = c.state === 'connected' || c.state === 'calling'
+  const going = c.state === 'connected' || c.state === 'calling' || c.state === 'connecting'
+  const engine = telegramCalls.get(key)
+  const emojis = engine?.emojis ?? c.telegram?.emojis
+  const canSend = engine ? !!navigator.mediaDevices?.getUserMedia : able.send
   return (
     <>
       <div className="call" role="dialog" aria-label={`Call with ${c.name}`} data-state={c.state}>
@@ -476,11 +549,12 @@ export function CallLayer() {
             {c.problem ? ` · ${c.problem}` : ''}
           </span>
           {asking && <span className="call__asks">{c.name} asks to turn on video</span>}
+          {emojis && c.state !== 'ringing' && <Tip label={`If ${c.name} sees these four too, no one stands between you: the call is encrypted end to end.`}><span className="call__emojis" aria-label={`The call's key: ${emojis}`}>{emojis}</span></Tip>}
         </span>
         {c.state === 'ringing' ? (
           <span className="call__acts">
             <Button size="sm" variant="danger" onClick={() => void act('decline')}><Icon icon={PhoneOff} size="sm" />Decline</Button>
-            {c.video && able.send ? (
+            {c.video && (c.service === 'telegram' ? !!navigator.mediaDevices?.getUserMedia : able.send) ? (
               <>
                 <Button size="sm" onClick={() => void act('answer')}><Icon icon={Phone} size="sm" />Voice only</Button>
                 <Button size="sm" variant="primary" onClick={() => void act('answer', true)}><Icon icon={Video} size="sm" />Answer</Button>
@@ -492,14 +566,14 @@ export function CallLayer() {
         ) : asking ? (
           <span className="call__acts">
             <Button size="sm" variant="ghost" onClick={() => setNotNow(key)}>Not now</Button>
-            <Button size="sm" variant="primary" disabled={busy || !able.send} onClick={() => void camera(true)}><Icon icon={Video} size="sm" />Turn on camera</Button>
+            <Button size="sm" variant="primary" disabled={busy || !canSend} onClick={() => void camera(true)}><Icon icon={Video} size="sm" />Turn on camera</Button>
           </span>
         ) : (
           <span className="call__acts">
             {c.state === 'connected' && <Button size="sm" variant="ghost" iconOnly pressed={c.muted} aria-label={c.muted ? 'Unmute' : 'Mute'} onClick={mute}><Icon icon={c.muted ? MicOff : Mic} size="sm" /></Button>}
             {here && going && (
-              <Tip label={!able.send ? 'This browser cannot send video' : c.camera ? 'Turn off camera' : c.video ? 'Turn on camera' : 'Ask to turn this into a video call'}>
-                <Button size="sm" variant="ghost" iconOnly pressed={c.camera} disabled={busy || (!able.send && !c.camera)} aria-label={c.camera ? 'Turn off camera' : 'Turn on camera'} onClick={() => void camera(!c.camera)}><Icon icon={c.camera ? Video : VideoOff} size="sm" /></Button>
+              <Tip label={!canSend ? 'This browser cannot send video' : c.camera ? 'Turn off camera' : c.video || engine ? 'Turn on camera' : 'Ask to turn this into a video call'}>
+                <Button size="sm" variant="ghost" iconOnly pressed={c.camera} disabled={busy || (!canSend && !c.camera)} aria-label={c.camera ? 'Turn off camera' : 'Turn on camera'} onClick={() => void camera(!c.camera)}><Icon icon={c.camera ? Video : VideoOff} size="sm" /></Button>
               </Tip>
             )}
             <Button size="sm" variant="danger" onClick={() => void act('hangup')}><Icon icon={PhoneOff} size="sm" />{c.state === 'calling' ? 'Stop' : 'Hang up'}</Button>
@@ -507,6 +581,7 @@ export function CallLayer() {
         )}
       </div>
       {here && going && p && <VideoPanel key={key} call={c} pictures={p} canShow={able.show} />}
+      {here && going && engine && (c.camera || c.their_camera === 'on' || c.their_camera === 'paused') && <TelegramVideo key={key} call={c} engine={engine} />}
     </>
   )
 }

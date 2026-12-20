@@ -1012,9 +1012,9 @@ async fn whatsapp_calls_ring_are_answered_carry_both_voices_and_leave_a_line_in_
     let voice = |call: &str| linked.calls.lock().unwrap().get(&(id.clone(), call.to_string())).map(|g| g.voice.subscribe());
 
     // The person calls Charles; he answers; his voice comes; the person's goes, 60 ms a frame; hung up.
-    let c = linked.call(&id, charles, false).await.unwrap();
+    let c = linked.call(&id, charles, false, &calls::CallKey::default()).await.unwrap();
     assert_eq!((c.id.as_str(), c.state.as_str(), c.name.as_str()), ("c-out", "calling", "Charles"));
-    assert!(linked.call(&id, charles, false).await.is_err(), "one call at a time");
+    assert!(linked.call(&id, charles, false, &calls::CallKey::default()).await.is_err(), "one call at a time");
     let mut his = voice("c-out").unwrap();
     until(|| linked.calls_now().into_iter().find(|c| c.state == "connected")).await;
     let heard = tokio::time::timeout(Duration::from_secs(5), his.recv()).await.unwrap().unwrap();
@@ -1032,7 +1032,7 @@ async fn whatsapp_calls_ring_are_answered_carry_both_voices_and_leave_a_line_in_
     linked.ask(&id, json!({ "do": "stand_in_ring", "call": "c-in" }), Duration::from_secs(5)).await.unwrap();
     let ringing = until(|| linked.calls_now().into_iter().find(|c| c.id == "c-in")).await;
     assert_eq!((ringing.chat.as_str(), ringing.name.as_str(), ringing.state.as_str(), ringing.incoming), (charles, "Charles", "ringing", true));
-    linked.answer_call(&id, "c-in", false).await.unwrap();
+    linked.answer_call(&id, "c-in", false, &calls::CallKey::default()).await.unwrap();
     until(|| linked.calls_now().into_iter().find(|c| c.id == "c-in" && c.state == "connected")).await;
     linked.hang_up(&id, "c-in").await.unwrap();
     // Another, declined; another, missed: a missed call is unread in its chat.
@@ -1052,6 +1052,90 @@ async fn whatsapp_calls_ring_are_answered_carry_both_voices_and_leave_a_line_in_
 }
 
 #[tokio::test]
+async fn telegram_calls_relay_the_key_exchange_and_signaling_and_end_as_telegram_says() {
+    let mut w = world("demido-linked-telegram-calls");
+    let s = Arc::new(telegram::StandIn { code: "12345".into(), ..telegram::StandIn::default() });
+    w.linked.telegram = telegram::Way::StandIn(s.clone());
+    let linked = Arc::new(w.linked);
+    let account =
+        linked.link(NewLink { service: "telegram".into(), understood: true, api_id: Some(1), api_hash: Some("h".into()), phone: Some("+15550001".into()), ..NewLink::default() }).await.unwrap();
+    linked.answer(&account.id, Answer { code: Some("12345".into()), password: None }).await.unwrap();
+    let id = account.id.clone();
+    until(|| linked.chats(&id).ok().filter(|c| c.iter().any(|c| c.id == "100"))).await;
+    let asked = |what: &str| s.asked.lock().unwrap().iter().filter(|v| v["do"] == what).cloned().collect::<Vec<_>>();
+    let key = |k: calls::CallKey| k;
+
+    // Telegram's numbers for the key; the person calls Charles from the window's half of it.
+    let dh = linked.call_dh(&id).await.unwrap();
+    assert_eq!(dh["p"].as_str().map(str::len), Some(344), "a 2048-bit prime");
+    assert!(linked.call(&id, "100", false, &calls::CallKey::default()).await.is_err(), "the window's half first");
+    assert!(linked.call(&id, "-200", false, &key(calls::CallKey { g_a_hash: Some("aGFzaA==".into()), ..Default::default() })).await.is_err(), "a person only");
+    let c = linked.call(&id, "100", false, &key(calls::CallKey { g_a_hash: Some("aGFzaA==".into()), ..Default::default() })).await.unwrap();
+    assert_eq!((c.id.as_str(), c.state.as_str(), c.service.as_str(), c.name.as_str()), ("7001", "calling", "telegram", "Charles"));
+    assert_eq!(asked("call_request")[0]["g_a_hash"], "aGFzaA==");
+    assert_eq!(c.telegram.as_ref().unwrap()["access_hash"], "5");
+
+    // Charles answers with his half; the window confirms with its own and the key's fingerprint.
+    linked.heard(&id, Heard::TgCall(json!({ "id": "7001", "state": "accepted", "access_hash": "5", "g_b": "Z2I=" }))).unwrap();
+    let now = linked.calls_now().into_iter().next().unwrap();
+    assert_eq!((now.state.as_str(), now.telegram.as_ref().unwrap()["g_b"].as_str()), ("calling", Some("Z2I=")));
+    let c = linked.call_confirm(&id, "7001", &key(calls::CallKey { g_a: Some("Z2E=".into()), fingerprint: Some("-123".into()), ..Default::default() })).await.unwrap();
+    assert_eq!(c.state, "connecting");
+    let confirm = &asked("call_confirm")[0];
+    assert_eq!((confirm["access_hash"].as_str(), confirm["g_a"].as_str(), confirm["fingerprint"].as_str()), (Some("5"), Some("Z2E="), Some("-123")));
+
+    // His signaling before the window listens is kept for it, in order.
+    linked.heard(&id, Heard::CallSignal { call: "7001".into(), data: vec![1, 2] }).unwrap();
+    linked.heard(&id, Heard::CallSignal { call: "7001".into(), data: vec![3] }).unwrap();
+    assert_eq!(linked.calls.lock().unwrap().get(&(id.clone(), "7001".into())).unwrap().early, vec![vec![1, 2], vec![3]]);
+
+    // The window connects, finds the key's emojis; mute is the window's own; hung up, with a line in the chat.
+    let seen = tgcalls::CallSeen { connection: Some("connected".into()), emojis: Some("🐦🌿🦩🐟".into()), ..Default::default() };
+    let c = linked.call_seen(&id, "7001", &seen).await.unwrap();
+    assert!(c.state == "connected" && c.connected_at.is_some() && c.telegram.as_ref().unwrap()["emojis"] == "🐦🌿🦩🐟");
+    assert!(linked.mute_call(&id, "7001", true).await.unwrap().muted);
+    assert!(asked("call_mute").is_empty());
+    linked.hang_up(&id, "7001").await.unwrap();
+    assert_eq!(asked("call_discard")[0]["reason"], "hangup");
+    assert!(linked.calls_now().is_empty());
+    assert!(linked.one(&id, "100", "call-7001").unwrap().text.starts_with("Voice call · "));
+
+    // Charles calls with video: it rings, said to have reached this device; answered with the window's half.
+    let ring = |call: &str, video: bool| json!({ "do": "stand_in_heard", "call": { "id": call, "state": "requested", "access_hash": "9", "admin": "100", "participant": "42", "video": video, "date": 1_900_000_000, "g_a_hash": "aGFzaA==" } });
+    linked.ask(&id, ring("7002", true), Duration::from_secs(5)).await.unwrap();
+    let ringing = until(|| linked.calls_now().into_iter().find(|c| c.id == "7002")).await;
+    assert_eq!((ringing.chat.as_str(), ringing.name.as_str(), ringing.state.as_str(), ringing.video, ringing.incoming), ("100", "Charles", "ringing", true, true));
+    until(|| asked("call_received").into_iter().find(|a| a["call"] == "7002" && a["access_hash"] == "9")).await;
+    assert!(linked.answer_call(&id, "7002", true, &calls::CallKey::default()).await.is_err(), "the window's half first");
+    let c = linked.answer_call(&id, "7002", true, &key(calls::CallKey { g_b: Some("Z2I=".into()), ..Default::default() })).await.unwrap();
+    assert!(c.state == "connecting" && c.camera);
+    assert_eq!(asked("call_accept")[0]["g_b"], "Z2I=");
+    linked.heard(&id, Heard::TgCall(json!({ "id": "7002", "state": "active", "access_hash": "9", "g_a_or_b": "Z2E=", "fingerprint": "-123", "p2p": true, "connections": [] }))).unwrap();
+    let now = linked.calls_now().into_iter().next().unwrap();
+    assert_eq!((now.state.as_str(), now.telegram.as_ref().unwrap()["g_a_or_b"].as_str()), ("connecting", Some("Z2E=")));
+    linked.call_seen(&id, "7002", &tgcalls::CallSeen { connection: Some("connected".into()), their_camera: Some("on".into()), ..Default::default() }).await.unwrap();
+    linked.heard(&id, Heard::TgCall(json!({ "id": "7002", "state": "discarded", "reason": "hangup", "duration": 3 }))).unwrap();
+    assert!(linked.calls_now().is_empty());
+    assert!(linked.one(&id, "100", "call-7002").unwrap().text.starts_with("Video call · "));
+
+    // Missed: unread in his chat. Busy: a second call while one rings is refused. Answered on another device.
+    let unread = linked.chats(&id).unwrap().into_iter().find(|c| c.id == "100").unwrap().unread;
+    linked.ask(&id, ring("7003", false), Duration::from_secs(5)).await.unwrap();
+    until(|| linked.calls_now().into_iter().find(|c| c.id == "7003")).await;
+    linked.heard(&id, Heard::TgCall(json!({ "id": "7003", "state": "discarded", "reason": "missed" }))).unwrap();
+    assert_eq!(linked.one(&id, "100", "call-7003").unwrap().text, "Missed voice call");
+    assert_eq!(linked.chats(&id).unwrap().into_iter().find(|c| c.id == "100").unwrap().unread, unread + 1);
+    linked.ask(&id, ring("7004", false), Duration::from_secs(5)).await.unwrap();
+    until(|| linked.calls_now().into_iter().find(|c| c.id == "7004")).await;
+    linked.ask(&id, ring("7005", false), Duration::from_secs(5)).await.unwrap();
+    until(|| asked("call_discard").into_iter().find(|a| a["call"] == "7005" && a["reason"] == "busy")).await;
+    assert!(linked.calls_now().iter().all(|c| c.id != "7005"));
+    linked.heard(&id, Heard::TgCall(json!({ "id": "7004", "state": "active", "access_hash": "9" }))).unwrap();
+    assert!(linked.calls_now().is_empty());
+    assert_eq!(linked.one(&id, "100", "call-7004").unwrap().text, "Voice call, answered on another device");
+}
+
+#[tokio::test]
 async fn whatsapp_video_calls_carry_pictures_both_ways_and_the_camera_goes_on_and_off() {
     let mut w = world("demido-linked-whatsapp-video");
     let s = Arc::new(whatsapp::StandIn::default());
@@ -1066,7 +1150,7 @@ async fn whatsapp_video_calls_carry_pictures_both_ways_and_the_camera_goes_on_an
     let now = |call: &str| linked.calls_now().into_iter().find(|c| c.id == call);
 
     // The person calls Charles with the camera on: his picture comes, its keyframe and orientation first.
-    let c = linked.call(&id, charles, true).await.unwrap();
+    let c = linked.call(&id, charles, true, &calls::CallKey::default()).await.unwrap();
     assert!(c.video && c.camera);
     assert_eq!(asked("call")[0]["video"], true);
     let mut his = pictures("c-out").unwrap();
@@ -1085,7 +1169,7 @@ async fn whatsapp_video_calls_carry_pictures_both_ways_and_the_camera_goes_on_an
     linked.ask(&id, json!({ "do": "stand_in_ring", "call": "c-vin", "video": true }), Duration::from_secs(5)).await.unwrap();
     let ringing = until(|| now("c-vin")).await;
     assert_eq!((ringing.video, ringing.their_camera.as_str()), (true, "on"));
-    assert!(!linked.answer_call(&id, "c-vin", false).await.unwrap().camera);
+    assert!(!linked.answer_call(&id, "c-vin", false, &calls::CallKey::default()).await.unwrap().camera);
     assert_eq!(asked("call_accept")[0]["video"], false);
     until(|| now("c-vin").filter(|c| c.state == "connected")).await;
     let mut his = pictures("c-vin").unwrap();
@@ -1097,7 +1181,7 @@ async fn whatsapp_video_calls_carry_pictures_both_ways_and_the_camera_goes_on_an
     // A voice call Charles asks to turn to video: asked, then yes.
     linked.ask(&id, json!({ "do": "stand_in_ring", "call": "c-ask" }), Duration::from_secs(5)).await.unwrap();
     assert!(!until(|| now("c-ask")).await.video);
-    linked.answer_call(&id, "c-ask", false).await.unwrap();
+    linked.answer_call(&id, "c-ask", false, &calls::CallKey::default()).await.unwrap();
     until(|| now("c-ask").filter(|c| c.state == "connected")).await;
     linked.ask(&id, json!({ "do": "stand_in_ask_video", "call": "c-ask" }), Duration::from_secs(5)).await.unwrap();
     let asking = until(|| now("c-ask").filter(|c| c.their_camera == "asked")).await;

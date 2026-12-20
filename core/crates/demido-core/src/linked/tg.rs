@@ -861,6 +861,9 @@ pub fn heard_raw(raw: &tl::enums::Update, known: &Known, me: &str) -> Vec<Heard>
         U::NewEncryptedMessage(u) => vec![Heard::Secret(json!({ "message": encrypted_message_json(&u.message), "qts": u.qts }))],
         U::EncryptedChatTyping(u) => vec![Heard::Secret(json!({ "typing": u.chat_id }))],
         U::EncryptedMessagesRead(u) => vec![Heard::Secret(json!({ "read": u.chat_id, "max_date": u.max_date }))],
+        // Calls (G49): their state, and the other side's signaling, both carried to the window that runs the call.
+        U::PhoneCall(u) => vec![Heard::TgCall(phone_call_json(&u.phone_call))],
+        U::PhoneCallSignalingData(u) => vec![Heard::CallSignal { call: u.phone_call_id.to_string(), data: u.data.clone() }],
         U::MessagePoll(u) => match (&u.peer, u.msg_id, &u.poll) {
             (Some(peer), Some(id), Some(tl::enums::Poll::Poll(poll))) => {
                 let tl::enums::PollResults::Results(results) = &u.results;
@@ -1312,10 +1315,127 @@ async fn ask_secret(client: &Client, known: &Known, what: &Value) -> Result<Valu
     }
 }
 
+/// The protocol Demido's calls speak: Telegram Web A's (tgcalls 13.0.0 over WebRTC), with the layers Telegram's
+/// documentation gives.
+fn call_protocol() -> tl::enums::PhoneCallProtocol {
+    tl::types::PhoneCallProtocol { udp_p2p: true, udp_reflector: true, min_layer: 65, max_layer: 92, library_versions: vec!["13.0.0".into()] }.into()
+}
+
+fn input_call(what: &Value) -> Result<tl::enums::InputPhoneCall> {
+    let id: i64 = text(what, "call").parse().map_err(|_| Error::Invalid("no such call".into()))?;
+    let access_hash: i64 = text(what, "access_hash").parse().map_err(|_| Error::Invalid("no such call".into()))?;
+    Ok(tl::types::InputPhoneCall { id, access_hash }.into())
+}
+
+/// A call as Telegram says it, for the core and the window: its state, the key exchange's public values (the
+/// private ones never leave the window), where to connect, and why it ended.
+pub fn phone_call_json(call: &tl::enums::PhoneCall) -> Value {
+    use tl::enums::PhoneCall as P;
+    let protocol = |p: &tl::enums::PhoneCallProtocol| {
+        let tl::enums::PhoneCallProtocol::Protocol(p) = p;
+        p.library_versions.clone()
+    };
+    match call {
+        P::Empty(c) => json!({ "id": c.id.to_string(), "state": "empty" }),
+        P::Waiting(c) => {
+            json!({ "id": c.id.to_string(), "state": "waiting", "access_hash": c.access_hash.to_string(), "admin": c.admin_id.to_string(), "participant": c.participant_id.to_string(), "video": c.video, "date": c.date, "protocol": protocol(&c.protocol), "received": c.receive_date })
+        }
+        P::Requested(c) => {
+            json!({ "id": c.id.to_string(), "state": "requested", "access_hash": c.access_hash.to_string(), "admin": c.admin_id.to_string(), "participant": c.participant_id.to_string(), "video": c.video, "date": c.date, "protocol": protocol(&c.protocol), "g_a_hash": b64(&c.g_a_hash) })
+        }
+        P::Accepted(c) => {
+            json!({ "id": c.id.to_string(), "state": "accepted", "access_hash": c.access_hash.to_string(), "admin": c.admin_id.to_string(), "participant": c.participant_id.to_string(), "video": c.video, "date": c.date, "protocol": protocol(&c.protocol), "g_b": b64(&c.g_b) })
+        }
+        P::Call(c) => {
+            let connections: Vec<Value> = c
+                .connections
+                .iter()
+                .filter_map(|k| match k {
+                    tl::enums::PhoneConnection::Webrtc(w) => {
+                        Some(json!({ "ip": w.ip, "ipv6": w.ipv6, "port": w.port, "username": w.username, "password": w.password, "turn": w.turn, "stun": w.stun }))
+                    }
+                    // Telegram's own reflectors speak tgcalls' UDP protocol, which a browser cannot.
+                    tl::enums::PhoneConnection::Connection(_) => None,
+                })
+                .collect();
+            let custom = c.custom_parameters.as_ref().map(|tl::enums::DataJson::Json(d)| d.data.clone());
+            json!({ "id": c.id.to_string(), "state": "active", "access_hash": c.access_hash.to_string(), "admin": c.admin_id.to_string(), "participant": c.participant_id.to_string(), "video": c.video, "date": c.date, "protocol": protocol(&c.protocol), "g_a_or_b": b64(&c.g_a_or_b), "fingerprint": c.key_fingerprint.to_string(), "p2p": c.p2p_allowed, "connections": connections, "custom": custom, "started": c.start_date })
+        }
+        P::Discarded(c) => {
+            let reason = match &c.reason {
+                Some(tl::enums::PhoneCallDiscardReason::Missed) => "missed",
+                Some(tl::enums::PhoneCallDiscardReason::Busy) => "busy",
+                Some(tl::enums::PhoneCallDiscardReason::Hangup) => "hangup",
+                Some(tl::enums::PhoneCallDiscardReason::MigrateConferenceCall(_)) => "conference",
+                Some(tl::enums::PhoneCallDiscardReason::Disconnect) | None => "disconnect",
+            };
+            json!({ "id": c.id.to_string(), "state": "discarded", "video": c.video, "reason": reason, "duration": c.duration })
+        }
+    }
+}
+
+/// What the core asks of Telegram for a call (G49): the key exchange's steps as the window gives them, the
+/// window's signaling, the end.
+async fn ask_call(client: &Client, known: &Known, what: &Value) -> Result<Value> {
+    use tl::functions::phone as p;
+    let call_of = |got: tl::enums::phone::PhoneCall| {
+        let tl::enums::phone::PhoneCall::Call(got) = got;
+        json!({ "call": phone_call_json(&got.phone_call) })
+    };
+    match what["do"].as_str().unwrap_or_default() {
+        "call_dh" => match client.invoke(&tl::functions::messages::GetDhConfig { version: 0, random_length: 256 }).await.map_err(net)? {
+            tl::enums::messages::DhConfig::Config(c) => Ok(json!({ "g": c.g, "p": b64(&c.p), "random": b64(&c.random) })),
+            tl::enums::messages::DhConfig::NotModified(_) => Err(Error::Net("Telegram gave no key exchange's numbers.".into())),
+        },
+        "call_config" => {
+            let tl::enums::DataJson::Json(d) = client.invoke(&p::GetCallConfig {}).await.map_err(net)?;
+            Ok(json!({ "data": d.data }))
+        }
+        "call_request" => {
+            let user: tl::enums::InputUser = (&known.peer(&text(what, "user"))?).into();
+            let random_id = what["random_id"].as_i64().unwrap_or_else(|| {
+                let mut b = [0u8; 4];
+                getrandom::fill(&mut b).expect("the system gives randomness");
+                i32::from_le_bytes(b).into()
+            }) as i32;
+            let got = client.invoke(&p::RequestCall { video: what["video"] == true, user_id: user, random_id, g_a_hash: bytes_of(what, "g_a_hash")?, protocol: call_protocol() }).await.map_err(net)?;
+            Ok(call_of(got))
+        }
+        "call_received" => {
+            client.invoke(&p::ReceivedCall { peer: input_call(what)? }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        "call_accept" => Ok(call_of(client.invoke(&p::AcceptCall { peer: input_call(what)?, g_b: bytes_of(what, "g_b")?, protocol: call_protocol() }).await.map_err(net)?)),
+        "call_confirm" => {
+            let key_fingerprint: i64 = text(what, "fingerprint").parse().map_err(|_| Error::Invalid("no fingerprint".into()))?;
+            Ok(call_of(client.invoke(&p::ConfirmCall { peer: input_call(what)?, g_a: bytes_of(what, "g_a")?, key_fingerprint, protocol: call_protocol() }).await.map_err(net)?))
+        }
+        "call_discard" => {
+            let reason = match what["reason"].as_str().unwrap_or_default() {
+                "missed" => tl::enums::PhoneCallDiscardReason::Missed,
+                "busy" => tl::enums::PhoneCallDiscardReason::Busy,
+                "disconnect" => tl::enums::PhoneCallDiscardReason::Disconnect,
+                _ => tl::enums::PhoneCallDiscardReason::Hangup,
+            };
+            let duration = what["duration"].as_i64().unwrap_or(0) as i32;
+            client.invoke(&p::DiscardCall { video: what["video"] == true, peer: input_call(what)?, duration, reason, connection_id: 0 }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        "call_signal" => {
+            client.invoke(&p::SendSignalingData { peer: input_call(what)?, data: bytes_of(what, "data")? }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        other => Err(Error::Invalid(format!("Telegram does not do \"{other}\" here."))),
+    }
+}
+
 /// Does what the window or a model asks, as WhatsApp's helper does; answers as it does.
 pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Result<Value> {
     if what["do"].as_str().is_some_and(|d| d.starts_with("secret_")) {
         return ask_secret(client, known, what).await;
+    }
+    if what["do"].as_str().is_some_and(|d| d.starts_with("call_")) {
+        return ask_call(client, known, what).await;
     }
     let chat = text(what, "chat");
     match what["do"].as_str().unwrap_or_default() {

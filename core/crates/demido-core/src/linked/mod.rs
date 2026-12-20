@@ -422,6 +422,14 @@ pub enum Heard {
     },
     /// A secret chat's news from Telegram, as `tg.rs` says it (G45): its state, an encrypted message, typing, read.
     Secret(serde_json::Value),
+    /// A Telegram call as Telegram says it now (G49, `tg::phone_call_json`).
+    TgCall(serde_json::Value),
+    /// The other side's signaling in a Telegram call (G49): encrypted end to end, carried to the window that runs
+    /// the call, never kept.
+    CallSignal {
+        call: String,
+        data: Vec<u8>,
+    },
     /// Someone saw one of the person's own stories (WhatsApp's receipts; DECISIONS G41): every id they go by, and
     /// when.
     StoryViewed {
@@ -564,7 +572,19 @@ impl Linked {
         #[cfg(debug_assertions)]
         if std::env::var("DEMIDO_DEV_LINKED").as_deref() == Ok("stand-in") {
             tracing::warn!("Development build: Telegram and WhatsApp are stand-ins (code 12345, password heron).");
-            me.telegram = telegram::Way::StandIn(Arc::new(telegram::StandIn { code: "12345".into(), password: Some("heron".into()), rich: true, secret_ring: true, ..telegram::StandIn::default() }));
+            // Another phone than Ada's ("100:Charles"), and Telegram's side of calls carried between two stand-ins
+            // (`core/dev/telegram-calls-stand-in.mjs`, G49).
+            let other = std::env::var("DEMIDO_DEV_TELEGRAM_ME").ok().and_then(|m| m.split_once(':').map(|(a, b)| (a.to_string(), b.to_string())));
+            let calls_at = std::env::var("DEMIDO_DEV_TELEGRAM_CALLS").ok();
+            me.telegram = telegram::Way::StandIn(Arc::new(telegram::StandIn {
+                code: "12345".into(),
+                password: Some("heron".into()),
+                rich: true,
+                secret_ring: other.is_none(),
+                me: other,
+                calls_at,
+                ..telegram::StandIn::default()
+            }));
             me.whatsapp = whatsapp::Way::StandIn(Arc::new(whatsapp::StandIn { rich: true, ring: true, ..whatsapp::StandIn::default() }));
         }
         // And Discord, at a stand-in's address (`core/dev/discord-stand-in.mjs`).
@@ -1213,6 +1233,10 @@ impl Linked {
             Heard::Secret(_) => {}
             Heard::CallVoice { call, pcm } => self.call_heard_voice(id, &call, pcm),
             Heard::CallPicture { call, picture } => self.call_heard_picture(id, &call, picture),
+            Heard::TgCall(said) => {
+                self.tg_call_heard(id, said)?;
+            }
+            Heard::CallSignal { call, data } => self.call_heard_signal(id, &call, data),
             Heard::Presence { who, online, last_seen } => {
                 let said = json!({ "who": who, "online": online, "last_seen": last_seen });
                 self.presence.lock().unwrap_or_else(|e| e.into_inner()).insert((id.to_string(), who), said.clone());
@@ -1354,6 +1378,14 @@ impl Linked {
                     }
                     // A secret chat's news: taken in its order by the account's worker (G45).
                     Some(Heard::Secret(news)) => me.secret_queued(id, news),
+                    // A Telegram call that rings here is said to have reached a device, or refused as busy (G49).
+                    Some(Heard::TgCall(said)) => {
+                        let answer = this.tg_call_heard(id, said).unwrap_or_default();
+                        if let Some(what) = answer {
+                            let (me, id) = (me.clone(), id.to_string());
+                            tokio::spawn(async move { let _ = me.ask(&id, what, std::time::Duration::from_secs(20)).await; });
+                        }
+                    }
                     Some(h) => { let _ = this.heard(id, h); }
                     None => return None,
                 },
@@ -1433,6 +1465,7 @@ pub mod secrets;
 pub mod social;
 pub mod stream;
 pub mod tg;
+pub mod tgcalls;
 pub mod threads;
 
 #[cfg(test)]
