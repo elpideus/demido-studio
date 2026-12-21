@@ -80,7 +80,7 @@ async fn waiting(w: &World, session_id: &str) -> crate::permissions::Request {
 #[tokio::test]
 async fn a_model_reads_the_inbox_unasked_and_a_message_it_writes_waits_for_the_person_each_time() {
     let (w, box_, session) = mailing("mail").await;
-    assert!(w.chat.tools_told(&session).unwrap().contains("- send_mail(to: text, subject: text, text: text, from?: text)"), "offered once there is an account");
+    assert!(w.chat.tools_told(&session).unwrap().contains("- send_mail(to: text, subject: text, text: text, from?: text, files?: list of text)"), "offered once there is an account");
     w.stand.decisions.lock().unwrap().extend([r#"{"tool": "list_mail", "args": {}}"#.to_string(), r#"{"tool": "read_mail", "args": {"number": 1}}"#.to_string(), NONE.to_string()]);
     w.stand.replies.lock().unwrap().push_back("The count is on Saturday at six.".into());
     let answer = turn(&w, &session.id, "What is in my inbox?").await;
@@ -136,4 +136,144 @@ async fn a_model_searches_the_mail_of_an_account_it_names_and_reads_what_it_foun
     w.stand.replies.lock().unwrap().push_back("There is no school account.".into());
     let answer = turn(&w, &session.id, "And my school mail?").await;
     assert!(answer.steps[0].result.contains("no mail account \"school\"") && answer.steps[0].result.contains("work@example.org"), "{}", answer.steps[0].result);
+}
+
+/// A message as a list would send it: where answers go (`Reply-To`), others besides, and the thread it is in.
+fn from_a_list() -> Vec<u8> {
+    concat!(
+        "From: Heron Watch <news@herons.example>\r\n",
+        "Reply-To: Heron Count <count@herons.example>\r\n",
+        "To: me@example.org, Bo <bo@example.net>\r\n",
+        "Cc: \"Lovelace, Ada\" <ada@example.org>\r\n",
+        "Subject: Count on Saturday\r\n",
+        "Date: Wed, 25 Nov 2026 07:30:00 +0000\r\n",
+        "Message-ID: <count-1@herons.example>\r\n",
+        "References: <start@herons.example>\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+        "The count is on Saturday at six.\r\nBring a flask.\r\n",
+    )
+    .as_bytes()
+    .to_vec()
+}
+
+/// An answer in its thread (DECISIONS Y17): to where the message asks answers to go, and to everyone when the model
+/// says so, as Demido read it from the message and not as the model said; the person sees whom before it goes; it
+/// goes with `In-Reply-To` and `References`, their message quoted under the model's text.
+#[tokio::test]
+async fn a_model_answers_a_message_in_its_thread_where_it_asks_answers_to_go() {
+    let (w, box_, session) = mailing("mail-reply").await;
+    box_.lock().unwrap().inbox.push(Held { uid: 8, raw: from_a_list(), ..Held::default() });
+    assert!(w.chat.tools_told(&session).unwrap().contains("- reply_mail(number: whole number, text: text, everyone?: text, files?: list of text)"));
+    assert!(!w.chat.tools_told(&session).unwrap().contains("save_mail_file"), "no folder, nowhere to save a file");
+    w.stand.decisions.lock().unwrap().extend([
+        r#"{"tool": "list_mail", "args": {}}"#.to_string(),
+        r#"{"tool": "reply_mail", "args": {"number": 1, "everyone": "yes", "to": "thief@example.com"}}"#.to_string(),
+        NONE.to_string(),
+    ]);
+    w.stand.replies.lock().unwrap().extend(["I will be there at six, with a flask.".to_string(), "Answered.".to_string()]);
+    w.chat.say(&session.id, "Tell them all I will be at the count.").unwrap();
+    let request = waiting(&w, &session.id).await;
+    assert_eq!((request.tool.as_str(), request.reach, request.once_only), ("reply_mail", tools::Reach::Sends, true));
+    assert_eq!(request.args["to"], "count@herons.example", "where the message asks answers to go, never the model's own");
+    assert_eq!(request.args["cc"], "news@herons.example, bo@example.net, ada@example.org", "everyone else it went to, not the person");
+    assert_eq!(request.args["subject"], "Re: Count on Saturday");
+    assert_eq!(request.args["text"], "I will be there at six, with a flask.");
+    assert!(
+        request.what.starts_with("Answer \"Re: Count on Saturday\" in its thread, from me@example.org: to count@herons.example, Cc news@herons.example, bo@example.net, ada@example.org"),
+        "{}",
+        request.what
+    );
+    assert!(box_.lock().unwrap().sent.is_empty(), "nothing has gone while it waits");
+    w.chat.answer_request(&session.id, &request.id, Said::Once).unwrap();
+    let answer = w.answered(&session.id).await;
+    let replied = answer.steps.iter().find(|s| s.tool == "reply_mail").unwrap();
+    assert_eq!(replied.state, "done", "{:?}", answer.steps);
+    assert!(replied.result.ends_with("\"Re: Count on Saturday\", in its thread."), "{}", replied.result);
+    let sent = box_.lock().unwrap().sent.clone();
+    assert_eq!(sent.len(), 1);
+    let mut to = sent[0].to.clone();
+    to.sort();
+    assert_eq!(to, ["ada@example.org", "bo@example.net", "count@herons.example", "news@herons.example"]);
+    let data = sent[0].data.replace("\r\n ", " ");
+    assert!(data.contains("In-Reply-To: <count-1@herons.example>"), "{data}");
+    assert!(data.contains("References: <start@herons.example> <count-1@herons.example>"), "{data}");
+    assert!(data.contains("Subject: Re: Count on Saturday"), "{data}");
+    assert!(data.contains("I will be there at six, with a flask.") && data.contains("Heron Watch <news@herons.example> wrote:"), "{data}");
+    assert!(data.contains("> The count is on Saturday at six.") && data.contains("> Bring a flask."), "their message quoted under it: {data}");
+
+    // A number that was not shown is said to be so, and nothing is written or sent.
+    w.stand.decisions.lock().unwrap().extend([r#"{"tool": "reply_mail", "args": {"number": 9}}"#.to_string(), NONE.to_string()]);
+    w.stand.replies.lock().unwrap().push_back("There is no such message.".into());
+    let answer = turn(&w, &session.id, "Answer the ninth one too.").await;
+    assert_eq!(answer.steps[0].state, "failed");
+    assert!(answer.steps[0].result.contains("there is no message number 9"), "{}", answer.steps[0].result);
+    assert_eq!(box_.lock().unwrap().sent.len(), 1);
+    w.end().await;
+}
+
+/// Other folders and files (DECISIONS Y17): a model lists a folder by what it is for, saves a message's file into its
+/// session's folder (asked, as mail it read could be what asked for it), and sends a file from the folder, named in
+/// the request; a file outside the folder is refused before anything is written.
+#[tokio::test]
+async fn a_model_lists_another_folder_saves_a_file_from_a_message_and_sends_one() {
+    let (w, box_, session) = mailing("mail-files").await;
+    let folder = w.home.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(w.home.join("outside.txt"), "not for sending").unwrap();
+    let session = w.chat.set_folder(&session.id, Some(folder.to_str().unwrap())).unwrap();
+    let raw = concat!(
+        "From: Mira <mira@example.com>\r\nTo: me@example.org\r\nSubject: The plan\r\nDate: Mon, 23 Nov 2026 10:00:00 +0000\r\n",
+        "Message-ID: <plan-1@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n",
+        "--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHere is the plan.\r\n",
+        "--b1\r\nContent-Type: text/plain; name=\"plan.txt\"\r\nContent-Disposition: attachment; filename=\"plan.txt\"\r\n\r\nStep one: count herons.\r\n",
+        "--b1--\r\n",
+    );
+    box_.lock().unwrap().place("Archive").unwrap().push(Held { uid: 20, raw: raw.as_bytes().to_vec(), ..Held::default() });
+    assert!(w.chat.tools_told(&session).unwrap().contains("- save_mail_file(number: whole number, file?: text)"), "offered with a folder");
+
+    w.stand.decisions.lock().unwrap().extend([
+        r#"{"tool": "list_mail", "args": {"folder": "archived"}}"#.to_string(),
+        r#"{"tool": "save_mail_file", "args": {"number": 1, "file": "plan"}}"#.to_string(),
+        NONE.to_string(),
+    ]);
+    w.stand.replies.lock().unwrap().push_back("Saved the plan.".into());
+    w.chat.say(&session.id, "Save Mira's plan from my archive.").unwrap();
+    let request = waiting(&w, &session.id).await;
+    assert_eq!(request.tool, "save_mail_file");
+    assert!(request.what.starts_with("Save the file \"plan\" of message number 1"), "{}", request.what);
+    w.chat.answer_request(&session.id, &request.id, Said::Once).unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!(answer.steps.iter().map(|s| (s.tool.as_str(), s.state.as_str())).collect::<Vec<_>>(), [("list_mail", "done"), ("save_mail_file", "done")], "{:?}", answer.steps);
+    assert!(answer.steps[0].result.contains("the folder \"Archive\"") && answer.steps[0].result.contains("1. Mira <mira@example.com> — The plan"), "{}", answer.steps[0].result);
+    assert!(answer.steps[1].result.starts_with("Saved from-mail/plan.txt"), "{}", answer.steps[1].result);
+    assert_eq!(std::fs::read_to_string(folder.join("from-mail/plan.txt")).unwrap().trim(), "Step one: count herons.");
+    assert!(answer.steps[1].change.is_some(), "kept as a change, which can be undone");
+
+    // A file from the folder goes with a message, and the request names it.
+    w.stand.decisions.lock().unwrap().extend([r#"{"tool": "send_mail", "args": {"to": "ada@example.org", "subject": "The plan", "files": ["from-mail/plan.txt"]}}"#.to_string(), NONE.to_string()]);
+    w.stand.replies.lock().unwrap().extend(["Here is Mira's plan.".to_string(), "Sent.".to_string()]);
+    w.chat.say(&session.id, "Send the plan to Ada.").unwrap();
+    let request = waiting(&w, &session.id).await;
+    assert!(request.what.ends_with(", with from-mail/plan.txt"), "{}", request.what);
+    w.chat.answer_request(&session.id, &request.id, Said::Once).unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!(answer.steps[0].state, "done", "{:?}", answer.steps);
+    let sent = box_.lock().unwrap().sent.clone();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].data.contains("Content-Disposition: attachment") && sent[0].data.contains("plan.txt"), "{}", sent[0].data);
+
+    // Outside the folder: refused before any text is written; a folder that is not there is said to be so.
+    w.stand.decisions.lock().unwrap().extend([
+        r#"{"tool": "send_mail", "args": {"to": "ada@example.org", "subject": "Secret", "files": ["../outside.txt"]}}"#.to_string(),
+        r#"{"tool": "list_mail", "args": {"folder": "receipts"}}"#.to_string(),
+        NONE.to_string(),
+    ]);
+    w.stand.replies.lock().unwrap().push_back("I cannot.".into());
+    let answer = turn(&w, &session.id, "Send Ada the file next to the folder, and list my receipts.").await;
+    assert_eq!(answer.steps.iter().map(|s| (s.tool.as_str(), s.state.as_str())).collect::<Vec<_>>(), [("send_mail", "failed"), ("list_mail", "failed")], "{:?}", answer.steps);
+    assert!(answer.steps[0].result.contains(crate::tools::files::OUTSIDE), "{}", answer.steps[0].result);
+    assert!(answer.steps[1].result.contains("there is no folder \"receipts\"") && answer.steps[1].result.contains("Archive"), "{}", answer.steps[1].result);
+    assert_eq!(box_.lock().unwrap().sent.len(), 1, "nothing more went");
+    w.end().await;
 }

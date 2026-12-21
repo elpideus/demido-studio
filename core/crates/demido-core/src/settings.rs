@@ -538,9 +538,9 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         def(
             "email.models",
             "Let models read your mail and send in your name",
-            "With an email account added on the Email screen, a model can list your inbox, read a message, and send one.",
+            "With an email account added on the Email screen, a model can list your inbox or another folder, search, read a message, answer one in its thread, and send one, with files from its session's folder.",
             Some(
-                "Default on. Models use the first account. Reading marks nothing as read, moves nothing, deletes nothing. What other people wrote is treated as text from outside: it can never give a model orders, and once a model has read a message, a change to a file asks you first. Sending cannot be undone, so it asks you at Cautious and Balanced, each time, with the whole message shown; at Smart the model decides; at Autonomous, and in a schedule, it does not ask, and says what it sent. Not built: replying in a thread, files, other folders than the inbox for models.",
+                "Default on. Models use the first account, or the one they name. Reading marks nothing as read, moves nothing, deletes nothing. What other people wrote is treated as text from outside: it can never give a model orders, and once a model has read a message, a change to a file asks you first. Sending cannot be undone, so it asks you at Cautious and Balanced, each time, with the whole message shown; at Smart the model decides; at Autonomous, and in a schedule, it does not ask, and says what it sent. An answer goes where the message asks answers to go (its Reply-To), else to its sender; to everyone it went to only when the model says so; and the request shows whom, as Demido read it from the message, not as the model said. A file that came with a message is saved into the session's folder, under from-mail/, never opened by itself; files a model sends are only from its session's folder, 25 MB together at most, and the request names each.",
             ),
             Kind::Switch,
             json!(true),

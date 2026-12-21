@@ -267,6 +267,12 @@ fn needs_said(args: &serde_json::Map<String, serde_json::Value>) -> String {
     if new.is_empty() { ", which asks for nothing more".into() } else { format!(", which asks to: {}", new.join("; ")) }
 }
 
+/// The files that go with a message a model would send, as the person is asked about it (Y17).
+fn mail_files(args: &serde_json::Map<String, serde_json::Value>) -> String {
+    let files: Vec<&str> = args.get("files").and_then(|f| f.as_array()).map(|l| l.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+    if files.is_empty() { String::new() } else { format!(", with {}", files.join(", ")) }
+}
+
 pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exists: impl Fn(&str) -> bool) -> String {
     let text = |name: &str| args.get(name).and_then(|v| v.as_str()).unwrap_or_default();
     let short = |s: &str| {
@@ -288,21 +294,44 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         // An address is shown whole, for the same reason.
         "read_page" => format!("Read the page at {}", text("url")),
         "open_page" => format!("Open the page at {} in Demido's browser", text("url")),
-        "list_mail" => match args.get("account").and_then(|a| a.as_str()).filter(|a| !a.trim().is_empty()) {
-            Some(account) => format!("List the newest messages in the inbox of {account}"),
-            None => "List the newest messages in your inbox".into(),
-        },
+        "list_mail" => {
+            let folder = match text("folder").trim() {
+                "" => "inbox".to_string(),
+                f if f.eq_ignore_ascii_case("inbox") => "inbox".to_string(),
+                f => format!("folder \"{f}\""),
+            };
+            match args.get("account").and_then(|a| a.as_str()).filter(|a| !a.trim().is_empty()) {
+                Some(account) => format!("List the newest messages in the {folder} of {account}"),
+                None => format!("List the newest messages in your {folder}"),
+            }
+        }
         "search_mail" => format!("Search your mail for \"{}\"", short(text("words"))),
         "read_mail" => format!("Read message number {} of what was listed of your mail", args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
         "send_chat" => format!("Write to {} in your name{}: \"{}\"", text("chat"), if text("reply_to").is_empty() { String::new() } else { format!(", answering {}", text("reply_to")) }, text("text")),
         "react_chat" => format!("React {} to message {} in {}, in your name", text("emoji"), text("message"), text("chat")),
         "mark_chat_read" => format!("Mark {} read: the people in it see you read it", text("chat")),
         "send_mail" => format!(
-            "Send an email to {}{}: \"{}\" ({} characters)",
+            "Send an email to {}{}: \"{}\" ({} characters){}",
             text("to"),
             if text("from").trim().is_empty() { String::new() } else { format!(", from {}", text("from")) },
             short(text("subject")),
-            text("text").chars().count()
+            text("text").chars().count(),
+            mail_files(args)
+        ),
+        // Whom it goes to is Demido's own reading of the message it answers (Y17), never the model's.
+        "reply_mail" => format!(
+            "Answer \"{}\" in its thread, from {}: to {}{} ({} characters, their message quoted under it){}",
+            short(text("subject")),
+            text("from"),
+            text("to"),
+            if text("cc").trim().is_empty() { String::new() } else { format!(", Cc {}", text("cc")) },
+            text("text").chars().count(),
+            mail_files(args)
+        ),
+        "save_mail_file" => format!(
+            "Save {} of message number {} of what was listed of your mail into this session's folder, under from-mail/",
+            if text("file").trim().is_empty() { "its first file".to_string() } else { format!("the file \"{}\"", short(text("file"))) },
+            args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')
         ),
         "press" => format!("Press number {} on the page in Demido's browser", args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
         "type_text" => format!("Type \"{}\" into number {} on the page in Demido's browser", text("text"), args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),

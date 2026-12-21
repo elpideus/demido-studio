@@ -138,6 +138,10 @@ pub struct Opened {
     /// Its Gmail labels, as Gmail names them (`\\Inbox`, `\\Important`, the person's own), for a Gmail account.
     #[serde(default)]
     pub labels: Vec<String>,
+    /// Where its sender asks for answers to go (`Reply-To`), when it says: a mailing list, or a sender that reads
+    /// nothing at its own address (Y17). Empty: to its sender.
+    #[serde(default)]
+    pub reply_to: String,
 }
 
 /// A message to send, as the person or the model wrote it.
@@ -337,9 +341,10 @@ fn people(addresses: Option<mail_parser::AddressList<'_>>) -> String {
         .join(", ")
 }
 
-/// A message's readable text: its plain part, or its HTML part read as a page is read; and its files' names.
-fn text_of(raw: &[u8]) -> (String, Vec<String>) {
-    let Some(message) = mail_parser::MessageParser::default().parse(raw) else { return ("(The message could not be read.)".into(), Vec::new()) };
+/// A message's readable text: its plain part, or its HTML part read as a page is read; its files' names; and where
+/// answers go (`Reply-To`), for a message kept before Demido kept that (Y17).
+fn text_of(raw: &[u8]) -> (String, Vec<String>, String) {
+    let Some(message) = mail_parser::MessageParser::default().parse(raw) else { return ("(The message could not be read.)".into(), Vec::new(), String::new()) };
     let text = match message.body_text(0) {
         Some(text) if !text.trim().is_empty() => text.into_owned(),
         _ => match message.body_html(0) {
@@ -352,27 +357,35 @@ fn text_of(raw: &[u8]) -> (String, Vec<String>) {
         text.truncate(at);
     }
     let files = message.attachments().filter_map(|a| a.attachment_name().map(str::to_string)).collect();
-    (text, files)
+    (text, files, people(message.reply_to()))
 }
 
-/// What a fetched header says, as a summary, with its `Message-ID` and its `References` (Y12).
-fn summary_of(account: &str, folder: &str, uid: u32, seen: bool, flagged: bool, size: u32, header: &[u8]) -> (Summary, Option<String>, Vec<String>) {
+/// What a header says of a message's thread and of where answers go: its `Message-ID`, its `References` (Y12), its
+/// `Reply-To` (Y17).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Heard {
+    pub id: Option<String>,
+    pub refs: Vec<String>,
+    pub reply_to: String,
+}
+
+/// What a fetched header says, as a summary, with what it says of its thread.
+fn summary_of(account: &str, folder: &str, uid: u32, seen: bool, flagged: bool, size: u32, header: &[u8]) -> (Summary, Heard) {
     let parsed = mail_parser::MessageParser::default().parse_headers(header);
-    let (from, to, cc, subject, date, id, refs) = match &parsed {
+    let (from, to, cc, subject, date, heard) = match &parsed {
         Some(m) => (
             people(m.from()),
             people(m.to()),
             people(m.cc()),
             m.subject().unwrap_or_default().to_string(),
             m.date().map(|d| d.to_timestamp() * 1000),
-            m.message_id().map(str::to_string),
-            m.references().map(|r| r.iter().map(str::to_string).collect()).unwrap_or_default(),
+            Heard { id: m.message_id().map(str::to_string), refs: m.references().map(|r| r.iter().map(str::to_string).collect()).unwrap_or_default(), reply_to: people(m.reply_to()) },
         ),
-        None => (String::new(), String::new(), String::new(), String::new(), None, None, Vec::new()),
+        None => (String::new(), String::new(), String::new(), String::new(), None, Heard::default()),
     };
     let subject = if subject.trim().is_empty() { "(no subject)".into() } else { subject };
     let summary = Summary { account: account.into(), folder: folder.into(), uid, from, to, cc, subject, date, seen, size, flagged };
-    (summary, id, refs)
+    (summary, heard)
 }
 
 /// What the server says a mailbox is for (RFC 6154), in Demido's words.
@@ -601,11 +614,11 @@ impl Mail {
     }
 
     /// Keeps what a fetch said of a message, or what is new about one already kept (its flags).
-    fn keep(&self, s: &Summary, validity: i64, id: Option<&str>, refs: &[String]) -> Result<()> {
+    fn keep(&self, s: &Summary, validity: i64, heard: &Heard) -> Result<()> {
         self.db.with(|c| {
             c.execute(
-                "INSERT INTO email_messages (account, folder, uid_validity, uid, from_who, to_who, subject, date, seen, size, kept_at, flagged, message_id, refs, cc_who)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                "INSERT INTO email_messages (account, folder, uid_validity, uid, from_who, to_who, subject, date, seen, size, kept_at, flagged, message_id, refs, cc_who, reply_to)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  ON CONFLICT (account, folder, uid_validity, uid) DO UPDATE SET seen = excluded.seen, flagged = excluded.flagged",
                 rusqlite::params![
                     s.account,
@@ -620,9 +633,10 @@ impl Mail {
                     s.size as i64,
                     now_ms(),
                     s.flagged as i64,
-                    id,
-                    serde_json::to_string(refs).unwrap_or_default(),
-                    s.cc
+                    heard.id,
+                    serde_json::to_string(&heard.refs).unwrap_or_default(),
+                    s.cc,
+                    heard.reply_to
                 ],
             )
         })?;
@@ -638,8 +652,8 @@ impl Mail {
             let Some(uid) = f.uid else { continue };
             let seen = f.flags().any(|fl| matches!(fl, async_imap::types::Flag::Seen));
             let flagged = f.flags().any(|fl| matches!(fl, async_imap::types::Flag::Flagged));
-            let (summary, id, refs) = summary_of(account, folder, uid, seen, flagged, f.size.unwrap_or(0), f.header().unwrap_or_default());
-            self.keep(&summary, validity, id.as_deref(), &refs)?;
+            let (summary, heard) = summary_of(account, folder, uid, seen, flagged, f.size.unwrap_or(0), f.header().unwrap_or_default());
+            self.keep(&summary, validity, &heard)?;
             out.push(summary);
         }
         out.sort_by(|a, b| b.date.unwrap_or(0).cmp(&a.date.unwrap_or(0)).then(b.uid.cmp(&a.uid)));
@@ -999,8 +1013,8 @@ impl Mail {
                     })?;
                     continue;
                 }
-                let (summary, id, refs) = summary_of(&account.id, folder, uid, seen, flagged, f.size.unwrap_or(0), f.header().unwrap_or_default());
-                self.keep(&summary, validity, id.as_deref(), &refs)?;
+                let (summary, heard) = summary_of(&account.id, folder, uid, seen, flagged, f.size.unwrap_or(0), f.header().unwrap_or_default());
+                self.keep(&summary, validity, &heard)?;
             }
         }
         let _ = session.logout().await;
@@ -1023,12 +1037,13 @@ impl Mail {
                 .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
             })?,
         };
-        let (id, refs, labels): (Option<String>, Option<String>, Option<String>) = self.db.with(|c| {
-            c.query_row("SELECT message_id, refs, labels FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![account_id, folder, uid as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        let (id, refs, labels, reply_to): (Option<String>, Option<String>, Option<String>, Option<String>) = self.db.with(|c| {
+            c.query_row("SELECT message_id, refs, labels, reply_to FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![account_id, folder, uid as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
-            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok((None, None, None)) } else { Err(e) })
+            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok((None, None, None, None)) } else { Err(e) })
         })?;
+        let reply_to = reply_to.unwrap_or_default();
         let labels: Vec<String> = labels.and_then(|l| serde_json::from_str(&l).ok()).unwrap_or_default();
         let references: Vec<String> = refs.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
         let kept: Option<(String, String)> = self.db.with(|c| {
@@ -1040,7 +1055,7 @@ impl Mail {
         })?;
         let summary = summary.ok_or_else(|| Error::NotFound("That message is not among those Demido has listed. List the mailbox again.".into()))?;
         if let Some((text, files)) = kept {
-            return Ok(Opened { summary, text, files: serde_json::from_str(&files).unwrap_or_default(), message_id: id, references, labels });
+            return Ok(Opened { summary, text, files: serde_json::from_str(&files).unwrap_or_default(), message_id: id, references, labels, reply_to });
         }
         let account = self.account(account_id)?;
         // Gmail's labels come with it, once (Y16); they are kept, and changed here when the person changes them.
@@ -1057,14 +1072,15 @@ impl Mail {
         } else {
             (self.whole(account_id, folder, uid).await?, labels)
         };
-        let (text, files) = tokio::task::spawn_blocking(move || text_of(&raw)).await.map_err(|e| Error::Other(e.to_string()))?;
+        let (text, files, said_reply_to) = tokio::task::spawn_blocking(move || text_of(&raw)).await.map_err(|e| Error::Other(e.to_string()))?;
+        let reply_to = if reply_to.is_empty() { said_reply_to } else { reply_to };
         self.db.with(|c| {
             c.execute(
-                "UPDATE email_messages SET text = ?4, files = ?5, labels = ?6 WHERE account = ?1 AND folder = ?2 AND uid = ?3",
-                rusqlite::params![account_id, folder, uid as i64, text, serde_json::to_string(&files).unwrap_or_default(), serde_json::to_string(&labels).unwrap_or_default()],
+                "UPDATE email_messages SET text = ?4, files = ?5, labels = ?6, reply_to = ?7 WHERE account = ?1 AND folder = ?2 AND uid = ?3",
+                rusqlite::params![account_id, folder, uid as i64, text, serde_json::to_string(&files).unwrap_or_default(), serde_json::to_string(&labels).unwrap_or_default(), reply_to],
             )
         })?;
-        Ok(Opened { summary, text, files, message_id: id, references, labels })
+        Ok(Opened { summary, text, files, message_id: id, references, labels, reply_to })
     }
 
     /// Sends a message from an account. It cannot be taken back: whether it may go was decided before. Then, where
@@ -1209,12 +1225,13 @@ fn summary_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
     })
 }
 
-/// The inbox as a model is given it: numbered, the newest first.
-pub fn listed(account: &Account, list: &[Summary]) -> String {
+/// A mailbox as a model is given it: numbered, the newest first. The inbox, or another by its name (Y17).
+pub fn listed(account: &Account, folder: &str, list: &[Summary]) -> String {
+    let which = if folder.eq_ignore_ascii_case("INBOX") { "the inbox".to_string() } else { format!("the folder \"{folder}\"") };
     if list.is_empty() {
-        return format!("The inbox of {} is empty.", account.address);
+        return format!("{} of {} is empty.", capitalised(&which), account.address);
     }
-    let mut out = format!("The newest messages in the inbox of {}, the newest first (read_mail with a number):\n", account.address);
+    let mut out = format!("The newest messages in {which} of {}, the newest first (read_mail with a number):\n", account.address);
     for (n, s) in list.iter().enumerate() {
         let when = s.date.and_then(|d| jiff::Timestamp::from_millisecond(d).ok()).map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%-d %b %H:%M").to_string()).unwrap_or_default();
         out.push_str(&format!("{}. {} — {} ({when}){}\n", n + 1, s.from, s.subject, if s.seen { "" } else { ", unread" }));
@@ -1248,6 +1265,106 @@ pub fn told(m: &Opened) -> String {
     out.push('\n');
     out.push_str(if m.text.trim().is_empty() { "(The message has no text.)" } else { &m.text });
     out
+}
+
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The type a file of this name is sent as, by its ending: what mail programs show it as.
+pub fn type_by_name(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("txt" | "md" | "log") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("html" | "htm") => "text/html",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("zip") => "application/zip",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("mp4") => "video/mp4",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("odt") => "application/vnd.oasis.opendocument.text",
+        Some("ods") => "application/vnd.oasis.opendocument.spreadsheet",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The addresses in a list of people as Demido keeps it ("Ada <ada@x.org>, bob@y.org"), without their names. A name
+/// with a comma in it ("Lovelace, Ada <ada@x.org>") is not taken for an address.
+pub fn addresses(people: &str) -> Vec<String> {
+    people
+        .split(',')
+        .filter_map(|p| {
+            let p = p.trim();
+            let address = match (p.rfind('<'), p.rfind('>')) {
+                (Some(open), Some(close)) if open < close => &p[open + 1..close],
+                _ => p,
+            };
+            let address = address.trim();
+            (address.contains('@') && !address.contains(char::is_whitespace)).then(|| address.to_string())
+        })
+        .collect()
+}
+
+/// Whom an answer to a message goes to, as mail programs do (Y17): where it asks answers to go (`Reply-To`), else its
+/// sender; to everyone, the others it went to besides, in Cc. Never the person's own address, nor anyone twice.
+pub fn answer_to(m: &Opened, mine: &str, everyone: bool) -> (Vec<String>, Vec<String>) {
+    let mine = mine.to_lowercase();
+    let mut seen: Vec<String> = vec![mine.clone()];
+    let mut unique = |people: Vec<String>| -> Vec<String> {
+        people
+            .into_iter()
+            .filter(|a| {
+                let low = a.to_lowercase();
+                if seen.contains(&low) {
+                    false
+                } else {
+                    seen.push(low);
+                    true
+                }
+            })
+            .collect()
+    };
+    let first = if m.reply_to.trim().is_empty() { &m.summary.from } else { &m.reply_to };
+    let mut to = unique(addresses(first));
+    // A message the person sent themself: an answer goes to those it went to.
+    if to.is_empty() {
+        to = unique(addresses(&m.summary.to));
+    }
+    let cc = if everyone { unique([addresses(&m.summary.from), addresses(&m.summary.to), addresses(&m.summary.cc)].concat()) } else { Vec::new() };
+    (to, cc)
+}
+
+/// A subject as an answer has it: "Re: " before it, once.
+pub fn re(subject: &str) -> String {
+    let s = subject.trim();
+    if s.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("re:")) { s.to_string() } else { format!("Re: {s}") }
+}
+
+/// The message answered, quoted under the answer, as mail programs quote it.
+pub fn quoted_under(m: &Opened) -> String {
+    let when = m.summary.date.and_then(|d| jiff::Timestamp::from_millisecond(d).ok()).map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%-d %b %Y at %H:%M").to_string());
+    let lines: Vec<String> = m.text.lines().map(|l| if l.is_empty() { ">".to_string() } else { format!("> {l}") }).collect();
+    format!("On {}, {} wrote:\n{}", when.as_deref().unwrap_or("an earlier day"), m.summary.from, lines.join("\n"))
+}
+
+/// The thread an answer to a message joins (Y12): `In-Reply-To` it, and `References` with the thread so far.
+pub fn thread(m: &Opened) -> (Option<String>, Vec<String>) {
+    let mut refs: Vec<String> = m.references.iter().filter(|r| Some(*r) != m.message_id.as_ref()).cloned().collect();
+    if let Some(id) = &m.message_id {
+        refs.push(id.clone());
+    }
+    (m.message_id.clone(), refs)
 }
 
 /// What an IMAP connection runs over: TLS, or for a stand-in, plain TCP.

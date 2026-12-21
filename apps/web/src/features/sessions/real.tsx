@@ -65,7 +65,8 @@ const TOOL_SAID: Record<string, [string, string]> = {
   make_app: ['Made the app', 'name'], change_app: ['Changed the app', 'app'], read_app: ['Read the app', 'app'],
   // Demido's own window, changed when the person asks (DECISIONS I21).
   find_in_window: ['Looked in Demido\'s window for', 'words'], read_window_file: ['Read', 'path'], change_window: ['Changed Demido\'s window:', 'path'],
-  list_mail: ['Listed your inbox', ''], read_mail: ['Read message', 'number'], send_mail: ['Sent an email to', 'to'],
+  list_mail: ['Listed your mail', 'folder'], search_mail: ['Searched your mail for', 'words'], read_mail: ['Read message', 'number'], send_mail: ['Sent an email to', 'to'],
+  reply_mail: ['Answered', 'to'], save_mail_file: ['Saved from your mail', 'file'],
   search_web: ['Searched for', 'query'], give_file: ['Gave you', 'file_name'], read_page: ['Read', 'url'], read_output: ['Read more of the output, from line', 'from_line'],
   // Demido's browser (DECISIONS Z).
   open_page: ['Opened', 'url'], press: ['Pressed', 'number'], type_text: ['Typed', 'text'],
@@ -189,6 +190,8 @@ function Asking({ request }: { request: PermissionRequest }) {
       {request.tool === 'install_theme' && typeof request.args.css === 'string' && <pre className="d-code audit__css"><code>{request.args.css}</code></pre>}
       {request.tool === 'install_theme' && request.args.audited === false && <p className="d-permission__why">No model looked at it first: the model says you asked it not to.</p>}
       {request.tool === 'install_theme' && typeof request.args.audit === 'object' && request.args.audit !== null && <AuditShown audit={request.args.audit as Audit} />}
+      {/* A message a model would send (DECISIONS Y5, Y17): all it says, as it would go; an answer's quote goes under it. */}
+      {(request.tool === 'send_mail' || request.tool === 'reply_mail') && typeof request.args.text === 'string' && <pre className="asked-mail">{request.args.text}</pre>}
       {/* An app a model would make or change (DECISIONS I14, I15): what it asks for, its page, and how it was looked at. */}
       {(request.tool === 'make_app' || request.tool === 'change_app') && <AppAsked args={request.args} />}
       {/* A change to Demido's window (DECISIONS I23): the lines it changes, and how Demido read it. */}

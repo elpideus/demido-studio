@@ -17,7 +17,7 @@ import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, Page, Segmented,
 import { asBase64, Compose, type Account, type Composing, type KeptDraft } from './real-write'
 
 interface Summary { account: string; folder: string; uid: number; from: string; to: string; cc: string; subject: string; date: number | null; seen: boolean; size: number; flagged: boolean }
-interface Opened extends Summary { text: string; files: string[]; message_id: string | null; references: string[]; labels: string[] }
+interface Opened extends Summary { text: string; files: string[]; message_id: string | null; references: string[]; labels: string[]; reply_to?: string }
 interface Folder { name: string; role: string | null }
 
 const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '')
@@ -250,12 +250,13 @@ export function RealEmail() {
     setComposing({ draft: null, mode: 'new', account: account.id, to: '', cc: '', bcc: '', subject: '', text: '', in_reply_to: null, references: [], files: [], about: null, ...patch })
   }
   const thread = (m: Opened) => ({ in_reply_to: m.message_id, references: m.message_id ? [...m.references.filter((r) => r !== m.message_id), m.message_id] : m.references })
-  /** A reply goes to the sender; to everyone, the others it went to are in Cc, as mail programs do. Never the person. */
+  /** A reply goes where the message asks answers to go (Reply-To, DECISIONS Y17), else to its sender; to everyone, the
+   *  others it went to are in Cc, as mail programs do. Never the person. */
   const reply = (m: Opened, everyone: boolean) => {
     const mine = account?.address.toLowerCase()
-    const unique = (people: string[], not: string[]) => [...new Map(people.map((p) => addressOf(p)).filter((a) => a && a.toLowerCase() !== mine && !not.includes(a.toLowerCase())).map((a) => [a.toLowerCase(), a])).values()]
-    const to = unique([m.from], [])
-    const cc = everyone ? unique([...m.to.split(','), ...m.cc.split(',')], to.map((a) => a.toLowerCase())) : []
+    const unique = (people: string[], not: string[]) => [...new Map(people.map((p) => addressOf(p)).filter((a) => a.includes('@') && !/\s/.test(a) && a.toLowerCase() !== mine && !not.includes(a.toLowerCase())).map((a) => [a.toLowerCase(), a])).values()]
+    const to = unique(m.reply_to?.trim() ? m.reply_to.split(',') : [m.from], [])
+    const cc = everyone ? unique([m.from, ...m.to.split(','), ...m.cc.split(',')], to.map((a) => a.toLowerCase())) : []
     write({ mode: everyone ? 'replyAll' : 'reply', to: to.join(', '), cc: cc.join(', '), subject: re(m.subject, 'Re'), text: quote(m), about: { folder: m.folder, uid: m.uid }, ...thread(m) })
   }
   const forward = async (m: Opened) => {

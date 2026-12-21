@@ -674,6 +674,41 @@ impl Chat {
                 }
                 Ok(Asked::Tool { tool, args }) => {
                     let (tool, mut args) = self.search_as_meant(session, steps, tool, args)?;
+                    // Demido's own reading of a message a model would send (Y17), before its text is written and
+                    // before anything is asked: whom an answer goes to and what it is about, and the files that go
+                    // with it, so the person who is asked sees them. A model's own "to" for an answer is not taken.
+                    if tool == tools::SEND_MAIL || tool == tools::REPLY_MAIL {
+                        let mut read = super::Chat::mail_files_named(session.folder.as_deref(), args.get("files")).map(|files| {
+                            if files.is_empty() {
+                                args.remove("files");
+                            } else {
+                                args.insert("files".into(), json!(files));
+                            }
+                        });
+                        if read.is_ok() && tool == tools::REPLY_MAIL {
+                            let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let everyone = args
+                                .get("everyone")
+                                .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_bool().map(|b| b.to_string())))
+                                .is_some_and(|e| matches!(e.trim().to_lowercase().as_str(), "yes" | "true" | "all" | "everyone"));
+                            read = self.reply_reading(&session.id, number, everyone).await.map(|(account, opened, to, cc)| {
+                                args.insert("to".into(), json!(to.join(", ")));
+                                if cc.is_empty() {
+                                    args.remove("cc");
+                                } else {
+                                    args.insert("cc".into(), json!(cc.join(", ")));
+                                }
+                                args.insert("subject".into(), json!(crate::email::re(&opened.summary.subject)));
+                                args.insert("from".into(), json!(account.address));
+                                args.insert("answering".into(), json!(opened.summary.from));
+                            });
+                        }
+                        if let Err(problem) = read {
+                            steps.push(Step { tool, args: Value::Object(args), result: problem, state: "failed".into(), ..Step::default() });
+                            changed(steps);
+                            continue;
+                        }
+                    }
                     // A file's text the decision left out, or was cut off in, is written now, as ordinary text,
                     // before anything is checked or asked: the person who is asked sees all of it.
                     // A theme's text is written only when the model said it writes one (I7).
@@ -700,6 +735,9 @@ impl Chat {
                         } else if tool == tools::SEND_MAIL {
                             let to = args.get("to").and_then(Value::as_str).unwrap_or_default();
                             format!("Write the text of the email to {to} now: only what the message says, with nothing before or after it.")
+                        } else if tool == tools::REPLY_MAIL {
+                            let to = args.get("answering").and_then(Value::as_str).unwrap_or_default();
+                            format!("Write your answer to {to} now: only what you say to them, with nothing before or after it, and not their message, which goes under yours by itself.")
                         } else if tool == tools::RUN_SCRIPT {
                             "Write the script now: only JavaScript, as it runs on the page, with nothing before or after it. What its last expression gives is what you get back.".to_string()
                         } else {
@@ -1327,11 +1365,15 @@ impl Chat {
                                 .map(|_| tools::Done { gave: format!("Sent to \"{}\". It reads it before its next answer.", other.title), changed: None })
                                 .map_err(|e| e.to_string()),
                         }
-                    } else if matches!(tool.as_str(), tools::LIST_MAIL | tools::SEARCH_MAIL | tools::READ_MAIL | tools::SEND_MAIL) {
+                    } else if matches!(tool.as_str(), tools::LIST_MAIL | tools::SEARCH_MAIL | tools::READ_MAIL | tools::SEND_MAIL | tools::REPLY_MAIL | tools::SAVE_MAIL_FILE) {
                         // The person's mail. What other people wrote is text from outside, like a page's. An account
-                        // is named by the model, or it is the first (Y16).
+                        // is named by the model, or it is the first (Y16); a message by its number is in its own.
                         let named = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
-                        let wanted = if tool == tools::SEND_MAIL { named("from") } else { named("account") };
+                        let wanted = match tool.as_str() {
+                            tools::SEND_MAIL => named("from"),
+                            tools::LIST_MAIL | tools::SEARCH_MAIL => named("account"),
+                            _ => None,
+                        };
                         match self.mail_account_named(wanted.as_deref()) {
                             Err(why) => Err(why),
                             Ok((mail, account, accounts)) => {
@@ -1342,10 +1384,93 @@ impl Chat {
                                     String::new()
                                 };
                                 if tool == tools::LIST_MAIL {
-                                    mail.refresh(&account.id, "INBOX").await.map_err(|e| e.to_string()).map(|list| {
-                                        self.remember_mail(&session.id, &list);
-                                        tools::Done { gave: tools::clean(&self.hide(&format!("{which}{}", crate::email::listed(&account, &list)))), changed: None }
-                                    })
+                                    // The inbox, or another folder by what it is for or its name (Y17).
+                                    let folder = match named("folder").filter(|f| !f.trim().is_empty()) {
+                                        None => Ok("INBOX".to_string()),
+                                        Some(f) => self.mail_folder_named(&mail, &account, &f).await,
+                                    };
+                                    match folder {
+                                        Err(why) => Err(why),
+                                        Ok(folder) => mail.refresh(&account.id, &folder).await.map_err(|e| e.to_string()).map(|list| {
+                                            self.remember_mail(&session.id, &list);
+                                            tools::Done { gave: tools::clean(&self.hide(&format!("{which}{}", crate::email::listed(&account, &folder, &list)))), changed: None }
+                                        }),
+                                    }
+                                } else if tool == tools::REPLY_MAIL {
+                                    // An answer in its thread (Y12, Y17): to whom Demido read before it was asked, the
+                                    // model's text above the message it answers, quoted as mail programs quote it.
+                                    let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                    match self.mail_numbered(&session.id, &mail, &account, number).await {
+                                        Err(why) => Err(why),
+                                        Ok((from, opened)) => match super::Chat::mail_files_read(session.folder.as_deref(), args.get("files")) {
+                                            Err(why) => Err(why),
+                                            Ok(files) => {
+                                                let (in_reply_to, references) = crate::email::thread(&opened);
+                                                let out = crate::email::Outgoing {
+                                                    to: named("to").unwrap_or_default(),
+                                                    cc: named("cc").unwrap_or_default(),
+                                                    subject: named("subject").unwrap_or_else(|| crate::email::re(&opened.summary.subject)),
+                                                    text: format!("{}\n\n{}", named("text").unwrap_or_default().trim_end(), crate::email::quoted_under(&opened)),
+                                                    in_reply_to,
+                                                    references,
+                                                    files,
+                                                    ..crate::email::Outgoing::default()
+                                                };
+                                                let with =
+                                                    if out.files.is_empty() { String::new() } else { format!(", with {}", out.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")) };
+                                                let cc = if out.cc.is_empty() { String::new() } else { format!(", Cc {}", out.cc) };
+                                                mail.send(&from.id, &out)
+                                                    .await
+                                                    .map_err(|e| e.to_string())
+                                                    .map(|_| tools::Done { gave: format!("Sent from {} to {}{cc}{with}: \"{}\", in its thread.", from.address, out.to, out.subject), changed: None })
+                                            }
+                                        },
+                                    }
+                                } else if tool == tools::SAVE_MAIL_FILE {
+                                    // A message's file, into the session's folder (Y17): kept like a file written, never
+                                    // over one that is there.
+                                    let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                    match (session.folder.as_deref(), self.mail_numbered(&session.id, &mail, &account, number).await) {
+                                        (None, _) => Err("this session has no folder to save it in".to_string()),
+                                        (_, Err(why)) => Err(why),
+                                        (Some(dir), Ok((at, opened))) => {
+                                            let wanted = named("file").unwrap_or_default();
+                                            let wanted = wanted.trim().trim_matches(['"', '\'']);
+                                            let low = wanted.to_lowercase();
+                                            let which = if opened.files.is_empty() {
+                                                Err(format!("message {number} came with no files"))
+                                            } else if wanted.is_empty() {
+                                                Ok(0)
+                                            } else if let Some(n) = wanted.parse::<usize>().ok().filter(|n| (1..=opened.files.len()).contains(n)) {
+                                                Ok(n - 1)
+                                            } else {
+                                                opened
+                                                    .files
+                                                    .iter()
+                                                    .position(|f| f.to_lowercase() == low)
+                                                    .or_else(|| opened.files.iter().position(|f| f.to_lowercase().contains(&low)))
+                                                    .ok_or_else(|| format!("message {number} has no file \"{wanted}\". Its files: {}", opened.files.join(", ")))
+                                            };
+                                            match which {
+                                                Err(why) => Err(why),
+                                                Ok(n) => match mail.file(&at.id, &opened.summary.folder, opened.summary.uid, n).await {
+                                                    Err(e) => Err(e.to_string()),
+                                                    Ok((name, _, bytes)) => {
+                                                        let safe: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
+                                                        crate::tools::files::keep(std::path::Path::new(dir), &format!("from-mail/{}", safe.trim_start_matches('.')), &bytes).map(|(said, changed)| {
+                                                            tools::Done {
+                                                                gave: tools::clean(&self.hide(&format!(
+                                                                    "{said} It came with \"{}\", from {}. The person sees it in this session's files.",
+                                                                    opened.summary.subject, opened.summary.from
+                                                                ))),
+                                                                changed: Some(changed),
+                                                            }
+                                                        })
+                                                    }
+                                                },
+                                            }
+                                        }
+                                    }
                                 } else if tool == tools::SEARCH_MAIL {
                                     let words = named("words").unwrap_or_default();
                                     if words.trim().is_empty() {
@@ -1364,36 +1489,28 @@ impl Chat {
                                         })
                                     }
                                 } else if tool == tools::READ_MAIL {
-                                    let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
                                     // Nothing shown yet in this session: the first account's inbox, as it is kept (Y4).
-                                    if self.listed_mail(&session.id, 1).is_err() {
-                                        let list = match mail.kept(&account.id, "INBOX") {
-                                            Ok(list) if !list.is_empty() => Ok(list),
-                                            _ => mail.refresh(&account.id, "INBOX").await,
-                                        };
-                                        if let Ok(list) = list {
-                                            self.remember_mail(&session.id, &list);
+                                    let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                    self.mail_numbered(&session.id, &mail, &account, number).await.map(|(_, m)| tools::Done { gave: tools::clean(&self.hide(&crate::email::told(&m))), changed: None })
+                                } else {
+                                    match super::Chat::mail_files_read(session.folder.as_deref(), args.get("files")) {
+                                        Err(why) => Err(why),
+                                        Ok(files) => {
+                                            let out = crate::email::Outgoing {
+                                                to: named("to").unwrap_or_default(),
+                                                subject: named("subject").unwrap_or_default(),
+                                                text: named("text").unwrap_or_default(),
+                                                files,
+                                                ..crate::email::Outgoing::default()
+                                            };
+                                            let with =
+                                                if out.files.is_empty() { String::new() } else { format!(", with {}", out.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")) };
+                                            mail.send(&account.id, &out)
+                                                .await
+                                                .map_err(|e| e.to_string())
+                                                .map(|_| tools::Done { gave: format!("Sent from {} to {}{with}: \"{}\".", account.address, out.to, out.subject), changed: None })
                                         }
                                     }
-                                    match self.listed_mail(&session.id, number) {
-                                        Err(why) => Err(why),
-                                        Ok((at, folder, uid)) => mail
-                                            .open_message(&at, &folder, uid)
-                                            .await
-                                            .map_err(|e| e.to_string())
-                                            .map(|m| tools::Done { gave: tools::clean(&self.hide(&crate::email::told(&m))), changed: None }),
-                                    }
-                                } else {
-                                    let out = crate::email::Outgoing {
-                                        to: named("to").unwrap_or_default(),
-                                        subject: named("subject").unwrap_or_default(),
-                                        text: named("text").unwrap_or_default(),
-                                        ..crate::email::Outgoing::default()
-                                    };
-                                    mail.send(&account.id, &out)
-                                        .await
-                                        .map_err(|e| e.to_string())
-                                        .map(|_| tools::Done { gave: format!("Sent from {} to {}: \"{}\".", account.address, out.to, out.subject), changed: None })
                                 }
                             }
                         }

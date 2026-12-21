@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::Chat;
 use super::apps::Apart;
-use crate::email::{Account, Mail, Summary};
+use crate::email::{Account, Mail, Opened, OutFile, Summary};
 use crate::sessions::Session;
 use crate::{Error, Result};
 
@@ -104,6 +104,117 @@ impl Chat {
         let listed = self.mail_listed.lock().unwrap_or_else(|e| e.into_inner());
         let list = listed.get(session).ok_or("list or search the mail first: list_mail or search_mail")?;
         list.get(number.wrapping_sub(1)).cloned().ok_or_else(|| format!("there is no message number {number}: what you were shown numbers 1 to {}", list.len()))
+    }
+
+    /// What a session's model was shown of the mail, or else the first account's inbox, as it is kept (Y4): a model
+    /// may read, answer or save from a message by its number before it listed anything.
+    pub(crate) async fn mail_shown_or_inbox(&self, session: &str, mail: &Mail, account: &Account) {
+        if self.listed_mail(session, 1).is_ok() {
+            return;
+        }
+        let list = match mail.kept(&account.id, "INBOX") {
+            Ok(list) if !list.is_empty() => Ok(list),
+            _ => mail.refresh(&account.id, "INBOX").await,
+        };
+        if let Ok(list) = list {
+            self.remember_mail(session, &list);
+        }
+    }
+
+    /// The message a model means by its number, opened (Y17), and the account it is in.
+    pub(crate) async fn mail_numbered(&self, session: &str, mail: &Mail, first: &Account, number: usize) -> std::result::Result<(Account, Opened), String> {
+        self.mail_shown_or_inbox(session, mail, first).await;
+        let (at, folder, uid) = self.listed_mail(session, number)?;
+        let account = mail.account(&at).map_err(|e| e.to_string())?;
+        let opened = mail.open_message(&at, &folder, uid).await.map_err(|e| e.to_string())?;
+        Ok((account, opened))
+    }
+
+    /// A folder of the person's mail a model named (Y17): by what it is for, in its words or the server's (sent,
+    /// drafts, archive, junk or spam, trash or bin, starred, all), or by its name, whole or in part.
+    pub(crate) async fn mail_folder_named(&self, mail: &Mail, account: &Account, named: &str) -> std::result::Result<String, String> {
+        let want = named.trim().trim_matches(['"', '\'']).to_lowercase();
+        let role = match want.as_str() {
+            "inbox" | "in" => Some("inbox"),
+            "sent" | "sent mail" | "sent items" | "outbox" => Some("sent"),
+            "drafts" | "draft" => Some("drafts"),
+            "trash" | "bin" | "deleted" | "deleted items" => Some("trash"),
+            "junk" | "spam" => Some("junk"),
+            "archive" | "archived" => Some("archive"),
+            "all" | "all mail" | "everything" => Some("all"),
+            "starred" | "flagged" | "important" => Some("flagged"),
+            _ => None,
+        };
+        if role == Some("inbox") {
+            return Ok("INBOX".into());
+        }
+        let folders = mail.folders(&account.id).await.map_err(|e| e.to_string())?;
+        let found = role
+            .and_then(|r| folders.iter().find(|f| f.role.as_deref() == Some(r)))
+            .or_else(|| folders.iter().find(|f| f.name.to_lowercase() == want || f.name.rsplit(['/', '.']).next().is_some_and(|last| last.to_lowercase() == want)))
+            .or_else(|| folders.iter().find(|f| f.name.to_lowercase().contains(&want)));
+        found.map(|f| f.name.clone()).ok_or_else(|| {
+            format!("there is no folder \"{}\" in the mail of {}. Its folders: {}", named.trim(), account.address, folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "))
+        })
+    }
+
+    /// Demido's own reading of an answer a model would send (Y17), before its text is written and before the person
+    /// is asked: the message it answers, and whom it goes to. A model's own "to" for an answer is never taken.
+    pub(crate) async fn reply_reading(&self, session: &str, number: usize, everyone: bool) -> std::result::Result<(Account, Opened, Vec<String>, Vec<String>), String> {
+        let (mail, first, _) = self.mail_account_named(None)?;
+        let (account, opened) = self.mail_numbered(session, &mail, &first, number).await?;
+        let (to, cc) = crate::email::answer_to(&opened, &account.address, everyone);
+        if to.is_empty() {
+            return Err(format!("message {number} says no one an answer could go to"));
+        }
+        Ok((account, opened, to, cc))
+    }
+
+    /// The files a model named to go with a message (Y17): each inside the session's folder and there, and all of them
+    /// together no more than a message may carry. Their paths as the person is shown them. Nothing named: none.
+    pub(crate) fn mail_files_named(folder: Option<&str>, named: Option<&serde_json::Value>) -> std::result::Result<Vec<String>, String> {
+        let names: Vec<String> = match named {
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(serde_json::Value::Array(list)) => list.iter().filter_map(|v| v.as_str()).map(str::to_string).collect(),
+            Some(serde_json::Value::String(s)) => s.split(',').map(str::to_string).collect(),
+            Some(_) => return Err("files is a list of paths in this session's folder".into()),
+        };
+        let names: Vec<String> = names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let folder = folder.ok_or("this session has no folder to send files from")?;
+        let mut total = 0u64;
+        let mut shown = Vec::new();
+        for name in names {
+            let path = crate::tools::files::inside(std::path::Path::new(folder), &name)?;
+            let meta = std::fs::metadata(&path).map_err(|_| format!("there is no file \"{name}\" in this session's folder"))?;
+            if !meta.is_file() {
+                return Err(format!("\"{name}\" is a folder, not a file"));
+            }
+            total += meta.len();
+            if total > crate::email::MOST_FILES as u64 {
+                return Err("the files are more than 25 MB together: more than a mail server takes".into());
+            }
+            let relative = path.strip_prefix(std::path::Path::new(folder).canonicalize().unwrap_or_default()).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or(name);
+            shown.push(relative);
+        }
+        Ok(shown)
+    }
+
+    /// The files a model named, read from the session's folder to go with a message.
+    pub(crate) fn mail_files_read(folder: Option<&str>, named: Option<&serde_json::Value>) -> std::result::Result<Vec<OutFile>, String> {
+        use base64::Engine as _;
+        let Some(folder) = folder else { return Self::mail_files_named(None, named).map(|_| Vec::new()) };
+        Self::mail_files_named(Some(folder), named)?
+            .into_iter()
+            .map(|name| {
+                let path = crate::tools::files::inside(std::path::Path::new(folder), &name)?;
+                let bytes = std::fs::read(&path).map_err(|e| format!("\"{name}\" cannot be read: {e}"))?;
+                let file_name = std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(name.clone());
+                Ok(OutFile { content_type: Some(crate::email::type_by_name(&file_name).into()), name: file_name, base64: base64::engine::general_purpose::STANDARD.encode(bytes) })
+            })
+            .collect()
     }
 
     /// Help with writing a message (Y16): one of the person's models writes it from their words, or makes what they

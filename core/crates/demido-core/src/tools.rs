@@ -57,6 +57,8 @@ pub const LIST_MAIL: &str = "list_mail";
 pub const READ_MAIL: &str = "read_mail";
 pub const SEND_MAIL: &str = "send_mail";
 pub const SEARCH_MAIL: &str = "search_mail";
+pub const REPLY_MAIL: &str = "reply_mail";
+pub const SAVE_MAIL_FILE: &str = "save_mail_file";
 pub const LIST_CHATS: &str = "list_chats";
 pub const READ_CHAT: &str = "read_chat";
 pub const SEARCH_CHATS: &str = "search_chats";
@@ -286,8 +288,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: LIST_MAIL,
-        does: "The newest messages in the person's inbox, numbered, with who sent each and its subject: of their first mail account, or the one named. You cannot see their mail without it.",
-        args: &[maybe("account", Kind::Text)],
+        does: "The newest messages in the person's inbox, numbered, with who sent each and its subject: of their first mail account, or the one named. Another folder by its name or what it is for (sent, drafts, archive, junk, trash, starred). You cannot see their mail without it.",
+        args: &[maybe("account", Kind::Text), maybe("folder", Kind::Text)],
         reach: Reach::Mail,
     },
     Tool {
@@ -299,9 +301,21 @@ const TOOLS: &[Tool] = &[
     Tool { name: READ_MAIL, does: "The text of one message, by its number in what list_mail or search_mail showed.", args: &[arg("number", Kind::Whole)], reach: Reach::Mail },
     Tool {
         name: SEND_MAIL,
-        does: "Sends an email in the person's name: to whom, its subject, and its text, which you write next; from their first account, or the one named in from. It cannot be taken back.",
-        args: &[arg("to", Kind::Text), arg("subject", Kind::Text), later("text"), maybe("from", Kind::Text)],
+        does: "Sends an email in the person's name: to whom, its subject, and its text, which you write next; from their first account, or the one named in from. Files from this session's folder go with it when you name them. It cannot be taken back.",
+        args: &[arg("to", Kind::Text), arg("subject", Kind::Text), later("text"), maybe("from", Kind::Text), maybe("files", Kind::List)],
         reach: Reach::Sends,
+    },
+    Tool {
+        name: REPLY_MAIL,
+        does: "Answers one message in the person's name, by its number in what list_mail or search_mail showed, in its thread, from the account it came to: to its sender, or to everyone it went to (everyone: yes). Its text, which you write next, goes above theirs. Files from this session's folder go with it when you name them. It cannot be taken back.",
+        args: &[arg("number", Kind::Whole), later("text"), maybe("everyone", Kind::Text), maybe("files", Kind::List)],
+        reach: Reach::Sends,
+    },
+    Tool {
+        name: SAVE_MAIL_FILE,
+        does: "Saves a file that came with a message into this session's folder, under from-mail/, where the person can open it, and you can read it if it is text: by the message's number in what list_mail or search_mail showed, and the file's name (or its number among the message's files; the first when left out).",
+        args: &[arg("number", Kind::Whole), maybe("file", Kind::Text)],
+        reach: Reach::Changes,
     },
     Tool {
         name: LIST_CHATS,
@@ -498,6 +512,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
         .filter(|t| others || t.name != MESSAGE_SESSION)
         // Offered by the conversation with the chat tools, where a folder is (`Chat::offer`, G43).
         .filter(|t| t.name != SAVE_CHAT_FILE)
+        // A message's file goes into the session's folder: only with mail, and a folder (Y17).
+        .filter(|t| t.name != SAVE_MAIL_FILE || (mail && has_folder))
         // Offered by the conversation with the other app tools, where Demido keeps apps (`Chat::offer`, I14).
         .filter(|t| t.name != READ_APP)
         // Offered by the conversation where this Demido has its window's source (`Chat::offer`, I21).
@@ -1124,7 +1140,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, start_server, server_log, stop_server, search_web, read_page, open_page, press, type_text, run_script, page_log, show_page, use_sign_ins, read_shown, message_session, list_mail, search_mail, read_mail, send_mail, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, start_server, server_log, stop_server, search_web, read_page, open_page, press, type_text, run_script, page_log, show_page, use_sign_ins, read_shown, message_session, list_mail, search_mail, read_mail, send_mail, reply_mail, save_mail_file, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

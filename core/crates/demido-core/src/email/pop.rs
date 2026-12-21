@@ -145,9 +145,9 @@ impl Mail {
                 continue;
             }
             let header = pop.headers(*n).await?;
-            let (summary, id, refs) = summary_of(&account.id, "INBOX", next, false, false, header.len() as u32, &header);
+            let (summary, heard) = summary_of(&account.id, "INBOX", next, false, false, header.len() as u32, &header);
             self.db.with(|c| c.execute("INSERT INTO email_pop_ids (account, uidl, uid) VALUES (?1, ?2, ?3)", rusqlite::params![account.id, uidl, next as i64]))?;
-            self.keep(&summary, 0, id.as_deref(), &refs)?;
+            self.keep(&summary, 0, &heard)?;
             ids.insert(uidl.clone(), next);
             next += 1;
         }

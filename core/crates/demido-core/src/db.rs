@@ -601,6 +601,9 @@ const MIGRATIONS: &[&str] = &[
         layout     TEXT NOT NULL,          -- JSON: symbol, timeframe, chart type, indicators, drawings, compared symbols
         updated_at INTEGER NOT NULL
      ) STRICT;",
+    // 38: Where a message's sender asks for answers to go (`Reply-To`, DECISIONS Y17): a reply, the person's or a
+    // model's, goes there. Null for a message kept before: read from it when it is next opened, else its sender.
+    "ALTER TABLE email_messages ADD COLUMN reply_to TEXT;",
 ];
 
 pub struct Db {

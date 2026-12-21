@@ -5951,6 +5951,11 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
   .audit__css { max-block-size: 12rem; overflow: auto; }
 }
 
+/* A message a model would send (DECISIONS Y5, Y17): all it says, in its own lines, as the person will read it. */
+@layer demido.app {
+  .asked-mail { margin: 0; max-block-size: 16rem; overflow: auto; padding: var(--d-space-8) var(--d-space-12); border-radius: var(--d-radius-md); background: var(--d-color-bg-sunken); color: var(--d-color-text-primary); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+
 /* Files (DECISIONS I8): places down the side, a folder in the middle, a file beside it. */
 @layer demido.app {
   .files__side .d-list { margin-block-end: var(--d-space-8); }
