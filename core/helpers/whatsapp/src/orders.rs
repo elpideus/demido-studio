@@ -193,6 +193,32 @@ macro_rules! media_of {
     };
 }
 
+/// A sticker made one of the person's favourites, or no longer, on all their devices: WhatsApp's own app-state
+/// action, as its apps set it (WA Web's `WAWebStickersFavoriteSyncAction`, in whatsapp-rust 0.9's schemas). Taking
+/// one away is the same action with `isFavorite` false, not a removal.
+async fn sticker_fave(client: &Client, v: &Value) -> Result<Value, String> {
+    let message = unraw(v["raw"].as_str().unwrap_or_default()).ok_or("the sticker could not be read")?;
+    let st = message.get_base_message().sticker_message.as_option().ok_or("that is not a sticker")?.clone();
+    let hash = st.file_sha256.as_deref().filter(|h| !h.is_empty()).map(crate::describe::b64).ok_or("WhatsApp gave this sticker no hash")?;
+    let mut act = wa::sync_action_value::StickerAction::default();
+    act.url = st.url;
+    act.file_enc_sha256 = st.file_enc_sha256;
+    act.media_key = st.media_key;
+    act.mimetype = st.mimetype;
+    act.height = st.height;
+    act.width = st.width;
+    act.direct_path = st.direct_path;
+    act.file_length = st.file_length;
+    act.is_lottie = st.is_lottie;
+    act.is_avatar_sticker = st.is_avatar;
+    act.is_favorite = Some(v["on"] != false);
+    let mut value = wa::SyncActionValue::default();
+    value.sticker_action = MessageField::some(act);
+    value.timestamp = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64));
+    client.send_app_state_action(&whatsapp_rust::schemas::FAVORITE_STICKER, &[hash.as_str()], &value).await.map_err(|e| e.to_string())?;
+    Ok(json!({ "hash": hash }))
+}
+
 /// The file of a message, written where the core says. Media older than WhatsApp keeps is asked of the phone
 /// again (a re-upload), as WhatsApp's own apps do.
 async fn download(client: &Client, v: &Value) -> Result<Value, String> {
@@ -552,6 +578,7 @@ pub async fn handle(client: Arc<Client>, v: Value) {
         "send" if text(&v, "chat").ends_with("@newsletter") => post_to_channel(&client, &v).await,
         "send" => send(&client, &v).await,
         "download" => download(&client, &v).await,
+        "sticker_fave" => sticker_fave(&client, &v).await,
         "picture" => picture(&client, &v).await,
         "tally" => tally(&client, &v).await,
         // A status seen: its poster is told, as WhatsApp's apps tell them.

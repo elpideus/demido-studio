@@ -232,14 +232,17 @@ impl Linked {
         if !carries && text.is_empty() {
             return Err(Error::Invalid("Write something to send.".into()));
         }
-        if out.sticker.is_some() && service != "telegram" {
-            return Err(Error::Invalid("WhatsApp's stickers are sent again from a chat, or made from a picture.".into()));
-        }
+        // A favourite of WhatsApp's is sent again from its file, as a sticker seen in a chat is (DECISIONS G50).
+        let faved = match (&out.sticker, service.as_str()) {
+            (Some(doc), "whatsapp") => Some(self.faved_raw(id, doc)?),
+            _ => None,
+        };
         if service == "discord" && (out.sticker.is_some() || out.poll.is_some() || out.again.is_some()) {
             return Err(Error::Invalid("From Demido, Discord takes words, a reply, a file or a voice message.".into()));
         }
         // A sticker or a GIF seen in a chat: Telegram fetches it by its message; WhatsApp sends its file again.
         let again = match &out.again {
+            _ if faved.is_some() => faved.map(|raw| json!({ "raw": raw })),
             Some(a) => {
                 let line = self.one(id, &a.chat, &a.id)?;
                 if service == "whatsapp" {
@@ -285,7 +288,7 @@ impl Linked {
         let answer = self
             .ask(
                 id,
-                json!({ "do": "send", "chat": chat, "text": text, "quote": quote, "file": file, "sticker": out.sticker, "copy": again, "poll": poll, "silent": out.silent, "topic": out.topic }),
+                json!({ "do": "send", "chat": chat, "text": text, "quote": quote, "file": file, "sticker": if service == "whatsapp" { None } else { out.sticker.clone() }, "copy": again, "poll": poll, "silent": out.silent, "topic": out.topic }),
                 Duration::from_secs(300),
             )
             .await?;

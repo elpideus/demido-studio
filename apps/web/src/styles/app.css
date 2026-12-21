@@ -2162,6 +2162,42 @@
     height: 100%;
     object-fit: contain;
   }
+  /* A sticker's star (a favourite, G50) and a GIF's bookmark (saved), over its corner: shown on hover or focus, and
+     always where there is no hover. */
+  .stk__slot {
+    position: relative;
+    display: grid;
+  }
+  .stk__fave {
+    position: absolute;
+    top: var(--d-space-2);
+    right: var(--d-space-2);
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    padding: 0;
+    border: 1px solid var(--d-color-border-default);
+    border-radius: var(--d-radius-full);
+    background: var(--d-color-bg-canvas);
+    color: var(--d-color-text-secondary);
+    box-shadow: var(--d-shadow-1);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+  .stk__slot:hover .stk__fave,
+  .stk__fave:focus-visible {
+    opacity: 1;
+  }
+  .stk__fave:hover {
+    color: var(--d-color-text-primary);
+  }
+  @media (hover: none) {
+    .stk__fave {
+      opacity: 1;
+    }
+  }
   .stk__gifs {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

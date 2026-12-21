@@ -261,6 +261,19 @@ pub struct Answer {
     pub password: Option<String>,
 }
 
+/// A favourite sticker of WhatsApp's: `hash`, the base64 SHA-256 of its file, as WhatsApp names it; `raw`, a sticker
+/// message that fetches it and sends it again.
+#[derive(Debug, Clone, Default)]
+pub struct Faved {
+    pub hash: String,
+    pub on: bool,
+    pub raw: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub lottie: bool,
+    pub at: i64,
+}
+
 /// What a service's connection tells the store.
 #[derive(Debug)]
 pub enum Heard {
@@ -381,6 +394,8 @@ pub enum Heard {
         id: String,
         starred: bool,
     },
+    /// A sticker made one of the person's favourites, or no longer, on any of their devices (WhatsApp).
+    Faved(Faved),
     /// A message deleted for the person only, here or on another of their devices.
     Gone4Me {
         chat: String,
@@ -1155,6 +1170,7 @@ impl Linked {
                 self.db.with(|c| c.execute("UPDATE linked_messages SET starred = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, starred as i64]))?;
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
+            Heard::Faved(f) => self.keep_faved(id, &f)?,
             Heard::Gone4Me { chat, id: msg } => {
                 self.db.with(|c| c.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, &msg]))?;
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));

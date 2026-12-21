@@ -19,6 +19,30 @@ pub fn raw(m: &wa::Message) -> String {
     b64(&m.get_base_message().encode_to_vec())
 }
 
+/// A favourite sticker as WhatsApp syncs it from the person's devices (whatsapp-rust 0.9), made a sticker message:
+/// the core keeps it, and Demido's download and sending again take it as they take one seen in a chat.
+pub fn faved(u: &whatsapp_rust::wacore::types::events::FavoriteStickerUpdate) -> Value {
+    let a = &u.action;
+    let mut st = wa::message::StickerMessage::default();
+    st.url = a.url.clone();
+    st.file_sha256 = unb64(&u.filehash);
+    st.file_enc_sha256 = a.file_enc_sha256.clone();
+    st.media_key = a.media_key.clone();
+    st.mimetype = a.mimetype.clone();
+    st.height = a.height;
+    st.width = a.width;
+    st.direct_path = a.direct_path.clone();
+    st.file_length = a.file_length;
+    st.is_lottie = a.is_lottie;
+    st.is_avatar = a.is_avatar_sticker;
+    let mut m = wa::Message::default();
+    m.sticker_message = whatsapp_rust::protobuf::MessageField::some(st);
+    json!({
+        "event": "sticker_faved", "hash": u.filehash, "on": a.is_favorite == Some(true), "raw": raw(&m),
+        "width": a.width, "height": a.height, "lottie": a.is_lottie == Some(true), "at": u.timestamp.as_millis(),
+    })
+}
+
 /// A message the core gave back.
 pub fn unraw(text: &str) -> Option<wa::Message> {
     wa::Message::decode_from_slice(&unb64(text)?).ok()

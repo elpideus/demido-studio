@@ -712,7 +712,7 @@ async fn telegrams_forum_topics_have_their_own_history_and_reading_and_a_channel
 async fn gifs_are_searched_as_each_service_searches_whatsapp_through_telegram_and_telegrams_sticker_store_adds_sets() {
     let mut w = world("demido-linked-gifs");
     let tg = Arc::new(telegram::StandIn { code: "12345".into(), ..telegram::StandIn::default() });
-    let wa = Arc::new(whatsapp::StandIn::default());
+    let wa = Arc::new(whatsapp::StandIn { rich: true, ..whatsapp::StandIn::default() });
     w.linked.telegram = telegram::Way::StandIn(tg.clone());
     w.linked.whatsapp = whatsapp::Way::StandIn(wa.clone());
     let linked = Arc::new(w.linked);
@@ -748,6 +748,43 @@ async fn gifs_are_searched_as_each_service_searches_whatsapp_through_telegram_an
     assert_eq!(asked("sticker_store").last().unwrap()["q"], "flamingo");
     assert_eq!(asked("sticker_set_add").iter().map(|v| v["on"].as_bool()).collect::<Vec<_>>(), [Some(true), Some(false)]);
     assert!(linked.sticker_store(&whatsapp.id, "").await.is_err(), "the store is Telegram's");
+
+    // Favourites and saved GIFs (G50). Telegram's by their documents, as its apps do it.
+    linked.fave_sticker(&telegram.id, Some("902"), None, true).await.unwrap();
+    linked.save_gif(&telegram.id, "801", true).await.unwrap();
+    linked.save_gif(&telegram.id, "801", false).await.unwrap();
+    assert_eq!((asked("sticker_fave").last().unwrap()["doc"].as_str(), asked("sticker_fave").last().unwrap()["on"].as_bool()), (Some("902"), Some(true)));
+    assert_eq!(asked("gif_save").iter().map(|v| v["on"].as_bool()).collect::<Vec<_>>(), [Some(true), Some(false)]);
+    assert!(linked.fave_sticker(&telegram.id, None, None, true).await.is_err(), "a Telegram sticker is named by its document");
+    assert!(linked.save_gif(&whatsapp.id, "801", true).await.is_err(), "saved GIFs are Telegram's");
+    // WhatsApp's, synced from the phone: listed first (the one drawn in Lottie left out), fetched and sent again from
+    // what WhatsApp synced.
+    let fave = "6661766f7572697465";
+    let faved = |s: &Value| s["sets"][0]["stickers"].as_array().into_iter().flatten().filter_map(|x| x["doc"].as_str().map(str::to_string)).collect::<Vec<_>>();
+    let mut sets = Value::Null;
+    for _ in 0..200 {
+        sets = linked.stickers(&whatsapp.id).await.unwrap();
+        if !faved(&sets).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!((sets["sets"][0]["title"].as_str(), faved(&sets), sets["sets"][1]["id"].as_str()), (Some("Favourites"), vec![fave.to_string()], Some("seen")));
+    let wa_asked = |what: &str| wa.asked.lock().unwrap().iter().filter(|v| v["do"] == what).cloned().collect::<Vec<_>>();
+    let (path, mime) = linked.sticker_file(&whatsapp.id, fave).await.unwrap();
+    assert_eq!((wa_asked("download").last().unwrap()["raw"].as_str(), mime.as_str(), path.is_file()), (Some("ZmF2cmF3"), "image/webp", true));
+    linked.send_full(&whatsapp.id, "15550002@s.whatsapp.net", more::Outgoing { sticker: Some(fave.into()), ..more::Outgoing::default() }).await.unwrap();
+    assert_eq!(wa.copied.lock().unwrap().last().unwrap()["raw"], "ZmF2cmF3");
+    assert!(linked.send_full(&whatsapp.id, "15550002@s.whatsapp.net", more::Outgoing { sticker: Some("00".into()), ..more::Outgoing::default() }).await.is_err(), "only a favourite is sent by name");
+    // One seen in a chat made a favourite, and the phone's taken away: as WhatsApp's own action, kept at once.
+    linked.fave_sticker(&whatsapp.id, None, Some(("15550002@s.whatsapp.net", "k1")), true).await.unwrap();
+    linked.fave_sticker(&whatsapp.id, Some(fave), None, false).await.unwrap();
+    assert_eq!(
+        wa_asked("sticker_fave").iter().map(|v| (v["raw"].as_str().unwrap_or_default().to_string(), v["on"] == true)).collect::<Vec<_>>(),
+        [("cmF3".to_string(), true), ("ZmF2cmF3".to_string(), false)]
+    );
+    assert_eq!(faved(&linked.stickers(&whatsapp.id).await.unwrap()), ["737469636b6572"]);
+    assert!(linked.fave_sticker(&whatsapp.id, None, Some(("15550002@s.whatsapp.net", "m1")), true).await.is_err(), "words are no sticker");
 }
 
 #[tokio::test]

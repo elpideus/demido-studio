@@ -27,7 +27,7 @@ import { ProfileDialog } from './account'
 import { GroupManage, memberMenu, NewGroupDialog } from './groups'
 import { ForwardDialog, NewChatDialog, PollDialog, ScheduleDialog, ScheduledList, type Scheduled } from './pickers'
 import { posters, StoriesRow, StoryComposer, StoryViewer, type Story } from './stories'
-import { StickerButton, type Chosen } from './stickers'
+import { faveSticker, StickerButton, type Chosen } from './stickers'
 import { Words, type Entity } from './words'
 import { Comments } from './comments'
 import { MemberList } from './members'
@@ -597,6 +597,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     ...(l.text ? [{ label: 'Copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(l.text).then(() => toast('Copied.')) }] : []),
     ...(!l.deleted && !waChannel && !secretChat ? [{ label: l.pinned ? 'Unpin' : 'Pin', lead: <Icon icon={l.pinned ? PinOff : Pin} size="sm" />, onSelect: () => pin(l) }] : []),
     ...(full && !l.deleted && !waChannel && !secretChat ? [{ label: telegram ? 'Save to Saved Messages' : l.starred ? 'Unstar' : 'Star', lead: <Icon icon={l.starred ? StarOff : Star} size="sm" />, onSelect: () => star(l) }] : []),
+    ...(account.service === 'whatsapp' && l.media?.kind === 'sticker' && !l.deleted ? [{ label: 'Add to favourite stickers', lead: <Icon icon={Star} size="sm" />, onSelect: () => void faveSticker(account.id, { chat: l.chat, msg: l.id }, true).catch(failed('Not added.')) }] : []),
     ...(l.media && !['location', 'contact', 'poll'].includes(l.media.kind) ? [{ label: 'Save', lead: <Icon icon={Download} size="sm" />, onSelect: () => window.open(fileUrl(account.id, l.chat, l.id, true), '_blank', 'noopener') }] : []),
     ...(l.mine && !l.deleted && !l.media && !secretChat && (discord || Date.now() - l.at < (telegram ? 48 * 3600_000 : 15 * 60_000)) ? [{ label: 'Edit', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => { setEditing(l); setReplyTo(null); setText(l.text) } }] : []),
     { kind: 'sep' as const },

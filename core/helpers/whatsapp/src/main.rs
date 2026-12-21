@@ -315,6 +315,7 @@ async fn main() {
                     }
                     Event::Connected(_) => {
                         let chats_read = std::path::PathBuf::from(format!("{}.chats-read", names_read.display().to_string().trim_end_matches(".names-read")));
+                        let stickers_read = std::path::PathBuf::from(format!("{}.stickers-read", names_read.display().to_string().trim_end_matches(".names-read")));
                         if let Some(pn) = client.pn() {
                             say(json!({ "event": "linked", "id": pn.to_string(), "name": client.push_name(), "phone": format!("+{}", pn.user) }));
                         }
@@ -346,7 +347,19 @@ async fn main() {
                                 client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
                             }
                             let _ = std::fs::write(&chats_read, b"");
+                            let _ = std::fs::write(&stickers_read, b"");
                             eprintln!("demido-whatsapp: pinned, archived and muted chats were read again");
+                        }
+                        // Favourite stickers come with the low collection too: an account whose chats were read before
+                        // Demido kept them has it asked for once more, once.
+                        if !stickers_read.exists() {
+                            let backend = client.persistence_manager().backend();
+                            let name = WAPatchName::RegularLow;
+                            let _ = backend.set_version(name.as_str(), Default::default()).await;
+                            let _ = backend.clear_mutation_macs(name.as_str()).await;
+                            client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
+                            let _ = std::fs::write(&stickers_read, b"");
+                            eprintln!("demido-whatsapp: favourite stickers were read again");
                         }
                     }
                     // A contact as the person saved it on their phone: the strongest name there is.
@@ -443,6 +456,8 @@ async fn main() {
                             say(json!({ "event": "presence", "who": id, "online": p.status == PresenceStatus::Available, "last_seen": last }));
                         }
                     }
+                    // A sticker made a favourite, or no longer, on any of the person's devices.
+                    Event::FavoriteStickerUpdate(u) => say(describe::faved(u)),
                     Event::StarUpdate(u) => say(json!({ "event": "starred", "chat": u.chat_jid.to_string(), "id": u.message_id, "starred": u.action.starred.unwrap_or(false) })),
                     Event::DeleteMessageForMeUpdate(u) => say(json!({ "event": "deleted_for_me", "chat": u.chat_jid.to_string(), "id": u.message_id })),
                     Event::DeleteChatUpdate(u) => say(json!({ "event": "cleared", "chat": u.jid.to_string(), "delete": true })),

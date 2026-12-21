@@ -153,6 +153,15 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
         "read_elsewhere" => Some(Heard::ReadElsewhere { chat: text(v, "chat") }),
         "pinned" => Some(Heard::Pinned { chat: text(v, "chat"), ids: v["ids"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect(), pinned: v["pinned"] == true }),
         "starred" => Some(Heard::Starred { chat: text(v, "chat"), id: text(v, "id"), starred: v["starred"] == true }),
+        "sticker_faved" => Some(Heard::Faved(super::Faved {
+            hash: text(v, "hash"),
+            on: v["on"] == true,
+            raw: text(v, "raw"),
+            width: v["width"].as_i64(),
+            height: v["height"].as_i64(),
+            lottie: v["lottie"] == true,
+            at: v["at"].as_i64().unwrap_or_else(crate::now_ms),
+        })),
         "deleted_for_me" => Some(Heard::Gone4Me { chat: text(v, "chat"), id: text(v, "id") }),
         "cleared" => Some(Heard::Cleared { chat: text(v, "chat"), delete: v["delete"] == true }),
         "presence" => Some(Heard::Presence { who: text(v, "who"), online: v["online"] == true, last_seen: v["last_seen"].as_i64() }),
@@ -269,6 +278,8 @@ pub struct StandIn {
     /// What each message sent answered, and the files sent.
     pub quoted: std::sync::Mutex<Vec<Value>>,
     pub files: std::sync::Mutex<Vec<Value>>,
+    /// What each message sent again carried (a sticker, a GIF, a favourite).
+    pub copied: std::sync::Mutex<Vec<Value>>,
     /// Also a poll with a vote, a big video, a sticker, a link's preview and a pinned message (the window's trial).
     pub rich: bool,
     /// Charles calls a few seconds after linking (the window's trial of calls, G42).
@@ -300,6 +311,9 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                "media": { "kind": "voice", "mime": "audio/ogg; codecs=opus", "seconds": 4, "size": 6 }, "raw": "cmF3", "quote": { "id": "m1", "from_id": "15550002@s.whatsapp.net", "text": "Tea at four?" } }),
         json!({ "event": "reaction", "chat": "15550002@s.whatsapp.net", "id": "m1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "emoji": "👍" }),
         json!({ "event": "chat_state", "id": "15550002@s.whatsapp.net", "pinned": true }),
+        // A sticker the person made a favourite on their phone, synced (G50); and one drawn in Lottie, which is not shown.
+        json!({ "event": "sticker_faved", "hash": "ZmF2b3VyaXRl", "on": true, "raw": "ZmF2cmF3", "width": 512, "height": 512, "lottie": false, "at": 2_760 }),
+        json!({ "event": "sticker_faved", "hash": "bG90dGll", "on": true, "raw": "bG90cmF3", "lottie": true, "at": 2_770 }),
         // A poll and a vote in it, a video big enough to be served as it comes, a sticker, a link's preview with
         // formatting and a mention, a message pinned.
         json!({ "event": "message", "chat": "15550002@s.whatsapp.net", "chat_name": "", "kind": "direct", "id": "p1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "text": "", "at": 2_600, "raw": "cmF3",
@@ -328,7 +342,7 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
     ]
     .into_iter()
     .enumerate()
-    .filter(|(i, _)| rich || *i < 11)
+    .filter(|(i, _)| rich || *i < 13)
     .map(|(_, v)| v)
     {
         let _ = write.write_all(out(v).as_bytes()).await;
@@ -393,6 +407,9 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                 if v["file"].is_object() {
                     s.files.lock().unwrap().push(v["file"].clone());
                 }
+                if v["copy"].is_object() {
+                    s.copied.lock().unwrap().push(v["copy"].clone());
+                }
                 let answer = json!({ "event": "answer", "n": v["n"], "line": { "chat": v["chat"], "id": format!("s{}", v["n"]), "from_id": "15550001@s.whatsapp.net", "from_name": "Ada", "mine": true, "text": v["text"], "at": 3_000 } });
                 let _ = write.write_all(out(answer).as_bytes()).await;
             }
@@ -421,6 +438,8 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                     "status_post" => {
                         answer["story"] = json!({ "who": "", "who_name": "Ada", "id": format!("my-{}", v["n"]), "at": crate::now_ms(), "expires": crate::now_ms() + 86_400_000, "text": v["text"], "seen": true, "mine": true, "raw": "cmF3" })
                     }
+                    // The hash WhatsApp names a sticker by: the favourite's, or the sticker's in Charles's chat.
+                    "sticker_fave" => answer["hash"] = json!(if text(&v, "raw") == "ZmF2cmF3" { "ZmF2b3VyaXRl" } else { "c3RpY2tlcg==" }),
                     "group_new" => answer["chat"] = json!("120363000000000001@g.us"),
                     "group_set" => answer["problems"] = json!([]),
                     "group_link" => answer["link"] = json!("https://chat.whatsapp.com/HERONWATCH"),

@@ -5,10 +5,12 @@
    person's Telegram or Discord accounts (WhatsApp gives Demido none of its own), which the panel names. Discord:
    GIFs only, searched as Discord's app searches them (Tenor's), trending ones before a search. Telegram and
    WhatsApp: a sticker made from a picture (cut to 512 by 512, WebP, as both take one; Telegram is told it is a
-   sticker of no set). */
+   sticker of no set). Favourites (G50): a star on each sticker adds it to the person's favourites or takes it away, on
+   all their devices (Telegram's by its document; WhatsApp's favourites, synced from their phone, come first and are
+   sent again from their files); Telegram's GIFs are saved to their GIFs, or taken away, the same way. */
 import { useEffect, useRef, useState } from 'react'
 import { Popover as BasePopover } from '@base-ui/react/popover'
-import { Check, Clock, ImagePlus, Plus, Search, ShoppingBag, Star, Sticker as StickerIcon } from 'lucide-react'
+import { Bookmark, BookmarkMinus, Check, Clock, ImagePlus, Plus, Search, ShoppingBag, Star, StarOff, Sticker as StickerIcon } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/store'
 import { Button, Glyph, Icon, Segmented, useLayer } from '@/ui'
@@ -26,6 +28,14 @@ const enc = encodeURIComponent
 const base = (id: string) => `/linked/${enc(id)}`
 const kept = new Map<string, StickerSet[]>()
 const keptGifs = new Map<string, StickerItem[]>()
+
+/** A sticker made one of the person's favourites, or no longer, on all their devices: Telegram's by its document,
+    WhatsApp's by its favourite or by a message that carries it. The panel reads the stickers again after. */
+export async function faveSticker(account: string, s: { doc?: string; chat?: string; msg?: string }, on: boolean) {
+  await coreSend('PUT', `${base(account)}/stickers/faved`, { doc: s.doc, chat: s.chat, msg: s.msg, on })
+  kept.delete(account)
+  toast(on ? 'Added to your favourite stickers.' : 'Taken out of your favourite stickers.')
+}
 
 const srcOf = (account: string, s: StickerItem) =>
   s.src ? api(`${base(s.via ?? account)}/gifs/tenor?src=${enc(s.src)}`) : s.doc ? stickerUrl(s.via ?? account, s.doc) : fileUrl(account, s.chat!, s.msg!)
@@ -59,12 +69,19 @@ function useSettled(value: string, ms = 400) {
 }
 
 /** A GIF in the panel: plays while the pointer is on it. */
-function GifCell({ account, item, onPick }: { account: string; item: StickerItem; onPick: () => void }) {
+function GifCell({ account, item, onPick, save }: { account: string; item: StickerItem; onPick: () => void; save?: { saved: boolean; onSave: () => void } }) {
   const [ref, seen] = useSeen<HTMLVideoElement>('80px')
   return (
-    <button type="button" className="stk__gif" onClick={onPick} aria-label="Send this GIF">
-      <video ref={ref} src={seen ? srcOf(account, item) : undefined} muted loop playsInline preload="metadata" onPointerEnter={(e) => void e.currentTarget.play().catch(() => {})} onPointerLeave={(e) => e.currentTarget.pause()} />
-    </button>
+    <div className="stk__slot">
+      <button type="button" className="stk__gif" onClick={onPick} aria-label="Send this GIF">
+        <video ref={ref} src={seen ? srcOf(account, item) : undefined} muted loop playsInline preload="metadata" onPointerEnter={(e) => void e.currentTarget.play().catch(() => {})} onPointerLeave={(e) => e.currentTarget.pause()} />
+      </button>
+      {save && (
+        <button type="button" className="stk__fave" aria-label={save.saved ? 'Remove from your GIFs' : 'Save to your GIFs'} title={save.saved ? 'Remove from your GIFs' : 'Save to your GIFs'} onClick={save.onSave}>
+          <Icon icon={save.saved ? BookmarkMinus : Bookmark} size="sm" />
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -75,10 +92,6 @@ function Gifs({ account, service, onPick }: { account: string; service: string; 
   const words = useSettled(q.trim())
   const [results, setResults] = useState<{ q: string; gifs: StickerItem[]; next: string | null; via: { service: string; name: string } | null } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  useEffect(() => {
-    if (gifs) return
-    void coreGet<StickerItem[]>(`${base(account)}/gifs`).then((g) => { keptGifs.set(account, g); setGifs(g) }, (e: Error) => setProblem(e.message))
-  }, [account])
   // A search, or Discord's trending GIFs before one.
   useEffect(() => {
     if (!words && service !== 'discord') { setResults(null); setProblem(null); return }
@@ -97,6 +110,21 @@ function Gifs({ account, service, onPick }: { account: string; service: string; 
     } catch (e) { toast(`No more came. ${(e as Error).message}`, undefined, 'task-failed') }
   }
   const shown = results ? results.gifs : gifs
+  // Telegram's own GIFs (saved, or found by its GIF bot for this account) are saved or taken away on all its devices.
+  const savable = (g: StickerItem) => service === 'telegram' && !!g.doc && (!g.via || g.via === account)
+  const save = async (g: StickerItem, on: boolean) => {
+    try {
+      await coreSend('PUT', `${base(account)}/gifs/saved`, { doc: g.doc, on })
+      keptGifs.delete(account)
+      toast(on ? 'Saved to your GIFs.' : 'Taken out of your GIFs.')
+      // Read again after a save (Telegram puts it first); one taken away goes at once.
+      setGifs((all) => (on ? null : (all?.filter((x) => x.doc !== g.doc) ?? null)))
+    } catch (e) { toast(`Not done. ${(e as Error).message}`, undefined, 'task-failed') }
+  }
+  useEffect(() => {
+    if (gifs || service === 'discord') return
+    void coreGet<StickerItem[]>(`${base(account)}/gifs`).then((g) => { keptGifs.set(account, g); setGifs(g) }, (e: Error) => setProblem(e.message))
+  }, [gifs])
   return (
     <>
       <label className="d-input-wrap stk__search"><Icon icon={Search} /><input className="d-input" type="search" placeholder="Search GIFs" aria-label="Search GIFs" value={q} onChange={(e) => setQ(e.target.value)} /></label>
@@ -104,7 +132,10 @@ function Gifs({ account, service, onPick }: { account: string; service: string; 
       {problem && <p className="app-empty">{problem}</p>}
       <div className="stk__gifs">
         {!shown && !problem && <p className="app-empty"><Glyph name="task-running" busy /> Reading your GIFs…</p>}
-        {shown?.map((g, i) => <GifCell key={`${g.doc ?? g.src ?? g.msg}-${i}`} account={account} item={g} onPick={() => onPick(chosenOf(g))} />)}
+        {shown?.map((g, i) => {
+          const saved = !results || !!gifs?.some((x) => x.doc === g.doc)
+          return <GifCell key={`${g.doc ?? g.src ?? g.msg}-${i}`} account={account} item={g} onPick={() => onPick(chosenOf(g))} save={savable(g) ? { saved, onSave: () => void save(g, !saved) } : undefined} />
+        })}
         {shown?.length === 0 && !problem && <p className="app-empty">{results ? 'No GIF found.' : service === 'whatsapp' ? 'No GIF came in your chats yet. Search for one above.' : service === 'discord' ? 'Search for a GIF above.' : 'You have no saved GIFs. Search for one above.'}</p>}
         {results?.next && <Button size="sm" variant="ghost" className="stk__more" onClick={() => void more()}>More</Button>}
       </div>
@@ -190,7 +221,7 @@ function Panel({ account, service, onPick }: { account: string; service: string;
     void coreGet<{ sets: StickerSet[] }>(`${base(account)}/stickers`).then((r) => {
       kept.set(account, r.sets)
       setSets(r.sets)
-      setOpen((o) => (o === 'store' ? o : (r.sets.find((s) => s.stickers?.length)?.id ?? r.sets[0]?.id ?? '')))
+      setOpen((o) => (o === 'store' || r.sets.some((s) => s.id === o) ? o : (r.sets.find((s) => s.stickers?.length)?.id ?? r.sets[0]?.id ?? '')))
     }, (e: Error) => setProblem(e.message))
   }, [account, sets])
   // A set's stickers come when it is opened.
@@ -213,6 +244,11 @@ function Panel({ account, service, onPick }: { account: string; service: string;
     setMaking(false)
   }
   const cover = (s: StickerSet) => s.stickers?.[0]
+  // Each sticker can be made a favourite, or taken out of the favourites: WhatsApp's any, Telegram's of its sets.
+  const faveable = (s: StickerItem) => service === 'whatsapp' || (service === 'telegram' && !!s.doc)
+  const fave = async (s: StickerItem, on: boolean) => {
+    try { await faveSticker(account, s.doc ? { doc: s.doc } : { chat: s.chat, msg: s.msg }, on); setSets(null) } catch (e) { toast(`Not done. ${(e as Error).message}`, undefined, 'task-failed') }
+  }
   const store = open === 'store'
   return (
     <div className="stk">
@@ -236,9 +272,21 @@ function Panel({ account, service, onPick }: { account: string; service: string;
           {store ? <Store account={account} onPick={onPick} onChanged={() => setSets(null)} /> : (
             <div className="stk__grid">
               {!sets && !problem && <p className="app-empty"><Glyph name="task-running" busy /> Reading your stickers…</p>}
-              {set?.stickers?.map((s, i) => <button key={`${s.doc ?? s.msg}-${i}`} type="button" className="stk__cell" title={s.emoji ?? undefined} onClick={() => onPick(chosenOf(s))}><Sticker src={srcOf(account, s)} format={s.format} emoji={s.emoji} className="stk__pic" hover /></button>)}
+              {set?.stickers?.map((s, i) => {
+                const faved = set.id === 'faved'
+                return (
+                  <div key={`${s.doc ?? s.msg}-${i}`} className="stk__slot">
+                    <button type="button" className="stk__cell" title={s.emoji ?? undefined} onClick={() => onPick(chosenOf(s))}><Sticker src={srcOf(account, s)} format={s.format} emoji={s.emoji} className="stk__pic" hover /></button>
+                    {faveable(s) && (
+                      <button type="button" className="stk__fave" aria-label={faved ? 'Take out of favourites' : 'Add to favourites'} title={faved ? 'Take out of favourites' : 'Add to favourites'} onClick={() => void fave(s, !faved)}>
+                        <Icon icon={faved ? StarOff : Star} size="sm" />
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
               {set && !set.stickers && <p className="app-empty"><Glyph name="task-running" busy /> Reading the set…</p>}
-              {set?.stickers?.length === 0 && <p className="app-empty">{service === 'whatsapp' ? 'No sticker came in your chats yet.' : 'None here yet.'}</p>}
+              {set?.stickers?.length === 0 && <p className="app-empty">{set.id === 'faved' ? 'No favourite stickers yet. The star on a sticker adds it.' : service === 'whatsapp' ? 'No sticker came in your chats yet.' : 'None here yet.'}</p>}
             </div>
           )}
           {(service === 'whatsapp' || service === 'telegram') && !store && (

@@ -604,6 +604,18 @@ const MIGRATIONS: &[&str] = &[
     // 38: Where a message's sender asks for answers to go (`Reply-To`, DECISIONS Y17): a reply, the person's or a
     // model's, goes there. Null for a message kept before: read from it when it is next opened, else its sender.
     "ALTER TABLE email_messages ADD COLUMN reply_to TEXT;",
+    // WhatsApp's favourite stickers, as the person's devices sync them: each as a sticker message that fetches it
+    // and sends it again (`raw`), by the hex of its file's SHA-256 (DECISIONS G50).
+    "CREATE TABLE linked_faved_stickers (
+        account  TEXT NOT NULL REFERENCES linked_accounts (id) ON DELETE CASCADE,
+        id       TEXT NOT NULL,
+        raw      TEXT NOT NULL,
+        width    INTEGER,
+        height   INTEGER,
+        lottie   INTEGER NOT NULL DEFAULT 0,
+        at       INTEGER NOT NULL,
+        PRIMARY KEY (account, id)
+     );",
 ];
 
 pub struct Db {

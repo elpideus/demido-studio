@@ -921,19 +921,17 @@ fn input_peer_id(p: &tl::enums::InputPeer, me: &str) -> Option<String> {
     })
 }
 
+/// A document Demido was shown (a sticker of the person's sets, a GIF saved or found), as Telegram is given one back.
+fn input_document(known: &Known, id: &str, what: &str) -> Result<tl::enums::InputDocument> {
+    let id: i64 = id.parse().map_err(|_| Error::Invalid(format!("no such {what}")))?;
+    let docs = locked(&known.docs);
+    let d = docs.get(&id).ok_or_else(|| Error::Invalid(format!("Demido does not have this {what} any more: open the panel again.")))?;
+    Ok(tl::types::InputDocument { id: d.id, access_hash: d.access_hash, file_reference: d.file_reference.clone() }.into())
+}
+
 /// A document of the person's sets, to send.
 fn sticker_media(known: &Known, id: &str) -> Result<tl::types::InputMediaDocument> {
-    let id: i64 = id.parse().map_err(|_| Error::Invalid("no such sticker".into()))?;
-    let docs = locked(&known.docs);
-    let d = docs.get(&id).ok_or_else(|| Error::Invalid("Demido does not have this sticker any more: open the stickers again.".into()))?;
-    Ok(tl::types::InputMediaDocument {
-        spoiler: false,
-        id: tl::types::InputDocument { id: d.id, access_hash: d.access_hash, file_reference: d.file_reference.clone() }.into(),
-        video_cover: None,
-        video_timestamp: None,
-        ttl_seconds: None,
-        query: None,
-    })
+    Ok(tl::types::InputMediaDocument { spoiler: false, id: input_document(known, id, "sticker")?, video_cover: None, video_timestamp: None, ttl_seconds: None, query: None })
 }
 
 /// What can be done beside the connection's own loop, so that nothing waits behind it: fetching files.
@@ -1970,6 +1968,18 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
             } else {
                 client.invoke(&tl::functions::messages::InstallStickerSet { stickerset: set, archived: false }).await.map_err(net)?;
             }
+            Ok(json!({}))
+        }
+        // A sticker made one of the person's favourites, or no longer; a GIF saved to their GIFs, or taken away: on
+        // all their devices, as Telegram's own apps do it.
+        "sticker_fave" => {
+            let id = input_document(known, &text(what, "doc"), "sticker")?;
+            client.invoke(&tl::functions::messages::FaveSticker { id, unfave: what["on"] == false }).await.map_err(net)?;
+            Ok(json!({}))
+        }
+        "gif_save" => {
+            let id = input_document(known, &text(what, "doc"), "GIF")?;
+            client.invoke(&tl::functions::messages::SaveGif { id, unsave: what["on"] == false }).await.map_err(net)?;
             Ok(json!({}))
         }
         "gifs" => match client.invoke(&tl::functions::messages::GetSavedGifs { hash: 0 }).await.map_err(net)? {

@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusqlite::OptionalExtension as _;
 use serde_json::{Value, json};
 
-use super::{Chat, Heard, Line, Linked, NewChat};
+use super::{Chat, Faved, Heard, Line, Linked, NewChat};
 use crate::{Error, Result};
 
 /// A thumbnail to serve: its kept file, or the tiny one a message carries while it is not here.
@@ -359,7 +360,83 @@ impl Linked {
             sets.extend(a["sets"].as_array().into_iter().flatten().map(|s| json!({ "id": s["id"], "hash": s["hash"], "title": s["title"], "count": s["count"], "stickers": null })));
             return Ok(json!({ "sets": sets }));
         }
-        Ok(json!({ "sets": [{ "id": "seen", "title": "In your chats", "stickers": self.seen(id, "sticker", 80)? }] }))
+        Ok(json!({ "sets": [
+            { "id": "faved", "title": "Favourites", "stickers": self.faved(id)? },
+            { "id": "seen", "title": "In your chats", "stickers": self.seen(id, "sticker", 80)? },
+        ] }))
+    }
+
+    /// WhatsApp's favourite stickers, the newest first. One drawn in Lottie (WhatsApp's own, rare) is left out: the
+    /// window cannot show its file.
+    fn faved(&self, id: &str) -> Result<Vec<Value>> {
+        self.db.with(|c| {
+            c.prepare("SELECT id, width, height FROM linked_faved_stickers WHERE account = ?1 AND lottie = 0 ORDER BY at DESC")?
+                .query_map([id], |r| Ok(json!({ "doc": r.get::<_, String>(0)?, "format": "webp", "width": r.get::<_, Option<i64>>(1)?, "height": r.get::<_, Option<i64>>(2)? })))?
+                .collect()
+        })
+    }
+
+    /// A favourite sticker kept, or let go, as one of the person's devices or Demido said.
+    pub(crate) fn keep_faved(&self, id: &str, f: &Faved) -> Result<()> {
+        let Some(key) = faved_id(&f.hash) else { return Ok(()) };
+        if f.on && !f.raw.is_empty() {
+            self.db.with(|c| {
+                c.execute(
+                    "INSERT INTO linked_faved_stickers (account, id, raw, width, height, lottie, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT (account, id) DO UPDATE SET raw = ?3, width = ?4, height = ?5, lottie = ?6, at = max(at, ?7)",
+                    rusqlite::params![id, key, f.raw, f.width, f.height, f.lottie as i64, f.at],
+                )
+            })?;
+        } else {
+            self.db.with(|c| c.execute("DELETE FROM linked_faved_stickers WHERE account = ?1 AND id = ?2", [id, &key]))?;
+        }
+        self.events.tell("linked.stickers", Some(id), json!({ "faved": f.on }));
+        Ok(())
+    }
+
+    /// The sticker message that fetches a favourite of WhatsApp's and sends it again.
+    pub(crate) fn faved_raw(&self, id: &str, doc: &str) -> Result<String> {
+        self.db
+            .with(|c| c.query_row("SELECT raw FROM linked_faved_stickers WHERE account = ?1 AND id = ?2", [id, doc], |r| r.get(0)).optional())?
+            .ok_or_else(|| Error::NotFound("That sticker is not one of the favourites any more.".into()))
+    }
+
+    /// A sticker made one of the person's favourites, or no longer, on all their devices: Telegram's by its document
+    /// (of a set, the recent ones or the favourites); WhatsApp's by its favourite, or by a message that carries it.
+    pub async fn fave_sticker(&self, id: &str, doc: Option<&str>, message: Option<(&str, &str)>, on: bool) -> Result<()> {
+        if self.full_service(id)? == "telegram" {
+            let doc = doc.ok_or_else(|| Error::Invalid("Name the sticker by its document.".into()))?;
+            self.ask(id, json!({ "do": "sticker_fave", "doc": doc, "on": on }), Duration::from_secs(30)).await?;
+        } else {
+            let (raw, width, height) = match (doc, message) {
+                (Some(doc), _) => (self.faved_raw(id, doc)?, None, None),
+                (None, Some((chat, msg))) => {
+                    let line = self.one(id, chat, msg)?;
+                    let media = line.media.unwrap_or_default();
+                    if media["kind"] != "sticker" {
+                        return Err(Error::Invalid("That message carries no sticker.".into()));
+                    }
+                    (line.raw.ok_or_else(|| Error::Invalid("Demido kept no way to fetch this sticker.".into()))?, media["width"].as_i64(), media["height"].as_i64())
+                }
+                _ => return Err(Error::Invalid("Name the sticker: a favourite, or a message that carries one.".into())),
+            };
+            let answer = self.ask(id, json!({ "do": "sticker_fave", "raw": raw, "on": on }), Duration::from_secs(30)).await?;
+            let hash = answer["hash"].as_str().unwrap_or_default().to_string();
+            self.keep_faved(id, &Faved { hash, on, raw, width, height, lottie: false, at: crate::now_ms() })?;
+        }
+        self.events.append("linked.sticker_faved", Some(id), json!({ "on": on }))?;
+        Ok(())
+    }
+
+    /// A GIF saved to the person's GIFs on Telegram, or taken away, on all their devices: one of their saved GIFs, or
+    /// one the GIF search found (DECISIONS G50).
+    pub async fn save_gif(&self, id: &str, doc: &str, on: bool) -> Result<()> {
+        if self.get(id)?.service != "telegram" {
+            return Err(Error::Invalid("Saved GIFs are Telegram's.".into()));
+        }
+        self.ask(id, json!({ "do": "gif_save", "doc": doc, "on": on }), Duration::from_secs(30)).await?;
+        self.events.append("linked.gif_saved", Some(id), json!({ "on": on }))?;
+        Ok(())
     }
 
     /// The stickers of one of the person's Telegram sets.
@@ -411,6 +488,14 @@ impl Linked {
         }
         tokio::fs::create_dir_all(&dir).await?;
         let part = dir.join(format!("{doc}.part"));
+        // A favourite of WhatsApp's: fetched from what WhatsApp synced, as a sticker seen in a chat is.
+        if self.full_service(id)? == "whatsapp" {
+            let raw = self.faved_raw(id, &doc)?;
+            self.ask(id, json!({ "do": "download", "raw": raw, "path": part }), Duration::from_secs(120)).await?;
+            let path = dir.join(format!("{doc}.webp"));
+            tokio::fs::rename(&part, &path).await?;
+            return Ok((path, "image/webp".into()));
+        }
         let answer = self.ask(id, json!({ "do": "sticker_file", "doc": doc, "path": part }), Duration::from_secs(60)).await?;
         let mime = answer["mime"].as_str().unwrap_or("image/webp").to_string();
         let path = dir.join(format!("{doc}.{}", super::more::ext_of(&mime)));
@@ -425,4 +510,12 @@ impl Linked {
         }
         Ok(self.presence(id, who))
     }
+}
+
+/// A favourite's name in Demido: the hex of its file's SHA-256, which WhatsApp gives in base64 (with "/" and "+",
+/// which a path cannot carry). `None` for what is not a hash.
+fn faved_id(hash: &str) -> Option<String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(hash.trim()).ok().filter(|b| !b.is_empty())?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
