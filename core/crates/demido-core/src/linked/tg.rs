@@ -552,8 +552,10 @@ fn service_text(who: &str, sender: Option<PeerId>, s: &tl::types::MessageService
 /// A message's reactions: who reacted with what, where Telegram says who; otherwise each emoji with its count.
 fn reactions_of(reactions: Option<&tl::enums::MessageReactions>, me: &str) -> Vec<Value> {
     let Some(tl::enums::MessageReactions::Reactions(r)) = reactions else { return Vec::new() };
+    // A custom emoji is named by its document (`custom:<id>`), drawn as messages draw one (DECISIONS G51).
     let emoji = |x: &tl::enums::Reaction| match x {
         tl::enums::Reaction::Emoji(e) => Some(e.emoticon.clone()),
+        tl::enums::Reaction::CustomEmoji(c) => Some(format!("custom:{}", c.document_id)),
         _ => None,
     };
     let mut out = Vec::new();
@@ -1593,6 +1595,10 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
             let emoji = text(what, "emoji");
             if emoji.is_empty() {
                 client.send_reactions(peer, id, grammers_client::message::InputReactions::remove()).await.map_err(net)?;
+            } else if let Some(doc) = emoji.strip_prefix("custom:") {
+                // Someone's custom emoji reaction, given too: Telegram takes it from Premium accounts.
+                let doc: i64 = doc.parse().map_err(|_| Error::Invalid("no such emoji".into()))?;
+                client.send_reactions(peer, id, grammers_client::message::InputReactions::custom_emoji(doc)).await.map_err(net)?;
             } else {
                 client.send_reactions(peer, id, emoji.as_str()).await.map_err(net)?;
             }
@@ -2448,6 +2454,27 @@ mod tests {
         for (a, b) in values.iter().zip(back.iter()) {
             assert!(a.abs_diff(*b) <= 4, "{a} became {b}");
         }
+    }
+
+    #[test]
+    fn a_custom_emoji_is_kept_in_words_and_reactions_by_its_document() {
+        let e = entities_of(&[tl::types::MessageEntityCustomEmoji { offset: 3, length: 2, document_id: 905 }.into()]);
+        assert_eq!(e[0], json!({ "kind": "emoji", "offset": 3, "length": 2, "id": "905" }));
+        let count = |reaction: tl::enums::Reaction, chosen: bool| tl::enums::ReactionCount::Count(tl::types::ReactionCount { chosen_order: chosen.then_some(1), reaction, count: 1 });
+        let reactions = tl::enums::MessageReactions::Reactions(tl::types::MessageReactions {
+            min: false,
+            can_see_list: false,
+            reactions_as_tags: false,
+            results: vec![
+                count(tl::types::ReactionCustomEmoji { document_id: 906 }.into(), true),
+                count(tl::types::ReactionEmoji { emoticon: "👍".into() }.into(), false),
+                count(tl::enums::Reaction::Paid, false),
+            ],
+            recent_reactions: None,
+            top_reactors: None,
+        });
+        let got = reactions_of(Some(&reactions), "42");
+        assert_eq!(got.iter().map(|r| (r["emoji"].as_str().unwrap(), r["mine"] == true)).collect::<Vec<_>>(), [("custom:906", true), ("👍", false)]);
     }
 
     #[test]

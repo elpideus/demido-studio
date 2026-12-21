@@ -54,12 +54,20 @@ function CustomEmoji({ id, alt, big }: { id: string; alt: string; big: boolean }
   const account = useContext(WordsAccount)
   const [d, setD] = useState<Drawn | null | undefined>(() => (account ? drawn.get(`${account}:${id}`) : null))
   useEffect(() => (account && d === undefined ? want(account, id, setD) : undefined), [account, id])
+  // A reaction names no emoji of its own: a space its size while it comes, a mark if it cannot be shown.
+  if (!alt && d === undefined && account) return <span className="tg__emoji" aria-hidden />
+  if (!alt && !d) return <span role="img" aria-label="A custom emoji">✦</span>
   if (!account || !d) return <>{alt}</>
   const className = `tg__emoji${big ? ' tg__emoji--big' : ''}`
   const src = stickerUrl(account, d.doc)
   // One drawn in the words' colour: its picture as a mask over that colour.
-  if (d.tinted && d.format === 'webp') return <span className={`${className} tg__emoji--tinted`} style={{ maskImage: `url("${src}")`, WebkitMaskImage: `url("${src}")` }} role="img" aria-label={alt} />
-  return <Sticker src={src} format={d.format} emoji={alt} label={alt} className={className} />
+  if (d.tinted && d.format === 'webp') return <span className={`${className} tg__emoji--tinted`} style={{ maskImage: `url("${src}")`, WebkitMaskImage: `url("${src}")` }} role="img" aria-label={alt || d.emoji} />
+  return <Sticker src={src} format={d.format} emoji={alt || d.emoji} label={alt || d.emoji} className={className} />
+}
+
+/** A reaction's face: its emoji, or Telegram's custom emoji (`custom:<id>`) drawn as in words. */
+export function ReactionFace({ emoji }: { emoji: string }) {
+  return emoji.startsWith('custom:') ? <CustomEmoji id={emoji.slice(7)} alt="" big={false} /> : <>{emoji}</>
 }
 
 export interface Entity { kind: string; offset: number; length: number; url?: string; id?: string; language?: string }

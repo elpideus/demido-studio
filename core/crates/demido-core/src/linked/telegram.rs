@@ -798,6 +798,8 @@ fn stand_in_lines() -> Vec<Line> {
                 "buttons": [[{ "text": "Book a walk", "kind": "callback", "data": "Ym9vaw==" }, { "text": "Map", "kind": "url", "url": "https://example.org/map" }]],
             })),
             pinned: true,
+            // A custom emoji reaction (G51).
+            reactions: vec![json!({ "from_id": "100", "mine": false, "emoji": "custom:906" })],
             ..line("4", "100", 1_300)
         },
         Line { text: "Charles joined the group".into(), extra: Some(json!({ "service": true })), ..line("5", "-200", 1_400) },

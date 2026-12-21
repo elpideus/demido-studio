@@ -1377,7 +1377,7 @@
   .wa__reaction[data-mine] {
     border-color: var(--d-color-success-base);
   }
-  .wa__reaction span {
+  .wa__reaction > span:not(.tg__emoji):not([role='img']) {
     color: var(--d-color-text-secondary);
     font-size: var(--d-type-micro-size, 0.6875rem);
   }

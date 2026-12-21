@@ -75,7 +75,8 @@ fn line_for_model(l: &Line, chat: &Chat) -> String {
         said = format!("{} {said}", carried(m)).trim().to_string();
     }
     let reply = l.quote.as_ref().and_then(|q| q["id"].as_str()).map(|q| format!(" (answering {q})")).unwrap_or_default();
-    let reactions: Vec<&str> = l.reactions.iter().filter_map(|r| r["emoji"].as_str()).collect();
+    // Telegram's custom emoji (`custom:<id>`, G51) are pictures: a model is told only that one is there.
+    let reactions: Vec<&str> = l.reactions.iter().filter_map(|r| r["emoji"].as_str()).map(|e| if e.starts_with("custom:") { "(a custom emoji)" } else { e }).collect();
     let reacted = if reactions.is_empty() { String::new() } else { format!(" [reactions: {}]", reactions.join(" ")) };
     let state = if l.mine { l.state.as_deref().map(|s| format!(" ({s})")).unwrap_or_default() } else { String::new() };
     format!("[{}] {} · {who}{reply}: {said}{reacted}{state}", l.id, when(l.at))
@@ -392,5 +393,24 @@ impl Linked {
         } else {
             format!("{}:{} is marked read in Demido. Read receipts are off for this account, so nobody is told.", account.service, chat.name)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_reads_a_custom_emoji_reaction_as_words_not_its_document() {
+        let l = Line {
+            id: "4".into(),
+            from_id: "100".into(),
+            from_name: "Charles".into(),
+            text: "Hello".into(),
+            reactions: vec![serde_json::json!({ "emoji": "👍" }), serde_json::json!({ "emoji": "custom:906" })],
+            ..Line::default()
+        };
+        let said = line_for_model(&l, &Chat { name: "Charles".into(), ..Chat::default() });
+        assert!(said.ends_with("Charles: Hello [reactions: 👍 (a custom emoji)]"), "{said}");
     }
 }

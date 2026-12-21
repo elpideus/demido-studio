@@ -28,7 +28,7 @@ import { GroupManage, memberMenu, NewGroupDialog } from './groups'
 import { ForwardDialog, NewChatDialog, PollDialog, ScheduleDialog, ScheduledList, type Scheduled } from './pickers'
 import { posters, StoriesRow, StoryComposer, StoryViewer, type Story } from './stories'
 import { faveSticker, StickerButton, type Chosen } from './stickers'
-import { Words, type Entity } from './words'
+import { ReactionFace, Words, type Entity } from './words'
 import { Comments } from './comments'
 import { MemberList } from './members'
 import { startCall } from './calls'
@@ -690,14 +690,14 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 {/* A channel's: counts, the person's own among them (G38). */}
                 {[...extra.counts, ...l.reactions.filter((r) => r.mine && !extra.counts!.some((c) => c.emoji === r.emoji)).map((r) => ({ emoji: r.emoji, count: 1 }))].map((c) => {
                   const mine = l.reactions.some((r) => r.mine && r.emoji === c.emoji)
-                  return <Tip key={c.emoji} label={`${c.count} ${c.count === 1 ? 'reaction' : 'reactions'}${mine ? ', yours among them' : ''}`}><button type="button" className="wa__reaction" data-mine={mine ? '' : undefined} onClick={() => react(l, c.emoji)}>{c.emoji}<span>{count(c.count)}</span></button></Tip>
+                  return <Tip key={c.emoji} label={`${c.count} ${c.count === 1 ? 'reaction' : 'reactions'}${mine ? ', yours among them' : ''}`}><button type="button" className="wa__reaction" data-mine={mine ? '' : undefined} onClick={() => react(l, c.emoji)}><ReactionFace emoji={c.emoji} /><span>{count(c.count)}</span></button></Tip>
                 })}
               </div>
             ) : l.reactions.length > 0 && (
               <div className="wa__reactions">
                 {[...new Set(l.reactions.map((r) => r.emoji))].map((e) => {
                   const by = l.reactions.filter((r) => r.emoji === e)
-                  return <Tip key={e} label={by.map((r) => (r.mine ? 'You' : r.from_name || nameFor(r.from_id))).join(', ')}><button type="button" className="wa__reaction" data-mine={by.some((r) => r.mine) ? '' : undefined} onClick={() => full && react(l, e)}>{e}{by.length > 1 && <span>{by.length}</span>}</button></Tip>
+                  return <Tip key={e} label={by.map((r) => (r.mine ? 'You' : r.from_name || nameFor(r.from_id))).join(', ')}><button type="button" className="wa__reaction" data-mine={by.some((r) => r.mine) ? '' : undefined} onClick={() => full && react(l, e)}><ReactionFace emoji={e} />{by.length > 1 && <span>{by.length}</span>}</button></Tip>
                 })}
               </div>
             )}
