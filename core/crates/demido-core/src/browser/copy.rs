@@ -341,7 +341,8 @@ mod tests {
         let platform = platform().unwrap();
         match request.uri().path() {
             "/list.json" => axum::Json(json!({ "channels": { "Stable": { "version": "158.0.8127.88", "downloads": { "chrome-headless-shell": [
-                { "platform": "win64", "url": "https://example.org/wrong.zip" },
+                // Another platform's build, which Demido never takes (it offers win64, never win32).
+                { "platform": "win32", "url": "https://example.org/wrong.zip" },
                 { "platform": platform, "url": format!("{}/158.0.8127.88/{platform}/chrome-headless-shell-{platform}.zip", stand.base) }
             ] } } } }))
             .into_response(),

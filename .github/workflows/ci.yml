@@ -146,9 +146,8 @@ jobs:
           program=$("$py" -c 'import json, os, sys; print(json.load(open(os.path.join(sys.argv[1], "programs", "browser", "browser.json")))["path"])' "$DEMIDO_HOME")
           echo "DEMIDO_TRY_BROWSER=$program" >> "$GITHUB_ENV"
           echo "The browser's tests drive $program"
-          # What it says to `--version`, which Demido asks on Linux and macOS for the name it sends (Z18); on Windows
-          # Demido reads its own note instead. Shown here, for what each system does.
-          timeout 20 "$program" --version || echo "It said nothing to --version within 20 s (exit $?)."
+          # Demido asks it for its version, for the name it sends (Z18); on each system it answers.
+          timeout 20 "$program" --version
       - name: Tests
         run: cargo test --manifest-path core/Cargo.toml --locked
       - name: It runs and reads this computer

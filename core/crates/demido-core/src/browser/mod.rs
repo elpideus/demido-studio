@@ -559,12 +559,7 @@ impl Browser {
         std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
         // The name an ordinary Chrome of this version sends, for everything the browser asks for itself (a
         // service worker's script and requests too); a page's client hints are set as it is opened (Z18).
-        // Chrome on Windows does not answer `--version` (it starts instead): there the note of Demido's copy says it.
-        let ordinary = if cfg!(windows) {
-            self.copy.kept().filter(|k| std::path::Path::new(&k.path) == program).map(|k| Ordinary::of(&k.version))
-        } else {
-            Ordinary::version_of(&program).await.map(|v| Ordinary::of(&v))
-        };
+        let ordinary = Ordinary::version_of(&program).await.map(|v| Ordinary::of(&v));
         let mut args: Vec<String> = [
             "--remote-debugging-pipe".to_string(),
             "--no-first-run".into(),
