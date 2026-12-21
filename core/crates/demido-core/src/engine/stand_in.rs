@@ -66,6 +66,10 @@ pub(crate) struct Stand {
     /// their cache, and in the computer's memory, in MiB. As the real router does, the cache is counted in its context.
     pub(crate) experts_needs_mb: StdMutex<HashMap<String, u64>>,
     pub(crate) host_mb: StdMutex<HashMap<String, u64>>,
+    /// A dense model run with feed-forward weights in memory (K41): what it takes on the card with all of them there,
+    /// what each layer's take, and how many layers it has, in MiB. With `n-cpu-ffn = K` it is measured to take the
+    /// first plus the layers from K on, as the real runtime is.
+    pub(crate) ffn_shape: StdMutex<HashMap<String, (u64, u64, u64)>>,
     /// Whether it reads its presets again when asked to look again, as llama.cpp b12977 does; else only when started.
     pub(crate) rereads_presets: AtomicBool,
     /// The presets as it read them last.
@@ -116,6 +120,7 @@ impl Stand {
             end_thought: Arc::new(AtomicBool::new(false)),
             experts_needs_mb: StdMutex::default(),
             host_mb: StdMutex::default(),
+            ffn_shape: StdMutex::default(),
             rereads_presets: AtomicBool::new(true),
             presets: StdMutex::default(),
             measures_for_ms: AtomicUsize::new(0),
@@ -182,6 +187,7 @@ async fn models(State(stand): State<Arc<Stand>>, headers: HeaderMap, query: axum
     let needs = stand.needs_mb.lock().unwrap().clone();
     let experts_needs = stand.experts_needs_mb.lock().unwrap().clone();
     let host = stand.host_mb.lock().unwrap().clone();
+    let ffn_shape = stand.ffn_shape.lock().unwrap().clone();
     let kv = *stand.kv_per_token.lock().unwrap();
     // What each model is measured to take, and its command line, as its settings say.
     let since = stand.read_at.lock().unwrap().map(|at| at.elapsed());
@@ -196,7 +202,11 @@ async fn models(State(stand): State<Arc<Stand>>, headers: HeaderMap, query: axum
         let keys = stand.section(&id);
         let experts = keys.get("cpu-moe").is_some_and(|v| v == "true");
         let cache: u64 = keys.get("moe-cache-mib").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let ffn: Option<u64> = keys.get("n-cpu-ffn").and_then(|v| v.parse().ok());
         let mut args = vec![json!("llama-server")];
+        if let Some(k) = ffn {
+            args.extend([json!("--n-cpu-ffn"), json!(k.to_string())]);
+        }
         if experts {
             args.push(json!("--cpu-moe"));
             if cache > 0 {
@@ -204,7 +214,11 @@ async fn models(State(stand): State<Arc<Stand>>, headers: HeaderMap, query: axum
             }
         }
         let mut m = json!({ "id": id, "status": { "value": state, "args": args }, "context_length": 40960 });
-        let model = if experts { experts_needs.get(&id).copied() } else { needs.get(&id).copied() };
+        let model = match (experts, ffn, ffn_shape.get(&id)) {
+            (true, _, _) => experts_needs.get(&id).copied(),
+            (false, Some(k), Some((base, each, layers))) => Some(base + layers.saturating_sub(k) * each),
+            _ => needs.get(&id).copied(),
+        };
         if let Some(n) = model {
             let context = kv * 8192 + if experts { cache * MIB } else { 0 };
             if state != "unloaded" {

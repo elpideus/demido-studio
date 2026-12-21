@@ -385,6 +385,58 @@ async fn a_model_of_experts_too_big_for_the_card_keeps_them_in_memory_and_their_
     std::fs::remove_dir_all(&w.home).ok();
 }
 
+/// A dense model of 10 layers whose feed-forward weights take 1,000 MiB each (as F32 in its file's table), 20 GB all on
+/// the card and 3,000 MiB with all of them in the computer's memory.
+fn dense_model(w: &World) {
+    let each: u64 = 1_000 * router::MIB / 4;
+    let names: Vec<String> = (0..10).map(|i| format!("blk.{i}.ffn_up.weight")).collect();
+    let tensors: Vec<(&str, &[u64], u32)> = names.iter().map(|n| (n.as_str(), std::slice::from_ref(&each), 0)).collect();
+    super::gguf::write_tensors_for_test(&w.home.join("models/Dense.gguf"), &tensors);
+    w.stand.needs_mb.lock().unwrap().insert("Dense".into(), 20_000);
+    w.stand.ffn_shape.lock().unwrap().insert("Dense".into(), (3_000, 1_000, 10));
+    *w.stand.kv_per_token.lock().unwrap() = 1_024;
+}
+
+#[tokio::test]
+async fn a_dense_model_too_big_for_the_card_keeps_its_first_layers_feed_forward_weights_in_memory() {
+    let w = world("dense", false);
+    dense_model(&w);
+    let before = w.engine.list().await.unwrap().models.into_iter().find(|m| m.id == "Dense").unwrap();
+    assert_eq!((before.setup.chosen, before.setup.experts, before.setup.layers, before.setup.ffn_layers), (Way::Auto, None, Some(10), None));
+    let m = w.engine.load("Dense").await.unwrap();
+    // Measured all on the card it would take 20 GB: with all its feed-forward weights in memory 3,008 at the measure's
+    // context, so 12,000 less 922 kept free, 3,008 and 512 for its process leave 7,558: 7 layers' on the card, the first
+    // 3 in memory.
+    assert_eq!((m.state.as_str(), m.setup.ffn_layers, m.setup.experts_in_memory), ("loaded", Some(3), false));
+    assert!(m.setup.why.contains("would not fit"), "{}", m.setup.why);
+    let dense = section(&w.home, "Dense");
+    for line in ["n-gpu-layers = all", "n-cpu-ffn = 3", "flash-attn = on", "cache-type-k = q8_0", "cache-type-v = q8_0", "threads = 8"] {
+        assert!(dense.lines().any(|l| l == line), "{line} is not in\n{dense}");
+    }
+    let file = w.engine.identity(&w.engine.on_disk_named("Dense").unwrap());
+    let facts = w.engine.known.about("Dense", file).unwrap();
+    assert_eq!((facts.ffn_fixed_mb, facts.ffn_kv_per_token), (Some(3_000), Some(1_024.0)), "learned with all of them in memory, whatever K was");
+    assert!(kinds(&w.events).iter().any(|k| k == "model.setup.fitted"));
+    w.engine.shutdown().await;
+    // Started again it starts from what was learned: what is free now (11,000 here), less the rest at its context worked
+    // out (32k at 1 KiB a token: 3,032), leaves 6 layers' on the card; fitted again as it loads, to what the runtime sees.
+    w.engine.write_presets().unwrap();
+    assert!(section(&w.home, "Dense").contains("n-cpu-ffn = 4"), "{}", section(&w.home, "Dense"));
+    assert_eq!(w.engine.load("Dense").await.unwrap().setup.ffn_layers, Some(3), "fitted again as it loaded");
+    w.engine.shutdown().await;
+    // All on the card, chosen: no such settings; a model of experts cannot be run this way, nor this one with experts.
+    w.engine.set_setup("Dense", Way::Card, None).await.unwrap();
+    w.engine.write_presets().unwrap();
+    assert!(!section(&w.home, "Dense").contains("n-cpu-ffn"));
+    experts_model(&w);
+    assert!(matches!(w.engine.set_setup("Moe", Way::Ffn, None).await, Err(Error::Invalid(_))));
+    assert!(matches!(w.engine.set_setup("Dense", Way::Experts, None).await, Err(Error::Invalid(_))));
+    w.engine.set_setup("Dense", Way::Ffn, None).await.unwrap();
+    assert!(w.engine.list().await.unwrap().models.into_iter().find(|m| m.id == "Dense").unwrap().setup.why.contains("You chose"));
+    w.engine.shutdown().await;
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
 #[tokio::test]
 async fn how_a_model_of_experts_runs_is_the_persons_to_choose() {
     let w = world("experts-chosen", false);

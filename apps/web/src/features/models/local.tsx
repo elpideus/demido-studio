@@ -393,7 +393,7 @@ const CACHES = [1024, 2048, 3072, 4096, 6144, 8192]
     computer's memory with those used most cached on the card. Demido decides unless the person does. */
 function SetupPart({ m }: { m: LocalModel }) {
   const st = m.setup
-  if (st.experts === null) return null
+  if (st.experts === null) return <DenseSetupPart m={m} />
   const way = st.chosen
   // A figure of the person's own stays theirs when they change how it runs; all on the card has no cache.
   const choose = (w: Way) => void setSetup(m.id, w, w === 'card' ? null : st.own_cache ? st.cache_mib : null)
@@ -420,6 +420,34 @@ function SetupPart({ m }: { m: LocalModel }) {
             <span className="d-type-caption d-text-tertiary">Now: {cache}. Fitted, it takes what is free on the card when it loads, less the memory kept free; more cached is faster.</span>
           </span>],
           ['Also', 'One answer at a time, its context in 8-bit numbers with flash attention, and every processor core at work.'],
+        ]} />
+      )}
+    </div></div>
+  )
+}
+
+/** How a dense model larger than the card is run (DECISIONS K41): every layer on the card, the feed-forward weights of
+    its first layers in the computer's memory. Shown when it runs so, or the person chose how it runs; a model that fits
+    runs all on the card and needs no choice. */
+function DenseSetupPart({ m }: { m: LocalModel }) {
+  const st = m.setup
+  if (st.layers === null || (st.chosen === 'auto' && !st.ffn_in_memory)) return null
+  const loaded = m.state !== 'unloaded'
+  const held = st.ffn_layers === null ? 'How many layers\' is worked out from what is free on the card as it loads.' : `The feed-forward weights of the first ${st.ffn_layers} of its ${st.layers} layers${loaded ? ', as it is loaded' : ''}.`
+  return (
+    <div className="d-card"><div className="d-card__body app-stack">
+      <span className="app-stack" style={{ gap: 'var(--d-space-2)' }}>
+        <h3 className="d-card__title">How it runs</h3>
+        <span className="d-type-caption d-text-secondary">
+          It uses all of its weights for each word. Larger than the graphics card, every layer stays on the card with all of its context, and the larger part of the first layers, their feed-forward weights, stays in the computer's memory. Slower than all of it on the card, but a model larger than the card runs, and keeps its speed as a conversation grows.
+        </span>
+      </span>
+      <Segmented<Way> label={`How ${m.id} runs`} value={st.chosen === 'experts' ? 'auto' : st.chosen} onChange={(w) => void setSetup(m.id, w, null)} options={[{ value: 'auto', label: 'Demido decides' }, { value: 'card', label: 'All on the card' }, { value: 'ffn', label: 'Part in memory' }]} />
+      <span className="d-type-caption d-text-secondary"><Glyph name={st.ffn_in_memory ? 'task-done' : 'model-loaded'} /> {st.ffn_in_memory ? 'Part of each of its first layers is kept in the computer\'s memory.' : 'All of it goes on the graphics card, as far as it fits.'} {st.why}</span>
+      {st.ffn_in_memory && (
+        <Facts rows={[
+          ['In the computer\'s memory', held, 'As few as leave the rest fitting on the card: fewer is faster.'],
+          ['Also', 'Its context in 8-bit numbers with flash attention, and every processor core at work.'],
         ]} />
       )}
     </div></div>

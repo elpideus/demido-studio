@@ -137,6 +137,12 @@ pub(super) struct Facts {
     /// beyond the margin after a load. Taken off that measure the next time its experts' cache is worked out.
     #[serde(default)]
     pub experts_spare_mb: Option<u64>,
+    /// A dense model run with feed-forward weights in the computer's memory (K41): what it takes on the card with all of
+    /// them there (its other weights and the runtime's working memory), in MiB, and what each token of context takes.
+    #[serde(default)]
+    pub ffn_fixed_mb: Option<u64>,
+    #[serde(default)]
+    pub ffn_kv_per_token: Option<f64>,
 }
 
 impl Facts {
@@ -197,6 +203,19 @@ impl Known {
             facts.experts_kv_per_token = Some(kv);
             facts.experts_fixed_mb = Some(fixed);
             facts.experts_host_mb = host_mb;
+            facts.card_mb = Some(card);
+        });
+    }
+
+    /// Writes down what a dense model takes on the card run with all its feed-forward weights in the computer's memory.
+    pub fn learn_ffn_memory(&self, id: &str, file: Identity, kv_per_token: Option<f64>, fixed_mb: Option<u64>, card_mb: Option<u64>) {
+        let (Some(kv), Some(fixed), Some(card)) = (kv_per_token, fixed_mb, card_mb) else { return };
+        if self.about(id, file).is_some_and(|f| f.ffn_kv_per_token == Some(kv) && f.ffn_fixed_mb == Some(fixed) && f.card_mb == Some(card)) {
+            return;
+        }
+        self.learn_with(id, file, |facts| {
+            facts.ffn_kv_per_token = Some(kv);
+            facts.ffn_fixed_mb = Some(fixed);
             facts.card_mb = Some(card);
         });
     }

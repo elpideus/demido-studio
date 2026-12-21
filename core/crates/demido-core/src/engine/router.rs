@@ -160,6 +160,9 @@ pub(super) struct Seen {
     /// the card's memory for their cache (`--moe-cache-mib`). What the runtime has, not what Demido meant.
     pub cpu_moe: bool,
     pub expert_cache_mib: Option<u64>,
+    /// How many layers' feed-forward weights the runtime would keep in the computer's memory (`--n-cpu-ffn`, a dense
+    /// model run that way: K41). `None` without the flag.
+    pub cpu_ffn: Option<u32>,
     /// Whether the runtime has measured it as its command line is now, or is measuring it now (just after it
     /// started or read its presets again: seen on the real runtime, under a second for Qwen4 35B A3B).
     pub measured: bool,
@@ -194,6 +197,7 @@ fn seen_in(listing: &Value) -> Vec<Seen> {
                 host_mb: host.map(|d| bytes(d, "model").div_ceil(MIB)).filter(|mb| *mb > 0),
                 cpu_moe: args.contains(&"--cpu-moe"),
                 expert_cache_mib: after("--moe-cache-mib"),
+                cpu_ffn: after("--n-cpu-ffn").map(|n| n.min(u32::MAX as u64) as u32),
                 measured: m["memory"]["status"] == "measured",
                 measuring: m["memory"]["status"] == "measuring",
                 unmeasured: m["memory"]["status"] == "unmeasured",
@@ -501,6 +505,7 @@ mod tests {
                 host_mb: None,
                 cpu_moe: false,
                 expert_cache_mib: None,
+                cpu_ffn: None,
                 measured: true,
                 measuring: false,
                 unmeasured: false,

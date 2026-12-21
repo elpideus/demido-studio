@@ -570,13 +570,15 @@ enum ModelsCommand {
         /// Tokens, or `default`.
         context: String,
     },
-    /// How a model made of experts is run: `auto` (Demido decides: its experts in the computer's memory when all of it
-    /// would not fit on the graphics card), `card` (all of it on the card) or `experts` (its experts in the computer's
-    /// memory, the rest on the card, the experts used most cached there).
+    /// How a model is run: `auto` (Demido decides: when all of it would not fit on the graphics card, a model made of
+    /// experts keeps them in the computer's memory and a dense model the feed-forward weights of its first layers),
+    /// `card` (all of it on the card), `experts` (a model made of experts: its experts in the computer's memory, those
+    /// used most cached on the card) or `ffn` (a dense model: every layer on the card, the feed-forward weights of the
+    /// first layers in the computer's memory, as many as it needs).
     Setup {
         /// Its name, as `demido models` shows it.
         id: String,
-        /// `auto`, `card` or `experts`.
+        /// `auto`, `card`, `experts` or `ffn`.
         setup: String,
         /// The card's memory for the experts used most, in MiB; `auto` (the default) works it out as it loads.
         #[arg(long, default_value = "auto")]
@@ -3254,7 +3256,7 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
             );
         }
         (Some(ModelsCommand::Setup { id, setup, cache }), server) => {
-            let way = demido_core::engine::Way::parse(&setup).ok_or_else(|| anyhow!("How it runs is `auto`, `card` or `experts`."))?;
+            let way = demido_core::engine::Way::parse(&setup).ok_or_else(|| anyhow!("How it runs is `auto`, `card`, `experts` or `ffn`."))?;
             let cache_mib: Option<u64> = if cache == "auto" { None } else { Some(cache.parse().map_err(|_| anyhow!("The experts' cache is a number of MiB, or `auto`."))?) };
             let m = match server {
                 Some(s) => s.send("PUT", &format!("/api/v1/models/{id}/setup"), Some(&json!({ "setup": way, "cache_mib": cache_mib })))?,

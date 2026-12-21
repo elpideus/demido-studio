@@ -5,7 +5,11 @@
 //! most kept on the card in the room that is left. That is the owner's setup for Qwen4 35B A3B (2026-12-09), which ran
 //! a 38.6 GB model on a 12 GB card at about 21 words a second, worked out here for any such model and this computer.
 //! Each setup is a set of `llama-server`'s own settings, written in the model's section of the presets. More come as
-//! models need them; a dense model too big for the card has none yet.
+//! models need them.
+//!
+//! A dense model too big for the card (every weight used for every word) keeps every layer on the card but the
+//! feed-forward weights of its first layers in the computer's memory (DECISIONS K41, research note 69): its attention
+//! and its whole context stay on the card, and it writes faster with a long context than with whole layers off it.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -21,6 +25,8 @@ pub enum Way {
     Card,
     /// Its experts in the computer's memory, the rest on the card.
     Experts,
+    /// Every layer on the card, the feed-forward weights of its first layers in the computer's memory (a dense model).
+    Ffn,
 }
 
 impl Way {
@@ -33,6 +39,7 @@ impl Way {
             "auto" => Some(Way::Auto),
             "card" => Some(Way::Card),
             "experts" => Some(Way::Experts),
+            "ffn" => Some(Way::Ffn),
             _ => None,
         }
     }
@@ -83,6 +90,38 @@ pub(super) fn experts_keys(cache_mib: u64, cores: Option<usize>, threads: usize)
     keys
 }
 
+/// The settings of a dense model run with the feed-forward weights of its first `layers` layers in the computer's memory
+/// (K41): every layer on the card, the context in 8-bit numbers with flash attention (note 69 measured it faster either
+/// way), and the processor's cores for those weights and its threads for reading.
+pub(super) fn ffn_keys(layers: u32, cores: Option<usize>, threads: usize) -> Vec<(&'static str, String)> {
+    let mut keys = vec![("n-gpu-layers", "all".to_string()), ("n-cpu-ffn", layers.to_string()), ("flash-attn", "on".into()), ("cache-type-k", "q8_0".into()), ("cache-type-v", "q8_0".into())];
+    if let Some(cores) = cores {
+        keys.push(("threads", cores.to_string()));
+        keys.push(("threads-batch", threads.max(cores).to_string()));
+    }
+    keys
+}
+
+/// How many layers' feed-forward weights go to the computer's memory (K41): the fewest, from the first, that leave the
+/// rest fitting on the card. `free_mb` is what is free on it, `margin_mb` what Demido keeps free, `rest_mb` what the
+/// model takes there with all of them in memory (its other weights, its context, the runtime's working memory), and
+/// `layers` what each layer's feed-forward weights take, in bytes. All of them when even that leaves no room.
+pub(super) fn ffn_layers_for(free_mb: u64, margin_mb: u64, rest_mb: u64, layers: &[u64]) -> u32 {
+    let room = free_mb.saturating_sub(margin_mb).saturating_sub(rest_mb).saturating_sub(HEADROOM_MB) * MIB;
+    let mut on_card = 0u64;
+    let mut first_on_card = layers.len();
+    for (i, bytes) in layers.iter().enumerate().rev() {
+        if on_card + bytes > room {
+            break;
+        }
+        on_card += bytes;
+        first_on_card = i;
+    }
+    first_on_card as u32
+}
+
+const MIB: u64 = 1024 * 1024;
+
 /// The card's memory for the experts used most, worked out (in MiB): what is free on it, less what Demido keeps free,
 /// what the rest of the model takes there (its weights, its context and the runtime's working memory) and the room
 /// its process needs, in steps of 256; never more than all its experts take, and none when there is no room.
@@ -121,6 +160,21 @@ mod tests {
 
     #[test]
     fn a_way_is_read_from_its_word() {
-        assert_eq!(["auto", "card", "experts", "other"].map(Way::parse), [Some(Way::Auto), Some(Way::Card), Some(Way::Experts), None]);
+        assert_eq!(["auto", "card", "experts", "ffn", "other"].map(Way::parse), [Some(Way::Auto), Some(Way::Card), Some(Way::Experts), Some(Way::Ffn), None]);
+    }
+
+    #[test]
+    fn a_dense_model_keeps_the_fewest_layers_feed_forward_weights_in_memory() {
+        let line = ffn_keys(42, Some(12), 20).iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
+        assert_eq!(line, "n-gpu-layers=all n-cpu-ffn=42 flash-attn=on cache-type-k=q8_0 cache-type-v=q8_0 threads=12 threads-batch=20");
+        // Qwen3 32B Q4_K_M as note 69 read it: 64 layers of 227 MiB. 11,200 MiB free, 900 kept free, 5,100 for the rest
+        // with all of them in memory and 512 for its process leave 4,688 MiB: 20 layers on the card, the first 44 in memory.
+        let qwen = vec![227 * MIB; 64];
+        assert_eq!(ffn_layers_for(11_200, 900, 5_100, &qwen), 44);
+        // Room for all of them: none in memory. No room at all: every one.
+        assert_eq!(ffn_layers_for(40_000, 900, 5_100, &qwen), 0);
+        assert_eq!(ffn_layers_for(4_000, 900, 5_100, &qwen), 64);
+        // The last layers are the ones kept on the card, so a larger one among them counts as itself.
+        assert_eq!(ffn_layers_for(950 + 900 + 512, 900, 0, &[100 * MIB, 100 * MIB, 600 * MIB, 300 * MIB]), 2);
     }
 }

@@ -127,6 +127,16 @@ pub struct SetupState {
     pub experts_mb: Option<u64>,
     /// The computer's memory, in MiB. When the experts take more, the rest is read from the disk as it is used.
     pub memory_mb: u64,
+    /// A dense model too big for the card (K41): how many layers' feed-forward weights are kept in the computer's
+    /// memory, as the runtime has it now or will at its next load. `null` when it runs all on the card, or while that is
+    /// worked out as it loads.
+    pub ffn_layers: Option<u32>,
+    /// Whether a dense model keeps feed-forward weights in the computer's memory: as it runs now, or as it will at its
+    /// next load.
+    pub ffn_in_memory: bool,
+    /// How many layers a dense model has, as its file's table of tensors says. `null` for a model of experts, or a file
+    /// not read so far.
+    pub layers: Option<u32>,
 }
 
 /// What the running runtime was given for each model when it started, or since (`write_presets`): its context,
@@ -135,6 +145,20 @@ pub struct SetupState {
 struct Given {
     contexts: HashMap<String, u64>,
     experts: HashMap<String, u64>,
+    /// A dense model run with feed-forward weights in the computer's memory (K41): how many layers', from the first.
+    ffn: HashMap<String, u32>,
+}
+
+/// What each layer's feed-forward weights take in a dense model, in bytes, in the order of its layers (K41).
+type FfnLayers = std::sync::Arc<Vec<u64>>;
+
+/// How a model runs (K37, K41): all on the card as far as it goes, its experts in the computer's memory, or (a dense
+/// model) the feed-forward weights of its first layers there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    Card,
+    Experts,
+    Ffn,
 }
 
 /// What a model's files say of where it comes from (L37).
@@ -238,6 +262,9 @@ pub struct Engine {
     yours: sampling::Kept,
     /// What each model's file says of itself, read once for each state of the file.
     headers: std::sync::Mutex<HashMap<String, (known::Identity, Option<gguf::Header>)>>,
+    /// What each layer's feed-forward weights take, by model, read from its file's table of tensors when first wanted
+    /// (K41), and again only when the file changes.
+    ffns: std::sync::Mutex<HashMap<String, (known::Identity, Option<FfnLayers>)>>,
     live: Mutex<Option<Live>>,
     /// What each model was given when the running runtime started (`None` while none runs): what it holds until it
     /// starts again, whatever was learned since; but for a model run with its experts in memory, fitted as it loads.
@@ -272,6 +299,7 @@ impl Engine {
             known,
             yours,
             headers: std::sync::Mutex::default(),
+            ffns: std::sync::Mutex::default(),
             live: Mutex::new(None),
             given: std::sync::Mutex::default(),
             computer: crate::system::for_models,
@@ -287,6 +315,23 @@ impl Engine {
     /// A model on disk, by its name.
     fn on_disk_named(&self, id: &str) -> Result<LocalModel> {
         self.on_disk().into_iter().find(|m| m.id == id).ok_or_else(|| Error::NotFound(format!("There is no model called \"{id}\" in {}.", self.models_dir.display())))
+    }
+
+    /// What each layer's feed-forward weights take in a dense model (K41), in bytes, read from its file once; `None` for a
+    /// model of experts or a file that does not say.
+    fn ffn_of(&self, m: &LocalModel) -> Option<FfnLayers> {
+        if self.header(m).is_none_or(|h| h.experts.is_some()) {
+            return None;
+        }
+        let identity = self.identity(m);
+        if let Some((seen, layers)) = self.ffns.lock().unwrap_or_else(|e| e.into_inner()).get(&m.id)
+            && *seen == identity
+        {
+            return layers.clone();
+        }
+        let layers = sampling::first_file(&self.path_of(m)).and_then(|f| gguf::ffn_layers(&f)).map(std::sync::Arc::new);
+        self.ffns.lock().unwrap_or_else(|e| e.into_inner()).insert(m.id.clone(), (identity, layers.clone()));
+        layers
     }
 
     /// What a model's file says of itself, read again only when the file changes.
@@ -689,9 +734,15 @@ impl Engine {
     /// graphics card: 8192.
     /// Run with its experts in the computer's memory (K37), from what it takes run that way: the cache of its experts
     /// takes the room the context leaves.
-    fn worked_out(&self, m: &LocalModel, experts: bool) -> u64 {
+    /// A dense model with feed-forward weights in the computer's memory (K41): from what it takes with all of them there;
+    /// the feed-forward weights kept on the card take the room the context leaves.
+    fn worked_out(&self, m: &LocalModel, how: How) -> u64 {
         let Some(f) = self.known.about(&m.id, self.identity(m)) else { return AUTO_UNMEASURED };
-        let (per, fixed) = if experts { (f.experts_kv_per_token, f.experts_fixed_mb) } else { (f.kv_per_token, f.fixed_mb) };
+        let (per, fixed) = match how {
+            How::Experts => (f.experts_kv_per_token, f.experts_fixed_mb),
+            How::Ffn => (f.ffn_kv_per_token, f.ffn_fixed_mb),
+            How::Card => (f.kv_per_token, f.fixed_mb),
+        };
         let (Some(per), Some(fixed), Some(card)) = (per, fixed, f.card_mb) else { return AUTO_UNMEASURED };
         let room = card.saturating_sub(self.margin_mb()).saturating_sub(fixed);
         let tokens = (room / 2) as f64 * router::MIB as f64 / per;
@@ -720,14 +771,64 @@ impl Engine {
             return given.contexts.get(id).copied().unwrap_or(AUTO_UNMEASURED);
         }
         self.on_disk().into_iter().find(|m| m.id == id).map_or(AUTO_UNMEASURED, |m| {
-            let experts = self.experts_way(&m, &self.yours.of(id)).0;
-            self.worked_out(&m, experts)
+            let how = self.how(&m, &self.yours.of(id)).0;
+            self.worked_out(&m, how)
         })
     }
 
     /// This computer, as far as it does not change while Demido runs.
     fn computer(&self) -> crate::system::ForModels {
         *self.computer_once.get_or_init(self.computer)
+    }
+
+    /// How a model runs (K37, K41), and why: a model of experts as `experts_way` says, a dense one as `ffn_way` does.
+    fn how(&self, m: &LocalModel, yours: &sampling::Yours) -> (How, &'static str) {
+        if self.header(m).and_then(|h| h.experts).is_some() {
+            let (experts, why) = self.experts_way(m, yours);
+            return (if experts { How::Experts } else { How::Card }, why);
+        }
+        self.ffn_way(m, yours)
+    }
+
+    /// Whether a dense model is run with the feed-forward weights of its first layers in the computer's memory (K41),
+    /// and why: as the person chose, or, left to Demido, when all of it would not fit on the card: what the runtime
+    /// measured it takes there besides its context, and never less than its file (a runtime fitting it to the card
+    /// measures only what it put there).
+    fn ffn_way(&self, m: &LocalModel, yours: &sampling::Yours) -> (How, &'static str) {
+        if self.ffn_of(m).is_none() {
+            return (How::Card, "Its file does not say what each layer takes, so it runs all on the card, as far as it fits.");
+        }
+        match yours.setup {
+            Way::Card | Way::Experts => (How::Card, "You chose this."),
+            Way::Ffn => (How::Ffn, "You chose this."),
+            Way::Auto => {
+                let facts = self.known.about(&m.id, self.identity(m));
+                let Some(card) = facts.as_ref().and_then(|f| f.card_mb).or(self.computer().card_total_mb) else {
+                    return (How::Card, "There is no graphics card to keep the rest of it on.");
+                };
+                let file = m.size.div_ceil(router::MIB);
+                let takes = facts.and_then(|f| f.fixed_mb).map_or(file, |fixed| fixed.max(file));
+                if takes + self.margin_mb() > card { (How::Ffn, "All of it would not fit on the graphics card.") } else { (How::Card, "It fits on the graphics card, where it is fastest.") }
+            }
+        }
+    }
+
+    /// How many layers' feed-forward weights a dense model keeps in the computer's memory (K41), worked out from what it
+    /// takes with all of them there at this context and what is free on the card (`free_mb`). All of them until it was
+    /// measured that way: then it is fitted as it loads.
+    fn ffn_worked_out(&self, m: &LocalModel, context: u64, free_mb: Option<u64>) -> u32 {
+        let Some(layers) = self.ffn_of(m) else { return 0 };
+        let all = layers.len() as u32;
+        let facts = self.known.about(&m.id, self.identity(m));
+        let (Some(free), Some(f)) = (free_mb, facts) else { return all };
+        let (Some(fixed), Some(per)) = (f.ffn_fixed_mb, f.ffn_kv_per_token) else { return all };
+        let rest = fixed + (per * context as f64 / router::MIB as f64).ceil() as u64;
+        setups::ffn_layers_for(free, self.margin_mb(), rest, &layers)
+    }
+
+    /// What the feed-forward weights of a dense model's layers from `first` on take, in MiB: those kept on the card.
+    fn ffn_on_card_mb(&self, m: &LocalModel, first: u32) -> u64 {
+        self.ffn_of(m).map_or(0, |layers| layers.iter().skip(first as usize).sum::<u64>().div_ceil(router::MIB))
     }
 
     /// Whether a model is run with its experts in the computer's memory (K37), and why. Only a model made of experts
@@ -738,7 +839,8 @@ impl Engine {
             return (false, "It is not made of experts, so it runs one way.");
         }
         match yours.setup {
-            Way::Card => (false, "You chose this."),
+            // Its layers' feed-forward weights are not chosen for a model of experts (refused): it runs all on the card.
+            Way::Card | Way::Ffn => (false, "You chose this."),
             Way::Experts => (true, "You chose this."),
             Way::Auto => {
                 let facts = self.known.about(&m.id, self.identity(m));
@@ -775,20 +877,27 @@ impl Engine {
         let mut free = None;
         for m in &models {
             let yours = all_yours.get(&m.id).cloned().unwrap_or_default();
-            let experts = self.experts_way(m, &yours).0;
+            let how = self.how(m, &yours).0;
             // Automatic: each model measured gets its own, worked out now and held while this runtime runs.
             let context = match own.iter().find(|(id, _)| *id == m.id) {
                 Some((_, c)) => *c,
                 None if self.automatic() => {
-                    let c = self.worked_out(m, experts);
+                    let c = self.worked_out(m, how);
                     given.contexts.insert(m.id.clone(), c);
                     c
                 }
                 None => self.context(),
             };
-            if experts {
-                let free = *free.get_or_insert_with(|| (self.computer)().card_free_mb);
-                given.experts.insert(m.id.clone(), yours.expert_cache_mib.unwrap_or_else(|| self.cache_worked_out(m, context, free)));
+            match how {
+                How::Experts => {
+                    let free = *free.get_or_insert_with(|| (self.computer)().card_free_mb);
+                    given.experts.insert(m.id.clone(), yours.expert_cache_mib.unwrap_or_else(|| self.cache_worked_out(m, context, free)));
+                }
+                How::Ffn => {
+                    let free = *free.get_or_insert_with(|| (self.computer)().card_free_mb);
+                    given.ffn.insert(m.id.clone(), self.ffn_worked_out(m, context, free));
+                }
+                How::Card => {}
             }
         }
         let path = self.write_given(&mut given)?;
@@ -809,6 +918,9 @@ impl Engine {
         for (model, cache) in &given.experts {
             sections.entry(model.clone()).or_default().extend(setups::experts_keys(*cache, computer.cores, computer.threads));
         }
+        for (model, layers) in &given.ffn {
+            sections.entry(model.clone()).or_default().extend(setups::ffn_keys(*layers, computer.cores, computer.threads));
+        }
         // A model in a folder of the person's (K38) is named by its file: the runtime reads only Demido's own folder.
         // Its vision part, when it has one, with it.
         for m in self.on_disk().into_iter().filter(|m| m.folder.is_some()) {
@@ -827,6 +939,7 @@ impl Engine {
             if model.contains([']', '[', '\n', '\r', ';', '=']) {
                 given.contexts.insert(model.clone(), AUTO_UNMEASURED);
                 given.experts.remove(&model);
+                given.ffn.remove(&model);
                 continue;
             }
             ini.push_str(&format!("\n[{model}]\n"));
@@ -867,8 +980,15 @@ impl Engine {
     /// (it loads again when used), and else at its next load.
     pub async fn set_setup(&self, id: &str, setup: Way, cache_mib: Option<u64>) -> Result<LocalModel> {
         let m = self.on_disk_named(id)?;
-        if setup != Way::Card && self.header(&m).and_then(|h| h.experts).is_none() && (setup == Way::Experts || cache_mib.is_some()) {
-            return Err(Error::Invalid(format!("{id} is not made of experts: it runs all on the graphics card, as far as it fits.")));
+        let made_of_experts = self.header(&m).and_then(|h| h.experts).is_some();
+        if !made_of_experts && (setup == Way::Experts || cache_mib.is_some()) {
+            return Err(Error::Invalid(format!("{id} is not made of experts: it runs all on the graphics card, or with the feed-forward weights of its first layers in the computer's memory.")));
+        }
+        if setup == Way::Ffn && made_of_experts {
+            return Err(Error::Invalid(format!("{id} is made of experts: it keeps its experts in the computer's memory, not its layers' feed-forward weights.")));
+        }
+        if setup == Way::Ffn && self.ffn_of(&m).is_none() {
+            return Err(Error::Invalid(format!("{id}'s file does not say what each of its layers takes, so it runs all on the graphics card.")));
         }
         if let Some(c) = cache_mib
             && let Some(card) = self.computer().card_total_mb.or_else(|| self.known.about(id, self.identity(&m)).and_then(|f| f.card_mb))
@@ -1038,7 +1158,7 @@ impl Engine {
         let mut models = self.on_disk();
         let live = self.live.lock().await;
         // How the runtime has each model: with its experts in the computer's memory, and their cache.
-        let mut has: HashMap<String, (bool, Option<u64>)> = HashMap::new();
+        let mut has: HashMap<String, (bool, Option<u64>, Option<u32>)> = HashMap::new();
         if let Some(live) = &*live
             && let Ok(known) = live.router.models(true).await
         {
@@ -1048,7 +1168,7 @@ impl Engine {
                 m.state = seen.state.clone();
                 m.context_length = seen.context_length;
                 m.needs_mb = seen.needs_mb;
-                has.insert(m.id.clone(), (seen.cpu_moe, seen.expert_cache_mib));
+                has.insert(m.id.clone(), (seen.cpu_moe, seen.expert_cache_mib, seen.cpu_ffn));
                 self.learn_seen(m, seen);
                 if m.state == "loaded" {
                     let since = live.used.get(&m.id).map(|t| t.elapsed()).unwrap_or_default();
@@ -1068,12 +1188,14 @@ impl Engine {
             m.own_context = yours.context.is_some();
             let file = self.identity(m);
             // How it runs (K37): as it is loaded, or as it will load.
-            let (decided, why) = self.experts_way(m, &yours);
-            let (now, cache) = has.get(&m.id).copied().unwrap_or((decided, None));
+            let (how, why) = self.how(m, &yours);
+            let decided = how == How::Experts;
+            let (now, cache, now_ffn) = has.get(&m.id).copied().unwrap_or((decided, None, None));
             let loaded = m.state != "unloaded";
             let in_memory = if loaded { now } else { decided };
             // Loaded otherwise than it is now set: the other way, or with another cache of the person's.
-            let pending = loaded && (now != decided || (now && yours.expert_cache_mib.is_some_and(|own| own != cache.unwrap_or(0))));
+            let pending = loaded && (now != decided || (now && yours.expert_cache_mib.is_some_and(|own| own != cache.unwrap_or(0))) || now_ffn.is_some() != (how == How::Ffn));
+            let given_ffn = self.given.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.ffn.get(&m.id).copied());
             m.setup = SetupState {
                 chosen: yours.setup,
                 experts_in_memory: in_memory,
@@ -1089,10 +1211,20 @@ impl Engine {
                 own_cache: yours.expert_cache_mib.is_some(),
                 experts_mb: None,
                 memory_mb,
+                ffn_layers: if loaded {
+                    now_ffn
+                } else if how == How::Ffn {
+                    given_ffn
+                } else {
+                    None
+                },
+                ffn_in_memory: if loaded { now_ffn.is_some() } else { how == How::Ffn },
+                layers: self.ffn_of(m).map(|l| l.len() as u32),
             };
             // What the runtime just said is written down: about the way the runtime has it.
             if m.context_length.is_some() || m.needs_mb.is_some() {
-                self.known.learn(&m.id, file, m.context_length, m.needs_mb.map(|needs| (needs, context, runtime.as_str(), now)), None);
+                // What it needs run with feed-forward weights in memory is not what it needs all on the card (K41).
+                self.known.learn(&m.id, file, m.context_length, m.needs_mb.filter(|_| now_ffn.is_none()).map(|needs| (needs, context, runtime.as_str(), now)), None);
             }
             // What it did not say, because it is not running or has not measured yet, comes from what was kept.
             if let Some(facts) = self.known.about(&m.id, file) {
@@ -1170,8 +1302,11 @@ impl Engine {
                 && needs + self.margin_mb() > total
             {
                 // A model made of experts that is run all on the card could run with them in the computer's memory.
+                // A dense one, with the feed-forward weights of its first layers there (K41).
                 let instead = if !seen.cpu_moe && self.header(&on_disk).and_then(|h| h.experts).is_some() {
                     " It is made of experts: kept in the computer's memory, the rest fits (its page in Models, How it runs)."
+                } else if seen.cpu_ffn.is_none() && self.ffn_of(&on_disk).is_some() {
+                    " With part of each of its first layers in the computer's memory, the rest fits (its page in Models, How it runs: Part in memory)."
                 } else {
                     ""
                 };
@@ -1269,6 +1404,10 @@ impl Engine {
             let cache = seen.expert_cache_mib.unwrap_or(0) as f64 * router::MIB as f64;
             let per = seen.kv_per_token.zip(seen.n_ctx).map(|(per, n)| per - cache / n as f64).filter(|p| *p > 0.0);
             self.known.learn_experts_memory(&m.id, self.identity(m), per, seen.fixed_mb, seen.host_mb, seen.device_total_mb);
+        } else if let Some(first) = seen.cpu_ffn {
+            // What it takes with all its feed-forward weights in the computer's memory: the measure less those on the card.
+            let on_card = self.ffn_on_card_mb(m, first);
+            self.known.learn_ffn_memory(&m.id, self.identity(m), seen.kv_per_token, seen.fixed_mb.map(|f| f.saturating_sub(on_card)), seen.device_total_mb);
         } else {
             self.known.learn_memory(&m.id, self.identity(m), seen.kv_per_token, seen.fixed_mb, seen.device_total_mb);
         }
@@ -1296,7 +1435,8 @@ impl Engine {
                 }
             }
             self.learn_seen(m, &seen);
-            let (experts, _) = self.experts_way(m, &yours);
+            let (how, _) = self.how(m, &yours);
+            let experts = how == How::Experts;
             let cache = match (experts, yours.expert_cache_mib) {
                 (false, _) => None,
                 (true, Some(own)) => Some(own),
@@ -1309,12 +1449,21 @@ impl Engine {
                 }
                 (true, None) => Some(self.cache_worked_out(m, self.context_of(id), seen.free_mb)),
             };
+            // A dense model with feed-forward weights in the computer's memory (K41): measured that way, from what is free
+            // now and what the rest takes with all of them there; else worked out from what was kept.
+            let ffn = (how == How::Ffn).then(|| match seen.cpu_ffn {
+                Some(first) if seen.measured && seen.needs_mb.is_some() && seen.free_mb.is_some() => {
+                    let rest = seen.needs_mb.unwrap_or(0).saturating_sub(self.ffn_on_card_mb(m, first));
+                    self.ffn_of(m).map_or(0, |layers| setups::ffn_layers_for(seen.free_mb.unwrap_or(0), self.margin_mb(), rest, &layers))
+                }
+                _ => self.ffn_worked_out(m, self.context_of(id), seen.free_mb),
+            });
             let has = seen.cpu_moe.then(|| seen.expert_cache_mib.unwrap_or(0));
             let close = match (has, cache) {
                 (Some(a), Some(b)) => a.abs_diff(b) < setups::CACHE_STEP,
                 (None, None) => true,
                 _ => false,
-            };
+            } && seen.cpu_ffn == ffn;
             if close {
                 break;
             }
@@ -1323,9 +1472,13 @@ impl Engine {
                 Some(c) => given.experts.insert(id.to_string(), c),
                 None => given.experts.remove(id),
             };
+            match ffn {
+                Some(layers) => given.ffn.insert(id.to_string(), layers),
+                None => given.ffn.remove(id),
+            };
             // Its context, worked out for the way it now runs: it is not loaded, so nothing else changes.
             if self.automatic() && yours.context.is_none() {
-                given.contexts.insert(id.to_string(), self.worked_out(m, experts));
+                given.contexts.insert(id.to_string(), self.worked_out(m, how));
             }
             self.write_given(&mut given)?;
             *self.given.lock().unwrap_or_else(|e| e.into_inner()) = Some(given);
@@ -1339,7 +1492,7 @@ impl Engine {
                 while started.elapsed() < Duration::from_secs(if taken { 30 } else { 3 }) {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     let Some(s) = l.router.models(false).await?.into_iter().find(|x| x.id == id) else { continue };
-                    taken = s.cpu_moe.then(|| s.expert_cache_mib.unwrap_or(0)) == cache;
+                    taken = s.cpu_moe.then(|| s.expert_cache_mib.unwrap_or(0)) == cache && s.cpu_ffn == ffn;
                     if taken && s.measured && s.needs_mb.is_some() {
                         fresh = Some(s);
                         break;
@@ -1366,7 +1519,7 @@ impl Engine {
                     break;
                 }
             }
-            let _ = self.events.append("model.setup.fitted", Some(id), json!({ "experts_in_memory": seen.cpu_moe, "cache_mib": seen.expert_cache_mib }));
+            let _ = self.events.append("model.setup.fitted", Some(id), json!({ "experts_in_memory": seen.cpu_moe, "cache_mib": seen.expert_cache_mib, "ffn_layers": seen.cpu_ffn }));
         }
         Ok(seen)
     }

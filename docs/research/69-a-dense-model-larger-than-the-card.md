@@ -46,5 +46,13 @@ out from what is free on the card, what Demido keeps free, the model's other wei
 runtime measures them, its context, and each layer's FFN size read from its file: the fewest layers that leave the
 rest fitting. The person can still choose "all on the card" (the runtime's own way).
 
+## Through Demido (2026-12-21, the same night)
+
+Built as DECISIONS K41 and tried in a scratch home with only this model and the real runtime: left to Demido it chose
+this way before any measure (its file, 19.76 GB, is larger than the card), read its 64 layers from the file, worked out
+a context of 24,576 and K = 57, and loaded in 12 s. `demido ask` wrote 54 words at 3 a second; the card held 10.2 of its
+12 GB. Chosen "all on the card", it loads too (2.9 s, context 8,192): the runtime's `--fit` moves whole layers off and
+measures only what it kept, so before this such a model ran that slower way rather than being refused.
+
 Not measured: a card other than this one, Windows and macOS, and models of other shapes (a dense model whose FFN is a
 smaller share of each layer gains less).

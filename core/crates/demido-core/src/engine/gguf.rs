@@ -160,6 +160,119 @@ pub fn read(path: &Path) -> Option<Header> {
     Some(h)
 }
 
+/// A GGML weight type's block: how many weights it holds and in how many bytes (ggml's `ggml_type`), for the types
+/// models are shipped in. `None` for one not known here.
+fn block(kind: u32) -> Option<(u64, u64)> {
+    Some(match kind {
+        0 => (1, 4),      // F32
+        1 | 30 => (1, 2), // F16, BF16
+        2 => (32, 18),    // Q4_0
+        3 => (32, 20),    // Q4_1
+        6 => (32, 22),    // Q5_0
+        7 => (32, 24),    // Q5_1
+        8 => (32, 34),    // Q8_0
+        9 => (32, 36),    // Q8_1
+        10 => (256, 84),  // Q2_K
+        11 => (256, 110), // Q3_K
+        12 => (256, 144), // Q4_K
+        13 => (256, 176), // Q5_K
+        14 => (256, 210), // Q6_K
+        15 => (256, 292), // Q8_K
+        16 => (256, 66),  // IQ2_XXS
+        17 => (256, 74),  // IQ2_XS
+        18 => (256, 98),  // IQ3_XXS
+        19 => (256, 50),  // IQ1_S
+        20 => (32, 18),   // IQ4_NL
+        21 => (256, 110), // IQ3_S
+        22 => (256, 82),  // IQ2_S
+        23 => (256, 136), // IQ4_XS
+        29 => (256, 56),  // IQ1_M
+        34 => (256, 54),  // TQ1_0
+        35 => (256, 66),  // TQ2_0
+        39 => (32, 17),   // MXFP4
+        _ => return None,
+    })
+}
+
+/// What each layer's feed-forward weights (`blk.<n>.ffn_*`) take, in bytes, in the order of the layers, from the file's
+/// table of tensors (DECISIONS K41): what a dense model run with the first layers' of them in the computer's memory
+/// leaves on the card. Read past the tokenizer's lists to the table: a few megabytes, once for each file. `None` when the
+/// file cannot be read so far, has no such weights, or holds a kind of weight not known here. A model split into several
+/// files has the layers of its first.
+pub fn ffn_layers(path: &Path) -> Option<Vec<u64>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut r = BufReader::new(file).take(4 * AT_MOST);
+    if &take::<4>(&mut r)? != b"GGUF" {
+        return None;
+    }
+    let version = u32_of(&mut r)?;
+    if !(2..=3).contains(&version) {
+        return None;
+    }
+    let (tensors, keys) = (u64_of(&mut r)?, u64_of(&mut r)?);
+    for _ in 0..keys.min(100_000) {
+        text(&mut r)?;
+        let kind = u32_of(&mut r)?;
+        value(&mut r, kind)?;
+    }
+    let mut layers: Vec<u64> = Vec::new();
+    for _ in 0..tensors.min(1_000_000) {
+        let name = text(&mut r)?;
+        let dims = u32_of(&mut r)?;
+        if dims > 8 {
+            return None;
+        }
+        let mut weights: u64 = 1;
+        for _ in 0..dims {
+            weights = weights.checked_mul(u64_of(&mut r)?)?;
+        }
+        let kind = u32_of(&mut r)?;
+        u64_of(&mut r)?;
+        let Some((layer, part)) = name.strip_prefix("blk.").and_then(|rest| rest.split_once('.')) else { continue };
+        let Ok(layer) = layer.parse::<usize>() else { continue };
+        if !part.starts_with("ffn_") || layer >= 10_000 {
+            continue;
+        }
+        let (each, bytes) = block(kind)?;
+        if layers.len() <= layer {
+            layers.resize(layer + 1, 0);
+        }
+        layers[layer] += weights / each * bytes;
+    }
+    layers.iter().any(|b| *b > 0).then_some(layers)
+}
+
+/// Writes a small GGUF file with a tokenizer list and these tensors (name, dimensions, type), without their weights.
+/// For tests.
+#[cfg(test)]
+pub(crate) fn write_tensors_for_test(path: &Path, tensors: &[(&str, &[u64], u32)]) {
+    let mut b: Vec<u8> = b"GGUF".to_vec();
+    b.extend(3u32.to_le_bytes());
+    b.extend((tensors.len() as u64).to_le_bytes());
+    b.extend(1u64.to_le_bytes());
+    let name = |b: &mut Vec<u8>, k: &str| {
+        b.extend((k.len() as u64).to_le_bytes());
+        b.extend(k.as_bytes());
+    };
+    name(&mut b, "tokenizer.ggml.tokens");
+    b.extend(9u32.to_le_bytes());
+    b.extend(8u32.to_le_bytes());
+    b.extend(2u64.to_le_bytes());
+    for t in ["a", "b"] {
+        name(&mut b, t);
+    }
+    for (n, dims, kind) in tensors {
+        name(&mut b, n);
+        b.extend((dims.len() as u32).to_le_bytes());
+        for d in *dims {
+            b.extend(d.to_le_bytes());
+        }
+        b.extend(kind.to_le_bytes());
+        b.extend(0u64.to_le_bytes());
+    }
+    std::fs::write(path, b).unwrap();
+}
+
 /// Writes a small GGUF file with these string and float keys, and a tokenizer list after them. For tests.
 #[cfg(test)]
 pub(crate) fn write_for_test(path: &Path, texts: &[(&str, &str)], floats: &[(&str, f32)]) {
@@ -215,6 +328,36 @@ mod tests {
         assert_eq!(read(&dir.join("not.gguf")), None);
         write_for_test(&path, &[("general.architecture", "qwen4exp")], &[("qwen4exp.expert_count", 256.0), ("qwen4exp.expert_used_count", 8.0)]);
         assert_eq!(read(&path).unwrap().experts, Some(256));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn each_layers_feed_forward_weights_are_summed_from_the_table_of_tensors() {
+        let dir = std::env::temp_dir().join(format!("demido-gguf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dense.gguf");
+        // Q4_K is 144 bytes for 256 weights, Q6_K 210, F32 4 a weight; the attention and the table are not counted.
+        write_tensors_for_test(
+            &path,
+            &[
+                ("token_embd.weight", &[5120, 1000], 12),
+                ("blk.0.attn_q.weight", &[5120, 8192], 12),
+                ("blk.0.ffn_gate.weight", &[5120, 2560], 12),
+                ("blk.0.ffn_up.weight", &[5120, 2560], 12),
+                ("blk.0.ffn_down.weight", &[2560, 5120], 14),
+                ("blk.0.ffn_norm.weight", &[5120], 0),
+                ("blk.1.ffn_gate.weight", &[5120, 2560], 12),
+                ("blk.1.ffn_up.weight", &[5120, 2560], 12),
+                ("blk.1.ffn_down.weight", &[2560, 5120], 12),
+            ],
+        );
+        let q4k = 5120 * 2560 / 256 * 144;
+        assert_eq!(ffn_layers(&path), Some(vec![2 * q4k + 5120 * 2560 / 256 * 210 + 5120 * 4, 3 * q4k]));
+        // A kind of weight not known here: no sizes rather than wrong ones.
+        write_tensors_for_test(&path, &[("blk.0.ffn_up.weight", &[256], 99)]);
+        assert_eq!(ffn_layers(&path), None);
+        write_tensors_for_test(&path, &[("blk.0.attn_q.weight", &[256], 12)]);
+        assert_eq!(ffn_layers(&path), None, "no feed-forward weights");
         std::fs::remove_dir_all(dir).ok();
     }
 }
