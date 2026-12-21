@@ -35,13 +35,18 @@ const KINDS = [
   { match: (n) => n.endsWith('.app.tar.gz'), ext: 'app.tar.gz', updater: 'app', usual: true },
   { match: (n) => n.endsWith('.dmg'), ext: 'dmg', updater: null },
 ]
+/** What Tauri names what it makes after: the app's product name. Its bundle folder holds the tools it used too
+    (`linuxdeploy-x86_64.AppImage` and `linuxdeploy-plugin-appimage.AppImage` beside the app's AppImage), which once
+    took the app's place in a rehearsal: only files named after the app are installers. */
+const PRODUCT = JSON.parse(readFileSync(new URL('../apps/desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8')).productName
 /** The updater's `<os>-<arch>` for each of the release's platforms. */
 const TARGETS = { 'linux-x64': 'linux-x86_64', 'linux-arm64': 'linux-aarch64', 'windows-x64': 'windows-x86_64', 'windows-arm64': 'windows-aarch64', 'macos-arm64': 'darwin-aarch64', 'macos-x64': 'darwin-x86_64' }
 
 function files(dir) {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name)
-    return statSync(path).isDirectory() && !name.endsWith('.app') ? files(path) : [path]
+    // An app or an AppDir is what an installer is made of, not one.
+    return statSync(path).isDirectory() && !name.endsWith('.app') && !name.endsWith('.AppDir') ? files(path) : [path]
   })
 }
 
@@ -52,10 +57,14 @@ if (action === 'collect') {
   mkdirSync(out, { recursive: true })
   const updater = {}
   let made = 0
+  const taken = new Map()
   for (const path of files(bundle)) {
     const kind = KINDS.find((k) => k.match(basename(path)))
-    if (!kind) continue
+    if (!kind || !basename(path).startsWith(PRODUCT)) continue
     const name = `demido-studio-desktop-${version}-${platform}.${kind.ext}`
+    // Two for one name: one would replace the other, unnoticed.
+    if (taken.has(name)) stop(`both ${taken.get(name)} and ${path} would be ${name}`)
+    taken.set(name, path)
     copyFileSync(path, join(out, name))
     made++
     console.log(`${basename(path)} -> ${name}`)
