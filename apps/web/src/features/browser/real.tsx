@@ -68,7 +68,7 @@ export function Program({ onBack }: { onBack?: () => void }) {
       {onBack && <div><Button size="sm" variant="ghost" onClick={onBack}>Back to the tabs</Button></div>}
       {error && <Signal level="caution">The core did not say. {error}</Signal>}
       {!status && !error && <p className="app-empty"><Glyph name="task-running" busy /> Reading the browser…</p>}
-      {status && !status.offered && <Signal level="note">Demido's browser is built for Linux and macOS. On this system it is not offered yet.</Signal>}
+      {status && !status.offered && <Signal level="note">Demido's browser is Chrome for Testing's, which Google builds for Linux, macOS and 64-bit Windows on Intel or AMD. It is not offered on this system.</Signal>}
       {status && status.offered && (
         <Section title="Demido's browser" hint="Its own copy of Chrome for Testing's headless shell, made by Google, downloaded from Google's storage and used under Google's terms. Nothing is installed on your system, and none of your own browsers is touched.">
           <article className="d-card">
