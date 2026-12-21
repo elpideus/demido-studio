@@ -6262,3 +6262,4 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 }
 .start .d-tasks { margin: 0; }
 .start__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-8); }
+.start__looking { margin: 0; color: var(--d-color-text-tertiary); }

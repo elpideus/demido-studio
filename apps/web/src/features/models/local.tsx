@@ -5,6 +5,7 @@ import { deleteLocal, loadLocal, readFolders, setFolders, type ModelFolders, rea
 import { toast } from '@/data/store'
 import { declineSight, lendSight, readSeers, readSight, takeSightAway, trySight, useSight, type Seers, type SightState } from '@/data/sight'
 import { useDownloads } from '@/data/hub'
+import { open } from '@/desktop/store'
 import { Button, Dialog, Facts, Glyph, Page, Segmented, Select, Signal, ContextMenu, Icon, Empty, Skeleton, Tip } from '@/ui'
 
 const MB = 1024 * 1024
@@ -440,8 +441,8 @@ export function LocalDetail({ id }: { id: string | null }) {
   const idleRule = e.idle_unload_min === null ? 'stays loaded' : `unloaded after ${e.idle_unload_min} min`
   return (
     <Page narrow title={m ? m.id : 'On this computer'} lead="Loading puts it on the graphics card; unloading frees the memory." about="A model in Demido's folder on this computer. Unloading ends its process.">
-      {!e.runtime && <Signal level="caution">No model runtime is installed, so nothing can be loaded. Install one on the Setup screen.</Signal>}
-      {!m && list.models.length === 0 && <Empty icon={Box} title="The models folder is empty" text={<>Put a GGUF file in <span className="d-mono">{list.folder}</span> and it appears here.</>} />}
+      {!e.runtime && <Signal level="caution" actions={<Button size="sm" onClick={() => open('/setup')}>Setup</Button>}>No model runtime is installed, so nothing can be loaded. Setup installs the one that suits this computer.</Signal>}
+      {!m && list.models.length === 0 && <Empty icon={Box} title="No model on this computer yet" text={<>Pick one in Discover, or put a GGUF file in <span className="d-mono">{list.folder}</span> and it appears here.</>} action={<Button onClick={() => open('/setup')}>Get one chosen for this computer</Button>} />}
       {m && (() => {
         const s = stateOf(m, waiting[m.id])
         const left = unloadsIn(m, readAt, now)

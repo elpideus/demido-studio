@@ -1183,9 +1183,18 @@ function Chat() {
 function NoSession() {
   const list = useReal((s) => s.list)
   const navigate = useNavigate()
-  const { plan, again } = useSetupPlan()
+  const { plan, error, again } = useSetupPlan()
   const elsewhere = chosenModels(useProviders((s) => s.providers)).length > 0
   if (list?.length) return <Navigate to={`/sessions/${list[0].id}`} replace />
+  // Until the plan is read (it asks Hugging Face for the first model's sizes), a quiet line, not "No session yet"
+  // for a second before Getting started. If it cannot be read, the usual empty screen.
+  if (!plan && !error && !elsewhere) {
+    return (
+      <section className="chat" aria-label="Getting started">
+        <div className="chat__thread"><div className="chat__col"><div className="start"><p className="start__looking">Looking at this computer…</p></div></div></div>
+      </section>
+    )
+  }
   // A first run: nothing can answer yet, so what is missing comes first (F31). A model elsewhere answers too.
   if (plan && !plan.ready && !elsewhere) {
     return (
