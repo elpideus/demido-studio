@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged by Tauri into the macOS app's own Info.plist (DECISIONS F33). macOS asks the person before the window may use
+     the microphone or the camera, in these words; without them it refuses, or ends the app. -->
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Demido Studio listens only while you use voice mode, dictation or a call, to hear what you say.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Demido Studio uses the camera only during a video call you start or answer.</string>
+</dict>
+</plist>
