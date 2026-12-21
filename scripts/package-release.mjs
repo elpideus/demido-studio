@@ -101,8 +101,11 @@ Then, in a second terminal in the same folder:
 
     ${start} open
 
-Your browser opens the web UI, signed in. The Setup screen shows this computer
-as the core reads it.
+Your browser opens the web UI, signed in, on Getting started: it installs the
+program that runs models and a first model chosen for this computer, then you
+ask it something. Or, in the terminal:
+
+    ${start} setup       does the same, and says how to ask.
 
     ${start} --help      lists every command.
     ${start} system      shows what this computer has.
