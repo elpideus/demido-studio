@@ -1023,19 +1023,13 @@ async fn run(cli: Cli) -> Result<()> {
                         "The analytical engine weaves algebraic patterns, as the loom weaves flowers.",
                     ),
                 },
+                // From a list, whose answers go to the list (`Reply-To`, DECISIONS Y17), not to its sender.
                 Held {
                     uid: 2,
-                    seen: false,
-                    flagged: false,
-                    deleted: false,
-                    labels: Vec::new(),
-                    raw: stand_in::message(
-                        "Heron Watch <news@herons.example>",
-                        "me@example.org",
-                        "Count on Saturday",
-                        "Tue, 24 Nov 2026 07:30:00 +0000",
-                        "The heron count is on Saturday at six, from the north shore.\nBring a warm coat.",
-                    ),
+                    raw: "From: Heron Watch <news@herons.example>\r\nReply-To: Heron Count <count@herons.example>\r\nTo: me@example.org\r\nSubject: Count on Saturday\r\nDate: Tue, 24 Nov 2026 07:30:00 +0000\r\nMessage-ID: <count-1@herons.example>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe heron count is on Saturday at six, from the north shore.\r\nBring a warm coat.\r\n"
+                        .as_bytes()
+                        .to_vec(),
+                    ..Held::default()
                 },
                 // A reply in a thread, with a file: for replying in the thread, and saving and forwarding a file.
                 Held {

@@ -1272,6 +1272,11 @@ fn capitalised(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
+/// The first of a list of people that is not an email address, as sending reads them; `None` when all are.
+pub fn not_an_address(people: &str) -> Option<String> {
+    people.split([',', ';']).map(str::trim).filter(|p| !p.is_empty()).find(|p| p.parse::<lettre::message::Mailbox>().is_err()).map(str::to_string)
+}
+
 /// The type a file of this name is sent as, by its ending: what mail programs show it as.
 pub fn type_by_name(name: &str) -> &'static str {
     match name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref() {

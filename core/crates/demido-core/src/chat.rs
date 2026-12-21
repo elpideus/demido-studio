@@ -136,7 +136,7 @@ pub struct Chat {
     /// The trials of models running now (L30), each with how to stop it.
     trials: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// The mail each session's model was last shown, as numbered for `read_mail` (Y16): account, mailbox, UID.
-    mail_listed: Mutex<HashMap<String, Vec<mail::Where>>>,
+    mail_listed: Mutex<HashMap<String, Vec<crate::email::Summary>>>,
     /// How many turns were begun: a trial Demido started by itself gives way when this moves.
     turns_started: std::sync::atomic::AtomicU64,
     /// The sessions being named now (S13), each with how to stop it: it gives way to whatever is said.

@@ -329,9 +329,9 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
             mail_files(args)
         ),
         "save_mail_file" => format!(
-            "Save {} of message number {} of what was listed of your mail into this session's folder, under from-mail/",
-            if text("file").trim().is_empty() { "its first file".to_string() } else { format!("the file \"{}\"", short(text("file"))) },
-            args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')
+            "Save {} of {} into this session's folder, under from-mail/",
+            if text("file").trim().is_empty() { "the first file".to_string() } else { format!("the file \"{}\"", short(text("file"))) },
+            if text("subject").is_empty() { format!("the email \"{}\"", short(text("message"))) } else { format!("the email \"{}\" from {}", short(text("subject")), text("sender")) }
         ),
         "press" => format!("Press number {} on the page in Demido's browser", args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),
         "type_text" => format!("Type \"{}\" into number {} on the page in Demido's browser", text("text"), args.get("number").map(|n| n.to_string()).unwrap_or_default().trim_matches('"')),

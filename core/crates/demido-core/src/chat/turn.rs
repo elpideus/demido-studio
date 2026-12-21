@@ -674,6 +674,11 @@ impl Chat {
                 }
                 Ok(Asked::Tool { tool, args }) => {
                     let (tool, mut args) = self.search_as_meant(session, steps, tool, args)?;
+                    // What already failed, asked for again as it was, is going round (research note 70: a model asked
+                    // for one email by the same wrong words three times). Its text, written later, is not yet in it.
+                    if steps.iter().any(|s| s.tool == tool && s.state == "failed" && s.args.as_object() == Some(&args)) {
+                        break;
+                    }
                     // Demido's own reading of a message a model would send (Y17), before its text is written and
                     // before anything is asked: whom an answer goes to and what it is about, and the files that go
                     // with it, so the person who is asked sees them. A model's own "to" for an answer is not taken.
@@ -685,13 +690,36 @@ impl Chat {
                                 args.insert("files".into(), json!(files));
                             }
                         });
+                        // Whom a message goes to is checked before its text is written or anyone is asked (research note
+                        // 70: two models wrote to "heron count", and the person was asked first). A name that is not an
+                        // address is answered with what the model may have meant: the address of someone who wrote by
+                        // that name, or an answer to their email.
+                        if read.is_ok() && tool == tools::SEND_MAIL {
+                            let to = args.get("to").and_then(Value::as_str).unwrap_or_default().to_string();
+                            if let Some(wrong) = crate::email::not_an_address(&to) {
+                                let meant = match self.mail_account_named(None) {
+                                    Ok((mail, first, _)) => self.mail_meant(&session.id, &mail, &first, &wrong).await.ok(),
+                                    Err(_) => None,
+                                };
+                                read = Err(match meant {
+                                    Some((_, m)) => {
+                                        let address = crate::email::addresses(&m.summary.from).into_iter().next().unwrap_or_default();
+                                        format!(
+                                            "\"{wrong}\" is not an email address. {} wrote to the person (\"{}\"): to write to them, send to {address}; to answer that email, use reply_mail with message: \"{wrong}\"",
+                                            m.summary.from, m.summary.subject
+                                        )
+                                    }
+                                    None => format!("\"{wrong}\" is not an email address: write the whole address (name@example.org), or find it with search_mail"),
+                                });
+                            }
+                        }
                         if read.is_ok() && tool == tools::REPLY_MAIL {
-                            let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let said = args.get("message").and_then(Value::as_str).unwrap_or_default().to_string();
                             let everyone = args
                                 .get("everyone")
                                 .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_bool().map(|b| b.to_string())))
                                 .is_some_and(|e| matches!(e.trim().to_lowercase().as_str(), "yes" | "true" | "all" | "everyone"));
-                            read = self.reply_reading(&session.id, number, everyone).await.map(|(account, opened, to, cc)| {
+                            read = self.reply_reading(&session.id, &said, everyone).await.map(|(account, opened, to, cc)| {
                                 args.insert("to".into(), json!(to.join(", ")));
                                 if cc.is_empty() {
                                     args.remove("cc");
@@ -707,6 +735,45 @@ impl Chat {
                             steps.push(Step { tool, args: Value::Object(args), result: problem, state: "failed".into(), ..Step::default() });
                             changed(steps);
                             continue;
+                        }
+                        // The same message again in one request is going round (research note 70: two real models sent
+                        // theirs twice, the second time with what the first send said): it is not sent again.
+                        let said = |a: &serde_json::Map<String, Value>, k: &str| a.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
+                        let again = steps.iter().any(|s| {
+                            (s.tool == tools::SEND_MAIL || s.tool == tools::REPLY_MAIL)
+                                && s.state == "done"
+                                && s.args.as_object().is_some_and(|before| said(before, "to") == said(&args, "to") && said(before, "subject") == said(&args, "subject"))
+                        });
+                        if again {
+                            let to = said(&args, "to");
+                            steps.push(Step {
+                                tool,
+                                args: Value::Object(args),
+                                result: format!("this message already went to {to} in this request: it is not sent twice"),
+                                state: "refused".into(),
+                                ..Step::default()
+                            });
+                            changed(steps);
+                            break;
+                        }
+                    }
+                    // Which email a file is saved from, as Demido found it, so the person who is asked sees it (Y17).
+                    if tool == tools::SAVE_MAIL_FILE {
+                        let said = args.get("message").and_then(Value::as_str).unwrap_or_default().to_string();
+                        let found = match self.mail_account_named(None) {
+                            Err(why) => Err(why),
+                            Ok((mail, first, _)) => self.mail_meant(&session.id, &mail, &first, &said).await,
+                        };
+                        match found {
+                            Ok((_, opened)) => {
+                                args.insert("subject".into(), json!(opened.summary.subject));
+                                args.insert("sender".into(), json!(opened.summary.from));
+                            }
+                            Err(problem) => {
+                                steps.push(Step { tool, args: Value::Object(args), result: problem, state: "failed".into(), ..Step::default() });
+                                changed(steps);
+                                continue;
+                            }
                         }
                     }
                     // A file's text the decision left out, or was cut off in, is written now, as ordinary text,
@@ -753,6 +820,28 @@ impl Chat {
                                 break;
                             }
                         }
+                    }
+                    // A message whose text speaks of a file, with none going with it, as mail programs ask (research
+                    // note 70: no real model named one). Told once, where the session has a folder files can come from;
+                    // sent as it is when the model sends it again.
+                    if (tool == tools::SEND_MAIL || tool == tools::REPLY_MAIL)
+                        && session.folder.is_some()
+                        && !args.contains_key("files")
+                        && speaks_of_a_file(args.get("text").and_then(Value::as_str).unwrap_or_default())
+                        && !steps.iter().any(|s| s.result.starts_with(FORGOT_A_FILE))
+                    {
+                        steps.push(Step {
+                            tool,
+                            args: Value::Object(args),
+                            result: format!(
+                                "{FORGOT_A_FILE} Name it in files, by its path in this session's folder. {} If no file is meant, send it again as it is.",
+                                session.folder.as_deref().map(|f| crate::tools::files::glance(std::path::Path::new(f))).unwrap_or_default()
+                            ),
+                            state: "failed".into(),
+                            ..Step::default()
+                        });
+                        changed(steps);
+                        continue;
                     }
                     // A schedule's time is read from the person's words by code (J11), before anything is asked: the
                     // person is shown Demido's reading of it, and words it cannot read go back to the model.
@@ -914,8 +1003,9 @@ impl Chat {
                         changed(steps);
                         break;
                     }
-                    // Asking for the same thing again means the model is going round. It has what the tool gives.
-                    if steps.iter().any(|s| s.tool == tool && s.args == args) {
+                    // Asking for the same thing again means the model is going round. It has what the tool gives. But for
+                    // a message sent again as it is after it was told of a file (research note 70), as it was told it may.
+                    if steps.iter().any(|s| s.tool == tool && s.args == args && !s.result.starts_with(FORGOT_A_FILE)) {
                         break;
                     }
                     // Whether this needs the person's yes is decided from the tool's reach and the session's
@@ -1399,8 +1489,8 @@ impl Chat {
                                 } else if tool == tools::REPLY_MAIL {
                                     // An answer in its thread (Y12, Y17): to whom Demido read before it was asked, the
                                     // model's text above the message it answers, quoted as mail programs quote it.
-                                    let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
-                                    match self.mail_numbered(&session.id, &mail, &account, number).await {
+                                    let said = named("message").unwrap_or_default();
+                                    match self.mail_meant(&session.id, &mail, &account, &said).await {
                                         Err(why) => Err(why),
                                         Ok((from, opened)) => match super::Chat::mail_files_read(session.folder.as_deref(), args.get("files")) {
                                             Err(why) => Err(why),
@@ -1429,8 +1519,8 @@ impl Chat {
                                 } else if tool == tools::SAVE_MAIL_FILE {
                                     // A message's file, into the session's folder (Y17): kept like a file written, never
                                     // over one that is there.
-                                    let number = args.get("number").and_then(Value::as_u64).unwrap_or(0) as usize;
-                                    match (session.folder.as_deref(), self.mail_numbered(&session.id, &mail, &account, number).await) {
+                                    let said = named("message").unwrap_or_default();
+                                    match (session.folder.as_deref(), self.mail_meant(&session.id, &mail, &account, &said).await) {
                                         (None, _) => Err("this session has no folder to save it in".to_string()),
                                         (_, Err(why)) => Err(why),
                                         (Some(dir), Ok((at, opened))) => {
@@ -1438,7 +1528,7 @@ impl Chat {
                                             let wanted = wanted.trim().trim_matches(['"', '\'']);
                                             let low = wanted.to_lowercase();
                                             let which = if opened.files.is_empty() {
-                                                Err(format!("message {number} came with no files"))
+                                                Err(format!("\"{}\" came with no files", opened.summary.subject))
                                             } else if wanted.is_empty() {
                                                 Ok(0)
                                             } else if let Some(n) = wanted.parse::<usize>().ok().filter(|n| (1..=opened.files.len()).contains(n)) {
@@ -1449,7 +1539,7 @@ impl Chat {
                                                     .iter()
                                                     .position(|f| f.to_lowercase() == low)
                                                     .or_else(|| opened.files.iter().position(|f| f.to_lowercase().contains(&low)))
-                                                    .ok_or_else(|| format!("message {number} has no file \"{wanted}\". Its files: {}", opened.files.join(", ")))
+                                                    .ok_or_else(|| format!("\"{}\" has no file \"{wanted}\". Its files: {}", opened.summary.subject, opened.files.join(", ")))
                                             };
                                             match which {
                                                 Err(why) => Err(why),
@@ -1993,4 +2083,12 @@ impl Chat {
         self.events.append("tool.used", Some(&session.id), json!({ "tool": tools::PLAN, "args": { "steps": titles }, "state": if stopped { "stopped" } else { &steps.last().expect("there").state }, "took_ms": steps.last().expect("there").took_ms }))?;
         walked
     }
+}
+
+/// What a model is told when a message's text speaks of a file and none goes with it (research note 70).
+const FORGOT_A_FILE: &str = "Your text speaks of a file, but none goes with it.";
+
+/// Whether a message's text speaks of a file going with it: attached, enclosed, the file.
+fn speaks_of_a_file(text: &str) -> bool {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with("attach") || w.starts_with("enclos") || w == "file" || w == "files")
 }

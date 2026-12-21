@@ -17,6 +17,33 @@ use crate::{Error, Result};
 /// Where a message is: its account, its mailbox and its UID.
 pub(crate) type Where = (String, String, u32);
 
+/// The files of a name under a folder, a few folders deep, links not followed.
+fn named_under(dir: &std::path::Path, name: &str, depth: usize, found: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_file() && entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+            found.push(entry.path().strip_prefix(dir).map(|p| p.to_path_buf()).unwrap_or_default());
+        } else if kind.is_dir() && depth < 3 {
+            let before = found.len();
+            named_under(&entry.path(), name, depth + 1, found);
+            for f in &mut found[before..] {
+                *f = std::path::Path::new(&entry.file_name()).join(&*f);
+            }
+        }
+    }
+}
+
+/// The words a model named a message by, without those that name no message in particular ("the email about").
+fn words_of(said: &str) -> Vec<String> {
+    const NOTHING: [&str; 16] = ["the", "a", "an", "email", "e-mail", "mail", "message", "about", "from", "to", "of", "on", "re", "re:", "her", "his"];
+    said.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '@' && c != '.' && c != '-')
+        .map(|w| w.trim_matches(['.', '-']).to_string())
+        .filter(|w| !w.is_empty() && !NOTHING.contains(&w.as_str()))
+        .collect()
+}
+
 /// What help with a message is asked for (Y16).
 #[derive(Clone, Debug, Deserialize, utoipa::ToSchema)]
 pub struct MailHelp {
@@ -95,15 +122,51 @@ impl Chat {
 
     /// What a session's model was shown of the mail, in the order it was numbered.
     pub(crate) fn remember_mail(&self, session: &str, list: &[Summary]) {
-        let numbered = list.iter().map(|s| (s.account.clone(), s.folder.clone(), s.uid)).collect();
-        self.mail_listed.lock().unwrap_or_else(|e| e.into_inner()).insert(session.to_string(), numbered);
+        self.mail_listed.lock().unwrap_or_else(|e| e.into_inner()).insert(session.to_string(), list.to_vec());
     }
 
     /// The message a session's model means by its number in what it was last shown.
     pub(crate) fn listed_mail(&self, session: &str, number: usize) -> std::result::Result<Where, String> {
         let listed = self.mail_listed.lock().unwrap_or_else(|e| e.into_inner());
         let list = listed.get(session).ok_or("list or search the mail first: list_mail or search_mail")?;
-        list.get(number.wrapping_sub(1)).cloned().ok_or_else(|| format!("there is no message number {number}: what you were shown numbers 1 to {}", list.len()))
+        list.get(number.wrapping_sub(1))
+            .map(|s| (s.account.clone(), s.folder.clone(), s.uid))
+            .ok_or_else(|| format!("there is no message number {number}: what you were shown numbers 1 to {}", list.len()))
+    }
+
+    /// The message a model means (Y17): by its number in what it was shown, or by words of its subject or sender
+    /// ("heron count", "Ada"), as small models name one without listing first (research note 70). Words are looked
+    /// for in what it was shown, then in the first account's inbox; every word must be there, and the newest such
+    /// message is the one. The account it is in comes with it.
+    pub(crate) async fn mail_meant(&self, session: &str, mail: &Mail, first: &Account, said: &str) -> std::result::Result<(Account, Opened), String> {
+        let said = said.trim().trim_start_matches('#').trim();
+        if let Ok(number) = said.parse::<usize>() {
+            return self.mail_numbered(session, mail, first, number).await;
+        }
+        let words = words_of(said);
+        if words.is_empty() {
+            return Err("say which message: its number in what list_mail or search_mail showed, or words of its subject or sender".into());
+        }
+        let holds = |s: &Summary| {
+            let all = format!("{} {}", s.subject, s.from).to_lowercase();
+            words.iter().all(|w| all.contains(w.as_str()))
+        };
+        let shown: Vec<Summary> = self.mail_listed.lock().unwrap_or_else(|e| e.into_inner()).get(session).cloned().unwrap_or_default();
+        let newest = |list: &[Summary]| list.iter().filter(|s| holds(s)).max_by_key(|s| (s.date.unwrap_or(0), s.uid)).cloned();
+        let found = match newest(&shown) {
+            Some(s) => Some(s),
+            None => {
+                let inbox = match mail.kept(&first.id, "INBOX") {
+                    Ok(list) if !list.is_empty() => Ok(list),
+                    _ => mail.refresh(&first.id, "INBOX").await,
+                };
+                inbox.ok().and_then(|list| newest(&list))
+            }
+        };
+        let s = found.ok_or_else(|| format!("no message you were shown, nor in the inbox, has \"{said}\" in its subject or sender: look with search_mail first"))?;
+        let account = mail.account(&s.account).map_err(|e| e.to_string())?;
+        let opened = mail.open_message(&s.account, &s.folder, s.uid).await.map_err(|e| e.to_string())?;
+        Ok((account, opened))
     }
 
     /// What a session's model was shown of the mail, or else the first account's inbox, as it is kept (Y4): a model
@@ -160,12 +223,12 @@ impl Chat {
 
     /// Demido's own reading of an answer a model would send (Y17), before its text is written and before the person
     /// is asked: the message it answers, and whom it goes to. A model's own "to" for an answer is never taken.
-    pub(crate) async fn reply_reading(&self, session: &str, number: usize, everyone: bool) -> std::result::Result<(Account, Opened, Vec<String>, Vec<String>), String> {
+    pub(crate) async fn reply_reading(&self, session: &str, said: &str, everyone: bool) -> std::result::Result<(Account, Opened, Vec<String>, Vec<String>), String> {
         let (mail, first, _) = self.mail_account_named(None)?;
-        let (account, opened) = self.mail_numbered(session, &mail, &first, number).await?;
+        let (account, opened) = self.mail_meant(session, &mail, &first, said).await?;
         let (to, cc) = crate::email::answer_to(&opened, &account.address, everyone);
         if to.is_empty() {
-            return Err(format!("message {number} says no one an answer could go to"));
+            return Err(format!("\"{}\" says no one an answer could go to", opened.summary.subject));
         }
         Ok((account, opened, to, cc))
     }
@@ -183,12 +246,32 @@ impl Chat {
         if names.is_empty() {
             return Ok(Vec::new());
         }
+        // Without a folder there is nothing to send from: words that name no file are let go first, as below.
+        let names: Vec<String> = if folder.is_none() { names.into_iter().filter(|n| n.contains(['.', '/', '\\'])).collect() } else { names };
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
         let folder = folder.ok_or("this session has no folder to send files from")?;
         let mut total = 0u64;
         let mut shown = Vec::new();
         for name in names {
-            let path = crate::tools::files::inside(std::path::Path::new(folder), &name)?;
-            let meta = std::fs::metadata(&path).map_err(|_| format!("there is no file \"{name}\" in this session's folder"))?;
+            let mut path = crate::tools::files::inside(std::path::Path::new(folder), &name)?;
+            // A word with no ending and no folder that is no file there names none: a model copied the message's
+            // words into it (research note 70: Qwen3 1.7B, "heron", each time it answered). The request shows what
+            // goes.
+            if !path.exists() && !name.contains(['.', '/', '\\']) {
+                continue;
+            }
+            // A file named without its folder ("notes.txt" for from-mail/notes.txt), as models name one (research note
+            // 70): taken when the folder holds just one file of that name.
+            if !path.exists() && !name.contains(['/', '\\']) {
+                let mut found = Vec::new();
+                named_under(std::path::Path::new(folder), &name, 0, &mut found);
+                if let [only] = found.as_slice() {
+                    path = crate::tools::files::inside(std::path::Path::new(folder), &only.to_string_lossy())?;
+                }
+            }
+            let meta = std::fs::metadata(&path).map_err(|_| format!("there is no file \"{name}\" in this session's folder. {}", crate::tools::files::glance(std::path::Path::new(folder))))?;
             if !meta.is_file() {
                 return Err(format!("\"{name}\" is a folder, not a file"));
             }

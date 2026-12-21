@@ -57,7 +57,7 @@ pub fn of(steps: &[Step], undone_change: impl Fn(&str) -> Option<bool>) -> Vec<M
             "add_to_file" => ("file", format!("Added to {}", arg("path")), None),
             "edit_file" => ("file", format!("Edited {}", arg("path")), None),
             tools::SAVE_CHAT_FILE => ("file", format!("Saved a file from the chat {}", arg("chat")), None),
-            tools::SAVE_MAIL_FILE => ("file", format!("Saved a file from the mail: {}", arg("saved")), None),
+            tools::SAVE_MAIL_FILE => ("file", format!("Saved a file from the email {}", arg("subject")), None),
             tools::RUN => ("folder", format!("Ran {}", arg("command")), None),
             tools::START_SERVER => ("folder", format!("Started the server {}", arg("command")), None),
             tools::WRITE_NOTE => ("note", format!("Wrote the note {}", arg("note")), None),

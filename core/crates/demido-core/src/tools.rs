@@ -307,14 +307,14 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: REPLY_MAIL,
-        does: "Answers one message in the person's name, by its number in what list_mail or search_mail showed, in its thread, from the account it came to: to its sender, or to everyone it went to (everyone: yes). Its text, which you write next, goes above theirs. Files from this session's folder go with it when you name them. It cannot be taken back.",
-        args: &[arg("number", Kind::Whole), later("text"), maybe("everyone", Kind::Text), maybe("files", Kind::List)],
+        does: "Replies to an email in the person's name, in its thread, from the account it came to: the email by its number in what list_mail or search_mail showed, or by words of its subject or sender (heron count, Ada). It goes to its sender, or to everyone it went to (everyone: yes). Your reply, which you write next, goes above their message. Files from this session's folder go with it when you name them. It cannot be taken back.",
+        args: &[arg("message", Kind::Text), later("text"), maybe("everyone", Kind::Text), maybe("files", Kind::List)],
         reach: Reach::Sends,
     },
     Tool {
         name: SAVE_MAIL_FILE,
-        does: "Saves a file that came with a message into this session's folder, under from-mail/, where the person can open it, and you can read it if it is text: by the message's number in what list_mail or search_mail showed, and the file's name (or its number among the message's files; the first when left out).",
-        args: &[arg("number", Kind::Whole), maybe("file", Kind::Text)],
+        does: "Saves a file attached to an email into this session's folder, under from-mail/, where the person can open it, and you can read it if it is text: the email by its number in what list_mail or search_mail showed, or by words of its subject or sender; the file by its name (the first when left out).",
+        args: &[arg("message", Kind::Text), maybe("file", Kind::Text)],
         reach: Reach::Changes,
     },
     Tool {
@@ -900,6 +900,8 @@ fn fitted(tool: &Tool, arg: &Arg, value: &Value) -> std::result::Result<Value, S
                 .filter(|l| !l.is_empty())
                 .collect::<Vec<_>>()
         )),
+        // One text where a list goes: a list of one (research note 70: models give a single file so).
+        (Kind::List, Value::String(s)) if !s.trim().is_empty() => Ok(json!([s.trim()])),
         (Kind::List, _) => Err(format!("\"{}\" of {} must be a list of texts", arg.name, tool.name)),
     }
 }
