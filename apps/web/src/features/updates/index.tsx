@@ -73,7 +73,8 @@ function RailVersion() {
   return (
     <Tip side={useContext(RailSide)} label={next ? `Version ${next} is offered` : `Demido Studio ${version}`}>
       <NavLink to="/updates" className="app-rail__version" aria-label={`Demido Studio ${version}${next ? `, version ${next} is offered` : ''}`}>
-        <span className="d-mono">{version}</span>
+        {/* A pre-release's name (0.1.0-rehearsal.9) is wider than the dock: the dock shows its version, the tip all of it. */}
+        <span className="d-mono">{version.split(/[-+]/)[0]}</span>
         {next && <span className="app-rail__dot" />}
       </NavLink>
     </Tip>

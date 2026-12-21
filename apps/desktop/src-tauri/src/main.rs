@@ -47,11 +47,15 @@ struct Shell {
     /// A newer version, once one is offered, and the tray's line for it.
     offered: Mutex<Option<tauri_plugin_updater::Update>>,
     update_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    /// `demido events --follow`, while it runs. Its input is a pipe held here: when the shell ends, however it ends,
+    /// the pipe closes and so does it. Else it would outlive the shell until the core's next news (it ends on writing
+    /// to a reader gone), one more each time the app was opened.
+    follower: Mutex<Option<std::process::Child>>,
 }
 
 impl Shell {
     fn new(core: PathBuf) -> Self {
-        Self { core, address: Mutex::default(), notices: Mutex::default(), next_notice: AtomicI32::new(1), offered: Mutex::default(), update_item: Mutex::default() }
+        Self { core, address: Mutex::default(), notices: Mutex::default(), next_notice: AtomicI32::new(1), offered: Mutex::default(), update_item: Mutex::default(), follower: Mutex::default() }
     }
 }
 
@@ -215,8 +219,10 @@ fn start_with_computer(app: &AppHandle, shell: &Shell) {
 /// The core's news, as `demido events --follow` prints it, for the notices. Listens again when it stops.
 fn follow_the_news(app: &AppHandle, shell: &Arc<Shell>) {
     loop {
-        if let Ok(mut child) = command(&shell.core).args(["events", "--follow"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
-            if let Some(out) = child.stdout.take() {
+        if let Ok(mut child) = command(&shell.core).args(["events", "--follow", "--until-input-closes"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            let out = child.stdout.take();
+            *shell.follower.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+            if let Some(out) = out {
                 for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                     if let Ok(event) = serde_json::from_str::<Value>(&line) {
                         if event["kind"] == "setting.changed" && event["subject"] == START_WITH_COMPUTER {
@@ -226,7 +232,9 @@ fn follow_the_news(app: &AppHandle, shell: &Arc<Shell>) {
                     }
                 }
             }
-            let _ = child.wait();
+            if let Some(mut child) = shell.follower.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = child.wait();
+            }
         }
         std::thread::sleep(LISTEN_AGAIN_AFTER);
     }
@@ -479,8 +487,17 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("the desktop shell could not start");
+        .build(tauri::generate_context!())
+        .expect("the desktop shell could not start")
+        .run(move |_, event| {
+            // The core goes on (F5); what listened to it for the shell does not.
+            if let tauri::RunEvent::Exit = event
+                && let Some(mut follower) = shell.follower.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
+                let _ = follower.kill();
+                let _ = follower.wait();
+            }
+        });
 }
 
 #[cfg(test)]

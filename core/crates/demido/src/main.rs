@@ -294,6 +294,10 @@ enum Command {
         /// a running server. What the desktop shell reads its notices from.
         #[arg(long)]
         follow: bool,
+        /// With --follow: also stop when what is given on its input closes. The desktop shell holds that open, so
+        /// the follower ends with the shell, however the shell ends.
+        #[arg(long, requires = "follow", hide = true)]
+        until_input_closes: bool,
     },
     /// Draw a chart written in Mermaid: in the terminal, or as a picture (SVG). Needs no server.
     Chart {
@@ -1112,8 +1116,14 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Sessions { tag, group, command } => sessions(&paths, tag.as_deref(), group.as_deref(), command)?,
         Command::Agents { command } => agents(&paths, command.unwrap_or(AgentsCommand::List { json: false })).await?,
         Command::Schedules { command } => schedules(&paths, command)?,
-        Command::Events { follow: true, .. } => {
+        Command::Events { follow: true, until_input_closes, .. } => {
             let server = Server::find(&paths).ok_or_else(|| anyhow!("No Demido server is running. Start one first: demido serve"))?;
+            if until_input_closes {
+                std::thread::spawn(|| {
+                    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                    std::process::exit(0);
+                });
+            }
             let mut out = std::io::stdout().lock();
             for (kind, event) in server.listen()? {
                 let mut line = event;

@@ -45,7 +45,8 @@ const KEY_EVERY = FPS * 2
 const BITRATE = 600_000
 
 let able: Promise<{ show: boolean; send: boolean }> | null = null
-/** Whether this browser can carry WhatsApp's video: decode H.264 to show the other side, encode it to send the camera. */
+/** Whether this browser can carry WhatsApp's video: decode H.264 to show the other side, encode it to send the camera.
+    Asked only for a call: never as a window opens (CallLayer says why). */
 export function videoAble() {
   able ??= (async () => {
     const show = typeof VideoDecoder !== 'undefined' && !!(await VideoDecoder.isConfigSupported({ codec: CODEC, optimizeForLatency: true }).catch(() => null))?.supported
@@ -398,7 +399,10 @@ export function CallLayer() {
   const sounds = useRef(new Map<string, Sound>())
   const pictures = useRef(new Map<string, Pictures>())
   const [, picturesChanged] = useState(0)
-  useEffect(() => { void videoAble().then(setAble) }, [])
+  // Asked once there is a call, not as the window opens: in WebKitGTK (the desktop app on Linux) the question goes to
+  // GStreamer, which ended the page's process when it could not make a GL context (2026-12-21, a virtual screen).
+  const anyCall = calls.length > 0
+  useEffect(() => { if (anyCall) void videoAble().then(setAble) }, [anyCall])
   useEffect(() => {
     void coreGet<Call[]>('/linked/calls').then(setCalls, () => {})
     const take = (c: Call) => {
