@@ -133,11 +133,11 @@ impl Linked {
 
     /// Telegram's sticker store: the sets it features, or those a search finds, each with a few of its stickers and
     /// whether the person has it.
-    pub async fn sticker_store(&self, id: &str, q: &str) -> Result<Value> {
+    pub async fn sticker_store(&self, id: &str, q: &str, emoji: bool) -> Result<Value> {
         if self.get(id)?.service != "telegram" {
             return Err(Error::Invalid("The sticker store here is Telegram's.".into()));
         }
-        let answer = self.ask(id, json!({ "do": "sticker_store", "q": q }), Duration::from_secs(30)).await?;
+        let answer = self.ask(id, json!({ "do": "sticker_store", "q": q, "emoji": emoji }), Duration::from_secs(30)).await?;
         let doc = |s: &Value| json!({ "doc": s["id"], "emoji": s["emoji"], "format": s["format"] });
         let sets: Vec<Value> = answer["sets"]
             .as_array()

@@ -10,6 +10,7 @@ import { ExternalLink, Link2, Trash2, TriangleAlert } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { toast } from '@/data/store'
 import { Button, Dialog, Glyph, Icon, Signal } from '@/ui'
+import { WordsAccount } from './words'
 import telegramSignIn from '@/assets/guides/telegram-sign-in.png'
 import waMenu from '@/assets/guides/whatsapp-menu.webp'
 import waDevices from '@/assets/guides/whatsapp-linked-devices.webp'
@@ -262,7 +263,7 @@ export function YourAccount({ svc }: { svc: Service }) {
   const pending = accounts.find((a) => a.state === 'linking') ?? null
   return (
     <>
-      {linked ? <Chats key={linked.id} account={linked} svc={svc} onRemove={() => setRemoving(linked)} /> : (
+      {linked ? <WordsAccount.Provider value={linked.id}><Chats key={linked.id} account={linked} svc={svc} onRemove={() => setRemoving(linked)} /></WordsAccount.Provider> : (
         <div className="app-page"><div className={`app-page__inner lk__page${svc.id === 'whatsapp' ? '' : ' app-page__inner--narrow'}`}>
           {svc.id === 'whatsapp' && <WhatsAppLink pending={pending} onDone={() => void read()} />}
           {svc.id === 'telegram' && <TelegramLink pending={pending} onDone={() => void read()} />}

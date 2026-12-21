@@ -416,6 +416,17 @@ impl Way {
                         (&forum, said("-400", "21", "Charles created the topic “Sightings”", 1_550, json!({ "service": true, "topic": "21" }))),
                         (&forum, said("-400", "22", "A heron at the north pool.", 1_600, json!({ "topic": "21" }))),
                         (&channel, said("-500", "30", "Herons are back.", 1_700, json!({ "post": true, "views": 120, "comments": { "count": 2, "group": "-501" } }))),
+                        // A post of two custom emoji and nothing else (G51).
+                        (
+                            &channel,
+                            said(
+                                "-500",
+                                "31",
+                                "🐦🌿",
+                                1_750,
+                                json!({ "post": true, "entities": [{ "kind": "emoji", "offset": 0, "length": 2, "id": "905" }, { "kind": "emoji", "offset": 2, "length": 2, "id": "906" }] }),
+                            ),
+                        ),
                     ] {
                         let _ = tx.send(Heard::Said { chat: chat.clone(), line: Box::new(line), count: false }).await;
                     }
@@ -498,6 +509,10 @@ impl Way {
                                 ),
                                 Some("sticker_set") => Ok(serde_json::json!({ "stickers": [{ "id": "902", "emoji": "🐦", "format": "webp" }, { "id": "903", "emoji": "🌿", "format": "webp" }] })),
                                 Some("gifs") => Ok(serde_json::json!({ "gifs": [] })),
+                                Some("emoji_sets") => Ok(serde_json::json!({ "sets": [{ "id": "88", "hash": "2", "title": "Marsh Emoji", "count": 2 }], "premium": false })),
+                                Some("emoji_docs") => Ok(
+                                    serde_json::json!({ "docs": what["ids"].as_array().into_iter().flatten().map(|i| serde_json::json!({ "id": i, "emoji": "🐦", "format": "webp", "tinted": i == "906" })).collect::<Vec<_>>() }),
+                                ),
                                 Some("stories") => Ok(
                                     serde_json::json!({ "stories": [{ "who": "100", "who_name": "Charles", "id": "7", "at": crate::now_ms() - 3_600_000, "expires": crate::now_ms() + 82_800_000, "text": "Morning on the marsh", "media": { "kind": "image", "mime": "image/jpeg", "size": 100 }, "seen": false, "mine": false }] }),
                                 ),

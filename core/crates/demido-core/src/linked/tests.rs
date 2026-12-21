@@ -706,6 +706,20 @@ async fn telegrams_forum_topics_have_their_own_history_and_reading_and_a_channel
     assert_eq!(asked("comment")[0]["quote"]["id"], "42");
     assert_eq!(linked.one(&account.id, "-500", "30").unwrap().extra.unwrap()["comments"]["count"], 3);
     assert!(linked.one(&account.id, "-501", "41").is_ok(), "a comment is kept, so what it carries opens");
+
+    // A post of custom emoji (G51): each named by its document, what it is drawn from asked of Telegram, its file
+    // fetched as a sticker's; anything but a document's number is not asked.
+    let post = until(|| linked.one(&account.id, "-500", "31").ok()).await;
+    let ids: Vec<String> = post.extra.unwrap()["entities"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids, ["905", "906"]);
+    let drawn = linked.custom_emoji(&account.id, &[ids[0].clone(), ids[1].clone(), "x; drop".into()]).await.unwrap();
+    assert_eq!(
+        drawn.as_array().unwrap().iter().map(|d| (d["doc"].as_str(), d["format"].as_str(), d["tinted"].as_bool())).collect::<Vec<_>>(),
+        [(Some("905"), Some("webp"), Some(false)), (Some("906"), Some("webp"), Some(true))]
+    );
+    assert_eq!(asked("emoji_docs").last().unwrap()["ids"], json!(["905", "906"]));
+    assert!(linked.sticker_file(&account.id, "905").await.unwrap().0.is_file());
+    assert_eq!(linked.custom_emoji(&account.id, &[]).await.unwrap(), json!([]));
 }
 
 #[tokio::test]
@@ -740,14 +754,14 @@ async fn gifs_are_searched_as_each_service_searches_whatsapp_through_telegram_an
     assert_eq!((sent["kind"].as_str(), sent["mime"].as_str(), sent["width"].as_u64()), (Some("gif"), Some("video/mp4"), Some(320)));
 
     // Telegram's sticker store: what it features, a search, a set added and taken away.
-    let store = linked.sticker_store(&telegram.id, "").await.unwrap();
+    let store = linked.sticker_store(&telegram.id, "", false).await.unwrap();
     assert_eq!((store["sets"][0]["title"].as_str(), store["sets"][0]["covers"][0]["doc"].as_str()), (Some("Marsh Birds"), Some("904")));
-    linked.sticker_store(&telegram.id, "flamingo").await.unwrap();
+    linked.sticker_store(&telegram.id, "flamingo", false).await.unwrap();
     linked.sticker_set_add(&telegram.id, "55", "9", true).await.unwrap();
     linked.sticker_set_add(&telegram.id, "55", "9", false).await.unwrap();
     assert_eq!(asked("sticker_store").last().unwrap()["q"], "flamingo");
     assert_eq!(asked("sticker_set_add").iter().map(|v| v["on"].as_bool()).collect::<Vec<_>>(), [Some(true), Some(false)]);
-    assert!(linked.sticker_store(&whatsapp.id, "").await.is_err(), "the store is Telegram's");
+    assert!(linked.sticker_store(&whatsapp.id, "", false).await.is_err(), "the store is Telegram's");
 
     // Favourites and saved GIFs (G50). Telegram's by their documents, as its apps do it.
     linked.fave_sticker(&telegram.id, Some("902"), None, true).await.unwrap();
@@ -757,6 +771,15 @@ async fn gifs_are_searched_as_each_service_searches_whatsapp_through_telegram_an
     assert_eq!(asked("gif_save").iter().map(|v| v["on"].as_bool()).collect::<Vec<_>>(), [Some(true), Some(false)]);
     assert!(linked.fave_sticker(&telegram.id, None, None, true).await.is_err(), "a Telegram sticker is named by its document");
     assert!(linked.save_gif(&whatsapp.id, "801", true).await.is_err(), "saved GIFs are Telegram's");
+    // Emoji packs (G51): the person's, with whether they are Premium; the emoji store; one sent on its own.
+    let packs = linked.emoji_sets(&telegram.id).await.unwrap();
+    assert_eq!((packs["sets"][0]["title"].as_str(), packs["premium"].as_bool()), (Some("Marsh Emoji"), Some(false)));
+    linked.sticker_store(&telegram.id, "", true).await.unwrap();
+    assert_eq!(asked("sticker_store").last().unwrap()["emoji"], true);
+    linked.send_full(&telegram.id, "100", more::Outgoing { emoji: Some("905".into()), ..more::Outgoing::default() }).await.unwrap();
+    assert_eq!(asked("send").last().unwrap()["emoji"], "905");
+    assert!(linked.emoji_sets(&whatsapp.id).await.is_err(), "custom emoji are Telegram's");
+    assert!(linked.send_full(&whatsapp.id, "15550002@s.whatsapp.net", more::Outgoing { emoji: Some("905".into()), ..more::Outgoing::default() }).await.is_err());
     // WhatsApp's, synced from the phone: listed first (the one drawn in Lottie left out), fetched and sent again from
     // what WhatsApp synced.
     let fave = "6661766f7572697465";

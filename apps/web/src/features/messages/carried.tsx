@@ -91,21 +91,22 @@ export function Lottie({ src, className, hover, label }: { src: string; classNam
 }
 
 /** A sticker of any kind: a picture (WebP), a video (WebM), or Telegram's animated one (TGS). */
-export function Sticker({ src, format, emoji, className = 'wa__sticker', hover }: { src: string; format?: string | null; emoji?: string | null; className?: string; hover?: boolean }) {
+export function Sticker({ src, format, emoji, className = 'wa__sticker', hover, label }: { src: string; format?: string | null; emoji?: string | null; className?: string; hover?: boolean; label?: string }) {
   const [ref, seen] = useSeen<HTMLVideoElement>()
-  if (format === 'tgs') return <Lottie src={src} className={className} hover={hover} label={emoji ? `${emoji} sticker` : 'A sticker'} />
+  const said = label ?? (emoji ? `${emoji} sticker` : 'A sticker')
+  if (format === 'tgs') return <Lottie src={src} className={className} hover={hover} label={said} />
   if (format === 'webm' || format === 'mp4') {
-    return <video ref={ref} className={className} src={seen ? src : undefined} autoPlay={!hover} loop muted playsInline aria-label={emoji ? `${emoji} sticker` : 'A sticker'}
+    return <video ref={ref} className={className} src={seen ? src : undefined} autoPlay={!hover} loop muted playsInline aria-label={said}
       onPointerEnter={(e) => hover && void e.currentTarget.play().catch(() => {})} onPointerLeave={(e) => hover && e.currentTarget.pause()} />
   }
-  return <StickerPicture src={src} emoji={emoji} className={className} />
+  return <StickerPicture src={src} emoji={emoji} className={className} label={said} />
 }
 
 /** A sticker's picture; one that cannot be shown says what it was. */
-function StickerPicture({ src, emoji, className }: { src: string; emoji?: string | null; className: string }) {
+function StickerPicture({ src, emoji, className, label }: { src: string; emoji?: string | null; className: string; label: string }) {
   const [failed, setFailed] = useState(false)
-  if (failed) return <span className={`${className} wa__sticker-gone`} data-word={emoji ? undefined : ''} role="img" aria-label="A sticker">{emoji || 'Sticker'}</span>
-  return <img className={className} src={src} alt={emoji ? `${emoji} sticker` : 'A sticker'} loading="lazy" onError={() => setFailed(true)} />
+  if (failed) return <span className={`${className} wa__sticker-gone`} data-word={emoji ? undefined : ''} role="img" aria-label={label}>{emoji || 'Sticker'}</span>
+  return <img className={className} src={src} alt={label} loading="lazy" onError={() => setFailed(true)} />
 }
 
 /* ───────── a voice message: its waveform, played, moved through, faster ───────── */

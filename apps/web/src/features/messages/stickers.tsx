@@ -7,7 +7,10 @@
    WhatsApp: a sticker made from a picture (cut to 512 by 512, WebP, as both take one; Telegram is told it is a
    sticker of no set). Favourites (G50): a star on each sticker adds it to the person's favourites or takes it away, on
    all their devices (Telegram's by its document; WhatsApp's favourites, synced from their phone, come first and are
-   sent again from their files); Telegram's GIFs are saved to their GIFs, or taken away, the same way. */
+   sent again from their files); Telegram's GIFs are saved to their GIFs, or taken away, the same way. Telegram's
+   custom emoji (G51): the person's emoji packs and the emoji store, as the sticker store; one is sent on its own, as
+   Telegram's apps send one, and the panel says when the account is not Premium (Telegram then sends them only to the
+   person's Saved Messages). */
 import { useEffect, useRef, useState } from 'react'
 import { Popover as BasePopover } from '@base-ui/react/popover'
 import { Bookmark, BookmarkMinus, Check, Clock, ImagePlus, Plus, Search, ShoppingBag, Star, StarOff, Sticker as StickerIcon } from 'lucide-react'
@@ -22,12 +25,13 @@ export interface StickerItem { doc?: string; chat?: string; msg?: string; emoji?
 interface StickerSet { id: string; hash?: string; title: string; count?: number; stickers: StickerItem[] | null }
 interface StoreSet { id: string; hash: string; title: string; count: number; installed: boolean; covers: StickerItem[] }
 type GifPick = { via?: string; doc?: string; src?: string; url?: string; width?: number | null; height?: number | null }
-export type Chosen = { sticker?: string; again?: { chat: string; id: string }; file?: File; gif?: GifPick }
+export type Chosen = { sticker?: string; emoji?: string; again?: { chat: string; id: string }; file?: File; gif?: GifPick }
 
 const enc = encodeURIComponent
 const base = (id: string) => `/linked/${enc(id)}`
 const kept = new Map<string, StickerSet[]>()
 const keptGifs = new Map<string, StickerItem[]>()
+const keptEmoji = new Map<string, { sets: StickerSet[]; premium: boolean }>()
 
 /** A sticker made one of the person's favourites, or no longer, on all their devices: Telegram's by its document,
     WhatsApp's by its favourite or by a message that carries it. The panel reads the stickers again after. */
@@ -144,7 +148,9 @@ function Gifs({ account, service, onPick }: { account: string; service: string; 
 }
 
 /** Telegram's sticker store: the sets it features, or those a search finds; each added, taken away, or opened. */
-function Store({ account, onPick, onChanged }: { account: string; onPick: (c: Chosen) => void; onChanged: () => void }) {
+function Store({ account, onPick, onChanged, emoji = false }: { account: string; onPick: (c: Chosen) => void; onChanged: () => void; emoji?: boolean }) {
+  const pick = (s: StickerItem) => onPick(emoji ? { emoji: s.doc } : chosenOf(s))
+  const yours = emoji ? 'your emoji' : 'your stickers'
   const [q, setQ] = useState('')
   const words = useSettled(q.trim())
   const [sets, setSets] = useState<StoreSet[] | null>(null)
@@ -153,8 +159,8 @@ function Store({ account, onPick, onChanged }: { account: string; onPick: (c: Ch
   const [busy, setBusy] = useState<string | null>(null)
   useEffect(() => {
     setSets(null)
-    void coreGet<{ sets: StoreSet[] }>(`${base(account)}/stickers/store?q=${enc(words)}`).then((r) => setSets(r.sets), (e: Error) => { toast(`The store could not be read. ${e.message}`, undefined, 'task-failed'); setSets([]) })
-  }, [words, account])
+    void coreGet<{ sets: StoreSet[] }>(`${base(account)}/stickers/store?q=${enc(words)}${emoji ? '&emoji=true' : ''}`).then((r) => setSets(r.sets), (e: Error) => { toast(`The store could not be read. ${e.message}`, undefined, 'task-failed'); setSets([]) })
+  }, [words, account, emoji])
   useEffect(() => {
     setStickers(null)
     if (!open) return
@@ -168,8 +174,9 @@ function Store({ account, onPick, onChanged }: { account: string; onPick: (c: Ch
       setSets((all) => all?.map(flip) ?? all)
       setOpen((o) => (o ? flip(o) : o))
       kept.delete(account)
+      keptEmoji.delete(account)
       onChanged()
-      toast(s.installed ? `${s.title} is no longer in your stickers.` : `${s.title} is in your stickers, on all your devices.`)
+      toast(s.installed ? `${s.title} is no longer in ${yours}.` : `${s.title} is in ${yours}, on all your devices.`)
     } catch (e) { toast(`Not done. ${(e as Error).message}`, undefined, 'task-failed') }
     setBusy(null)
   }
@@ -182,23 +189,23 @@ function Store({ account, onPick, onChanged }: { account: string; onPick: (c: Ch
     return (
       <>
         <div className="stk__store-head"><Button size="sm" variant="ghost" onClick={() => setOpen(null)}>Back</Button><strong>{open.title}</strong>{addButton(open)}</div>
-        <div className="stk__grid">
+        <div className={emoji ? 'stk__grid stk__grid--emoji' : 'stk__grid'}>
           {!stickers && <p className="app-empty"><Glyph name="task-running" busy /> Reading the set…</p>}
-          {stickers?.map((s, i) => <button key={`${s.doc}-${i}`} type="button" className="stk__cell" title={s.emoji ?? undefined} onClick={() => onPick(chosenOf(s))}><Sticker src={srcOf(account, s)} format={s.format} emoji={s.emoji} className="stk__pic" hover /></button>)}
+          {stickers?.map((s, i) => <button key={`${s.doc}-${i}`} type="button" className="stk__cell" title={s.emoji ?? undefined} onClick={() => pick(s)}><Sticker src={srcOf(account, s)} format={s.format} emoji={s.emoji} className="stk__pic" hover /></button>)}
         </div>
       </>
     )
   }
   return (
     <>
-      <label className="d-input-wrap stk__search"><Icon icon={Search} /><input className="d-input" type="search" placeholder="Search Telegram's sticker sets" aria-label="Search sticker sets" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+      <label className="d-input-wrap stk__search"><Icon icon={Search} /><input className="d-input" type="search" placeholder={emoji ? "Search Telegram's emoji packs" : "Search Telegram's sticker sets"} aria-label={emoji ? 'Search emoji packs' : 'Search sticker sets'} value={q} onChange={(e) => setQ(e.target.value)} /></label>
       <ul className="stk__store">
         {!sets && <li className="app-empty"><Glyph name="task-running" busy /> Reading the store…</li>}
         {sets?.length === 0 && <li className="app-empty">{words ? 'No set found.' : 'Telegram features no sets now.'}</li>}
         {sets?.map((s) => (
           <li key={s.id} className="stk__store-set">
             <button type="button" className="stk__store-open" onClick={() => setOpen(s)}>
-              <span className="stk__store-title"><strong>{s.title}</strong><span className="d-text-tertiary">{s.count} stickers</span></span>
+              <span className="stk__store-title"><strong>{s.title}</strong><span className="d-text-tertiary">{s.count} {emoji ? 'emoji' : 'stickers'}</span></span>
               <span className="stk__store-covers">{s.covers.slice(0, 5).map((c, i) => <Sticker key={`${c.doc}-${i}`} src={srcOf(account, c)} format={c.format} emoji={c.emoji} className="stk__store-pic" />)}</span>
             </button>
             {addButton(s)}
@@ -209,8 +216,64 @@ function Store({ account, onPick, onChanged }: { account: string; onPick: (c: Ch
   )
 }
 
+/** Telegram's custom emoji: the person's packs and the emoji store; one is sent on its own. */
+function Emoji({ account, onPick }: { account: string; onPick: (c: Chosen) => void }) {
+  const [packs, setPacks] = useState<{ sets: StickerSet[]; premium: boolean } | null>(keptEmoji.get(account) ?? null)
+  const [open, setOpen] = useState<string>(keptEmoji.get(account)?.sets[0]?.id ?? '')
+  const [problem, setProblem] = useState<string | null>(null)
+  useEffect(() => {
+    if (packs) return
+    void coreGet<{ sets: StickerSet[]; premium: boolean }>(`${base(account)}/emoji/sets`).then((r) => {
+      keptEmoji.set(account, r)
+      setPacks(r)
+      setOpen((o) => (o === 'store' || r.sets.some((s) => s.id === o) ? o : (r.sets[0]?.id ?? 'store')))
+    }, (e: Error) => setProblem(e.message))
+  }, [packs])
+  // A pack's emoji come when it is opened.
+  const set = packs?.sets.find((s) => s.id === open)
+  useEffect(() => {
+    if (!set || set.stickers || !set.hash) return
+    void coreGet<StickerItem[]>(`${base(account)}/stickers/sets/${enc(set.id)}?hash=${enc(set.hash)}`).then((stickers) => {
+      setPacks((all) => {
+        if (!all) return all
+        const next = { ...all, sets: all.sets.map((s) => (s.id === set.id ? { ...s, stickers } : s)) }
+        keptEmoji.set(account, next)
+        return next
+      })
+    }, (e: Error) => toast(`This pack could not be read. ${e.message}`, undefined, 'task-failed'))
+  }, [open, packs])
+  const store = open === 'store'
+  return (
+    <>
+      {packs && !packs.premium && <p className="stk__via">Telegram sends custom emoji from Premium accounts. Without Premium, they go only to your Saved Messages.</p>}
+      {problem && <p className="app-empty">{problem}</p>}
+      {packs && (
+        <div className="stk__sets" role="tablist" aria-label="Emoji packs">
+          {packs.sets.map((s) => {
+            const c = s.stickers?.[0]
+            return (
+              <button key={s.id} type="button" role="tab" aria-selected={s.id === open} className="stk__set" title={s.title} onClick={() => setOpen(s.id)}>
+                {c ? <Sticker src={srcOf(account, c)} format={c.format} emoji={c.emoji} className="stk__set-pic" hover /> : <span>{s.title.slice(0, 2)}</span>}
+              </button>
+            )
+          })}
+          <button type="button" role="tab" aria-selected={store} className="stk__set" title="Emoji store" aria-label="Emoji store" onClick={() => setOpen('store')}><Icon icon={ShoppingBag} size="sm" /></button>
+        </div>
+      )}
+      {store ? <Store account={account} emoji onPick={onPick} onChanged={() => setPacks(null)} /> : (
+        <div className="stk__grid stk__grid--emoji">
+          {!packs && !problem && <p className="app-empty"><Glyph name="task-running" busy /> Reading your emoji…</p>}
+          {set?.stickers?.map((s, i) => <button key={`${s.doc}-${i}`} type="button" className="stk__cell" title={s.emoji ?? undefined} onClick={() => onPick({ emoji: s.doc })}><Sticker src={srcOf(account, s)} format={s.format} emoji={s.emoji} className="stk__pic" hover /></button>)}
+          {set && !set.stickers && <p className="app-empty"><Glyph name="task-running" busy /> Reading the pack…</p>}
+          {packs?.sets.length === 0 && <p className="app-empty">You have no emoji packs. The store has some.</p>}
+        </div>
+      )}
+    </>
+  )
+}
+
 function Panel({ account, service, onPick }: { account: string; service: string; onPick: (c: Chosen) => void }) {
-  const [tab, setTab] = useState<'stickers' | 'gifs'>(service === 'discord' ? 'gifs' : 'stickers')
+  const [tab, setTab] = useState<'stickers' | 'emoji' | 'gifs'>(service === 'discord' ? 'gifs' : 'stickers')
   const [sets, setSets] = useState<StickerSet[] | null>(kept.get(account) ?? null)
   const [open, setOpen] = useState<string>(kept.get(account)?.find((s) => s.stickers?.length)?.id ?? '')
   const [problem, setProblem] = useState<string | null>(null)
@@ -252,7 +315,10 @@ function Panel({ account, service, onPick }: { account: string; service: string;
   const store = open === 'store'
   return (
     <div className="stk">
-      {service !== 'discord' && <Segmented small value={tab} onChange={setTab} label="Stickers or GIFs" options={[{ value: 'stickers', label: 'Stickers' }, { value: 'gifs', label: 'GIFs' }]} />}
+      {service !== 'discord' && (
+        <Segmented small value={tab} onChange={setTab} label="Stickers, emoji or GIFs"
+          options={[{ value: 'stickers', label: 'Stickers' }, ...(service === 'telegram' ? [{ value: 'emoji' as const, label: 'Emoji' }] : []), { value: 'gifs', label: 'GIFs' }]} />
+      )}
       {problem && tab === 'stickers' && <p className="app-empty">{problem}</p>}
       {tab === 'stickers' && (
         <>
@@ -297,6 +363,7 @@ function Panel({ account, service, onPick }: { account: string; service: string;
           )}
         </>
       )}
+      {tab === 'emoji' && <Emoji account={account} onPick={onPick} />}
       {tab === 'gifs' && <Gifs account={account} service={service} onPick={onPick} />}
     </div>
   )

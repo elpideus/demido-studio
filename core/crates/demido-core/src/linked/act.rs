@@ -428,6 +428,30 @@ impl Linked {
         Ok(())
     }
 
+    /// Telegram's custom emoji by their documents, as messages name them: what each is drawn from (`format`), the emoji
+    /// it stands for, and whether it takes the colour of the words around it. Their files come as stickers' do.
+    pub async fn custom_emoji(&self, id: &str, ids: &[String]) -> Result<Value> {
+        if self.get(id)?.service != "telegram" {
+            return Err(Error::Invalid("Custom emoji are Telegram's.".into()));
+        }
+        let ids: Vec<&String> = ids.iter().filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())).take(200).collect();
+        if ids.is_empty() {
+            return Ok(json!([]));
+        }
+        let a = self.ask(id, json!({ "do": "emoji_docs", "ids": ids }), Duration::from_secs(30)).await?;
+        Ok(json!(a["docs"].as_array().into_iter().flatten().map(|d| json!({ "doc": d["id"], "emoji": d["emoji"], "format": d["format"], "tinted": d["tinted"] == true })).collect::<Vec<_>>()))
+    }
+
+    /// The person's custom emoji packs (each opened as a sticker set is), and whether their account is Premium.
+    pub async fn emoji_sets(&self, id: &str) -> Result<Value> {
+        if self.get(id)?.service != "telegram" {
+            return Err(Error::Invalid("Custom emoji are Telegram's.".into()));
+        }
+        let a = self.ask(id, json!({ "do": "emoji_sets" }), Duration::from_secs(30)).await?;
+        let sets: Vec<Value> = a["sets"].as_array().into_iter().flatten().map(|s| json!({ "id": s["id"], "hash": s["hash"], "title": s["title"], "count": s["count"], "stickers": null })).collect();
+        Ok(json!({ "sets": sets, "premium": a["premium"] == true }))
+    }
+
     /// A GIF saved to the person's GIFs on Telegram, or taken away, on all their devices: one of their saved GIFs, or
     /// one the GIF search found (DECISIONS G50).
     pub async fn save_gif(&self, id: &str, doc: &str, on: bool) -> Result<()> {

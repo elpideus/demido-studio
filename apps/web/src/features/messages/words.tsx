@@ -1,8 +1,66 @@
 /* What others write, with its formatting, as the services' own apps show it (DECISIONS G30): WhatsApp's marks in
    the words themselves (*bold*, _italic_, ~struck~, `code`, ```blocks```, > quotes, lists), Telegram's beside
    the words (bold, italic, underlined, struck, code, spoilers, links behind words, mentions, quotes). Links open
-   in the person's own browser; a mention shows the name Demido knows. It stays data: nothing in it is run. */
-import { useState, type ReactNode } from 'react'
+   in the person's own browser; a mention shows the name Demido knows. It stays data: nothing in it is run.
+   Telegram's custom emoji (G51) are drawn in place of the emoji their words hold, large when a message is nothing
+   else, and in the words' colour where Telegram says so; until one comes, and if it cannot, its emoji shows. */
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { coreGet } from '@/data/core'
+import { Sticker, stickerUrl } from './carried'
+
+/** The account whose words are shown: Telegram's custom emoji are fetched through it. */
+export const WordsAccount = createContext<string | null>(null)
+
+/* ───────── Telegram's custom emoji: what each is drawn from, asked for together ───────── */
+
+type Drawn = { doc: string; emoji: string; format: string; tinted: boolean }
+const drawn = new Map<string, Drawn | null>()
+const awaited = new Map<string, Set<(d: Drawn | null) => void>>()
+const queued = new Map<string, Set<string>>()
+
+function settle(account: string, doc: string, d: Drawn | null) {
+  const key = `${account}:${doc}`
+  drawn.set(key, d)
+  awaited.get(key)?.forEach((f) => f(d))
+  awaited.delete(key)
+}
+
+// What a chat's messages need, asked in one go a moment after they are drawn, 200 at a time as Telegram takes them.
+function flush(account: string) {
+  const ids = [...(queued.get(account) ?? [])]
+  queued.delete(account)
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = ids.slice(i, i + 200)
+    void coreGet<Drawn[]>(`/linked/${encodeURIComponent(account)}/emoji?ids=${part.join(',')}`).then(
+      (list) => part.forEach((id) => settle(account, id, list.find((d) => d.doc === id) ?? null)),
+      () => part.forEach((id) => settle(account, id, null)),
+    )
+  }
+}
+
+function want(account: string, doc: string, done: (d: Drawn | null) => void) {
+  const key = `${account}:${doc}`
+  if (drawn.has(key)) { done(drawn.get(key) ?? null); return () => {} }
+  let waiting = awaited.get(key)
+  if (!waiting) awaited.set(key, (waiting = new Set()))
+  waiting.add(done)
+  let ids = queued.get(account)
+  if (!ids) { queued.set(account, (ids = new Set())); setTimeout(() => flush(account), 30) }
+  ids.add(doc)
+  return () => { waiting.delete(done) }
+}
+
+function CustomEmoji({ id, alt, big }: { id: string; alt: string; big: boolean }) {
+  const account = useContext(WordsAccount)
+  const [d, setD] = useState<Drawn | null | undefined>(() => (account ? drawn.get(`${account}:${id}`) : null))
+  useEffect(() => (account && d === undefined ? want(account, id, setD) : undefined), [account, id])
+  if (!account || !d) return <>{alt}</>
+  const className = `tg__emoji${big ? ' tg__emoji--big' : ''}`
+  const src = stickerUrl(account, d.doc)
+  // One drawn in the words' colour: its picture as a mask over that colour.
+  if (d.tinted && d.format === 'webp') return <span className={`${className} tg__emoji--tinted`} style={{ maskImage: `url("${src}")`, WebkitMaskImage: `url("${src}")` }} role="img" aria-label={alt} />
+  return <Sticker src={src} format={d.format} emoji={alt} label={alt} className={className} />
+}
 
 export interface Entity { kind: string; offset: number; length: number; url?: string; id?: string; language?: string }
 
@@ -105,6 +163,10 @@ function wrap(kind: string, e: Entity, text: string, inner: ReactNode, key: stri
 const ORDER = ['quote', 'pre', 'link', 'url', 'email', 'mention', 'hashtag', 'command', 'spoiler', 'bold', 'italic', 'underline', 'strike', 'code']
 
 function TelegramWords({ text, entities, name }: { text: string; entities: Entity[]; name?: (id: string) => string | null }) {
+  // A message of a few custom emoji and nothing else shows them large, as Telegram's apps do.
+  const emoji = entities.filter((e) => e.kind === 'emoji' && e.id)
+  const rest = emoji.reduceRight((t, e) => t.slice(0, e.offset) + t.slice(e.offset + e.length), text)
+  const big = emoji.length > 0 && emoji.length <= 3 && !rest.trim()
   const cuts = new Set([0, text.length])
   for (const e of entities) { cuts.add(Math.max(0, e.offset)); cuts.add(Math.min(text.length, e.offset + e.length)) }
   const points = [...cuts].sort((a, b) => a - b)
@@ -114,8 +176,9 @@ function TelegramWords({ text, entities, name }: { text: string; entities: Entit
     const [from, to] = [points[i], points[i + 1]]
     const piece = text.slice(from, to)
     const on = entities.filter((e) => e.offset <= from && e.offset + e.length >= to).sort((a, b) => ORDER.indexOf(b.kind) - ORDER.indexOf(a.kind))
-    let node: ReactNode = on.some((e) => ['url', 'link', 'email', 'pre', 'code'].includes(e.kind)) ? piece : linked(piece, `t${i}`)
-    for (const e of on) if (e.kind !== 'quote' && e.kind !== 'pre') node = wrap(e.kind, e, text.slice(e.offset, e.offset + e.length), node, `t${i}${e.kind}`, name)
+    const custom = on.find((e) => e.kind === 'emoji' && e.id)
+    let node: ReactNode = custom ? <CustomEmoji key={`e${i}`} id={custom.id!} alt={piece} big={big} /> : on.some((e) => ['url', 'link', 'email', 'pre', 'code'].includes(e.kind)) ? piece : linked(piece, `t${i}`)
+    for (const e of on) if (e.kind !== 'quote' && e.kind !== 'pre' && e.kind !== 'emoji') node = wrap(e.kind, e, text.slice(e.offset, e.offset + e.length), node, `t${i}${e.kind}`, name)
     const blocky = on.find((e) => e.kind === 'quote' || e.kind === 'pre')
     if (blocky) {
       if (!block || block.start !== blocky.offset) {

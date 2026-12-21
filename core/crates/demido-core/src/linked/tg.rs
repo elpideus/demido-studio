@@ -224,10 +224,12 @@ fn attributes(d: &grammers_client::media::Document) -> Vec<tl::enums::DocumentAt
 /// A sticker's or a GIF's own document, as the window lists one to send: its id, what it is, its emoji.
 fn document_json(d: &tl::types::Document) -> Value {
     let mut emoji = String::new();
-    let (mut w, mut h, mut seconds) = (None, None, None);
+    let (mut w, mut h, mut seconds, mut tinted) = (None, None, None, false);
     for a in &d.attributes {
         match a {
             tl::enums::DocumentAttribute::Sticker(s) => emoji = s.alt.clone(),
+            // A custom emoji: `text_color`, drawn in the colour of the words around it.
+            tl::enums::DocumentAttribute::CustomEmoji(c) => (emoji, tinted) = (c.alt.clone(), c.text_color),
             tl::enums::DocumentAttribute::ImageSize(s) => (w, h) = (Some(s.w), Some(s.h)),
             tl::enums::DocumentAttribute::Video(v) => (w, h, seconds) = (Some(v.w), Some(v.h), Some(v.duration.round() as u64)),
             _ => {}
@@ -239,7 +241,7 @@ fn document_json(d: &tl::types::Document) -> Value {
         "video/mp4" => "mp4",
         _ => "webp",
     };
-    json!({ "id": d.id.to_string(), "mime": d.mime_type, "size": d.size, "emoji": emoji, "format": format, "width": w, "height": h, "seconds": seconds })
+    json!({ "id": d.id.to_string(), "mime": d.mime_type, "size": d.size, "emoji": emoji, "format": format, "width": w, "height": h, "seconds": seconds, "tinted": tinted })
 }
 
 /// A poll: its question, each answer with its votes, who voted for what where Telegram says it.
@@ -373,6 +375,8 @@ fn entities_of(entities: &[tl::enums::MessageEntity]) -> Vec<Value> {
                 E::Hashtag(x) => ("hashtag", x.offset, x.length, json!({})),
                 E::Cashtag(x) => ("hashtag", x.offset, x.length, json!({})),
                 E::BotCommand(x) => ("command", x.offset, x.length, json!({})),
+                // One of Telegram's custom emoji, drawn in place of the emoji its words hold (DECISIONS G51).
+                E::CustomEmoji(x) => ("emoji", x.offset, x.length, json!({ "id": x.document_id.to_string() })),
                 _ => return None,
             };
             let mut v = json!({ "kind": kind, "offset": offset, "length": length });
@@ -929,6 +933,23 @@ fn input_document(known: &Known, id: &str, what: &str) -> Result<tl::enums::Inpu
     Ok(tl::types::InputDocument { id: d.id, access_hash: d.access_hash, file_reference: d.file_reference.clone() }.into())
 }
 
+/// A custom emoji Demido was shown: the emoji it stands for, and its document.
+fn custom_emoji_of(known: &Known, id: &str) -> Result<(String, i64)> {
+    let id: i64 = id.parse().map_err(|_| Error::Invalid("no such emoji".into()))?;
+    let docs = locked(&known.docs);
+    let d = docs.get(&id).ok_or_else(|| Error::Invalid("Demido does not have this emoji any more: open the panel again.".into()))?;
+    let alt = d
+        .attributes
+        .iter()
+        .find_map(|a| match a {
+            tl::enums::DocumentAttribute::CustomEmoji(c) => Some(c.alt.clone()),
+            _ => None,
+        })
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| Error::Invalid("That is not one of Telegram's custom emoji.".into()))?;
+    Ok((alt, d.id))
+}
+
 /// A document of the person's sets, to send.
 fn sticker_media(known: &Known, id: &str) -> Result<tl::types::InputMediaDocument> {
     Ok(tl::types::InputMediaDocument { spoiler: false, id: input_document(known, id, "sticker")?, video_cover: None, video_timestamp: None, ttl_seconds: None, query: None })
@@ -1481,6 +1502,11 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
                 message = message.media(tl::types::InputMediaPoll { poll: poll.into(), correct_answers: None, attached_media: None, solution: None, solution_entities: None, solution_media: None });
             } else if let Some(sticker) = what["sticker"].as_str() {
                 message = message.media(sticker_media(known, sticker)?);
+            } else if let Some(doc) = what["emoji"].as_str() {
+                // A custom emoji, sent on its own as Telegram's apps send one: its emoji, with the custom emoji over it.
+                let (alt, document_id) = custom_emoji_of(known, doc)?;
+                let length = alt.encode_utf16().count() as i32;
+                message = message.text(alt).fmt_entities(vec![tl::types::MessageEntityCustomEmoji { offset: 0, length, document_id }.into()]);
             } else if let Some(copy) = what["copy"].as_object() {
                 // What another message carries (a sticker or a GIF seen in a chat), sent again as it is.
                 let from = known.peer(copy.get("chat").and_then(Value::as_str).unwrap_or_default())?;
@@ -1901,17 +1927,37 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
         }
         // Telegram's sticker store: the sets it features, or the sets a search finds; each with its cover and
         // whether the person has it (DECISIONS G40).
+        // The person's emoji packs (G51), and whether their account is Premium: Telegram sends custom emoji from
+        // Premium accounts, and others' only to their Saved Messages.
+        "emoji_sets" => {
+            let sets = match client.invoke(&tl::functions::messages::GetEmojiStickers { hash: 0 }).await.map_err(net)? {
+                tl::enums::messages::AllStickers::Stickers(a) => {
+                    a.sets.iter().map(|tl::enums::StickerSet::Set(s)| json!({ "id": s.id.to_string(), "hash": s.access_hash.to_string(), "title": s.title, "count": s.count })).collect()
+                }
+                _ => Vec::new(),
+            };
+            let premium = match client.get_me().await.map_err(net)?.raw {
+                tl::enums::User::User(u) => u.premium,
+                _ => false,
+            };
+            Ok(json!({ "sets": sets, "premium": premium }))
+        }
+        // The sticker store, or the emoji store (`emoji`, G51): what Telegram features, or what a search finds.
         "sticker_store" => {
-            let covered = if text(what, "q").trim().is_empty() {
-                match client.invoke(&tl::functions::messages::GetFeaturedStickers { hash: 0 }).await.map_err(net)? {
-                    tl::enums::messages::FeaturedStickers::Stickers(f) => f.sets,
-                    tl::enums::messages::FeaturedStickers::NotModified(_) => Vec::new(),
-                }
-            } else {
-                match client.invoke(&tl::functions::messages::SearchStickerSets { exclude_featured: false, q: text(what, "q"), hash: 0 }).await.map_err(net)? {
-                    tl::enums::messages::FoundStickerSets::Sets(f) => f.sets,
-                    tl::enums::messages::FoundStickerSets::NotModified => Vec::new(),
-                }
+            let (q, emoji) = (text(what, "q"), what["emoji"] == true);
+            let featured = |f: tl::enums::messages::FeaturedStickers| match f {
+                tl::enums::messages::FeaturedStickers::Stickers(f) => f.sets,
+                tl::enums::messages::FeaturedStickers::NotModified(_) => Vec::new(),
+            };
+            let found = |f: tl::enums::messages::FoundStickerSets| match f {
+                tl::enums::messages::FoundStickerSets::Sets(f) => f.sets,
+                tl::enums::messages::FoundStickerSets::NotModified => Vec::new(),
+            };
+            let covered = match (q.trim().is_empty(), emoji) {
+                (true, false) => featured(client.invoke(&tl::functions::messages::GetFeaturedStickers { hash: 0 }).await.map_err(net)?),
+                (true, true) => featured(client.invoke(&tl::functions::messages::GetFeaturedEmojiStickers { hash: 0 }).await.map_err(net)?),
+                (false, false) => found(client.invoke(&tl::functions::messages::SearchStickerSets { exclude_featured: false, q, hash: 0 }).await.map_err(net)?),
+                (false, true) => found(client.invoke(&tl::functions::messages::SearchEmojiStickerSets { exclude_featured: false, q, hash: 0 }).await.map_err(net)?),
             };
             let sets: Vec<Value> = covered
                 .into_iter()
@@ -1972,6 +2018,15 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value) -> Resu
         }
         // A sticker made one of the person's favourites, or no longer; a GIF saved to their GIFs, or taken away: on
         // all their devices, as Telegram's own apps do it.
+        // Custom emoji by their documents, at most 200 at once as Telegram takes them; kept, so their files can be fetched.
+        "emoji_docs" => {
+            let ids: Vec<i64> = what["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().and_then(|s| s.parse().ok())).take(200).collect();
+            if ids.is_empty() {
+                return Ok(json!({ "docs": [] }));
+            }
+            let docs = client.invoke(&tl::functions::messages::GetCustomEmojiDocuments { document_id: ids }).await.map_err(net)?;
+            Ok(json!({ "docs": known.keep_docs(&docs) }))
+        }
         "sticker_fave" => {
             let id = input_document(known, &text(what, "doc"), "sticker")?;
             client.invoke(&tl::functions::messages::FaveSticker { id, unfave: what["on"] == false }).await.map_err(net)?;

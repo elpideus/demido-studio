@@ -34,6 +34,9 @@ pub struct Outgoing {
     /// A sticker of the person's Telegram sets, by its id (`stickers`).
     #[serde(default)]
     pub sticker: Option<String>,
+    /// One of Telegram's custom emoji, by its document (an emoji pack's), sent on its own (DECISIONS G51).
+    #[serde(default)]
+    pub emoji: Option<String>,
     /// What another message carries (a sticker or a GIF seen in a chat), sent again: `{ chat, id }`.
     #[serde(default)]
     pub again: Option<Again>,
@@ -222,7 +225,7 @@ impl Linked {
                 _ => return Err(Error::Invalid("That GIF was found for another account.".into())),
             }
         }
-        let carries = out.file.is_some() || out.sticker.is_some() || out.again.is_some() || out.poll.is_some();
+        let carries = out.file.is_some() || out.sticker.is_some() || out.emoji.is_some() || out.again.is_some() || out.poll.is_some();
         if !carries && out.quote.is_none() && !out.silent && out.topic.is_none() {
             return self.send(id, chat, &out.text).await;
         }
@@ -237,6 +240,9 @@ impl Linked {
             (Some(doc), "whatsapp") => Some(self.faved_raw(id, doc)?),
             _ => None,
         };
+        if out.emoji.is_some() && service != "telegram" {
+            return Err(Error::Invalid("Custom emoji are Telegram's.".into()));
+        }
         if service == "discord" && (out.sticker.is_some() || out.poll.is_some() || out.again.is_some()) {
             return Err(Error::Invalid("From Demido, Discord takes words, a reply, a file or a voice message.".into()));
         }
@@ -288,7 +294,7 @@ impl Linked {
         let answer = self
             .ask(
                 id,
-                json!({ "do": "send", "chat": chat, "text": text, "quote": quote, "file": file, "sticker": if service == "whatsapp" { None } else { out.sticker.clone() }, "copy": again, "poll": poll, "silent": out.silent, "topic": out.topic }),
+                json!({ "do": "send", "chat": chat, "text": text, "quote": quote, "file": file, "sticker": if service == "whatsapp" { None } else { out.sticker.clone() }, "copy": again, "emoji": out.emoji, "poll": poll, "silent": out.silent, "topic": out.topic }),
                 Duration::from_secs(300),
             )
             .await?;

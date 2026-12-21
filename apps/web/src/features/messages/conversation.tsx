@@ -477,7 +477,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     if (!open) return
     try {
       if (c.file) await coreSend('POST', `${chatBase(open)}/send`, { quote: replyTo?.id, topic: topicRef.current ?? undefined, file: { upload: await upload(c.file), kind: 'sticker', name: 'sticker.webp', mime: 'image/webp', width: 512, height: 512 } })
-      else await coreSend('POST', `${chatBase(open)}/send`, { quote: replyTo?.id, topic: topicRef.current ?? undefined, sticker: c.sticker, again: c.again, gif: c.gif })
+      else await coreSend('POST', `${chatBase(open)}/send`, { quote: replyTo?.id, topic: topicRef.current ?? undefined, sticker: c.sticker, emoji: c.emoji, again: c.again, gif: c.gif })
       setReplyTo(null)
       sent()
     } catch (e) { toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed') }
