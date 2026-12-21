@@ -830,21 +830,31 @@ enum SettingsCommand {
     Reset { id: String },
 }
 
+/// What a panic does.
+///
 /// `demido events | head` closes the pipe before everything is printed. Rust would report that as a crash,
 /// with a backtrace. The reader went away on purpose: end quietly, as any command-line tool does.
-fn end_quietly_when_the_reader_leaves() {
+///
+/// Any other panic is a bug, and says where it came from: the backtrace is printed (into a server's log) without
+/// `RUST_BACKTRACE`. A panic seen once on a server's stop (2026-12-20, "Cannot start a runtime from within a
+/// runtime") left only tokio's own line, which names no caller. `RUST_BACKTRACE` itself is not set for this: it would
+/// make every error value capture a backtrace too.
+fn on_panic() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let said = info.payload().downcast_ref::<String>().map(String::as_str).or_else(|| info.payload().downcast_ref::<&str>().copied()).unwrap_or("");
         if said.starts_with("failed printing to stdout") {
             std::process::exit(0);
         }
-        usual(info)
+        usual(info);
+        if std::env::var_os("RUST_BACKTRACE").is_none() {
+            eprintln!("Backtrace:\n{}", std::backtrace::Backtrace::force_capture());
+        }
     }));
 }
 
 fn main() -> ExitCode {
-    end_quietly_when_the_reader_leaves();
+    on_panic();
     let cli = Cli::parse();
     if let Command::Serve { home: Some(home), .. } = &cli.command {
         // SAFETY: nothing else runs yet (no runtime, no thread): the environment is read only after this.

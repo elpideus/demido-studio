@@ -244,6 +244,14 @@ while loading, a pill back to the latest (A18); and no empty window after an upd
 Next, by the owner's direction of 2026-11-23: items 6, 8, 9, 7, 5 and 10, in that order, skipping what needs
 the owner. The work list, checked as it goes, is `docs/TODO.md`. Agents wait.
 
+## Known and not yet explained
+
+- **A panic once on a server's stop** (2026-12-20): "Cannot start a runtime from within a runtime", logged once while
+  the server was stopped, never seen again. Not reproduced (stopping a server with and without a session answering);
+  Demido's only `block_on` inside the runtime (packages/run.rs) runs on a blocking thread, and WhatsApp's library runs
+  in its own process. Since 2026-12-21 every panic prints its backtrace into the server's log, so the next one names
+  its caller (a debug build in full; a release build is stripped, so there it gives addresses).
+
 ## Set aside for later
 
 Plans the owner wants tried further down the road are in `docs/LATER.md`. So far: words chosen for each
