@@ -571,9 +571,9 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         def(
             "web.browser",
             "Let models use Demido's browser",
-            "A model can open a page in a browser that runs its scripts, press its links and buttons, and type into its boxes.",
+            "A model can open a page in a browser that runs its scripts, press its links and buttons, type into its boxes, run a script of its own there, and look at what the page did.",
             Some(
-                "Default on, once the browser is downloaded (Browser screen). Demido's browser is its own copy of Chrome for Testing's headless shell. Each session uses one of your sets of sign-ins (DECISIONS Z20), kept between restarts, or Private, where nothing of yours is and its cookies are its own. Everything it loads goes through Demido, which lets it reach only the public internet. Opening an address asks as reading a page does; pressing asks only at Cautious; typing the model's own words asks at Balanced (your own words do not), and it never types into a password box. A page that has almost no text until its scripts run is read in it too, always in Private. A picture of the page is kept with each step, for you; the model is given the page's text. Not built: a model's own scripts in a page, and Windows.",
+                "Default on, once the browser is downloaded (Browser screen). Demido's browser is its own copy of Chrome for Testing's headless shell. Each session uses one of your sets of sign-ins (DECISIONS Z20), kept between restarts, or Private, where nothing of yours is and its cookies are its own. Everything it loads goes through Demido, which lets it reach only the public internet. Opening an address asks as reading a page does; pressing asks only at Cautious; typing the model's own words asks at Balanced (your own words do not), and it never types into a password box. A page that has almost no text until its scripts run is read in it too, always in Private. A picture of the page is kept with each step, for you; the model is given the page's text. A script of the model's own runs on the page as the page's scripts run, and asks you each time at Balanced (DECISIONS Z22). Not built: Windows.",
             ),
             Kind::Switch,
             json!(true),
