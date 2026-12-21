@@ -2087,7 +2087,7 @@ async fn browser(paths: &Paths, command: BrowserCommand) -> Result<()> {
     let status = |server: &Option<Server>, core: &Option<Core>| -> Result<Value> {
         Ok(match (server, core) {
             (Some(s), _) => s.get("/api/v1/browser")?,
-            (None, Some(c)) => json!({ "offered": demido_core::browser::copy::platform().is_some() && cfg!(unix), "kept": c.browser.copy().kept(), "running": false, "pages": [] }),
+            (None, Some(c)) => json!({ "offered": demido_core::browser::copy::platform().is_some(), "kept": c.browser.copy().kept(), "running": false, "pages": [] }),
             _ => unreachable!(),
         })
     };
@@ -2095,7 +2095,7 @@ async fn browser(paths: &Paths, command: BrowserCommand) -> Result<()> {
         BrowserCommand::Status => {
             let s = status(&server, &core)?;
             if s["offered"] != true {
-                println!("Demido's browser is not offered on this system yet (it is built for Linux and macOS).");
+                println!("Demido's browser is not offered on this system: Chrome for Testing builds it for Linux, macOS and 64-bit Windows on Intel or AMD.");
                 return Ok(());
             }
             match s["kept"].as_object() {

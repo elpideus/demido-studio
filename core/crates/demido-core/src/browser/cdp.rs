@@ -1,7 +1,9 @@
 //! Chromium's debugging protocol, through a pipe (DECISIONS Z2).
 //!
 //! The browser is started with `--remote-debugging-pipe`: it reads messages on its file descriptor 3 and
-//! writes on 4, each a JSON object ended by a NUL byte. A pipe is open only to the one who started the
+//! writes on 4, each a JSON object ended by a NUL byte. On Windows the two ends are inherited handles, whose
+//! numbers it is given in `--remote-debugging-io-pipes=<read>,<write>`, as ChromeDriver gives them (DECISIONS Z2,
+//! research note 71). A pipe is open only to the one who started the
 //! browser; a debugging port on this computer would be open to every program and every user on it, and
 //! whoever reaches that port drives the browser. Tried in research note 31: the first answer came in 0.05 s.
 //!
@@ -40,7 +42,7 @@ pub struct Cdp {
 }
 
 impl Cdp {
-    /// Starts `program` with `args` and the pipe. Unix only: on Windows the pipe is given as handles (Z2).
+    /// Starts `program` with `args` and the pipe.
     #[cfg(unix)]
     pub fn start(program: &std::path::Path, args: &[String]) -> std::io::Result<Arc<Self>> {
         use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
@@ -82,9 +84,65 @@ impl Cdp {
         let child = command.spawn()?;
         drop((its_in, its_out));
         // SAFETY: the descriptors are ours alone from here on.
-        let to = tokio::fs::File::from_std(unsafe { std::fs::File::from_raw_fd(our_out.into_raw_fd()) });
+        let to = unsafe { std::fs::File::from_raw_fd(our_out.into_raw_fd()) };
+        let from = unsafe { std::fs::File::from_raw_fd(our_in.into_raw_fd()) };
+        Ok(Self::over(to, from, child))
+    }
+
+    /// Starts `program` with `args` and the pipe: two anonymous pipes, whose browser's ends it inherits, their numbers
+    /// given in `--remote-debugging-io-pipes` (the child's read end first; Chromium's `AdoptPipes`).
+    ///
+    /// Rust's own spawning lets a program inherit every handle marked to be inherited, and the list that would name
+    /// only these two (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, `CommandExt::raw_attribute`) is not stable in Rust yet. So
+    /// the two are marked just before the browser is started and closed as soon as it has them: a program another
+    /// part of Demido starts in that same instant could inherit them too, which would only keep the pipe open after
+    /// the browser ended (that it ended is read from the process itself, `running`).
+    #[cfg(windows)]
+    pub fn start(program: &std::path::Path, args: &[String]) -> std::io::Result<Arc<Self>> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+        let pipe = || -> std::io::Result<(OwnedHandle, OwnedHandle)> {
+            let (mut read, mut write): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+            // SAFETY: CreatePipe writes two fresh handles, not to be inherited (no security attributes are given).
+            if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 0) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: both are fresh handles that nothing else owns.
+            Ok(unsafe { (OwnedHandle::from_raw_handle(read), OwnedHandle::from_raw_handle(write)) })
+        };
+        // The browser reads what we write on one, and writes what we read on the other.
+        let (its_in, our_out) = pipe()?;
+        let (our_in, its_out) = pipe()?;
+        for end in [&its_in, &its_out] {
+            // SAFETY: a handle of ours, and a flag on it.
+            if unsafe { SetHandleInformation(end.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        // An inherited handle has the same number in the program started (Microsoft's CreateProcess).
+        let io = format!("--remote-debugging-io-pipes={},{}", its_in.as_raw_handle() as usize, its_out.as_raw_handle() as usize);
+        let mut command = tokio::process::Command::new(program);
+        command
+            .arg(io)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            // CREATE_NO_WINDOW: no console window of its own.
+            .creation_flags(0x0800_0000)
+            .kill_on_drop(true);
+        let child = command.spawn();
+        drop((its_in, its_out));
+        Ok(Self::over(std::fs::File::from(our_out), std::fs::File::from(our_in), child?))
+    }
+
+    /// The pipe's two ends and the browser at its other end: answers matched to their commands, news to whoever
+    /// listens.
+    fn over(to: std::fs::File, from: std::fs::File, child: tokio::process::Child) -> Arc<Self> {
         use tokio::io::AsyncReadExt;
-        let mut from = tokio::fs::File::from_std(unsafe { std::fs::File::from_raw_fd(our_in.into_raw_fd()) });
+        let to = tokio::fs::File::from_std(to);
+        let mut from = tokio::fs::File::from_std(from);
         let (news, _) = broadcast::channel(512);
         let cdp = Arc::new(Self { to: tokio::sync::Mutex::new(to), waiting: Waiting::default(), news, next: AtomicU64::new(1), child: Mutex::new(Some(child)) });
         let (waiting, told) = (cdp.waiting.clone(), cdp.news.clone());
@@ -119,12 +177,7 @@ impl Cdp {
             // The browser ended: nobody waiting will be answered.
             waiting.lock().unwrap_or_else(|e| e.into_inner()).clear();
         });
-        Ok(cdp)
-    }
-
-    #[cfg(not(unix))]
-    pub fn start(_program: &std::path::Path, _args: &[String]) -> std::io::Result<Arc<Self>> {
-        Err(std::io::Error::other("Demido's browser is not built for Windows yet"))
+        cdp
     }
 
     /// Sends a command, in one of the browser's sessions (a page) or to the browser itself, and waits for its answer.

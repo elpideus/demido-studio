@@ -33,7 +33,8 @@ pub fn platform() -> Option<&'static str> {
         ("linux", "aarch64") => Some("linux-arm64"),
         ("macos", "aarch64") => Some("mac-arm64"),
         ("macos", "x86_64") => Some("mac-x64"),
-        // On Windows the debugging pipe is given as handles: not built (Z2).
+        // The debugging pipe given as handles (Z2). Chrome for Testing builds no headless shell for Windows on Arm.
+        ("windows", "x86_64") => Some("win64"),
         _ => None,
     }
 }
@@ -322,7 +323,7 @@ mod tests {
         use std::io::Write;
         let mut zip = ::zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = ::zip::write::SimpleFileOptions::default().unix_permissions(0o755);
-        zip.start_file(format!("chrome-headless-shell-{platform}/chrome-headless-shell"), options).unwrap();
+        zip.start_file(format!("chrome-headless-shell-{platform}/chrome-headless-shell{}", std::env::consts::EXE_SUFFIX), options).unwrap();
         zip.write_all(b"#!/bin/sh\necho not a real browser\n").unwrap();
         zip.start_file(format!("chrome-headless-shell-{platform}/ABOUT"), options).unwrap();
         zip.write_all(b"Google Chrome\n").unwrap();
@@ -372,7 +373,7 @@ mod tests {
         let latest = copy.latest(false).await.unwrap();
         assert_eq!((latest.version.as_str(), latest.size.is_some(), latest.md5.is_some()), ("158.0.8127.88", true, true));
         let kept = copy.install().await.unwrap();
-        assert!(kept.path.ends_with(&format!("chrome-headless-shell-{platform}/chrome-headless-shell")), "{}", kept.path);
+        assert!(Path::new(&kept.path).ends_with(format!("chrome-headless-shell-{platform}/chrome-headless-shell{}", std::env::consts::EXE_SUFFIX)), "{}", kept.path);
         assert!(kept.checked.starts_with("its size and the MD5"));
         assert_eq!(copy.kept(), Some(kept.clone()));
         #[cfg(unix)]

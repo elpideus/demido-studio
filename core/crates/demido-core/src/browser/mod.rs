@@ -490,7 +490,7 @@ impl Browser {
 
     /// Whether the browser can be used here: offered on this system, and downloaded.
     pub fn ready(&self) -> bool {
-        cfg!(unix) && self.program().is_some()
+        self.program().is_some()
     }
 
     /// The profile new sessions use, as Settings names it.
@@ -540,7 +540,7 @@ impl Browser {
                 }
             }
         }
-        Status { offered: copy::platform().is_some() && cfg!(unix), kept: self.copy.kept(), downloading: self.copy.downloading(), running, pages, through, refused }
+        Status { offered: copy::platform().is_some(), kept: self.copy.kept(), downloading: self.copy.downloading(), running, pages, through, refused }
     }
 
     /// Starts a profile's browser if it is not running: Private's on its empty profile, a set of sign-ins' on its
@@ -559,7 +559,12 @@ impl Browser {
         std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
         // The name an ordinary Chrome of this version sends, for everything the browser asks for itself (a
         // service worker's script and requests too); a page's client hints are set as it is opened (Z18).
-        let ordinary = Ordinary::version_of(&program).await.map(|v| Ordinary::of(&v));
+        // Chrome on Windows does not answer `--version` (it starts instead): there the note of Demido's copy says it.
+        let ordinary = if cfg!(windows) {
+            self.copy.kept().filter(|k| std::path::Path::new(&k.path) == program).map(|k| Ordinary::of(&k.version))
+        } else {
+            Ordinary::version_of(&program).await.map(|v| Ordinary::of(&v))
+        };
         let mut args: Vec<String> = [
             "--remote-debugging-pipe".to_string(),
             "--no-first-run".into(),
