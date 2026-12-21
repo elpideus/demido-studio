@@ -246,11 +246,15 @@ the owner. The work list, checked as it goes, is `docs/TODO.md`. Agents wait.
 
 ## Known and not yet explained
 
-- **A panic once on a server's stop** (2026-12-20): "Cannot start a runtime from within a runtime", logged once while
-  the server was stopped, never seen again. Not reproduced (stopping a server with and without a session answering);
-  Demido's only `block_on` inside the runtime (packages/run.rs) runs on a blocking thread, and WhatsApp's library runs
-  in its own process. Since 2026-12-21 every panic prints its backtrace into the server's log, so the next one names
-  its caller (a debug build in full; a release build is stripped, so there it gives addresses).
+Nothing at the moment. Since 2026-12-21 every panic prints its backtrace into the server's log, so the next one names
+its caller (a debug build in full; a release build is stripped, so there it gives addresses).
+
+- *Explained and fixed 2026-12-21:* the panic on a server's stop ("Cannot start a runtime from within a runtime",
+  first seen 2026-12-20) happened on every stop of a server using the Secret Service. The backtrace showed the vault's
+  keyring let go of on one of the server's threads as the last session task ended: the Secret Service's store closes
+  its connection by blocking on an async runtime of its own. The vault now lets go of it on a thread of its own, as it
+  already made and used it (a test drops it on the runtime's thread). It did no harm (the server had stopped), but it
+  hid any real panic behind it.
 
 ## Set aside for later
 

@@ -184,6 +184,17 @@ fn apart<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| s.spawn(f).join()).unwrap_or_else(|_| panic!("the keyring's thread stopped unexpectedly"))
 }
 
+impl Drop for Vault {
+    /// The keyring is let go of apart too: the Secret Service's store closes its connection by blocking on an async
+    /// runtime of its own, which panics on one of the server's threads (it did as the server stopped, PLAN's "Known and
+    /// not yet explained" until a backtrace showed it).
+    fn drop(&mut self) {
+        if let Keyring::Usable(store, words) = std::mem::replace(&mut self.keyring, Keyring::None(String::new())) {
+            apart(move || drop((store, words)));
+        }
+    }
+}
+
 fn platform_keyring() -> Keyring {
     #[cfg(target_os = "linux")]
     {
@@ -858,6 +869,38 @@ mod tests {
         assert!(!plain.is_locked());
         assert_eq!(plain.facts("openrouter.b2").unwrap().kept_in, "file");
         assert_eq!(plain.get("openrouter.b2").unwrap().as_deref(), Some("sk-or-v1-second-key-0002"));
+    }
+
+    /// A keyring's store that, as the Secret Service's does, cannot be let go of on a thread of an async runtime.
+    struct BlockingStore;
+
+    impl Drop for BlockingStore {
+        fn drop(&mut self) {
+            assert!(tokio::runtime::Handle::try_current().is_err(), "let go of on one of the server's threads");
+        }
+    }
+
+    impl keyring_core::api::CredentialStoreApi for BlockingStore {
+        fn vendor(&self) -> String {
+            "a test".into()
+        }
+        fn id(&self) -> String {
+            "a test".into()
+        }
+        fn build(&self, _: &str, _: &str, _: Option<&HashMap<&str, &str>>) -> keyring_core::Result<keyring_core::Entry> {
+            Err(keyring_core::Error::NotSupportedByStore("a test".into()))
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_keyring_is_let_go_of_apart_from_the_servers_threads() {
+        let dir = home();
+        let vault = Arc::new(Vault::with(&dir, Keyring::Usable(Arc::new(BlockingStore), "a test")));
+        // The last holder goes on one of the runtime's threads, as the server's own tasks do when it stops.
+        tokio::spawn(async move { drop(vault) }).await.unwrap();
     }
 
     #[tokio::test]
