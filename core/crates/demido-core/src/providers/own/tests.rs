@@ -424,7 +424,7 @@ async fn each_kind_of_server_is_known_with_what_its_models_can_do() {
         ),
         (OwnKind::LlamaCpp, "llama.cpp", vec!["own/llama-cpp//models/gemma-4-e4b-Q4_K_M.gguf | gemma-4-e4b-Q4_K_M | Some(24576) of Some(131072) | images | on | Here | unknown: "]),
         (OwnKind::Vllm, "vLLM", vec!["own/vllm/Qwen/Qwen3-8B | Qwen3-8B | Some(40960) of None |  |  | Here | unknown: images thinking"]),
-        (OwnKind::Other, "127.0.0.1", vec!["own/127-0-0-1/house-model | house-model | None of None |  |  | Here | unknown: context images thinking"]),
+        (OwnKind::Other, "Model server", vec!["own/model-server/house-model | house-model | None of None |  |  | Here | unknown: context images thinking"]),
     ] {
         let stand = Stand::new(kind).await;
         let added = w.own.add(at(&stand.address)).await.unwrap();

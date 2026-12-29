@@ -488,8 +488,8 @@ impl Own {
             None => {
                 let host = url.host_str().unwrap_or_default();
                 let plain = match (found.kind, place) {
-                    (OwnKind::Other, _) => host.to_string(),
                     (kind, RunsAt::Here) => kind.name().to_string(),
+                    (OwnKind::Other, _) => host.to_string(),
                     (kind, _) => format!("{} on {host}", kind.name()),
                 };
                 let plain: String = plain.chars().take(NAME_AT_MOST - 4).collect();
