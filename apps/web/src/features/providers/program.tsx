@@ -29,7 +29,7 @@ function OwnCopy({ p, onDelete }: { p: ProviderView; onDelete: () => void }) {
       {d ? (
         <>
           <SettingRow icon={Package} label={`Downloading ${p.name}${d.version ? ` ${d.version}` : ''}`} desc={`From ${maker}.`} details={about}><Button size="sm" variant="ghost" onClick={() => void stopDownload(p.id)}>Stop</Button></SettingRow>
-          <div className="prov-under"><Meter label="Downloaded" used={Math.round(d.done / 1e6)} limit={d.total ? Math.round(d.total / 1e6) : null} unit=" MB" /></div>
+          <div className="prov-under"><Meter label="Downloaded" used={d.done} limit={d.total || null} unit="bytes" /></div>
         </>
       ) : p.copy ? (
         <SettingRow icon={Package} label={`Demido’s own copy, ${p.copy.version}`} desc={newer ? `${newer.version} is out${newer.size ? `, ${shortSize(newer.size)}` : ''}.` : `${shortSize(p.copy.size)} on the disk. ${latest ? 'It is the newest.' : ''}`} details={about}>

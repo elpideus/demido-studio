@@ -9,6 +9,7 @@ import { readLocal, type LocalModel } from './local-models'
 import { chosenModels, useProviders } from './providers'
 import { startDownload } from './hub'
 import { toast } from './toasts'
+import { shortSize } from '@/ui/format'
 
 /** How a model did at the sight trial: right, of how many, which pictures, in how long. */
 export interface SightTrial { right: number; of: number; seen: string[]; took_ms: number }
@@ -105,16 +106,13 @@ export async function trySight(id: string): Promise<SightTrial | null> {
 /** Downloads the model Demido offers when none on this computer sees: it is among the downloads under Models. */
 export async function getSeer(offer: [string, string, string, number]): Promise<boolean> {
   const started = await startDownload(offer[0], offer[1], offer[2])
-  if (started) toast(`Downloading ${seerName(offer[0])}, ${size(offer[3])}: it is among the downloads under Models.`, undefined, 'task-done')
+  if (started) toast(`Downloading ${seerName(offer[0])}, ${shortSize(offer[3])}: it is among the downloads under Models.`, undefined, 'task-done')
   return started
 }
 
 /** A repository's model by its name: `Qwen3-VL-2B-Instruct`. */
 export const seerName = (repo: string) => (repo.split('/')[1] ?? repo).replace(/-GGUF$/i, '')
 
-const MB = 1024 * 1024
-/** A size as people read it. */
-export const size = (bytes: number) => (bytes >= 1024 * MB ? `${(bytes / 1024 / MB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`)
 
 /** Whether a session's model sees pictures: `null` while it is not known (a model on this computer not looked at yet). */
 export function seesOf(model: string, local: LocalModel[] | undefined): boolean | null {

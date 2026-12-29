@@ -9,7 +9,7 @@ import { useCoreData } from '@/data/read'
 import { toast } from '@/data/toasts'
 import { GettingStarted, useSetupPlan, type SetupPlan } from '@/features/sessions/start'
 import { Button, Glyph, Icon, Section, SettingRow, Signal, Skeleton } from '@/ui'
-import { plural } from '@/ui/format'
+import { memory, plural } from '@/ui/format'
 import { Fact, FactList, Fold, List, Place } from '@/ui/list'
 import { Main, Screen, Side } from '@/ui/screen'
 import { Runtime } from './runtime'
@@ -20,10 +20,9 @@ type At = 'computer' | 'runtime' | 'model' | 'voice' | 'browser'
 type State = 'done' | 'missing' | 'busy' | 'broken' | 'unknown'
 const GLYPH: Record<State, { name: string; words: string }> = { done: { name: 'task-done', words: 'There' }, missing: { name: 'task-pending', words: 'Not there yet' }, busy: { name: 'task-running', words: 'Being fetched' }, broken: { name: 'task-failed', words: 'Does not start' }, unknown: { name: 'task-pending', words: 'Not known yet' } }
 
-const gigabytes = (n: number) => `${n.toFixed(1)} GB`
 
 function Computer({ data, error, again }: { data: CoreSystem | null; error: string | null; again: () => void }) {
-  const card = (g: CoreSystem['gpus'][number]) => [g.shares_memory ? 'Shares the computer’s memory' : g.vram_gb != null ? gigabytes(g.vram_gb) : null, g.vram_used_gb != null && !g.shares_memory ? `${gigabytes(g.vram_used_gb)} in use` : null, g.driver && `driver ${g.driver}`, g.cuda && `CUDA ${g.cuda}`].filter(Boolean).join(' · ')
+  const card = (g: CoreSystem['gpus'][number]) => [g.shares_memory ? 'Shares the computer’s memory' : g.vram_gb != null ? memory(g.vram_gb) : null, g.vram_used_gb != null && !g.shares_memory ? `${memory(g.vram_used_gb)} in use` : null, g.driver && `driver ${g.driver}`, g.cuda && `CUDA ${g.cuda}`].filter(Boolean).join(' · ')
   return (
     <Page title="This computer" sub={data ? `${data.os.name} ${data.os.version}` : undefined} actions={<Button size="sm" variant="ghost" onClick={again}><Icon icon={RefreshCw} size="sm" />Read again</Button>}>
       {error && <Signal level="caution" actions={<Button size="sm" onClick={again}>Try again</Button>}>This computer could not be read. {error}</Signal>}
@@ -34,7 +33,7 @@ function Computer({ data, error, again }: { data: CoreSystem | null; error: stri
             {data.gpus.map((g) => <SettingRow key={g.name} icon={MonitorCog} label={g.name} desc={card(g)}><span className="set-kind">Graphics</span></SettingRow>)}
             {!data.gpus.length && <SettingRow icon={MonitorCog} label="No graphics card that can run models" desc="Models run on the processor then: small ones only, and slowly."><span className="set-kind">Graphics</span></SettingRow>}
             <SettingRow icon={Cpu} label={data.cpu.model} desc={[`${data.cpu.threads} threads`, ...data.cpu.features].join(' · ')}><span className="set-kind">Processor</span></SettingRow>
-            <SettingRow icon={MemoryStick} label={gigabytes(data.memory.total_gb)} desc={`${gigabytes(data.memory.available_gb)} free now`}><span className="set-kind">Memory</span></SettingRow>
+            <SettingRow icon={MemoryStick} label={memory(data.memory.total_gb)} desc={`${memory(data.memory.available_gb)} free now`}><span className="set-kind">Memory</span></SettingRow>
             <SettingRow icon={HardDrive} label={`${data.os.name} ${data.os.version}`} desc={`Kernel ${data.os.kernel} · ${data.os.arch}`}><span className="set-kind">System</span></SettingRow>
           </div></Section></div>
           <div><Section title="The runtime that suits it">

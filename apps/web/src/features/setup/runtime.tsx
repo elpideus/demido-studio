@@ -7,9 +7,8 @@ import { toast } from '@/data/toasts'
 import './setup.css'
 import { Cpu, Download, PackageCheck, Trash2 } from 'lucide-react'
 import { Button, Dialog, Icon, Section, SettingRow, Signal, Skeleton, Switch } from '@/ui'
+import { shortSize } from '@/ui/format'
 
-const MB = 1024 * 1024
-const mb = (bytes: number) => (bytes < MB ? 'under 1 MB' : bytes < 10 * MB ? `${(bytes / MB).toFixed(1)} MB` : `${Math.round(bytes / MB)} MB`)
 
 /** How long ago, in words: "just now", "12 minutes ago", "3 hours ago". */
 function ago(at: number): string {
@@ -22,7 +21,7 @@ function ago(at: number): string {
 
 function words(p: CoreProgress): string {
   switch (p.step) {
-    case 'downloading': return p.total > 0 ? `Downloading ${p.file ?? ''} · ${mb(p.done)} of ${mb(p.total)}` : `Downloading ${p.file ?? ''} · ${mb(p.done)}`
+    case 'downloading': return p.total > 0 ? `Downloading ${p.file ?? ''} · ${shortSize(p.done)} of ${shortSize(p.total)}` : `Downloading ${p.file ?? ''} · ${shortSize(p.done)}`
     case 'unpacking': return 'Unpacking'
     case 'trying': return 'Trying that it starts'
     default: return 'Asking the publisher what it offers'
@@ -36,7 +35,7 @@ function InstalledRow({ r, onGone }: { r: CoreInstalled; onGone: () => void }) {
     setBusy(true)
     try {
       await coreSend('DELETE', `/runtime/installed/${encodeURIComponent(r.id)}`)
-      toast(`Removed ${r.name}. ${mb(r.size)} freed.`, undefined, 'task-done')
+      toast(`Removed ${r.name}. ${shortSize(r.size)} freed.`, undefined, 'task-done')
       onGone()
     } catch (e) {
       toast(`Not removed. ${(e as Error).message}`, undefined, 'task-failed')
@@ -58,7 +57,7 @@ function InstalledRow({ r, onGone }: { r: CoreInstalled; onGone: () => void }) {
   }
   return (
     <>
-      <SettingRow icon={PackageCheck} label={r.name} desc={r.version ? `Build ${r.build} · ${mb(r.size)} on the disk` : 'It does not start.'}
+      <SettingRow icon={PackageCheck} label={r.name} desc={r.version ? `Build ${r.build} · ${shortSize(r.size)} on the disk` : 'It does not start.'}
         details={<>
           <p>{r.checked ? 'Every file matched the checksum its publisher lists.' : 'Its publisher listed no checksum, so the download was not checked.'}</p>
           {r.version && <p>It says of itself: <span className="rt__says">{r.version}</span></p>}
@@ -69,8 +68,8 @@ function InstalledRow({ r, onGone }: { r: CoreInstalled; onGone: () => void }) {
       </SettingRow>
       {(r.problem || r.caution) && <div className="rt__meter"><Signal level="caution">{r.problem ? <span className="rt__says">{r.problem}</span> : r.caution}</Signal></div>}
       {sure && (
-        <Dialog open onOpenChange={(o) => !o && setSure(false)} title={`Remove ${r.name}?`} text={`${mb(r.size)} of the disk is free again. Models stay, and need a runtime to answer; it can be downloaded again.`}
-          actions={<><Button onClick={() => setSure(false)}>Keep it</Button><Button variant="danger" disabled={busy} onClick={() => void remove()}>Remove {mb(r.size)}</Button></>} />
+        <Dialog open onOpenChange={(o) => !o && setSure(false)} title={`Remove ${r.name}?`} text={`${shortSize(r.size)} of the disk is free again. Models stay, and need a runtime to answer; it can be downloaded again.`}
+          actions={<><Button onClick={() => setSure(false)}>Keep it</Button><Button variant="danger" disabled={busy} onClick={() => void remove()}>Remove {shortSize(r.size)}</Button></>} />
       )}
     </>
   )
@@ -81,9 +80,9 @@ function OfferRow({ o, installed, busy, onInstall }: { o: CoreOffer; installed: 
   const total = o.size + (extra ? o.extra_size : 0)
   return (
     <SettingRow icon={Cpu} label={o.name} desc={<>{o.recommended ? 'Suits this computer best. ' : ''}{o.why}
-      {o.extra.length > 0 && <span className="rt__extra"><Switch label={`With NVIDIA’s libraries, ${mb(o.extra_size)}`} checked={extra} onChange={setExtra} /><span>With NVIDIA’s libraries, {mb(o.extra_size)}: {o.needs_extra ? 'this system seems not to have them.' : 'this system seems to have them already.'}</span></span>}</>}
-      details={<p>The file is <span className="rt__says">{o.file.name}</span>, {mb(o.size)}. It is checked against the checksum its publisher lists, and a download that stops goes on from where it stopped.</p>}>
-      <Button size="sm" variant={o.recommended && !installed ? 'primary' : 'ghost'} disabled={busy} onClick={() => onInstall(extra)}>{!installed && <Icon icon={Download} size="sm" />}{installed ? 'Install again' : `Download · ${mb(total)}`}</Button>
+      {o.extra.length > 0 && <span className="rt__extra"><Switch label={`With NVIDIA’s libraries, ${shortSize(o.extra_size)}`} checked={extra} onChange={setExtra} /><span>With NVIDIA’s libraries, {shortSize(o.extra_size)}: {o.needs_extra ? 'this system seems not to have them.' : 'this system seems to have them already.'}</span></span>}</>}
+      details={<p>The file is <span className="rt__says">{o.file.name}</span>, {shortSize(o.size)}. It is checked against the checksum its publisher lists, and a download that stops goes on from where it stopped.</p>}>
+      <Button size="sm" variant={o.recommended && !installed ? 'primary' : 'ghost'} disabled={busy} onClick={() => onInstall(extra)}>{!installed && <Icon icon={Download} size="sm" />}{installed ? 'Install again' : `Download · ${shortSize(total)}`}</Button>
     </SettingRow>
   )
 }

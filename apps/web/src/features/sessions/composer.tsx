@@ -12,12 +12,12 @@ import { DRAGGED, moveTo, type Dragged } from '@/data/places'
 import { modelName, useProviders } from '@/data/providers'
 import { changeSession, keepPicture, makeShorter, pictureUrl, queueMessage, say, sendNow, setUpSandbox, stopAnswer, takeBack, useReal, type CorePicture, type Sandbox, type SessionDetail } from '@/data/real-sessions'
 import { fileUrl } from '@/data/session-files'
-import { getSeer, lendSight, readSeers, readSight, seerName, seesOf, size, useSight, type Seers, type SightState } from '@/data/sight'
+import { getSeer, lendSight, readSeers, readSight, seerName, seesOf, useSight, type Seers, type SightState } from '@/data/sight'
 import { toast } from '@/data/toasts'
 import { Dictation, type Dictated } from '@/data/voice'
 import { useHolds } from '@/data/holds'
 import { Button, Glyph, Icon, Menu, Tip, type MenuEntry } from '@/ui'
-import { shortCount } from '@/ui/format'
+import { shortCount, shortSize } from '@/ui/format'
 import { inFront, isSend } from '@/ui/keys'
 import { useScreen } from '@/ui/screen'
 import { useControls } from './controls'
@@ -290,8 +290,8 @@ function SightNotice({ model, count }: { model: string; count: number }) {
           ? <>{name} cannot see. <strong>{seer}</strong> looks at {count > 1 ? 'the pictures' : 'the picture'} first and writes what it sees, every text in it copied; {name} is given its words.</>
           : getting
             ? <>{name} cannot see. Downloading {seerName(seers.offer![0])} to describe pictures: {getting.total ? `${Math.round((getting.done / getting.total) * 100)}%` : 'starting'}. Until it is here, {name} is only told a picture is there.</>
-            : <>{name} cannot see, and no model on this computer does: it is only told a picture is there.{seers.offer ? <> {seerName(seers.offer[0])} ({size(seers.offer[3])}) describes pictures well for models that cannot see.</> : null}</>}
-        {going ? <> Its vision part is being {lending.state === 'trying' ? 'tried' : 'downloaded'}.</> : part ? <> Or {name} can see by itself, with the vision part made for {part.base.split('/').pop()} ({size(part.file.size)}).</> : null}
+            : <>{name} cannot see, and no model on this computer does: it is only told a picture is there.{seers.offer ? <> {seerName(seers.offer[0])} ({shortSize(seers.offer[3])}) describes pictures well for models that cannot see.</> : null}</>}
+        {going ? <> Its vision part is being {lending.state === 'trying' ? 'tried' : 'downloaded'}.</> : part ? <> Or {name} can see by itself, with the vision part made for {part.base.split('/').pop()} ({shortSize(part.file.size)}).</> : null}
       </span>
       {!going && part && <Button size="sm" variant="ghost" onClick={() => navigate(`/models?model=${encodeURIComponent(model)}`)}>See it…</Button>}
       {!going && part && <Button size="sm" onClick={() => void lendSight(model)}>Lend it</Button>}
