@@ -52,7 +52,14 @@ impl There {
     }
 
     async fn stands(&self, id: &str, state: State) -> Standing {
-        until(|| Some(self.standing(id)).filter(|s| s.state == state)).await
+        for _ in 0..2400 {
+            let now = self.standing(id);
+            if now.state == state {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("it did not come to stand at {state:?}: {:?}", self.standing(id));
     }
 
     fn texts(&self, id: &str, chat: &str) -> Vec<String> {
