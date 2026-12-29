@@ -27,12 +27,12 @@ export function useElsewhere(model: string | null | undefined): string | null {
   useOwnServers(() => elsewhere(model))
   return useProviders(() => elsewhere(model))
 }
-/** Where what is written to a session's model goes, in a line. */
-export function goesTo(model: string): string {
+/** Where what is written to a session's model goes, in a line. `what`: what else it is given, for work with nobody there. */
+export function goesTo(model: string, what = 'what you write'): string {
   const at = elsewhere(model)
   if (!at) return 'Runs on this computer'
-  if (leavesHome(model)) return `Runs at ${at}: what you write is sent there`
-  return serverOf(model)?.place === 'here' ? `Runs on your server “${at}”, on this computer` : `Runs on your server “${at}”: what you write stays on your home network`
+  if (leavesHome(model)) return `Runs at ${at}: ${what} is sent there`
+  return serverOf(model)?.place === 'here' ? `Runs on your server “${at}”, on this computer` : `Runs on your server “${at}”: ${what} stays on your home network`
 }
 /** Whether a session's model is run by a program on this computer (Claude Code, OpenCode). */
 export const byProgram = (model: string | null | undefined): boolean => Boolean(model && ['claude-code/', 'opencode/'].some((p) => model.startsWith(p)))

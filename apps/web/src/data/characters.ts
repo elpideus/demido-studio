@@ -28,12 +28,6 @@ export const makeCharacter = (c: NewCharacter) => coreSend<Character>('POST', '/
 export const changeCharacter = (id: string, c: NewCharacter) => coreSend<Character>('PUT', `/characters/${encodeURIComponent(id)}`, c)
 export const deleteCharacter = (id: string) => coreSend<boolean>('DELETE', `/characters/${encodeURIComponent(id)}`)
 
-/** Two letters for its picture: the first of two words, or the first two of one. */
-export function initials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean)
-  return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? '?').slice(0, 2)).toUpperCase()
-}
-
 /** Its picture's address, new whenever it changes. */
 export const pictureOf = (c: Character) => (c.picture ? `/api/v1/characters/${encodeURIComponent(c.id)}/picture?at=${c.updated_at}` : null)
 /** Its file: a character card (E9), downloaded. */

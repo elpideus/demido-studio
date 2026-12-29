@@ -11,6 +11,7 @@ import { costsMoney } from '@/data/providers'
 import { useReal } from '@/data/real-sessions'
 import { changeSchedule, makeSchedule, understand, type ChangedSchedule, type Price, type Schedule, type Source, type Tell, type Watch, type When } from '@/data/schedules'
 import { toast } from '@/data/toasts'
+import { goesTo } from '@/features/sessions/controls'
 import { Button, Dialog, Segmented, Select, Signal } from '@/ui'
 import { DateField } from '@/ui/date'
 import { plural } from '@/ui/format'
@@ -107,7 +108,7 @@ function Fields({ set, done = 0, finish, change }: { set: Plan; done?: number; f
       {(choices.length > 0 || gone) && (
         <div className="d-field"><span className="d-field__label">Model</span>
           <Select label="Model" value={set.model} onChange={(model) => change({ model })} options={[...choices, ...(gone ? [{ value: set.model, label: `${called(set.model)}, not here now` }] : [])]} />
-          {monitor && <span className="d-field__help">Only used for a page that says no price of its own.</span>}</div>
+          {set.model && !gone && <span className="d-field__help">{goesTo(set.model, monitor ? 'the page’s text' : 'what it is given and what it reads')}.{monitor && ' Only used for a page that says no price of its own.'}</span>}</div>
       )}
       {costsMoney(set.model) && (
         <label className="d-field"><span className="d-field__label">The most it may cost in a month, in dollars</span>

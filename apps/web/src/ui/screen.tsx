@@ -64,6 +64,9 @@ function Bar({ className, children }: { className?: string; children: ReactNode 
   return <ContextMenu items={frame?.menu}><header className={cx('scr__head', className)} data-moves="">{children}</header></ContextMenu>
 }
 
+/** A title in the middle of a sentence: “Ask Demido” becomes “ask Demido”, and a name in it stays one. */
+const within = (title: string) => title.charAt(0).toLowerCase() + title.slice(1)
+
 /** `name`: what its columns' widths are remembered under. `place`: what is open; when it changes, a narrow window shows it
     instead of the list, and the list again once nothing is open (it was deleted) where that is what it shows first. `start`: what a narrow window shows first. `list`: false where nothing is chosen from a list.
     The details are beside the page until the person shuts them. `detailsShut`: they come when they are asked for.
@@ -151,7 +154,7 @@ export function Screen({ name, place, start = 'main', list: hasList = true, deta
             <ColumnEdge column="details" side="start" least={14} most={28} usual={17.5} roomy={20} />
             <Bar>
               <h2 className="scr__title scr__title--quiet">{detailsTitle}</h2>
-              {!docked && <Button variant="ghost" size="sm" iconOnly aria-label={`Hide ${detailsTitle.toLowerCase()}`} onClick={() => show(false)}><Icon icon={PanelRightClose} /></Button>}
+              {!docked && <Button variant="ghost" size="sm" iconOnly aria-label={`Hide ${within(detailsTitle)}`} onClick={() => show(false)}><Icon icon={PanelRightClose} /></Button>}
             </Bar>
             <div className="scr__scroll scr__details-in"><InDetails value={true}>{details}</InDetails></div>
           </aside>
@@ -223,7 +226,7 @@ function Head({ app, title, menu, sub, lead, actions, tall, main }: { app?: { ic
         <div className="scr__acts">
           {actions}
           {more && (
-            <Tip label={`${more.open ? 'Hide' : 'Show'} ${more.title.toLowerCase()}`} side="bottom">
+            <Tip label={`${more.open ? 'Hide' : 'Show'} ${within(more.title)}`} side="bottom">
               <Button variant="ghost" size="sm" iconOnly pressed={more.open} aria-expanded={more.open} aria-label={more.title} onClick={more.toggle}><Icon icon={more.open ? PanelRightClose : PanelRight} /></Button>
             </Tip>
           )}
