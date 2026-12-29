@@ -327,7 +327,7 @@ export function Toasts() {
         {toasts.map((t) => (
           <div key={t.id} className="d-toast app-toast" role={isFailure(t) ? 'alert' : undefined} data-leaving={t.leaving ? '' : undefined}>
             {t.icon ? <Icon icon={t.icon} size="sm" /> : t.glyph && <Glyph name={t.glyph} />}
-            <span>{t.text}</span>
+            <span className="app-toast__words">{t.title && <b>{t.title}</b>}<span>{t.text}</span></span>
             {t.action && (
               <Button size="sm" onClick={() => { t.action!.run(); dismissToast(t.id) }}>
                 {t.action.label}

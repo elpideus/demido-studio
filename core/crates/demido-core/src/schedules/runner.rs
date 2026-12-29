@@ -487,7 +487,7 @@ impl Scheduler {
                         "done" => Outcome {
                             message: Some(answer),
                             also: Also { why: None, seen },
-                            ..Outcome::new("done", if m.content.trim().is_empty() { "It answered.".into() } else { one_line(&m.content, 200) })
+                            ..Outcome::new("done", Some(one_line(&crate::plain::words(&m.content), 200)).filter(|n| !n.is_empty()).unwrap_or_else(|| "It answered.".into()))
                         },
                         ended => {
                             let why = self.why_it_failed(&session.model, ended).await;

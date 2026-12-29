@@ -488,7 +488,7 @@ pub fn arranged(answer: &Answer) -> std::result::Result<String, String> {
     if !not.is_empty() {
         told.push_str(&format!(" Not done: {}.", not.join(". ")));
     }
-    Ok(format!("{told} The person sees it, and can undo it with one press."))
+    Ok(format!("{told} The person sees it, and can take it back with the button Undo in the notice they get; no key does it."))
 }
 
 /// What came of `change_desktop`, for a model.
@@ -519,7 +519,7 @@ pub fn changed(what: &Do, answer: &Answer) -> std::result::Result<String, String
     if let Some(first) = said.get(..1).map(str::to_uppercase) {
         said.replace_range(..1, &first);
     }
-    Ok(format!("{said}. The person sees it, and can undo it with one press."))
+    Ok(format!("{said}. The person sees it, and can take it back with the button Undo in the notice they get; no key does it."))
 }
 
 #[cfg(test)]
@@ -689,7 +689,10 @@ mod tests {
         let came = |name: &str, place: Place, outcome: &str, why: Option<&str>| Came { name: name.into(), place, app: Some("Email".into()), outcome: outcome.into(), why: why.map(str::to_string) };
         let answer = |came: Vec<Came>| Answer { came, changed: true, ..Answer::default() };
         let told = arranged(&answer(vec![came("mail", Place::Left, "done", None), came("mail", Place::Close, "stays", Some("typed"))])).unwrap();
-        assert_eq!(told, "Email is on the left half. Not done: Email stays open: something typed in it may not be sent or saved yet. The person sees it, and can undo it with one press.");
+        assert_eq!(
+            told,
+            "Email is on the left half. Not done: Email stays open: something typed in it may not be sent or saved yet. The person sees it, and can take it back with the button Undo in the notice they get; no key does it."
+        );
         let told = arranged(&answer(vec![came("mail", Place::Left, "stays", Some("pinned"))])).unwrap_err();
         assert_eq!(told, "Email stays where it is: the person pinned it, which holds it where it is");
         let told = arranged(&answer(vec![Came { name: "the moon".into(), place: Place::Left, app: None, outcome: "not_found".into(), why: None }])).unwrap_err();
@@ -701,7 +704,10 @@ mod tests {
     fn a_change_to_the_desktop_is_said_as_it_is() {
         let what = Do::Change { layout: Some("bar".into()), look: Some("dark".into()), all: None };
         let done = Answer { changed: true, ..Answer::default() };
-        assert_eq!(changed(&what, &done).unwrap(), "Demido is in the bar layout now, it is dark now. The person sees it, and can undo it with one press.");
+        assert_eq!(
+            changed(&what, &done).unwrap(),
+            "Demido is in the bar layout now, it is dark now. The person sees it, and can take it back with the button Undo in the notice they get; no key does it."
+        );
         assert!(changed(&what, &Answer::default()).unwrap().starts_with("It is like that already"));
         let down = Do::Change { layout: None, look: None, all: Some("down".into()) };
         assert!(changed(&down, &done).unwrap().starts_with("Every window is put down"));

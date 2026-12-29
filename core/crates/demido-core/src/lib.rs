@@ -67,6 +67,7 @@ pub mod packages;
 pub mod paths;
 pub mod permissions;
 pub mod places;
+pub mod plain;
 pub mod programs;
 pub mod providers;
 pub mod remote;

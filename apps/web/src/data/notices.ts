@@ -44,7 +44,7 @@ function show(n: Notice) {
   if (looksAt(n.path)) return
   const { glyph, icon, open } = kindOf(n)
   // A call rings in the window already, with its own card.
-  if (n.kind !== 'call') toast(n.title ? `${n.title}: ${n.text}` : n.text, { label: open, run: () => goTo(n.path) }, glyph, icon)
+  if (n.kind !== 'call') toast(n.text || n.title, { label: open, run: () => goTo(n.path) }, glyph, icon, n.text ? n.title : undefined)
   if (desktopNotices() !== 'on' || !document.hidden) return
   try {
     const box = new Notification(n.title || 'Demido', { body: n.text, tag: `demido-${n.kind}-${n.path}` })

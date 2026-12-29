@@ -402,6 +402,10 @@
   .app-toast {
     animation: app-toast-in var(--d-duration-moderate) var(--d-ease-out);
   }
+  .app-toast__words { display: grid; min-width: 0; overflow-wrap: anywhere; }
+  .app-toast__words > b { overflow: hidden; font-weight: var(--d-font-weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+  /* Under a name it is a first look: all of it is a press away. */
+  .app-toast__words > b + span { display: -webkit-box; overflow: hidden; color: var(--d-color-text-secondary); -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
   @keyframes app-toast-in {
     from { opacity: 0; translate: 0 -100%; }
   }

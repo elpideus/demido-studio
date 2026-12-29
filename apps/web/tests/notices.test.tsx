@@ -20,7 +20,7 @@ let core: FakeCore
 let kept: NoticesNow
 const wins = () => useDesk.getState().wins
 const front = () => [...wins()].sort((a, b) => b.z - a.z)[0]!
-const toasts = () => useToasts.getState().toasts.map((t) => t.text)
+const toasts = () => useToasts.getState().toasts.map((t) => (t.title ? `${t.title}: ${t.text}` : t.text))
 const notice = (seq: number, more: Partial<Notice> = {}): Notice => ({ seq, at: Date.now(), kind: 'question', title: 'Trip to Lisbon', text: `Delete file ${seq}`, path: '/sessions/a', waits: false, ...more })
 const comes = async (n: Notice, quiet = false) => { await act(async () => core.news.tells('notice.new', null, { ...n, quiet })); await settle(300) }
 /** The window has the keys, or another program has. */

@@ -5,6 +5,8 @@ import { announce } from './announce'
 
 export interface Toast {
   id: string
+  /** What it is about, on a line of its own over the words. */
+  title?: string
   text: string
   /** On its way out: shown leaving for a moment, then gone. */
   leaving?: boolean
@@ -26,10 +28,10 @@ export const isFailure = (t: Toast) => t.glyph === 'task-failed' || t.glyph === 
 const going = new Map<string, { timer: ReturnType<typeof setTimeout> | null; left: number; since: number }>()
 let held = false
 
-export function toast(text: string, action?: Toast['action'], glyph?: string, icon?: LucideIcon) {
-  const t: Toast = { id: `toast-${made++}`, text, action, glyph, icon }
+export function toast(text: string, action?: Toast['action'], glyph?: string, icon?: LucideIcon, title?: string) {
+  const t: Toast = { id: `toast-${made++}`, title, text, action, glyph, icon }
   if (isFailure(t)) {
-    set({ toasts: [...get().toasts.filter((x) => !(isFailure(x) && x.text === text)), t] })
+    set({ toasts: [...get().toasts.filter((x) => !(isFailure(x) && x.text === text && x.title === title)), t] })
     return
   }
   const others = get().toasts
@@ -37,7 +39,7 @@ export function toast(text: string, action?: Toast['action'], glyph?: string, ic
   const old = others.filter((x) => !isFailure(x)).slice(0, -2)
   for (const x of old) letGo(x.id)
   set({ toasts: [...others.filter((x) => !old.includes(x)), t] })
-  announce(text)
+  announce(title ? `${title}: ${text}` : text)
   going.set(t.id, { timer: null, left: action ? 9000 : 4200, since: 0 })
   if (!held) run(t.id)
 }

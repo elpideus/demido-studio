@@ -77,7 +77,7 @@ async fn mail_on_the_left_and_the_chart_on_the_right_works_in_one_go_and_is_undo
     assert!(!answer.steps.is_empty(), "{answer:?} {:?}", w.stand.asked.lock().unwrap());
     let step = &answer.steps[0];
     assert_eq!(step.state, "done", "{}", step.result);
-    assert_eq!(step.result, "mail is on the left half. chart is on the right half. The person sees it, and can undo it with one press.");
+    assert_eq!(step.result, "mail is on the left half. chart is on the right half. The person sees it, and can take it back with the button Undo in the notice they get; no key does it.");
     let put = |name: &str, place| crate::desk::Put { name: name.into(), place };
     assert_eq!(*asked.lock().unwrap(), [(WINDOW.to_string(), Do::Arrange { windows: vec![put("mail", Place::Left), put("chart", Place::Right)] })]);
 
