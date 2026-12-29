@@ -60,3 +60,66 @@ async fn an_answer_going_past_its_ceiling_waits_for_the_persons_yes() {
     chat.within_ceiling(&session, "a2", &body, &stop).await.unwrap();
     w.end().await;
 }
+
+/// A session on a paid model at the stand-in of OpenRouter, asked again quickly when that is busy.
+async fn paid(w: &World) -> (Arc<Chat>, crate::providers::tests::Shared, Session) {
+    let (base, seen) = crate::providers::tests::stand_ins().await;
+    let providers = Arc::new(crate::providers::Providers::new(w.db.clone(), w.vault.clone(), w.settings.clone(), w.events.clone()).at(&base).trying_again_after(Duration::from_millis(200)));
+    providers.add_account("openrouter", None, Some(crate::providers::tests::OPENROUTER_KEY)).unwrap();
+    providers.choose("openrouter", "google/gemini-3.5-flash", true).await.unwrap();
+    let chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_providers(providers));
+    let session = chat.start(None, Some("openrouter/google/gemini-3.5-flash")).await.unwrap();
+    (chat, seen, session)
+}
+
+#[tokio::test]
+async fn a_busy_provider_is_waited_for_and_the_window_can_say_so() {
+    use crate::chat::live::Phase;
+    use crate::providers::tests::Goes;
+    let mut w = world("busy-provider");
+    let (chat, seen, session) = paid(&w).await;
+    w.chat = chat;
+    let mut ear = w.events.listen();
+    seen.lock().unwrap().goes.push_back(Goes::Refused(429, None));
+    w.chat.say(&session.id, "Where is Rome?").unwrap();
+    let note = loop {
+        let e = tokio::time::timeout(Duration::from_secs(5), ear.recv()).await.expect("the windows are told").unwrap();
+        if e.kind == "message.phase" && e.data["phase"] == "retrying" {
+            break e.data["note"].as_str().unwrap().to_string();
+        }
+    };
+    assert!(note.contains("OpenRouter is too busy"), "{note}");
+    assert_eq!(w.chat.unfinished(&session.id).map(|now| (now.phase, now.note)), Some((Phase::Retrying, Some(note))));
+    let answer = w.answered(&session.id).await;
+    assert_eq!((answer.state.as_str(), answer.content.as_str()), ("done", "Rome is in Italy."));
+
+    // Stopped while it waits: over at once.
+    seen.lock().unwrap().goes.push_back(Goes::Refused(429, Some("40")));
+    w.chat.say(&session.id, "And Milan?").unwrap();
+    for _ in 0..500 {
+        if w.chat.unfinished(&session.id).is_some_and(|now| now.phase == Phase::Retrying) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let from = std::time::Instant::now();
+    assert!(w.chat.stop(&session.id));
+    assert_eq!(w.answered(&session.id).await.state, "stopped");
+    assert!(from.elapsed() < Duration::from_secs(1), "{:?}", from.elapsed());
+    w.end().await;
+}
+
+#[tokio::test]
+async fn what_an_answer_that_broke_off_cost_is_shown_on_it() {
+    use crate::providers::tests::Goes;
+    let mut w = world("broke-off-cost");
+    let (chat, seen, session) = paid(&w).await;
+    w.chat = chat;
+    seen.lock().unwrap().goes.push_back(Goes::BreaksAfter(2));
+    w.chat.say(&session.id, "Where is Rome?").unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!((answer.state.as_str(), answer.content.trim_end()), ("failed", "Rome is"));
+    let timings = answer.timings.expect("what it cost is on it");
+    assert!(timings.cost_usd.is_some_and(|cost| cost > 0.0) && timings.written > 0, "{timings:?}");
+    w.end().await;
+}

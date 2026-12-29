@@ -9,7 +9,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{Ask, Failed, Heard, RemoteModel, Think, prices, read_events, send};
+use super::{Ask, Failed, Heard, RemoteModel, Think, ended_well, prices, read_events, send, send_question};
 use crate::engine::Piece;
 use crate::{Error, Result};
 
@@ -33,10 +33,9 @@ pub(super) async fn list(http: &reqwest::Client, base: &str, key: &str) -> Resul
         if let Some(after) = &after {
             url.push_str(&format!("&after_id={after}"));
         }
-        let res = send("anthropic", http.get(url).header("x-api-key", key).header("anthropic-version", VERSION)).await.map_err(|f| match f {
-            Failed::Other(e) => e,
-            Failed::Shape(why) => Error::Other(format!("Anthropic did not give its list of models: {why}")),
-        })?;
+        let res = send("anthropic", http.get(url).header("x-api-key", key).header("anthropic-version", VERSION))
+            .await
+            .map_err(|f| f.told(|why| Error::Other(format!("Anthropic did not give its list of models: {why}"))))?;
         let page: Value = res.json().await.map_err(|e| Error::Net(format!("Anthropic's list of models could not be read: {e}")))?;
         out.extend(page["data"].as_array().into_iter().flatten().filter_map(model_from));
         match (page["has_more"] == true, page["last_id"].as_str()) {
@@ -229,12 +228,12 @@ pub(super) fn request(ask: &Ask) -> Value {
     req
 }
 
-/// Asks, and passes the answer on as it is written.
-pub(super) async fn ask(ask: &Ask<'_>, stop: &std::sync::atomic::AtomicBool, heard: &mut (dyn FnMut(Piece) + Send)) -> std::result::Result<Heard, Failed> {
+/// Asks, and passes the answer on as it is written. What was heard of it is in `out`, however it ends.
+pub(super) async fn ask(ask: &Ask<'_>, stop: &std::sync::atomic::AtomicBool, heard: &mut (dyn FnMut(Piece) + Send), out: &mut Heard) -> std::result::Result<(), Failed> {
     let req = request(ask);
-    let res = send("anthropic", ask.http.post(format!("{}/v1/messages", ask.base)).header("x-api-key", ask.key).header("anthropic-version", VERSION).json(&req)).await?;
-    let mut out = Heard::default();
-    out.stopped = read_events(res, stop, |said| {
+    let asked = ask.http.post(format!("{}/v1/messages", ask.base)).header("x-api-key", ask.key).header("anthropic-version", VERSION).json(&req);
+    let Some(res) = send_question("anthropic", asked, stop, heard, out).await? else { return Ok(()) };
+    let over = read_events(res, stop, |said| {
         match said["type"].as_str().unwrap_or_default() {
             "message_start" => {
                 let u = &said["message"]["usage"];
@@ -274,18 +273,18 @@ pub(super) async fn ask(ask: &Ask<'_>, stop: &std::sync::atomic::AtomicBool, hea
             "error" => {
                 let e = &said["error"];
                 let words = e["message"].as_str().unwrap_or("it did not say what");
-                return Err(Failed::Other(match e["type"].as_str() {
-                    Some("overloaded_error") => Error::Net(format!("Anthropic is overloaded right now, and stopped the answer. Try again in a minute. ({words})")),
-                    _ => Error::Net(format!("Anthropic stopped the answer: {words}")),
-                }));
+                return Err(match e["type"].as_str() {
+                    Some("overloaded_error") => {
+                        let why = Error::Net(format!("Anthropic is overloaded right now, and stopped the answer. Try again in a minute. ({words})"));
+                        if out.nothing_yet() { Failed::Busy { after: None, why } } else { Failed::Other(why) }
+                    }
+                    _ => Failed::Other(Error::Net(format!("Anthropic stopped the answer: {words}"))),
+                });
             }
             _ => {}
         }
         Ok(())
     })
     .await?;
-    if out.ended.as_deref() == Some("max_tokens") && out.content.trim().is_empty() {
-        return Err(Failed::Other(Error::Other("The model used all the room it was given on thinking, and wrote no answer. Ask again with thinking lower.".into())));
-    }
-    Ok(out)
+    ended_well(over, out)
 }

@@ -25,6 +25,8 @@
 //! - [`vault`]     where keys are kept: the system's keyring, or a file only the user can read
 //! - [`providers`] models that run elsewhere (Anthropic, Gemini, OpenRouter), and what they cost
 //! - [`programs`]  Claude Code and OpenCode: programs on this computer with loops of their own
+//! - `lines`       reading lines from what arrives in pieces: the answers of the runtime and of the providers
+//! - `stopping`    waiting for something, or for the person to stop it
 
 pub mod adapt;
 pub mod api;
@@ -47,6 +49,7 @@ pub mod files;
 pub mod folder;
 pub mod hub;
 pub mod kept;
+mod lines;
 pub mod linked;
 pub mod listening;
 pub mod markets;
@@ -67,6 +70,7 @@ pub mod sight;
 pub mod signin;
 pub mod spawn;
 pub mod startup;
+mod stopping;
 pub mod system;
 pub mod themes;
 pub mod tools;

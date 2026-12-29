@@ -3013,7 +3013,24 @@ async fn ask(
             let mut thinking = false;
             // What has been printed of the tools used and of the tasks, so that each line is printed once.
             let (mut steps_shown, mut tasks_shown) = (0usize, std::collections::HashMap::<String, String>::new());
-            for (kind, event) in news {
+            // The answer as it has been printed. A piece that goes past its end says that some were not heard: what is
+            // missing is printed once the answer is whole.
+            let (mut printed, mut some_missed) = (String::new(), false);
+            // The answer as the server has it now.
+            let as_it_is = || {
+                let detail = asker.get(&format!("/api/v1/sessions/{session_for_asking}")).ok()?;
+                detail["messages"].as_array()?.iter().find(|m| m["id"] == answer_id.as_str()).cloned()
+            };
+            for (mut kind, mut event) in news {
+                // Not all of the news was heard here. What is stored is told again after this, but the end of the answer
+                // may be too far back for that: it is looked up, or this would wait for it for ever.
+                if kind == "events.missed" {
+                    some_missed = true;
+                    let Some(m) = as_it_is().filter(|m| m["state"] != "answering") else { continue };
+                    let t = &m["timings"];
+                    kind = format!("message.{}", m["state"].as_str().unwrap_or("done"));
+                    event = json!({ "data": { "message": answer_id, "problem": m["problem"], "written": t["written"].as_u64().unwrap_or(0), "per_second": t["per_second"], "read": t["read"].as_u64().unwrap_or(0), "reused": t["reused"].as_u64().unwrap_or(0) } });
+                }
                 let about_this = event["data"]["message"] == answer_id.as_str();
                 match kind.as_str() {
                     "model.loading" if !said_loading => {
@@ -3031,13 +3048,27 @@ async fn ask(
                                 eprint!("{thought}");
                             }
                         }
-                        if !text.is_empty() {
+                        let (at, have) = (event["data"]["text_at"].as_u64(), printed.encode_utf16().count() as u64);
+                        some_missed |= at.is_some_and(|at| at > have);
+                        if !text.is_empty() && !some_missed {
                             if thinking {
                                 thinking = false;
                                 eprint!("{}", if dim { "\x1b[0m\n\n" } else { "" });
                             }
+                            // The model began its answer again.
+                            if at.is_some_and(|at| at < have) {
+                                write!(out, "\n\n")?;
+                                printed.clear();
+                            }
                             write!(out, "{text}")?;
                             out.flush()?;
+                            printed.push_str(text);
+                        }
+                    }
+                    // A provider that is too busy is asked again in a moment: said, or the wait looks like nothing.
+                    "message.phase" if about_this && event["data"]["phase"] == "retrying" => {
+                        if let Some(note) = event["data"]["note"].as_str() {
+                            eprintln!("{note}");
                         }
                     }
                     "permission.asked" if event["data"]["message_id"] == answer_id.as_str() => {
@@ -3083,6 +3114,13 @@ async fn ask(
                         if thinking && dim {
                             eprint!("\x1b[0m");
                         }
+                        if some_missed && let Some(m) = as_it_is() {
+                            let whole = m["content"].as_str().unwrap_or("");
+                            match whole.strip_prefix(printed.as_str()) {
+                                Some(rest) => write!(out, "{rest}")?,
+                                None => write!(out, "\n\n{whole}")?,
+                            }
+                        }
                         writeln!(out)?;
                         return Ok(json!({ "kind": kind, "data": event["data"] }));
                     }
@@ -3123,7 +3161,7 @@ async fn ask(
     }
     match end["kind"].as_str() {
         Some("message.failed") => bail!("{}", data["problem"].as_str().unwrap_or("The answer failed, and nothing says why.")),
-        Some("message.stopped") => eprintln!("Stopped. What was written is kept."),
+        Some("message.stopped") => eprintln!("{}", data["problem"].as_str().unwrap_or("Stopped. What was written is kept.")),
         _ => eprintln!(
             "{} tokens at {:.0} a second. Of the prompt, {} tokens were read and {} did not have to be read again.",
             data["written"],

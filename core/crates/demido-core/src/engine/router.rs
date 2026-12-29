@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::events::EventLog;
+use crate::lines::{Lines, data_in};
 use crate::runtime::Installed;
+use crate::stopping::unless_stopped;
 use crate::{Error, Result, now_ms};
 
 /// The note that says a router is running, so that a later Demido can end one that was left behind.
@@ -367,6 +369,11 @@ pub(super) async fn end_thought(base: &str, key: &str, model: &str, answer: &str
 
 /// A piece of an answer as it arrives.
 pub enum Piece<'a> {
+    /// The model has begun: it reads what it was asked. Until then the question waited for its turn, or for the
+    /// provider.
+    Begun,
+    /// The provider had no room for the question now, and is asked again: what the person is told while it waits.
+    Busy(&'a str),
     /// The runtime's own name for this answer. Comes first, once. It is what a thought is ended by.
     Started(&'a str),
     /// Part of what the model says to the person.
@@ -383,55 +390,94 @@ pub struct Answer {
     pub timings: crate::sessions::Timings,
     /// True when it was stopped from outside before the model was done.
     pub stopped: bool,
+    /// True when the model did not come to its own end: it had no room left, or had written the most it was asked for.
+    pub ran_out: bool,
+    /// True when the provider's own safety rules ended it before the model was done.
+    pub declined: bool,
     /// True when it was stopped because the model had begun to repeat itself. Set by whoever was listening.
     pub went_round: bool,
     /// True when what was written is a request for a tool where an answer should be. Set by whoever was listening.
     pub not_an_answer: bool,
     /// A chart in it could not be drawn, and the model wrote that chart again (DECISIONS L36).
     pub chart_again: bool,
+    /// Its thought was ended by Demido, and why. Set by whoever was listening.
+    pub thought_ended: Option<ThoughtEnded>,
+    /// A program on this computer gave it, with a loop of its own: it may end with what it did, and no word.
+    pub by_a_program: bool,
 }
 
+/// Why Demido ended a model's thought.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThoughtEnded {
+    WentRound,
+    NoRoom,
+}
+
+/// A runtime that has begun an answer says something at least every half minute, if only that it is still there
+/// (llama.cpp b12977). Silent for this long, it is not answering any more.
+const SILENT_FOR: Duration = Duration::from_secs(120);
+
 /// Asks a loaded model and passes on its answer piece by piece. Ends when the model is done, when `stop` is
-/// set (the connection is dropped, which is how the runtime is told to stop writing), or when it fails.
+/// set (the connection is dropped, which is how the runtime is told to stop writing), or when it fails: an answer
+/// that broke off on the way is an error, never an answer. What was heard of it until then was passed on.
 pub(super) async fn stream_answer(base: &str, key: &str, body: Value, stop: &std::sync::atomic::AtomicBool, heard: &mut (dyn FnMut(Piece) + Send)) -> Result<Answer> {
-    use std::sync::atomic::Ordering;
-    // No time limit on the whole answer: a long one is not a failure. A silence of two minutes is.
-    let http = reqwest::Client::builder().no_proxy().read_timeout(Duration::from_secs(120)).build().map_err(|e| Error::Other(e.to_string()))?;
+    let http = reqwest::Client::builder().no_proxy().build().map_err(|e| Error::Other(e.to_string()))?;
     let started = Instant::now();
-    let mut res = http.post(format!("{base}/v1/chat/completions")).bearer_auth(key).json(&body).send().await.map_err(|e| Error::Other(format!("The model runtime did not answer: {e}")))?;
+    let mut answer = Answer::default();
+    // No time limit here: the runtime says nothing at all until it has room for the question (a model that answers one
+    // at a time may be busy with a long answer to another), and that is no failure. The person can stop it meanwhile.
+    let asked = unless_stopped(stop, http.post(format!("{base}/v1/chat/completions")).bearer_auth(key).json(&body).send()).await;
+    let Some(asked) = asked else {
+        answer.stopped = true;
+        return Ok(answer);
+    };
+    let mut res = asked.map_err(|e| Error::Other(format!("The model runtime did not answer: {e}")))?;
     if !res.status().is_success() {
         let said: Value = res.json().await.unwrap_or(Value::Null);
-        let error = &said["error"];
-        return Err(if error["type"] == "exceed_context_size_error" {
-            Error::TooLong(format!(
-                "This conversation is {} tokens long and the model is loaded with room for {}. It does not fit, even made shorter. Start a new session, or raise \"Context size\" in Settings.",
-                error["n_prompt_tokens"], error["n_ctx"]
-            ))
-        } else {
-            Error::Other(format!("The model runtime refused: {}", error["message"].as_str().unwrap_or("it did not say why")))
-        });
+        return Err(refusal("refused", &said["error"]));
     }
-    let mut answer = Answer::default();
-    let mut kept = String::new();
-    let mut named = false;
-    loop {
-        let piece = tokio::select! {
-            piece = res.chunk() => piece,
-            _ = async { while !stop.load(Ordering::Relaxed) { tokio::time::sleep(Duration::from_millis(40)).await } } => {
-                answer.stopped = true;
-                break;
-            }
+    heard(Piece::Begun);
+    let mut lines = Lines::default();
+    let (mut named, mut ended) = (false, false);
+    let mut over = false;
+    while !over {
+        // Looked at before each piece, too: what is ready goes before a stop below, and a model may write as fast as it
+        // is read. One that has said its end is whole.
+        if !ended && stop.load(std::sync::atomic::Ordering::Relaxed) {
+            answer.stopped = true;
+            break;
+        }
+        // Nor on the whole answer: a long one is not a failure. A silence is.
+        let Some(piece) = unless_stopped(stop, tokio::time::timeout(SILENT_FOR, res.chunk())).await else {
+            answer.stopped = true;
+            break;
         };
-        let Some(piece) = piece.map_err(|e| Error::Other(format!("The answer broke off: {e}")))? else { break };
-        kept.push_str(&String::from_utf8_lossy(&piece));
-        while let Some(end) = kept.find('\n') {
-            let line: String = kept.drain(..=end).collect();
-            let Some(said) = line.trim().strip_prefix("data:").and_then(|text| serde_json::from_str::<Value>(text.trim()).ok()) else { continue };
+        match piece {
+            Err(_) => return Err(Error::Other(format!("The model runtime said nothing for {} seconds in the middle of the answer, so Demido stopped waiting. Ask again.", SILENT_FOR.as_secs()))),
+            Ok(Err(e)) => {
+                tracing::info!("An answer of the model runtime broke off: {}", crate::runtime::root_cause(&e));
+                return Err(ended_early());
+            }
+            Ok(Ok(Some(piece))) => lines.push(&piece),
+            Ok(Ok(None)) => over = true,
+        }
+        while let Some(line) = lines.next_line().or_else(|| if over { lines.rest() } else { None }) {
+            let Some(text) = data_in(&line) else { continue };
+            if text == "[DONE]" {
+                ended = true;
+                continue;
+            }
+            let Ok(said) = serde_json::from_str::<Value>(text) else { continue };
+            // The runtime says that it failed in the middle of an answer that began well (llama.cpp b12977).
+            if said["error"].is_object() {
+                return Err(refusal("failed in the middle of the answer", &said["error"]));
+            }
             if !named && let Some(id) = said["id"].as_str() {
                 named = true;
                 heard(Piece::Started(id));
             }
-            let delta = &said["choices"][0]["delta"];
+            let choice = &said["choices"][0];
+            let delta = &choice["delta"];
             if let Some(text) = delta["content"].as_str().filter(|t| !t.is_empty()) {
                 answer.content.push_str(text);
                 heard(Piece::Text(text));
@@ -439,6 +485,10 @@ pub(super) async fn stream_answer(base: &str, key: &str, body: Value, stop: &std
             if let Some(text) = delta["reasoning_content"].as_str().filter(|t| !t.is_empty()) {
                 answer.thought.push_str(text);
                 heard(Piece::Thought(text));
+            }
+            if let Some(why) = choice["finish_reason"].as_str() {
+                ended = true;
+                answer.ran_out = why == "length";
             }
             // The last line before the end carries the runtime's own count of what it did.
             let t = &said["timings"];
@@ -450,21 +500,41 @@ pub(super) async fn stream_answer(base: &str, key: &str, body: Value, stop: &std
             }
         }
     }
+    // The connection closed, and the runtime never said that the answer was over: its model was ended half way.
+    if !ended && !answer.stopped {
+        return Err(ended_early());
+    }
     answer.timings.took_ms = started.elapsed().as_millis() as u64;
     Ok(answer)
+}
+
+/// The runtime, or the model in it, ended half way.
+fn ended_early() -> Error {
+    Error::Other("The model runtime ended in the middle of the answer. Ask again.".into())
+}
+
+/// Why the runtime did not answer, or did not go on answering: what it did, and its own words for it.
+fn refusal(did: &str, error: &Value) -> Error {
+    if error["type"] == "exceed_context_size_error" {
+        Error::TooLong(format!(
+            "This conversation is {} tokens long and the model is loaded with room for {}. It does not fit, even made shorter. Start a new session, or raise \"Context size\" in Settings.",
+            error["n_prompt_tokens"], error["n_ctx"]
+        ))
+    } else {
+        Error::Other(format!("The model runtime {did}: {}", error["message"].as_str().unwrap_or("it did not say why")))
+    }
 }
 
 /// Reads the router's own news (`/models/sse`) for as long as it runs, and passes it on as Demido's.
 pub(super) async fn pass_on_news(base: String, key: String, events: Arc<EventLog>) {
     let Ok(http) = reqwest::Client::builder().no_proxy().build() else { return };
     let Ok(mut res) = http.get(format!("{base}/models/sse")).bearer_auth(key).send().await else { return };
-    let mut kept = String::new();
+    let mut lines = Lines::default();
     while let Ok(Some(piece)) = res.chunk().await {
-        kept.push_str(&String::from_utf8_lossy(&piece));
-        // One piece of news per line that starts with "data:". A line may arrive in two pieces.
-        while let Some(end) = kept.find('\n') {
-            let line: String = kept.drain(..=end).collect();
-            if let Some(said) = line.trim().strip_prefix("data:").and_then(|text| serde_json::from_str::<Value>(text.trim()).ok()) {
+        lines.push(&piece);
+        // One piece of news per line that starts with "data:".
+        while let Some(line) = lines.next_line() {
+            if let Some(said) = data_in(&line).and_then(|text| serde_json::from_str::<Value>(text).ok()) {
                 super::news_from(&events, &said);
             }
         }

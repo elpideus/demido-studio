@@ -426,9 +426,28 @@ pub struct Saying {
 }
 
 impl Saying {
-    /// More of the answer, as it was written.
-    pub fn write(&mut self, text: &str) {
+    /// More of the answer, as it was written, and where in it that goes: how much comes before it, counted as
+    /// `message.delta` counts (UTF-16 units). `false`: something before it was not heard, and nothing was written; the
+    /// answer so far is then given whole (`catches_up`).
+    pub fn write(&mut self, at: u64, text: &str) -> bool {
+        let mut units = 0;
+        let place = self.written.char_indices().find_map(|(i, c)| {
+            let here = units >= at;
+            units += c.len_utf16() as u64;
+            here.then_some(i)
+        });
+        let Some(place) = place.or((units == at).then_some(self.written.len())) else { return false };
+        // Before the end of what there is: the answer was begun again from there. What was said is said.
+        self.written.truncate(place);
+        self.taken = self.taken.min(place);
         self.written.push_str(text);
+        true
+    }
+
+    /// The answer so far, whole, when some of it was not heard as it was written.
+    pub fn catches_up(&mut self, whole: &str) {
+        self.taken = self.written[..self.taken].chars().zip(whole.chars()).take_while(|(said, now)| said == now).map(|(c, _)| c.len_utf8()).sum();
+        self.written = whole.to_string();
     }
 
     /// The model has finished writing. `whole`: the answer as it was kept, for one that came all at once
@@ -567,7 +586,7 @@ pub fn engine_args(dir: &Path, voice: &Path, threads: u32) -> Vec<String> {
 /// The sentences of a whole answer, as voice mode says them: without its markdown, a short one with the next.
 pub fn sentences_of(text: &str) -> Vec<String> {
     let mut saying = Saying::default();
-    saying.write(text);
+    saying.catches_up(text);
     saying.end(|| None);
     std::iter::from_fn(|| saying.next_sentence()).collect()
 }
@@ -603,8 +622,10 @@ mod tests {
     fn said(pieces: &[&str]) -> (Vec<String>, Vec<String>) {
         let mut saying = Saying::default();
         let mut while_written = Vec::new();
+        let mut at = 0;
         for piece in pieces {
-            saying.write(piece);
+            assert!(saying.write(at, piece));
+            at += piece.encode_utf16().count() as u64;
             while let Some(s) = saying.next_sentence() {
                 while_written.push(s);
             }
@@ -631,6 +652,22 @@ mod tests {
         let mut saying = Saying::default();
         saying.end(|| Some("Done: the tests pass, all forty of them.".into()));
         assert_eq!(saying.next_sentence().as_deref(), Some("Done: the tests pass, all forty of them."));
+    }
+
+    #[test]
+    fn an_answer_that_was_not_heard_whole_is_said_whole_and_once() {
+        let mut saying = Saying::default();
+        assert!(saying.write(0, "Perché no? 👋 The first sentence is long enough. "));
+        assert!(saying.next_sentence().is_some_and(|s| s.ends_with("long enough.")));
+        // A piece was not heard: the next one goes past the end of what there is, and is not put in the wrong place.
+        assert!(!saying.write(200, "The third one is long enough as well. "));
+        assert_eq!(saying.next_sentence(), None);
+        saying.catches_up("Perché no? 👋 The first sentence is long enough. The second one is long enough too. The third one is long enough as well. ");
+        let rest: Vec<String> = std::iter::from_fn(|| saying.next_sentence()).collect();
+        assert_eq!(rest, ["The second one is long enough too.", "The third one is long enough as well."]);
+        // Begun again from the start: what was said is said, and the new words are said from their beginning.
+        assert!(saying.write(0, "Another answer altogether, and a better one. "));
+        assert_eq!(saying.next_sentence().as_deref(), Some("Another answer altogether, and a better one."));
     }
 
     #[test]

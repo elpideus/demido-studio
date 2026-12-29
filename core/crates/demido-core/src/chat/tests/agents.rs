@@ -178,7 +178,8 @@ async fn a_task_is_done_again_by_itself_with_the_persons_word_and_the_answer_is_
     w.stand.decisions.lock().unwrap().push_back(NONE.into());
     w.stand.replies.lock().unwrap().extend(["7 egrets.", "12 herons and 7 egrets."].map(String::from));
     let again = w.chat.task_again(&session.id, &tasks[1].id, "The notes say 7 egrets, not 3.").unwrap();
-    assert_eq!((again.id.as_str(), again.state.as_str(), again.content.as_str()), (answer.id.as_str(), "answering", ""));
+    // The words it had stay in the store until there are others: nothing is lost if none come.
+    assert_eq!((again.id.as_str(), again.state.as_str(), again.content.as_str()), (answer.id.as_str(), "answering", "12 herons and 3 egrets."));
     assert!(matches!(w.chat.task_again(&session.id, &tasks[1].id, ""), Err(Error::Busy(_))), "one at a time");
     let rewritten = w.answered(&session.id).await;
     assert_eq!((rewritten.id.as_str(), rewritten.content.as_str(), rewritten.state.as_str()), (answer.id.as_str(), "12 herons and 7 egrets.", "done"));

@@ -3,7 +3,8 @@
 //! The core runs the turn, not the window (DECISIONS L2). `say` writes down what was said, starts the answer
 //! and returns at once. The answer is then written in the background: told piece by piece as news that is
 //! not kept (`message.delta`), and stored whole when it is complete (`message.done`). A window that closes
-//! mid-answer loses nothing, and one that opens late reads the stored message.
+//! mid-answer loses nothing, and one that opens late is given what was written until then. An answer that is being
+//! written has one owner (`live`), which stores it however it ends: broken off, stopped, or with Demido itself.
 //!
 //! The prompt always begins with the same instructions and then has the conversation, oldest first, only
 //! ever added to (L4). The runtime keeps what it has read of a prompt, so an unchanged beginning is not read
@@ -33,17 +34,18 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::engine::{Answer, Engine, Piece};
+use crate::engine::{Answer, Engine, Piece, ThoughtEnded};
 use crate::events::EventLog;
 use crate::permissions::{self, Level, Said};
 use crate::sessions::{Change, Message, Session, Sessions, Summary, title_from};
 use crate::settings::Settings;
+use crate::stopping::unless_stopped;
 use crate::tools;
 use crate::{Error, Result};
 
@@ -52,6 +54,7 @@ mod apps;
 mod ask;
 mod charts;
 pub mod dictation;
+pub mod live;
 mod look;
 pub mod made;
 mod mail;
@@ -65,6 +68,8 @@ pub use sight::{Seer, Seers};
 mod trial;
 mod turn;
 mod window;
+
+use live::{Phase, Place};
 
 /// What every model is told first, in every session. The answer style of the brief (4.14): the answer
 /// first, short, like a manual. Kept short itself, and it never changes within a session.
@@ -123,8 +128,10 @@ pub struct Chat {
     settings: Arc<Settings>,
     /// What time and what day it is. A test gives its own.
     clock: tools::Clock,
-    /// The sessions that are being answered right now.
-    turns: Mutex<HashMap<String, Running>>,
+    /// The sessions that are being answered right now, or made shorter: what each is doing (`live`).
+    turns: Mutex<HashMap<String, Arc<live::Live>>>,
+    /// Set when Demido is stopping: no answer is begun from then on.
+    closing: AtomicBool,
     /// The uses of a tool that are waiting for the person's yes, by session. One at a time in a session.
     asking: Mutex<HashMap<String, Waiting>>,
     /// The answers the person let go past the ceiling for one answer (U47): not asked again.
@@ -198,7 +205,7 @@ const REMOTE_MOST_IN_VIEW: u64 = 200_000;
 
 /// About what a picture takes of a model's room, in tokens (Anthropic's own reckoning for a picture of about a
 /// million pixels is 1,334; local models take 256 to 1,000): enough to make a conversation shorter in time.
-const PICTURE_TOKENS: u64 = 1_200;
+pub(crate) const PICTURE_TOKENS: u64 = 1_200;
 
 /// The most a picture given with a message may be: what Anthropic takes for one, the strictest provider.
 const PICTURE_AT_MOST: usize = 5 * 1024 * 1024;
@@ -228,6 +235,41 @@ fn with_pictures(text: Value, pictures: &[(String, Vec<u8>)]) -> Value {
     Value::Array(parts)
 }
 
+/// Makes the messages of a request take turns, the person's first: neighbours of one side become one message, with a
+/// blank line between them, and where the model's would come first after what it is told, a short line of the
+/// person's goes before it. An answer that was stopped before its first word is left out of what the model is given,
+/// so two messages of the person follow each other; and after a conversation was made shorter, the first message left
+/// may be the model's. The templates of some models refuse either, and would refuse every later turn of that session.
+/// What it does rests only on the messages themselves, so the beginning of a prompt stays as it was (L4).
+fn taking_turns(messages: Vec<Value>) -> Vec<Value> {
+    fn parts_of(content: Value) -> (String, Vec<Value>) {
+        match content {
+            Value::Array(parts) => {
+                let (texts, others): (Vec<Value>, Vec<Value>) = parts.into_iter().partition(|p| p["type"] == "text");
+                (texts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n\n"), others)
+            }
+            Value::String(text) => (text, Vec::new()),
+            _ => (String::new(), Vec::new()),
+        }
+    }
+    let mut out: Vec<Value> = Vec::with_capacity(messages.len());
+    for mut m in messages {
+        if m["role"] == "assistant" && out.last().is_none_or(|before| before["role"] == "system") {
+            out.push(json!({ "role": "user", "content": "(The conversation goes on from here.)" }));
+        }
+        match out.last_mut().filter(|before| before["role"] == m["role"] && before["role"] != "system" && before["tool_calls"].is_null() && m["tool_calls"].is_null()) {
+            Some(before) => {
+                let ((said, mut with), (more, more_with)) = (parts_of(before["content"].take()), parts_of(m["content"].take()));
+                with.extend(more_with);
+                let text = json!([said, more].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join("\n\n"));
+                before["content"] = if with.is_empty() { text } else { Value::Array(std::iter::once(json!({ "type": "text", "text": text })).chain(with).collect()) };
+            }
+            None => out.push(m),
+        }
+    }
+    out
+}
+
 /// The picture of the page after the newest of a request's steps that took one, put with that step's result (Z22).
 /// `from`: where the request's messages start (the request, then each step's call and result); `picture`: a picture's
 /// bytes by its name.
@@ -238,6 +280,34 @@ fn page_picture_into(steps: &[tools::Step], messages: &mut [Value], from: usize,
     let Some(m) = messages.get_mut(from + 2 + 2 * i) else { return };
     let Some(text) = m["content"].as_str().map(str::to_string) else { return };
     m["content"] = with_pictures(json!(format!("{text}\n\nWith it, a picture of the page as the browser showed it then.")), &[("image/jpeg".to_string(), bytes)]);
+}
+
+#[cfg(test)]
+mod turns_taken {
+    use super::*;
+
+    fn said(role: &str, content: Value) -> Value {
+        json!({ "role": role, "content": content })
+    }
+
+    #[test]
+    fn neighbours_of_one_side_become_one_and_the_person_comes_first() {
+        let shape = |messages: Vec<Value>| taking_turns(messages).iter().map(|m| (m["role"].as_str().unwrap().to_string(), m["content"].clone())).collect::<Vec<_>>();
+        // An answer stopped before its first word was left out between these two.
+        let two = shape(vec![said("system", json!("be brief")), said("user", json!("One?")), said("user", json!("Two?")), said("assistant", json!("Two."))]);
+        assert_eq!(two, [("system".to_string(), json!("be brief")), ("user".into(), json!("One?\n\nTwo?")), ("assistant".into(), json!("Two."))]);
+        // After it was made shorter, the first one left is the model's.
+        let shorter = shape(vec![said("system", json!("in short: …")), said("assistant", json!("Yes.")), said("user", json!("And then?"))]);
+        assert_eq!(shorter.iter().map(|(role, _)| role.as_str()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
+        // The pictures of both stay, after the text of both.
+        let picture = |n: u8| json!({ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{n}") } });
+        let seen =
+            shape(vec![said("user", json!([{ "type": "text", "text": "This" }, picture(1)])), said("user", json!("or")), said("user", json!([{ "type": "text", "text": "that?" }, picture(2)]))]);
+        assert_eq!(seen, [("user".to_string(), json!([{ "type": "text", "text": "This\n\nor\n\nthat?" }, picture(1), picture(2)]))]);
+        // What takes turns already is left as it is, to the letter: its beginning was read before.
+        let fine = vec![said("system", json!("be brief")), said("user", json!("One?")), said("assistant", json!("One."))];
+        assert_eq!(taking_turns(fine.clone()), fine);
+    }
 }
 
 #[cfg(test)]
@@ -302,17 +372,6 @@ enum How {
     Again { task: String, said: String },
 }
 
-/// An answer that is being written.
-#[derive(Clone)]
-struct Running {
-    /// Set to stop the answer.
-    stop: Arc<AtomicBool>,
-    /// The runtime's own name for the answer, once it has said it. A thought is ended by it.
-    named: Arc<Mutex<Option<String>>>,
-    /// The answer being written, once it is stored: what a provider's cost is counted against.
-    answer: Option<String>,
-}
-
 impl Chat {
     pub fn new(sessions: Arc<Sessions>, engine: Arc<Engine>, events: Arc<EventLog>, settings: Arc<Settings>) -> Self {
         Self {
@@ -322,6 +381,7 @@ impl Chat {
             settings,
             clock: tools::here,
             turns: Mutex::default(),
+            closing: AtomicBool::new(false),
             asking: Mutex::default(),
             beyond: Mutex::default(),
             plans: Mutex::default(),
@@ -392,26 +452,106 @@ impl Chat {
         self.providers.as_ref().is_some_and(|p| p.vault().holds_one(text))
     }
 
-    /// Makes a session's model ready: loads one on this computer, checks one elsewhere and its account.
+    /// Makes a session's model ready: loads one on this computer, checks one elsewhere and its account. While the
+    /// session is being answered, a stop ends the waiting.
     async fn ready(&self, session: &Session) -> Result<()> {
         if crate::providers::split(&session.model).is_some() {
+            if let Some(live) = self.running_in(&session.id) {
+                live.asks(&session.model);
+            }
             self.providers()?.ready(&session.model, session.account.as_deref()).map(|_| ())
         } else {
-            self.engine.load(&session.model).await.map(|_| ())
+            self.load_for(&session.id, &session.model).await
+        }
+    }
+
+    /// Whether a session's model could be asked now, as far as that can be said at once: it is on this computer, or it
+    /// is chosen, with a key and room under the month's limit.
+    fn can_be_asked(&self, session: &Session) -> Result<()> {
+        if crate::providers::split(&session.model).is_some() {
+            return self.providers()?.ready(&session.model, session.account.as_deref()).map(|_| ());
+        }
+        if !self.engine.is_here(&session.model) {
+            return Err(Error::NotFound(format!("The model of this session, \"{}\", is not on this computer any more. Choose another one for it.", session.model)));
+        }
+        Ok(())
+    }
+
+    /// Loads a model on this computer for a session. While the session is being answered, the windows are told when that
+    /// takes a moment, and a stop ends the waiting at once. It does not end the loading: the runtime loads on, and the
+    /// model is there for the next question, or is unloaded when nobody uses it.
+    async fn load_for(&self, session_id: &str, model: &str) -> Result<()> {
+        let Some(live) = self.running_in(session_id) else { return self.engine.load(model).await.map(|_| ()) };
+        live.asks(model);
+        let (engine, named) = (self.engine.clone(), model.to_string());
+        let mut loading = tokio::spawn(async move { engine.load(&named).await });
+        let ended = |done: std::result::Result<Result<crate::engine::LocalModel>, tokio::task::JoinError>| done.map_err(|e| Error::Other(format!("The model could not be loaded: {e}")))?.map(|_| ());
+        // One that is loaded is ready in a few milliseconds, and nothing is told of that.
+        tokio::select! {
+            done = &mut loading => return ended(done),
+            _ = tokio::time::sleep(Duration::from_millis(150)) => live.does(Phase::Loading, None),
+        }
+        match unless_stopped(&live.stop, loading).await {
+            Some(done) => ended(done),
+            None => Err(Error::Stopped("Stopped while its model was being loaded.".into())),
         }
     }
 
     /// Asks a session's model, wherever it runs. A provider's cost is counted against the answer being written.
-    pub(crate) async fn ask(&self, session: &Session, body: Value, stop: &AtomicBool, heard: &mut (dyn FnMut(Piece) + Send)) -> Result<Answer> {
-        if crate::providers::split(&session.model).is_none() {
-            return self.engine.answer(&session.model, body, stop, heard).await;
+    ///
+    /// A model on this computer is loaded again when it was unloaded meanwhile: the person may take an hour to say yes
+    /// to a tool, and a model nobody uses does not stay in memory that long. Only for an answer that is being written:
+    /// nothing loads a model for work of Demido's own.
+    pub(crate) async fn ask(&self, session: &Session, mut body: Value, stop: &AtomicBool, heard: &mut (dyn FnMut(Piece) + Send)) -> Result<Answer> {
+        if let Value::Array(messages) = body["messages"].take() {
+            body["messages"] = Value::Array(taking_turns(messages));
         }
-        let answer = self.turns().get(&session.id).and_then(|r| r.answer.clone());
-        if let Some(answer) = answer.as_deref() {
+        let live = self.running_in(&session.id);
+        // While the conversation is made shorter, that is what the person is told, whatever the model does for it.
+        let within = live.as_ref().map(|l| l.phase()).filter(|p| *p == Phase::Shortening);
+        let does = |phase: Phase, note: Option<&str>| {
+            if let Some(live) = &live {
+                live.does(within.unwrap_or(phase), note);
+            }
+        };
+        if let Some(live) = &live {
+            live.asks(&session.model);
+        }
+        let here = crate::providers::split(&session.model).is_none();
+        let stopped = || Ok(Answer { stopped: true, ..Answer::default() });
+        if here && live.is_some() {
+            match unless_stopped(stop, self.engine.is_loaded(&session.model)).await {
+                Some(true) => {}
+                Some(false) => match self.load_for(&session.id, &session.model).await {
+                    Err(Error::Stopped(_)) => return stopped(),
+                    loaded => loaded?,
+                },
+                None => return stopped(),
+            }
+        }
+        let answer = live.as_ref().and_then(|l| l.answer());
+        if !here && let Some(answer) = answer.as_deref() {
             self.within_ceiling(session, answer, &body, stop).await?;
         }
+        does(Phase::Waiting, None);
+        let mut heard = |piece: Piece| {
+            match &piece {
+                Piece::Begun => does(Phase::Reading, None),
+                Piece::Busy(why) => does(Phase::Retrying, Some(why)),
+                _ => {}
+            }
+            let said = matches!(piece, Piece::Text(_) | Piece::Thought(_));
+            heard(piece);
+            // Whoever writes the answer itself has said so by now. For the rest, the model is at work.
+            if said && let Some(live) = &live {
+                live.has_begun();
+            }
+        };
+        if here {
+            return self.engine.answer(&session.model, body, stop, &mut heard).await;
+        }
         let asking = crate::providers::For { session: Some(&session.id), message: answer.as_deref(), account: session.account.as_deref() };
-        self.providers()?.answer(&session.model, body, stop, heard, asking).await
+        self.providers()?.answer(&session.model, body, stop, &mut heard, asking).await
     }
 
     /// The ceiling for one answer (DECISIONS U47): before a request to a paid model would take the answer past it, the
@@ -928,22 +1068,32 @@ impl Chat {
         format!("\n\nPinned by the person, word for word, however short this conversation is made:\n\n{said}")
     }
 
+    /// About how many tokens a message is as the model is given it (`before`): what was said, its pictures, and, for an
+    /// answer, the tools it used with what each gave, which is often the most of it.
+    fn size_of(m: &Message) -> u64 {
+        // An answer that never came to its first word is left out, with all it did.
+        if m.role == "assistant" && m.content.trim().is_empty() {
+            return 0;
+        }
+        let tools: u64 = turn::after_request(&m.steps, &turn::End::Answer, &turn::Words::request("")).iter().map(|told| roughly(told["content"].as_str().unwrap_or_default()) + 4).sum();
+        roughly(&m.content) + 4 + m.pictures.len() as u64 * PICTURE_TOKENS + tools
+    }
+
     /// About how many tokens the next prompt of a session will be.
     fn tokens_in_view(account: &Option<Summary>, messages: &[Message], pinned: u64) -> u64 {
         // The last answer the runtime timed says exactly how long the conversation was up to and including it,
-        // as long as nothing was made shorter since. From there on it is an estimate.
-        let counted = messages.iter().rposition(|m| m.timings.is_some());
+        // as long as nothing was made shorter since. From there on it is an estimate. One that failed, or was stopped
+        // before the model began, was not counted.
+        let counted = messages.iter().rposition(|m| m.state != "failed" && m.timings.as_ref().is_some_and(|t| t.reused + t.read > 0));
         match counted {
             Some(at) => {
                 let t = messages[at].timings.as_ref().expect("just found");
-                t.reused + t.read + t.written + messages[at + 1..].iter().map(|m| roughly(&m.content) + 4 + m.pictures.len() as u64 * PICTURE_TOKENS).sum::<u64>()
+                // What it thought was written too, and is never given to the model again.
+                let (said, thought) = (roughly(&messages[at].content), roughly(messages[at].thought.as_deref().unwrap_or_default()));
+                let kept = if thought == 0 { t.written } else { t.written * said / (said + thought) };
+                t.reused + t.read + kept + messages[at + 1..].iter().map(Self::size_of).sum::<u64>()
             }
-            None => {
-                roughly(INSTRUCTIONS)
-                    + account.as_ref().map_or(0, |a| roughly(&a.content))
-                    + pinned
-                    + messages.iter().map(|m| roughly(&m.content) + 4 + m.pictures.len() as u64 * PICTURE_TOKENS).sum::<u64>()
-            }
+            None => roughly(INSTRUCTIONS) + account.as_ref().map_or(0, |a| roughly(&a.content)) + pinned + messages.iter().map(Self::size_of).sum::<u64>(),
         }
     }
 
@@ -975,12 +1125,17 @@ impl Chat {
 
     /// Makes a session shorter for the model: writes an account of its older part and gives the model that
     /// account from now on, in place of those messages. The messages stay. `why` is `asked` or `auto`.
-    pub async fn compact(&self, session_id: &str, why: &str) -> Result<Summary> {
-        if self.answering(session_id) {
-            return Err(Error::Busy("This session is writing an answer. Wait for it, or stop it, and then make it shorter.".into()));
-        }
+    ///
+    /// Nothing can be said in the session meanwhile: it would be in neither the account nor what follows it. What the
+    /// person sends waits, and is said after. Stopped like an answer, and the conversation is then as it was.
+    pub async fn compact(self: &Arc<Self>, session_id: &str, why: &str) -> Result<Summary> {
         let session = self.sessions.get(session_id)?;
-        self.account_of(&session, why, None).await
+        let place = self.take_place(session_id)?;
+        let live = place.live.clone();
+        let shorter = self.account_of(&session, why, None, &live.stop).await;
+        drop(place);
+        self.after_a_turn(session_id, !live.stopped());
+        shorter
     }
 
     /// The files read and changed in a session up to a message, from the tools' own record, as lines for an
@@ -1024,7 +1179,8 @@ impl Chat {
     }
 
     /// Writes the account. `still_to_answer` is the answer about to be written, when this happens inside a turn.
-    async fn account_of(&self, session: &Session, why: &str, still_to_answer: Option<&str>) -> Result<Summary> {
+    /// It can be stopped, and then nothing is changed.
+    async fn account_of(&self, session: &Session, why: &str, still_to_answer: Option<&str>, stop: &AtomicBool) -> Result<Summary> {
         let (before, messages) = self.in_view(&session.id)?;
         let said: Vec<&Message> = messages.iter().filter(|m| Some(m.id.as_str()) != still_to_answer && !(m.role == "assistant" && m.content.trim().is_empty())).collect();
         let (limit, compact_at) = self.limits(&session.model);
@@ -1032,26 +1188,48 @@ impl Chat {
         // The newest messages stay word for word, and never fewer than the last thing the person said and, if
         // it was answered, its answer. When it happens by itself, as many more as fit in a share of the
         // size. When the person asks, only those two: they asked for it to be as short as it gets; and when the
-        // conversation no longer fitted the model (`overflow`), the same.
+        // conversation no longer fitted the model (`overflow`), the same. But one of those two that is most of the
+        // conversation by itself (an answer whose tools gave long texts) goes into the account too: kept, the
+        // conversation would be as long after as before. What is still to be answered always stays.
         let room = if why == "asked" || why == "overflow" { 0 } else { (compact_at as f64 * KEPT_WORD_FOR_WORD) as u64 };
         let (mut keep, mut kept_tokens) = (0, 0);
         for m in said.iter().rev() {
-            let size = roughly(&m.content) + 4;
-            if keep >= 2 && kept_tokens + size > room {
+            let size = Self::size_of(m);
+            let most = if keep < 2 { compact_at / 2 } else { room };
+            let to_answer = keep == 0 && still_to_answer.is_some();
+            if kept_tokens + size > most && !to_answer {
                 break;
             }
             keep += 1;
             kept_tokens += size;
         }
-        let older = &said[..said.len().saturating_sub(keep.max(1))];
+        let older = &said[..said.len() - keep];
         let Some(last_covered) = older.last() else {
             return Err(Error::Invalid("There is nothing to make shorter yet: the conversation is only a few messages long.".into()));
         };
         self.events.tell("session.compacting", Some(&session.id), json!({ "why": why, "messages": older.len() }));
+        let was = self.running_in(&session.id).map(|live| (live.phase(), live));
+        if let Some((_, live)) = &was {
+            live.does(Phase::Shortening, None);
+        }
+        let shorter = self.written_account(session, why, before.as_ref(), older, last_covered.seq, limit, tokens_before, stop).await;
+        if let Some((phase, live)) = &was {
+            live.does(*phase, None);
+        }
+        // The windows were told that it began: they are told that it is over, too.
+        if let Err(e) = &shorter {
+            self.events.tell("session.compacted", Some(&session.id), json!({ "why": why, "summary": null, "problem": e.to_string() }));
+        }
+        shorter
+    }
+
+    /// Has the model write the account of `older`, and stores it.
+    #[allow(clippy::too_many_arguments)]
+    async fn written_account(&self, session: &Session, why: &str, before: Option<&Summary>, older: &[&Message], upto_seq: u32, limit: u64, tokens_before: u64, stop: &AtomicBool) -> Result<Summary> {
         // What the account is written from must fit the model too: newest first, as much as fits, and the oldest
         // left out when it does not, said to be.
         let mut budget = limit.saturating_sub(ACCOUNT_AT_MOST + 600);
-        let notes = before.as_ref().map(|earlier| format!("Notes on what came before:\n{}\n\n", earlier.content.trim())).unwrap_or_default();
+        let notes = before.map(|earlier| format!("Notes on what came before:\n{}\n\n", earlier.content.trim())).unwrap_or_default();
         budget = budget.saturating_sub(roughly(&notes));
         let mut pieces: Vec<String> = Vec::new();
         for m in older.iter().rev() {
@@ -1062,7 +1240,9 @@ impl Chat {
             } else {
                 "Model"
             };
-            let piece = format!("{who}: {}\n\n", m.content.trim());
+            // What its tools found is part of what is known: a line for each, or it would be gone from the account.
+            let tools: String = m.steps.iter().map(|s| format!("({})\n", turn::in_a_line(s))).collect();
+            let piece = format!("{tools}{who}: {}\n\n", m.content.trim());
             let size = roughly(&piece);
             if size > budget && !pieces.is_empty() {
                 pieces.push("(Older messages are left out here: they were too long to read with the rest.)\n\n".into());
@@ -1084,17 +1264,25 @@ impl Chat {
             "chat_template_kwargs": { "enable_thinking": false },
             "reasoning_effort": "none",
         });
-        let written = self.ask(session, body, &AtomicBool::new(false), &mut |_| {}).await?;
+        let written = self.ask(session, body, stop, &mut |_| {}).await?;
+        if written.stopped || stop.load(Ordering::Relaxed) {
+            return Err(Error::Stopped("Stopped. The conversation was left as it was.".into()));
+        }
+        // Half an account would stand for the whole of what it leaves out. One that is as long as it was let be is
+        // whole; one that ended before that for want of room, or for a rule of the provider, is not.
+        if written.declined || (written.ran_out && written.timings.written > 0 && written.timings.written + 8 < ACCOUNT_AT_MOST) {
+            return Err(Error::Other("The model could not write the whole account of the conversation, so nothing was made shorter.".into()));
+        }
         let account = written.content.trim();
         if account.is_empty() {
             return Err(Error::Other("The model wrote nothing when asked for an account of the conversation, so nothing was made shorter.".into()));
         }
         // Which files were read and changed is not left to the model's notes: it is in the tools' own record.
-        let account = match self.files_of(&session.id, last_covered.seq) {
+        let account = match self.files_of(&session.id, upto_seq) {
             Some(files) => format!("{account}\n\n{files}"),
             None => account.to_string(),
         };
-        let summary = self.sessions.summarise(&session.id, last_covered.seq, &account, why, tokens_before)?;
+        let summary = self.sessions.summarise(&session.id, upto_seq, &account, why, tokens_before)?;
         self.events.append(
             "session.compacted",
             Some(&session.id),
@@ -1103,17 +1291,17 @@ impl Chat {
         Ok(summary)
     }
 
-    fn turns(&self) -> std::sync::MutexGuard<'_, HashMap<String, Running>> {
+    fn turns(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<live::Live>>> {
         self.turns.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Whether this session is being answered right now.
+    /// Whether this session is being answered right now, or made shorter: nothing else can be said in it then.
     pub fn answering(&self, session_id: &str) -> bool {
         self.turns().contains_key(session_id)
     }
 
-    /// Whether any session is being answered right now: a schedule's run waits for that to end rather than
-    /// taking the model from it (DECISIONS J7).
+    /// Whether any session is being answered right now, wherever its model runs, and also while it waits for the person.
+    /// What asks whether a model on this computer is free asks `models_in_use`.
     pub fn anyone_answering(&self) -> bool {
         !self.turns().is_empty()
     }
@@ -1123,10 +1311,10 @@ impl Chat {
         crate::providers::split(model).is_none() && self.engine.list().await.is_ok_and(|list| list.models.iter().any(|m| m.id == model && m.state == "loaded"))
     }
 
-    /// Unloads a model that a schedule's run loaded, once the run is over (J7): unless a session is being
-    /// answered by then, which may be using it.
+    /// Unloads a model that a schedule's run loaded, once the run is over (J7): unless an answer being written uses it
+    /// by then.
     pub async fn unload_after_a_run(&self, model: &str) {
-        if !self.anyone_answering() && self.loaded(model).await {
+        if !self.models_in_use().iter().any(|m| m == model) && self.engine.answering(model).await == 0 && self.loaded(model).await {
             let _ = self.engine.unload(model, "a schedule's run that loaded it ended").await;
         }
     }
@@ -1191,28 +1379,27 @@ impl Chat {
     }
 
     /// Says one of the person's messages again, as it was or edited: the session is taken back to before it
-    /// (it and everything after it go, Sessions::rewind) and it is said anew. Not while the session is being
-    /// answered.
+    /// (it and everything after it go, `Sessions::begin`) and it is said anew. Not while the session is being
+    /// answered. Nothing goes before it is sure that it can be said: the session is this turn's from the first moment,
+    /// its pictures are there, its model can be asked, and what goes and what comes are stored in one go.
     pub fn again(self: &Arc<Self>, session_id: &str, message_id: &str, content: Option<&str>, plan: bool) -> Result<Turn> {
+        let place = self.take_place(session_id)?;
         let message = self.sessions.message(message_id)?;
         if message.session_id != session_id || message.role != "user" {
             return Err(Error::Invalid("Only a message you wrote in this session can be said again.".into()));
         }
-        if self.answering(session_id) {
-            return Err(Error::Busy("The session is being answered. Stop the answer first.".into()));
-        }
+        self.can_be_asked(&self.sessions.get(session_id)?)?;
         let text = content.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&message.content).to_string();
-        let gone = self.sessions.rewind(session_id, i64::from(message.seq))?;
-        self.events.append("session.rewound", Some(session_id), json!({ "from": message.seq, "messages": gone, "edited": text != message.content }))?;
         // Its pictures go with it again (L27).
         let pictures: Vec<String> = message.pictures.iter().map(|p| p.id.clone()).collect();
-        self.say_watched(session_id, &text, plan, false, &pictures)
+        self.begin(place, &text, How::Say { plan, watched: false }, &pictures, Some(&message))
     }
 
     /// Does one task of the session's last answer again (IDEAS 100, DECISIONS L33), by itself: with what the person
     /// says was wrong, on the model it was done on; the tasks before it are not done again, and the answer is then
     /// written anew from the results. Returns the answer, being written again; the rest follows as news.
     pub fn task_again(self: &Arc<Self>, session_id: &str, task_id: &str, said: &str) -> Result<Message> {
+        let place = self.take_place(session_id)?;
         let task = self.sessions.task(task_id)?;
         if task.session_id != session_id {
             return Err(Error::NotFound("There is no such task in this session.".into()));
@@ -1222,30 +1409,14 @@ impl Chat {
             return Err(Error::Invalid("Only a task of the last answer can be done again: what was said after it rests on it.".into()));
         }
         let session = self.sessions.get(session_id)?;
-        let running = Running { stop: Arc::new(AtomicBool::new(false)), named: Arc::default(), answer: Some(task.message_id.clone()) };
-        {
-            let mut turns = self.turns();
-            if turns.contains_key(session_id) {
-                return Err(Error::Busy("This session is still writing its last answer. Wait for it, or stop it.".into()));
-            }
-            turns.insert(session_id.to_string(), running.clone());
-        }
-        let reopened = (|| -> Result<Message> {
-            self.sessions.drop_parts(task_id)?;
-            let answer = self.sessions.reopen(&task.message_id)?;
-            self.events.append("message.again", Some(session_id), json!({ "answer": answer.id, "task": task_id, "said": !said.trim().is_empty() }))?;
-            Ok(answer)
-        })();
-        let answer = match reopened {
-            Ok(answer) => answer,
-            Err(e) => {
-                self.turns().remove(session_id);
-                return Err(e);
-            }
-        };
+        self.can_be_asked(&session)?;
+        self.sessions.drop_parts(task_id)?;
+        let answer = self.sessions.reopen(&task.message_id)?;
+        place.live.writes(&answer.id);
+        self.events.append("message.again", Some(session_id), json!({ "answer": answer.id, "task": task_id, "said": !said.trim().is_empty() }))?;
         let how = How::Again { task: task_id.to_string(), said: said.trim().to_string() };
         let (me, answer_id) = (self.clone(), answer.id.clone());
-        tokio::spawn(async move { me.write_answer(session, answer_id, running, how).await });
+        tokio::spawn(async move { me.write_answer(session, answer_id, place, how).await });
         Ok(answer)
     }
 
@@ -1264,57 +1435,37 @@ impl Chat {
     /// first, as the setting says (DECISIONS L26). Not from the command line or a schedule, where nobody would.
     /// `pictures`: kept first (`keep_picture`), by their ids; they go with the message to a model that reads them.
     pub fn say_watched(self: &Arc<Self>, session_id: &str, text: &str, plan: bool, watched: bool, pictures: &[String]) -> Result<Turn> {
+        self.begin(self.take_place(session_id)?, text, How::Say { plan, watched }, pictures, None)
+    }
+
+    /// Writes down what the person said, in place of `instead_of` and what followed it where that is said again, and
+    /// starts the answer.
+    fn begin(self: &Arc<Self>, place: Place, text: &str, how: How, pictures: &[String], instead_of: Option<&Message>) -> Result<Turn> {
+        let session_id = place.live.session.clone();
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("Nothing was written.".into()));
         }
-        let session = self.sessions.get(session_id)?;
+        let session = self.sessions.get(&session_id)?;
         let mut given = Vec::new();
         for id in pictures {
-            let (bytes, mime) = self.picture(session_id, id)?;
-            given.push(crate::sessions::Picture { id: id.clone(), mime: mime.into(), size: bytes.len() as u64, described: None });
+            let (bytes, mime) = self.picture(&session_id, id)?;
+            // A picture said again keeps what a model that sees wrote of it (L37): it is not described twice.
+            given.push(crate::sessions::Picture { id: id.clone(), mime: mime.into(), size: bytes.len() as u64, described: self.description_of(&session_id, id) });
         }
-        // A picture said again keeps what a model that sees wrote of it (L37): it is not described twice.
-        for p in &mut given {
-            p.described = self.description_of(session_id, &p.id);
+        let (said, answer, gone) = self.sessions.begin(&session_id, instead_of.map(|m| i64::from(m.seq)), text, &given, &session.model)?;
+        // From here on the answer is the place's: whatever goes wrong, it is not left unfinished.
+        place.live.writes(&answer.id);
+        if let Some(m) = instead_of {
+            self.events.append("session.rewound", Some(&session_id), json!({ "from": m.seq, "messages": gone, "edited": text != m.content }))?;
         }
-        let running = Running { stop: Arc::new(AtomicBool::new(false)), named: Arc::default(), answer: None };
-        {
-            let mut turns = self.turns();
-            if turns.contains_key(session_id) {
-                return Err(Error::Busy("This session is still writing its last answer. Wait for it, or stop it.".into()));
-            }
-            turns.insert(session_id.to_string(), running.clone());
+        if session.messages == 0 && session.title == "New session" {
+            self.sessions.set_title(&session_id, &title_from(text), "first")?;
         }
-        let written = (|| -> Result<Turn> {
-            let said = self.sessions.add(session_id, "user", text, "done", None)?;
-            let said = if given.is_empty() {
-                said
-            } else {
-                self.sessions.set_pictures(&said.id, &given)?;
-                self.sessions.message(&said.id)?
-            };
-            if session.messages == 0 && session.title == "New session" {
-                self.sessions.set_title(session_id, &title_from(text), "first")?;
-            }
-            let answer = self.sessions.add(session_id, "assistant", "", "answering", Some(&session.model))?;
-            self.events.append("message.added", Some(session_id), json!({ "message": said.id, "answer": answer.id }))?;
-            Ok(Turn { said, answer })
-        })();
-        let turn = match written {
-            Ok(turn) => {
-                if let Some(r) = self.turns().get_mut(session_id) {
-                    r.answer = Some(turn.answer.id.clone());
-                }
-                turn
-            }
-            Err(e) => {
-                self.turns().remove(session_id);
-                return Err(e);
-            }
-        };
+        self.events.append("message.added", Some(&session_id), json!({ "message": said.id, "answer": answer.id }))?;
+        let turn = Turn { said, answer };
         let (me, answer_id) = (self.clone(), turn.answer.id.clone());
-        tokio::spawn(async move { me.write_answer(session, answer_id, running, How::Say { plan, watched }).await });
+        tokio::spawn(async move { me.write_answer(session, answer_id, place, how).await });
         Ok(turn)
     }
 
@@ -1631,7 +1782,7 @@ impl Chat {
 
     /// Ends the thought the model is in, so that it goes on to its answer. False when it was not thinking.
     pub async fn answer_now(&self, session_id: &str) -> Result<bool> {
-        let named = self.turns().get(session_id).and_then(|r| r.named.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        let named = self.running_in(session_id).and_then(|live| live.named());
         let Some(named) = named else { return Ok(false) };
         let session = self.sessions.get(session_id)?;
         // A provider's model cannot be told this from outside.
@@ -1641,11 +1792,12 @@ impl Chat {
         self.engine.end_thought(&session.model, &named).await
     }
 
-    /// Stops the answer being written in a session. What was written so far is kept. False if none was.
+    /// Stops the answer being written in a session, or its being made shorter. What was written so far is kept. False if
+    /// there was nothing to stop.
     pub fn stop(&self, session_id: &str) -> bool {
-        match self.turns().get(session_id) {
-            Some(running) => {
-                running.stop.store(true, Ordering::Relaxed);
+        match self.running_in(session_id) {
+            Some(live) => {
+                live.stop.store(true, Ordering::Relaxed);
                 true
             }
             None => false,
@@ -1695,7 +1847,7 @@ impl Chat {
             if Some(i) == request_at {
                 before_request = std::mem::take(&mut from_others);
             }
-            // An answer that failed said nothing.
+            // An answer that failed or was stopped before its first word said nothing.
             if Some(i) == request_at || (m.role == "assistant" && m.content.trim().is_empty()) {
                 continue;
             }
@@ -1761,17 +1913,18 @@ impl Chat {
         m.pictures.iter().filter_map(|p| self.picture(&m.session_id, &p.id).ok().map(|(bytes, mime)| (mime.to_string(), bytes))).collect()
     }
 
-    async fn write_answer(self: Arc<Self>, session: Session, answer_id: String, running: Running, how: How) {
+    /// Writes an answer, from its model being made ready to its end being stored. `place`: the session's, held until
+    /// the answer is in the store.
+    async fn write_answer(self: Arc<Self>, session: Session, answer_id: String, place: Place, how: How) {
         self.turns_started.fetch_add(1, Ordering::Relaxed);
         self.stop_naming();
-        // Gathered as they arrive, told every few tens of milliseconds.
-        let mut waiting = (String::new(), String::new());
-        let mut last_told = Instant::now();
-        let tell = |waiting: &mut (String, String)| {
-            if !waiting.0.is_empty() || !waiting.1.is_empty() {
-                self.events.tell("message.delta", Some(&session.id), json!({ "message": answer_id, "text": waiting.0, "thought": waiting.1 }));
-                waiting.0.clear();
-                waiting.1.clear();
+        let live = place.live.clone();
+        // What was written before, where an answer is written again: it is put back when nothing comes in its place.
+        let was = self.sessions.message(&answer_id).ok().filter(|m| !m.content.is_empty());
+        // Told to the windows as it arrives, every few tens of milliseconds, and stored every few seconds.
+        let tell = || {
+            if live.tell(false) {
+                self.save_so_far(&live);
             }
         };
         // A conversation too long for the model is made as short as it gets, once, and the answer tried again, if
@@ -1782,27 +1935,27 @@ impl Chat {
                 // The model is loaded if it is not: its loading is told by the engine's own news. One elsewhere is checked.
                 self.ready(&session).await?;
                 // A picture for a model that cannot see is described first, by one that sees (L37).
-                self.see_for(&session, &answer_id, &running.stop).await?;
+                self.see_for(&session, &answer_id, &live.stop).await?;
                 // A program on this computer runs its own loop: it is given the message, and watched.
                 if crate::providers::split(&session.model).is_some_and(|(d, _)| d.program) {
                     let mut heard = |piece: Piece| {
                         match piece {
-                            Piece::Text(text) => waiting.0.push_str(text),
-                            Piece::Thought(text) => waiting.1.push_str(text),
+                            Piece::Text(text) => live.write(text, |_| true, |_| ()),
+                            Piece::Thought(text) => live.think(text, |_| ()),
+                            Piece::Begun => live.does(Phase::Working, None),
+                            Piece::Busy(why) => live.does(Phase::Retrying, Some(why)),
                             Piece::Started(_) => {}
                         }
-                        if last_told.elapsed() >= TELL_EVERY {
-                            last_told = Instant::now();
-                            tell(&mut waiting);
-                        }
+                        tell();
                     };
-                    return self.program_answer(&session, &answer_id, &running, &mut heard).await;
+                    return self.program_answer(&session, &answer_id, &live, &mut heard).await;
                 }
                 // A conversation that has grown past the set size is made shorter first, so that this answer has room.
                 let room = self.context_use(&session.id)?;
                 if room.auto && room.used > room.compact_at {
-                    match self.account_of(&session, "auto", Some(&answer_id)).await {
+                    match self.account_of(&session, "auto", Some(&answer_id), &live.stop).await {
                         Ok(_) | Err(Error::Invalid(_)) => {}
+                        Err(Error::Stopped(_)) => return Ok(Answer { stopped: true, ..Answer::default() }),
                         // If the account cannot be written, the answer is still tried: the runtime says no if it truly does not fit.
                         Err(e) => tracing::warn!("A session could not be made shorter: {e}"),
                     }
@@ -1811,12 +1964,12 @@ impl Chat {
                 match &how {
                     How::Say { plan, watched } => {
                         if self.settings.value::<bool>("tools.use").unwrap_or(true) {
-                            self.work(&session, &answer_id, *plan, *watched, &running.stop).await?;
+                            self.work(&session, &answer_id, *plan, *watched, &live.stop).await?;
                         }
                     }
-                    How::Again { task, said } => self.redo_task(&session, &answer_id, task, said, &running.stop).await?,
+                    How::Again { task, said } => self.redo_task(&session, &answer_id, task, said, &live.stop).await?,
                 }
-                if running.stop.load(Ordering::Relaxed) {
+                if live.stopped() {
                     return Ok(Answer { stopped: true, ..Answer::default() });
                 }
                 let thinks = session.thinking != "off";
@@ -1846,8 +1999,6 @@ impl Chat {
                 if let Some(t) = self.character_of(&session).and_then(|c| c.temperature) {
                     body["temperature"] = json!(t);
                 }
-                // The answer so far, looked at now and then: a model that goes round is stopped (`turn::going_round`).
-                let (mut written, mut look_at, mut ends_at) = (String::new(), 400usize, None);
                 // After a tool was used, a small model sometimes hands its answer back wrapped the way the tool's
                 // result came to it: {"result": "..."}. And with a tool or without, one sometimes writes a request for
                 // a tool where its answer should be, with a result it made up after it (Granite 3.3, asked "Ready?" in
@@ -1858,39 +2009,54 @@ impl Chat {
                     let w = w.trim_start();
                     w.starts_with('{') || w.starts_with("<result>") || (!w.is_empty() && "<result>".starts_with(w))
                 };
-                // How much of `written` has been told: all of it, from the moment it is not held back.
-                let mut told = 0;
-                // Set before a second try at the answer, so that what was written at the first is let go.
-                let again = AtomicBool::new(false);
+                // The answer so far, and the thought before it, looked at now and then: a model that goes round is
+                // stopped (`turn::going_round`).
+                let (mut answer_looked, mut thought_looked) = (Looked::default(), Looked::default());
+                let mut ends_at = None;
+                // A thought that goes round, or that takes all the room there is, is ended first, so that the model goes
+                // on to its answer: what the person's "Answer now" does. Only one that goes on all the same is stopped.
+                let mut thought = Thoughts { room: self.room_to_think(&session)?, ..Thoughts::default() };
                 let mut heard = |piece: Piece| {
-                    if again.swap(false, Ordering::Relaxed) {
-                        written.clear();
-                        told = 0;
-                    }
                     match piece {
-                        Piece::Started(name) => *running.named.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string()),
+                        Piece::Started(name) => live.is_named(name),
                         Piece::Text(text) => {
-                            written.push_str(text);
-                            if !held(&written) {
-                                waiting.0.push_str(&written[told..]);
-                                told = written.len();
+                            let end = live.write(text, |whole| !held(whole), |whole| if ends_at.is_none() && answer_looked.is_time(whole) { turn::going_round(whole) } else { None });
+                            if end.is_some() {
+                                ends_at = end;
+                                live.stop.store(true, Ordering::Relaxed);
                             }
-                            if ends_at.is_none() && written.len() >= look_at {
-                                look_at = written.len() + 200;
-                                ends_at = turn::going_round(&written);
-                                if ends_at.is_some() {
-                                    running.stop.store(true, Ordering::Relaxed);
+                        }
+                        Piece::Thought(text) => {
+                            // The runtime sends a thought token by token.
+                            thought.tokens += 1;
+                            let no_room = thought.room.is_some_and(|room| thought.tokens > room);
+                            let look = |whole: &str| (thought_looked.is_time(whole) && thought.stopped_at.is_none()).then(|| (whole.len(), turn::going_round(whole)));
+                            if let Some((len, round)) = live.think(text, look)
+                                && (round.is_some() || no_room)
+                            {
+                                match (thought.ended_at, live.named().filter(|_| thought.room.is_some())) {
+                                    (None, Some(named)) => {
+                                        thought.ended_at = Some(len);
+                                        thought.for_room = round.is_none();
+                                        let (me, model) = (self.clone(), session.model.clone());
+                                        tokio::spawn(async move { me.engine.end_thought(&model, &named).await });
+                                    }
+                                    // It was told a moment ago, and what it had begun to say may still be coming.
+                                    (Some(ended), _) if len < ended + 600 => {}
+                                    _ if round.is_some() || thought.ended_at.is_some() => {
+                                        thought.stopped_at = Some(round.unwrap_or(len));
+                                        live.stop.store(true, Ordering::Relaxed);
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
-                        Piece::Thought(text) => waiting.1.push_str(text),
+                        // What the model is doing before it writes is told by whoever asks it (`Chat::ask`).
+                        Piece::Begun | Piece::Busy(_) => {}
                     }
-                    if last_told.elapsed() >= TELL_EVERY {
-                        last_told = Instant::now();
-                        tell(&mut waiting);
-                    }
+                    tell();
                 };
-                let mut answer = self.ask(&session, body.clone(), &running.stop, &mut heard).await?;
+                let mut answer = self.ask(&session, body.clone(), &live.stop, &mut heard).await?;
                 // A request for a tool where the answer should be: the asking is over, so nothing more is run. The
                 // model is told so once and tries again. (Tried on a real model: after a command that printed
                 // nothing, it wrote the same request again as its answer. Granite, with no tool needed, asked for
@@ -1904,8 +2070,9 @@ impl Chat {
                         json!({ "role": "user", "content": "That is a request for a tool, not an answer. No more tools can be used now. Answer the person in plain words, from what you have." }),
                     );
                     body["messages"] = Value::Array(messages);
-                    again.store(true, Ordering::Relaxed);
-                    answer = self.ask(&session, body, &running.stop, &mut heard).await?;
+                    // What it wrote at the first try is let go of.
+                    live.begins_again();
+                    answer = self.ask(&session, body, &live.stop, &mut heard).await?;
                 }
                 if held(&answer.content) {
                     if let Some(inside) = turn::unwrapped(&answer.content).filter(|_| used_a_tool) {
@@ -1914,13 +2081,13 @@ impl Chat {
                         answer.not_an_answer = true;
                     }
                     // Held back while it was written; told now, whole.
-                    waiting.0 = answer.content.clone();
+                    live.shows(&answer.content);
                 }
                 // A chart that cannot be drawn is written again by the model, once (L36).
                 if !answer.stopped
                     && ends_at.is_none()
                     && !answer.not_an_answer
-                    && let Some(again) = self.charts_again(&session, &answer.content, &running.stop).await
+                    && let Some(again) = self.charts_again(&session, &answer.content, &live.stop).await
                 {
                     answer.content = again;
                     answer.chart_again = true;
@@ -1930,16 +2097,26 @@ impl Chat {
                     answer.content.truncate(end.min(answer.content.len()));
                     answer.went_round = true;
                 }
+                if let Some(end) = thought.stopped_at {
+                    answer.thought.truncate(end.min(answer.thought.len()));
+                    answer.went_round = true;
+                }
+                if thought.ended_at.is_some() {
+                    answer.thought_ended = Some(if thought.for_room { ThoughtEnded::NoRoom } else { ThoughtEnded::WentRound });
+                }
                 Ok(answer)
             }
             .await;
             match tried {
-                Err(Error::TooLong(why)) if !made_shorter && !running.stop.load(Ordering::Relaxed) => {
+                Err(Error::TooLong(why)) if !made_shorter && !live.stopped() => {
                     made_shorter = true;
                     let nothing_done =
                         self.sessions.message(&answer_id).is_ok_and(|m| m.steps.is_empty()) && self.sessions.tasks(&session.id).is_ok_and(|t| !t.iter().any(|t| t.message_id == answer_id));
-                    match self.account_of(&session, "overflow", Some(&answer_id)).await {
-                        Ok(_) if nothing_done => continue,
+                    match self.account_of(&session, "overflow", Some(&answer_id), &live.stop).await {
+                        Ok(_) if nothing_done => {
+                            live.begins_again();
+                            continue;
+                        }
                         Ok(_) => break Err(Error::TooLong("The conversation grew too long for the model with what the tools gave. It has been made shorter: ask again.".into())),
                         Err(e) => {
                             tracing::info!("A conversation too long for its model could not be made shorter: {e}");
@@ -1950,50 +2127,28 @@ impl Chat {
                 other => break other,
             }
         };
-        tell(&mut waiting);
-        self.turns().remove(&session.id);
+        live.tell(true);
         // What the answer cost elsewhere, with everything asked for it (the tools it chose, its tasks).
         let cost = self.providers.as_ref().filter(|_| crate::providers::split(&session.model).is_some()).and_then(|p| p.cost_of(&answer_id).ok().flatten());
-        let outcome = outcome.map(|mut answer| {
-            if let Some((usd, exact)) = cost {
-                (answer.timings.cost_usd, answer.timings.cost_exact) = (Some(usd), Some(exact));
-            }
-            answer
+        let ending = self.ending(&live, outcome, was);
+        let mut timings = ending.timings;
+        if let Some((usd, exact)) = cost {
+            // Also for one that broke off: it was paid for, and shows what for.
+            let t = timings.get_or_insert_with(|| self.providers.as_ref().and_then(|p| p.tokens_for(&answer_id).ok()).unwrap_or_default());
+            (t.cost_usd, t.cost_exact) = (Some(usd), Some(exact));
+        }
+        let why = ending.why.as_deref();
+        let ended = self.sessions.finish(&answer_id, &ending.content, Some(&ending.thought), ending.state, why, timings.as_ref()).map(|_| {
+            // Stored: from here on there is nothing left to lose.
+            live.is_stored();
+            let kind = match ending.state {
+                "stopped" => "message.stopped",
+                "failed" => "message.failed",
+                _ => "message.done",
+            };
+            let t = timings.unwrap_or_default();
+            (kind, json!({ "message": answer_id, "written": t.written, "per_second": t.per_second, "reused": t.reused, "read": t.read, "problem": why }))
         });
-        let ended = match outcome {
-            Ok(answer) => {
-                // A request for a tool where the answer should be is shown, and said to be no answer.
-                let state = if answer.stopped {
-                    "stopped"
-                } else if answer.not_an_answer {
-                    "failed"
-                } else {
-                    "done"
-                };
-                let why = if answer.went_round {
-                    Some("The model began to repeat itself, so Demido stopped it here.")
-                } else if answer.not_an_answer {
-                    Some("The model wrote a request for a tool where its answer should be. Nothing more was run. Ask again, or try another model.")
-                } else if answer.chart_again {
-                    Some("A chart in this answer could not be drawn as it was first written, so the model wrote it again.")
-                } else {
-                    None
-                };
-                self.sessions.finish(&answer_id, &answer.content, Some(&answer.thought), state, why, Some(&answer.timings)).map(|_| {
-                    (
-                        if answer.stopped {
-                            "message.stopped"
-                        } else if answer.not_an_answer {
-                            "message.failed"
-                        } else {
-                            "message.done"
-                        },
-                        json!({ "message": answer_id, "written": answer.timings.written, "per_second": answer.timings.per_second, "reused": answer.timings.reused, "read": answer.timings.read, "problem": why }),
-                    )
-                })
-            }
-            Err(why) => self.sessions.finish(&answer_id, "", None, "failed", Some(&why.to_string()), None).map(|_| ("message.failed", json!({ "message": answer_id, "problem": why.to_string() }))),
-        };
         // A model on this computer that answered and was never tried is tried on its use of tools (L30), giving way as
         // soon as anyone asks it anything.
         let answered = matches!(ended, Ok(("message.done", _)));
@@ -2009,14 +2164,25 @@ impl Chat {
         {
             tracing::warn!("A change to the window could not be shown: {e}");
         }
+        // The session is free from here on, and a window that is told so finds it free.
+        drop(place);
         let finished = match ended {
             Ok((kind, data)) => {
                 let _ = self.events.append(kind, Some(&session.id), data);
                 Some(kind)
             }
             // The session was deleted while its answer was being written: there is nowhere to write it.
+            Err(Error::NotFound(_)) => None,
+            // The disk is full, or worse. `Place` tried once more, and said so when it could.
+            Err(_) if self.sessions.message(&answer_id).is_ok_and(|m| m.state != "answering") => None,
+            // The person is told, and has the words on the screen.
             Err(e) => {
-                tracing::debug!("An answer could not be stored: {e}");
+                tracing::error!("An answer could not be stored: {e}");
+                self.events.tell(
+                    "message.failed",
+                    Some(&session.id),
+                    json!({ "message": answer_id, "problem": format!("The answer could not be stored. Copy it before you close this window. ({e})") }),
+                );
                 None
             }
         };
@@ -2024,15 +2190,7 @@ impl Chat {
         if let Ok(done) = self.sessions.message(&answer_id) {
             self.tell_others_of_changes(&session, &done.steps);
         }
-        // What the person sent meanwhile is said now (DECISIONS L25): after an answer that came to its end, or after one
-        // stopped for what they asked for at once, which goes first. After a plain stop or a failure, what waits is
-        // held for them, to send or take back.
-        let stopped_for_one = self.sessions.queued(&session.id).is_ok_and(|q| q.iter().any(|q| q.now));
-        if finished == Some("message.done") || stopped_for_one {
-            self.say_queued(&session.id, false);
-        } else if self.sessions.hold_queued(&session.id).is_ok() {
-            self.tell_queued(&session.id);
-        }
+        self.after_a_turn(&session.id, finished == Some("message.done"));
         // The session is named and tagged once its first answer is there (S13), a moment's work; then the trial, which
         // is minutes. Not when the next answer has begun already: both are for when nobody waits.
         if answered && !self.answering(&session.id) {
@@ -2044,6 +2202,155 @@ impl Chat {
             });
         }
     }
+
+    /// Says what the person sent meanwhile, or holds it (DECISIONS L25): said after an answer that came to its end, or
+    /// after one stopped for what they asked for at once, which goes first. After a plain stop or a failure, what waits
+    /// is held for them, to send or take back.
+    fn after_a_turn(self: &Arc<Self>, session_id: &str, came_to_its_end: bool) {
+        let stopped_for_one = self.sessions.queued(session_id).is_ok_and(|q| q.iter().any(|q| q.now));
+        if came_to_its_end || stopped_for_one {
+            self.say_queued(session_id, false);
+        } else if self.sessions.hold_queued(session_id).is_ok() {
+            self.tell_queued(session_id);
+        }
+    }
+
+    /// How many tokens a model on this computer may think before it leaves itself no room for its answer: what the
+    /// conversation leaves free, less an eighth of the whole. `None` for a model elsewhere, whose provider sees to it,
+    /// and where there is too little room to say.
+    fn room_to_think(&self, session: &Session) -> Result<Option<u64>> {
+        if session.thinking == "off" || crate::providers::split(&session.model).is_some() {
+            return Ok(None);
+        }
+        let now = self.context_use(&session.id)?;
+        Ok(Some(now.limit.saturating_sub(now.limit / 8 + now.used).max(256)))
+    }
+
+    /// How an answer ended, for the store and for the person. However that was, what was written until then is in it.
+    fn ending(&self, live: &live::Live, outcome: Result<Answer>, was: Option<Message>) -> Ending {
+        let stopped_with_demido = || self.closing.load(Ordering::Relaxed).then(|| live::STOPPED_WITH_DEMIDO.to_string());
+        let ending = match outcome {
+            Ok(answer) => {
+                let nothing = answer.content.trim().is_empty();
+                // A program may end with what it did, and no word about it. A model that was asked for an answer may not.
+                let silent = nothing && !answer.stopped && !answer.by_a_program;
+                // A request for a tool where the answer should be is shown, and said to be no answer.
+                let state = if answer.stopped {
+                    "stopped"
+                } else if answer.not_an_answer || silent {
+                    "failed"
+                } else {
+                    "done"
+                };
+                let why = if answer.went_round && nothing && answer.thought_ended == Some(ThoughtEnded::NoRoom) {
+                    Some("The model used all its room on thinking, and wrote no answer. Ask again with thinking lower, or start a new session.")
+                } else if answer.went_round && nothing {
+                    Some("The model kept thinking in circles, so Demido stopped it. Ask again, or try another model.")
+                } else if answer.went_round {
+                    Some("The model began to repeat itself, so Demido stopped it here.")
+                } else if answer.stopped {
+                    None
+                } else if answer.not_an_answer {
+                    Some("The model wrote a request for a tool where its answer should be. Nothing more was run. Ask again, or try another model.")
+                } else if silent && answer.ran_out {
+                    Some("The model used all its room on thinking, and wrote no answer. Ask again with thinking lower, or start a new session.")
+                } else if silent {
+                    Some("The model ended without writing an answer. Ask again, or try another model.")
+                } else if answer.declined {
+                    Some("The provider's own safety rules stopped the answer here.")
+                } else if answer.ran_out {
+                    Some("The answer stops here because the model ran out of room, not because it was done. Write \"Go on\" to get the rest.")
+                } else if answer.chart_again {
+                    Some("A chart in this answer could not be drawn as it was first written, so the model wrote it again.")
+                } else {
+                    match answer.thought_ended {
+                        Some(ThoughtEnded::WentRound) => Some("The model began to think in circles, so Demido ended the thought and had it answer."),
+                        Some(ThoughtEnded::NoRoom) => Some("The thought was taking up all the model's room, so Demido ended it and had the model answer."),
+                        None => None,
+                    }
+                };
+                Ending {
+                    content: answer.content,
+                    thought: answer.thought,
+                    state,
+                    why: why.map(str::to_string).or_else(|| if answer.stopped { stopped_with_demido() } else { None }),
+                    timings: Some(answer.timings),
+                }
+            }
+            Err(why) => {
+                let (content, thought) = live.so_far();
+                // What a stop broke off was stopped, whatever words it broke off with.
+                let (state, why) = if live.stopped() { ("stopped", stopped_with_demido()) } else { ("failed", Some(why.to_string())) };
+                Ending { content, thought, state, why, timings: None }
+            }
+        };
+        match was {
+            // An answer that was to be written again, and was not: the one there was stays.
+            Some(was) if ending.state != "done" && ending.content.trim().is_empty() => Ending {
+                content: was.content,
+                thought: was.thought.unwrap_or_default(),
+                state: "done",
+                why: Some(match ending.why {
+                    Some(why) => format!("It could not be written again, so this is the answer as it was. {why}"),
+                    None => "It was stopped before it was written again, so this is the answer as it was.".into(),
+                }),
+                timings: was.timings,
+            },
+            _ => ending,
+        }
+    }
+}
+
+/// How an answer ended, as it is stored.
+struct Ending {
+    content: String,
+    thought: String,
+    /// `done`, `stopped` or `failed`.
+    state: &'static str,
+    /// What the person is told of it.
+    why: Option<String>,
+    timings: Option<crate::sessions::Timings>,
+}
+
+/// When a text that grows was last looked through for a model going round: not at each word.
+struct Looked {
+    next: usize,
+    len: usize,
+}
+
+impl Default for Looked {
+    fn default() -> Self {
+        Self { next: 400, len: 0 }
+    }
+}
+
+impl Looked {
+    fn is_time(&mut self, whole: &str) -> bool {
+        // Shorter than it was: it was begun again.
+        if whole.len() < self.len {
+            *self = Self::default();
+        }
+        self.len = whole.len();
+        let now = whole.len() >= self.next;
+        if now {
+            self.next = whole.len() + 200;
+        }
+        now
+    }
+}
+
+/// How the thought before an answer goes.
+#[derive(Default)]
+struct Thoughts {
+    tokens: u64,
+    /// How many there is room for. `None` where the model cannot be told to end its thought.
+    room: Option<u64>,
+    /// How long the thought was when the model was told to end it.
+    ended_at: Option<usize>,
+    /// It was told so for want of room, not for going round.
+    for_room: bool,
+    /// Where the thought is cut: the model went on thinking all the same, and was stopped.
+    stopped_at: Option<usize>,
 }
 
 #[cfg(test)]

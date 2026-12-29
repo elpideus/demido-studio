@@ -21,14 +21,14 @@
 //! it uses. Its own report of that (`apiKeySource`) is shown, so a key in the environment that bills per
 //! token is not missed.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
-use super::{Event, Started, Turn};
+use super::{ENDS_WITHIN, Event, Said, Started, Turn};
 use crate::providers::prices;
+use crate::stopping::{stopped, unless_stopped};
 use crate::{Error, Result};
 
 /// How long Claude Code may wait for the person's yes, in milliseconds. Its own default for a tool on a
@@ -170,16 +170,6 @@ fn as_said(error: &str) -> String {
     }
 }
 
-/// Ends when `stop` is set.
-/// How long Claude Code has to end a turn it was asked to stop, before it is sent SIGINT.
-const INTERRUPT_ANSWERED_WITHIN: Duration = Duration::from_secs(10);
-
-pub(super) async fn stopped(stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 /// The person's message as Claude Code is given it: its words, and with pictures, Anthropic's own blocks for them
 /// after the words (research note 51: Claude Code passes them to the model as they are).
 pub(super) fn message(prompt: &str, pictures: &[super::Picture]) -> Value {
@@ -203,41 +193,55 @@ pub(super) async fn run(mut started: Started, prompt: &str, pictures: &[super::P
         started.stdin.write_all(format!("{message}\n").as_bytes()).await?;
         started.stdin.flush().await
     };
-    written.await.map_err(|e| Error::Other(format!("Claude Code could not be given the message: {e}")))?;
-    let (mut text, mut done, mut asked_to_stop) = (String::new(), None, false);
-    let mut signalled = false;
-    let mut line = String::new();
+    match unless_stopped(stop, written).await {
+        Some(written) => written.map_err(|e| Error::Other(format!("Claude Code could not be given the message: {e}")))?,
+        // It had not begun: it ends with `started`.
+        None => return Ok(Turn { stopped: true, ..Turn::default() }),
+    }
+    let mut out = Said::by(started.stdout);
+    let (mut text, mut done) = (String::new(), None);
+    // When it was asked to stop, and whether it was sent SIGINT since.
+    let (mut asked_to_stop, mut signalled): (Option<tokio::time::Instant>, bool) = (None, false);
     loop {
-        line.clear();
-        let read = tokio::select! {
-            read = started.stdout.read_line(&mut line) => read,
-            _ = stopped(stop), if !asked_to_stop => {
-                // Asked to stop: as Anthropic's own Agent SDK asks it, on every system (DECISIONS U44). Claude Code
-                // ends the turn cleanly and still says how it ended.
-                asked_to_stop = true;
-                let interrupt = json!({ "type": "control_request", "request_id": format!("demido-stop-{}", uuid::Uuid::new_v4()), "request": { "subtype": "interrupt" } });
-                let asked = async {
-                    started.stdin.write_all(format!("{interrupt}\n").as_bytes()).await?;
-                    started.stdin.flush().await
+        let line = match asked_to_stop {
+            None => {
+                let next = tokio::select! {
+                    line = out.line() => Some(line),
+                    _ = stopped(stop) => None,
                 };
-                if asked.await.is_err() {
+                match next {
+                    Some(line) => line,
+                    None => {
+                        // Asked to stop: as Anthropic's own Agent SDK asks it, on every system (DECISIONS U44). Claude
+                        // Code ends the turn cleanly and still says how it ended.
+                        asked_to_stop = Some(tokio::time::Instant::now());
+                        let interrupt = json!({ "type": "control_request", "request_id": format!("demido-stop-{}", uuid::Uuid::new_v4()), "request": { "subtype": "interrupt" } });
+                        let asked = async {
+                            started.stdin.write_all(format!("{interrupt}\n").as_bytes()).await?;
+                            started.stdin.flush().await
+                        };
+                        if !tokio::time::timeout(ENDS_WITHIN, asked).await.is_ok_and(|asked| asked.is_ok()) {
+                            (started.interrupt)();
+                            signalled = true;
+                        }
+                        continue;
+                    }
+                }
+            }
+            Some(since) => match tokio::time::timeout_at(since + if signalled { 2 * ENDS_WITHIN } else { ENDS_WITHIN }, out.line()).await {
+                Ok(line) => line,
+                // One that does not end the turn within a while is sent SIGINT, where there is such a thing, and one
+                // that does not end at that either is ended: its process goes with `started`.
+                Err(_) if !signalled => {
                     (started.interrupt)();
                     signalled = true;
+                    continue;
                 }
-                continue;
-            }
-            // One that does not answer it within a while is sent SIGINT, where there is such a thing.
-            _ = tokio::time::sleep(INTERRUPT_ANSWERED_WITHIN), if asked_to_stop && !signalled => {
-                (started.interrupt)();
-                signalled = true;
-                continue;
-            }
+                Err(_) => break,
+            },
         };
-        match read {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let Ok(said) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        let Some(line) = line else { break };
+        let Ok(said) = serde_json::from_str::<Value>(&line) else { continue };
         for event in read_line(&said, &mut text, &mut done) {
             on(event);
         }
@@ -249,8 +253,8 @@ pub(super) async fn run(mut started: Started, prompt: &str, pictures: &[super::P
     let _ = started.stdin.shutdown().await;
     match done {
         Some(mut turn) => {
-            turn.stopped = asked_to_stop;
-            if asked_to_stop {
+            turn.stopped = asked_to_stop.is_some();
+            if turn.stopped {
                 turn.error = None;
             }
             if let Some(e) = turn.error.take() {
@@ -258,7 +262,7 @@ pub(super) async fn run(mut started: Started, prompt: &str, pictures: &[super::P
             }
             Ok(turn)
         }
-        None if asked_to_stop => Ok(Turn { stopped: true, ..Turn::default() }),
+        None if asked_to_stop.is_some() => Ok(Turn { stopped: true, ..Turn::default() }),
         None => {
             let said = started.stderr.lock().unwrap_or_else(|e| e.into_inner()).trim().to_string();
             Err(Error::Other(if said.is_empty() { "Claude Code ended without saying how the turn went.".into() } else { as_said(&said) }))

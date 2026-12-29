@@ -283,6 +283,17 @@ fn session_from(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     })
 }
 
+/// Takes a session back to before message `from_seq`: that message and every one after it go, with their
+/// tasks; so do the accounts of a shortening that covered any of them, and what a program (Claude Code,
+/// OpenCode) kept of the conversation, so that its next turn starts again from what is left. Changes made to
+/// files stay as they are, and stay undoable from the command line. How many messages went.
+fn take_back(c: &rusqlite::Connection, session_id: &str, from_seq: i64) -> rusqlite::Result<usize> {
+    let gone = c.execute("DELETE FROM messages WHERE session_id = ?1 AND seq >= ?2", rusqlite::params![session_id, from_seq])?;
+    c.execute("DELETE FROM summaries WHERE session_id = ?1 AND upto_seq >= ?2", rusqlite::params![session_id, from_seq])?;
+    c.execute("DELETE FROM program_sessions WHERE session_id = ?1", [session_id])?;
+    Ok(gone)
+}
+
 fn message_from(r: &rusqlite::Row) -> rusqlite::Result<Message> {
     let timings: Option<String> = r.get(9)?;
     Ok(Message {
@@ -582,20 +593,31 @@ impl Sessions {
         self.db.with(|c| c.prepare(&format!("{MESSAGE} WHERE id = ?1"))?.query_map([id], message_from)?.next().transpose())?.ok_or_else(|| Error::NotFound(format!("There is no message \"{id}\".")))
     }
 
-    /// Takes a session back to before message `from_seq`: that message and every one after it go, with their
-    /// tasks; so do the accounts of a shortening that covered any of them, and what a program (Claude Code,
-    /// OpenCode) kept of the conversation, so that its next turn starts again from what is left. Changes made to
-    /// files stay as they are, and stay undoable from the command line. How many messages went.
-    pub fn rewind(&self, session_id: &str, from_seq: i64) -> Result<usize> {
-        self.db.with(|c| {
+    /// Writes down what the person said and the answer that is to come, in one go: either both are there, or neither.
+    /// With `from_seq`, in place of what was said from that message on, which goes in the same moment (see `take_back`):
+    /// nothing is taken away before what comes in its place is safe. What was said, the answer, and how many
+    /// messages went.
+    pub fn begin(&self, session_id: &str, from_seq: Option<i64>, said: &str, pictures: &[Picture], model: &str) -> Result<(Message, Message, usize)> {
+        let (said_id, answer_id, now) = (uuid::Uuid::now_v7().to_string(), uuid::Uuid::now_v7().to_string(), now_ms());
+        let pictures = (!pictures.is_empty()).then(|| serde_json::to_string(pictures)).transpose()?;
+        let gone = self.db.with(|c| {
             let tx = c.unchecked_transaction()?;
-            let gone = tx.execute("DELETE FROM messages WHERE session_id = ?1 AND seq >= ?2", rusqlite::params![session_id, from_seq])?;
-            tx.execute("DELETE FROM summaries WHERE session_id = ?1 AND upto_seq >= ?2", rusqlite::params![session_id, from_seq])?;
-            tx.execute("DELETE FROM program_sessions WHERE session_id = ?1", [session_id])?;
-            tx.execute("UPDATE sessions SET updated_at = ?2 WHERE id = ?1", rusqlite::params![session_id, now_ms()])?;
+            let gone = match from_seq {
+                Some(from) => take_back(&tx, session_id, from)?,
+                None => 0,
+            };
+            let mut add = tx.prepare(
+                "INSERT INTO messages (id, session_id, seq, role, content, state, model, pictures, created_at)
+                 VALUES (?1, ?2, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = ?2), ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            add.execute(rusqlite::params![said_id, session_id, "user", said, "done", None::<&str>, pictures, now])?;
+            add.execute(rusqlite::params![answer_id, session_id, "assistant", "", "answering", model, None::<&str>, now])?;
+            drop(add);
+            tx.execute("UPDATE sessions SET updated_at = ?2 WHERE id = ?1", rusqlite::params![session_id, now])?;
             tx.commit()?;
             Ok(gone)
-        })
+        })?;
+        Ok((self.message(&said_id)?, self.message(&answer_id)?, gone))
     }
 
     /// Adds a message at the end of a session.
@@ -692,6 +714,19 @@ impl Sessions {
         self.message(id)
     }
 
+    /// Writes down what was written of an answer so far, while it is still being written: what is left of it if Demido
+    /// ends before it does. Nothing when it has ended meanwhile. One that is written again keeps the words it had until
+    /// there are others.
+    pub fn keep_so_far(&self, id: &str, content: &str, thought: &str) -> Result<()> {
+        self.db.with(|c| {
+            c.execute(
+                "UPDATE messages SET content = CASE WHEN ?2 = '' THEN content ELSE ?2 END, thought = coalesce(?3, thought) WHERE id = ?1 AND state = 'answering'",
+                rusqlite::params![id, content, Some(thought).filter(|t| !t.trim().is_empty())],
+            )
+        })?;
+        Ok(())
+    }
+
     /// An answer spoken aloud and cut short by the person (DECISIONS V3): what they did not hear is taken out,
     /// so the model knows what they heard, and the place is marked.
     pub fn cut_spoken(&self, id: &str, heard: &str) -> Result<Message> {
@@ -723,7 +758,6 @@ impl Sessions {
         Ok(())
     }
 
-    /// Writes down the tools an answer has used so far.
     /// Writes down the pictures a message carries.
     pub fn set_pictures(&self, message_id: &str, pictures: &[Picture]) -> Result<()> {
         let pictures = serde_json::to_string(pictures)?;
@@ -731,6 +765,7 @@ impl Sessions {
         Ok(())
     }
 
+    /// Writes down the tools an answer has used so far.
     pub fn set_steps(&self, message_id: &str, steps: &[Step]) -> Result<()> {
         let steps = serde_json::to_string(steps)?;
         self.db.with(|c| c.execute("UPDATE messages SET steps = ?2 WHERE id = ?1", rusqlite::params![message_id, steps]))?;
@@ -807,9 +842,10 @@ impl Sessions {
         }
     }
 
-    /// An answer is written again (L33): its words, its thought and how long it took go; its steps and tasks stay.
+    /// An answer is written again (L33). Its words, its thought and how long it took stay until others come in their
+    /// place: nothing is lost when none do. Its steps and tasks stay too.
     pub fn reopen(&self, id: &str) -> Result<Message> {
-        self.db.with(|c| c.execute("UPDATE messages SET content = '', thought = NULL, state = 'answering', problem = NULL, timings = NULL WHERE id = ?1", [id]))?;
+        self.db.with(|c| c.execute("UPDATE messages SET state = 'answering', problem = NULL WHERE id = ?1", [id]))?;
         self.message(id)
     }
 

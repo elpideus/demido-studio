@@ -53,6 +53,10 @@ const A_TASK_GIVES_AT_MOST: u32 = 350;
 /// 200 tokens, which a page does not fit in; so the decision names the file, and its text is asked for
 /// after it, as ordinary text (research note 23).
 const A_FILE_AT_MOST: u32 = 4_000;
+/// What the model is told of a text that reached `A_FILE_AT_MOST` before its end, where what there is of it is kept.
+const ENDS_EARLY: &str = "Its text reached the most that can be written at once, so it stops before its end. Tell the person that, and that they can ask for the rest.";
+/// The same, where a part of it is worse than none: half a message, half a script.
+const TOO_LONG_AT_ONCE: &str = "its text is longer than can be written at once and was cut off, so it was not used";
 /// In the list a model is shown, what an earlier task gave is cut to this many characters.
 const SHOWN_OF_A_RESULT: usize = 400;
 
@@ -222,6 +226,12 @@ fn told(step: &Step) -> String {
         "failed" => format!("The tool could not do it: {}.", step.result),
         _ => step.result.clone(),
     }
+}
+
+/// A step in one line, for the account that will stand for it: what was used, with what, and the beginning of what it
+/// gave.
+pub(super) fn in_a_line(step: &Step) -> String {
+    format!("used {} {}: {}", step.tool, one_line(&step.args.to_string(), 160), one_line(&told(step), 300))
 }
 
 /// The tools used for a request, as messages after it: each call, then its result fenced off as material.
@@ -512,6 +522,11 @@ impl Chat {
     /// Asks the model something the person does not see being written: which tool, which steps, what a task
     /// gave. Thinking is off for these: measured, it costs seconds here and changes nothing.
     pub(super) async fn quietly(&self, session: &Session, messages: Vec<Value>, shape: Option<Value>, at_most: u32, stop: &AtomicBool) -> Result<String> {
+        Ok(self.quietly_whole(session, messages, shape, at_most, stop).await?.content)
+    }
+
+    /// The same, with how it ended.
+    async fn quietly_whole(&self, session: &Session, messages: Vec<Value>, shape: Option<Value>, at_most: u32, stop: &AtomicBool) -> Result<crate::engine::Answer> {
         let mut body = json!({
             "model": session.model,
             "messages": messages,
@@ -526,7 +541,7 @@ impl Chat {
             body["temperature"] = json!(0);
             body["response_format"] = json!({ "type": "json_schema", "schema": shape });
         }
-        Ok(self.ask(session, body, stop, &mut |_| {}).await?.content)
+        self.ask(session, body, stop, &mut |_| {}).await
     }
 
     /// A monitor's price, read from a page's text by its schedule's model, where the page gives no product
@@ -574,20 +589,27 @@ impl Chat {
 
     /// A file's text, written by the model as ordinary text after the decision named the file: with the
     /// conversation and the request, and `asked` after them. A text that goes round is cut where it starts
-    /// to, and a fence around the whole of it is taken off.
+    /// to, and a fence around the whole of it is taken off. With it, whether it was cut off before its end: it had
+    /// reached the most a model writes at once. A text the person stopped is no text: a part of it is never used.
     #[allow(clippy::too_many_arguments)]
-    async fn write_text(&self, session: &Session, before: &[Value], request: &str, steps: &[Step], words: &Words, asked: &str, stop: &AtomicBool) -> Result<String> {
+    async fn write_text(&self, session: &Session, before: &[Value], request: &str, steps: &[Step], words: &Words, asked: &str, stop: &AtomicBool) -> Result<(String, bool)> {
         let mut messages = before.to_vec();
         messages.extend(request_messages(request, steps, &End::Answer, words));
         if let Some(last) = messages.last_mut() {
             let said = last["content"].as_str().unwrap_or_default().to_string();
             last["content"] = json!(format!("{said}\n\n{asked}"));
         }
-        let mut written = self.quietly(session, messages, None, A_FILE_AT_MOST, stop).await?;
-        if let Some(end) = going_round(&written) {
-            written.truncate(end);
+        let whole = self.quietly_whole(session, messages, None, A_FILE_AT_MOST, stop).await?;
+        if whole.stopped || stop.load(Ordering::Relaxed) {
+            return Err(crate::Error::Stopped("it was stopped while its text was being written".into()));
         }
-        Ok(tools::unfenced(&written).to_string())
+        let (mut written, mut cut_off) = (whole.content, whole.ran_out);
+        if let Some(end) = going_round(&written) {
+            // What was cut off said nothing new.
+            written.truncate(end);
+            cut_off = false;
+        }
+        Ok((tools::unfenced(&written).to_string(), cut_off))
     }
 
     /// Asks which tool is needed, uses it, and asks again, until the model needs none. `Some` when it asked
@@ -776,6 +798,8 @@ impl Chat {
                             }
                         }
                     }
+                    // Set when a text that is kept reached the most that is written at once.
+                    let mut cut_off = false;
                     // A file's text the decision left out, or was cut off in, is written now, as ordinary text,
                     // before anything is checked or asked: the person who is asked sees all of it.
                     // A theme's text is written only when the model said it writes one (I7).
@@ -811,8 +835,20 @@ impl Chat {
                             format!("Write the whole of {path} now: only its text, as it goes in the file, with nothing before or after it.")
                         };
                         match self.write_text(session, before, request, steps, words, &asked, stop).await {
-                            Ok(text) if !text.trim().is_empty() => {
+                            // Of a new file, or of what goes at the end of one, what there is of it is kept. In place of a whole
+                            // file it would take the rest of that one away.
+                            Ok((_, true))
+                                if !(tool == "add_to_file"
+                                    || tool == tools::ADD_TO_NOTE
+                                    || tool == "write_file" && session.folder.as_deref().is_some_and(|f| tools::files::inside(std::path::Path::new(f), &path).is_ok_and(|p| !p.exists()))) =>
+                            {
+                                steps.push(Step { tool, args: Value::Object(args), result: TOO_LONG_AT_ONCE.into(), state: "refused".into(), ..Step::default() });
+                                changed(steps);
+                                break;
+                            }
+                            Ok((text, cut)) if !text.trim().is_empty() => {
                                 args.insert(long.name.to_string(), json!(text));
+                                cut_off = cut;
                             }
                             _ => {
                                 steps.push(Step { tool, args: Value::Object(args), result: "no text was written for it".into(), state: "refused".into(), ..Step::default() });
@@ -1223,7 +1259,8 @@ impl Chat {
                         let asked = format!("Write the whole of {name} now: only its text, as it goes in the file, with nothing before or after it.");
                         match self.write_text(session, before, request, steps, words, &asked, stop).await {
                             Err(why) => Err(why.to_string()),
-                            Ok(written) => {
+                            Ok((written, cut)) => {
+                                cut_off = cut;
                                 // A key Demido keeps is taken out of a file as out of anything a tool gives.
                                 match self.sessions.make_artifact(&session.id, name, &self.hide(&written), Some(answer_id)) {
                                     Ok(made) => {
@@ -1740,6 +1777,9 @@ impl Chat {
                     match outcome {
                         Ok(done) => {
                             (step.state, step.result) = ("done".into(), self.hide(&done.gave));
+                            if cut_off {
+                                step.result = format!("{} {ENDS_EARLY}", step.result.trim_end());
+                            }
                             step.undo = undo_with;
                             // What a changed file held before is kept, so that the change can be undone.
                             if let Some(made) = done.changed {

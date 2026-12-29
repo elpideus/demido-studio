@@ -441,7 +441,7 @@ impl Chat {
         }
         match self.engine.fits_beside(&model).await {
             Ok(Some(true)) => {
-                if let Err(e) = self.engine.load(&model).await {
+                if let Err(e) = self.load_for(&session.id, &model).await {
                     give_back(&mut agent, format!("{model} could not be loaded ({e}): {} did it.", session.model));
                 } else {
                     agent.note = Some(format!("{model} was loaded beside {}.", session.model));
@@ -452,8 +452,8 @@ impl Chat {
                 let swap_ms = wished.loads_in_ms.zip(main_ms).map(|(a, b)| a + b);
                 let at_most = (self.settings.value::<f64>("agents.swapAtMost").unwrap_or(30.0) * 1000.0) as u64;
                 match swap_ms {
-                    Some(ms) if ms <= at_most => match self.engine.load(&model).await {
-                        Ok(_) => agent.note = Some(format!("{model} did not fit beside {}: they were swapped (about {} s of loading).", session.model, ms.div_ceil(1000))),
+                    Some(ms) if ms <= at_most => match self.load_for(&session.id, &model).await {
+                        Ok(()) => agent.note = Some(format!("{model} did not fit beside {}: they were swapped (about {} s of loading).", session.model, ms.div_ceil(1000))),
                         Err(e) => give_back(&mut agent, format!("{model} could not be loaded ({e}): {} did it.", session.model)),
                     },
                     Some(ms) => give_back(&mut agent, format!("{model} does not fit beside {}, and swapping them would take about {} s: {} did it.", session.model, ms.div_ceil(1000), session.model)),

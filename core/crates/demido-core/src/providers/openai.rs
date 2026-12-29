@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Account, AccountLine, Ask, Failed, Heard, RemoteModel, Think, prices, read_events, send};
+use super::{Account, AccountLine, Ask, Failed, Heard, RemoteModel, Think, ended_well, prices, read_events, send, send_question};
 use crate::engine::Piece;
 use crate::{Error, Result};
 
@@ -31,10 +31,7 @@ pub(super) async fn list(provider: &str, http: &reqwest::Client, base: &str, key
     if !key.is_empty() {
         asking = asking.bearer_auth(key);
     }
-    let res = send(provider, asking).await.map_err(|f| match f {
-        Failed::Other(e) => e,
-        Failed::Shape(why) => Error::Other(format!("The list of models could not be had: {why}")),
-    })?;
+    let res = send(provider, asking).await.map_err(|f| f.told(|why| Error::Other(format!("The list of models could not be had: {why}"))))?;
     let said: Value = res.json().await.map_err(|e| Error::Net(format!("The list of models could not be read: {e}")))?;
     let data = said["data"].as_array().cloned().unwrap_or_default();
     Ok(match provider {
@@ -165,15 +162,21 @@ pub(super) fn request(provider: &str, ask: &Ask) -> Value {
     req
 }
 
-/// Asks, and passes the answer on as it is written.
-pub(super) async fn ask(provider: &str, ask: &Ask<'_>, stop: &std::sync::atomic::AtomicBool, heard: &mut (dyn FnMut(Piece) + Send)) -> std::result::Result<Heard, Failed> {
+/// Asks, and passes the answer on as it is written. What was heard of it is in `out`, however it ends.
+pub(super) async fn ask(provider: &str, ask: &Ask<'_>, stop: &std::sync::atomic::AtomicBool, heard: &mut (dyn FnMut(Piece) + Send), out: &mut Heard) -> std::result::Result<(), Failed> {
     let req = request(provider, ask);
-    let res = send(provider, with_names(provider, ask.http.post(format!("{}/chat/completions", ask.base))).bearer_auth(ask.key).json(&req)).await?;
-    let mut out = Heard::default();
-    out.stopped = read_events(res, stop, |said| {
+    let asked = with_names(provider, ask.http.post(format!("{}/chat/completions", ask.base))).bearer_auth(ask.key).json(&req);
+    let Some(res) = send_question(provider, asked, stop, heard, out).await? else { return Ok(()) };
+    let over = read_events(res, stop, |said| {
         if said["error"].is_object() {
             let words = said["error"]["message"].as_str().unwrap_or("it did not say what");
-            return Err(Failed::Other(Error::Net(format!("The provider stopped the answer: {words}"))));
+            let why = Error::Net(format!("The provider stopped the answer: {words}"));
+            // Too busy, said inside an answer that had not begun: the same as when it is said at once.
+            let busy = matches!(said["error"]["code"].as_u64(), Some(429 | 500 | 502 | 503 | 529));
+            return Err(if busy && out.nothing_yet() { Failed::Busy { after: None, why } } else { Failed::Other(why) });
+        }
+        if out.id.is_none() {
+            out.id = said["id"].as_str().map(str::to_string);
         }
         let choice = &said["choices"][0];
         let delta = &choice["delta"];
@@ -204,18 +207,12 @@ pub(super) async fn ask(provider: &str, ask: &Ask<'_>, stop: &std::sync::atomic:
         Ok(())
     })
     .await?;
-    if out.ended.as_deref() == Some("length") && out.content.trim().is_empty() {
-        return Err(Failed::Other(Error::Other("The model used all the room it was given on thinking, and wrote no answer. Ask again with thinking lower.".into())));
-    }
-    Ok(out)
+    ended_well(over, out)
 }
 
 /// What OpenRouter says about the key's account.
 pub(super) async fn account(http: &reqwest::Client, base: &str, key: &str) -> Result<Account> {
-    let res = send("openrouter", with_names("openrouter", http.get(format!("{base}/key"))).bearer_auth(key)).await.map_err(|f| match f {
-        Failed::Other(e) => e,
-        Failed::Shape(why) => Error::Other(format!("OpenRouter did not say: {why}")),
-    })?;
+    let res = send("openrouter", with_names("openrouter", http.get(format!("{base}/key"))).bearer_auth(key)).await.map_err(|f| f.told(|why| Error::Other(format!("OpenRouter did not say: {why}"))))?;
     let said: Value = res.json().await.map_err(|e| Error::Net(format!("OpenRouter's answer could not be read: {e}")))?;
     let d = &said["data"];
     let mut lines =

@@ -27,7 +27,33 @@ use crate::Result;
 
 const MIB: u64 = 1024 * 1024;
 
+/// How an answer of the stand-in goes, when it does not go well.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Goes {
+    Well,
+    /// The runtime ends the answer after so many words, and does not say why.
+    EndsAfter(usize),
+    /// The connection breaks after so many words, as when the runtime is killed.
+    BreaksAfter(usize),
+    /// An error in the middle of an answer that began well, after so many words.
+    ErrorAfter(usize),
+    /// It stops for want of room (`length`), after so many words.
+    NoRoomAfter(usize),
+    /// Nothing comes, not even a beginning: the question waits for its turn.
+    NeverBegins,
+    /// It begins, and then nothing comes.
+    HangsAfter(usize),
+}
+
 pub(crate) struct Stand {
+    /// How the next ordinary answers go, in order. With none left, they go well.
+    pub(crate) goes: StdMutex<VecDeque<Goes>>,
+    /// Whether an answer comes a byte at a time, as a slow line may bring it.
+    pub(crate) a_byte_at_a_time: AtomicBool,
+    /// Whether a thought ends when it is asked to.
+    pub(crate) ends_thoughts: AtomicBool,
+    /// How long a model takes to load, in milliseconds.
+    pub(crate) load_ms: AtomicUsize,
     pub(crate) models_dir: PathBuf,
     pub(crate) states: StdMutex<HashMap<String, String>>,
     pub(crate) news: tokio::sync::broadcast::Sender<Value>,
@@ -98,6 +124,10 @@ impl Instance {
 impl Stand {
     pub(crate) fn new(models_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
+            goes: StdMutex::default(),
+            a_byte_at_a_time: AtomicBool::new(false),
+            ends_thoughts: AtomicBool::new(true),
+            load_ms: AtomicUsize::new(60),
             models_dir,
             states: StdMutex::default(),
             news: tokio::sync::broadcast::channel(64).0,
@@ -254,7 +284,7 @@ async fn load(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
     let id = body["model"].as_str().unwrap_or_default().to_string();
     stand.set(&id, "loading", json!({ "progress": { "current": "text_model", "value": 0.0 } }));
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        tokio::time::sleep(Duration::from_millis(stand.load_ms.load(Ordering::Relaxed) as u64)).await;
         stand.set(&id, "loaded", json!({}));
     });
     Json(json!({ "success": true })).into_response()
@@ -280,6 +310,10 @@ async fn chat(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": 400, "message": "model is not loaded", "type": "invalid_request_error" } }))).into_response();
     }
     let thinks = body["chat_template_kwargs"]["enable_thinking"] == true;
+    let goes = if body.get("response_format").is_none() { stand.goes.lock().unwrap().pop_front().unwrap_or(Goes::Well) } else { Goes::Well };
+    if goes == Goes::NeverBegins {
+        std::future::pending::<()>().await;
+    }
     let reply = if body["response_format"]["schema"]["properties"]["kind"]["enum"].is_array() {
         let kind = stand.kinds.lock().unwrap().pop_front().unwrap_or_else(|| "thinking".into());
         format!(r#"{{"kind": "{kind}"}}"#)
@@ -300,14 +334,28 @@ async fn chat(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
         lines.extend(thought.split_inclusive(' ').map(|w| (true, named(json!({ "choices": [{ "delta": { "reasoning_content": w } }] })))));
     }
     let words: Vec<&str> = reply.split_inclusive(' ').collect();
+    let written = match goes {
+        Goes::EndsAfter(n) | Goes::BreaksAfter(n) | Goes::ErrorAfter(n) | Goes::NoRoomAfter(n) | Goes::HangsAfter(n) => n.min(words.len()),
+        Goes::Well | Goes::NeverBegins => words.len(),
+    };
+    let words = &words[..written];
     lines.extend(words.iter().map(|w| (false, named(json!({ "choices": [{ "delta": { "content": w } }] })))));
-    lines.push((false, named(json!({ "choices": [{ "finish_reason": "stop", "delta": {} }] }))));
+    if let Goes::ErrorAfter(_) = goes {
+        lines.push((false, json!({ "error": { "code": 500, "message": "Compute error.", "type": "server_error" } }).to_string()));
+    }
+    let whole = matches!(goes, Goes::Well | Goes::NoRoomAfter(_));
+    if whole {
+        let why = if goes == Goes::Well { "stop" } else { "length" };
+        lines.push((false, named(json!({ "choices": [{ "finish_reason": why, "delta": {} }] }))));
+    }
     let prompt_tokens = body["messages"].to_string().len() as u64 / 4;
-    lines.push((
-        false,
-        named(json!({ "choices": [], "timings": { "cache_n": prompt_tokens / 2, "prompt_n": prompt_tokens - prompt_tokens / 2, "predicted_n": words.len(), "predicted_per_second": 120.0 } })),
-    ));
-    lines.push((false, "[DONE]".into()));
+    if whole {
+        lines.push((
+            false,
+            named(json!({ "choices": [], "timings": { "cache_n": prompt_tokens / 2, "prompt_n": prompt_tokens - prompt_tokens / 2, "predicted_n": words.len(), "predicted_per_second": 120.0 } })),
+        ));
+        lines.push((false, "[DONE]".into()));
+    }
     let end_thought = stand.end_thought.clone();
     end_thought.store(false, Ordering::Relaxed);
     let stream = tokio_stream::iter(lines)
@@ -319,11 +367,29 @@ async fn chat(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
                     return None;
                 }
                 tokio::time::sleep(every).await;
-                Some(Ok::<_, std::convert::Infallible>(SseEvent::default().data(line)))
+                Some(format!("data: {line}\n\n").into_bytes())
             }
         })
         .filter_map(|line| line);
-    Sse::new(stream).into_response()
+    // One byte after another, or a line at a time; and after the last, whatever is to happen then.
+    let at_once = if stand.a_byte_at_a_time.load(Ordering::Relaxed) { 1 } else { usize::MAX };
+    let pieces = futures_util::StreamExt::flat_map(stream, move |line| tokio_stream::iter(line.chunks(at_once.min(line.len())).map(<[u8]>::to_vec).collect::<Vec<_>>()));
+    let then = futures_util::StreamExt::filter_map(
+        futures_util::stream::once(async move {
+            match goes {
+                Goes::HangsAfter(_) => std::future::pending().await,
+                Goes::BreaksAfter(_) => {
+                    // What was written before it is on its way by then: a break in the same moment takes it along.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Some(Err(std::io::Error::other("the runtime was killed")))
+                }
+                _ => None,
+            }
+        }),
+        std::future::ready,
+    );
+    let body = axum::body::Body::from_stream(pieces.map(Ok::<_, std::io::Error>).chain(then));
+    ([("content-type", "text/event-stream")], body).into_response()
 }
 
 /// What the stand-in "model" can do. It can think when the test gave it something to think.
@@ -339,7 +405,7 @@ async fn props(State(stand): State<Arc<Stand>>) -> Json<Value> {
 /// Ends the thought of the answer being written, as the real runtime does when it was armed for it.
 async fn control(State(stand): State<Arc<Stand>>, Json(body): Json<Value>) -> Json<Value> {
     let armed = stand.asked.lock().unwrap().last().is_some_and(|asked| asked["reasoning_control"] == true);
-    if body["action"] == "reasoning_end" && armed {
+    if body["action"] == "reasoning_end" && armed && stand.ends_thoughts.load(Ordering::Relaxed) {
         stand.end_thought.store(true, Ordering::Relaxed);
         return Json(json!({ "success": true }));
     }

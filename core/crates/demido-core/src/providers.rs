@@ -44,7 +44,9 @@ use utoipa::ToSchema;
 use crate::db::Db;
 use crate::engine::{Answer, Piece};
 use crate::events::EventLog;
+use crate::lines::{Lines, data_in};
 use crate::settings::Settings;
+use crate::stopping::unless_stopped;
 use crate::vault::{KeyFacts, Vault};
 use crate::{Error, Result, VERSION, now_ms};
 
@@ -453,13 +455,40 @@ pub(crate) struct Heard {
     pub stopped: bool,
     /// Why the model stopped, as the provider said it.
     pub ended: Option<String>,
+    /// The provider's own name for this answer: what it can be asked about afterwards.
+    pub id: Option<String>,
+    /// The request was sent, and not refused: whatever comes of it, the provider may count it.
+    pub taken: bool,
+}
+
+impl Heard {
+    /// Nothing the model wrote or thought has come yet.
+    fn nothing_yet(&self) -> bool {
+        self.content.is_empty() && self.thought.is_empty()
+    }
 }
 
 /// Why a request failed.
 pub(crate) enum Failed {
     /// The provider did not take the request as it was (400). Asking without a part it may not know can help.
     Shape(String),
+    /// The provider had no room for it now, or a passing trouble of its own, and had written nothing yet: asking
+    /// again in a moment can help. `after`: when, where it said.
+    Busy {
+        after: Option<Duration>,
+        why: Error,
+    },
     Other(Error),
+}
+
+impl Failed {
+    /// The error for a person. `shape`: what is said where the request was not taken as it was.
+    pub(crate) fn told(self, shape: impl FnOnce(String) -> Error) -> Error {
+        match self {
+            Failed::Shape(why) => shape(why),
+            Failed::Busy { why, .. } | Failed::Other(why) => why,
+        }
+    }
 }
 
 impl From<Error> for Failed {
@@ -494,10 +523,65 @@ pub(crate) struct Ask<'a> {
 /// Lists are asked of a provider again after this long.
 const LIST_KEPT_FOR: Duration = Duration::from_secs(3600);
 
-/// Words per token, roughly, for a request no one has counted yet. On the generous side for a cost.
+/// About how many tokens a text is, where no one has counted it. On the generous side for a cost: a sign outside
+/// plain Latin letters (中, ш, an emoji) is often a token of its own.
 fn roughly(text: &str) -> u64 {
-    (text.chars().count() as u64).div_ceil(4)
+    let plain = text.bytes().filter(u8::is_ascii).count() as u64;
+    plain.div_ceil(4) + text.chars().filter(|c| !c.is_ascii()).count() as u64
 }
+
+/// About how many tokens the messages of a request are, their pictures and the uses of tools among them.
+fn tokens_of(messages: &Value) -> u64 {
+    let mut tokens = 0;
+    each_text(messages, &mut |at, text| {
+        tokens += match at {
+            "role" | "type" | "id" | "tool_call_id" => 0,
+            _ if a_picture(text) => crate::chat::PICTURE_TOKENS,
+            _ => roughly(text),
+        };
+    });
+    tokens
+}
+
+/// Every text in what is sent, wherever it stands: what was said, the text beside a picture, the arguments a tool was
+/// used with, and what it gave. With the name it stands under. What looks at what is sent looks here, so that no
+/// place is forgotten.
+fn each_text(sent: &Value, each: &mut dyn FnMut(&str, &str)) {
+    fn walk(at: &str, value: &Value, each: &mut dyn FnMut(&str, &str)) {
+        match value {
+            Value::String(text) => each(at, text),
+            Value::Array(all) => all.iter().for_each(|v| walk(at, v, each)),
+            Value::Object(map) => map.iter().for_each(|(k, v)| walk(k, v, each)),
+            _ => {}
+        }
+    }
+    walk("", sent, each);
+}
+
+/// The same, with each text replaced by what `change` makes of it. A picture is left as it is: it is no text.
+fn change_each_text(sent: &mut Value, change: &dyn Fn(&str) -> String) {
+    match sent {
+        Value::String(text) if !a_picture(text) => *text = change(text),
+        Value::Array(all) => all.iter_mut().for_each(|v| change_each_text(v, change)),
+        Value::Object(map) => map.values_mut().for_each(|v| change_each_text(v, change)),
+        _ => {}
+    }
+}
+
+/// A picture as it is sent, in an address of its own.
+fn a_picture(text: &str) -> bool {
+    text.starts_with("data:image/") && text.contains(";base64,")
+}
+
+/// How long is waited before each new try, where a provider that is too busy does not say when.
+const TRIES_AGAIN_AFTER: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15)];
+/// A provider that asks for a longer wait than this is not waited for: the person is told when, and decides.
+const WAITS_AT_MOST: Duration = Duration::from_secs(60);
+
+/// About how fast a model elsewhere thinks, in tokens a second. Some providers count what a model thought and show a
+/// shorter version of it, or nothing: where such an answer is stopped, this and the time it thought is all there is
+/// to count it by. On the fast side, so that the count stays above the bill (U7).
+const THINKS_A_SECOND: u64 = 60;
 
 pub struct Providers {
     db: Arc<Db>,
@@ -525,6 +609,8 @@ pub struct Providers {
     signing: Mutex<HashMap<String, SignIn>>,
     /// OpenCode's own server, while the person signs OpenCode in to its providers (U46).
     opencode_server: Arc<tokio::sync::Mutex<Option<crate::programs::opencode_server::OpenCodeServer>>>,
+    /// How long is waited before each new try at a provider that is too busy. Shorter in a test.
+    tries_again_after: [Duration; 3],
 }
 
 /// A program is looked at again after this long.
@@ -577,6 +663,7 @@ impl Providers {
             copies,
             signing: Mutex::default(),
             opencode_server: Arc::default(),
+            tries_again_after: TRIES_AGAIN_AFTER,
         }
     }
 
@@ -1005,6 +1092,13 @@ impl Providers {
         self
     }
 
+    /// The same, asking a provider that is too busy again this soon. For tests.
+    #[cfg(test)]
+    pub(crate) fn trying_again_after(mut self, wait: Duration) -> Self {
+        self.tries_again_after = [wait; 3];
+        self
+    }
+
     pub fn vault(&self) -> &Arc<Vault> {
         &self.vault
     }
@@ -1343,8 +1437,7 @@ impl Providers {
         if facts.free {
             return None;
         }
-        let tokens_in: u64 = body["messages"].as_array().into_iter().flatten().filter_map(|m| m["content"].as_str()).map(roughly).sum();
-        Some(facts.price_in? * tokens_in as f64 / 1_000_000.0)
+        Some(facts.price_in? * tokens_of(&body["messages"]) as f64 / 1_000_000.0)
     }
 
     /// What was counted this month at one provider or search service.
@@ -1408,6 +1501,16 @@ impl Providers {
         self.db.with(|c| {
             c.query_row("SELECT sum(cost_usd), min(exact) FROM usage WHERE message_id = ?1", [message], |r| {
                 Ok(r.get::<_, Option<f64>>(0)?.map(|cost| (cost, r.get::<_, Option<i64>>(1).ok().flatten() == Some(1))))
+            })
+        })
+    }
+
+    /// The tokens of the requests made for one answer, all together, as an answer that never came to its end shows them.
+    pub(crate) fn tokens_for(&self, message: &str) -> Result<crate::sessions::Timings> {
+        self.db.with(|c| {
+            c.query_row("SELECT coalesce(sum(cached), 0), coalesce(sum(input + cache_written), 0), coalesce(sum(output), 0) FROM usage WHERE message_id = ?1", [message], |r| {
+                let n = |i: usize| r.get::<_, i64>(i).map(|n| n.max(0) as u64);
+                Ok(crate::sessions::Timings { reused: n(0)?, read: n(1)?, written: n(2)?, ..Default::default() })
             })
         })
     }
@@ -1540,6 +1643,10 @@ impl Providers {
 
     /// Asks a model elsewhere, and passes its answer on piece by piece. `body` is the request as the
     /// runtime on this computer takes it: it is turned into the provider's own.
+    ///
+    /// A provider that is too busy is asked again, up to three times, as long as nothing was heard: the person is told
+    /// (`Piece::Busy`) and can stop it. Whatever comes of an answer that was begun, what it cost is written down: one
+    /// that was stopped or broke off is paid for like any other.
     pub async fn answer(&self, model: &str, body: Value, stop: &AtomicBool, heard: &mut (dyn FnMut(Piece) + Send), asking: For<'_>) -> Result<Answer> {
         let (facts, account) = self.ready(model, asking.account)?;
         let account = account.expect("an API's request always has an account");
@@ -1547,99 +1654,214 @@ impl Providers {
         let key = self.key(def, &account)?;
         // What is sent, with every kept key taken out: a key goes only to its own provider, in its header.
         let mut body = body;
-        if let Some(messages) = body["messages"].as_array_mut() {
-            for m in messages {
-                if let Some(text) = m["content"].as_str() {
-                    m["content"] = json!(self.vault.hide_in(text));
-                }
-            }
-        }
-        let tokens_in: u64 = body["messages"].as_array().into_iter().flatten().filter_map(|m| m["content"].as_str()).map(roughly).sum();
+        change_each_text(&mut body["messages"], &|text| self.vault.hide_in(text));
+        let tokens_in = tokens_of(&body["messages"]);
         self.within_limit(&facts, tokens_in)?;
         let think = Think::of(&body);
         let mut plain = self.plain.lock().unwrap_or_else(|e| e.into_inner()).get(model).copied().unwrap_or_default();
-        let started = Instant::now();
-        let mut said = None;
-        for _ in 0..3 {
+        let mut waits = self.tries_again_after.iter();
+        let mut tries_left = 3;
+        let (said, failed, thought_for, took_ms) = loop {
             let ask = Ask { http: &self.http, base: self.base(def.id), key: &key, name, facts: &facts, body: &body, think: &think, plain };
-            let tried = match def.id {
-                "anthropic" => anthropic::ask(&ask, stop, heard).await,
-                _ => openai::ask(def.id, &ask, stop, heard).await,
-            };
-            match tried {
-                Ok(h) => {
-                    said = Some(h);
-                    break;
+            let mut said = Heard::default();
+            let started = Instant::now();
+            // From when the model began to when it wrote its first word: what it thought in, shown or not.
+            let (mut begun, mut wrote) = (None, None);
+            let mut heard_and_timed = |piece: Piece| {
+                match piece {
+                    Piece::Begun => begun = Some(Instant::now()),
+                    Piece::Text(_) if wrote.is_none() => wrote = Some(Instant::now()),
+                    _ => {}
                 }
+                heard(piece);
+            };
+            let tried = match def.id {
+                "anthropic" => anthropic::ask(&ask, stop, &mut heard_and_timed, &mut said).await,
+                _ => openai::ask(def.id, &ask, stop, &mut heard_and_timed, &mut said).await,
+            };
+            let thought_for = begun.map(|from| wrote.unwrap_or_else(Instant::now).saturating_duration_since(from)).unwrap_or_default();
+            match tried {
+                Ok(()) => break (said, None, thought_for, started.elapsed().as_millis() as u64),
                 // The provider did not take the request as it was. Without the way of thinking first, then
                 // without the shape of the reply; what was learned is kept for the next request.
-                Err(Failed::Shape(why)) if !plain.plain_thinking && (why.contains("think") || why.contains("reasoning") || why.contains("effort")) => {
+                Err(Failed::Shape(why)) if tries_left > 1 && !plain.plain_thinking && (why.contains("think") || why.contains("reasoning") || why.contains("effort")) => {
                     tracing::info!("{model} did not take the way of thinking it was asked for, and is asked again without it: {why}");
                     plain.plain_thinking = true;
+                    tries_left -= 1;
                 }
-                Err(Failed::Shape(why)) if !plain.no_shape && body.get("response_format").is_some() => {
+                Err(Failed::Shape(why)) if tries_left > 1 && !plain.no_shape && body.get("response_format").is_some() => {
                     tracing::info!("{model} did not take the shape of the reply, and is asked again without it: {why}");
                     plain.no_shape = true;
+                    tries_left -= 1;
                 }
-                Err(Failed::Shape(why)) => return Err(Error::Invalid(format!("{} did not take the request: {why}", def.name))),
-                Err(Failed::Other(e)) => return Err(e),
+                Err(Failed::Busy { after, why }) => {
+                    let Some(wait) = waits.next().map(|own| after.unwrap_or(*own)).filter(|wait| *wait <= WAITS_AT_MOST) else { return Err(why) };
+                    tracing::info!("{model} is asked again in {} ms: {why}", wait.as_millis());
+                    let (seconds, which) = (wait.as_secs().max(1), self.tries_again_after.len() - waits.len());
+                    heard(Piece::Busy(&format!(
+                        "{} is too busy right now. Demido asks again in {seconds} second{} (try {which} of {}).",
+                        def.name,
+                        if seconds == 1 { "" } else { "s" },
+                        self.tries_again_after.len()
+                    )));
+                    if unless_stopped(stop, tokio::time::sleep(wait)).await.is_none() {
+                        return Ok(Answer { stopped: true, ..Answer::default() });
+                    }
+                }
+                Err(failed) => {
+                    let why = failed.told(|why| Error::Invalid(format!("{} did not take the request: {why}", def.name)));
+                    if !said.taken {
+                        return Err(why);
+                    }
+                    break (said, Some(why), thought_for, started.elapsed().as_millis() as u64);
+                }
             }
-        }
-        let Some(said) = said else {
-            return Err(Error::Other(format!("{} did not take the request, however it was asked.", def.name)));
         };
         if plain != Plainer::default() {
             self.plain.lock().unwrap_or_else(|e| e.into_inner()).insert(model.to_string(), plain);
         }
-        let took_ms = started.elapsed().as_millis() as u64;
+        let mut t = said.tokens;
+        // One that came to its end was counted by the provider. One that did not may have been counted only in part, or
+        // not at all: then what was sent and what was heard is counted here, and never less than the provider said.
+        let cut_short = said.stopped || failed.is_some();
+        if cut_short && said.cost.is_none() {
+            if t.input + t.cached + t.cache_written == 0 {
+                t.input = tokens_in;
+            }
+            let thinks = facts.always_thinks || think != Think::Off;
+            let thought = roughly(&said.thought).max(if thinks { thought_for.as_secs() * THINKS_A_SECOND } else { 0 });
+            t.output = t.output.max(roughly(&said.content) + thought);
+        }
         // What it cost: the provider's own figure, or the tokens at the table's price.
         let (cost, exact) = match said.cost {
             Some(cost) => (cost, true),
             None if facts.free => (0.0, true),
             None => match prices::of(def.id, name) {
-                Some((price, _)) => (prices::cost(&price, &said.tokens, prices::ANTHROPIC_CACHE_WRITE), false),
-                None => (prices::cost(&prices::Price { input: facts.price_in.unwrap_or(0.0), output: facts.price_out.unwrap_or(0.0), cached: 1.0, long_after: None }, &said.tokens, 1.0), false),
+                Some((price, _)) => (prices::cost(&price, &t, prices::ANTHROPIC_CACHE_WRITE), false),
+                None => (prices::cost(&prices::Price { input: facts.price_in.unwrap_or(0.0), output: facts.price_out.unwrap_or(0.0), cached: 1.0, long_after: None }, &t, 1.0), false),
             },
         };
-        let t = said.tokens;
-        self.db.with(|c| {
+        let row = self.db.with(|c| {
             c.execute(
                 "INSERT INTO usage (at, provider, model, session_id, message_id, input, cached, cache_written, output, cost_usd, exact, account) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 rusqlite::params![now_ms(), def.id, name, asking.session, asking.message, t.input as i64, t.cached as i64, t.cache_written as i64, t.output as i64, cost, exact as i64, account.id],
-            )
+            )?;
+            Ok(c.last_insert_rowid())
         })?;
         self.events.tell("provider.used", Some(model), json!({ "provider": def.id, "account": account.id, "cost_usd": cost, "exact": exact, "session": asking.session }));
-        if said.ended.as_deref() == Some("refusal") && said.content.trim().is_empty() {
+        // OpenRouter knows what one that was cut short cost, a moment later.
+        if !exact
+            && def.id == "openrouter"
+            && let Some(id) = &said.id
+        {
+            self.true_cost_later(row, id, &key, json!({ "provider": def.id, "account": account.id, "session": asking.session }), model);
+        }
+        if let Some(why) = failed {
+            return Err(why);
+        }
+        let declined = matches!(said.ended.as_deref(), Some("refusal" | "content_filter"));
+        if declined && said.content.trim().is_empty() {
             return Err(Error::Invalid(format!("{} declined to answer this: its own safety rules stopped it.", facts.name)));
+        }
+        let ran_out = matches!(said.ended.as_deref(), Some("length" | "max_tokens" | "model_context_window_exceeded"));
+        if ran_out && said.content.trim().is_empty() {
+            return Err(Error::Other("The model used all the room it was given on thinking, and wrote no answer. Ask again with thinking lower.".into()));
         }
         let per_second = if took_ms > 0 { t.output as f64 / (took_ms as f64 / 1000.0) } else { 0.0 };
         let timings = crate::sessions::Timings { reused: t.cached, read: t.input + t.cache_written, written: t.output, per_second, took_ms, ..Default::default() };
-        Ok(Answer { content: said.content, thought: said.thought, timings, stopped: said.stopped, ..Answer::default() })
+        Ok(Answer { content: said.content, thought: said.thought, timings, stopped: said.stopped, ran_out, declined, ..Answer::default() })
+    }
+
+    /// Asks OpenRouter what an answer that was cut short really cost, once it knows, and puts that in place of what was
+    /// reckoned here. When it does not say, the reckoned figure stays, which is on the high side.
+    fn true_cost_later(&self, row: i64, id: &str, key: &str, told: Value, model: &str) {
+        let asked = self.http.get(format!("{}/generation?id={}", self.base("openrouter"), percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC))).bearer_auth(key);
+        let (db, events, model, waits) = (self.db.clone(), self.events.clone(), model.to_string(), self.tries_again_after);
+        tokio::spawn(async move {
+            for wait in waits {
+                tokio::time::sleep(wait).await;
+                let Some(request) = asked.try_clone() else { return };
+                let Ok(res) = request.send().await else { continue };
+                // Not known yet (404), or too busy: a little later.
+                if !res.status().is_success() {
+                    continue;
+                }
+                let said: Value = res.json().await.unwrap_or(Value::Null);
+                let d = &said["data"];
+                let Some(cost) = d["total_cost"].as_f64() else { continue };
+                let count = |at: &str| d[at].as_i64();
+                let changed = db.with(|c| {
+                    c.execute(
+                        "UPDATE usage SET cost_usd = ?2, exact = 1, input = coalesce(?3, input), output = coalesce(?4, output) WHERE seq = ?1",
+                        rusqlite::params![row, cost, count("native_tokens_prompt"), count("native_tokens_completion")],
+                    )
+                });
+                if let Err(e) = changed {
+                    tracing::warn!("What a stopped answer cost could not be written down: {e}");
+                }
+                let mut told = told;
+                (told["cost_usd"], told["exact"]) = (json!(cost), json!(true));
+                events.tell("provider.used", Some(&model), told);
+                return;
+            }
+        });
     }
 }
 
+/// What the person is told where the connection was lost half way. How it was lost is for the log.
+const BROKE_OFF: &str = "The connection to the provider was lost in the middle of the answer. Ask again.";
+
+/// How a stream of events ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    /// The person stopped it.
+    Stopped,
+    /// The provider said that it was over (`[DONE]`).
+    Said,
+    /// The connection closed. Whether that was the end, what was heard says.
+    Closed,
+}
+
 /// Reads a stream of events (`data: {…}` lines) until it ends, `stop` is set, or `each` says it failed.
-/// True when it was stopped.
-async fn read_events(mut res: reqwest::Response, stop: &AtomicBool, mut each: impl FnMut(&Value) -> std::result::Result<(), Failed>) -> std::result::Result<bool, Failed> {
-    let mut kept = String::new();
-    loop {
-        let piece = tokio::select! {
-            piece = res.chunk() => piece,
-            _ = async { while !stop.load(Ordering::Relaxed) { tokio::time::sleep(Duration::from_millis(40)).await } } => return Ok(true),
-        };
-        let Some(piece) = piece.map_err(|e| Failed::Other(Error::Net(format!("The answer broke off: {e}"))))? else { return Ok(false) };
-        kept.push_str(&String::from_utf8_lossy(&piece));
-        while let Some(end) = kept.find('\n') {
-            let line: String = kept.drain(..=end).collect();
-            let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue };
+async fn read_events(mut res: reqwest::Response, stop: &AtomicBool, mut each: impl FnMut(&Value) -> std::result::Result<(), Failed>) -> std::result::Result<Over, Failed> {
+    let mut lines = Lines::default();
+    let mut closed = false;
+    while !closed {
+        // Looked at before each piece, too: what is ready goes before a stop below, and a model may write as fast as it
+        // is read.
+        if stop.load(Ordering::Relaxed) {
+            return Ok(Over::Stopped);
+        }
+        let Some(piece) = unless_stopped(stop, res.chunk()).await else { return Ok(Over::Stopped) };
+        let piece = piece.map_err(|e| {
+            tracing::info!("An answer broke off: {}", crate::runtime::root_cause(&e));
+            Failed::Other(Error::Net(BROKE_OFF.into()))
+        })?;
+        match piece {
+            Some(piece) => lines.push(&piece),
+            None => closed = true,
+        }
+        while let Some(line) = lines.next_line().or_else(|| if closed { lines.rest() } else { None }) {
+            let Some(data) = data_in(&line) else { continue };
             if data == "[DONE]" {
-                return Ok(false);
+                return Ok(Over::Said);
             }
             if let Ok(said) = serde_json::from_str::<Value>(data) {
                 each(&said)?;
             }
         }
     }
+    Ok(Over::Closed)
+}
+
+/// Whether the answer came to its end, was stopped, or broke off: a connection that closes before the provider said
+/// why the model stopped has lost the rest of the answer.
+fn ended_well(over: Over, said: &mut Heard) -> std::result::Result<(), Failed> {
+    said.stopped = over == Over::Stopped;
+    if over == Over::Closed && said.ended.is_none() {
+        return Err(Failed::Other(Error::Net(BROKE_OFF.into())));
+    }
+    Ok(())
 }
 
 /// A provider's error, in words: what its answer said, or its status.
@@ -1651,6 +1873,7 @@ fn error_words(said: &Value, status: reqwest::StatusCode) -> String {
 
 /// The usual refusals, for a person, the same for every provider.
 fn refused(provider: &str, status: reqwest::StatusCode, said: &Value, retry_after: Option<&str>) -> Failed {
+    let after = retry_after.and_then(wait_in).or_else(|| google_wait_in(said));
     let words = error_words(said, status);
     let name = ALL.iter().find(|d| d.id == provider).map_or(provider, |d| d.name);
     let lower = words.to_lowercase();
@@ -1668,11 +1891,44 @@ fn refused(provider: &str, status: reqwest::StatusCode, said: &Value, retry_afte
         403 => Error::Invalid(format!("{name} does not let this key do that: {words}")),
         404 => Error::Invalid(format!("{name} does not know that model, or this key cannot use it. ({words})")),
         413 => Error::TooLong(format!("The request is too large for {name}, even made shorter. Start a new session. ({words})")),
-        429 => Error::Invalid(format!("{name} says too many requests for now{}. ({words})", retry_after.map(|s| format!(": try again in {s} seconds")).unwrap_or_default())),
+        429 => Error::Invalid(format!("{name} says too many requests for now{}. ({words})", after.map(|s| format!(": try again in {}", told_wait(s))).unwrap_or_default())),
         500..=599 => Error::Net(format!("{name} had a problem of its own ({status}). Try again in a minute. ({words})")),
         _ => Error::Other(format!("{name} refused: {words}")),
     };
-    Failed::Other(e)
+    // What passes by itself in a moment. What is used up for the day does not.
+    let for_the_day = ["per day", "per-day", "perday", "daily"].iter().any(|w| said.to_string().to_lowercase().contains(w));
+    match status.as_u16() {
+        429 if for_the_day => Failed::Other(e),
+        429 | 500 | 502 | 503 | 529 => Failed::Busy { after, why: e },
+        _ => Failed::Other(e),
+    }
+}
+
+/// How long a provider asks to be left alone (`Retry-After`): in seconds, or until a moment.
+fn wait_in(said: &str) -> Option<Duration> {
+    let said = said.trim();
+    if let Ok(seconds) = said.parse::<f64>() {
+        return Duration::try_from_secs_f64(seconds).ok();
+    }
+    let until = jiff::fmt::rfc2822::parse(said).ok()?.timestamp();
+    Some(Duration::from_secs(until.as_second().saturating_sub(jiff::Timestamp::now().as_second()).max(0) as u64))
+}
+
+/// The same, where Google puts it: in the error itself (`"retryDelay": "34s"`).
+fn google_wait_in(said: &Value) -> Option<Duration> {
+    let error = if said.is_array() { &said[0]["error"] } else { &said["error"] };
+    let delay = error["details"].as_array()?.iter().find_map(|d| d["retryDelay"].as_str())?;
+    wait_in(delay.strip_suffix('s')?)
+}
+
+/// A wait, for a person.
+fn told_wait(wait: Duration) -> String {
+    let (n, what) = match wait.as_secs() {
+        s @ 0..=119 => (s.max(1), "second"),
+        s @ 120..=7_199 => (s.div_ceil(60), "minute"),
+        s => (s.div_ceil(3_600), "hour"),
+    };
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// Sends a request, and turns a refusal into words.
@@ -1686,6 +1942,37 @@ async fn send(provider: &str, request: reqwest::RequestBuilder) -> std::result::
     let retry_after = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
     let said: Value = res.json().await.unwrap_or(Value::Null);
     Err(refused(provider, status, &said, retry_after.as_deref()))
+}
+
+/// Sends a question to a model, and waits for the model to begin, or for a stop: `None` then. What is known of it is
+/// kept in `said`: a question that reached the provider may be paid for, whatever comes of it.
+async fn send_question(
+    provider: &str,
+    request: reqwest::RequestBuilder,
+    stop: &AtomicBool,
+    heard: &mut (dyn FnMut(Piece) + Send),
+    said: &mut Heard,
+) -> std::result::Result<Option<reqwest::Response>, Failed> {
+    let name = ALL.iter().find(|d| d.id == provider).map_or(provider, |d| d.name);
+    // Until it is refused, it is taken to have arrived.
+    said.taken = true;
+    let Some(sent) = unless_stopped(stop, request.send()).await else {
+        said.stopped = true;
+        return Ok(None);
+    };
+    let res = sent.map_err(|e| {
+        said.taken = !e.is_connect();
+        Failed::Other(Error::Net(format!("{name} could not be reached: {}", crate::runtime::root_cause(&e))))
+    })?;
+    if !res.status().is_success() {
+        said.taken = false;
+        let (status, retry_after) = (res.status(), res.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string));
+        let words: Value = res.json().await.unwrap_or(Value::Null);
+        return Err(refused(provider, status, &words, retry_after.as_deref()));
+    }
+    said.id = res.headers().get("x-generation-id").and_then(|v| v.to_str().ok()).map(str::to_string);
+    heard(Piece::Begun);
+    Ok(Some(res))
 }
 
 #[cfg(test)]

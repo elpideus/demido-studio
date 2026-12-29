@@ -1,7 +1,7 @@
 //! Asking providers, against stand-ins on this computer. Nothing here reaches a provider or spends money.
 //! The stand-ins answer in the shapes the providers' own documentation shows (research note 18).
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -20,6 +20,24 @@ const ANTHROPIC_KEY: &str = "sk-ant-test-not-real-0001";
 pub(crate) const OPENROUTER_KEY: &str = "sk-or-v1-test-not-real-0002";
 const GEMINI_KEY: &str = "AIzaTEST-not-real-0003";
 
+/// How a stand-in's answer goes, when it does not go well.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Goes {
+    Well,
+    /// Refused with this status, and with this `Retry-After` when there is one.
+    Refused(u16, Option<&'static str>),
+    /// The connection closes after so many events, with no word of an end.
+    EndsAfter(usize),
+    /// The connection breaks after so many events.
+    BreaksAfter(usize),
+    /// After so many events, an error in the stream itself.
+    ErrorAfter(usize),
+    /// After so many events, nothing more comes.
+    HangsAfter(usize),
+    /// The model stopped for want of room.
+    OutOfRoom,
+}
+
 /// What the stand-in saw, and how it is to answer.
 #[derive(Default)]
 pub(crate) struct Seen {
@@ -29,12 +47,58 @@ pub(crate) struct Seen {
     refuse_thinking_once: bool,
     /// Every stand-in says the key is wrong.
     wrong_key: bool,
+    /// How the next answers go, in order. With none left, they go well.
+    pub(crate) goes: std::collections::VecDeque<Goes>,
+    /// Answers come a byte at a time, as a slow line may bring them.
+    a_byte_at_a_time: bool,
+}
+
+impl Seen {
+    /// The bodies of the questions that were asked, in order.
+    pub(crate) fn questions(&self) -> Vec<Value> {
+        self.asked.iter().filter(|(path, ..)| path.ends_with("/messages") || path.ends_with("/completions")).map(|(_, _, body)| body.clone()).collect()
+    }
 }
 
 pub(crate) type Shared = Arc<Mutex<Seen>>;
 
-fn sse(events: &[Value]) -> Response {
+fn sse(events: &[Value], goes: Goes, a_byte_at_a_time: bool) -> Response {
+    let mut events = events.to_vec();
+    match goes {
+        Goes::EndsAfter(n) | Goes::BreaksAfter(n) | Goes::HangsAfter(n) => events.truncate(n),
+        Goes::ErrorAfter(n) => {
+            events.truncate(n);
+            events.push(json!({ "type": "error", "error": { "type": "api_error", "message": "Internal server error", "code": 502 } }));
+        }
+        Goes::OutOfRoom => {
+            for e in &mut events {
+                if !e["delta"]["stop_reason"].is_null() {
+                    e["delta"]["stop_reason"] = json!("max_tokens");
+                }
+                if !e["choices"][0]["finish_reason"].is_null() {
+                    e["choices"][0]["finish_reason"] = json!("length");
+                }
+            }
+        }
+        Goes::Well | Goes::Refused(..) => {}
+    }
     let body: String = events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap_or("message"))).collect();
+    let pieces: Vec<_> = body.as_bytes().chunks(if a_byte_at_a_time { 1 } else { body.len().max(1) }).map(|piece| Ok(piece.to_vec())).collect();
+    // After the last piece, whatever is to happen then. A moment before it breaks, or what was sent would go with it.
+    let then = futures_util::StreamExt::filter_map(
+        futures_util::stream::once(async move {
+            match goes {
+                Goes::HangsAfter(_) => std::future::pending().await,
+                Goes::BreaksAfter(_) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Some(Err(std::io::Error::other("the line went dead")))
+                }
+                _ => None,
+            }
+        }),
+        std::future::ready,
+    );
+    let body = axum::body::Body::from_stream(futures_util::StreamExt::chain(futures_util::stream::iter(pieces), then));
     ([("content-type", "text/event-stream")], body).into_response()
 }
 
@@ -42,15 +106,25 @@ async fn stand_in(State(seen): State<Shared>, headers: HeaderMap, request: Reque
     let path = request.uri().path().to_string();
     let body: Value = serde_json::from_slice(&axum::body::to_bytes(request.into_body(), 1 << 20).await.unwrap_or_default()).unwrap_or(Value::Null);
     let headers: HashMap<String, String> = headers.iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or_default().to_string())).collect();
-    let (refuse, wrong_key) = {
+    let answers = path.ends_with("/messages") || path.ends_with("/completions");
+    let (refuse, wrong_key, goes, a_byte_at_a_time) = {
         let mut seen = seen.lock().unwrap();
         seen.asked.push((path.clone(), headers, body.clone()));
         let refuse = seen.refuse_thinking_once && body.get("thinking").is_some();
         if refuse {
             seen.refuse_thinking_once = false;
         }
-        (refuse, seen.wrong_key)
+        let goes = if answers { seen.goes.pop_front().unwrap_or(Goes::Well) } else { Goes::Well };
+        (refuse, seen.wrong_key, goes, seen.a_byte_at_a_time)
     };
+    if let Goes::Refused(status, retry_after) = goes {
+        let said = axum::Json(json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded", "code": status } }));
+        let mut res = (StatusCode::from_u16(status).unwrap(), said).into_response();
+        if let Some(after) = retry_after {
+            res.headers_mut().insert("retry-after", after.parse().unwrap());
+        }
+        return res;
+    }
     if wrong_key {
         return (StatusCode::UNAUTHORIZED, axum::Json(json!({ "type": "error", "error": { "type": "authentication_error", "message": "invalid x-api-key" } }))).into_response();
     }
@@ -78,7 +152,7 @@ async fn stand_in(State(seen): State<Shared>, headers: HeaderMap, request: Reque
             json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "is the capital." } }),
             json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 500 } }),
             json!({ "type": "message_stop" }),
-        ]),
+        ], goes, a_byte_at_a_time),
         "/openrouter/models" => axum::Json(json!({ "data": [
             { "id": "meta-llama/llama-3.3-70b-instruct:free", "name": "Llama 3.3 70B (free)", "context_length": 131072, "pricing": { "prompt": "0", "completion": "0" },
               "architecture": { "input_modalities": ["text"], "output_modalities": ["text"] }, "supported_parameters": ["max_tokens", "temperature", "response_format"] },
@@ -91,6 +165,8 @@ async fn stand_in(State(seen): State<Shared>, headers: HeaderMap, request: Reque
         "/openrouter/key" => axum::Json(json!({ "data": { "label": "sk-or-v1-...002", "limit": 20.0, "limit_remaining": 17.5, "limit_reset": "monthly", "usage_monthly": 2.5, "is_free_tier": false,
             "free_model_daily_requests": { "used": 12, "limit": 1000, "remaining": 988 } } }))
         .into_response(),
+        // What a cut answer cost is known a moment after it was cut.
+        "/openrouter/generation" => axum::Json(json!({ "data": { "id": "gen-1", "total_cost": 0.0042, "native_tokens_prompt": 1990, "native_tokens_completion": 61, "cancelled": true } })).into_response(),
         "/gemini/models" => axum::Json(json!({ "object": "list", "data": [
             { "id": "models/gemini-3.5-flash-lite", "object": "model", "owned_by": "google" },
             { "id": "models/gemini-2.5-flash", "object": "model", "owned_by": "google" },
@@ -105,7 +181,7 @@ async fn stand_in(State(seen): State<Shared>, headers: HeaderMap, request: Reque
                 json!({ "id": "gen-1", "choices": [{ "index": 0, "delta": { "content": "Rome is " } }] }),
                 json!({ "id": "gen-1", "choices": [{ "index": 0, "delta": { "content": "in Italy." }, "finish_reason": "stop" }] }),
                 json!({ "id": "gen-1", "choices": [], "usage": { "prompt_tokens": 2000, "completion_tokens": 100, "total_tokens": 2150, "cost": cost, "prompt_tokens_details": { "cached_tokens": 500 } } }),
-            ])
+            ], goes, a_byte_at_a_time)
         }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
@@ -128,7 +204,7 @@ fn providers(base: &str) -> (Arc<Providers>, Arc<Settings>, crate::testing::Temp
     let settings = Arc::new(Settings::load(db.clone(), events.clone()).unwrap());
     let home = crate::testing::TempDir::new("demido-providers");
     let vault = Arc::new(Vault::in_file(&home));
-    (Arc::new(Providers::new(db, vault, settings.clone(), events).at(base)), settings, home)
+    (Arc::new(Providers::new(db, vault, settings.clone(), events).at(base).trying_again_after(Duration::from_millis(30))), settings, home)
 }
 
 #[test]
@@ -319,7 +395,7 @@ async fn a_chosen_model_answers_and_what_it_cost_is_counted() {
             &mut |piece| match piece {
                 Piece::Text(t) => pieces.0.push_str(t),
                 Piece::Thought(t) => pieces.1.push_str(t),
-                Piece::Started(_) => {}
+                Piece::Started(_) | Piece::Begun | Piece::Busy(_) => {}
             },
             For { session: Some("s1"), message: Some("m1"), account: None },
         )
@@ -342,6 +418,176 @@ async fn a_chosen_model_answers_and_what_it_cost_is_counted() {
     assert!((spending.spent_usd - expected).abs() < 1e-12 && !spending.exact);
     assert_eq!(spending.by_model[0].model, "claude-opus-5-5");
     assert_eq!(p.view().await.unwrap().iter().find(|v| v.id == "anthropic").unwrap().chosen.len(), 1);
+}
+
+/// Asks a model with one question, and gives back how it ended with every piece that came: text, and what was said of
+/// the waiting.
+async fn asked(p: &Providers, model: &str, message: &str, stop: &AtomicBool) -> (Result<Answer>, String, Vec<String>) {
+    let (mut text, mut notes) = (String::new(), Vec::new());
+    let body = chat_body(json!([{ "role": "user", "content": "Where is Rome? ".repeat(100) }]));
+    let mut heard = |piece: Piece| match piece {
+        Piece::Text(t) => text.push_str(t),
+        Piece::Busy(why) => notes.push(why.to_string()),
+        _ => {}
+    };
+    let answer = p.answer(model, body, stop, &mut heard, For { session: Some("s1"), message: Some(message), account: None }).await;
+    (answer, text, notes)
+}
+
+const OPUS: &str = "anthropic/claude-opus-5-5";
+const FLASH: &str = "openrouter/google/gemini-3.5-flash";
+
+/// Anthropic and OpenRouter, each with a key and a chosen model that is paid for.
+async fn two_paid(base: &str) -> (Arc<Providers>, Arc<Settings>, crate::testing::TempDir) {
+    let (p, settings, home) = providers(base);
+    p.add_account("anthropic", None, Some(ANTHROPIC_KEY)).unwrap();
+    p.add_account("openrouter", None, Some(OPENROUTER_KEY)).unwrap();
+    p.choose("anthropic", "claude-opus-5-5", true).await.unwrap();
+    p.choose("openrouter", "google/gemini-3.5-flash", true).await.unwrap();
+    (p, settings, home)
+}
+
+#[tokio::test]
+async fn an_answer_that_breaks_off_is_an_error_and_never_a_whole_answer() {
+    let (base, seen) = stand_ins().await;
+    let (p, _, _home) = two_paid(&base).await;
+    let never = AtomicBool::new(false);
+    // Up to the first words of each, in every way an answer can break off.
+    for (model, up_to, words) in [(OPUS, 5, "Paris "), (FLASH, 2, "Rome is ")] {
+        for goes in [Goes::EndsAfter(up_to), Goes::BreaksAfter(up_to), Goes::ErrorAfter(up_to)] {
+            seen.lock().unwrap().goes.push_back(goes);
+            let message = format!("{model} {goes:?}");
+            let (answer, text, _) = asked(&p, model, &message, &never).await;
+            assert!(answer.is_err(), "{message}: {answer:?}");
+            assert_eq!(text, words, "{message}: what came before was passed on");
+            let (cost, _) = p.cost_of(&message).unwrap().expect("it is paid for, and counted");
+            assert!(cost > 0.0, "{message}");
+        }
+        // Out of room: an answer, and said to be cut.
+        seen.lock().unwrap().goes.push_back(Goes::OutOfRoom);
+        let answer = asked(&p, model, "room", &never).await.0.unwrap();
+        assert!(answer.ran_out && !answer.content.is_empty(), "{answer:?}");
+        assert!(!asked(&p, model, "well", &never).await.0.unwrap().ran_out);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_comes_a_byte_at_a_time_is_the_same_answer() {
+    let (base, seen) = stand_ins().await;
+    let (p, _, _home) = two_paid(&base).await;
+    seen.lock().unwrap().a_byte_at_a_time = true;
+    for (model, whole) in [(OPUS, "Paris is the capital."), (FLASH, "Rome is in Italy.")] {
+        let (answer, text, _) = asked(&p, model, "bytes", &AtomicBool::new(false)).await;
+        assert_eq!((answer.unwrap().content.as_str(), text.as_str()), (whole, whole));
+    }
+}
+
+#[tokio::test]
+async fn a_provider_that_is_too_busy_is_asked_again_and_the_person_is_told() {
+    let (base, seen) = stand_ins().await;
+    let (p, _, _home) = two_paid(&base).await;
+    let never = AtomicBool::new(false);
+    let ask_with = async |goes: &[Goes]| {
+        seen.lock().unwrap().goes = goes.iter().copied().collect();
+        let before = seen.lock().unwrap().questions().len();
+        let (answer, _, notes) = asked(&p, OPUS, "busy", &never).await;
+        (answer, notes, seen.lock().unwrap().questions().len() - before)
+    };
+    // Busy twice, in two of the ways it is said, and then not.
+    let (answer, notes, times) = ask_with(&[Goes::Refused(429, None), Goes::Refused(529, None)]).await;
+    assert_eq!((answer.unwrap().content.as_str(), notes.len(), times), ("Paris is the capital.", 2, 3));
+    assert!(notes[0].contains("Anthropic") && notes[0].contains("too busy"), "{notes:?}");
+    // Busy for good: three more tries, and then the person is told.
+    let (answer, notes, times) = ask_with(&[Goes::Refused(503, None); 9]).await;
+    assert!(answer.is_err());
+    assert_eq!((notes.len(), times), (3, 4));
+    // It says when: not before that.
+    let from = std::time::Instant::now();
+    let (answer, _, times) = ask_with(&[Goes::Refused(429, Some("1"))]).await;
+    assert!(answer.is_ok() && times == 2 && from.elapsed() >= Duration::from_secs(1), "{:?}", from.elapsed());
+    // Not for an hour: nobody waits for that. It is said, with when.
+    let (answer, notes, times) = ask_with(&[Goes::Refused(429, Some("3600"))]).await;
+    let why = answer.unwrap_err().to_string();
+    assert!(why.contains("1 hour") || why.contains("60 minutes"), "{why}");
+    assert_eq!((notes.len(), times), (0, 1));
+    // An answer that had begun is never asked for a second time: its first words would come twice, and be paid twice.
+    let (answer, _, times) = ask_with(&[Goes::ErrorAfter(5)]).await;
+    assert!(answer.is_err() && times == 1);
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_waiting_for_a_provider() {
+    let (base, seen) = stand_ins().await;
+    let (p, _, _home) = two_paid(&base).await;
+    for goes in [Goes::Refused(429, Some("50")), Goes::HangsAfter(0), Goes::HangsAfter(2)] {
+        seen.lock().unwrap().goes.push_back(goes);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stops = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            stops.store(true, Ordering::Relaxed);
+        });
+        let (answer, ..) = tokio::time::timeout(Duration::from_secs(3), asked(&p, FLASH, "stopped", &stop)).await.unwrap_or_else(|_| panic!("{goes:?}: the stop was not heard"));
+        assert!(answer.unwrap().stopped, "{goes:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_answer_is_counted_and_then_put_right_by_openrouters_own_figure() {
+    let (base, seen) = stand_ins().await;
+    let (p, _, _home) = two_paid(&base).await;
+    let stopped_after = async |model: &str, events: usize, message: &str| {
+        seen.lock().unwrap().goes.push_back(Goes::HangsAfter(events));
+        let stop = AtomicBool::new(false);
+        let mut words = 0;
+        let body = chat_body(json!([{ "role": "user", "content": "Where is Rome? ".repeat(100) }]));
+        let mut heard = |piece: Piece| {
+            if let Piece::Text(_) = piece {
+                words += 1;
+                stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let answer = p.answer(model, body, &stop, &mut heard, For { session: None, message: Some(message), account: None }).await.unwrap();
+        assert!(answer.stopped && words == 1);
+    };
+    // Anthropic says at the start what it read: that is counted, with what was heard of the answer.
+    stopped_after(OPUS, 5, "a").await;
+    let (cost, exact) = p.cost_of("a").unwrap().unwrap();
+    let read = (1000.0 * 4.0 + 3000.0 * 4.0 * 0.05) / 1e6;
+    assert!(!exact && cost > read, "{cost} is what it read ({read}) and more");
+    // OpenRouter had said nothing yet: it is reckoned here at once, and then its own figure is put in its place.
+    stopped_after(FLASH, 2, "o").await;
+    let (cost, exact) = p.cost_of("o").unwrap().unwrap();
+    assert!(!exact && cost > 0.0);
+    for _ in 0..200 {
+        if p.cost_of("o").unwrap() == Some((0.0042, true)) {
+            assert_eq!(p.tokens_for("o").unwrap().written, 61);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("OpenRouter's own figure never came: {:?}", p.cost_of("o"));
+}
+
+#[tokio::test]
+async fn a_kept_key_goes_to_no_provider_wherever_it_stands() {
+    let (base, seen) = stand_ins().await;
+    let (p, _, _home) = two_paid(&base).await;
+    let key = OPENROUTER_KEY;
+    let body = chat_body(json!([
+        { "role": "system", "content": format!("Notes: {key}") },
+        // With a picture, what is said is one part of a list.
+        { "role": "user", "content": [{ "type": "text", "text": format!("Is {key} on this?") }, { "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBORw0K" } }] },
+        { "role": "assistant", "content": null, "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "read", "arguments": format!("{{\"key\":\"{key}\"}}") } }] },
+        { "role": "tool", "tool_call_id": "c1", "content": format!("the file says {key}") },
+        { "role": "user", "content": "Well?" },
+    ]));
+    for model in [OPUS, FLASH] {
+        p.answer(model, body.clone(), &AtomicBool::new(false), &mut |_| {}, For::default()).await.unwrap();
+        let sent = seen.lock().unwrap().questions().pop().unwrap().to_string();
+        assert!(!sent.contains(key), "{model}: {sent}");
+        assert!(sent.contains("iVBORw0K"), "{model}: the picture itself is left as it is");
+    }
 }
 
 #[tokio::test]

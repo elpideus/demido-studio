@@ -37,11 +37,12 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
-pub use router::{Answer, Launch, Launcher, Piece, ProcessLauncher, Running};
+pub use router::{Answer, Launch, Launcher, Piece, ProcessLauncher, Running, ThoughtEnded};
 
 use crate::events::EventLog;
 use crate::runtime::Runtimes;
 use crate::settings::Settings;
+use crate::stopping::unless_stopped;
 use crate::{Error, Result, now_ms};
 
 /// A router with nothing loaded is stopped after this long.
@@ -241,8 +242,6 @@ struct Live {
     router: router::Router,
     /// When each model was last used.
     used: HashMap<String, Instant>,
-    /// How many answers each model is writing right now. A model that is writing is never unloaded for being idle.
-    answering: HashMap<String, usize>,
     /// Since when nothing has been loaded.
     empty_since: Option<Instant>,
     /// Reads the router's news and passes it on. Ends with the router.
@@ -266,6 +265,8 @@ pub struct Engine {
     /// (K41), and again only when the file changes.
     ffns: std::sync::Mutex<HashMap<String, (known::Identity, Option<FfnLayers>)>>,
     live: Mutex<Option<Live>>,
+    /// How many answers each model is writing right now. A model that is writing is never unloaded for being idle.
+    answering: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     /// What each model was given when the running runtime started (`None` while none runs): what it holds until it
     /// starts again, whatever was learned since; but for a model run with its experts in memory, fitted as it loads.
     given: std::sync::Mutex<Option<Given>>,
@@ -301,6 +302,7 @@ impl Engine {
             headers: std::sync::Mutex::default(),
             ffns: std::sync::Mutex::default(),
             live: Mutex::new(None),
+            answering: Arc::default(),
             given: std::sync::Mutex::default(),
             computer: crate::system::for_models,
             computer_once: std::sync::OnceLock::new(),
@@ -648,7 +650,7 @@ impl Engine {
 
     /// How many answers a model is writing now.
     pub async fn answering(&self, id: &str) -> u32 {
-        self.live.lock().await.as_ref().and_then(|l| l.answering.get(id).copied()).unwrap_or(0) as u32
+        self.writing(id) as u32
     }
 
     /// The runtime in use, for what is kept about what it did.
@@ -965,7 +967,7 @@ impl Engine {
         }
         self.yours.set_context(id, context)?;
         let mut live = self.live.lock().await;
-        let restarted = matches!(&*live, Some(l) if l.answering.values().all(|n| *n == 0));
+        let restarted = live.is_some() && self.nothing_is_written();
         if restarted && let Some(stopping) = self.gone(&mut live, false) {
             let _ = stopping.await;
         }
@@ -1000,7 +1002,7 @@ impl Engine {
         {
             let live = self.live.lock().await;
             if let Some(l) = &*live
-                && l.answering.get(id).copied().unwrap_or(0) == 0
+                && self.writing(id) == 0
                 && l.router.models(false).await.is_ok_and(|all| all.iter().any(|x| x.id == id && x.state == "loaded"))
             {
                 let _ = l.router.unload(id).await;
@@ -1073,7 +1075,7 @@ impl Engine {
     /// nothing, so that it reads them (else at its next start). Whether it was.
     pub async fn folders_changed(&self) -> bool {
         let mut live = self.live.lock().await;
-        let restarted = matches!(&*live, Some(l) if l.answering.values().all(|n| *n == 0));
+        let restarted = live.is_some() && self.nothing_is_written();
         if restarted && let Some(stopping) = self.gone(&mut live, false) {
             let _ = stopping.await;
         }
@@ -1266,7 +1268,7 @@ impl Engine {
         let router = router::Router::start(&*self.launcher, &self.work, &root, &runtime, &self.models_dir, &presets, margin).await?;
         self.events.append("engine.started", Some(&runtime.id), json!({ "runtime": format!("{} ({})", runtime.name, runtime.build), "context": context, "margin_mb": margin }))?;
         let news = tokio::spawn(router::pass_on_news(router.address(), router.key(), self.events.clone()));
-        *live = Some(Live { router, used: HashMap::new(), answering: HashMap::new(), empty_since: Some(Instant::now()), news });
+        *live = Some(Live { router, used: HashMap::new(), empty_since: Some(Instant::now()), news });
         Ok(())
     }
 
@@ -1505,7 +1507,7 @@ impl Engine {
             match fresh {
                 Some(s) => seen = s,
                 // A runtime that reads its presets only when it starts: started again, if that unloads nothing.
-                None if l.router.models(false).await?.iter().all(|x| x.state == "unloaded") && l.answering.values().all(|n| *n == 0) => {
+                None if l.router.models(false).await?.iter().all(|x| x.state == "unloaded") && self.nothing_is_written() => {
                     if let Some(stopping) = self.gone(live, false) {
                         let _ = stopping.await;
                     }
@@ -1549,13 +1551,8 @@ impl Engine {
         if let Some(folder) = &m.folder {
             return Err(Error::Invalid(format!("{id} is in a folder of yours ({folder}), which Demido only reads models from: delete it there.")));
         }
-        {
-            let live = self.live.lock().await;
-            if let Some(l) = &*live
-                && l.answering.get(id).copied().unwrap_or(0) > 0
-            {
-                return Err(Error::Busy(format!("{id} is writing an answer. Stop it first, then delete it.")));
-            }
+        if self.writing(id) > 0 {
+            return Err(Error::Busy(format!("{id} is writing an answer. Stop it first, then delete it.")));
         }
         // Unloaded first, and waited for: a file a program has open cannot be deleted on Windows.
         if self.unload(id, "it is being deleted").await.is_ok() {
@@ -1592,28 +1589,58 @@ impl Engine {
         Ok(m)
     }
 
+    /// How many answers a model is writing right now.
+    fn writing(&self, id: &str) -> usize {
+        self.answering.lock().unwrap_or_else(|e| e.into_inner()).get(id).copied().unwrap_or(0)
+    }
+
+    fn nothing_is_written(&self) -> bool {
+        self.answering.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// Whether a model is loaded now, as the runtime says. One that is counts as used from this moment, so that it is
+    /// still there when it is asked. Starts nothing.
+    pub async fn is_loaded(&self, id: &str) -> bool {
+        let mut live = self.live.lock().await;
+        let Some(l) = live.as_mut() else { return false };
+        let loaded = l.router.models(false).await.is_ok_and(|all| all.iter().any(|m| m.id == id && m.state == "loaded"));
+        if loaded {
+            l.used.insert(id.to_string(), Instant::now());
+        }
+        loaded
+    }
+
+    /// Whether a model's file is on this computer.
+    pub fn is_here(&self, id: &str) -> bool {
+        self.on_disk().iter().any(|m| m.id == id)
+    }
+
     /// Asks a loaded model and passes its answer on piece by piece as it is written.
     ///
     /// `body` is the request as the runtime takes it (`model`, `messages` and the rest). The model must be
     /// loaded already: this never loads one, so that nothing loads unless someone asked for it by name.
     /// Setting `stop` ends the answer early; what was written until then is returned.
     pub async fn answer(&self, model: &str, body: Value, stop: &std::sync::atomic::AtomicBool, heard: &mut (dyn FnMut(Piece) + Send)) -> Result<Answer> {
-        let (address, key) = {
-            let mut live = self.live.lock().await;
-            let Some(l) = live.as_mut() else {
-                return Err(Error::Invalid(format!("\"{model}\" is not loaded: nothing is.")));
-            };
-            *l.answering.entry(model.to_string()).or_default() += 1;
-            l.used.insert(model.to_string(), Instant::now());
-            l.empty_since = None;
-            (l.router.address(), l.router.key())
+        // Another model that is loading holds this, for as long as it takes.
+        let Some(mut live) = unless_stopped(stop, self.live.lock()).await else {
+            return Ok(Answer { stopped: true, ..Answer::default() });
         };
+        let Some(l) = live.as_mut() else {
+            return Err(Error::Invalid(format!("\"{model}\" is not loaded: nothing is.")));
+        };
+        let writing = Writing::of(&self.answering, model);
+        l.used.insert(model.to_string(), Instant::now());
+        l.empty_since = None;
+        let (address, key) = (l.router.address(), l.router.key());
         // The lock is not held while the model writes: looking at the list, or loading another model, must not wait for it.
+        drop(live);
         let outcome = router::stream_answer(&address, &key, body, stop, heard).await;
-        if let Some(l) = self.live.lock().await.as_mut() {
-            if let Some(n) = l.answering.get_mut(model) {
-                *n = n.saturating_sub(1);
-            }
+        drop(writing);
+        // Not waited for: another model that is loading would hold up the end of this answer. That it was used while it
+        // wrote is noticed every few seconds all the same (`look_after`).
+        if let Ok(mut live) = self.live.try_lock()
+            && let Some(l) = live.as_mut()
+        {
             l.used.insert(model.to_string(), Instant::now());
         }
         // A real answer says how fast this model is on this computer. Short ones are too noisy to count.
@@ -1656,7 +1683,7 @@ impl Engine {
         let idle = self.idle_unload();
         let mut busy = 0;
         for m in models.iter().filter(|m| m.state != "unloaded") {
-            if l.answering.get(&m.id).is_some_and(|n| *n > 0) {
+            if self.writing(&m.id) > 0 {
                 // Writing an answer is use, however long the answer takes.
                 l.used.insert(m.id.clone(), Instant::now());
             }
@@ -1695,6 +1722,32 @@ impl Engine {
         }
         if let Some(stopped) = self.gone(&mut live, false) {
             let _ = stopped.await;
+        }
+    }
+}
+
+/// An answer a model is writing, counted for as long as this is held: however the answer ends, and also when whoever
+/// waited for it is gone.
+struct Writing {
+    all: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    model: String,
+}
+
+impl Writing {
+    fn of(all: &Arc<std::sync::Mutex<HashMap<String, usize>>>, model: &str) -> Self {
+        *all.lock().unwrap_or_else(|e| e.into_inner()).entry(model.to_string()).or_default() += 1;
+        Self { all: all.clone(), model: model.to_string() }
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = all.get_mut(&self.model) {
+            *n -= 1;
+            if *n == 0 {
+                all.remove(&self.model);
+            }
         }
     }
 }

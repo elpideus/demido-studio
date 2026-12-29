@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
@@ -171,6 +172,102 @@ async fn a_claude_code_turn_is_stopped_by_asking_it_as_the_agent_sdk_does() {
     assert_eq!((asked["type"].as_str(), asked["request"]["subtype"].as_str()), (Some("control_request"), Some("interrupt")));
     assert!(asked["request_id"].as_str().is_some_and(|id| id.starts_with("demido-stop-")));
     assert!(turn.stopped && turn.error.is_none(), "{turn:?}");
+}
+
+/// A program that no longer answers does not keep its session for ever: a stop waits a while for it (`ENDS_WITHIN`), and
+/// Claude Code as long again after its SIGINT. Then it is ended.
+#[tokio::test]
+async fn a_program_that_does_not_stop_when_asked_is_ended() {
+    let stop = AtomicBool::new(true);
+    let (spawner, mut sides, _) = stand();
+
+    // Claude Code: it reads what it is told, says something, and never ends the turn.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let mut started = spawner.spawn(Path::new("claude"), &[], Path::new("/"), &[]).unwrap();
+    let told = interrupted.clone();
+    started.interrupt = Box::new(move || told.store(true, std::sync::atomic::Ordering::Relaxed));
+    let mut side = sides.recv().await.unwrap();
+    let from = Instant::now();
+    let going = AtomicBool::new(false);
+    let mut text = String::new();
+    let mut on = |e: Event| {
+        if let Event::Text(t) = e {
+            text.push_str(&t);
+            going.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    let (turn, ()) = tokio::join!(claude_code::run(started, "Count", &[], &going, &mut on), async {
+        side.line().await;
+        side.say(json!({ "type": "stream_event", "parent_tool_use_id": null, "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "One" } } })).await;
+        assert_eq!(side.line().await["request"]["subtype"], "interrupt");
+    });
+    assert!(turn.unwrap().stopped);
+    assert_eq!((text.as_str(), interrupted.load(std::sync::atomic::Ordering::Relaxed)), ("One", true));
+    assert!(from.elapsed() < 5 * ENDS_WITHIN, "{:?}", from.elapsed());
+
+    // OpenCode: it is told to cancel the prompt, and says nothing more.
+    let started = spawner.spawn(Path::new("opencode"), &["acp".into()], Path::new("/w"), &[]).unwrap();
+    let side = sides.recv().await.unwrap();
+    let going = Arc::new(AtomicBool::new(false));
+    let hangs = tokio::spawn(opencode_that_hangs(side, going.clone()));
+    let from = Instant::now();
+    let approve: &Approver<'_> = &|_| Box::pin(async { Choice::Once });
+    let turn = acp::run(started, Path::new("/w"), "opencode/big-pickle", None, None, None, None, "Look", &[], &going, &mut |_| {}, approve).await.unwrap();
+    assert!(turn.stopped && turn.session.as_deref() == Some("ses_1"), "{turn:?}");
+    assert!(from.elapsed() < 5 * ENDS_WITHIN, "{:?}", from.elapsed());
+    assert_eq!(hangs.await.unwrap(), ["initialize", "session/new", "session/prompt", "session/cancel"]);
+
+    // Stopped before it had a session: there is nothing to cancel, and nothing to wait for.
+    let started = spawner.spawn(Path::new("opencode"), &["acp".into()], Path::new("/w"), &[]).unwrap();
+    let _side = sides.recv().await.unwrap();
+    let from = Instant::now();
+    let turn = acp::run(started, Path::new("/w"), "opencode/big-pickle", None, None, None, None, "Look", &[], &stop, &mut |_| {}, approve).await.unwrap();
+    assert!(turn.stopped && from.elapsed() < ENDS_WITHIN, "{:?}", from.elapsed());
+}
+
+/// OpenCode's side up to the prompt; then the person stops it, and it answers nothing more. The methods it was called
+/// with, in order.
+async fn opencode_that_hangs(mut side: Side, going: Arc<AtomicBool>) -> Vec<String> {
+    let mut asked = Vec::new();
+    loop {
+        let said = side.line().await;
+        let Some(method) = said["method"].as_str().map(str::to_string) else { return asked };
+        let id = said["id"].clone();
+        match method.as_str() {
+            "initialize" => side.say(json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": 1, "agentCapabilities": {} } })).await,
+            "session/new" => {
+                let model = json!({ "id": "model", "category": "model", "currentValue": "opencode/big-pickle", "options": [{ "value": "opencode/big-pickle", "name": "Big Pickle" }] });
+                side.say(json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "ses_1", "configOptions": [model] } })).await;
+            }
+            "session/prompt" => going.store(true, std::sync::atomic::Ordering::Relaxed),
+            _ => {}
+        }
+        asked.push(method);
+    }
+}
+
+/// A line that comes in two halves is one line, also when a stop is noticed between them.
+#[tokio::test]
+async fn a_line_is_not_lost_to_a_stop_in_the_middle_of_it() {
+    let (spawner, mut sides, _) = stand();
+    let started = spawner.spawn(Path::new("claude"), &[], Path::new("/"), &[]).unwrap();
+    let mut side = sides.recv().await.unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stops = stop.clone();
+    let program = tokio::spawn(async move {
+        side.line().await;
+        let line = json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": "abc", "usage": { "input_tokens": 7 } }).to_string();
+        let (half, rest) = line.split_at(40);
+        side.to_demido.write_all(half.as_bytes()).await.unwrap();
+        stops.store(true, std::sync::atomic::Ordering::Relaxed);
+        side.line().await;
+        side.to_demido.write_all(format!("{rest}\n").as_bytes()).await.unwrap();
+        side
+    });
+    let turn = claude_code::run(started, "Count", &[], &stop, &mut |_| {}).await.unwrap();
+    assert!(turn.stopped);
+    assert_eq!((turn.session.as_deref(), turn.tokens.input), (Some("abc"), 7), "how the turn ended was read whole");
+    drop(program.await.unwrap());
 }
 
 /// A picture goes to Claude Code as Anthropic's own image block after the words (DECISIONS L31; research note 51:

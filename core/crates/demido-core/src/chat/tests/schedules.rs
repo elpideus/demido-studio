@@ -164,13 +164,68 @@ async fn a_run_waits_for_a_session_being_answered_and_gives_up_after_a_while() {
     w.stand.word_every_ms.store(5_000, Ordering::Relaxed);
     let other = w.chat.start(None, Some("small")).await.unwrap();
     w.chat.say(&other.id, "Write a long story.").unwrap();
+    // Left out, and not failed: three failures in a row pause a schedule, and nothing is wrong with this one.
     let run = s.run(&made.id, true).await.unwrap();
-    assert_eq!(run.state, "failed");
-    assert!(run.note.starts_with("A session was being answered"), "{}", run.note);
+    assert_eq!(run.state, "skipped", "{}", run.note);
+    assert!(run.note.contains("still being answered"), "{}", run.note);
     assert!(w.sessions.messages(&made.session_id).unwrap().is_empty(), "the model was not taken from it");
     w.chat.stop(&other.id);
     w.stand.word_every_ms.store(0, Ordering::Relaxed);
     w.answered(&other.id).await;
+    w.end().await;
+}
+
+#[tokio::test]
+async fn a_question_nobody_answers_holds_no_schedule_up() {
+    let w = world("schedule-asked");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let folder = w.home.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let s = scheduler(&w);
+    let made = s.make(&task("Summarise", When::Every { minutes: 60 })).await.unwrap();
+    // A session waits for the person's yes, all night.
+    let other = w.chat.start(None, Some("small")).await.unwrap();
+    w.chat.set_folder(&other.id, Some(folder.to_str().unwrap())).unwrap();
+    w.chat.set_permission(&other.id, "cautious").unwrap();
+    w.stand.decisions.lock().unwrap().push_back(r#"{"tool": "write_file", "args": {"path": "done.md", "content": "Done.\n"}}"#.into());
+    w.chat.say(&other.id, "Write it down.").unwrap();
+    let request = asked_in(&w, &other.id).await;
+    let run = s.run(&made.id, true).await.unwrap();
+    assert_eq!(run.state, "done", "{}", run.note);
+    // In the morning the answer goes on where it was.
+    w.chat.answer_request(&other.id, &request.id, crate::permissions::Said::Once).unwrap();
+    assert_eq!(w.answered(&other.id).await.state, "done");
+    w.end().await;
+}
+
+#[tokio::test]
+async fn a_monitor_does_not_wait_behind_a_task() {
+    let mut w = world("schedule-beside");
+    let net = site::world().await;
+    let web = crate::web::Web::with(Some(net.kept_in.to_path_buf()), net.web.sources.clone(), vec![net.base.trim_start_matches("http://").to_string()]);
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_web(Arc::new(web)));
+    let s = scheduler(&w);
+    // The task is due first, and waits for an answer that goes on for ever; the monitor needs no model.
+    s.make(&task("Summarise", When::Every { minutes: 60 })).await.unwrap();
+    let monitor = New {
+        said: "Tell me when the sweater goes under 80".into(),
+        what: "Tell me when the sweater goes under 80".into(),
+        when: When::Every { minutes: 360 },
+        watch: Some(Watch { url: net.at("/shop"), price: Price::Below { below: 80.0 } }),
+        model: Some("small".into()),
+        folder: None,
+        limit_month_usd: None,
+    };
+    s.make(&monitor).await.unwrap();
+    w.stand.word_every_ms.store(5_000, Ordering::Relaxed);
+    let other = w.chat.start(None, Some("small")).await.unwrap();
+    w.chat.say(&other.id, "Write a long story.").unwrap();
+    s.look(i64::MAX / 2).await;
+    let states: Vec<String> = ran(&w).iter().map(|r| r["state"].as_str().unwrap().to_string()).collect();
+    assert_eq!(states, ["told", "skipped"], "the monitor was read while the task waited");
+    w.chat.stop(&other.id);
+    w.answered(&other.id).await;
+    drop(net);
     w.end().await;
 }
 

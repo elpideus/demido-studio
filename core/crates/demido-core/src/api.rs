@@ -24,7 +24,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt};
 use utoipa::{OpenApi, ToSchema};
 
@@ -945,8 +944,12 @@ pub struct SessionDetail {
     pub messages: Vec<Message>,
     /// What the model is told before the conversation, word for word. Nothing a model is told is hidden.
     pub instructions: String,
-    /// True while an answer is being written.
+    /// True while an answer is being written, and while the session is made shorter.
     pub answering: bool,
+    /// The answer being written, as it is at this moment: what a window that opens now has not been told. Its text and
+    /// thought are the whole of them so far, and the pieces that follow (`message.delta`) say where they go in them
+    /// (`text_at`, `thought_at`). `null` when none is being written.
+    pub writing: Option<crate::chat::live::Unfinished>,
     /// What thinking can be set to for this session's model, besides `off`. Empty: the model does not think.
     /// `null`: not known yet, because the model has never been loaded.
     pub thinking_choices: Option<Vec<String>>,
@@ -982,8 +985,13 @@ pub struct SessionDetail {
 async fn session_get(State(app): State<App>, Path(id): Path<String>) -> Result<Json<SessionDetail>> {
     let session = app.sessions.get(&id)?;
     let thinking_choices = app.chat.thinking_choices(&session.model).await?;
+    // Read before the messages: an answer that ends in between is then in them whole, and not nowhere.
+    let writing = app.chat.unfinished(&id);
+    let messages = app.sessions.messages(&id)?;
+    let writing = writing.filter(|w| messages.iter().any(|m| m.id == w.message && m.state == "answering"));
     Ok(Json(SessionDetail {
-        messages: app.sessions.messages(&id)?,
+        messages,
+        writing,
         instructions: app.chat.told_first(&session),
         answering: app.chat.answering(&id),
         thinking_choices,
@@ -4422,22 +4430,18 @@ async fn events_list(State(app): State<App>, Query(q): Query<EventsQuery>) -> Re
     }))
 }
 
-/// The log, live, as Server-Sent Events. A client that reconnects sends `Last-Event-ID` and misses nothing.
-#[utoipa::path(get, path = "/api/v1/events/stream", tag = "events", responses((status = 200, description = "A stream of events. Each one's id is its number in the log.", content_type = "text/event-stream")))]
+/// The log, live, as Server-Sent Events. A client that reconnects sends `Last-Event-ID` and is given what was stored
+/// since. What is only told (progress, and the words of an answer as they are written) is not stored; a client that did
+/// not hear some of it, or was away for more than 1,000 events, is sent `events.missed`, and reads anew what it shows.
+#[utoipa::path(get, path = "/api/v1/events/stream", tag = "events", responses((status = 200, description = "A stream of events. Each one's id is its number in the log. `events.missed` (no id) says that some were not sent.", content_type = "text/event-stream")))]
 async fn events_stream(State(app): State<App>, headers: HeaderMap) -> Sse<impl Stream<Item = std::result::Result<SseEvent, Infallible>>> {
     let seen = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
-    // Listen first, then read what was missed: an event appended in between arrives twice and is dropped below.
-    let live = app.events.listen();
-    let missed = seen.map(|seq| app.events.after(seq, 1000).unwrap_or_default()).unwrap_or_default();
-    let upto = missed.last().map(|e| e.seq).or(seen).unwrap_or(0);
-    let stream = tokio_stream::iter(missed)
-        // Number 0 is news that is told and not kept (progress). It has no place in the log, so it carries no id.
-        // The stream ends when the server says it is stopping. A stream left open would keep the server from stopping at all.
-        .chain(BroadcastStream::new(live).filter_map(|e| e.ok()).take_while(|e| e.kind != STOPPING).filter(move |e| e.seq == 0 || e.seq > upto))
-        .map(|e| {
-            let line = SseEvent::default().event(e.kind.clone()).data(serde_json::to_string(&e).unwrap_or_default());
-            Ok(if e.seq > 0 { line.id(e.seq.to_string()) } else { line })
-        });
+    // The stream ends when the server says it is stopping. A stream left open would keep the server from stopping at all.
+    let stream = app.events.follow(seen).take_while(|e| e.kind != STOPPING).map(|e| {
+        let line = SseEvent::default().event(e.kind.clone()).data(serde_json::to_string(&e).unwrap_or_default());
+        // Number 0 is news that is told and not kept. It has no place in the log, so it carries no id.
+        Ok(if e.seq > 0 { line.id(e.seq.to_string()) } else { line })
+    });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
@@ -5646,18 +5650,11 @@ pub async fn serve(opts: Options) -> Result<()> {
     core.sessions.close_unfinished()?;
     // So with a run of a schedule: it failed, and its schedule is due again by its rule.
     core.scheduler.schedules().close_unfinished()?;
-    // Every few seconds: run the schedules that are due, one at a time (DECISIONS J). One missed while
-    // Demido was not running is due now, and runs once, late.
+    // Every few seconds: run the schedules that are due (DECISIONS J). One missed while Demido was not running is due
+    // now, and runs once, late.
     let schedules_kept = {
         let scheduler = core.scheduler.clone();
-        tokio::spawn(async move {
-            let mut every = tokio::time::interval(crate::schedules::runner::LOOK_EVERY);
-            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                every.tick().await;
-                scheduler.look(now_ms()).await;
-            }
-        })
+        tokio::spawn(async move { scheduler.keep_looking().await })
     };
     // Every half minute: the price alerts that are due (DECISIONS M29), whether a window is open or not.
     let alerts_kept = {
@@ -5688,12 +5685,14 @@ pub async fn serve(opts: Options) -> Result<()> {
     // Every few seconds: unload what nobody uses, stop a runtime with nothing loaded, notice one that died.
     // Every minute: close the browser's pages nobody used for a while, and the browser with the last (Z3).
     let caretaker = {
-        let (engine, browser, servers) = (core.engine.clone(), core.browser.clone(), core.chat.servers().cloned());
+        let (engine, chat, browser, servers) = (core.engine.clone(), core.chat.clone(), core.browser.clone(), core.chat.servers().cloned());
         tokio::spawn(async move {
             let mut every = tokio::time::interval(LOOK_AFTER_EVERY);
             let mut ticks: u64 = 0;
             loop {
                 every.tick().await;
+                // A model whose answer is at work with a tool is not one that nobody uses.
+                chat.keep_models_in_use().await;
                 engine.look_after().await;
                 ticks += 1;
                 if ticks.is_multiple_of(12) {
@@ -5750,7 +5749,7 @@ pub async fn serve(opts: Options) -> Result<()> {
             }
         });
     }
-    let stop = app.stop.clone();
+    let (stop, chat) = (app.stop.clone(), app.chat.clone());
     let asked_to_stop = async move {
         tokio::select! { _ = stop_signal() => {}, _ = stop.notified() => {} }
         tracing::info!("Stopping.");
@@ -5760,6 +5759,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         tools_updated.abort();
         trying.abort();
         following.abort();
+        chat.close(ANSWERS_END_WITHIN).await; // answers being written are stopped, and what was written of them is stored
         browser.end().await; // the browser ends with its pages and their cookies
         bots.end();
         linked.end();
@@ -5806,6 +5806,8 @@ const LOOK_AFTER_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Told (not kept) when the server is asked to stop.
 const STOPPING: &str = "server.stopping";
+/// How long the answers being written get to stop and be stored, before the browser and the models are ended under them.
+const ANSWERS_END_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long requests under way get to finish once the server is asked to stop.
 const LAST_MOMENT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -6261,6 +6263,7 @@ mod tests {
         assert!(told.starts_with("Today's date: ") && told.ends_with(crate::chat::INSTRUCTIONS), "the day, and how to answer: {told}");
         assert!(detail["tools_told"].as_str().unwrap().contains("- none(): No tool is needed."), "what the model is shown of the tools is not hidden either");
         assert_eq!(detail["tasks"], json!([]));
+        assert!(detail["writing"].is_null() && detail.get("writing").is_some(), "nothing is being written any more");
         let answer = &detail["messages"][1];
         assert_eq!(answer["state"], "failed");
         assert!(answer["problem"].as_str().unwrap().contains("No model runtime is installed"), "{answer}");

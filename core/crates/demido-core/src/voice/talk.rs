@@ -18,10 +18,12 @@ use axum::extract::ws::{Message, WebSocket};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::sync::broadcast::error::RecvError;
 
 use super::{Saying, Voice, engine_args, event_of, heard_of};
+use crate::Error;
 use crate::chat::Chat;
-use crate::events::EventLog;
+use crate::events::{Event, EventLog};
 use crate::sessions::Sessions;
 
 /// What a conversation is asked for, from the address the window opens.
@@ -162,6 +164,8 @@ pub async fn run(mut socket: WebSocket, voice: Arc<Voice>, chat: Arc<Chat>, sess
     let mut playing = false;
     // A cut answer waits for the window to say how much of it was heard.
     let mut cut_pending: Option<Answer> = None;
+    // How many things the person said wait for the answer before them to end.
+    let mut awaited: u32 = 0;
 
     loop {
         tokio::select! {
@@ -230,6 +234,16 @@ pub async fn run(mut socket: WebSocket, voice: Arc<Voice>, chat: Arc<Chat>, sess
                                 answer = Some(Answer { id: turn.answer.id.clone(), ..Answer::default() });
                                 tell(&mut socket, json!({ "type": "thinking", "message": turn.answer.id })).await;
                             }
+                            // The answer before it is still ending (a tool that takes its time, a session being made
+                            // shorter): what the person said is not lost. It waits, and goes first (L25).
+                            Err(Error::Busy(_)) => match chat.queue(&session.id, &text, false, &[]) {
+                                Ok(queued) => {
+                                    awaited += 1;
+                                    // Said already, when the session became free just now.
+                                    let _ = chat.send_now(&session.id, &queued.id);
+                                }
+                                Err(err) => { tell(&mut socket, json!({ "type": "error", "message": err.to_string() })).await; }
+                            },
                             Err(err) => { tell(&mut socket, json!({ "type": "error", "message": err.to_string() })).await; }
                         }
                     }
@@ -277,13 +291,53 @@ pub async fn run(mut socket: WebSocket, voice: Arc<Voice>, chat: Arc<Chat>, sess
                 }
             }
             heard = news.recv() => {
-                let Ok(event) = heard else { continue };
+                let event = match heard {
+                    Ok(event) => event,
+                    // Too much was said at once, and some of it was not heard here: the answer is read as it is now.
+                    Err(RecvError::Lagged(_)) => {
+                        // What waited may have begun to be answered in that moment.
+                        if awaited > 0
+                            && chat.queued(&session.id).is_ok_and(|waiting| waiting.is_empty())
+                            && let Some(now) = chat.unfinished(&session.id)
+                        {
+                            awaited = 0;
+                            tell(&mut socket, json!({ "type": "thinking", "message": now.message })).await;
+                            answer = Some(Answer { id: now.message, ..Answer::default() });
+                        }
+                        if let Some(a) = answer.as_mut() { catches_up(a, &chat, &sessions, &session.id) }
+                        Event::default()
+                    }
+                    Err(RecvError::Closed) => break,
+                };
+                if awaited > 0 && event.subject.as_deref() == Some(session.id.as_str()) {
+                    match event.kind.as_str() {
+                        // What waited is said now.
+                        "message.added" => {
+                            awaited -= 1;
+                            let id = event.data["answer"].as_str().unwrap_or_default().to_string();
+                            tell(&mut socket, json!({ "type": "thinking", "message": id })).await;
+                            answer = Some(Answer { id, ..Answer::default() });
+                        }
+                        "message.queue_failed" => {
+                            awaited -= 1;
+                            tell(&mut socket, json!({ "type": "error", "message": event.data["problem"] })).await;
+                        }
+                        _ => {}
+                    }
+                }
                 let Some(a) = answer.as_mut() else { continue };
-                if event.data["message"].as_str() != Some(a.id.as_str()) { continue }
-                match event.kind.as_str() {
-                    "message.delta" => a.saying.write(event.data["text"].as_str().unwrap_or_default()),
-                    "message.done" | "message.stopped" | "message.failed" => a.saying.end(|| sessions.message(&a.id).ok().map(|m| m.content)),
-                    _ => continue,
+                if !event.kind.is_empty() {
+                    if event.data["message"].as_str() != Some(a.id.as_str()) { continue }
+                    match event.kind.as_str() {
+                        "message.delta" => {
+                            let text = event.data["text"].as_str().unwrap_or_default();
+                            if !text.is_empty() && !a.saying.write(event.data["text_at"].as_u64().unwrap_or_default(), text) {
+                                catches_up(a, &chat, &sessions, &session.id);
+                            }
+                        }
+                        "message.done" | "message.stopped" | "message.failed" => a.saying.end(|| sessions.message(&a.id).ok().map(|m| m.content)),
+                        _ => continue,
+                    }
                 }
                 // Every finished sentence is said as soon as it is written; at the end, the rest.
                 while let Some(spoken) = a.saying.next_sentence() {
@@ -309,6 +363,20 @@ pub async fn run(mut socket: WebSocket, voice: Arc<Voice>, chat: Arc<Chat>, sess
     }
     reader.abort();
     let _ = events.append("voice.ended", Some(&session.id), json!({}));
+}
+
+/// Reads an answer as it is now, when some of it was not heard as it was written: from the answer being written, or
+/// from the store when it has ended.
+fn catches_up(a: &mut Answer, chat: &Chat, sessions: &Sessions, session: &str) {
+    match chat.unfinished(session).filter(|now| now.message == a.id) {
+        Some(now) => a.saying.catches_up(&now.text),
+        None => {
+            if let Ok(m) = sessions.message(&a.id) {
+                a.saying.catches_up(&m.content);
+                a.saying.end(|| None);
+            }
+        }
+    }
 }
 
 /// Stops an answer: the engine's sentences, and the answer being written (V3). When some of its sound went to

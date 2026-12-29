@@ -79,6 +79,10 @@ pub fn asking(model: &str, mime: &str, bytes: &[u8], words: &str) -> Value {
 /// A description of one picture by a loaded model on this computer that sees.
 pub async fn describe(engine: &Engine, model: &str, mime: &str, bytes: &[u8], stop: &AtomicBool) -> Result<String> {
     let answer = engine.answer(model, asking(model, mime, bytes, DESCRIBE), stop, &mut |_| {}).await?;
+    // Half a description would be kept as the whole of it, and given for every later question about the picture.
+    if answer.stopped {
+        return Err(Error::Stopped("Stopped while it was looking at the picture.".into()));
+    }
     let text = match answer.content.split_once("</think>") {
         Some((_, after)) => after.to_string(),
         None => answer.content.clone(),

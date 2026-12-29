@@ -1,9 +1,11 @@
 //! Running schedules when they are due (DECISIONS J1 to J10).
 //!
-//! The server looks every few seconds (`LOOK_EVERY`) and runs what is due, one at a time. A run of a task
-//! is the schedule's words said in its session, answered as any request is, at Autonomous (J2); a run of a
-//! monitor reads the shop's own price, by code, and needs no model at all (J5). A run waits for a session's
-//! answer to end rather than taking the model from it (J7). A run that was missed while the computer slept
+//! The server looks every few seconds (`LOOK_EVERY`) and runs what is due: tasks one at a time, and monitors beside
+//! them, never behind them. A run of a task is the schedule's words said in its session, answered as any request is,
+//! at Autonomous (J2); a run of a monitor reads the shop's own price, by code, and needs no model at all (J5). A run
+//! whose model is on this computer waits for an answer that uses one here, rather than taking the model from it (J7).
+//! An answer that waits for the person uses none, however long that takes, and one at a provider takes nothing from
+//! this computer. A run that was missed while the computer slept
 //! or Demido was not running is run once when it can be, and said to be late; missed runs are never run
 //! several times over (J9). What a run did is in the schedule's session, and the window is told (J6).
 
@@ -12,13 +14,15 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use serde_json::json;
 
 use super::when::{Price, Watch, number};
 use super::{New, Run, Schedule, Schedules, Watched, one_line};
 use crate::chat::Chat;
 use crate::events::EventLog;
-use crate::sessions::Sessions;
+use crate::sessions::{Session, Sessions};
 use crate::{Error, Result, now_ms};
 
 /// How often the server looks for what is due.
@@ -27,8 +31,11 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(20);
 pub const LATE_AFTER_MS: i64 = 2 * 60_000;
 /// The longest a run of a task may take before it is stopped.
 const AT_MOST: Duration = Duration::from_secs(30 * 60);
-/// The longest a run waits for another session's answer to end.
+/// The longest a run waits for another answer to be done with its model.
 const WAITS_AT_MOST: Duration = Duration::from_secs(30 * 60);
+
+/// How many monitors are read at once at most.
+const MONITORS_AT_ONCE: usize = 4;
 
 /// How a run ended.
 struct Outcome {
@@ -93,26 +100,78 @@ impl Scheduler {
         make_with(&self.chat, &self.schedules, &self.events, new).await
     }
 
-    /// Runs whatever is due by `now`, one at a time, the longest waiting first.
-    pub async fn look(&self, now: i64) {
-        let due = match self.schedules.due(now) {
-            Ok(due) => due,
-            Err(e) => return tracing::warn!("Could not read the schedules: {e}"),
+    /// Looks for what is due every few seconds, for as long as the server runs. A task may take half an hour, or wait as
+    /// long for its model: the monitors due meanwhile are read all the same.
+    pub async fn keep_looking(&self) {
+        let every = || {
+            let mut every = tokio::time::interval(LOOK_EVERY);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            every
         };
-        for schedule in due {
-            // A run that needs a provider's key waits while the vault is locked, still due, and so runs once, late,
-            // when the vault is unlocked (U43, as a missed run does).
-            let needs_a_key = schedule.watch.is_none() && self.sessions.get(&schedule.session_id).is_ok_and(|s| crate::providers::split(&s.model).is_some());
-            if needs_a_key && self.chat.vault_locked() {
-                if self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(schedule.id.clone()) {
-                    let _ = self.events.append("schedule.waiting", Some(&schedule.id), json!({ "for": "the vault" }));
+        let tasks = async {
+            let mut every = every();
+            loop {
+                every.tick().await;
+                self.run_tasks(now_ms()).await;
+            }
+        };
+        let monitors = async {
+            let mut every = every();
+            let mut under_way = FuturesUnordered::new();
+            loop {
+                tokio::select! {
+                    _ = every.tick() => {
+                        for schedule in self.due(now_ms(), true) {
+                            if under_way.len() < MONITORS_AT_ONCE && !self.is_running(&schedule.id) {
+                                under_way.push(self.run_due(schedule));
+                            }
+                        }
+                    }
+                    Some(()) = under_way.next() => {}
                 }
-                continue;
             }
-            self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&schedule.id);
-            if let Err(e) = self.run(&schedule.id, false).await {
-                tracing::warn!("A run of the schedule {} could not be made: {e}", schedule.id);
+        };
+        tokio::join!(tasks, monitors);
+    }
+
+    /// Runs whatever is due by `now`, and ends when all of it has run.
+    pub async fn look(&self, now: i64) {
+        let monitors = futures_util::stream::iter(self.due(now, true)).for_each_concurrent(MONITORS_AT_ONCE, |schedule| self.run_due(schedule));
+        tokio::join!(self.run_tasks(now), monitors);
+    }
+
+    /// The tasks due by `now`, one at a time, the longest waiting first.
+    async fn run_tasks(&self, now: i64) {
+        for schedule in self.due(now, false) {
+            self.run_due(schedule).await;
+        }
+    }
+
+    /// What is due by `now`: the monitors, or the tasks.
+    fn due(&self, now: i64, monitors: bool) -> Vec<Schedule> {
+        match self.schedules.due(now) {
+            Ok(due) => due.into_iter().filter(|s| s.watch.is_some() == monitors).collect(),
+            Err(e) => {
+                tracing::warn!("Could not read the schedules: {e}");
+                Vec::new()
             }
+        }
+    }
+
+    /// Runs one that is due, unless it must wait.
+    async fn run_due(&self, schedule: Schedule) {
+        // A run that needs a provider's key waits while the vault is locked, still due, and so runs once, late,
+        // when the vault is unlocked (U43, as a missed run does).
+        let needs_a_key = schedule.watch.is_none() && self.sessions.get(&schedule.session_id).is_ok_and(|s| crate::providers::split(&s.model).is_some());
+        if needs_a_key && self.chat.vault_locked() {
+            if self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(schedule.id.clone()) {
+                let _ = self.events.append("schedule.waiting", Some(&schedule.id), json!({ "for": "the vault" }));
+            }
+            return;
+        }
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&schedule.id);
+        if let Err(e) = self.run(&schedule.id, false).await {
+            tracing::warn!("A run of the schedule {} could not be made: {e}", schedule.id);
         }
     }
 
@@ -191,13 +250,8 @@ impl Scheduler {
         {
             return Outcome::failed(format!("Its session could not be set to run on its own: {e}"));
         }
-        // A session being answered keeps its model; the run waits its turn (J7).
-        let waited_from = std::time::Instant::now();
-        while self.chat.anyone_answering() {
-            if waited_from.elapsed() > self.waits_at_most {
-                return Outcome::failed(format!("A session was being answered for {} minutes, so the run gave up waiting for the model.", self.waits_at_most.as_secs() / 60));
-            }
-            tokio::time::sleep(self.look).await;
+        if let Some(gave_up) = self.waits_its_turn(&session).await {
+            return gave_up;
         }
         let turn = match self.chat.say(&session.id, &schedule.what) {
             Ok(turn) => turn,
@@ -230,6 +284,29 @@ impl Scheduler {
         }
     }
 
+    /// Waits while a run would take the model from an answer (J7), or its own session is being answered: at most so long.
+    /// A run that gave up waiting is skipped, not failed: nothing is wrong with the schedule, and it is not paused for it.
+    /// `None` when its turn has come.
+    async fn waits_its_turn(&self, session: &Session) -> Option<Outcome> {
+        let here = crate::providers::split(&session.model).is_none();
+        let waited_from = std::time::Instant::now();
+        loop {
+            let its_own = self.chat.answering(&session.id);
+            if !its_own && !(here && !self.chat.models_in_use().is_empty()) {
+                return None;
+            }
+            if waited_from.elapsed() > self.waits_at_most {
+                let minutes = self.waits_at_most.as_secs() / 60;
+                return Some(Outcome::skipped(if its_own {
+                    format!("Its session was still being answered after {minutes} minutes, so this run was left out.")
+                } else {
+                    format!("Another session was still being answered after {minutes} minutes, so this run was left out rather than take the model from it.")
+                }));
+            }
+            tokio::time::sleep(self.look).await;
+        }
+    }
+
     /// A monitor: the shop's own price, read by code from the page's product data and compared by code (J5).
     /// It says something only when what it watches for becomes true; while it stays true, nothing more.
     async fn watch(&self, schedule: &Schedule, watch: &Watch) -> Outcome {
@@ -242,14 +319,24 @@ impl Scheduler {
         // the schedule's model, and the person told so (J5).
         let (price_now, currency, line, address, by_model) = match offers.into_iter().next() {
             Some(offer) => (offer.price, offer.currency, offer.line, address, false),
-            None => match self.chat.price_on_page(&schedule.session_id, &watch.url, &schedule.said, &stop).await {
-                Ok((price, at)) => (price, before_currency(schedule), format!("{} (read from the page's text)", number(price)), at, true),
-                Err(e) => {
-                    return Outcome::failed(format!(
-                        "The page gives no product data of its own (the description shops publish for search engines), and its price could not be read from its text either: {e}."
-                    ));
+            None => {
+                match self.sessions.get(&schedule.session_id) {
+                    Ok(session) => {
+                        if let Some(gave_up) = self.waits_its_turn(&session).await {
+                            return gave_up;
+                        }
+                    }
+                    Err(e) => return Outcome::failed(format!("Its session could not be opened: {e}")),
                 }
-            },
+                match self.chat.price_on_page(&schedule.session_id, &watch.url, &schedule.said, &stop).await {
+                    Ok((price, at)) => (price, before_currency(schedule), format!("{} (read from the page's text)", number(price)), at, true),
+                    Err(e) => {
+                        return Outcome::failed(format!(
+                            "The page gives no product data of its own (the description shops publish for search engines), and its price could not be read from its text either: {e}."
+                        ));
+                    }
+                }
+            }
         };
         let before = schedule.watched.clone().unwrap_or_default();
         let first = before.first.or(Some(price_now));

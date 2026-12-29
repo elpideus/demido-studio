@@ -10,14 +10,14 @@
 //! a conversation shorter) is not done here: the program does all of that its own way.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde_json::{Value, json};
 
 use super::charts::TOLD_PROGRAMS;
-use super::{Chat, INSTRUCTIONS, Running};
+use super::{Chat, INSTRUCTIONS};
 use crate::engine::{Answer, Piece};
 use crate::permissions::{Level, Said};
 use crate::programs::{self, Approval, Choice, Event};
@@ -214,7 +214,7 @@ impl Chat {
     }
 
     /// Runs a turn through the session's program. `heard` is told the answer as it is written.
-    pub(super) async fn program_answer(&self, session: &Session, answer_id: &str, running: &Running, heard: &mut (dyn FnMut(Piece) + Send)) -> Result<Answer> {
+    pub(super) async fn program_answer(&self, session: &Session, answer_id: &str, running: &super::live::Live, heard: &mut (dyn FnMut(Piece) + Send)) -> Result<Answer> {
         let (def, name) = providers::split(&session.model).filter(|(d, _)| d.program).ok_or_else(|| Error::Invalid(format!("{} is not run by a program.", session.model)))?;
         let providers = self.providers()?.clone();
         let program = providers.program(def.id)?;
@@ -280,6 +280,7 @@ impl Chat {
                 heard(Piece::Thought(&text));
             }
             Event::Tool { id, name, input } => {
+                heard(Piece::Begun);
                 let list = {
                     let mut list = steps.lock().unwrap_or_else(|e| e.into_inner());
                     let args = serde_json::from_str(&self.hide(&input.to_string())).unwrap_or(Value::Null);
@@ -339,7 +340,10 @@ impl Chat {
             Event::Started { model, billing } => {
                 self.events.tell("program.started", Some(&session.id), json!({ "provider": def.id, "model": model, "billing": billing }));
             }
-            Event::Retrying(why) => tracing::info!("{} is trying again: {why}", def.name),
+            Event::Retrying(why) => {
+                tracing::info!("{} is trying again: {why}", def.name);
+                heard(Piece::Busy(&format!("{} has trouble reaching its model, and is trying again. ({why})", def.name)));
+            }
         };
 
         let level = Level::from(&session.permission).unwrap_or(Level::Balanced);
@@ -449,7 +453,7 @@ impl Chat {
         // No speed: the turn's time holds the program's own work and the person's answers, not only writing.
         let t = turn.tokens;
         let timings = crate::sessions::Timings { reused: t.cached, read: t.input + t.cache_written, written: t.output, per_second: 0.0, took_ms, ..Default::default() };
-        Ok(Answer { content, thought, timings, stopped: turn.stopped || running.stop.load(Ordering::Relaxed), ..Answer::default() })
+        Ok(Answer { content, thought, timings, stopped: turn.stopped || running.stopped(), by_a_program: true, ..Answer::default() })
     }
 
     /// Compares the folder with how it was saved before the turn: what changed becomes one change of the

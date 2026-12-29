@@ -9,15 +9,15 @@
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use super::claude_code::stopped;
-use super::{Event, Started, Turn};
+use super::{ENDS_WITHIN, Event, Said, Started, Turn};
 use crate::providers::prices;
+use crate::stopping::{stopped, unless_stopped};
 use crate::{Error, Result};
 
 /// What OpenCode asks to be allowed to do.
@@ -46,7 +46,11 @@ pub(crate) type Approver<'a> = dyn Fn(Approval) -> Pin<Box<dyn Future<Output = C
 const ANSWERS_WITHIN: Duration = Duration::from_secs(90);
 
 struct Rpc {
-    started: Started,
+    stdin: Box<dyn AsyncWrite + Send + Unpin>,
+    said: Said,
+    stderr: std::sync::Arc<std::sync::Mutex<String>>,
+    /// The process, ended when this is dropped.
+    _child: Option<tokio::process::Child>,
     next: u64,
 }
 
@@ -58,11 +62,15 @@ struct Seen {
 }
 
 impl Rpc {
+    fn with(started: Started) -> Self {
+        Self { stdin: started.stdin, said: Said::by(started.stdout), stderr: started.stderr, _child: started.child, next: 0 }
+    }
+
     async fn write(&mut self, value: &Value) -> Result<()> {
         let line = format!("{value}\n");
         let sent = async {
-            self.started.stdin.write_all(line.as_bytes()).await?;
-            self.started.stdin.flush().await
+            self.stdin.write_all(line.as_bytes()).await?;
+            self.stdin.flush().await
         };
         sent.await.map_err(|e| Error::Other(format!("OpenCode could not be written to: {e}")))
     }
@@ -72,40 +80,48 @@ impl Rpc {
     }
 
     /// Sends a request and reads until its answer. On the way, what OpenCode tells is passed to `on`, and
-    /// what it asks is answered. With `stop`, setting it cancels the prompt (`session/cancel`).
+    /// what it asks is answered. With `stop`, setting it cancels the prompt (`session/cancel`); an OpenCode that does
+    /// not end it within a while is itself ended, by whoever called.
     async fn call(&mut self, method: &str, params: Value, stop: Option<(&AtomicBool, &str)>, on: &mut (dyn FnMut(Event) + Send), approve: &Approver<'_>, seen: &mut Seen) -> Result<Value> {
         self.next += 1;
         let id = self.next;
         self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
-        let mut cancelled = false;
-        let mut line = String::new();
+        // When it was asked to stop.
+        let mut cancelled: Option<tokio::time::Instant> = None;
         loop {
-            line.clear();
-            let read = match stop {
-                Some((stop, session)) => {
-                    let wait_stop = !cancelled;
-                    tokio::select! {
-                        read = self.started.stdout.read_line(&mut line) => read,
-                        _ = stopped(stop), if wait_stop => {
-                            cancelled = true;
-                            self.notify("session/cancel", json!({ "sessionId": session })).await?;
+            let line = match (stop, cancelled) {
+                (Some((stop, session)), None) => {
+                    let next = tokio::select! {
+                        line = self.said.line() => Some(line),
+                        _ = stopped(stop) => None,
+                    };
+                    match next {
+                        Some(line) => line,
+                        None => {
+                            cancelled = Some(tokio::time::Instant::now());
+                            // One that no longer reads is not waited for either.
+                            match tokio::time::timeout(ENDS_WITHIN, self.notify("session/cancel", json!({ "sessionId": session }))).await {
+                                Ok(told) => told?,
+                                Err(_) => return Err(Error::Stopped("OpenCode did not stop by itself, so Demido ended it.".into())),
+                            }
                             continue;
                         }
                     }
                 }
-                None => match tokio::time::timeout(ANSWERS_WITHIN, self.started.stdout.read_line(&mut line)).await {
-                    Ok(read) => read,
+                (_, Some(since)) => match tokio::time::timeout_at(since + ENDS_WITHIN, self.said.line()).await {
+                    Ok(line) => line,
+                    Err(_) => return Err(Error::Stopped("OpenCode did not stop by itself, so Demido ended it.".into())),
+                },
+                (None, None) => match tokio::time::timeout(ANSWERS_WITHIN, self.said.line()).await {
+                    Ok(line) => line,
                     Err(_) => return Err(Error::Other(format!("OpenCode did not answer {method} within {} seconds.", ANSWERS_WITHIN.as_secs()))),
                 },
             };
-            match read {
-                Ok(0) | Err(_) => {
-                    let said = self.started.stderr.lock().unwrap_or_else(|e| e.into_inner()).trim().to_string();
-                    return Err(Error::Other(if said.is_empty() { "OpenCode ended without answering.".into() } else { format!("OpenCode ended: {said}") }));
-                }
-                Ok(_) => {}
-            }
-            let Ok(said) = serde_json::from_str::<Value>(line.trim()) else { continue };
+            let Some(line) = line else {
+                let said = self.stderr.lock().unwrap_or_else(|e| e.into_inner()).trim().to_string();
+                return Err(Error::Other(if said.is_empty() { "OpenCode ended without answering.".into() } else { format!("OpenCode ended: {said}") }));
+            };
+            let Ok(said) = serde_json::from_str::<Value>(&line) else { continue };
             match (said.get("id"), said.get("method").and_then(Value::as_str)) {
                 // Its answer to this request.
                 (Some(got), None) if got.as_u64() == Some(id) => {
@@ -126,7 +142,12 @@ impl Rpc {
                             kind: call["kind"].as_str().unwrap_or("other").into(),
                             input: call["rawInput"].clone(),
                         };
-                        let choice = if cancelled { Choice::Reject } else { approve(approval).await };
+                        // A stop ends the waiting for the person's yes or no, too.
+                        let choice = match stop {
+                            _ if cancelled.is_some() => Choice::Reject,
+                            Some((stop, _)) => unless_stopped(stop, approve(approval)).await.unwrap_or(Choice::Reject),
+                            None => approve(approval).await,
+                        };
                         let wanted = if choice == Choice::Once { "allow_once" } else { "reject_once" };
                         let options = p["options"].as_array().cloned().unwrap_or_default();
                         let option = options.iter().find(|o| o["kind"] == wanted).and_then(|o| o["optionId"].as_str()).unwrap_or(if choice == Choice::Once { "once" } else { "reject" });
@@ -286,57 +307,30 @@ pub(super) async fn run(
     on: &mut (dyn FnMut(Event) + Send),
     approve: &Approver<'_>,
 ) -> Result<Turn> {
-    let mut rpc = Rpc { started, next: 0 };
+    let mut rpc = Rpc::with(started);
     let mut seen = Seen::default();
-    let said = initialize(&mut rpc).await?;
-    let said_first = said.clone();
-    let place = cwd.to_string_lossy().to_string();
-    // Demido's own tools (DECISIONS U40), as an MCP server over HTTP, where OpenCode says it takes one.
-    let servers = match tools_at {
-        Some(url) if said["agentCapabilities"]["mcpCapabilities"]["http"] == true => json!([{ "type": "http", "name": "demido", "url": url, "headers": [] }]),
-        _ => json!([]),
+    // Until the prompt is sent there is nothing for OpenCode to cancel: a stop ends OpenCode itself.
+    let opening = unless_stopped(stop, open(&mut rpc, cwd, model, resume, tools_at, effort, on, approve, &mut seen)).await;
+    let Some(Opened { session, new, takes_images }) = opening.transpose()? else {
+        return Ok(Turn { stopped: true, ..Turn::default() });
     };
-    let mut opened = None;
-    if let Some(id) = resume {
-        // A session that is gone is begun again; the conversation is then given to it from Demido's side.
-        if let Ok(said) = rpc.call("session/resume", json!({ "sessionId": id, "cwd": place, "mcpServers": servers }), None, on, approve, &mut seen).await {
-            opened = Some((id.to_string(), said, false));
-        }
-    }
-    let (session, said, new) = match opened {
-        Some(open) => open,
-        None => {
-            let said = rpc.call("session/new", json!({ "cwd": place, "mcpServers": servers }), None, on, approve, &mut seen).await?;
-            let id = said["sessionId"].as_str().ok_or_else(|| Error::Other("OpenCode made a session without a name.".into()))?.to_string();
-            (id, said, true)
-        }
-    };
-    let options = model_options(&said);
-    if !options.iter().any(|(value, _)| value == model) {
-        return Err(Error::Invalid(format!("OpenCode does not offer {model} in this folder (any more). Choose another on the Providers screen. Free models come and go.")));
-    }
-    let current =
-        said["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "model" || o["id"] == "model").and_then(|o| o["currentValue"].as_str()).unwrap_or_default().to_string();
-    let mut now = said.clone();
-    if current != model {
-        now = rpc.call("session/set_config_option", json!({ "sessionId": session, "configId": "model", "value": model }), None, on, approve, &mut seen).await?;
-    }
-    // The session's level of thinking, as OpenCode's effort for this model (DECISIONS U45): "off" is its own default.
-    if let Some((levels, at)) = efforts(&now) {
-        let wanted = effort.filter(|e| levels.iter().any(|l| l == e)).unwrap_or("default");
-        if wanted != at {
-            rpc.call("session/set_config_option", json!({ "sessionId": session, "configId": "effort", "value": wanted }), None, on, approve, &mut seen).await?;
-        }
-    }
     let mut blocks = Vec::new();
     if new && let Some(first) = told_first {
         blocks.push(json!({ "type": "text", "text": first, "annotations": { "audience": ["assistant"] } }));
     }
     blocks.push(json!({ "type": "text", "text": prompt }));
-    blocks.extend(picture_blocks(pictures, said_first["agentCapabilities"]["promptCapabilities"]["image"] == true));
+    blocks.extend(picture_blocks(pictures, takes_images));
     let answered = rpc.call("session/prompt", json!({ "sessionId": session, "prompt": blocks }), Some((stop, &session)), on, approve, &mut seen).await;
-    let _ = rpc.started.stdin.shutdown().await;
-    let answered = answered?;
+    let answered = match answered {
+        // It did not end the turn it was asked to end, or ended itself: the answer is over all the same, with what had
+        // come of it. The process ends with `rpc`; the next message starts another, which takes the session up again.
+        Err(e) if stop.load(Ordering::Relaxed) => {
+            tracing::info!("{e}");
+            return Ok(Turn { cost_usd: seen.cost, session: Some(session), stopped: true, ..Turn::default() });
+        }
+        answered => answered?,
+    };
+    let _ = rpc.stdin.shutdown().await;
     let usage = &answered["usage"];
     let reason = answered["stopReason"].as_str().unwrap_or("end_turn");
     Ok(Turn {
@@ -358,10 +352,75 @@ pub(super) async fn run(
     })
 }
 
+/// A session of OpenCode's, ready for a message.
+struct Opened {
+    session: String,
+    /// It was made now, and has not been told how Demido wants it to answer.
+    new: bool,
+    /// It takes pictures.
+    takes_images: bool,
+}
+
+/// Makes or takes up the session, with the model and its level of thinking.
+#[allow(clippy::too_many_arguments)]
+async fn open(
+    rpc: &mut Rpc,
+    cwd: &Path,
+    model: &str,
+    resume: Option<&str>,
+    tools_at: Option<&str>,
+    effort: Option<&str>,
+    on: &mut (dyn FnMut(Event) + Send),
+    approve: &Approver<'_>,
+    seen: &mut Seen,
+) -> Result<Opened> {
+    let said = initialize(rpc).await?;
+    let takes_images = said["agentCapabilities"]["promptCapabilities"]["image"] == true;
+    let place = cwd.to_string_lossy().to_string();
+    // Demido's own tools (DECISIONS U40), as an MCP server over HTTP, where OpenCode says it takes one.
+    let servers = match tools_at {
+        Some(url) if said["agentCapabilities"]["mcpCapabilities"]["http"] == true => json!([{ "type": "http", "name": "demido", "url": url, "headers": [] }]),
+        _ => json!([]),
+    };
+    let mut opened = None;
+    if let Some(id) = resume {
+        // A session that is gone is begun again; the conversation is then given to it from Demido's side.
+        if let Ok(said) = rpc.call("session/resume", json!({ "sessionId": id, "cwd": place, "mcpServers": servers }), None, on, approve, seen).await {
+            opened = Some((id.to_string(), said, false));
+        }
+    }
+    let (session, said, new) = match opened {
+        Some(open) => open,
+        None => {
+            let said = rpc.call("session/new", json!({ "cwd": place, "mcpServers": servers }), None, on, approve, seen).await?;
+            let id = said["sessionId"].as_str().ok_or_else(|| Error::Other("OpenCode made a session without a name.".into()))?.to_string();
+            (id, said, true)
+        }
+    };
+    let options = model_options(&said);
+    if !options.iter().any(|(value, _)| value == model) {
+        return Err(Error::Invalid(format!("OpenCode does not offer {model} in this folder (any more). Choose another on the Providers screen. Free models come and go.")));
+    }
+    let current =
+        said["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "model" || o["id"] == "model").and_then(|o| o["currentValue"].as_str()).unwrap_or_default().to_string();
+    let mut now = said.clone();
+    if current != model {
+        now = rpc.call("session/set_config_option", json!({ "sessionId": session, "configId": "model", "value": model }), None, on, approve, seen).await?;
+    }
+    // The session's level of thinking, as OpenCode's effort for this model (DECISIONS U45): "off" is its own default.
+    if let Some((levels, at)) = efforts(&now) {
+        let wanted = effort.filter(|e| levels.iter().any(|l| l == e)).unwrap_or("default");
+        if wanted != at {
+            rpc.call("session/set_config_option", json!({ "sessionId": session, "configId": "effort", "value": wanted }), None, on, approve, seen).await?;
+        }
+    }
+    Ok(Opened { session, new, takes_images })
+}
+
 /// The models OpenCode offers in a folder, with the levels of thinking of each: a session is made to read them, each
 /// model chosen in it in turn (OpenCode says a model's levels once it is the session's), and the session deleted.
 pub(super) async fn models(started: Started, cwd: &Path) -> Result<Vec<(String, String, Vec<String>)>> {
-    let mut rpc = Rpc { started, next: 0 };
+    let mut rpc = Rpc::with(started);
     let mut seen = Seen::default();
     initialize(&mut rpc).await?;
     let said = rpc.call("session/new", json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }), None, &mut no_events, &approve_nothing, &mut seen).await?;
@@ -381,7 +440,7 @@ pub(super) async fn models(started: Started, cwd: &Path) -> Result<Vec<(String, 
         }
         let _ = rpc.call("session/delete", json!({ "sessionId": id }), None, &mut no_events, &approve_nothing, &mut seen).await;
     }
-    let _ = rpc.started.stdin.shutdown().await;
+    let _ = rpc.stdin.shutdown().await;
     Ok(listed)
 }
 

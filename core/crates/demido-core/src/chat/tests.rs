@@ -22,6 +22,7 @@ mod naming;
 mod notes;
 mod packages;
 mod program_tools;
+mod running;
 mod schedules;
 mod spending;
 // Demido's browser is offered where it runs (not on Windows yet, Z2), and its tools with it.
@@ -346,9 +347,11 @@ async fn a_refusal_by_the_runtime_is_kept_in_words_and_the_session_goes_on() {
 
     w.chat.say(&session.id, "A short one.").unwrap();
     assert_eq!(w.answered(&session.id).await.state, "done");
-    // The answer that failed said nothing, so it is not in the next prompt.
+    // The answer that failed said nothing, so it is not in the next prompt; what the person said before and after it is
+    // then one message, since the templates of some models refuse two of one side in a row.
     let asked = w.stand.asked.lock().unwrap().clone();
-    assert_eq!(asked[1]["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "user"]);
+    assert_eq!(asked[1]["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user"]);
+    assert_eq!(asked[1]["messages"][1]["content"], "A very long question.\n\nA short one.");
     w.end().await;
 }
 

@@ -110,6 +110,43 @@ pub struct Started {
     pub child: Option<tokio::process::Child>,
 }
 
+/// The lines a program writes, read by one task of their own and handed on whole. Whoever waits for the next one may
+/// stop waiting (for a stop, or a limit) without losing the half of a line that had come.
+pub(crate) struct Said {
+    lines: tokio::sync::mpsc::Receiver<String>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Said {
+    pub fn by(mut stdout: Box<dyn AsyncBufRead + Send + Unpin>) -> Self {
+        let (tell, lines) = tokio::sync::mpsc::channel(64);
+        let reader = tokio::spawn(async move {
+            let mut line = Vec::new();
+            while tokio::io::AsyncBufReadExt::read_until(&mut stdout, b'\n', &mut line).await.is_ok_and(|read| read > 0) {
+                if tell.send(String::from_utf8_lossy(&line).trim().to_string()).await.is_err() {
+                    break;
+                }
+                line.clear();
+            }
+        });
+        Self { lines, reader }
+    }
+
+    /// The next line. `None`: the program has ended, or closed what it writes to.
+    pub async fn line(&mut self) -> Option<String> {
+        self.lines.recv().await
+    }
+}
+
+impl Drop for Said {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+/// How long a program has to end a turn it was asked to stop. After that it is ended itself: a stop always stops.
+pub(crate) const ENDS_WITHIN: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(400) } else { std::time::Duration::from_secs(10) };
+
 /// Starts programs. Tests give one that talks to a stand-in instead.
 pub trait Spawner: Send + Sync {
     fn spawn(&self, program: &Path, args: &[String], cwd: &Path, env: &[(&str, String)]) -> Result<Started>;
