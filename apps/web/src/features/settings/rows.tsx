@@ -8,8 +8,10 @@ import { LEVELS } from '@/data/levels'
 import { readPlaces, usePlaces } from '@/data/places'
 import { readProfiles, useBrowser, watchBrowser } from '@/data/browser'
 import { readLocal, useLocal } from '@/data/local-models'
+import { FIRST_MODEL, useModelChoices } from '@/data/model-choices'
+import { useCalled } from '@/data/model-names'
 import type { Level } from '@/data/real-sessions'
-import { costsMoney, useChosenModels } from '@/data/providers'
+import { costsMoney, useChosenModels, whatItCosts } from '@/data/providers'
 import { inTheDesktopApp } from '@/data/schedules'
 import { askKeyRefused, useAskKey } from '@/data/shell'
 import { readSeers, useSight, type Seers } from '@/data/sight'
@@ -48,8 +50,17 @@ export function OwnRow({ def }: { def: SettingDef }) {
 
 // ───────────── settings the core declares: drawn from the core's own description ─────────────
 /** Controls with a shape of their own, by setting id. Everything else is drawn from the setting's kind. */
-const OWN_CONTROL: Record<string, ComponentType> = { 'permissions.level': LevelChoice, 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'appearance.layout': LayoutPicker, 'appearance.dock': DockApps, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile, 'appearance.wallpaper': WallpaperPicker, 'apps.model': AppsModel, 'models.describedBy': DescribedBy }
+const OWN_CONTROL: Record<string, ComponentType> = { 'permissions.level': LevelChoice, 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'appearance.layout': LayoutPicker, 'appearance.dock': DockApps, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile, 'appearance.wallpaper': WallpaperPicker, 'apps.model': AppsModel, 'models.describedBy': DescribedBy, 'sessions.model': FirstModel }
 
+/** The model new sessions begin with, and Demido's own window. */
+function FirstModel() {
+  const chosen = useSetting<string>(FIRST_MODEL, '')
+  const choices = useModelChoices(true)
+  const called = useCalled()
+  const options = [{ value: '', label: 'One on this computer' }, ...choices.map((c) => ({ ...c, label: [c.label, whatItCosts(c.value)].filter(Boolean).join(', ') }))]
+  if (chosen && !choices.some((c) => c.value === chosen)) options.push({ value: chosen, label: `${called(chosen)}, not here now` })
+  return <Select label="Begin new sessions with" value={chosen} onChange={(v) => setSetting(FIRST_MODEL, v)} options={options} />
+}
 /** How much a model may do, each level with what it means: too much hangs on it for a name alone. */
 function LevelChoice() {
   const level = useSetting<Level>('permissions.level', 'balanced')

@@ -3,6 +3,7 @@
    named here is shown all the same, at the end of its category, and a category that is not is under "Demido". */
 import type { LucideIcon } from 'lucide-react'
 import {
+  Box,
   ALargeSmall, AppWindow, AudioLines, BellRing, Blocks, BookOpen, Brain, CalendarClock, ChartCandlestick, ChartNoAxesColumn, Clock, Cloud, Coins, Contrast, Cpu, Download, Eye, FileBadge,
   FileKey, FileText, FlaskConical, FolderCog, FolderDown, FolderOpen, Gauge, GitFork, Globe, History, House, IdCard, Image, Keyboard, KeyRound, Languages, LayoutPanelLeft, ListChecks, ListTodo, Mail, MailOpen,
   MemoryStick, MessageCircle, MessageSquare, Mic, Monitor, MonitorUp, MoveRight, Network, NotebookText, Palette, PanelsTopLeft, Pencil, PenLine, Pin, Power, RefreshCw, Replace, Rocket, Ruler, Scaling,
@@ -110,7 +111,7 @@ export const OTHER: LucideIcon = SlidersHorizontal
 export const SIGNS: Record<string, LucideIcon> = {
   'appearance.theme': Sun, 'appearance.accent': SwatchBook, 'appearance.textSize': ALargeSmall, 'appearance.desktop': PanelsTopLeft, 'appearance.home': House, 'appearance.wallpaperFit': Scaling,
   'appearance.wallpaperDim': Contrast, 'appearance.look': Palette, 'appearance.layout': LayoutPanelLeft, 'appearance.dock': Pin, 'appearance.wallpaper': Image,
-  'sessions.name': Tag, 'signin.open': KeyRound,
+  'sessions.model': Box, 'sessions.name': Tag, 'signin.open': KeyRound,
   'models.idleUnload': Timer, 'models.reserve': MemoryStick, 'models.context': Ruler, 'models.downloadTo': FolderDown, 'models.folders': FolderOpen, 'models.describedBy': ScanEye, 'models.tryTools': FlaskConical,
   'permissions.level': Shield, 'context.autoCompact': Replace, 'context.compactAt': Gauge,
   'tools.use': Wrench, 'tools.auto_update': RefreshCw, 'tools.audit': ShieldCheck, 'tools.folderNotes': FolderCog, 'tools.charts': ChartNoAxesColumn, 'tools.artifacts': FileText, 'tools.commandSeconds': SquareTerminal,

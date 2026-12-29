@@ -150,6 +150,68 @@ describe('the place to ask, from anywhere', () => {
   })
 })
 
+describe('who answers', () => {
+  const pick = async (name: string | RegExp) => {
+    fireEvent.click(screen.getByRole('button', { name: /^Who answers/ })); await settle(40)
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name })); await settle(40)
+  }
+  beforeEach(() => {
+    useLocal.setState({ list: { models: [{ id: 'small', state: 'loaded' }, { id: 'large', state: 'unloaded' }], engine: {} } } as never)
+    core.reply('POST', /^\/sessions$/, (body) => ({ ...session('n', 'New'), ...(body as object) }))
+    core.reply('POST', /^\/sessions\/n\/messages$/, () => LATER)
+  })
+  const begun = () => core.asked.filter((a) => a.method === 'POST' && a.path === '/sessions').map((a) => a.body)
+
+  it('is said beside the box, and the core is left to choose until the person does', async () => {
+    await desktop('dock'); await key('j')
+    expect(screen.getByRole('button', { name: 'Who answers: small' })).toBeTruthy()
+    fireEvent.change(box(), { target: { value: 'Hello' } }); fireEvent.keyDown(box(), { key: 'Enter' }); await settle(40)
+    expect(begun()).toEqual([{}])
+  })
+
+  it('is the one the person picks for the next talk', async () => {
+    await desktop('dock'); await key('j')
+    await pick('large')
+    expect(screen.getByRole('button', { name: 'Who answers: large' })).toBeTruthy()
+    // The keyboard is back in the box, to write at once.
+    expect(box().getAttribute('aria-label')).toBe('Ask Demido')
+    const at = within(screen.getByRole('region', { name: 'Demido' })).getByRole('textbox', { name: 'Ask Demido' })
+    fireEvent.change(at, { target: { value: 'Hello' } }); fireEvent.keyDown(at, { key: 'Enter' }); await settle(40)
+    expect(begun()).toEqual([{ model: 'large' }])
+  })
+
+  it('changes in the talk that is open, and only there', async () => {
+    core.reply('PATCH', /^\/sessions\/s$/, (body) => ({ ...session('s', 'A talk'), ...(body as object) }))
+    useTalk.setState({ session: 's' })
+    await desktop('dock'); await key('j')
+    await pick('large')
+    expect(core.asked.find((a) => a.method === 'PATCH')).toMatchObject({ path: '/sessions/s', body: { model: 'large' } })
+    expect(useTalk.getState().model).toBeNull()
+  })
+
+  it('says who reads the thing that goes along, which is not always who answers else', async () => {
+    localStorage.setItem('demido.askModel', 'large')
+    await desktop('dock'); await key('j')
+    act(() => useTalk.setState({ along: { about: { kind: 'mail', account: 'a', folder: 'INBOX', uid: 7 }, title: 'The lease' } as never }))
+    expect(screen.getByRole('button', { name: 'Who answers: large' })).toBeTruthy()
+    act(() => useTalk.setState({ along: null }))
+    expect(screen.getByRole('button', { name: 'Who answers: small' })).toBeTruthy()
+  })
+
+  it('is what everything new begins with, once the person says so', async () => {
+    core.reply('PUT', /^\/settings\/sessions\.model$/, (body) => ({ value: (body as { value: string }).value }))
+    await desktop('dock')
+    const def = { id: 'sessions.model', section: 'sessions', label: 'Begin new sessions with', desc: '', details: null, kind: { type: 'text' }, default: '', built: true }
+    useSettings.setState((s) => ({ core: { ...s.core, 'sessions.model': { def, value: '', changed: false } } }) as never)
+    await key('j')
+    await pick('large'); await pick('Begin everything new with it'); await settle(260)
+    expect(core.last('PUT', /^\/settings\/sessions\.model$/).body).toEqual({ value: 'large' })
+    // From here on also in a talk that is new.
+    newTalk(); await settle(40)
+    expect(screen.getByRole('button', { name: 'Who answers: large' })).toBeTruthy()
+  })
+})
+
 describe('what is in front', () => {
   const mail: Thing = { about: { kind: 'mail', account: 'a', folder: 'INBOX', uid: 7 }, title: 'The lease' }
   function Mail() { useInFront(mail); return null }

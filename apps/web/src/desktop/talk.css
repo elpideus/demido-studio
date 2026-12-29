@@ -27,9 +27,18 @@
   .me-along[data-on] { padding-inline-end: var(--d-space-2); border-style: solid; border-color: var(--d-color-accent-base); color: var(--d-color-text-primary); }
   .me-along > span:not(.d-icon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .me-along:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: 1px; }
-  /* In the bar there is no room over the box: it stands over the bar. */
+  /* Who answers, at the other end of that line. */
+  .me-with { display: flex; align-items: center; justify-content: space-between; gap: var(--d-space-8); min-inline-size: 0; }
+  .me-with:empty { display: none; }
+  .me-who { display: flex; min-inline-size: 0; margin-inline-start: auto; }
+  .me-who__now { display: flex; align-items: center; gap: var(--d-space-4); min-inline-size: 0; min-block-size: 1.75rem; padding: 0 var(--d-space-8); border: 0; border-radius: 999px; background: none; color: var(--d-color-text-tertiary); font: inherit; font-size: var(--d-type-caption-size); cursor: pointer; }
+  .me-who__now > span:not(.d-icon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .me-who__now:hover, .me-who__now[data-popup-open] { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
+  .me-who__now:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: 1px; }
+  /* In the bar there is no room over the box: they stand over the bar. */
   .dock .me-asking { position: relative; }
-  .dock .me-along { position: absolute; inset-block-end: calc(100% + var(--d-space-12)); inset-inline-start: 0; z-index: 2; background: var(--d-color-bg-overlay); box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 0.2); }
+  .dock .me-with { position: absolute; inset-block-end: calc(100% + var(--d-space-12)); inset-inline: 0; z-index: 2; }
+  .dock .me-with > * { background: var(--d-color-bg-overlay); box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 0.2); border-radius: 999px; }
 
   /* ───────── what Demido does, over the windows' corner where no layout part has it ───────── */
   .me-now { position: absolute; inset-block-end: var(--desk-gap, 8px); inset-inline-start: var(--desk-gap, 8px); z-index: 200000; display: grid; gap: var(--d-space-4); inline-size: min(20rem, calc(100% - 2 * var(--desk-gap, 8px))); padding: var(--d-space-4); border-radius: var(--d-radius-xl); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 0.5rem 1.5rem rgb(0 0 0 / 0.25); }

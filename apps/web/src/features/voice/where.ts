@@ -1,7 +1,7 @@
 /* A model in words, for the screens where one is chosen away from a session (Voice, Characters, Schedules): whether it is
    still there, and what becomes of what is said to it. */
 import { useLocal } from '@/data/local-models'
-import { firstElsewhere } from '@/data/model-choices'
+import { firstElsewhere, useFirstChosen } from '@/data/model-choices'
 import { called } from '@/data/model-names'
 import { ownModels, ownParts, serverOf, useOwnServers } from '@/data/own-servers'
 import { leavesHome, useProviders } from '@/data/providers'
@@ -40,10 +40,12 @@ export function useWeb(): boolean {
 /** Which model answers a new talk. `model`: its id, `null` for one on this computer that the core picks when the talk begins.
     `ask`: what the core is asked for. `none`: there is no model anywhere. */
 export interface Answers { model: string | null; ask?: string; none?: boolean }
-/** The one chosen in Voice; else one that is loaded, or that the core picks, on this computer; else the first the person has
-    elsewhere. `null` while the models are read. */
+/** The one chosen in Voice; else the one new sessions begin with (not a program: those were not tried in a talk); else one
+    that is loaded, or that the core picks, on this computer; else the first the person has elsewhere. `null` while the
+    models are read. */
 export function useAnswers(): Answers | null {
-  const chosen = useSetting<string>('voice.model', '')
+  const inVoice = useSetting<string>('voice.model', ''), usual = useFirstChosen()
+  const chosen = inVoice || (usual && !byProgram(usual) ? usual : '')
   const here = useLocal((s) => s.list?.models), failed = useLocal((s) => s.error !== null)
   useProviders((s) => s.providers)
   useOwnServers((s) => s.servers)

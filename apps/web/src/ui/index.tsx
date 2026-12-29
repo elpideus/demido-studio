@@ -1,6 +1,6 @@
 /* Thin React wrappers around the brand components (brand/css/components). They add no styles of their own:
    the look lives in the brand kit, so the kit page and the app cannot drift apart. */
-import { Children, createContext, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Children, createContext, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu'
@@ -188,13 +188,13 @@ function MenuItems({ items }: { items: MenuEntry[] }) {
   )
 }
 
-export function Menu({ trigger, items, align = 'start', side = 'bottom' }: { trigger: React.ReactElement; items: MenuEntry[]; align?: 'start' | 'center' | 'end'; side?: 'top' | 'bottom' | 'left' | 'right' }) {
+export function Menu({ trigger, items, align = 'start', side = 'bottom', onOpenChange, then }: { trigger: React.ReactElement; items: MenuEntry[]; align?: 'start' | 'center' | 'end'; side?: 'top' | 'bottom' | 'left' | 'right'; onOpenChange?: (open: boolean) => void; /** What has the keyboard once it is closed, in place of what opened it. */ then?: RefObject<HTMLElement | null> }) {
   const layer = useLayer()
   return (
-    <BaseMenu.Root>
+    <BaseMenu.Root onOpenChange={onOpenChange}>
       <BaseMenu.Trigger render={trigger} />
       <BaseMenu.Portal container={layer}>
-        <BaseMenu.Positioner align={align} side={side} sideOffset={6} className="app-layer"><MenuPopup items={items} /></BaseMenu.Positioner>
+        <BaseMenu.Positioner align={align} side={side} sideOffset={6} className="app-layer"><MenuPopup items={items} then={then} /></BaseMenu.Positioner>
       </BaseMenu.Portal>
     </BaseMenu.Root>
   )
@@ -217,7 +217,7 @@ function useOpener(opens: unknown) {
 }
 
 /** The menu itself. `at`: opened by code, and again each time this changes; with `keyed`, its first entry is ready. */
-function MenuPopup({ items, at }: { items: MenuEntry[]; at?: MenuPlace | null }) {
+function MenuPopup({ items, at, then }: { items: MenuEntry[]; at?: MenuPlace | null; then?: RefObject<HTMLElement | null> }) {
   const box = useRef<HTMLDivElement>(null)
   const from = useOpener(at)
   useLayoutEffect(() => { if (from.current && !box.current!.contains(from.current)) openedFrom.set(box.current!, from.current) }, [at, from])
@@ -228,7 +228,7 @@ function MenuPopup({ items, at }: { items: MenuEntry[]; at?: MenuPlace | null })
     const next = page.requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"])')?.focus({ preventScroll: true }))
     return () => page.cancelAnimationFrame(next)
   }, [at])
-  return <BaseMenu.Popup ref={box} className="d-menu app-pop"><MenuItems items={items} /></BaseMenu.Popup>
+  return <BaseMenu.Popup ref={box} finalFocus={then} className="d-menu app-pop"><MenuItems items={items} /></BaseMenu.Popup>
 }
 
 /** Where on the screen a menu opens. `keyed`: it was asked for by the keyboard (`byKey` in ui/keys.ts tells). */

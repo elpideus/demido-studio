@@ -339,6 +339,25 @@ async fn stopping_while_it_decides_leaves_no_half_request_behind() {
 }
 
 #[tokio::test]
+async fn new_sessions_begin_with_the_model_the_person_chose() {
+    let w = world("first-model");
+    let picked = w.chat.start_as_chosen(None, None).await.unwrap().model;
+    let other = if picked == "small" { "big" } else { "small" };
+    w.settings.set("sessions.model", json!(other)).unwrap();
+    assert_eq!(w.chat.start_as_chosen(None, None).await.unwrap().model, other);
+    // One that is named is that one.
+    assert_eq!(w.chat.start_as_chosen(None, Some(&picked)).await.unwrap().model, picked);
+    // A bot or a schedule, with nobody there, begins as before.
+    assert_eq!(w.chat.start(None, None).await.unwrap().model, picked);
+    // One that is not there any more, here or at a provider: another answers, rather than none.
+    for gone in ["a-model-i-deleted", "openai/gpt-that-was-turned-off"] {
+        w.settings.set("sessions.model", json!(gone)).unwrap();
+        assert_eq!(w.chat.start_as_chosen(None, None).await.unwrap().model, picked, "{gone}");
+    }
+    w.end().await;
+}
+
+#[tokio::test]
 async fn new_sessions_start_at_the_level_the_person_chose() {
     let w = world("level");
     assert_eq!(w.chat.start(None, Some("small")).await.unwrap().permission, "balanced");

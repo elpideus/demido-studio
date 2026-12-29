@@ -12,6 +12,7 @@ import { Button, cx, Glyph, Icon, Select, Signal, Tip } from '@/ui'
 import { Prose } from '@/ui/prose'
 import { useInDetails } from '@/ui/screen'
 import { ASK_MODEL, askAbout, askedAbout, readsThings, useInFront, type About } from '@/data/about'
+import { useFirstChosen } from '@/data/model-choices'
 import { toast } from '@/data/toasts'
 import { say, stopAnswer, useOpenSession, useReal, type CoreMessage } from '@/data/real-sessions'
 import { useChoices } from '@/desktop/change-this'
@@ -25,7 +26,8 @@ export function useAskModel(): [{ id: string; label: string }[], string | undefi
     setModel(id)
     try { localStorage.setItem(ASK_MODEL, id) } catch { /* chosen again next time */ }
   }
-  return [choices, (choices.find((m) => m.id === model) ?? choices[0])?.id, choose]
+  const usual = useFirstChosen()
+  return [choices, (choices.find((m) => m.id === model) ?? choices.find((m) => m.id === usual) ?? choices[0])?.id, choose]
 }
 
 /** One answer. The words of one being written are read here, so that they draw nothing else again. */

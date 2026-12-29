@@ -272,8 +272,17 @@ export function useChosenModels(): RemoteModel[] {
   return useMemo(() => chosenModels(providers, servers), [providers, servers])
 }
 
-/** Whether asking a model costs money: one at a provider. Not one Demido runs, nor one on a server of the person's own. */
-export const costsMoney = (model: string) => model.includes('/') && !ownParts(model)
+/** Whether asking a model costs money: one at a provider that is not free there. Not one Demido runs, nor one on a server of
+    the person's own. */
+export const costsMoney = (model: string) => elsewhereAt(model) && !chosenAt(model)?.free
+const elsewhereAt = (model: string) => model.includes('/') && !ownParts(model)
+const chosenAt = (model: string) => useProviders.getState().providers?.flatMap((p) => p.chosen).find((m) => m.id === model)
+/** The same in two or three words, beside a model's name; `undefined` for one that is the person's own. */
+export function whatItCosts(model: string): string | undefined {
+  if (!elsewhereAt(model)) return undefined
+  const m = chosenAt(model)
+  return m?.free ? 'free' : m?.price_from === 'plan' ? 'on your Claude plan' : m?.price_from === 'program' ? 'billed through OpenCode' : 'costs money'
+}
 /** Where a model runs, by name, for the end of a line: the person's name for the server, or the provider's. */
 export const runsOn = (m: RemoteModel) => m.server ?? useProviders.getState().providers?.find((p) => p.id === m.provider)?.name ?? m.provider
 /** Whether what is said to a model leaves this computer and the home network. */

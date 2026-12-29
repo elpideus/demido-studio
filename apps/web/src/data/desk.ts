@@ -1,6 +1,6 @@
 /* What the desktop itself shows (DECISIONS I27, I28): what Demido is doing now, what waits for the person, what to go
    on with; and the quick talk with Demido from anywhere on the desktop, which is a session like any other. */
-import { askAbout, askModel, type Thing } from './about'
+import { askAbout, askModel, readsThings, type Thing } from './about'
 import { phaseOf, type PhaseNow } from './phase'
 import { create } from 'zustand'
 import { coreGet, onCoreEvent, onMissed } from './core'
@@ -61,9 +61,9 @@ export function watchNow() {
 
 /* ───────── the quick talk ───────── */
 
-/** `session`: the session this talk is, once something was said. `open`: whether its answer is shown. `along`: what the
+/** `model`: who answers the next new talk, where the person chose for that one. `session`: the session this talk is, once something was said. `open`: whether its answer is shown. `along`: what the
     person takes along with the next question, a press of theirs (DECISIONS I46). */
-export const useTalk = create<{ session: string | null; open: boolean; sending: boolean; along: Thing | null }>(() => ({ session: null, open: false, sending: false, along: null }))
+export const useTalk = create<{ session: string | null; model: string | null; open: boolean; sending: boolean; along: Thing | null }>(() => ({ session: null, model: null, open: false, sending: false, along: null }))
 /** The name what is being written to Demido is kept under (drafts.ts): the same words wherever the box is (the dock's
     window, the bar, the panel, the home screen), until they are sent. */
 export const ASKED = 'ask-demido'
@@ -81,21 +81,21 @@ export async function ask(words?: string): Promise<void> {
   useTalk.setState({ sending: true, open: true })
   let sent = false
   try {
-    const { along } = useTalk.getState()
+    const { along, model } = useTalk.getState()
     if (along && words === undefined) {
       // A question about something is a talk of its own: the core makes it, with the thing shown to its model.
       try {
-        const about = await askAbout(along.about, text, askModel())
-        useTalk.setState({ session: about, along: null })
+        const about = await askAbout(along.about, text, model && readsThings(model) ? model : askModel())
+        useTalk.setState({ session: about, along: null, model: null })
         sent = true
       } catch (e) { toast(`Not asked. ${(e as Error).message}`, undefined, 'task-failed') }
       return
     }
     let id = useTalk.getState().session
     if (id && !useReal.getState().list?.some((s) => s.id === id)) id = null
-    id ??= await newSession(firstModel())
+    id ??= await newSession(model ?? firstModel())
     if (!id) return
-    useTalk.setState({ session: id })
+    useTalk.setState({ session: id, model: null })
     if (!useReal.getState().open[id]) await readSession(id)
     // While an answer is written, what is said next waits for its end.
     sent = await (useReal.getState().open[id]?.answering ? queueMessage : say)(id, text)
@@ -106,4 +106,4 @@ export async function ask(words?: string): Promise<void> {
 }
 export const stopTalk = () => { const id = useTalk.getState().session; if (id) void stopAnswer(id) }
 /** A talk of its own from here on; the one before stays in Sessions. */
-export const newTalk = () => useTalk.setState({ session: null, along: null })
+export const newTalk = () => useTalk.setState({ session: null, along: null, model: null })

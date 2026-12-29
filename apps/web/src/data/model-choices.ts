@@ -5,11 +5,13 @@ import { useLocal } from './local-models'
 import { called, nameOf } from './model-names'
 import { useOwnServers } from './own-servers'
 import { chosenModels, runsOn, useChosenModels, useProviders } from './providers'
+import { setting, useSetting } from './settings'
 
-export function useModelChoices(): { value: string; label: string; group: string }[] {
+/** `programs`: also Claude Code and OpenCode, for what begins with the person there. */
+export function useModelChoices(programs = false): { value: string; label: string; group: string }[] {
   const local = useLocal((s) => s.list?.models) ?? []
-  const programs = useProviders((s) => s.providers)?.filter((p) => p.kind === 'program').map((p) => p.id) ?? []
-  const others = useChosenModels().filter((m) => !programs.includes(m.provider))
+  const run = useProviders((s) => s.providers)?.filter((p) => p.kind === 'program').map((p) => p.id) ?? []
+  const others = useChosenModels().filter((m) => programs || !run.includes(m.provider))
   // One model can be here twice, packed to two sizes: only then is the size a part of its name.
   const names = local.map((m) => nameOf(m.id).name)
   const twice = (name: string) => names.indexOf(name) !== names.lastIndexOf(name)
@@ -19,12 +21,26 @@ export function useModelChoices(): { value: string; label: string; group: string
   ]
 }
 
-/** The model a new session starts with: the core picks one on this computer. With none here, the first one
-    the person has elsewhere, named, so that it is their choice and not the core's: on a server of their own that
-    answers, else one chosen at a provider, else one on a server that did not answer last time. */
+/** The model a new session starts with: nothing is named where the core knows (the one the person chose to begin with,
+    `sessions.model`, or one on this computer). With none here and none chosen, the first one the person has elsewhere,
+    named, so that it is their choice and not the core's: on a server of their own that answers, else one chosen at a
+    provider, else one on a server that did not answer last time. */
 export function firstModel(): string | undefined {
-  if (useLocal.getState().list?.models.length) return undefined
+  if (useLocal.getState().list?.models.length || firstChosen()) return undefined
   return firstElsewhere()
+}
+/** The one the person chose to begin with, where it is there now. */
+export function firstChosen(): string | undefined {
+  const chosen = setting<string>(FIRST_MODEL, '')
+  return chosen && (useLocal.getState().list?.models.some((m) => m.id === chosen) || chosenModels(useProviders.getState().providers).some((m) => m.id === chosen)) ? chosen : undefined
+}
+export const FIRST_MODEL = 'sessions.model'
+/** The same, drawn again when it changes. */
+export function useFirstChosen(): string | undefined {
+  useSetting<string>(FIRST_MODEL, '')
+  useLocal((s) => s.list)
+  useChosenModels()
+  return firstChosen()
 }
 export function firstElsewhere(): string | undefined {
   const all = chosenModels(useProviders.getState().providers)

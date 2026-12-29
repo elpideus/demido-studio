@@ -59,8 +59,9 @@
   .d-setting:has(> .d-setting__icon) > .d-setting__more { grid-column: 2 / -1; }
   .d-setting__label {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--d-space-8);
+    gap: 0 var(--d-space-8);
     font-weight: var(--d-font-weight-medium);
   }
   .d-setting__label .d-about__button {
@@ -95,6 +96,7 @@
     color: var(--d-color-text-tertiary);
     font-size: var(--d-type-caption-size);
     font-weight: var(--d-font-weight-regular);
+    white-space: nowrap;
   }
   .d-setting__changed::before {
     content: "";

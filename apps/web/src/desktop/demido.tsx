@@ -31,6 +31,7 @@ import { GoContext, hideTalk, pressTalk, showTalk, useAsking } from './asking'
 import { gap, isTalk, open, useDesk } from './store'
 import { useLayout, useSlim } from './themes'
 import { useCloseHere, useHasWindows } from './views'
+import { Who } from './who'
 
 /** Whether the panel of the side layout is shown. Kept in this browser. */
 const panel = create<{ shown: boolean; over: boolean }>(() => ({ shown: localStorage.getItem('demido.panel') !== 'off', over: false }))
@@ -141,6 +142,9 @@ export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boole
   const box = useRef<HTMLTextAreaElement>(null)
   // In use: the bar and the panel are always there, and offer what is in front only then.
   const [here, setHere] = useState(false)
+  // Its menu has the keyboard while it is open, and the box is still in use.
+  const [picking, setPicking] = useState(false)
+  const inUse = here || picking || Boolean(text.trim())
   // Opened by the key for asking by voice: the first box that is there listens.
   const voice = useAsking((s) => s.voice)
   useEffect(() => {
@@ -175,7 +179,10 @@ export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boole
   if (place === 'home') return form
   return (
     <div className="me-asking" onFocus={() => setHere(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setHere(false) }}>
-      <Along quiet={place !== 'dock' && !here && !text.trim()} onDone={() => box.current?.focus()} />
+      <div className="me-with">
+        <Along quiet={place !== 'dock' && !inUse} onDone={() => box.current?.focus()} />
+        {(place === 'dock' || inUse) && <Who box={box} onOpenChange={setPicking} />}
+      </div>
       {form}
     </div>
   )

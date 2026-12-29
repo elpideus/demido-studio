@@ -138,7 +138,7 @@ function Needs() {
         <Loudspeaker sound={sound} />
         <SettingRow wide icon={Box} label="A model that answers" desc={model}>
           <Select label="The model that answers" value={chosen} onChange={(v) => setSetting('voice.model', v)}
-            options={[{ value: '', label: 'One on this computer' }, ...choices, ...(chosen && !choices.some((c) => c.value === chosen) ? [{ value: chosen, label: gone ? `${called(chosen)}, not here now` : called(chosen) }] : [])]} />
+            options={[{ value: '', label: answers?.ask && !chosen ? `As new sessions: ${called(answers.ask)}` : 'One on this computer' }, ...choices, ...(chosen && !choices.some((c) => c.value === chosen) ? [{ value: chosen, label: gone ? `${called(chosen)}, not here now` : called(chosen) }] : [])]} />
         </SettingRow>
       </div>
     </Part>

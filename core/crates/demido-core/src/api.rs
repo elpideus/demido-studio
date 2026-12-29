@@ -1101,7 +1101,7 @@ async fn session_new(State(app): State<App>, body: Option<Json<NewSession>>) -> 
     }
     let character = ask.character.as_deref().filter(|c| !c.is_empty()).map(|id| app.characters.get(id)).transpose()?;
     let model = ask.model.as_deref().or(character.as_ref().and_then(|c| c.model.as_deref()));
-    let mut session = app.chat.start(ask.title.as_deref(), model).await?;
+    let mut session = app.chat.start_as_chosen(ask.title.as_deref(), model).await?;
     if let Some(character) = &character {
         session = app.sessions.set_character(&session.id, Some(&character.id))?;
         if let Some(thinking) = character.thinking.as_deref() {

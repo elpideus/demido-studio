@@ -1446,6 +1446,20 @@ impl Chat {
         self.started(title, &id)
     }
 
+    /// Starts a session for a person who is there: with the model named, or the one they chose to begin with
+    /// (`sessions.model`), or, where that is not there now, as [`Self::start`] picks. Bots and schedules do not come this way.
+    pub async fn start_as_chosen(&self, title: Option<&str>, model: Option<&str>) -> Result<Session> {
+        let chosen = self.settings.value::<String>("sessions.model").unwrap_or_default();
+        if model.is_none() && !chosen.trim().is_empty() {
+            match self.start(title, Some(chosen.trim())).await {
+                // Deleted, turned off at its provider, or its server taken out.
+                Err(Error::NotFound(_) | Error::Invalid(_)) => {}
+                other => return other,
+            }
+        }
+        self.start(title, model).await
+    }
+
     fn started(&self, title: Option<&str>, model: &str) -> Result<Session> {
         let session = self.sessions.create(title, model)?;
         // A new session starts at the level the person chose for new sessions.

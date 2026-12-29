@@ -317,6 +317,17 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "sessions.model",
+            "Begin new sessions with",
+            "The model that answers a new session, and what you ask Demido from anywhere. Each session can change it.",
+            Some(
+                "Default: one on this computer, the one that is loaded or that you used last. A model elsewhere is only used when you choose it here or in a session: it may cost money, and what you write is sent there. Bots and schedules do not follow this: with nobody there, they begin with a model on this computer unless you choose another for them. When the model chosen here is not there, one on this computer answers.",
+            ),
+            Kind::Text { secret: false, code: true },
+            json!(""),
+            true,
+        ),
+        def(
             "sessions.name",
             "Name and tag sessions by themselves",
             "After its first answer, a model gives a session a title and one to three tags, to find it by.",

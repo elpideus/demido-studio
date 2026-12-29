@@ -8,6 +8,7 @@ import { create } from 'zustand'
 import { coreSend } from './core'
 import { HoldContext } from './holds'
 import { useLocal } from './local-models'
+import { firstChosen } from './model-choices'
 import { chosenModels, useProviders } from './providers'
 import { readSession } from './real-sessions'
 
@@ -32,7 +33,7 @@ export async function askAbout(about: About, question: string, model: string | u
   return made.id
 }
 
-/** The model such a question goes to, the last one chosen for it or else the first: not Claude Code or OpenCode, which
+/** The model such a question goes to, the last one chosen for it, or the one new sessions begin with, or else the first: not Claude Code or OpenCode, which
     work with their own tools and could not read the thing. */
 export const ASK_MODEL = 'demido.askModel'
 export const readsThings = (id: string) => !id.startsWith('claude-code/') && !id.startsWith('opencode/')
@@ -40,7 +41,8 @@ export function askModel(): string | undefined {
   const all = [...(useLocal.getState().list?.models ?? []).map((m) => m.id), ...chosenModels(useProviders.getState().providers).map((m) => m.id)].filter(readsThings)
   let last: string | null = null
   try { last = localStorage.getItem(ASK_MODEL) } catch { /* the first, then */ }
-  return all.find((id) => id === last) ?? all[0]
+  const usual = firstChosen()
+  return all.find((id) => id === last) ?? all.find((id) => id === usual) ?? all[0]
 }
 
 /* ───────── what is in front ───────── */
