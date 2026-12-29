@@ -504,3 +504,14 @@ inside of Demido's python runtime, without exposing a port or whatnot, basically
 directly by Demido. This is why I proposed RustXNG, cause I thought it would be easier to integrate."
 After I had tried it and reported what it asks by default and what it would add: "Leave it out".
 Recorded in `docs/DECISIONS.md` N14.
+
+**2026-12-29, an operating system with an AI at its centre.** "Remember that one of the main rules is that
+Demido Studio must feel like an AI-centered OS, Jarvis-like, so everything must be a window users can move
+around, maximize, resize, etc."
+It is the measure for every screen: no app is a fixed page, every viewer, call and tool opens as a window of
+its own, and Demido is there on the whole desktop, not only inside Sessions.
+
+**2026-12-29, a home screen on the desktop.** Of a draft with the date, one box to search or ask, what needs you
+and what to go on with: "Btw this is a good idea. I like this, especially if it is able to stay above our
+wallpaper system. And if it is disable-able."
+It is over the wallpaper and under every window, and a switch in Settings turns it off.

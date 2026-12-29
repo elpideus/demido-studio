@@ -30,8 +30,8 @@ Everything else for 0.1.0 is built and checked on every change. These five are y
 - Never look at previous Demido Studio versions: never clone, read, search or reference the folder `/mnt/Storage/Development/Demido Studio Project - OLD - DO NOT READ OR EVEN OPEN/` or the repositories `elpideus/demido-studio-fourth` and `-third`. When unsure whether something is an old version, ask.
 - GPL-3.0-or-later: every dependency must fit (`node scripts/check-licences.mjs`); a new licence name is read before it is added there, with the reason.
 - Nothing irreversible and nothing that costs money without the owner: while they are away, skip it and report it.
-- One worker: no Workflow tool, no subagents and no other sessions unless the owner asks.
-- Every commit signed (SSH; `git log --format=%G?` shows G) and ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; committed and pushed to main as each piece is done and checked. Never a version tag or a release.
+- One session leads (the owner, 2026-12-29): it hands out work to at most five helpers at a time, never two on the same files, reads every change and sees it work, and is the only one that commits. No Workflow tool.
+- Every commit signed (SSH; `git log --format=%G?` shows G) and ending with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`; committed and pushed to main as each piece is done and checked. Never a version tag or a release.
 - Downloads the work needs are allowed: official sources, cached, few requests.
 - Never the owner's API keys, passwords or tokens, never their phone or its PIN; Demido never reads, keeps or passes on Claude Code's or OpenCode's login.
 - Before each piece is committed: `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` (in `core/`), `pnpm app:typecheck`, `pnpm app:build`, the licence check.
