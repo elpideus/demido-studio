@@ -1,0 +1,18 @@
+/* The words of a message, with their marks. */
+@layer demido.app {
+  .wa__text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .wa__text a { color: inherit; text-decoration: underline; text-decoration-color: var(--d-color-text-tertiary); text-underline-offset: 0.18em; }
+  .wa__text strong { font-weight: var(--d-font-weight-bold); }
+  .wa__headline { display: block; margin-block: var(--d-space-4) var(--d-space-2); font-size: var(--d-type-title-3-size); font-weight: var(--d-type-title-3-weight); line-height: var(--d-type-title-3-leading); }
+  .wa__headline[data-level="1"] { font-size: 1.375rem; }
+  .wa__headline[data-level="3"] { font-size: var(--d-type-reading-size); }
+  .wa__small { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .wa__code, .wa__pre { background: var(--d-color-fill-hover); font-family: var(--d-font-family-mono); }
+  .wa__code { padding: 0.1em 0.3em; border-radius: var(--d-radius-xs); font-size: 0.9em; }
+  .wa__pre { margin: var(--d-space-4) 0; padding: var(--d-space-8) var(--d-space-10); overflow-x: auto; border-radius: var(--d-radius-md); font-size: var(--d-type-code-size); line-height: var(--d-type-code-leading); white-space: pre-wrap; }
+  .wa__blockquote, .wa__quoteline { display: block; margin: var(--d-space-2) 0; padding-inline-start: var(--d-space-8); border-inline-start: 2px solid var(--d-color-border-strong); color: var(--d-color-text-secondary); }
+  .wa__listline { display: flex; gap: var(--d-space-6); }
+  .wa__mention { padding: 0 0.2em; border-radius: var(--d-radius-xs); background: color-mix(in oklab, var(--d-color-info-base) 14%, transparent); color: var(--d-color-info-base); font-weight: var(--d-font-weight-medium); }
+  .wa__spoiler { border-radius: var(--d-radius-xs); background: var(--d-color-text-tertiary); color: transparent; cursor: pointer; user-select: none; transition: background-color var(--d-duration-base) var(--d-ease-out), color var(--d-duration-base) var(--d-ease-out); }
+  .wa__spoiler[data-shown] { background: var(--d-color-fill-hover); color: inherit; cursor: text; user-select: text; }
+}

@@ -1,0 +1,30 @@
+/* The dialogs of the chat apps: profile and privacy, to whom something goes on, a new chat; and a group's own part of the details. */
+@layer demido.app {
+  .grp { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-2); padding-block-end: var(--d-space-12); }
+  .grp__actions { display: grid; justify-items: start; gap: var(--d-space-2); }
+  .grp > div:has(> .d-button) { margin-inline-start: calc(-1 * var(--d-space-8)); }
+  .grp__link { display: flex; align-items: center; gap: var(--d-space-4); padding: var(--d-space-4) var(--d-space-4) var(--d-space-4) var(--d-space-8); border-radius: var(--d-radius-md); background: var(--d-color-fill-control); font-size: var(--d-type-caption-size); }
+  .grp__link .d-mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .grp__leave { --_fg: var(--d-color-danger-base) !important; }
+
+  .acc { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--d-space-16) var(--d-space-24); }
+  .acc__who { display: grid; justify-items: center; align-content: start; gap: var(--d-space-6); }
+  .acc__privacy { grid-column: 1 / -1; display: grid; gap: var(--d-space-6); }
+  .acc__row { display: flex; align-items: center; justify-content: space-between; gap: var(--d-space-12); }
+  @media (max-width: 40rem) { .acc { grid-template-columns: minmax(0, 1fr); } }
+
+  .acc__privacy .d-list__label { padding-inline: 0; }
+  .acc__row .d-select { width: 11rem; }
+
+  .pk { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
+  .pk__who { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--d-space-8); }
+  .pk__soon { display: flex; flex-wrap: wrap; gap: var(--d-space-6); }
+  .pk__note { margin: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .pk__preview { margin: 0; padding: var(--d-space-8) var(--d-space-10); overflow: hidden auto; max-height: 10rem; border-radius: var(--d-radius-md); background: var(--d-color-fill-control); white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* Its words stand under the title. */
+  .pk__sched { max-height: 22rem; margin: var(--d-space-4) calc(-1 * var(--d-space-10)) 0; padding: 0; overflow-y: auto; list-style: none; }
+  .pk__list { height: 20rem; max-height: 45vh; margin-inline: calc(-1 * var(--d-space-8)); overflow-y: auto; }
+  .pk__row { cursor: pointer; }
+  .pk__row[data-off] { opacity: var(--d-opacity-disabled); cursor: default; }
+  .pk__row > input { flex: none; width: 1rem; height: 1rem; margin: 0; accent-color: var(--d-color-success-base); }
+}

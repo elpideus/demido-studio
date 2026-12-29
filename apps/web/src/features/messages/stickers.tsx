@@ -18,6 +18,7 @@ import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { Button, Glyph, Icon, Segmented, useLayer } from '@/ui'
 import { api, fileUrl, Sticker, stickerUrl, useSeen } from './carried'
+import './stickers.css'
 
 /** A sticker or a GIF in the panel: of the person's sets, seen in a chat, or found by a search (`src`: Tenor's
     file, through Discord; `via`: the account that found it, when it is not the one sending). */

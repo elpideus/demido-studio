@@ -1,0 +1,288 @@
+@layer demido.app {
+  /* Stories and status (G31): people in the list, with a ring while there is something new; the whole window when one is open. */
+  .sty__ring { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 2px; border-radius: var(--d-radius-full); box-shadow: inset 0 0 0 2px var(--d-color-success-base); }
+  .sty__ring[data-seen] { box-shadow: inset 0 0 0 1px var(--d-color-border-strong); }
+  .sty__ring > .d-face { --_s: 1.75rem; }
+  .sty__add { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: var(--d-radius-full); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); }
+  .sty__view {
+    position: fixed;
+    inset: 0;
+    z-index: var(--d-z-dialog);
+    display: grid;
+    place-items: center;
+    background: color-mix(in oklab, black 92%, transparent);
+  }
+  .sty__stage {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: min(26rem, 100vw);
+    height: min(46rem, 100vh);
+    overflow: hidden;
+    border-radius: var(--d-radius-lg);
+    background: black;
+    user-select: none;
+  }
+  .sty__bars {
+    position: absolute;
+    inset: var(--d-space-8) var(--d-space-8) auto;
+    z-index: 2;
+    display: flex;
+    gap: 3px;
+  }
+  .sty__bars > span {
+    flex: 1;
+    height: 3px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: color-mix(in oklab, white 35%, transparent);
+  }
+  .sty__bars > span > span {
+    display: block;
+    height: 100%;
+    background: white;
+  }
+  .sty__head {
+    position: absolute;
+    inset: 1.25rem var(--d-space-8) auto var(--d-space-12);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-2);
+    color: white;
+  }
+  .sty__head .d-button {
+    color: white;
+  }
+  .sty__head-who {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    font-size: var(--d-type-caption-size);
+    text-shadow: 0 1px 3px black;
+  }
+  .sty__media {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+  .sty__text {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    padding: var(--d-space-32);
+    color: white;
+    font-size: 1.75rem;
+    line-height: 1.3;
+    text-align: center;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .sty__caption {
+    position: absolute;
+    inset: auto var(--d-space-12) 4.5rem;
+    z-index: 2;
+    margin: 0;
+    padding: var(--d-space-6) var(--d-space-10);
+    border-radius: var(--d-radius-md);
+    background: color-mix(in oklab, black 55%, transparent);
+    color: white;
+    text-align: center;
+  }
+  .sty__nav {
+    position: absolute;
+    inset-block: 4rem 4rem;
+    z-index: 1;
+    display: grid;
+    align-items: center;
+    width: 30%;
+    padding: 0 var(--d-space-8);
+    border: 0;
+    background: none;
+    color: white;
+    opacity: 0;
+    cursor: pointer;
+    transition: opacity var(--d-duration-fast) var(--d-ease-out);
+  }
+  .sty__nav:focus-visible {
+    opacity: 1;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .sty__stage:hover .sty__nav {
+      opacity: 0.8;
+    }
+  }
+  @media (hover: none) {
+    .sty__nav {
+      opacity: 0.8;
+    }
+  }
+  .sty__nav--back {
+    inset-inline-start: 0;
+    justify-items: start;
+  }
+  .sty__nav--next {
+    inset-inline-end: 0;
+    justify-items: end;
+  }
+  /* One's own story: who saw it, and whom it is for (G41). */
+  .sty__mine {
+    position: absolute;
+    inset: auto var(--d-space-12) var(--d-space-12);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-12);
+    color: white;
+  }
+  .sty__mine .d-button {
+    color: white;
+  }
+  .sty__audience {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--d-space-4);
+    font-size: var(--d-type-caption-size);
+    opacity: 0.85;
+  }
+  .sty__views {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 3;
+    display: grid;
+    gap: var(--d-space-8);
+    max-height: 60%;
+    padding: var(--d-space-12);
+    border-radius: var(--d-radius-lg) var(--d-radius-lg) 0 0;
+    background: var(--d-color-bg-raised);
+    color: var(--d-color-text-primary);
+    overflow-y: auto;
+  }
+  .sty__views-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sty__views-list {
+    display: grid;
+    gap: var(--d-space-8);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .sty__views-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--d-space-8);
+  }
+  .sty__views-at {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--d-space-6);
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+  }
+  .sty__views-reaction {
+    font-size: 1rem;
+  }
+  .sty__compose-who {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--d-space-8);
+  }
+  .sty__people {
+    display: grid;
+    gap: var(--d-space-6);
+  }
+  .sty__people-list {
+    display: grid;
+    max-height: 12rem;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+  .sty__person {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-8);
+    padding: var(--d-space-4) var(--d-space-2);
+    cursor: pointer;
+  }
+  .sty__people-count {
+    margin: 0;
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+  }
+  .sty__reply {
+    position: absolute;
+    inset: auto var(--d-space-12) var(--d-space-12);
+    z-index: 2;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--d-space-6);
+  }
+  .sty__problem {
+    flex: 1 0 100%;
+    margin: 0;
+    padding: var(--d-space-6) var(--d-space-10);
+    border-radius: var(--d-radius-md);
+    background: color-mix(in oklab, black 70%, transparent);
+    color: white;
+    font-size: var(--d-type-caption-size);
+  }
+  .sty__reply .d-input {
+    flex: 1;
+    border-color: color-mix(in oklab, white 40%, transparent);
+    background: color-mix(in oklab, black 40%, transparent);
+    color: white;
+  }
+  .sty__compose-text {
+    display: grid;
+    min-height: 14rem;
+    border-radius: var(--d-radius-md);
+  }
+  .sty__compose-text textarea {
+    padding: var(--d-space-24);
+    border: 0;
+    background: transparent;
+    color: white;
+    font: inherit;
+    font-size: 1.5rem;
+    text-align: center;
+    resize: none;
+  }
+  .sty__compose-text textarea::placeholder {
+    color: color-mix(in oklab, white 60%, transparent);
+  }
+  .sty__swatch {
+    width: 1.5rem;
+    height: 1.5rem;
+    border: 2px solid transparent;
+    border-radius: 50%;
+    cursor: pointer;
+  }
+  .sty__swatch[aria-pressed="true"] {
+    border-color: var(--d-color-text-primary);
+  }
+  .sty__compose-media {
+    max-height: 18rem;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: var(--d-radius-md);
+    background: black;
+    cursor: pointer;
+  }
+  .sty__compose-media img,
+  .sty__compose-media video {
+    display: block;
+    width: 100%;
+    max-height: 18rem;
+    object-fit: contain;
+  }
+}

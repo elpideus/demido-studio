@@ -1,36 +1,61 @@
 /* The small dialogs of a chat app (DECISIONS G30): forwarding a message to other chats, making a poll, and
    starting a chat with a number or a username, as the services' own apps offer them. */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Plus, Search, Trash2 } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { lost } from './outbox'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon, Signal, Switch } from '@/ui'
+import { Some } from '@/ui/list'
+import { nameOf, type Chat } from './chat'
+import { ChatFace, Picture } from './picture'
+import { moment } from './when'
+import './dialogs.css'
 
-interface ChatLite { id: string; name: string; kind: string }
+export interface Contact { id: string; name: string; phone?: string | null; username?: string | null }
+const holds = (c: Contact, q: string) => {
+  const words = q.trim().toLocaleLowerCase(), digits = q.replace(/\D/g, '')
+  return !words || c.name.toLocaleLowerCase().includes(words) || Boolean(digits && c.phone?.replace(/\D/g, '').includes(digits)) || Boolean(c.username?.toLocaleLowerCase().includes(words.replace(/^@/, '')))
+}
+
+/** The person's contacts, as far as `q` says. */
+export function useContacts(account: string, q: string, except: string[] = []): Contact[] | null {
+  const [all, setAll] = useState<Contact[] | null>(null)
+  useEffect(() => { void coreGet<Contact[]>(`/linked/${encodeURIComponent(account)}/contacts`).then(setAll, () => setAll([])) }, [account])
+  const not = except.join('\n')
+  return useMemo(() => all && all.filter((c) => !not.split('\n').includes(c.id) && holds(c, q)), [all, q, not])
+}
+
+/** One to pick in a dialog's list: their face, their name, what tells them apart. With `on` it is ticked, else pressed. */
+export function PickRow({ face, name, sub, on, disabled, onPick }: { face: ReactNode; name: string; sub?: string; on?: boolean; disabled?: boolean; onPick: () => void }) {
+  const inside = <>{face}<span className="d-row__text"><span className="d-row__title" dir="auto">{name}</span>{sub && <span className="d-row__sub">{sub}</span>}</span></>
+  return (
+    <li>
+      {on === undefined ? <button type="button" className="d-row d-row--compact pk__row" disabled={disabled} onClick={onPick}>{inside}</button>
+        : <label className="d-row d-row--compact pk__row" data-off={disabled ? '' : undefined}>{inside}<input type="checkbox" checked={on} disabled={disabled} onChange={onPick} /></label>}
+    </li>
+  )
+}
+export const contactSub = (c: Contact) => (c.username ? `@${c.username}` : c.phone ?? '')
 
 /** To which chats a message goes on, up to five at once, as WhatsApp allows. */
-export function ForwardDialog({ chats, onForward, onClose }: { chats: ChatLite[]; onForward: (to: string[]) => void; onClose: () => void }) {
+export function ForwardDialog({ account, chats, onForward, onClose }: { account: string; chats: Chat[]; onForward: (to: string[]) => void; onClose: () => void }) {
   const [q, setQ] = useState('')
   const [to, setTo] = useState<string[]>([])
-  const shown = useMemo(() => chats.filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase())).slice(0, 80), [chats, q])
+  const shown = useMemo(() => chats.filter((c) => !q.trim() || nameOf(c).toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())), [chats, q])
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="Forward to" actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!to.length} onClick={() => { onForward(to); onClose() }}>{to.length > 1 ? `Forward to ${to.length} chats` : 'Forward'}</Button></>}>
-      <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus type="search" placeholder="Search chats" value={q} onChange={(e) => setQ(e.target.value)} /></label>
-      <ul className="d-list pk__list">
-        {shown.map((c) => {
-          const on = to.includes(c.id)
-          return (
-            <li key={c.id}>
-              <label className="d-row d-row--compact pk__row">
-                <input type="checkbox" checked={on} disabled={!on && to.length >= 5} onChange={() => setTo((t) => (on ? t.filter((x) => x !== c.id) : [...t, c.id]))} />
-                <span className="d-row__text"><span className="d-row__title">{c.name}</span><span className="d-row__sub">{c.kind === 'group' ? 'Group' : c.kind === 'channel' ? 'Channel' : 'Chat'}</span></span>
-              </label>
-            </li>
-          )
-        })}
-        {!shown.length && <li className="app-empty">No chat matches.</li>}
-      </ul>
+      <div className="pk">
+        <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus type="search" placeholder="Search chats" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+        <ul className="d-list pk__list scr__scroll">
+          <Some of={shown} first={40}>{(c) => {
+            const on = to.includes(c.id)
+            return <PickRow key={c.id} face={<ChatFace account={account} chat={c} />} name={nameOf(c)} sub={c.place || (c.kind === 'group' ? 'Group' : c.kind === 'channel' ? 'Channel' : 'Chat')} on={on} disabled={!on && to.length >= 5} onPick={() => setTo((t) => (on ? t.filter((x) => x !== c.id) : [...t, c.id]))} />
+          }}</Some>
+          {!shown.length && <li className="app-empty">No chat is called that.</li>}
+        </ul>
+        {to.length >= 5 && <p className="pk__note">Five chats at once at most.</p>}
+      </div>
     </Dialog>
   )
 }
@@ -43,6 +68,7 @@ export function PollDialog({ onSend, onClose }: { onSend: (poll: { question: str
   const filled = options.map((o) => o.trim()).filter(Boolean)
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="Make a poll" actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!question.trim() || filled.length < 2} onClick={() => { onSend({ question: question.trim(), options: filled, multiple }); onClose() }}>Send</Button></>}>
+      <div className="pk">
       <label className="d-field"><span className="d-field__label">Question</span><input className="d-input" autoFocus value={question} maxLength={255} onChange={(e) => setQuestion(e.target.value)} placeholder="Ask something" /></label>
       <div className="app-stack" style={{ gap: 'var(--d-space-8)' }}>
         <span className="d-field__label">Answers</span>
@@ -55,18 +81,16 @@ export function PollDialog({ onSend, onClose }: { onSend: (poll: { question: str
         {options.length < 12 && <div><Button size="sm" variant="ghost" onClick={() => setOptions((all) => [...all, ''])}><Icon icon={Plus} size="sm" />Add an answer</Button></div>}
       </div>
       <label className="app-row" style={{ gap: 'var(--d-space-8)' }}><Switch label="Let people pick several answers" checked={multiple} onChange={setMultiple} />Let people pick several answers</label>
+      </div>
     </Dialog>
   )
 }
 
-interface Contact { id: string; name: string; phone?: string | null; username?: string | null }
-
 /** A chat to start: someone in the person's contacts, or anyone by their number (or, on Telegram, username). */
-export function NewChatDialog({ account, service, onStarted, onClose }: { account: string; service: string; onStarted: (chat: string) => void; onClose: () => void }) {
+export function NewChatDialog({ account, service, known, onStarted, onClose }: { account: string; service: string; /** There is a chat of this name already: it is opened. */ known: (chat: string) => boolean; onStarted: (chat: string) => void; onClose: () => void }) {
   const [q, setQ] = useState('')
-  const [contacts, setContacts] = useState<Contact[] | null>(null)
+  const shown = useContacts(account, q)
   const [busy, setBusy] = useState(false)
-  useEffect(() => { void coreGet<Contact[]>(`/linked/${encodeURIComponent(account)}/contacts`).then(setContacts, () => setContacts([])) }, [account])
   const start = async (what: string) => {
     setBusy(true)
     try {
@@ -76,25 +100,22 @@ export function NewChatDialog({ account, service, onStarted, onClose }: { accoun
     } catch (e) { toast((e as Error).message, undefined, 'task-failed') }
     setBusy(false)
   }
-  const shown = (contacts ?? []).filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase()) || c.phone?.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '§') || c.username?.toLowerCase().includes(q.toLowerCase().replace(/^@/, ''))).slice(0, 60)
   const asNumber = /^\+?[\d\s()-]{7,}$/.test(q.trim())
   const asName = service === 'telegram' && /^@?[a-zA-Z][\w]{3,}$/.test(q.trim())
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="New chat" actions={<Button onClick={onClose}>Close</Button>}>
-      <form className="app-row" onSubmit={(e) => { e.preventDefault(); if (asNumber || asName) void start(q.trim()) }}>
-        <input className="d-input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={service === 'telegram' ? 'A name, @username or +number' : 'A name or +number, with its country code'} aria-label="Who" />
-        <Button variant="primary" type="submit" disabled={busy || !(asNumber || asName)}>{busy ? 'Looking…' : 'Start'}</Button>
-      </form>
-      <ul className="d-list pk__list">
-        {contacts === null && <li className="app-empty"><Glyph name="task-running" busy /> Reading your contacts…</li>}
-        {shown.map((c) => (
-          <li key={c.id}>
-            <button type="button" className="d-row d-row--compact" onClick={() => onStarted(c.id)}>
-              <span className="d-row__text"><span className="d-row__title">{c.name}</span><span className="d-row__sub">{c.username ? `@${c.username}` : c.phone ?? ''}</span></span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      <div className="pk">
+        <form className="pk__who" onSubmit={(e) => { e.preventDefault(); if (asNumber || asName) void start(q.trim()) }}>
+          <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={service === 'telegram' ? 'A name, @username or +number' : 'A name, or a +number'} aria-label="Who" /></label>
+          <Button variant="primary" type="submit" disabled={busy || !(asNumber || asName)}>{busy ? 'Looking…' : 'Start'}</Button>
+        </form>
+        <ul className="d-list pk__list scr__scroll">
+          {shown === null && <li className="app-empty"><Glyph name="task-running" busy /> Reading your contacts…</li>}
+          <Some of={shown ?? []} first={40}>{(c) => <PickRow key={c.id} face={<Picture account={account} who={c.id} name={c.name} />} name={c.name} sub={contactSub(c)} disabled={busy}
+            onPick={() => { const by = c.phone ?? c.username; if (known(c.id) || !by) { onStarted(c.id); onClose() } else void start(by) }} />}</Some>
+          {shown?.length === 0 && <li className="app-empty">{asNumber || asName ? 'Not among your contacts. Press Start to write to them.' : q ? 'No contact is called that.' : 'No contacts yet. Write a number to start a chat.'}</li>}
+        </ul>
+      </div>
     </Dialog>
   )
 }
@@ -106,6 +127,9 @@ export function ScheduleDialog({ service, text, onSchedule, onClose }: { service
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const at = new Date(when).getTime()
+  // Times people pick most, those that are still to come.
+  const on = (days: number, hour: number) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(hour, 0, 0, 0); return d.getTime() }
+  const soon = [{ label: 'In an hour', at: Date.now() + 3_600_000 }, { label: 'This evening', at: on(0, 19) }, { label: 'Tomorrow morning', at: on(1, 9) }].filter((x) => x.at > Date.now() + 60_000)
   const go = async () => {
     setBusy(true)
     setProblem(null)
@@ -116,9 +140,14 @@ export function ScheduleDialog({ service, text, onSchedule, onClose }: { service
     <Dialog open onOpenChange={(o) => !o && onClose()} title="Send it later"
       text={service === 'telegram' ? 'Telegram keeps it and sends it at that time, even with Demido closed.' : 'WhatsApp cannot schedule a message: Demido sends it at that time, if it is running then.'}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !(at > Date.now() + 30_000)} onClick={() => void go()}>{busy ? 'Scheduling…' : 'Schedule'}</Button></>}>
-      <label className="d-field"><span className="d-field__label">When</span><input className="d-input" type="datetime-local" value={when} min={local(Date.now())} onChange={(e) => setWhen(e.target.value)} /></label>
-      <p className="d-text-secondary pk__preview">{text || 'The file waiting, with no words.'}</p>
-      {problem && <Signal level="caution">{problem}</Signal>}
+      <div className="pk">
+        <div className="pk__soon">{soon.map((x) => <Button key={x.label} size="sm" onClick={() => setWhen(local(x.at))}>{x.label}</Button>)}</div>
+        <label className="d-field"><span className="d-field__label">When</span><input className="d-input" type="datetime-local" value={when} min={local(Date.now())} onChange={(e) => setWhen(e.target.value)} />
+          {/* The box writes the date the way the browser does; this says it the way the rest of Demido does. */}
+          <span className="pk__note">{!Number.isFinite(at) ? 'Pick a day and a time.' : at > Date.now() + 30_000 ? `${moment(at)}.` : 'That time has gone by.'}</span></label>
+        <p className="d-text-secondary pk__preview" dir="auto">{text || 'The file waiting, with no words.'}</p>
+        {problem && <Signal level="caution">{problem}</Signal>}
+      </div>
     </Dialog>
   )
 }

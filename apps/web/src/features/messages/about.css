@@ -1,0 +1,34 @@
+/* More about the open chat, in the column beside it. */
+@layer demido.app {
+  .about { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .about > :not(.d-fold) { margin-inline: var(--d-space-4) var(--d-space-8); }
+  .about__who { display: grid; justify-items: center; gap: var(--d-space-2); padding-block: var(--d-space-8) var(--d-space-12); text-align: center; }
+  .about__who > .d-face { margin-block-end: var(--d-space-8); }
+  .about__name { display: -webkit-box; max-width: 100%; padding-inline: var(--d-space-4); overflow: hidden; overflow-wrap: anywhere; font-size: var(--d-type-title-3-size); font-weight: var(--d-type-title-3-weight); letter-spacing: var(--d-type-title-3-tracking); line-height: var(--d-type-title-3-leading); -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+  .about__name > .d-icon { display: inline-grid; margin-inline-start: var(--d-space-4); color: var(--d-color-success-base); vertical-align: -0.1em; }
+  .about__what { max-width: 100%; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); overflow-wrap: anywhere; }
+  .about__do { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--d-space-6); padding-block-end: var(--d-space-12); }
+  .about__quick { display: grid; justify-items: center; gap: var(--d-space-4); min-width: 0; padding: var(--d-space-8) var(--d-space-4); border: 0; border-radius: var(--d-radius-md); background: var(--d-color-fill-control); color: var(--d-color-text-primary); font: inherit; font-size: var(--d-type-caption-size); cursor: pointer; transition: background-color var(--d-duration-fast) var(--d-ease-standard), transform var(--d-duration-instant) var(--d-ease-out); }
+  .about__quick:active { transform: scale(0.97); }
+  .about__quick[data-on] { background: var(--d-color-fill-pressed); }
+  .about__text { margin-block: 0 var(--d-space-12); color: var(--d-color-text-secondary); overflow-wrap: anywhere; white-space: pre-wrap; }
+  .about > .d-factlist { margin-block-end: var(--d-space-8); }
+  .about__copy { max-width: 100%; padding: 0; overflow: hidden; border: 0; background: none; color: inherit; font: inherit; text-overflow: ellipsis; cursor: copy; }
+  .about .d-fold { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .about .d-fold__in:has(> .d-items) { padding-inline: 0; }
+  .about__none { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .about__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--d-space-2); overflow: hidden; border-radius: var(--d-radius-md); }
+  .about__grid > button { display: grid; place-items: center; color: var(--d-color-text-tertiary); position: relative; aspect-ratio: 1; padding: 0; overflow: hidden; border: 0; background: var(--d-color-fill-control); cursor: zoom-in; }
+  .about__grid > button:focus-visible { outline-offset: -2px; }
+  .about__grid img { width: 100%; height: 100%; object-fit: cover; }
+  .about__plays { position: absolute; inset: auto auto var(--d-space-4) var(--d-space-4); display: grid; color: white; filter: drop-shadow(0 1px 2px oklch(0 0 0 / 0.7)); }
+  .about__docs { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-4); }
+  .about__danger { display: grid; justify-items: start; gap: var(--d-space-2); margin-block-start: var(--d-space-8); padding-block-start: var(--d-space-8); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .about__danger > .d-button { --_fg: var(--d-color-danger-base) !important; max-width: 100%; }
+  .about__danger > .d-button { margin-inline-start: calc(-1 * var(--d-space-8)); }
+  .about__cut { min-width: 0; overflow: hidden; line-height: 1.4; text-overflow: ellipsis; }
+  @media (hover: hover) and (pointer: fine) {
+    .about__quick:hover { background: var(--d-color-fill-pressed); }
+    .about__copy:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+  }
+}

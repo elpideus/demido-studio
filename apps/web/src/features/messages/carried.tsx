@@ -3,11 +3,12 @@
    video stickers playing by themselves while they are seen; Telegram's animated stickers (Lottie); round videos;
    voice messages with their waveform; documents; places; contacts; polls to vote in; a link's preview. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Copy, Download, FileText, ImageIcon, MapPin, Pause, Play, UserRound, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Copy, Download, FileText, ImageIcon, MapPin, Pause, Play, UserRound, X } from 'lucide-react'
 import { toast } from '@/data/toasts'
 import { Button, Icon } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { useKeysHere } from '@/ui/keys'
+import './carried.css'
 
 export interface Media {
   kind: string; mime?: string | null; size?: number | null; seconds?: number | null; width?: number | null; height?: number | null; name?: string | null; pages?: number | null
@@ -112,7 +113,7 @@ function StickerPicture({ src, emoji, className, label }: { src: string; emoji?:
 }
 
 /* ───────── a voice message: its waveform, played, moved through, faster ───────── */
-export function Voice({ src, seconds, waveform, mine }: { src: string; seconds?: number | null; waveform?: string | null; mine: boolean }) {
+export function Voice({ src, seconds, waveform, mine, song }: { src: string; seconds?: number | null; waveform?: string | null; mine: boolean; /** Nobody measured its waves: a plain line. */ song?: boolean }) {
   const audio = useRef<HTMLAudioElement>(null)
   const [playing, setPlaying] = useState(false)
   const [at, setAt] = useState(0)
@@ -132,17 +133,20 @@ export function Voice({ src, seconds, waveform, mine }: { src: string; seconds?:
     else a.pause()
   }
   const done = total ? at / total : 0
+  const step = (by: number) => { const a = audio.current; if (a && total) { a.currentTime = Math.max(0, Math.min(total, a.currentTime + by)); setAt(a.currentTime) } }
   return (
     <div className="wa__voice" data-mine={mine ? '' : undefined}>
       <audio ref={audio} src={src} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => { setPlaying(false); setAt(0) }}
         onTimeUpdate={(e) => setAt(e.currentTarget.currentTime)} onLoadedMetadata={(e) => { if (Number.isFinite(e.currentTarget.duration)) setTotal(e.currentTarget.duration) }} />
       <Button size="sm" variant="ghost" iconOnly aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}><Icon icon={playing ? Pause : Play} /></Button>
-      <button type="button" className="wa__wave" aria-label="Move through the voice message" onClick={(e) => {
+      <button type="button" className="wa__wave" aria-label={song ? 'Move through the song' : 'Move through the voice message'} title="Left and right arrows: 5 seconds" onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); step(e.key === 'ArrowLeft' ? -5 : 5) } }} onClick={(e) => {
         const a = audio.current
         const r = e.currentTarget.getBoundingClientRect()
+        // Pressed with a key, it has no place to go to.
+        if (!e.detail) { toggle(); return }
         if (a && total) { a.currentTime = ((e.clientX - r.left) / r.width) * total; if (a.paused) void a.play().catch(() => {}) }
       }}>
-        {bars.map((b, i) => <span key={i} style={{ height: `${Math.min(100, b)}%` }} data-played={i / bars.length < done ? '' : undefined} />)}
+        {song ? <i className="wa__line"><i style={{ scale: `${done} 1` }} /></i> : bars.map((b, i) => <span key={i} style={{ height: `${Math.min(100, b)}%` }} data-played={i / bars.length < done ? '' : undefined} />)}
       </button>
       <span className="d-type-caption d-text-tertiary wa__voice-time">{length(playing || at ? at : total)}</span>
       <button type="button" className="d-chip wa__rate" onClick={() => { const r = rate === 1 ? 1.5 : rate === 1.5 ? 2 : 1; setRate(r); if (audio.current) audio.current.playbackRate = r }}>{rate}×</button>
@@ -155,7 +159,7 @@ function Photo({ src, shown, tiny, ratio, onOpen }: { src: string; shown?: strin
   const [use, setUse] = useState(shown ?? src)
   const [failed, setFailed] = useState(false)
   useEffect(() => { setUse(shown ?? src); setFailed(false) }, [shown, src])
-  if (failed) return <a className="wa__doc" href={`${src}?download=true`}><span className="wa__doc-icon"><Icon icon={ImageIcon} /></span><span className="wa__doc-text"><strong>Photo</strong><span className="d-type-caption d-text-tertiary">Could not be fetched: try saving it, or open it on your phone</span></span></a>
+  if (failed) return <a className="wa__doc" data-why="" href={`${src}?download=true`}><span className="wa__doc-icon"><Icon icon={ImageIcon} /></span><span className="wa__doc-text"><strong>Photo</strong><span className="d-type-caption">Not fetched. Press to save it, or open it on your phone.</span></span></a>
   return (
     <button type="button" className="wa__photo" style={{ aspectRatio: ratio, backgroundImage: tiny ? `url(${tiny})` : undefined }} onClick={onOpen}>
       <img src={use} alt="A photo" loading="lazy" onError={() => (use !== src ? setUse(src) : setFailed(true))} />
@@ -227,7 +231,7 @@ export function Poll({ media, mine, onVote }: { media: Media; mine: boolean; onV
                 <span className="wa__poll-mark">{a.chosen || on ? <Icon icon={Check} size="sm" /> : null}</span>
                 <span className="wa__poll-text">{a.text}{media.quiz && results && a.correct && ' ✓'}</span>
                 {results && <span className="wa__poll-share">{share}%</span>}
-                {results && <span className="wa__poll-bar" style={{ width: `${share}%` }} />}
+                {results && <span className="wa__poll-bar"><i style={{ scale: `${share / 100} 1` }} /></span>}
               </button>
             </li>
           )
@@ -249,7 +253,7 @@ export function LinkCard({ link, picture }: { link: Link; picture?: string }) {
   let host = ''
   try { host = new URL(link.url).hostname.replace(/^www\./, '') } catch { /* not a web link */ }
   return (
-    <a className="wa__linkcard" data-large={link.large && img ? '' : undefined} href={link.url} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}>
+    <a className="wa__linkcard" data-picture={img ? '' : undefined} data-large={link.large && img ? '' : undefined} href={link.url} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}>
       {img && <img src={img} alt="" loading="lazy" onError={() => setFailed(true)} />}
       <span className="wa__linkcard-text">
         <span className="wa__linkcard-site">{link.site || host}</span>
@@ -260,18 +264,45 @@ export function LinkCard({ link, picture }: { link: Link; picture?: string }) {
   )
 }
 
-/** A photo or a video, the whole window. */
-export function Lightbox({ src, kind, onClose }: { src: string; kind: 'image' | 'video'; onClose: () => void }) {
+/** One thing to look at over the whole window: whose it is and when, and the words under it. */
+export interface Seen { src: string; kind: 'image' | 'video'; who?: string; when?: string; words?: string }
+
+/** A photo or a video, the whole window; the others of the chat before and after it, with the arrows. */
+export function Lightbox({ src, kind, all = [], onGo, onClose }: { src: string; kind: 'image' | 'video'; all?: Seen[]; onGo?: (to: Seen) => void; onClose: () => void }) {
   const whole = useRef<HTMLDivElement>(null)
-  useKeysHere(whole, true, (e) => { if (e.key === 'Escape') { e.preventDefault(); onClose() } })
+  const at = all.findIndex((s) => s.src === src)
+  const before = at > 0 ? all[at - 1] : undefined, after = at >= 0 ? all[at + 1] : undefined
+  const about = all[at]
+  // Keys come here, and go back to where they were when it closes.
+  useEffect(() => {
+    const was = whole.current?.ownerDocument.activeElement as HTMLElement | null
+    whole.current?.focus()
+    return () => was?.focus?.({ preventScroll: true })
+  }, [])
+  useKeysHere(whole, true, (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); onClose() }
+    if (e.key === 'Tab') {
+      // The keyboard stays with what is over everything.
+      const its = [...whole.current!.querySelectorAll<HTMLElement>('a[href], button, video')], now = its.indexOf(whole.current!.ownerDocument.activeElement as HTMLElement)
+      if (e.shiftKey ? now <= 0 : now === its.length - 1) { e.preventDefault(); its.at(e.shiftKey ? -1 : 0)?.focus() }
+    }
+    const to = e.key === 'ArrowLeft' ? before : e.key === 'ArrowRight' ? after : undefined
+    // In a video that has the keys, the arrows move through the video.
+    if (to && !(e.target instanceof HTMLVideoElement)) { e.preventDefault(); onGo?.(to) }
+  })
   return (
-    <div className="wa__lightbox" ref={whole} role="dialog" aria-label={kind === 'image' ? 'Photo' : 'Video'} onClick={onClose}>
+    <div className="wa__lightbox" ref={whole} role="dialog" aria-modal="true" aria-label={kind === 'image' ? 'Photo' : 'Video'} tabIndex={-1} onClick={onClose}>
       <div className="wa__lightbox-bar" onClick={(e) => e.stopPropagation()}>
+        {about && <span className="wa__lightbox-about"><strong dir="auto">{about.who}</strong><span>{about.when}</span></span>}
+        {all.length > 1 && at >= 0 && <span className="wa__lightbox-n">{at + 1} of {all.length}</span>}
         {/* One that is still on its way is the person's own file, which they have. */}
         {!src.startsWith('blob:') && <a className="d-button d-button--ghost" href={`${src}${src.includes('?') ? '&' : '?'}download=true`} download><Icon icon={Download} />Save</a>}
         <Button variant="ghost" iconOnly aria-label="Close" onClick={onClose}><Icon icon={X} /></Button>
       </div>
-      {kind === 'image' ? <img src={src} alt="" onClick={(e) => e.stopPropagation()} /> : <video src={src} controls autoPlay preload="auto" onClick={(e) => e.stopPropagation()} />}
+      {before && <span className="wa__lightbox-go" data-to="before" onClick={(e) => e.stopPropagation()}><Button variant="ghost" iconOnly aria-label="The one before" onClick={() => onGo?.(before)}><Icon icon={ChevronLeft} /></Button></span>}
+      {after && <span className="wa__lightbox-go" data-to="after" onClick={(e) => e.stopPropagation()}><Button variant="ghost" iconOnly aria-label="The next one" onClick={() => onGo?.(after)}><Icon icon={ChevronRight} /></Button></span>}
+      {kind === 'image' ? <img key={src} src={src} alt={about?.words || 'A photo'} onClick={(e) => e.stopPropagation()} /> : <video key={src} src={src} controls autoPlay preload="auto" onClick={(e) => e.stopPropagation()} />}
+      {about?.words && <p className="wa__lightbox-words" dir="auto" onClick={(e) => e.stopPropagation()}>{about.words}</p>}
     </div>
   )
 }
@@ -302,9 +333,9 @@ export function Carried({ line, account, service, local, onOpen, onVote }: { lin
       return <Voice src={src} seconds={m.seconds} waveform={m.waveform} mine={line.mine} />
     case 'audio':
       return (
-        <div className="wa__song">
+        <div className="wa__song" data-picture={shown || tiny ? '' : undefined}>
           {(shown || tiny) && <img src={shown ?? tiny} alt="" />}
-          <span className="wa__song-text"><strong>{m.name ?? 'Audio'}</strong>{m.performer && <span className="d-type-caption d-text-tertiary">{m.performer}</span>}<audio className="wa__audio" src={src} controls preload="none" /></span>
+          <span className="wa__song-text"><strong>{m.name ?? 'Audio'}</strong>{m.performer && <span className="d-type-caption d-text-tertiary">{m.performer}</span>}<Voice src={src} seconds={m.seconds} mine={line.mine} song /></span>
         </div>
       )
     case 'document':

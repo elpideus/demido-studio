@@ -1,0 +1,113 @@
+@layer demido.app {
+  /* Under a call, which is at the top too. */
+  body:has(.call) .d-toasts {
+    inset-block-start: calc(var(--d-space-12) + 4.5rem);
+  }
+  /* A call (G42): over every screen, at the top, until it ends. */
+  .call {
+    position: fixed;
+    inset-block-start: var(--d-space-12);
+    inset-inline-start: 50%;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-12);
+    min-width: min(22rem, calc(100vw - 2rem));
+    max-width: min(34rem, calc(100vw - 2rem));
+    padding: var(--d-space-10) var(--d-space-12);
+    border: var(--d-stroke-hairline) solid var(--d-color-border-default);
+    border-radius: var(--d-radius-lg);
+    background: var(--d-color-bg-raised);
+    box-shadow: var(--d-shadow-3);
+    transform: translateX(-50%);
+  }
+  .call[data-state="ringing"] {
+    border-color: var(--d-color-success-base);
+  }
+  .call__who {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+  .call__who strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .call__who span {
+    color: var(--d-color-text-secondary);
+    font-size: var(--d-type-caption-size);
+    font-variant-numeric: tabular-nums;
+  }
+  .call__acts {
+    display: flex;
+    flex: none;
+    gap: var(--d-space-6);
+  }
+  .call__asks {
+    color: var(--d-color-text-primary);
+    font-size: var(--d-type-caption-size);
+  }
+  /* A Telegram call's key as its four emojis (G49), for the two people to compare. */
+  .call__emojis {
+    font-size: var(--d-type-body-size);
+    letter-spacing: 0.15em;
+    cursor: default;
+  }
+  /* A video call's pictures (G46): theirs filling the panel, the person's own small in a corner, mirrored. */
+  .call-video {
+    position: fixed;
+    inset-block-end: var(--d-space-16);
+    inset-inline-end: var(--d-space-16);
+    z-index: 59;
+    display: grid;
+    place-items: center;
+    width: min(24rem, calc(100vw - 2rem));
+    aspect-ratio: 3 / 4;
+    max-height: calc(100dvh - 8rem);
+    overflow: hidden;
+    border: var(--d-stroke-hairline) solid var(--d-color-border-default);
+    border-radius: var(--d-radius-lg);
+    background: #000;
+    box-shadow: var(--d-shadow-3);
+  }
+  .call-video[data-large] {
+    inset-block: 5.5rem var(--d-space-16);
+    inset-inline: var(--d-space-16);
+    width: auto;
+    aspect-ratio: auto;
+    max-height: none;
+  }
+  .call-video__theirs {
+    grid-area: 1 / 1;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .call-video__waiting {
+    grid-area: 1 / 1;
+    margin: 0;
+    padding: var(--d-space-16);
+    color: rgb(255 255 255 / 0.72);
+    font-size: var(--d-type-caption-size);
+    text-align: center;
+  }
+  .call-video__mine {
+    position: absolute;
+    inset-block-end: var(--d-space-10);
+    inset-inline-end: var(--d-space-10);
+    width: 30%;
+    max-width: 9rem;
+    border-radius: var(--d-radius-md);
+    background: #111;
+    box-shadow: 0 2px 12px rgb(0 0 0 / 0.4);
+    transform: scaleX(-1);
+  }
+  .call-video__size {
+    position: absolute;
+    inset-block-start: var(--d-space-6);
+    inset-inline-end: var(--d-space-6);
+    color: #fff;
+    background: rgb(0 0 0 / 0.35);
+  }
+}

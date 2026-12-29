@@ -1,37 +1,33 @@
 /* Groups, as the services' own apps make and keep them (DECISIONS G31): a new group with its name and its first
    members; and, in a group's details, its name and description changed, members added, removed or made admins,
    its invite link, and leaving it. What the service refuses (only admins may do most of it) is said. */
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Copy, Link2, LogOut, Pencil, RefreshCw, Search, UserPlus } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon } from '@/ui'
 import { copyText } from '@/ui/clipboard'
+import { Some } from '@/ui/list'
+import { contactSub, PickRow, useContacts } from './pickers'
+import { Picture } from './picture'
+import './dialogs.css'
 
-interface Contact { id: string; name: string; phone?: string | null; username?: string | null }
 const base = (id: string) => `/linked/${encodeURIComponent(id)}`
 
 /** People to pick, from the person's contacts. */
-function People({ account, picked, onPick, except = [] }: { account: string; picked: string[]; onPick: (ids: string[]) => void; except?: string[] }) {
-  const [contacts, setContacts] = useState<Contact[] | null>(null)
+function People({ account, picked, onPick, except, first = false }: { account: string; picked: string[]; onPick: (ids: string[]) => void; except?: string[]; /** The keyboard begins here. */ first?: boolean }) {
   const [q, setQ] = useState('')
-  useEffect(() => { void coreGet<Contact[]>(`${base(account)}/contacts`).then(setContacts, () => setContacts([])) }, [account])
-  const shown = useMemo(() => (contacts ?? []).filter((c) => !except.includes(c.id) && (!q || c.name.toLowerCase().includes(q.toLowerCase()))).slice(0, 100), [contacts, q])
+  const shown = useContacts(account, q, except)
   return (
     <>
-      <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus type="search" placeholder="Search your contacts" value={q} onChange={(e) => setQ(e.target.value)} /></label>
-      <ul className="d-list pk__list">
-        {contacts === null && <li className="app-empty"><Glyph name="task-running" busy /> Reading your contacts…</li>}
-        {shown.map((c) => {
+      <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus={first} type="search" placeholder="Search your contacts" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+      <ul className="d-list pk__list scr__scroll">
+        {shown === null && <li className="app-empty"><Glyph name="task-running" busy /> Reading your contacts…</li>}
+        <Some of={shown ?? []} first={40}>{(c) => {
           const on = picked.includes(c.id)
-          return (
-            <li key={c.id}><label className="d-row d-row--compact pk__row">
-              <input type="checkbox" checked={on} onChange={() => onPick(on ? picked.filter((x) => x !== c.id) : [...picked, c.id])} />
-              <span className="d-row__text"><span className="d-row__title">{c.name}</span><span className="d-row__sub">{c.username ? `@${c.username}` : c.phone ?? ''}</span></span>
-            </label></li>
-          )
-        })}
-        {contacts && !shown.length && <li className="app-empty">No contact matches.</li>}
+          return <PickRow key={c.id} face={<Picture account={account} who={c.id} name={c.name} />} name={c.name} sub={contactSub(c)} on={on} onPick={() => onPick(on ? picked.filter((x) => x !== c.id) : [...picked, c.id])} />
+        }}</Some>
+        {shown?.length === 0 && <li className="app-empty">{q ? 'No contact is called that.' : 'No contacts to add.'}</li>}
       </ul>
     </>
   )
@@ -53,8 +49,10 @@ export function NewGroupDialog({ account, onMade, onClose }: { account: string; 
   }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="New group" actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !name.trim() || !members.length} onClick={() => void make()}>{busy ? 'Making it…' : members.length ? `Make it with ${members.length}` : 'Make it'}</Button></>}>
-      <label className="d-field"><span className="d-field__label">Its name</span><input className="d-input" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="Heron Watch" /></label>
-      <People account={account} picked={members} onPick={setMembers} />
+      <div className="pk">
+        <label className="d-field"><span className="d-field__label">Its name</span><input className="d-input" autoFocus value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="Weekend walks" /></label>
+        <People account={account} picked={members} onPick={setMembers} />
+      </div>
     </Dialog>
   )
 }
@@ -107,7 +105,7 @@ export function GroupManage({ account, chat, name, about, members, onChanged, on
       <div><Button size="sm" variant="ghost" className="grp__leave" onClick={() => setLeaving(true)}><Icon icon={LogOut} size="sm" />Leave the group</Button></div>
       {adding && (
         <Dialog open onOpenChange={(o) => !o && setAdding(false)} title={`Add to ${name}`} actions={<><Button onClick={() => setAdding(false)}>Cancel</Button><Button variant="primary" disabled={busy || !added.length} onClick={() => void change({ add: added }, added.length === 1 ? 'Added.' : `${added.length} added.`).then((ok) => ok && setAdding(false))}>Add</Button></>}>
-          <People account={account} picked={added} onPick={setAdded} except={members.map((m) => m.id)} />
+          <div className="pk"><People first account={account} picked={added} onPick={setAdded} except={members.map((m) => m.id)} /></div>
         </Dialog>
       )}
       {leaving && <Dialog open onOpenChange={(o) => !o && setLeaving(false)} title={`Leave ${name}?`} text="You no longer get its messages; the others are told you left."

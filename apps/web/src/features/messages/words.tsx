@@ -1,12 +1,16 @@
 /* What others write, with its formatting, as the services' own apps show it (DECISIONS G30): WhatsApp's marks in
    the words themselves (*bold*, _italic_, ~struck~, `code`, ```blocks```, > quotes, lists), Telegram's beside
-   the words (bold, italic, underlined, struck, code, spoilers, links behind words, mentions, quotes). Links open
+   the words (bold, italic, underlined, struck, code, spoilers, links behind words, mentions, quotes), Discord's own
+   marks and its codes for people, channels and times. Links open
    in the person's own browser; a mention shows the name Demido knows. It stays data: nothing in it is run.
    Telegram's custom emoji (G51) are drawn in place of the emoji their words hold, large when a message is nothing
    else, and in the words' colour where Telegram says so; until one comes, and if it cannot, its emoji shows. */
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, Fragment, useContext, useEffect, useState, type ReactNode } from 'react'
 import { coreGet } from '@/data/core'
+import { longTime } from '@/ui/format'
 import { Sticker, stickerUrl } from './carried'
+import { moment } from './when'
+import './words.css'
 
 /** The account whose words are shown: Telegram's custom emoji are fetched through it. */
 export const WordsAccount = createContext<string | null>(null)
@@ -203,10 +207,86 @@ function TelegramWords({ text, entities, name }: { text: string; entities: Entit
   return <>{out}</>
 }
 
+/* ───────── Discord: its own marks, and people, channels and times as codes ───────── */
+
+const D_BLOCK = /```(?:[\w+#.-]*\n)?([\s\S]*?)```/
+// In the order they are tried at one place: what is code is never looked into, and two marks before one.
+const D_RE = new RegExp([
+  /(https?:\/\/[^\s<>"')\]]+)/, /\\([*_~`|\\<>#-])/, /`([^`\n]+)`/, /\*\*([\s\S]+?)\*\*(?!\*)/, /__([\s\S]+?)__(?!_)/, /~~([\s\S]+?)~~/, /\|\|([\s\S]+?)\|\|/,
+  /\*(?![\s*])([^*\n]+?)\*/, /(?<!\w)_(?![\s_])([^_\n]+?)_(?!\w)/, /<@!?(\d+)>/, /<@&(\d+)>/, /<#(\d+)>/, /<a?:(\w+):\d+>/, /<t:(\d+)(?::\w)?>/, /<(https?:\/\/[^>\s]+)>/, /\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/, /(?<!\w)@(everyone|here)\b/,
+].map((r) => r.source).join('|'))
+
+function discordMarked(text: string, key: string, name?: (id: string) => string | null): ReactNode[] {
+  const m = D_RE.exec(text)
+  if (!m) return linked(text, key)
+  const [web, escaped, code, bold, under, strike, spoiler, star, line, person, role, channel, emoji, time, bareLink, label, url, all] = m.slice(1)
+  const k = `${key}m`
+  const inside = (t: string) => discordMarked(t, `${key}i`, name)
+  const called = (id: string, other: string) => { const n = name?.(id); return n && n !== id ? n : other }
+  const it: ReactNode = web ? <Fragment key={k}>{linked(web, k)}</Fragment>
+    : escaped ? escaped
+    : code ? <code key={k} className="wa__code">{code}</code>
+    : bold ? <strong key={k}>{inside(bold)}</strong>
+    : under ? <u key={k}>{inside(under)}</u>
+    : strike ? <s key={k}>{inside(strike)}</s>
+    : spoiler ? <Spoiler key={k}>{inside(spoiler)}</Spoiler>
+    : star ?? line ? <em key={k}>{inside((star ?? line)!)}</em>
+    : person ? <span key={k} className="wa__mention">@{called(person, 'someone')}</span>
+    : role ? <span key={k} className="wa__mention">@a role</span>
+    : channel ? <span key={k} className="wa__mention">#{called(channel, 'a channel').replace(/^#/, '')}</span>
+    // Its picture is Discord's to give: the window asks nothing of Discord by itself.
+    : emoji ? <span key={k} title={`:${emoji}:`}>:{emoji}:</span>
+    : time ? <span key={k} title={longTime(Number(time) * 1000)}>{moment(Number(time) * 1000)}</span>
+    : bareLink ? <a key={k} href={bareLink} target="_blank" rel="noreferrer noopener">{bareLink}</a>
+    : label ? <a key={k} href={url} target="_blank" rel="noreferrer noopener" title={url}>{label}</a>
+    : <span key={k} className="wa__mention">@{all}</span>
+  return [...linked(text.slice(0, m.index), `${key}a`), it, ...discordMarked(text.slice(m.index + m[0].length), `${key}b`, name)]
+}
+
+function DiscordWords({ text, name }: { text: string; name?: (id: string) => string | null }) {
+  const out: ReactNode[] = []
+  let rest = text
+  for (let b = 0; rest; b++) {
+    const block = D_BLOCK.exec(rest)
+    const before = block ? rest.slice(0, block.index).replace(/\n$/, '') : rest
+    if (before) {
+      const lines = before.split('\n')
+      lines.forEach((line, i) => {
+        const k = `${b}-${i}`
+        const quote = /^>\s/.exec(line), bullet = /^\s*[-*]\s+/.exec(line), number = /^\s*(\d{1,3})\.\s+/.exec(line), head = /^(#{1,3})\s+/.exec(line), small = /^-#\s+/.exec(line)
+        const said = (from: number) => discordMarked(line.slice(from), k, name)
+        if (quote) out.push(<span key={k} className="wa__quoteline">{said(quote[0].length)}</span>)
+        else if (small) out.push(<small key={k} className="wa__small">{said(small[0].length)}</small>)
+        else if (head) out.push(<strong key={k} className="wa__headline" data-level={head[1]!.length}>{said(head[0].length)}</strong>)
+        else if (bullet) out.push(<span key={k} className="wa__listline"><span aria-hidden>•</span><span>{said(bullet[0].length)}</span></span>)
+        else if (number) out.push(<span key={k} className="wa__listline"><span>{number[1]}.</span><span>{said(number[0].length)}</span></span>)
+        else {
+          out.push(...said(0))
+          if (i < lines.length - 1) out.push(<br key={`${k}br`} />)
+        }
+      })
+    }
+    if (!block) break
+    out.push(<pre key={`p${b}`} className="wa__pre">{block[1]!.replace(/\n$/, '')}</pre>)
+    rest = rest.slice(block.index + block[0].length).replace(/^\n/, '')
+  }
+  return <>{out}</>
+}
+
+/** A message in one line, for a list or a quote: without its service's marks and codes. */
+export function plainWords(text: string, service: string, name?: (id: string) => string | null): string {
+  if (service === 'telegram') return text
+  const said = service === 'discord'
+    ? text.replace(/<@!?(\d+)>/g, (_, id: string) => { const n = name?.(id); return `@${n && n !== id ? n : 'someone'}` }).replace(/<#(\d+)>/g, (_, id: string) => { const n = name?.(id); return n && n !== id ? `#${n.replace(/^#/, '')}` : '#channel' }).replace(/<a?:(\w+):\d+>/g, ':$1:').replace(/(\*\*|__|~~|\|\|)(\S(?:.*?\S)?)\1/g, '$2')
+    : text.replace(/@(\d{6,})/g, (all, digits: string) => { const n = name?.(`${digits}@s.whatsapp.net`); return n && n !== digits ? `@${n}` : all })
+  return said.replace(/([*_~`])(\S(?:.*?\S)?)\1/g, '$2')
+}
+
 /** A message's words, formatted as its service formats them. */
 export function Words({ text, entities, mentions, nameFor, service }: { text: string; entities?: Entity[] | null; mentions?: string[] | null; nameFor?: (id: string) => string | null; service?: string }) {
   if (entities?.length) return <TelegramWords text={text} entities={entities} name={nameFor} />
   const mention = mentions?.length ? (digits: string) => { const id = mentions.find((m) => m.split('@')[0] === digits); return id ? nameFor?.(id) ?? `+${digits}` : null } : undefined
+  if (service === 'discord') return <DiscordWords text={text} name={nameFor} />
   if (service === 'whatsapp' || service === undefined) return <WhatsAppWords text={text} mention={mention} />
   return <>{linked(text, 'w', mention)}</>
 }

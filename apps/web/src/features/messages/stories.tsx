@@ -1,5 +1,5 @@
-/* Stories (Telegram) and status (WhatsApp), as their own apps show them (DECISIONS G31): a row of the people who
-   posted in the last day above the chats, a ring around those not yet seen; opened, each fills the window, one
+/* Stories (Telegram) and status (WhatsApp), as their own apps show them (DECISIONS G31): the people who posted
+   in the last day in place of the chats, a ring around those not yet seen; opened, each fills the window, one
    after the other, five seconds a photo and a video its own length, with a line to answer it. The person's own
    are first: posted as words on a colour (WhatsApp) or a photo or a video with a caption, for the audience the
    person chooses, and taken back; who saw each, and who reacted (G41). Seeing one tells its poster only where the
@@ -11,12 +11,15 @@ import { draftOf, dropDraft, useDraft } from '@/data/drafts'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon, Segmented, Select } from '@/ui'
 import { inField, useKeysHere } from '@/ui/keys'
+import { Group, Row } from '@/ui/list'
 import { facts, keyFor, keyUsed } from './box'
 import { api, type Media } from './carried'
 import { prepare, type Pending } from './files'
 import { fileOf } from './kept-files'
 import { letGo, lost, sendOut, type Unsent } from './outbox'
 import { Words, type Entity } from './words'
+import './dialogs.css'
+import './stories.css'
 
 export interface Story { who: string; who_name: string; id: string; at: number; expires: number; text: string; media: Media | null; extra: { background?: number; font?: number; entities?: Entity[]; views?: number; reactions?: number; viewers?: unknown[]; audience?: { kind: string; people: number } } | null; seen: boolean; mine: boolean; file: boolean }
 export interface Poster { who: string; name: string; mine: boolean; stories: Story[]; unseen: boolean }
@@ -58,25 +61,25 @@ export function posters(stories: Story[]): Poster[] {
   return all.sort((a, b) => Number(b.mine) - Number(a.mine) || Number(b.unseen) - Number(a.unseen) || newest(b) - newest(a))
 }
 
-/** The row above the chats. `posting`: one of the person's own is on its way. */
-export function StoriesRow({ people, posting, picture, onOpen, onNew, service }: { people: Poster[]; posting: boolean; picture: (who: string, name: string) => ReactNode; onOpen: (who: string) => void; onNew: () => void; service: string }) {
+/** Everybody's stories, in place of the chats: the person's own first, then what is new. `posting`: one of the person's own
+    is on its way. */
+export function StoryList({ people, find, posting, picture, onOpen, onNew, service }: { people: Poster[]; /** Only those whose name holds this. */ find: string; posting: boolean; picture: (who: string, name: string) => ReactNode; onOpen: (who: string) => void; onNew: () => void; service: string }) {
+  const telegram = service === 'telegram'
   const mine = people.find((p) => p.mine)
-  const others = people.filter((p) => !p.mine)
+  const named = people.filter((p) => !p.mine && p.name.toLocaleLowerCase().includes(find))
+  const fresh = named.filter((p) => p.unseen), seen = named.filter((p) => !p.unseen)
+  const row = (p: Poster) => {
+    const last = p.stories[p.stories.length - 1]!
+    return <Row key={p.who} name={p.name} title={p.name} lead={<span className="sty__ring" data-seen={p.unseen ? undefined : ''}>{picture(p.who, p.name)}</span>} sub={`${ago(last.at)}${p.stories.length > 1 ? ` · ${p.stories.length} of them` : ''}`} strong={p.unseen} opens={false} onSelect={() => onOpen(p.who)} />
+  }
   return (
-    <div className="sty__row" aria-label={service === 'telegram' ? 'Stories' : 'Status'}>
-      <button type="button" className="sty__who" onClick={() => (mine ? onOpen(mine.who) : onNew())}>
-        <span className="sty__ring" data-seen="">{mine ? picture(mine.who, 'You') : <span className="sty__add"><Icon icon={posting ? Clock : Plus} /></span>}</span>
-        <span className="sty__name">{posting ? 'Posting…' : mine ? (service === 'telegram' ? 'Your story' : 'My status') : service === 'telegram' ? 'Add story' : 'Add status'}</span>
-      </button>
-      {mine && <button type="button" className="sty__more" aria-label="Post another" onClick={onNew}><Icon icon={Plus} size="sm" /></button>}
-      {others.map((p) => (
-        <button key={p.who} type="button" className="sty__who" onClick={() => onOpen(p.who)} title={p.name}>
-          <span className="sty__ring" data-seen={p.unseen ? undefined : ''}>{picture(p.who, p.name)}</span>
-          <span className="sty__name">{p.name}</span>
-        </button>
-      ))}
-      {!others.length && <span className="sty__none d-type-caption d-text-tertiary">{service === 'telegram' ? 'No new stories from your contacts.' : 'No status updates from your contacts in the last day.'}</span>}
-    </div>
+    <>
+      {mine && <Row name="You" title={telegram ? 'Your story' : 'Your status'} lead={<span className="sty__ring" data-seen="">{picture(mine.who, 'You')}</span>} sub={posting ? 'Posting…' : `${ago(mine.stories[mine.stories.length - 1]!.at)} · see who looked`} opens={false} onSelect={() => onOpen(mine.who)} />}
+      <Row name={telegram ? 'Add story' : 'Add status'} title={mine ? 'Post another' : telegram ? 'Add story' : 'Add status'} lead={<span className="sty__add"><Icon icon={posting ? Clock : Plus} /></span>} sub={posting && !mine ? 'Posting…' : telegram ? 'A photo or a video, for a day' : 'Words, a photo or a video, for a day'} opens={false} onSelect={onNew} />
+      {fresh.length > 0 && <Group label="New">{fresh.map(row)}</Group>}
+      {seen.length > 0 && <Group label="Seen">{seen.map(row)}</Group>}
+      {!fresh.length && !seen.length && <p className="app-empty">{find ? 'Nobody of that name has one.' : telegram ? 'No new stories from your contacts.' : 'No status updates from your contacts in the last day.'}</p>}
+    </>
   )
 }
 
@@ -268,6 +271,7 @@ export function StoryComposer({ account, service, again, onClose }: { account: s
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={whatsapp ? 'New status' : 'New story'} text={forWhom}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready} onClick={post}>Post</Button></>}>
+      <div className="pk">
       <div className="sty__compose-who">
         {whatsapp && <Segmented small value={kind} onChange={setKind} label="What it is" options={[{ value: 'text', label: 'Words' }, { value: 'media', label: 'Photo or video' }]} />}
         <Select value={audience} onChange={(a) => { setAudience(a); setPeople([]) }} label="Who sees it" options={choices.map((c) => ({ value: c, label: AUDIENCES[c] }))} />
@@ -291,7 +295,7 @@ export function StoryComposer({ account, service, again, onClose }: { account: s
             <textarea autoFocus maxLength={700} placeholder="Type a status" value={text} onChange={(e) => setText(e.target.value)} />
           </div>
           <div className="app-row" style={{ gap: 'var(--d-space-6)', flexWrap: 'wrap' }}>
-            {BACKGROUNDS.map((b) => <button key={b} type="button" className="sty__swatch" aria-label="This colour" aria-pressed={b === background} style={{ background: colour(b) }} onClick={() => setBackground(b)} />)}
+            {BACKGROUNDS.map((b, i) => <button key={b} type="button" className="sty__swatch" aria-label={`Colour ${i + 1} of ${BACKGROUNDS.length}`} aria-pressed={b === background} style={{ background: colour(b) }} onClick={() => setBackground(b)} />)}
             <Button size="sm" variant="ghost" onClick={() => { const keys = Object.keys(FONTS).map(Number); setFont(keys[(keys.indexOf(font) + 1) % keys.length]) }}><Icon icon={Type} size="sm" />{FONTS[font].label}</Button>
           </div>
         </>
@@ -306,6 +310,7 @@ export function StoryComposer({ account, service, again, onClose }: { account: s
           <input className="d-input" placeholder="Add a caption" value={text} maxLength={700} onChange={(e) => setText(e.target.value)} />
         </>
       )}
+      </div>
     </Dialog>
   )
 }

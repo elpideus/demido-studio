@@ -1,0 +1,341 @@
+/* The window of a messaging service, around what is sent and kept: its places, its list and its filters, the words and
+   times of a message, search within a chat, several messages chosen, photos looked at one after the other, and the
+   dialogs that start something. */
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router'
+import { look, onCoreEvent } from '@/data/core'
+import { draftNames, dropDraft } from '@/data/drafts'
+import { useToasts } from '@/data/toasts'
+import { feature } from '@/features/messages'
+import { useWaiting } from '@/features/messages/box'
+import { Lightbox, type Seen } from '@/features/messages/carried'
+import { brief, hasPicture, wayOf } from '@/features/messages/chat'
+import type { Chat, Line } from '@/features/messages/conversation'
+import { useUnsent } from '@/features/messages/outbox'
+import { hueOf } from '@/features/messages/picture'
+import { NewChatDialog, ScheduleDialog } from '@/features/messages/pickers'
+import { clock, dayOf, moment, whole } from '@/features/messages/when'
+import { plainWords, Words } from '@/features/messages/words'
+import { FakeCore, Refusal, settle } from './fake-core'
+
+let core: FakeCore
+let n = 0
+let accounts: Record<string, unknown>[] = []
+let bots: Record<string, unknown>[] = []
+let chats: Chat[] = []
+let lines: Line[] = []
+const account = (more: object = {}) => ({ id: `win${++n}`, service: 'whatsapp', name: 'Me', handle: `+1555${n}`, state: 'linked', step: null, running: true, problem: null, connection: { state: 'connected', since: 1, why: null, again_at: null, tries: 0 }, send_read: true, created_at: 1, ...more })
+const chat = (id: string, more: Partial<Chat> = {}): Chat => ({ account: 'x', id, name: `Chat ${id}`, kind: 'direct', place: null, last_at: 1, last_text: '', unread: 0, pinned: false, archived: false, muted_until: 0, about: null, members: null, marked: false, extra: null, ...more })
+const line = (id: string, more: Partial<Line> = {}): Line => ({ chat: 'a', id, from_id: 'x', from_name: 'Xenia', mine: false, text: `Said ${id}`, at: Date.now() - 60_000, media: null, file: false, quote: null, reactions: [], edited: false, deleted: false, forwarded: false, state: null, extra: null, starred: false, pinned: false, ...more })
+const show = async (service = 'whatsapp') => { const page = render(<MemoryRouter initialEntries={[`/messages/${service}`]}><Routes><Route path="/messages/*" element={<feature.Page />} /></Routes></MemoryRouter>); await settle(10); return page }
+const rows = () => [...document.querySelectorAll('.chats .d-row')].map((r) => (r as HTMLElement).dataset.item)
+const open = async (id: string) => { fireEvent.click(document.querySelector(`.chats .d-row[data-item="Chat ${id}"]`)!); await settle(10) }
+const press = async (name: string | RegExp) => { fireEvent.click(screen.getByRole('button', { name })); await settle(20) }
+const message = (id: string) => document.getElementById(`m-${id}`)!
+const inMenu = async (name: RegExp | string) => { fireEvent.click(await screen.findByRole('menuitem', { name })); await settle(20) }
+
+beforeAll(async () => { core = new FakeCore(); onCoreEvent('nothing', () => {}); await look(); await settle() })
+beforeEach(() => {
+  core = new FakeCore()
+  localStorage.clear()
+  for (const name of draftNames('')) dropDraft(name)
+  useWaiting.setState({}, true)
+  useUnsent.setState({}, true)
+  useToasts.setState({ toasts: [] })
+  accounts = [account()]; bots = []; chats = [chat('a'), chat('b')]; lines = [line('1'), line('2')]
+  core.reply('GET', /^\/linked\/[^/]+\//, () => [])
+  core.reply('GET', /^\/events/, () => [])
+  core.reply('GET', /^\/linked$/, () => accounts)
+  core.reply('GET', /^\/bots$/, () => bots)
+  core.reply('GET', /^\/linked\/[^/]+\/chats$/, () => chats)
+  core.reply('GET', /\/chats\/a\/messages/, (_, p) => (p.includes('before=') ? [] : lines))
+  core.reply('GET', /presence/, () => null)
+  core.reply('POST', /(read|typing)$/, () => true)
+})
+
+describe('when something was said', () => {
+  const now = new Date(2026, 11, 29, 12).getTime()
+  it('is a day in our words and a time of 24 hours, never American', () => {
+    expect(clock(new Date(2026, 11, 26, 3, 29).getTime())).toBe('03:29')
+    expect(clock(new Date(2026, 11, 26, 23, 5).getTime())).toBe('23:05')
+    expect(dayOf(now, now)).toBe('Today')
+    expect(dayOf(now - 86_400_000, now)).toBe('Yesterday')
+    expect(dayOf(new Date(2026, 11, 26, 3, 29).getTime(), now)).toBe('Saturday 26 December')
+    expect(dayOf(new Date(2025, 0, 3, 9).getTime(), now)).toBe('Friday 3 January 2025')
+    expect(whole(new Date(2026, 11, 26, 3, 29).getTime())).toBe('Saturday 26 December 2026 at 03:29')
+  })
+  it('says the same for the same day of another month', () => {
+    expect(dayOf(new Date(2026, 9, 26, 9).getTime(), now)).toBe('Monday 26 October')
+    expect(dayOf(new Date(2026, 10, 26, 9).getTime(), now)).toBe('Thursday 26 November')
+  })
+})
+
+describe('the words of a message', () => {
+  it('run from the right where their first letter does', () => {
+    expect(wayOf('مجموعة المتطوعين')).toBe('rtl')
+    expect(wayOf('12: קבוצת')).toBe('rtl')
+    expect(wayOf('Hello قهوة')).toBe('ltr')
+    expect(wayOf('👍')).toBe('ltr')
+  })
+  it('are drawn with the marks of their own service only', () => {
+    const { container, rerender } = render(<Words text="*bold* and _soft_" service="whatsapp" />)
+    expect(container.querySelector('strong')?.textContent).toBe('bold')
+    rerender(<Words text={'# A headline\n**bold** and __under__'} service="discord" />)
+    expect(container.querySelector('strong')?.textContent).toMatch(/bold|headline/)
+    expect(container.querySelector('u')?.textContent).toBe('under')
+    rerender(<Words text="**not bold**" service="telegram" />)
+    expect(container.querySelector('strong')).toBeNull()
+    expect(container.textContent).toBe('**not bold**')
+  })
+  it('lose their marks in the one line of a list', () => {
+    expect(plainWords('*bold* and _soft_', 'whatsapp')).toBe('bold and soft')
+  })
+  it('a long name is cut with dots where a line cannot do it itself', () => {
+    expect(brief('Heron Watch')).toBe('Heron Watch')
+    expect(brief('The extraordinarily long name of a committee')).toBe('The extraordinarily long name o…')
+  })
+  it('a picture is one only while it is there', () => {
+    expect(hasPicture({ media: { kind: 'image' }, deleted: false })).toBe(true)
+    expect(hasPicture({ media: { kind: 'image' }, deleted: true })).toBe(false)
+    expect(hasPicture({ media: { kind: 'video', round: true } })).toBe(false)
+    expect(hasPicture({ media: { kind: 'voice' } })).toBe(false)
+  })
+})
+
+it('people whose ids count up have colours well apart', () => {
+  const far = (a: number, b: number) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b))
+  expect(far(hueOf('user-1'), hueOf('user-2'))).toBeGreaterThan(40)
+  expect(hueOf('user-1')).toBe(hueOf('user-1'))
+})
+
+describe('the list', () => {
+  it('says the service once, and has the bots among the places of the side', async () => {
+    accounts = [account({ service: 'telegram' })]
+    await show('telegram')
+    expect(screen.getAllByText('Telegram')).toHaveLength(1)
+    expect(screen.queryByRole('radio')).toBeNull()
+    await press('Bots')
+    expect(document.querySelector('.scr__main')?.textContent).toMatch(/bot/i)
+    // The chats stay beside them: one that is pressed is open.
+    expect(rows()).toEqual(['Chat a', 'Chat b'])
+    await open('a')
+    expect(document.querySelector('.scr__main .scr__title')?.textContent).toBe('Chat a')
+  })
+
+  it('shows the unread, the groups and the rest by its filters', async () => {
+    chats = [chat('a', { unread: 3 }), chat('b', { kind: 'group' }), chat('c', { marked: true }), chat('d', { muted_until: -1 }), chat('e', { archived: true })]
+    await show()
+    expect(rows()).toEqual(['Chat a', 'Chat b', 'Chat c', 'Chat d'])
+    await press(/^Unread/)
+    expect(rows()).toEqual(['Chat a', 'Chat c'])
+    await press('Groups')
+    expect(rows()).toEqual(['Chat b'])
+    await press('All')
+    await press(/^Archived/)
+    expect(rows()).toEqual(['Chat e'])
+    // How many are unread is said of what is shown.
+    expect(screen.getByRole('button', { name: /^Unread/ }).textContent).toBe('Unread')
+    await press('Back to all chats')
+    expect(rows()).toHaveLength(4)
+  })
+
+  it('finds archived chats and messages too', async () => {
+    chats = [chat('a'), chat('e', { archived: true, name: 'Heron survey' })]
+    core.reply('GET', /\/search\?q=/, () => [line('9', { text: 'The heron is back' })])
+    await show()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'heron' } })
+    await settle(450)
+    const list = document.querySelector('.chats')!.textContent!
+    expect(list).toContain('Heron survey')
+    expect(list).toContain('Archived')
+    expect(list).toContain('is back')
+  })
+
+  it('says what is written and not sent in a chat that is not open', async () => {
+    await show()
+    await open('a')
+    fireEvent.change(document.querySelector('textarea.d-composer__input')!, { target: { value: 'half a thought' } })
+    await open('b')
+    expect(document.querySelector('.chats .d-row[data-item="Chat a"]')?.textContent).toContain('Draft: half a thought')
+  })
+})
+
+describe('a second account of one service', () => {
+  it('is linked from the account menu, and then shown', async () => {
+    const first = accounts[0]!
+    await show()
+    await press('Account: Me')
+    await inMenu(/Link another account/)
+    expect(screen.getByRole('heading', { name: 'Link another account' })).toBeTruthy()
+    accounts = [first, account({ name: 'Work' })]
+    act(() => core.news.tells('linked.linked', accounts[1]!.id as string))
+    await settle(40)
+    expect(screen.queryByRole('heading', { name: 'Link another account' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Account: Work' })).toBeTruthy()
+    expect(useToasts.getState().toasts.some((t) => t.text === 'Work is linked.')).toBe(true)
+  })
+})
+
+describe('search within a chat', () => {
+  const search = async (words: string) => {
+    await press(/^Search in this chat/)
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search in Chat a' }), { target: { value: words } })
+    await settle(320)
+  }
+  it('counts what it found and goes from one to the next', async () => {
+    core.reply('GET', /\/search\?q=/, () => lines)
+    await show(); await open('a')
+    await search('said')
+    expect(document.querySelector('.wa__find-n')?.textContent).toBe('2 found')
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search in Chat a' }), { key: 'Enter' })
+    await settle(20)
+    expect(document.querySelector('.wa__find-n')?.textContent).toBe('1 of 2')
+    fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search in Chat a' }), { key: 'Escape' })
+    await settle(20)
+    expect(document.querySelector('.wa__find')).toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('textarea.d-composer__input'))
+  })
+  it('does not say "nothing" when it could not look', async () => {
+    core.reply('GET', /\/search\?q=/, () => new Refusal(502, 'upstream', 'The service did not answer.'))
+    await show(); await open('a')
+    await search('said')
+    expect(screen.getByRole('alert').textContent).toBe('Not searched. The service did not answer.')
+    expect(document.querySelector('.wa__find-n')).toBeNull()
+  })
+})
+
+describe('several messages', () => {
+  it('are chosen, copied together, and let go with Escape', async () => {
+    const copied = vi.fn(async (_: string) => {})
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copied } })
+    lines = [line('1'), line('2', { mine: true, from_id: 'me' }), line('3')]
+    await show(); await open('a')
+    fireEvent.contextMenu(message('1')); await settle(20)
+    await inMenu(/Choose several/)
+    expect(screen.getByRole('toolbar').textContent).toContain('1 message chosen')
+    fireEvent.click(message('3'), { shiftKey: true }); await settle(10)
+    expect(screen.getByRole('toolbar').textContent).toContain('3 messages chosen')
+    // One of the three is somebody else's: it cannot be taken from everybody.
+    expect(within(screen.getByRole('toolbar')).queryByRole('button', { name: 'Delete for everyone' })).toBeNull()
+    fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Copy' })); await settle(10)
+    expect(copied.mock.calls[0]![0].split('\n')).toHaveLength(3)
+    expect(copied.mock.calls[0]![0]).toMatch(/^Xenia, \d\d:\d\d: Said 1\nYou, /)
+    expect(screen.queryByRole('toolbar')).toBeNull()
+  })
+})
+
+describe('the keyboard in a chat', () => {
+  it('walks through the messages and comes back to the box', async () => {
+    await show(); await open('a')
+    message('2').focus()
+    fireEvent.keyDown(message('2'), { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(message('1'))
+    fireEvent.keyDown(message('1'), { key: 'Escape' })
+    expect(document.activeElement).toBe(document.querySelector('textarea.d-composer__input'))
+    message('2').focus()
+    fireEvent.keyDown(message('2'), { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(document.querySelector('textarea.d-composer__input'))
+  })
+  it('changes the newest message of one\'s own with the arrow up in an empty box', async () => {
+    lines = [line('1'), line('2', { mine: true, from_id: 'me', text: 'Mien' })]
+    await show(); await open('a')
+    fireEvent.keyDown(document.querySelector('textarea.d-composer__input')!, { key: 'ArrowUp' }); await settle(10)
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.d-composer__input')!.value).toBe('Mien')
+    expect(screen.getByText('Editing your message')).toBeTruthy()
+  })
+  it('puts the marks of the service around what is chosen', async () => {
+    await show(); await open('a')
+    const box = document.querySelector<HTMLTextAreaElement>('textarea.d-composer__input')!
+    fireEvent.change(box, { target: { value: 'a big day' } })
+    box.setSelectionRange(2, 5)
+    fireEvent.keyDown(box, { key: 'b', ctrlKey: true })
+    expect(box.value).toBe('a *big* day')
+    fireEvent.keyDown(box, { key: 'b', ctrlKey: true })
+    expect(box.value).toBe('a big day')
+  })
+})
+
+describe('new messages', () => {
+  it('begin under a line that says how many', async () => {
+    chats = [chat('a', { unread: 2 }), chat('b')]
+    lines = [line('1'), line('2'), line('3')]
+    await show(); await open('a')
+    const at = [...document.querySelector('.wa__col')!.children]
+    const mark = at.findIndex((e) => e.className === 'wa__unread-sep')
+    expect(at[mark]?.textContent).toBe('2 new messages')
+    expect(at[mark + 1]?.id).toBe('m-2')
+  })
+})
+
+describe('a photo that is looked at', () => {
+  const all: Seen[] = ['a', 'b', 'c'].map((src) => ({ src, kind: 'image', who: 'Xenia', when: 'Today at 09:00' }))
+  it('is one of those of the chat: the arrows go through them, Escape closes', () => {
+    const go = vi.fn(), close = vi.fn()
+    const { rerender } = render(<Lightbox src="b" kind="image" all={all} onGo={go} onClose={close} />)
+    const it_ = document.querySelector('.wa__lightbox')!
+    expect(it_.textContent).toContain('2 of 3')
+    fireEvent.keyDown(it_, { key: 'ArrowRight' })
+    expect(go).toHaveBeenLastCalledWith(all[2])
+    fireEvent.keyDown(it_, { key: 'ArrowLeft' })
+    expect(go).toHaveBeenLastCalledWith(all[0])
+    rerender(<Lightbox src="c" kind="image" all={all} onGo={go} onClose={close} />)
+    go.mockClear()
+    fireEvent.keyDown(it_, { key: 'ArrowRight' })
+    expect(go).not.toHaveBeenCalled()
+    fireEvent.keyDown(it_, { key: 'Escape' })
+    expect(close).toHaveBeenCalled()
+  })
+})
+
+describe('starting something', () => {
+  it('opens the chat there is with a contact, and asks for one that is not there yet', async () => {
+    core.reply('GET', /\/contacts/, () => [{ id: 'known', name: 'Kenji', phone: '+15550001' }, { id: 'new', name: 'Mara', phone: '+15550002' }])
+    core.reply('POST', /^\/linked\/acc\/chats$/, () => ({ id: 'made' }))
+    const started = vi.fn()
+    const { unmount } = render(<NewChatDialog account="acc" service="whatsapp" known={(id) => id === 'known'} onStarted={started} onClose={() => {}} />)
+    await settle(300)
+    fireEvent.click(screen.getByText('Kenji')); await settle(20)
+    expect(started).toHaveBeenLastCalledWith('known')
+    expect(core.all('POST', /chats$/)).toHaveLength(0)
+    unmount()
+    render(<NewChatDialog account="acc" service="whatsapp" known={(id) => id === 'known'} onStarted={started} onClose={() => {}} />)
+    await settle(300)
+    fireEvent.click(screen.getByText('Mara')); await settle(20)
+    expect(core.last('POST', /chats$/).body).toEqual({ q: '+15550002' })
+    expect(started).toHaveBeenLastCalledWith('made')
+  })
+
+  it('schedules for tomorrow morning with one press, and says when in our words', async () => {
+    const scheduled = vi.fn(async (_: number) => {})
+    render(<ScheduleDialog service="whatsapp" text="See you" onSchedule={scheduled} onClose={() => {}} />)
+    await press('Tomorrow morning')
+    const nine = new Date(); nine.setDate(nine.getDate() + 1); nine.setHours(9, 0, 0, 0)
+    expect(document.querySelector('.pk__note')?.textContent).toBe(`${moment(nine.getTime())}.`)
+    await press('Schedule')
+    expect(scheduled).toHaveBeenCalledWith(nine.getTime())
+  })
+})
+
+describe('a thread whose window changes its size', () => {
+  it('stays at the newest message, and still lets the person go up', async () => {
+    const told: (() => void)[] = []
+    vi.stubGlobal('ResizeObserver', class { constructor(tell: () => void) { told.push(tell) } observe() {} unobserve() {} disconnect() {} })
+    try {
+      await show(); await open('a')
+      const el = document.querySelector<HTMLElement>('.wa__thread')!
+      const size = { clientHeight: 500, scrollHeight: 2000 }
+      for (const k of ['clientHeight', 'scrollHeight'] as const) Object.defineProperty(el, k, { configurable: true, get: () => size[k] })
+      const resized = () => act(() => told.forEach((tell) => tell()))
+      const down = () => document.querySelector('.wa__down')
+      resized(); expect(el.scrollTop).toBe(2000)
+      el.scrollTop = 1500; fireEvent.scroll(el); expect(down()).toBeNull()
+      // The scroll of a first step is heard when the second has already changed the heights: nobody went up.
+      size.clientHeight = 300; size.scrollHeight = 2600; fireEvent.scroll(el); expect(down()).toBeNull()
+      resized(); expect(el.scrollTop).toBe(2600)
+      // The person goes up: they stay there, whatever the window does.
+      el.scrollTop = 900; fireEvent.scroll(el); expect(down()).not.toBeNull()
+      size.clientHeight = 400; resized(); expect(el.scrollTop).toBe(900)
+    } finally { vi.unstubAllGlobals() }
+  })
+})

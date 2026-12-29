@@ -1,0 +1,220 @@
+/* A conversation: its days and messages, the strips over it, and what stands in place of the box.
+   Two looks: `bubbles` (WhatsApp, Telegram) and `plain` (Discord: a face, a name, words under one another). */
+@layer demido.app {
+  .msg {
+    /* The person's own messages, and what they chose: the brand's green, whatever the accent is. The accent itself says
+       that a model is live, which a chat is not. */
+    --chat-tone: var(--d-color-success-base);
+    --chat-own: color-mix(in oklab, var(--chat-tone) 14%, var(--d-color-bg-surface));
+    --chat-theirs: var(--d-color-fill-control);
+    --chat-quiet: color-mix(in oklab, var(--d-color-text-secondary) 55%, var(--d-color-text-tertiary));
+    --chat-gut: var(--d-space-24);
+    /* On a very wide window the messages take more of it, so that it is not all margin. */
+    --chat-wide: max(56rem, 62cqi);
+  }
+  .msg[data-size="narrow"] { --chat-gut: var(--d-space-12); }
+
+  .wa { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+  /* The messages and what is under them, each a box that is asked for its width by itself: written in the one, a letter
+     asks nothing of the thousands in the other. */
+  .wa__view, .wa__foot { container: chat / inline-size; min-width: 0; }
+  .wa__view { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .wa__thread { contain: strict; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; overflow-anchor: none; }
+  .wa__col { display: grid; grid-template-columns: minmax(0, 1fr); align-content: end; gap: var(--d-space-2); width: 100%; max-width: var(--chat-wide); min-height: 100%; margin-inline: auto; padding: var(--d-space-12) var(--chat-gut) var(--d-space-8); }
+  .wa__none { padding-block-start: 12vh; }
+  .wa__lead { display: grid; flex: none; padding: 0; border: 0; border-radius: var(--d-radius-full); background: none; color: inherit; cursor: pointer; transition: opacity var(--d-duration-fast) var(--d-ease-standard); }
+  .wa__lead .chats__hash { width: 2rem; height: 2rem; }
+  .msg .scr__sub [data-typing] { color: var(--chat-tone); }
+  .msg .scr__sub [data-online]::before { content: ""; display: inline-block; width: 0.4375rem; height: 0.4375rem; margin-inline-end: var(--d-space-6); border-radius: var(--d-radius-full); background: var(--d-color-success-base); vertical-align: 0.06em; }
+
+  /* ───────── between the messages ───────── */
+  .wa__note { display: inline-flex; align-items: center; justify-self: center; gap: var(--d-space-6); max-width: 100%; margin: var(--d-space-6) 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-align: center; }
+  .wa__reading { width: min(26rem, 100%); }
+  .wa__day, .wa__service { display: flex; justify-content: center; margin-block: var(--d-space-16) var(--d-space-6); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-align: center; }
+  .wa__service { margin-block: var(--d-space-8); }
+  .wa__service span { max-width: 80%; overflow-wrap: anywhere; }
+  .wa__unread-sep { display: flex; align-items: center; gap: var(--d-space-12); margin-block: var(--d-space-12); color: var(--chat-tone); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); }
+  .wa__unread-sep::before, .wa__unread-sep::after { content: ""; flex: 1; height: 1px; background: color-mix(in oklab, var(--chat-tone) 40%, transparent); }
+
+  /* ───────── a message ───────── */
+  .wa__row { position: relative; display: flex; align-items: flex-start; gap: var(--d-space-8); min-width: 0; border-radius: var(--d-radius-md); outline: 0; }
+  .wa__row[data-first] { margin-block-start: var(--d-space-8); }
+  .wa__row[data-mine] { justify-content: flex-end; }
+  .wa__row:focus-visible .wa__bubble { outline: var(--d-stroke-focus) solid var(--d-color-focus); outline-offset: var(--d-stroke-focus-offset); }
+  .wa__face { flex: none; width: 1.75rem; }
+  .wa__face .d-face { --_s: 1.75rem; }
+  .wa__stack { display: grid; grid-template-columns: minmax(0, auto); justify-items: start; min-width: 0; max-width: var(--chat-most, min(28rem, 85%)); }
+  .wa__row[data-mine] .wa__stack { justify-items: end; }
+  .wa__bubble { position: relative; display: grid; grid-template-columns: minmax(0, auto); gap: var(--d-space-4); min-width: 0; max-width: 100%; padding: var(--d-space-6) var(--d-space-10); border-radius: var(--d-radius-lg); background: var(--chat-theirs); line-height: 1.5; }
+  .wa__row[data-mine] .wa__bubble { background: var(--chat-own); }
+  .wa__row[data-first]:not([data-mine]) .wa__bubble { border-start-start-radius: var(--d-radius-xs); }
+  .wa__row[data-first][data-mine] .wa__bubble { border-start-end-radius: var(--d-radius-xs); }
+  .wa__bubble.wa__bubble--bare { padding: 0; background: none; }
+  /* With a picture in it. (No `:has()` on a message: with thousands of them each would be looked at again with every
+     letter written in the box.) */
+  .wa__bubble.wa__bubble--pic { padding: var(--d-space-4); }
+  .wa__bubble--pic > :is(.wa__said, .wa__meta, .wa__who, .wa__forwarded) { margin-inline: var(--d-space-6); }
+  .wa__bubble--pic > :is(.wa__said, .wa__meta) { margin-block-end: var(--d-space-2); }
+
+  .wa__who { display: flex; align-items: baseline; gap: var(--d-space-8); min-width: 0; color: oklch(var(--_named, 0.47) 0.11 var(--_hue)); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-semibold); }
+  :root[data-theme="dark"] .wa__who { --_named: 0.8; }
+  .wa__who > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wa__when { display: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-micro-size); font-weight: var(--d-font-weight-regular); font-variant-numeric: tabular-nums; }
+  .wa__forwarded { display: flex; align-items: center; gap: var(--d-space-4); color: var(--chat-quiet); font-size: var(--d-type-caption-size); }
+  .wa__deleted { margin: 0; color: var(--chat-quiet); }
+  .wa__quote { display: grid; gap: 1px; min-width: 0; padding: var(--d-space-4) var(--d-space-8); border: 0; border-inline-start: 2px solid var(--d-color-text-tertiary); border-radius: var(--d-radius-xs); background: var(--d-color-fill-hover); color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); text-align: start; }
+  button.wa__quote { cursor: pointer; transition: background-color var(--d-duration-fast) var(--d-ease-standard); }
+  .wa__quote > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wa__quote > strong { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-semibold); }
+
+  /* The time, after the last words where there is room for it. */
+  .wa__said { position: relative; min-width: 0; }
+  .wa__said > .wa__text::after { content: ""; display: inline-block; width: var(--_room); height: 1px; }
+  .wa__said > .wa__meta { position: absolute; inset-block-end: 1px; inset-inline-end: 0; }
+  /* Words that run from the right end at the left, and the time stands there. */
+  .wa__said[dir="rtl"] > .wa__meta { inset-inline: 0 auto; direction: ltr; }
+  .wa__meta { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; justify-self: end; gap: 0 var(--d-space-4); max-width: 100%; color: var(--chat-quiet); font-size: var(--d-type-micro-size); font-variant-numeric: tabular-nums; line-height: 1.2; white-space: nowrap; }
+  .wa__meta .d-icon { width: 0.8125rem; height: 0.8125rem; }
+  .wa__meta .d-icon svg { width: 100%; height: 100%; }
+  .wa__ticks { display: inline-grid; }
+  .wa__ticks[data-seen] { color: var(--d-color-info-base); }
+  .wa__views { display: inline-flex; align-items: center; gap: var(--d-space-2); }
+  .wa__topic-tag { overflow: hidden; max-width: 12rem; text-overflow: ellipsis; }
+  .wa__bubble--bare > .wa__meta { margin-block-start: var(--d-space-2); }
+
+  /* What can be done with it, beside it. */
+  .wa__actions { position: absolute; inset-block-start: var(--chat-acts-up, 0); z-index: 2; display: flex; gap: 1px; padding: 1px; border-radius: var(--d-radius-md); background: var(--d-color-bg-raised); box-shadow: 0 0 0 1px var(--d-color-border-hairline), var(--d-shadow-1); opacity: 0; transition: opacity var(--d-duration-fast) var(--d-ease-out); }
+  .wa__row:not([data-mine]) .wa__actions { inset-inline: var(--chat-acts, calc(100% + var(--d-space-6)) auto); }
+  .wa__row[data-mine] .wa__actions { inset-inline: var(--chat-acts, auto calc(100% + var(--d-space-6))); }
+  .wa__actions:focus-within, .wa__actions:has([data-popup-open], [aria-expanded="true"]), .wa__row:focus-visible .wa__actions { opacity: 1; }
+  .wa__action { display: grid; place-items: center; width: var(--d-size-hit); height: var(--d-size-hit); padding: 0; border: 0; border-radius: var(--d-radius-sm); background: none; color: var(--d-color-text-secondary); cursor: pointer; }
+  .wa__action:active { background: var(--d-color-fill-pressed); }
+  /* Where it is narrow, room is left for them; where it is narrower still, they stand over the corner. Asked once for all
+     the messages, not of each. */
+  @container chat (max-width: 38rem) {
+    .wa__thread[data-look="bubbles"] { --chat-most: min(28rem, 100% - 9rem); }
+  }
+  @container chat (max-width: 27rem) {
+    .wa__thread[data-look="bubbles"] { --chat-most: 88%; --chat-acts-up: -1.25rem; --chat-acts: auto var(--d-space-6); }
+  }
+
+  .wa__reactions { position: relative; display: flex; flex-wrap: wrap; gap: var(--d-space-4); margin-block: calc(-1 * var(--d-space-6)) var(--d-space-4); padding-inline: var(--d-space-8); }
+  .wa__row[data-mine] .wa__reactions { justify-content: flex-end; }
+  .wa__reaction { display: inline-flex; align-items: center; gap: var(--d-space-4); min-height: 1.375rem; padding: 0 var(--d-space-6); border: 0; border-radius: var(--d-radius-full); background: var(--d-color-bg-raised); box-shadow: 0 0 0 1px var(--d-color-border-hairline), var(--d-shadow-1); color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; cursor: pointer; transition: transform var(--d-duration-instant) var(--d-ease-out); }
+  .wa__reaction:active { transform: scale(0.95); }
+  .wa__reaction[data-mine] { background: color-mix(in oklab, var(--chat-tone) 18%, var(--d-color-bg-raised)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--chat-tone) 60%, transparent); color: var(--d-color-text-primary); }
+
+  .wa__buttons, .wa__keyboard { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-4); width: 100%; margin-block-start: var(--d-space-4); }
+  .wa__buttons-row { display: flex; gap: var(--d-space-4); }
+  .wa__button { flex: 1 1 0; min-width: 0; min-height: 2rem; padding: var(--d-space-4) var(--d-space-10); overflow: hidden; border: 0; border-radius: var(--d-radius-md); background: var(--d-color-fill-control); color: var(--d-color-text-primary); font: inherit; font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: background-color var(--d-duration-fast) var(--d-ease-standard), transform var(--d-duration-instant) var(--d-ease-out); }
+  .wa__button:active { transform: scale(0.98); }
+  .wa__button:disabled { opacity: var(--d-opacity-disabled); cursor: default; }
+  .wa__comments-open { display: inline-flex; align-items: center; gap: var(--d-space-6); min-height: var(--d-size-hit); margin-block-start: var(--d-space-4); padding-inline: var(--d-space-10); border: 0; border-radius: var(--d-radius-full); background: var(--d-color-fill-control); color: var(--d-color-text-primary); font: inherit; font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); cursor: pointer; }
+
+  /* Found, or jumped to: it is marked for a moment. */
+  .wa__row::before { content: ""; position: absolute; inset: -3px calc(-1 * var(--d-space-8)); z-index: 0; border-radius: var(--d-radius-md); background: color-mix(in oklab, var(--chat-tone) 16%, transparent); opacity: 0; pointer-events: none; transition: opacity var(--d-duration-slow) var(--d-ease-out); }
+  .wa__row > * { position: relative; z-index: 1; }
+  .wa__row--found::before { opacity: 1; transition-duration: var(--d-duration-instant); }
+
+  /* ───────── choosing several ───────── */
+  .wa__thread[data-picking] .wa__row { padding-inline-start: 2rem; cursor: pointer; }
+  .wa__thread[data-picking] .wa__row > .wa__stack { pointer-events: none; }
+  .wa__pick { position: absolute !important; inset-block-start: var(--d-space-8); inset-inline-start: var(--d-space-2); display: grid; place-items: center; width: 1.125rem; height: 1.125rem; border-radius: var(--d-radius-full); box-shadow: inset 0 0 0 1.5px var(--d-color-border-strong); }
+  .wa__row[data-picked] .wa__pick { background: var(--chat-tone); box-shadow: none; color: var(--d-color-bg-canvas); }
+  .wa__row[data-picked]::before { opacity: 0.7; }
+
+  /* ───────── the plain look ───────── */
+  .wa__thread[data-look="plain"] {
+    .wa__col { gap: 0; padding-inline: var(--d-space-8); }
+    .wa__row { gap: var(--d-space-12); justify-content: flex-start; padding: 1px var(--d-space-12); }
+    .wa__row[data-first] { margin-block-start: var(--d-space-12); padding-block-start: var(--d-space-2); }
+    .wa__row::before { inset: 0; border-radius: var(--d-radius-sm); }
+    .wa__face { display: grid; justify-items: end; width: 2.25rem; }
+    .wa__face .d-face { --_s: 2.25rem; margin-block-start: var(--d-space-2); }
+    .wa__face > .wa__when { display: block; opacity: 0; line-height: 1.375rem; white-space: nowrap; }
+    .wa__stack { flex: 1; justify-items: start; max-width: none; }
+    .wa__bubble, .wa__row[data-mine] .wa__bubble { position: static; gap: var(--d-space-2); padding: 0; border-radius: 0; background: none; }
+    .wa__bubble--pic > * { margin-inline: 0; }
+    .wa__who { font-size: var(--d-type-body-size); }
+    .wa__who .wa__when { display: inline; }
+    .wa__said > .wa__text { display: inline-block; max-width: 100%; }
+    .wa__said > .wa__text::after { content: none; }
+    .wa__said > .wa__meta { position: static; margin-inline-start: var(--d-space-6); }
+    .wa__meta { justify-self: start; }
+    .wa__meta > time { display: none; }
+    .wa__meta[data-plain] { display: none; }
+    .uns .wa__meta { display: inline-flex; }
+    .wa__actions { inset-block-start: -0.875rem; inset-inline: auto var(--d-space-12); }
+    .wa__reactions { justify-content: flex-start; margin-block: var(--d-space-4) var(--d-space-2); padding: 0; }
+    .wa__reaction { background: var(--d-color-fill-control); box-shadow: none; }
+    .wa__reaction[data-mine] { background: color-mix(in oklab, var(--chat-tone) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--chat-tone) 60%, transparent); }
+    .wa__row:focus-visible { outline: var(--d-stroke-focus) solid var(--d-color-focus); outline-offset: -2px; }
+    .wa__row:focus-visible .wa__bubble { outline: 0; }
+    .wa__row:focus-visible .wa__face > .wa__when { opacity: 1; }
+    .wa__quote { max-width: 34rem; }
+    /* It names the person: a line at its edge, as well as the name marked in it. */
+    .wa__row[data-for-me] { background: color-mix(in oklab, var(--d-color-caution-base) 9%, transparent); box-shadow: inset 2px 0 0 var(--d-color-caution-base); }
+    .wa__pick { inset-inline-start: var(--d-space-8); }
+    &[data-picking] .wa__row { padding-inline-start: 2.5rem; }
+  }
+
+  /* ───────── over the messages ───────── */
+  .wa__down { position: absolute; inset: auto var(--d-space-20) var(--d-space-12) auto; z-index: 4; display: grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0; border: 0; border-radius: var(--d-radius-full); background: var(--d-color-bg-raised); box-shadow: 0 0 0 1px var(--d-color-border-default), var(--d-shadow-2); color: var(--d-color-text-secondary); cursor: pointer; animation: wa-in var(--d-duration-base) var(--d-ease-out); transition: transform var(--d-duration-instant) var(--d-ease-out); }
+  .wa__down:active { transform: scale(0.95); }
+  .wa__down > .d-unread { position: absolute; inset-block-start: -0.375rem; inset-inline-end: -0.25rem; background: var(--chat-tone); }
+  .wa__drop { position: absolute; inset: var(--d-space-12); z-index: 5; display: grid; align-content: center; justify-items: center; gap: var(--d-space-6); border: 1.5px dashed var(--chat-tone); border-radius: var(--d-radius-xl); background: color-mix(in oklab, var(--d-color-bg-surface) 92%, var(--chat-tone)); color: var(--d-color-text-secondary); text-align: center; pointer-events: none; animation: wa-in var(--d-duration-fast) var(--d-ease-out); }
+  .wa__drop > strong { color: var(--d-color-text-primary); font-size: var(--d-type-title-3-size); font-weight: var(--d-type-title-3-weight); }
+  @keyframes wa-in { from { opacity: 0; } }
+
+  /* ───────── the strips under the head ───────── */
+  .wa__topics { display: flex; gap: var(--d-space-4); padding: 0 var(--d-space-12) var(--d-space-8); overflow-x: auto; scrollbar-width: none; }
+  .wa__topics > * { flex: none; }
+  .wa__topic-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: var(--d-radius-full); }
+  .wa__pinbar { display: flex; align-items: center; gap: var(--d-space-4); min-width: 0; padding: var(--d-space-2) var(--d-space-8) var(--d-space-2) var(--d-space-12); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .wa__pinbar-main { display: flex; flex: 1; align-items: center; gap: var(--d-space-10); min-width: 0; padding: var(--d-space-4) var(--d-space-8); border: 0; border-radius: var(--d-radius-md); background: none; color: var(--d-color-text-tertiary); font: inherit; font-size: var(--d-type-caption-size); text-align: start; cursor: pointer; }
+  .wa__pinbar-main > .d-icon { flex: none; }
+  .wa__pinbar-text { display: flex; gap: var(--d-space-8); min-width: 0; }
+  .wa__pinbar-text > strong { flex: none; color: var(--d-color-text-primary); font-weight: var(--d-font-weight-medium); }
+  .wa__pinbar-text > span { min-width: 0; overflow: hidden; color: var(--d-color-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+  .wa__find { position: relative; padding: 0 var(--d-space-12) var(--d-space-8); }
+  .wa__find-bar { display: flex; align-items: center; gap: var(--d-space-2); min-width: 0; }
+  .wa__find-n { flex: none; min-width: 4.5rem; padding-inline: var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; text-align: end; }
+  .wa__find-list { position: absolute; inset-block-start: 100%; inset-inline: var(--d-space-12); z-index: 6; max-height: min(20rem, 50vh); padding: var(--d-space-6) 0 var(--d-space-6) var(--d-space-6); border-radius: var(--d-radius-lg); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 1px var(--d-color-border-default), var(--d-shadow-2); }
+  .wa__find-none { margin: var(--d-space-8) 0 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+
+  /* ───────── comments of a post, and the ask panel, in the column beside the chat ───────── */
+  .scr__details-in:has(> :is(.wa__comments, .wa__asks)) { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); padding: 0; overflow: hidden; }
+  .wa__comments { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+  .wa__comments-all { display: grid; align-content: start; gap: var(--d-space-12); padding: 0 var(--d-space-4) var(--d-space-12) var(--d-space-12); }
+  .wa__comments-post { display: -webkit-box; margin: 0; padding: var(--d-space-4) var(--d-space-10); overflow: hidden; border-inline-start: 2px solid var(--d-color-text-tertiary); border-radius: var(--d-radius-xs); background: var(--d-color-fill-hover); color: var(--d-color-text-secondary); -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+  .wa__comments-list { display: grid; gap: var(--d-space-16); margin: 0; padding: 0; list-style: none; }
+  .wa__comment { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--d-space-2) var(--d-space-8); }
+  .wa__comment > * { grid-column: 2; }
+  .wa__comment > .wa__face { grid-column: 1; grid-row: 1 / span 5; }
+  .wa__comment > .wa__who { color: var(--d-color-text-primary); }
+  .wa__comment-quote { padding-inline-start: var(--d-space-8); overflow: hidden; border-inline-start: 2px solid var(--d-color-border-strong); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
+  .wa__comment-meta { display: flex; align-items: center; gap: var(--d-space-8); min-height: var(--d-size-hit); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .wa__comments .wa__compose { padding: 0 var(--d-space-12) var(--d-space-12); }
+  .wa__asks { display: grid; min-height: 0; }
+  /* The column has its own name and its own way to shut. */
+  .wa__asks > .app-ask--beside { inline-size: auto; max-inline-size: none; padding-block-start: 0; border: 0; background: none; }
+  .wa__asks .app-ask__head > :is(.d-icon, .app-ask__title, :last-child) { display: none; }
+  .wa__asks .app-ask__head { justify-content: flex-end; min-block-size: 0; }
+
+  @media (hover: hover) and (pointer: fine) {
+    .wa__row:hover .wa__actions, .wa__thread[data-look="plain"] .wa__row:hover .wa__face > .wa__when { opacity: 1; }
+    .wa__thread[data-look="plain"] .wa__row:not([data-for-me]):hover { background: var(--d-color-fill-hover); }
+    .wa__action:hover, .wa__pinbar-main:hover { background: var(--d-color-fill-hover); }
+    .wa__action:hover { color: var(--d-color-text-primary); }
+    button.wa__quote:hover { background: var(--d-color-fill-selected); }
+    .wa__button:hover, .wa__comments-open:hover { background: var(--d-color-fill-pressed); }
+    .wa__lead:hover { opacity: 0.85; }
+    .wa__down:hover { color: var(--d-color-text-primary); }
+  }
+  @media (hover: none) {
+    .wa__thread .wa__row:focus-within .wa__actions { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .wa__reaction:active, .wa__button:active, .wa__down:active { transform: none; }
+  }
+}

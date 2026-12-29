@@ -1,0 +1,51 @@
+/* How sending goes: how an account or a bot stands, a message on its way or not sent, missing messages, scheduled ones. */
+@layer demido.app {
+  /* ───────── not connected: one calm line ───────── */
+  .std { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--d-space-6) var(--d-space-8); padding: var(--d-space-8) var(--d-space-10); border-radius: var(--d-radius-md); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); line-height: 1.45; }
+  .std > .d-icon { margin-block-start: 0.15em; color: var(--d-color-caution-base); }
+  .std[data-tone="stopped"] > .d-icon, .std__mark[data-tone="stopped"] { color: var(--d-color-danger-base); }
+  /* The seconds count down without the words moving. */
+  .std__text { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .std__text strong { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-semibold); }
+  .std > .d-button, .std__do { grid-column: 2; justify-self: start; }
+  .std__do { display: flex; flex-wrap: wrap; gap: var(--d-space-4); }
+  .std--card { display: flex; flex-wrap: wrap; align-items: center; }
+  .std--card > .d-icon { margin: 0; }
+  .std--card > .std__text { flex: 1 1 14rem; }
+  .std__mark { display: inline-grid; flex: none; place-items: center; color: var(--d-color-caution-base); }
+
+  /* ───────── on its way, and not gone ───────── */
+  .uns[data-state="queued"] .wa__bubble, .uns[data-state="sending"] .wa__bubble, .wa__comment.uns[data-state="queued"] > *, .wa__comment.uns[data-state="sending"] > * { opacity: 0.65; }
+  .uns__answer { padding: var(--d-space-4) var(--d-space-8); border-radius: var(--d-radius-sm); background: var(--d-color-fill-control); list-style: none; }
+  .uns__note { display: grid; justify-items: end; gap: var(--d-space-2); max-width: 30rem; margin-block: var(--d-space-4) var(--d-space-6); font-size: var(--d-type-caption-size); line-height: 1.45; }
+  .wa__comment .uns__note, .wa__thread[data-look="plain"] .uns__note { justify-items: start; }
+  .uns__why { display: inline-flex; align-items: flex-start; gap: var(--d-space-6); min-width: 0; color: var(--d-color-text-secondary); overflow-wrap: anywhere; }
+  .uns__why > .d-icon { flex: none; margin-block-start: 0.15em; color: var(--d-color-danger-base); }
+  .uns__note[data-tone="unsure"] .uns__why > .d-icon { color: var(--d-color-caution-base); }
+  .uns__do { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--d-space-2); margin-inline-end: calc(-1 * var(--d-space-8)); }
+  .wa__comment .uns__do, .uns__story .uns__do, .wa__thread[data-look="plain"] .uns__do { justify-content: start; margin-inline: calc(-1 * var(--d-space-8)) 0; }
+  .uns__story { display: grid; gap: var(--d-space-2); padding: var(--d-space-8) var(--d-space-10); border-radius: var(--d-radius-md); background: var(--d-color-fill-control); font-size: var(--d-type-caption-size); }
+  .uns__story .uns__note { justify-items: start; max-width: none; margin: 0; }
+  .uns__story-text { overflow: hidden; color: var(--d-color-text-tertiary); text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ───────── missing messages: a slim line across the chat ───────── */
+  .gap { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--d-space-4) var(--d-space-8); min-height: 2rem; margin-block: var(--d-space-10); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .gap::before, .gap::after { content: ""; flex: 1 1 var(--d-space-12); border-block-start: var(--d-stroke-hairline) dashed var(--d-color-border-strong); }
+  .gap__said { display: inline-flex; align-items: center; gap: var(--d-space-6); text-align: center; }
+
+  /* ───────── scheduled ───────── */
+  .later { display: grid; gap: var(--d-space-2); padding: var(--d-space-8) var(--d-space-10); border-radius: var(--d-radius-md); }
+  .later + .later { margin-block-start: var(--d-space-4); }
+  .later:is([data-state="late"], [data-state="failed"], [data-state="unknown"]) { background: var(--d-color-fill-control); }
+  .later[data-state="sent"] { opacity: 0.65; }
+  .later__when, .later__stands { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .later__text { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+  .later__do { display: flex; flex: none; flex-wrap: wrap; gap: var(--d-space-2); }
+  .later > .later__do { margin-inline-start: calc(-1 * var(--d-space-8)); }
+  .later__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-2) var(--d-space-8); padding: var(--d-space-6) var(--d-space-8) var(--d-space-6) var(--d-space-20); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); font-size: var(--d-type-caption-size); }
+  .later__bar > .d-icon, .later__mark { flex: none; color: var(--d-color-caution-base); }
+  .later__mark { display: inline-grid; }
+  .later__bar-text { display: grid; flex: 1 1 12rem; min-width: 0; }
+  .later__bar-text > strong { font-weight: var(--d-font-weight-medium); }
+  .later__bar-text > span { overflow: hidden; color: var(--d-color-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+}

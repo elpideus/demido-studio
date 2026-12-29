@@ -19,7 +19,7 @@ import { change, known, readAll, refresh, shownKeys } from '@/data/read'
 import { dismissToast, toast, useToasts } from '@/data/toasts'
 import { changeWaiting, inChat, linesKey, listKey, replyOf, storiesKey, wordsOf, type Place } from './box'
 import { api, type Media } from './carried'
-import type { Line } from './conversation'
+import type { Line } from './chat'
 import type { Pending } from './files'
 import { fileOf, forgetFile, forgetOthers, keepFile } from './kept-files'
 

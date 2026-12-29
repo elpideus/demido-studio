@@ -1,0 +1,50 @@
+/* The box a message is written in, what waits over it, and what stands in its place. */
+@layer demido.app {
+  .wa__compose, .wa__shut { width: 100%; max-width: calc(var(--chat-wide) + 3rem); margin-inline: auto; padding: 0 max(var(--d-space-12), calc(var(--chat-gut) - 0.75rem)) var(--d-space-12); }
+  .wa__compose { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-6); }
+  .wa__box { display: flex; align-items: flex-end; gap: var(--d-space-2); min-width: 0; min-height: 2.75rem; padding: 0.5rem; border-radius: 1.375rem; background: var(--d-color-fill-control); transition: box-shadow var(--d-duration-fast) var(--d-ease-standard); }
+  .wa__box:focus-within { box-shadow: inset 0 0 0 1px var(--d-color-border-default); }
+  .wa__box .d-button { --_h: 1.75rem; flex: none; border-radius: var(--d-radius-full); corner-shape: round; }
+  .wa__box > .d-button--icon > svg, .wa__box > .d-button--icon .d-icon { flex: none; }
+  .wa__words::placeholder { white-space: nowrap; }
+  .wa__words.wa__words { flex: 1; width: auto; min-width: 0; min-height: 1.75rem; max-height: min(14rem, 32dvh); padding: var(--d-space-4) var(--d-space-6); font-size: var(--d-type-body-size); line-height: 1.25rem; overflow-wrap: anywhere; scrollbar-width: thin; }
+  .wa__how { --_h: 1.75rem; width: 1.375rem; min-width: 0; }
+
+  /* What is answered or changed. */
+  .wa__replying { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; padding-inline: var(--d-space-12) var(--d-space-8); }
+  .wa__replying > .wa__quote { flex: 1; border-inline-start-color: var(--chat-tone); }
+
+  /* Files that wait. */
+  .wa__attached { display: flex; gap: var(--d-space-6); padding: var(--d-space-2) var(--d-space-8); overflow-x: auto; scrollbar-width: thin; }
+  .wa__chip { display: grid; flex: none; grid-template-columns: 2.5rem minmax(0, 1fr) auto; align-items: center; gap: var(--d-space-8); width: 13rem; padding: var(--d-space-4); border-radius: var(--d-radius-lg); background: var(--d-color-fill-control); }
+  .wa__chip > img, .wa__chip-icon { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: var(--d-radius-md); background: var(--d-color-fill-selected); color: var(--d-color-text-secondary); object-fit: cover; }
+  .wa__chip-text { display: grid; min-width: 0; font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .wa__chip-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wa__chip-x { display: grid; place-items: center; width: var(--d-size-hit); height: var(--d-size-hit); padding: 0; border: 0; border-radius: var(--d-radius-full); background: none; color: var(--d-color-text-secondary); cursor: pointer; }
+  .wa__chip-x:active { background: var(--d-color-fill-pressed); }
+  .wa__keyboard { margin: 0; padding-inline: var(--d-space-8); }
+
+  /* A voice message being recorded. */
+  .wa__recording { align-items: center; gap: var(--d-space-10); }
+  .wa__rec-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: var(--d-radius-full); background: var(--d-color-danger-base); animation: d-glyph-breathe 1.2s var(--d-ease-in-out) infinite; }
+  .wa__rec-time { flex: none; min-width: 2.5rem; font-variant-numeric: tabular-nums; }
+  .wa__rec-levels { display: flex; flex: 1; align-items: center; justify-content: flex-end; gap: 2px; height: 1.5rem; overflow: hidden; }
+  .wa__rec-levels > span { flex: none; width: 3px; height: 100%; border-radius: var(--d-radius-full); background: var(--d-color-text-secondary); }
+
+  /* Several messages are chosen. */
+  .wa__chosen { flex-wrap: wrap; align-items: center; gap: var(--d-space-4); }
+  .wa__chosen-n { flex: 1 1 7rem; padding-inline: var(--d-space-4); font-variant-numeric: tabular-nums; }
+  .wa__chosen-danger { --_fg: var(--d-color-danger-base) !important; }
+  @container chat (max-width: 34rem) { .wa__chosen > .d-button:not(.d-button--icon) { --_px: var(--d-space-6); } }
+
+  /* Nothing can be written here. */
+  .wa__shut { display: grid; justify-items: center; gap: var(--d-space-8); padding-block: var(--d-space-8) var(--d-space-16); color: var(--d-color-text-secondary); text-align: center; }
+  .wa__shut > p { max-width: 36rem; margin: 0; text-wrap: balance; }
+  .wa__shut strong { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-semibold); }
+  .wa__shut-do { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--d-space-8); }
+
+  @media (hover: hover) and (pointer: fine) {
+    .wa__chip-x:hover { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
+  }
+  @media (prefers-reduced-motion: reduce) { .wa__rec-dot { animation: none; } }
+}

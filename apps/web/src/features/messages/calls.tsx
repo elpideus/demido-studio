@@ -16,6 +16,8 @@ import { toast } from '@/data/toasts'
 import { openMicrophone } from '@/data/voice'
 import { Button, Icon, Tip } from '@/ui'
 import { TelegramCall, type TelegramState } from './tgcalls/telegramCall'
+import { Picture } from './picture'
+import './calls.css'
 
 export interface Call {
   account: string; service?: string; telegram?: TelegramState | null; id: string; chat: string; name: string; state: 'ringing' | 'calling' | 'connecting' | 'connected' | 'ended'; incoming: boolean; video: boolean; at: number
@@ -489,7 +491,7 @@ export function CallLayer() {
     if (!ended) return null
     const e = ended.call
     return (
-      <div className="call" role="status"><span className="call__who"><strong>{e.name}</strong><span>{e.why === 'missed' ? 'Missed call' : e.connected_at ? `Call ended · ${clock(ended.at - e.connected_at)}` : e.why === 'declined' ? 'Declined' : 'Call ended'}</span></span></div>
+      <div className="call" role="status"><Picture account={e.account} who={e.chat} name={e.name} /><span className="call__who"><strong>{e.name}</strong><span>{e.why === 'missed' ? 'Missed call' : e.connected_at ? `Call ended · ${clock(ended.at - e.connected_at)}` : e.why === 'declined' ? 'Declined' : 'Call ended'}</span></span></div>
     )
   }
   const key = keyOf(c)
@@ -558,6 +560,7 @@ export function CallLayer() {
   return (
     <>
       <div className="call" role="dialog" aria-label={`Call with ${c.name}`} data-state={c.state}>
+        <Picture account={c.account} who={c.chat} name={c.name} />
         <span className="call__who">
           <strong>{c.name}</strong>
           <span>

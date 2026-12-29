@@ -4,7 +4,8 @@ import { useEffect } from 'react'
 import { CloudDownload } from 'lucide-react'
 import { Button, Glyph, Icon } from '@/ui'
 import { useSeen } from './carried'
-import type { Line } from './conversation'
+import type { Line } from './chat'
+import './delivery.css'
 
 /** The core's list of the newest starts after the last gap once there are this many after it (its history.rs). */
 const SCREEN = 50
@@ -26,6 +27,16 @@ export function joined(was: Line[] | undefined, now: Line[]): Line[] {
 export function filled(was: Line[], got: Line[]): Line[] {
   const now = new Map(got.map((l) => [l.id, l]))
   return [...was.filter((l) => !now.has(l.id)), ...got].sort(inOrder)
+}
+
+/** A page of older messages put among those shown, to bring one of them into view. Where it does not reach the next one
+    shown, there may be some between them, and that is marked as above. */
+export function around(was: Line[], got: Line[]): Line[] {
+  const last = got.at(-1)
+  if (!last) return was
+  const had = was.find((l) => l.id === last.id)
+  const open = had ? had.gap : was.some((l) => inOrder(l, last) > 0)
+  return filled(was, open ? [...got.slice(0, -1), { ...last, gap: true }] : got)
 }
 
 /** `asked`: the phone was asked, and sends them as it can. `failed`: they could not be asked for now. */

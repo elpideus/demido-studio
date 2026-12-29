@@ -1,15 +1,20 @@
 /* A message on its way, or one that did not go, as its chat shows it: in its bubble from the moment it is sent, dimmed
    and with a clock; and when it did not go, what is the matter under it, and what can be done (outbox.ts). */
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router'
 import { CircleAlert, CircleHelp, Clock, Copy, FileText, Forward, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import { Button, ContextMenu, Icon, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
+import { longTime } from '@/ui/format'
 import { Carried, Sticker, tinyUrl } from './carried'
+import { hasPicture, wayOf } from './chat'
 import { fileOf } from './kept-files'
 import { fresh, letGo, putBack, tryAgain, type Unsent } from './outbox'
+import { hueOf, Picture } from './picture'
 import type { Standing } from './standing'
+import { stamp } from './when'
 import { Words } from './words'
+import './delivery.css'
 
 /** Its own file's address, to show it from here: `null` while it is looked for, and where this browser has none. */
 function useOwnFile(item: Unsent): string | null {
@@ -75,12 +80,8 @@ export function UnsentNote({ item, service, standing, waits, onEdit }: { item: U
   )
 }
 
-const clock = (ms: number) => {
-  const d = new Date(ms)
-  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-}
 /** The clock of a message on its way; nothing on one that did not go, which says so itself. */
-export const OnItsWay = ({ item }: { item: Unsent }) => <>{clock(item.at)}{item.state === 'queued' || item.state === 'sending' ? <Icon icon={Clock} size="sm" label={item.state === 'queued' ? 'Waiting to be sent' : 'Being sent'} /> : null}</>
+export const OnItsWay = ({ item }: { item: Unsent }) => <><time title={longTime(item.at)}>{stamp(item.at)}</time>{item.state === 'queued' || item.state === 'sending' ? <Icon icon={Clock} size="sm" label={item.state === 'queued' ? 'Waiting to be sent' : 'Being sent'} /> : null}</>
 
 /** What can be done with a message that is not in its chat yet. */
 const menuOf = (item: Unsent): MenuEntry[] => [
@@ -88,20 +89,27 @@ const menuOf = (item: Unsent): MenuEntry[] => [
   ...(item.state === 'queued' ? [{ label: 'Do not send', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => letGo(item.key) }] : []),
 ]
 
-/** The bubble of a message that is not a line of the chat yet. */
-export function UnsentRow({ item, first, service, serviceName, standing, waits, onOpen }: { item: Unsent; first: boolean; service: string; serviceName: string; standing: Standing | null; waits: boolean; onOpen: (src: string, kind: 'image' | 'video') => void }) {
+/** The bubble of a message that is not a line of the chat yet. `own`: the person, where the service writes who they are over
+    their own messages too. */
+export function UnsentRow({ item, first, own, service, serviceName, standing, waits, onOpen }: { item: Unsent; first: boolean; own?: { id: string; name: string }; service: string; serviceName: string; standing: Standing | null; waits: boolean; onOpen: (src: string, kind: 'image' | 'video') => void }) {
   const { text, media, quote, forwarded } = item.look
   const bare = media && (media.kind === 'sticker' || media.round) && !text
   const menu = menuOf(item)
   const row = (
     <div className="wa__row uns" data-mine="" data-first={first ? '' : undefined} data-state={item.state} id={`u-${item.key}`}>
+      {own && <span className="wa__face">{first && <Picture account={item.account} who={own.id} name={own.name} size="sm" />}</span>}
       <div className="wa__stack">
-        <div className={`wa__bubble${bare ? ' wa__bubble--bare' : ''}`}>
+        <div className={`wa__bubble${bare ? ' wa__bubble--bare' : hasPicture({ media: media ?? null }) ? ' wa__bubble--pic' : ''}`}>
+          {own && first && <span className="wa__who" style={{ '--_hue': hueOf(own.id) } as CSSProperties}><span dir="auto">{own.name}</span></span>}
           {forwarded && <span className="wa__forwarded"><Icon icon={Forward} size="sm" />Forwarded</span>}
           {quote && <span className="wa__quote"><strong>{quote.who}</strong><span>{quote.text}</span></span>}
           <Carrying item={item} service={service} onOpen={onOpen} />
-          {text && <p className="wa__text"><Words text={text} service={service} /></p>}
-          <span className="wa__meta"><OnItsWay item={item} /></span>
+          {text ? (
+            <div className="wa__said" dir={wayOf(text)} style={{ '--_room': '3.5rem' } as CSSProperties}>
+              <p className="wa__text"><Words text={text} service={service} /></p>
+              <span className="wa__meta"><OnItsWay item={item} /></span>
+            </div>
+          ) : <span className="wa__meta"><OnItsWay item={item} /></span>}
         </div>
         <UnsentNote item={item} service={serviceName} standing={standing} waits={waits} onEdit={() => void putBack(item.key)} />
       </div>

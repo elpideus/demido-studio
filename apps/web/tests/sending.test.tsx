@@ -25,7 +25,7 @@ const lines: Record<string, Line[]> = {}
 const path = (what: string) => new RegExp(`^/linked/acc/chats/${what}`)
 
 const show = (more: object = {}) => render(<MemoryRouter><Chats account={{ ...account, ...more }} svc={{ id: 'whatsapp', name: 'WhatsApp', icon: MessageCircle } as never} onRemove={() => {}} /></MemoryRouter>)
-const open = async (name: string) => { fireEvent.click(document.querySelector('.app-side')!.querySelector(`[title="${name}"]`) ?? screen.getAllByText(name)[0]); await settle(5) }
+const open = async (name: string) => { fireEvent.click(document.querySelector('.scr__side')!.querySelector(`[data-item="${name}"]`) ?? screen.getAllByText(name)[0]); await settle(5) }
 const box = () => document.querySelector<HTMLTextAreaElement>('textarea.d-composer__input')!
 const write = async (text: string) => { fireEvent.change(box(), { target: { value: text } }); fireEvent.keyDown(box(), { key: 'Enter' }); await settle() }
 const sends = (id: string) => core.all('POST', path(`${id}/send$`))
@@ -123,7 +123,7 @@ describe('a message that was not sent', () => {
     await write('hello')
     await open('Chat b')
     expect(bubbles('hello')).toHaveLength(0)
-    expect(within(document.querySelector('.app-side') as HTMLElement).getByLabelText('Not sent:')).toBeTruthy()
+    expect(within(document.querySelector('.scr__side') as HTMLElement).getByLabelText('Not sent:')).toBeTruthy()
     const first = key(sends('a')[0])
     await reload(page)
     show(); await settle(5); await open('Chat a')

@@ -7,7 +7,8 @@ import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon, Select, Signal } from '@/ui'
 import { upload } from './box'
-import { api } from './carried'
+import { Picture } from './picture'
+import './dialogs.css'
 
 interface Profile { id?: string; name?: string | null; last_name?: string | null; about?: string | null; phone?: string | null; username?: string | null }
 interface Setting { key: string; value: string; exceptions?: boolean }
@@ -69,7 +70,7 @@ export function ProfileDialog({ account, service, connected, standing, onClose }
       {!profile ? (unread ? <Signal level="caution" actions={<Button size="sm" onClick={() => setAsked((n) => n + 1)}>Try again</Button>}>Your profile could not be read. {unread}</Signal> : <p className="app-empty"><Glyph name="task-running" busy /> Reading your profile…</p>) : (
         <div className="acc">
           <div className="acc__who">
-            {profile.id && <img key={picture} className="d-avatar msgs__avatar msgs__avatar--xl wa__picture" src={api(`${base(account)}/pictures/${encodeURIComponent(profile.id)}?v=${picture}`)} alt="" onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />}
+            {profile.id && <Picture account={account} who={profile.id} name={profile.name ?? ''} size="xl" version={picture} />}
             <input ref={pick} type="file" accept="image/jpeg,image/png" hidden onChange={(e) => void newPicture(e.target.files?.[0])} />
             <div className="app-row" style={{ gap: 'var(--d-space-4)' }}>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => pick.current?.click()}><Icon icon={Camera} size="sm" />Change</Button>

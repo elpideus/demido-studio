@@ -10,6 +10,7 @@ import { coreSend, onCoreEvent } from '@/data/core'
 import { change } from '@/data/read'
 import { toast } from '@/data/toasts'
 import { Button, cx, Icon } from '@/ui'
+import './delivery.css'
 
 export interface Standing {
   state: 'connecting' | 'connected' | 'waiting' | 'locked' | 'refused' | 'stopped'

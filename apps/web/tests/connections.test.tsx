@@ -142,7 +142,7 @@ describe('bots', () => {
     core.reply('POST', /connect$/, () => bots[0])
     await show('telegram')
     expect(screen.getAllByLabelText('Not connected')).toHaveLength(1)
-    fireEvent.click(screen.getByRole('radio', { name: /Bots/ })); await settle(20)
+    fireEvent.click(screen.getByRole('button', { name: /Bots/ })); await settle(20)
     expect(said()).toBe('Not connected. Telegram does not know this token.')
     expect([...document.querySelectorAll('.bot__became')].map((x) => x.textContent)).toEqual(['Not sent', 'Not known whether it arrived'])
     await press('Connect now')

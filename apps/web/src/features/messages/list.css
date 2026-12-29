@@ -1,0 +1,70 @@
+/* The chats at the left: their rows, the strip of filters over them, the places and the account under them. */
+@layer demido.app {
+  .chats { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--d-space-6); min-height: 100%; }
+  .chats > :is(.std, .uns__story) { margin-inline-end: var(--d-space-4); }
+  .chats .app-empty { padding: var(--d-space-12) var(--d-space-8); }
+  .chats .d-item { contain-intrinsic-block-size: auto 3.25rem; }
+
+  /* Filters that do not fit are not shown cut: the whole one goes to a second line, which is not seen. All are in the menu
+     of the search box too. */
+  .chats__strip { display: flex; flex-wrap: wrap; gap: 0 var(--d-space-4); height: 1.75rem; overflow: hidden; }
+  .chats__chip { display: inline-flex; align-items: center; gap: var(--d-space-6); height: 1.75rem; max-width: 100%; padding: 0 var(--d-space-10); border: 0; border-radius: var(--d-radius-full); background: none; color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); white-space: nowrap; cursor: pointer; transition: background-color var(--d-duration-fast) var(--d-ease-standard); }
+  .chats__chip:is([aria-pressed="true"], [aria-selected="true"]) { background: var(--d-color-fill-selected); color: var(--d-color-text-primary); font-weight: var(--d-font-weight-medium); }
+  .chats__chip:active { background: var(--d-color-fill-pressed); }
+  .chats__chip:focus-visible { outline-offset: -2px; }
+  .chats__chip-n { color: var(--d-color-text-tertiary); font-weight: var(--d-font-weight-regular); font-variant-numeric: tabular-nums; }
+  .chats__back { display: flex; align-items: center; gap: var(--d-space-4); min-height: 1.75rem; }
+  .chats__back > h3, .chats__where { min-width: 0; margin: 0; overflow: hidden; font-size: var(--d-type-headline-size); font-weight: var(--d-type-headline-weight); text-overflow: ellipsis; white-space: nowrap; }
+  .chats__where { padding-inline: var(--d-space-8); line-height: 1.75rem; }
+  .chats__problem { display: grid; justify-items: start; gap: var(--d-space-8); padding: var(--d-space-12) var(--d-space-8); color: var(--d-color-text-secondary); }
+  .chats__problem > p { margin: 0; }
+
+  .chats__name { display: flex; align-items: center; gap: var(--d-space-4); min-width: 0; }
+  .chats__name > span:not(.d-icon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chats__name > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  .chats__marks { display: inline-flex; align-items: center; gap: var(--d-space-4); color: var(--d-color-text-tertiary); }
+  .chats [data-news] { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-medium); }
+  .chats__dot { width: 0.625rem; min-width: 0; height: 0.625rem; padding: 0; }
+  .chats__typing { color: var(--chat-tone); }
+  .chats__place { color: var(--d-color-text-tertiary); }
+  .chats__none { color: var(--d-color-text-tertiary); }
+  .chats__found { border-radius: 2px; background: color-mix(in oklab, var(--chat-tone) 24%, transparent); color: inherit; }
+  .wa__draft { color: var(--d-color-danger-base); }
+  .wa__stuck { display: inline-grid; color: var(--d-color-danger-base); vertical-align: -0.15em; }
+  .wa__stuck[data-tone="unsure"] { color: var(--d-color-caution-base); }
+
+  /* A server's channels: a name in one line, and who is in a voice channel under it. */
+  .chats .d-item:has(.chats__hash) { contain-intrinsic-block-size: auto 2rem; }
+  .chats .d-item:has(.chats__hash) > .d-row { min-height: 2rem; padding-block: var(--d-space-4); }
+  .chats__hash { display: grid; flex: none; place-items: center; width: 1rem; color: var(--d-color-text-tertiary); }
+  .chats__inside { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; min-height: 1.75rem; padding-inline: 2.125rem var(--d-space-8); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .chats__inside > .d-face { --_s: 1.25rem; }
+  .chats__inside > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* The places. */
+  .msg > .scr__side:not([data-rail]) > .scr__foot { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .chats__server, .chats__folder { display: grid; place-items: center; }
+  .chats__server { width: 1.5rem; height: 1.5rem; border-radius: var(--d-radius-md); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); font-size: 0.625rem; font-weight: var(--d-font-weight-semibold); line-height: 1; }
+  .d-place[aria-current="page"] .chats__server { background: var(--d-color-text-primary); color: var(--d-color-bg-canvas); }
+  .chats__folder { width: 1rem; font-size: var(--d-type-body-size); line-height: 1; }
+  .chats__me { color: var(--d-color-text-secondary); }
+  .chats__me > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  .chats__me[data-popup-open] { background: var(--d-color-fill-selected); }
+  /* One mark says that another account needs a look, however many do. */
+  .chats__me > .std__mark ~ .std__mark, .d-place .std__mark ~ .std__mark { display: none; }
+  .chats__one { display: inline-flex; align-items: center; gap: var(--d-space-8); min-width: 0; }
+  .scr:not([data-size="wide"]) > .scr__side[data-rail] {
+    .chats__me > .d-icon { display: none; }
+    .d-place > .std__mark { position: absolute; inset-block-start: 0; inset-inline-end: 0; border-radius: var(--d-radius-full); background: var(--d-color-bg-canvas); }
+    .d-place[aria-current="page"] .d-count { background: none; }
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .chats__chip:not([aria-pressed="true"], [aria-selected="true"]):hover { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
+  }
+
+  /* A window that is just wide, with places, a list and details beside the chat: the list gives way, not the chat. */
+  @container screen (max-width: 88rem) {
+    .msg[data-size="wide"][data-details="beside"] > .scr__mid { width: min(var(--scr-mid, 21rem), 16rem); }
+  }
+}

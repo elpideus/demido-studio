@@ -5,6 +5,8 @@ import { CalendarClock, CalendarX2, SendHorizontal, Trash2 } from 'lucide-react'
 import { coreGet, onCoreEvent, type CoreEvent } from '@/data/core'
 import { refresh, useRead } from '@/data/read'
 import { Button, Icon } from '@/ui'
+import { moment } from './when'
+import './delivery.css'
 
 export interface Scheduled { chat: string; id: string; at: number; text: string; carries: string | null; state: 'waiting' | 'sending' | 'sent' | 'failed' | 'late' | 'unknown'; problem: string | null }
 
@@ -12,7 +14,6 @@ export interface Scheduled { chat: string; id: string; at: number; text: string;
 export const asks = (s: Scheduled) => s.state === 'late' || s.state === 'failed' || s.state === 'unknown'
 
 const said = (s: Scheduled) => s.text || `[${s.carries ?? 'file'}]`
-const when = (ms: number) => new Date(ms).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 /** How it stands, in a few words. */
 function stands(s: Scheduled): string {
   switch (s.state) {
@@ -40,7 +41,7 @@ export function ScheduledList({ items, ...does }: Does & { items: Scheduled[] })
     <ul className="d-list pk__sched">
       {inOrder.map((s) => (
         <li key={s.id} className="later" data-state={s.state}>
-          <span className="later__when">{when(s.at)}</span>
+          <span className="later__when">{moment(s.at)}</span>
           <span className="later__text">{said(s)}</span>
           {stands(s) && <span className="later__stands">{stands(s)}</span>}
           {s.state !== 'sending' && s.state !== 'sent' && <Do s={s} {...does} />}
