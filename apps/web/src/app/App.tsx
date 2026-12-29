@@ -242,7 +242,7 @@ function Loaded({ list }: { list: ModelList }) {
   )
 }
 
-/** The notices, at the foot of the window: what was done, what failed, and that Demido is not answering. */
+/** The notices, at the top of the window under its title row: what was done, what failed, and that Demido is not answering. */
 export function Toasts() {
   const toasts = useToasts((s) => s.toasts)
   const said = useSaid((s) => s.text)
