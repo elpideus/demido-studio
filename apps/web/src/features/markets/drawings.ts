@@ -3,7 +3,7 @@
    The chart draws by the position of a candle among those it has (chart.tsx), and that position means another moment
    with every timeframe, with the kept history shown, and with each new candle. So a drawing is kept by its time, and
    put on the candles of the moment when it is drawn. A time between two candles is a place between them. */
-import type { Drawing, Point } from './chart'
+import type { Drawing, Point } from './shapes'
 
 export interface Moment { t: number; p: number }
 export interface Drawn { id: number; type: Drawing['type']; a: Moment; b: Moment }

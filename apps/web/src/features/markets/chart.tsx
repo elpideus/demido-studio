@@ -1,113 +1,30 @@
-/* The chart. Drawn at its real size in plain SVG, so lines stay one pixel wide.
-   Wheel zooms around the pointer, dragging moves through time, and the drawing tools draw on the price area.
-   Indices are positions in the whole kept history (`all`), so drawings stay put when you zoom or move. */
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from 'react'
-import { Eraser, Eye, EyeOff, Minus, MousePointer2, Plus, RectangleHorizontal, Ruler, Slash, X, X as Cross } from 'lucide-react'
-import type { CSSProperties } from 'react'
-import type { LucideIcon } from 'lucide-react'
-import { useSetting } from '@/data/settings'
-import { Icon } from '@/ui'
-import { heikin, type Candle, type Drawer, type Line, type Plot, type Timeframe } from './plot'
+/* The chart: what can be done on it. The wheel zooms around the pointer, dragging moves through time, dragging an axis
+   stretches it, and the drawing tools draw on the price area; a drawing or an alert is taken hold of and moved. What stands
+   still is in scene.tsx, the drawings are in shapes.tsx.
 
-export type ChartType = 'candles' | 'bars' | 'line' | 'area' | 'heikin'
-export type Tool = 'cursor' | 'trend' | 'hline' | 'rect' | 'measure' | 'erase'
-export interface Point { i: number; p: number }
-export interface Drawing { id: number; type: 'trend' | 'hline' | 'rect'; a: Point; b: Point }
-/** An indicator on the chart. */
-export interface Shown { key: string; name: string; hidden: boolean; drawer: Drawer }
-/** A strategy's order on the chart (M26): an arrow under or over the candle it filled in, as TradingView marks them. */
-export interface Mark { i: number; long: boolean; exit: boolean; label: string; title: string }
-/** Another symbol drawn over this one (M30), its closes put on this chart's candles; rebased at the first one shown. */
-export interface Compared { key: string; name: string; color: string; values: (number | null)[] }
-/** Drawn at once when comparing: more candles than this are not useful to look at and slow to draw. */
-const MOST_SHOWN = 2000
-export const fmt = (v: number) => (Math.abs(v) < 10 ? v.toFixed(4) : Math.abs(v) < 1000 ? v.toFixed(2) : v.toLocaleString(undefined, { maximumFractionDigits: 0 }))
+   Places are positions in the whole kept history (`all`), so drawings stay put when one zooms or moves. */
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
+import { Eye, EyeOff, Plus, X as Cross } from 'lucide-react'
+import { Icon, MenuAt, cx, type MenuEntry } from '@/ui'
+import { fmt, percent, volume, type ChartType } from './kept'
+import { heikin, type Candle, type Line, type Timeframe } from './plot'
+import { AFTER, holdView, pricesOf, rangeOf, TIME, timeWhole, type Range, type Scale, type View } from './scale'
+import { Scene, Tag, type Compared, type Mark, type Plotted, type Shown, type Space } from './scene'
+import { DrawingShape, moved, ONCE, type Drawing, type Point, type Shape, type Tool } from './shapes'
 
-type CandleStyle = 'classic' | 'hollow' | 'custom'
-export const CANDLE_OPTIONS: { value: CandleStyle; label: string }[] = [
-  { value: 'classic', label: 'Green and red' },
-  { value: 'hollow', label: 'Hollow and solid' },
-  { value: 'custom', label: 'Custom' },
-]
-export const TYPES: { value: ChartType; label: string }[] = [
-  { value: 'candles', label: 'Candles' }, { value: 'bars', label: 'Bars' }, { value: 'line', label: 'Line' }, { value: 'area', label: 'Area' }, { value: 'heikin', label: 'Heikin Ashi' },
-]
-export const TOOLS: { value: Tool; label: string; icon: LucideIcon }[] = [
-  { value: 'cursor', label: 'Move and zoom', icon: MousePointer2 }, { value: 'trend', label: 'Trend line: drag', icon: Slash }, { value: 'hline', label: 'Horizontal line: click', icon: Minus },
-  { value: 'rect', label: 'Rectangle: drag', icon: RectangleHorizontal }, { value: 'measure', label: 'Measure: drag', icon: Ruler }, { value: 'erase', label: 'Erase: click a drawing', icon: Eraser },
-]
+export type { Compared, Mark, Shown }
 
-/** The two candle colours, as CSS variables for the chart and the watchlist. */
-export function useCandleColours() {
-  const style = useSetting<CandleStyle>('markets.candles', 'classic')
-  const up = useSetting('markets.up', '#26a69a')
-  const down = useSetting('markets.down', '#ef5350')
-  const vars =
-    style === 'classic'
-      ? { '--mk-up': 'var(--d-color-success-base)', '--mk-down': 'var(--d-color-danger-base)' }
-      : style === 'custom'
-        ? { '--mk-up': up, '--mk-down': down }
-        : { '--mk-up': 'var(--d-color-text-primary)', '--mk-down': 'var(--d-color-text-secondary)' }
-  return { style, up, down, vars: vars as CSSProperties }
-}
-
-type Scale = (v: number) => number
-
-function useSize<T extends HTMLElement>() {
-  const ref = useRef<T>(null)
-  const [size, setSize] = useState({ w: 0, h: 0 })
-  useEffect(() => {
-    if (!ref.current) return
-    const ro = new ResizeObserver(([e]) => setSize({ w: Math.floor(e.contentRect.width), h: Math.floor(e.contentRect.height) }))
-    ro.observe(ref.current)
-    return () => ro.disconnect()
-  }, [])
-  return [ref, size] as const
-}
-
-function Series({ line, first, last, X, Y }: { line: Line; first: number; last: number; X: Scale; Y: Scale }) {
-  if (line.colorAt) {
-    const parts = []
-    for (let i = first + 1; i < last; i++) {
-      const a = line.values[i - 1], b = line.values[i]
-      if (a == null || b == null) continue
-      parts.push(<line key={i} x1={X(i - 1)} y1={Y(a)} x2={X(i)} y2={Y(b)} style={{ stroke: line.colorAt(i) }} />)
-    }
-    return <g className="mk__line">{parts}</g>
-  }
-  let d = ''
-  let pen = false
-  for (let i = first; i < last; i++) {
-    const p = line.values[i]
-    if (p == null) { pen = false; continue }
-    d += `${pen ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(p).toFixed(1)}`
-    pen = true
-  }
-  return <path className="mk__line" d={d} style={{ stroke: line.color }} strokeDasharray={line.dash ? '4 4' : undefined} />
-}
-
-function Band({ band, first, last, X, Y }: { band: NonNullable<Plot['band']>; first: number; last: number; X: Scale; Y: Scale }) {
-  const parts = []
-  for (let i = first + 1; i < last; i++) {
-    const u0 = band.upper[i - 1], u1 = band.upper[i], l0 = band.lower[i - 1], l1 = band.lower[i]
-    if (u0 == null || u1 == null || l0 == null || l1 == null) continue
-    parts.push(<polygon key={i} points={`${X(i - 1)},${Y(u0)} ${X(i)},${Y(u1)} ${X(i)},${Y(l1)} ${X(i - 1)},${Y(l0)}`} style={{ fill: band.colorAt ? band.colorAt(i) : band.color }} />)
-  }
-  return <g className="mk__band">{parts}</g>
-}
-
-function LegendRow({ item, value, onHide, onRemove }: { item: Shown & { plot: Plot }; value: string; onHide: () => void; onRemove: () => void }) {
-  const colour = item.plot.lines?.[0]?.color ?? item.plot.band?.color ?? 'var(--mk-gray)'
-  return (
-    <div className="mk__row" data-hidden={item.hidden ? '' : undefined}>
-      <span className="mk__dot" style={{ background: colour }} />
-      <span>{item.name}</span>
-      <span className="d-mono d-text-secondary">{item.hidden ? 'hidden' : value}</span>
-      <button type="button" className="mk__mini" aria-label={`${item.hidden ? 'Show' : 'Hide'} ${item.name}`} onClick={onHide}><Icon icon={item.hidden ? EyeOff : Eye} size="sm" /></button>
-      <button type="button" className="mk__mini" aria-label={`Remove ${item.name}`} onClick={onRemove}><Icon icon={X} size="sm" /></button>
-    </div>
-  )
+/** What the window can have the chart do. */
+export interface ChartHandle {
+  /** Shows what came since then, or everything. */
+  since: (from: number | null) => void
+  /** Brings a moment to the middle. False: the chart does not go that far back. */
+  goTo: (time: number) => boolean
+  /** Back to how it opens. */
+  reset: () => void
+  /** The price axis follows the candles again. */
+  follow: () => void
+  svg: () => SVGSVGElement | null
 }
 
 interface Props {
@@ -119,16 +36,22 @@ interface Props {
   type: ChartType
   /** Rising candles are drawn hollow. */
   hollow: boolean
+  /** Equal steps are equal percents. */
+  log: boolean
   shown: Shown[]
   tool: Tool
-  onToolDone: () => void
+  onTool: (t: Tool) => void
   drawings: Drawing[]
   onDrawings: (d: Drawing[]) => void
   hideDrawings: boolean
   alerts: { id: string; price: number }[]
   /** Where alerts can be set: without it, the chart offers none. */
   onAlert?: (price: number) => void
+  onAlertPick: (id: string) => void
+  onAlertMove: (id: string, price: number) => void
   title: string
+  /** Said under the prices: that they are not the newest. */
+  note?: ReactNode
   onHide: (key: string) => void
   onRemove: (key: string) => void
   /** A strategy's orders, by candle. */
@@ -138,308 +61,308 @@ interface Props {
   onUncompare?: (key: string) => void
   /** Brings a candle into view (a trade picked in the list); `at` changes each time it is asked. */
   focus?: { i: number; at: number } | null
+  /** Opens showing what came since then. */
+  since?: number | null
+  /** The person moved or zoomed it. */
+  onMoved?: () => void
+  /** Whether the price axis follows the candles, whenever that changes. */
+  onFollows?: (on: boolean) => void
+  handle?: RefObject<ChartHandle | null>
+  /** Whether the keyboard was on the chart before this one, of another symbol or timeframe: it is on this one then. */
+  held?: RefObject<boolean>
+  /** What the right click offers, at a price. */
+  menu?: (price: number) => MenuEntry[]
+  /** A letter typed on the chart: the start of a symbol's name. */
+  onLetter?: (letter: string) => void
 }
 
-/** A candle's time, in the person's own time zone, as the axis and the crosshair say it. */
-function timeLabel(t: number, minutes: number, long = false): string {
-  const d = new Date(t)
-  const day = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
-  const clock = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-  if (minutes >= 10080) return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: '2-digit' })
-  if (minutes >= 1440) return long ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : day
-  return long ? `${day}, ${clock}` : clock === '00:00' ? day : clock
-}
-
-export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings, onDrawings, hideDrawings, alerts, onAlert, title, onHide, onRemove, times, marks = [], compare = [], onUncompare, focus }: Props) {
-  const history = Math.min(MOST_SHOWN, Math.max(24, all.length))
-  const label = (i: number, long = false) => timeLabel(times[Math.max(0, Math.min(times.length - 1, i))], tf.minutes, long)
-  const [box, size] = useSize<HTMLDivElement>()
-  const [view, setView] = useState({ end: all.length + 6, count: 120 })
-  const [hover, setHover] = useState<{ x: number; y: number } | null>(null)
-  const [draft, setDraft] = useState<{ type: 'trend' | 'rect' | 'measure'; a: Point; b: Point } | null>(null)
-  const [measure, setMeasure] = useState<{ a: Point; b: Point } | null>(null)
-  const drag = useRef<{ x: number; end: number } | null>(null)
-  const data = useMemo(() => (type === 'heikin' ? heikin(all) : all), [all, type])
-  const plots = useMemo(() => shown.map((s) => ({ ...s, plot: s.drawer.plot(all) })), [shown, all])
-  useEffect(() => { setDraft(null); if (tool !== 'cursor') setMeasure(null) }, [tool])
+function useSize<T extends HTMLElement>() {
+  const ref = useRef<T>(null)
+  const [size, setSize] = useState({ w: 0, h: 0 })
   useEffect(() => {
-    if (focus) setView((v) => clamp(focus.i + Math.round(v.count / 2), v.count))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus?.at])
+    if (!ref.current) return
+    const ro = new ResizeObserver(([e]) => e && setSize({ w: Math.floor(e.contentRect.width), h: Math.floor(e.contentRect.height) }))
+    ro.observe(ref.current)
+    return () => ro.disconnect()
+  }, [])
+  return [ref, size] as const
+}
 
-  const AXIS = 68, TIME = 22
-  const W = Math.max(1, size.w - AXIS)
-  const live = plots.filter((p) => !p.hidden)
-  const overlays = live.filter((p) => p.drawer.where === 'price')
-  const panes = live.filter((p) => p.drawer.where === 'pane')
-  const listed = plots.filter((p) => p.drawer.where === 'price' || p.hidden)
-  const paneH = Math.round(Math.max(60, Math.min(112, (size.h - TIME) * 0.2)))
-  const mainH = Math.max(90, size.h - TIME - panes.length * paneH)
+function LegendRow({ name, colour, value, hidden, onHide, onRemove, removes }: { name: string; colour: string; value: string; hidden?: boolean; onHide?: () => void; onRemove?: () => void; removes: string }) {
+  return (
+    <div className="mk__row" data-hidden={hidden ? '' : undefined}>
+      <span className="mk__dot" style={{ background: colour }} />
+      <span className="mk__row-name">{name}</span>
+      <span className="mk__row-value">{hidden ? 'hidden' : value}</span>
+      {onHide && <button type="button" className="mk__mini" aria-label={`${hidden ? 'Show' : 'Hide'} ${name}`} onClick={onHide}><Icon icon={hidden ? EyeOff : Eye} size="sm" /></button>}
+      {onRemove && <button type="button" className="mk__mini" aria-label={`${removes} ${name}`} onClick={onRemove}><Icon icon={Cross} size="sm" /></button>}
+    </div>
+  )
+}
+const colourOf = (p: Plotted) => p.plot.lines?.[0]?.color ?? p.plot.band?.color ?? 'var(--mk-gray)'
+
+type Held =
+  | { kind: 'move'; x: number; y: number; end: number; range: Range | null }
+  | { kind: 'price'; y: number; range: Range }
+  | { kind: 'time'; x: number; view: View }
+  | { kind: 'drawing'; part: 'a' | 'b' | 'all'; from: Point; was: Drawing }
+  | { kind: 'alert'; id: string; y: number }
+
+/** How many candles are shown at first: as many as the person last had. */
+let usual = 120
+
+export function Chart({ all, tf, type, hollow, log, shown, tool, onTool, drawings, onDrawings, hideDrawings, alerts, onAlert, onAlertPick, onAlertMove, title, note, onHide, onRemove, times, marks = NO_MARKS, compare = NO_COMPARED, onUncompare, focus, since, onMoved, onFollows, handle, held: keyboard, menu, onLetter }: Props) {
+  const id = useId().replace(/[^\w-]/g, '')
+  const [box, size] = useSize<HTMLDivElement>()
+  const viewSince = (from: number | null): View => {
+    const at = from == null ? 0 : Math.max(0, times.findIndex((t) => t >= from))
+    return holdView(all.length + AFTER, all.length - at + AFTER, all.length)
+  }
+  const [view, setView] = useState<View>(() => (since !== undefined ? viewSince(since) : holdView(all.length + AFTER, usual, all.length)))
+  const [range, setRange] = useState<Range | null>(null)
+  const [hover, setHover] = useState<{ x: number; y: number } | null>(null)
+  const [draft, setDraft] = useState<{ type: Shape | 'measure'; a: Point; b: Point } | null>(null)
+  const [measure, setMeasure] = useState<{ a: Point; b: Point } | null>(null)
+  const [picked, setPicked] = useState<number | null>(null)
+  const [dragged, setDragged] = useState<Drawing | null>(null)
+  const [alertAt, setAlertAt] = useState<{ id: string; price: number } | null>(null)
+  const [asked, setAsked] = useState<{ x: number; y: number; price: number } | null>(null)
+  const held = useRef<Held | null>(null)
+  const [holding, setHolding] = useState(false)
+  const data = useMemo(() => (type === 'heikin' ? heikin(all) : all), [all, type])
+  const plots: Plotted[] = useMemo(() => shown.map((s) => ({ ...s, plot: s.drawer.plot(all) })), [shown, all])
+  const overlays = useMemo(() => plots.filter((p) => !p.hidden && p.drawer.where === 'price'), [plots])
+  const panes = useMemo(() => plots.filter((p) => !p.hidden && p.drawer.where === 'pane'), [plots])
+  useEffect(() => { setDraft(null); if (tool !== 'cursor') { setMeasure(null); setPicked(null) } }, [tool])
+  useEffect(() => { onFollows?.(!range) }, [!range])
+  // A new candle: one who looks at the newest goes along with it.
+  const count = useRef(all.length)
+  useEffect(() => {
+    const more = all.length - count.current, was = count.current
+    count.current = all.length
+    if (more > 0) setView((v) => (v.end >= was ? { ...v, end: v.end + more } : v))
+  }, [all.length])
+
+  useLayoutEffect(() => {
+    const el = box.current
+    const doc = el?.ownerDocument
+    if (keyboard?.current && doc && (!doc.activeElement || doc.activeElement === doc.body)) el?.focus()
+    if (keyboard) keyboard.current = false
+    return () => { if (keyboard && el && doc?.activeElement === el) keyboard.current = true }
+  }, [])
+
+  /* ───────── where everything is ───────── */
+  const h = size.h, paneH = Math.round(Math.max(60, Math.min(130, (h - TIME) * (panes.length > 2 ? 0.16 : 0.2))))
+  const mainH = Math.max(90, h - TIME - panes.length * paneH)
   const start = view.end - view.count
-  const step = W / view.count
-  const first = Math.max(start, 0), last = Math.max(first + 1, Math.min(view.end, all.length))
-  const X: Scale = (i) => (i - start + 0.5) * step
-  const vis: number[] = []
-  for (let i = first; i < last; i++) vis.push(i)
+  const first = Math.min(all.length - 1, Math.max(start, 0)), last = Math.max(first + 1, Math.min(view.end, all.length))
   // Comparing: every symbol rebased at the first candle shown, in this one's units, so the axis can say percent.
-  const pct = compare.length > 0
-  const base = all[first]?.c ?? 1
-  const rebased = compare.map((s) => {
+  const base = all[first]?.c ?? 1, comparing = compare.length > 0
+  const rebased = useMemo(() => compare.map((s) => {
     let b: number | null = null
     for (let i = first; i < last && b == null; i++) b = s.values[i] ?? null
     return { ...s, line: { values: s.values.map((v) => (v == null || b == null ? null : (base * v) / b)), color: s.color } as Line }
-  })
-  const axis = (v: number) => { if (!pct) return fmt(v); const p = (v / base - 1) * 100; return `${p >= 0 ? '+' : '−'}${Math.abs(p).toFixed(2)}%` }
-  let lo = Math.min(...vis.map((i) => data[i].l), ...rebased.flatMap((s) => vis.map((i) => s.line.values[i] ?? Infinity)))
-  let hi = Math.max(...vis.map((i) => data[i].h), ...rebased.flatMap((s) => vis.map((i) => s.line.values[i] ?? -Infinity)))
-  const pad = (hi - lo) * 0.08 || hi * 0.01
-  lo -= pad
-  hi += pad
-  const Y: Scale = (v) => ((hi - v) / (hi - lo)) * mainH
-  const P: Scale = (y) => hi - (y / mainH) * (hi - lo)
-  const bw = Math.max(1, step * 0.64)
-  const ticks = Array.from({ length: 5 }, (_, k) => lo + ((hi - lo) * (k + 0.5)) / 5)
-  const newest = data[all.length - 1]
-
-  const clamp = (end: number, count: number) => {
-    const c = Math.round(Math.max(24, Math.min(history, count)))
-    return { count: c, end: Math.round(Math.max(Math.min(c, 24), Math.min(all.length + Math.round(c * 0.4), end))) }
-  }
-  const local = (e: ReactPointerEvent | ReactWheelEvent) => {
-    const r = box.current!.getBoundingClientRect()
-    return { x: e.clientX - r.left, y: e.clientY - r.top }
-  }
-  const capture = (e: ReactPointerEvent<HTMLDivElement>) => { try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* a pointer that is already gone */ } }
+  }), [compare, first, last, base])
+  const s: Space = useMemo(() => {
+    const own = range ?? rangeOf(data, first, last, rebased.map((r) => r.line.values), log)
+    const prices = pricesOf({ ...own, high: mainH, log, base: comparing ? base : undefined })
+    const axis = (v: number) => (comparing ? percent((v / base - 1) * 100) : fmt(v))
+    const longest = Math.max(4, ...[...prices.ticks, all[all.length - 1]?.c ?? 0].map((v) => axis(v).length))
+    const W = Math.max(1, size.w - Math.max(56, Math.ceil(longest * 6.7) + 16)), step = W / view.count
+    return { id, w: size.w, h, W, mainH, paneH, start, step, first, last, X: (i) => (i - start + 0.5) * step, prices, axis }
+  }, [id, size.w, h, mainH, paneH, start, view.count, first, last, data, all, rebased, range, log, comparing, base])
+  /** The prices written over the axis: the numbers there make room for them. */
+  const tags = useMemo(() => [all[all.length - 1]?.c ?? NaN, ...alerts.map((a) => a.price), ...(hideDrawings ? [] : drawings.filter((d) => d.type === 'hline').map((d) => d.a.p))], [all, alerts.map((a) => a.price).join(), drawings, hideDrawings])
+  const { W, step, X, axis } = s, { Y, P } = s.prices
+  const newest = data[all.length - 1]!
   const pointAt = (x: number, y: number): Point => ({ i: start + x / step - 0.5, p: P(Math.max(0, Math.min(mainH, y))) })
+  const hold = (end: number, count: number) => { const v = holdView(end, count, all.length); usual = v.count; return v }
+  const touched = () => onMoved?.()
 
-  const down = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || (e.target as Element).closest('button')) return
+  useEffect(() => { if (focus) setView((v) => hold(focus.i + Math.round(v.count / 2), v.count)) }, [focus?.at])
+  if (handle) handle.current = {
+    since: (from) => { setView(viewSince(from)); setRange(null) },
+    goTo: (time) => {
+      if (!times.length || time < times[0]!) return false
+      const i = times.findIndex((t) => t >= time)
+      setView((v) => hold((i < 0 ? times.length - 1 : i) + Math.round(v.count / 2), v.count))
+      return true
+    },
+    reset: () => { setRange(null); setView(hold(all.length + AFTER, 120)); touched() },
+    follow: () => setRange(null),
+    svg: () => box.current?.querySelector('svg') ?? null,
+  }
+
+  /* ───────── the pointer ───────── */
+  const local = (e: { clientX: number; clientY: number }) => { const r = box.current!.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top } }
+  const take = (e: PointerEvent<HTMLDivElement>, what: Held | null) => {
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* a pointer that is already gone */ }
+    held.current = what
+    setHolding(true)
+  }
+  const down = (e: PointerEvent<HTMLDivElement>) => {
+    const on = e.target as Element
+    if (e.button !== 0 || on.closest('button')) return
     const { x, y } = local(e)
-    if (x > W) return
-    if (measure) setMeasure(null)
-    if (tool === 'cursor') {
-      capture(e)
-      drag.current = { x, end: view.end }
-    } else if (y <= mainH && tool === 'hline') {
-      onDrawings([...drawings, { id: Date.now(), type: 'hline', a: pointAt(x, y), b: pointAt(x, y) }])
-      onToolDone()
-    } else if (y <= mainH && tool !== 'erase' && tool !== 'hline') {
-      capture(e)
-      setDraft({ type: tool, a: pointAt(x, y), b: pointAt(x, y) })
+    if (x > W) { if (y <= mainH) take(e, { kind: 'price', y, range: { lo: s.prices.lo, hi: s.prices.hi } }); return }
+    if (y > h - TIME) { take(e, { kind: 'time', x, view }); return }
+    const drawing = drawings.find((d) => String(d.id) === on.closest<HTMLElement>('[data-drawing]')?.dataset.drawing)
+    if (tool === 'erase') { if (drawing) onDrawings(drawings.filter((d) => d !== drawing)); return }
+    if (tool !== 'cursor') {
+      if (y > mainH) return
+      const at = pointAt(x, y)
+      if (ONCE.has(tool)) { onDrawings([...drawings, { id: Date.now(), type: tool as Shape, a: at, b: at }]); onTool('cursor') }
+      else { take(e, null); setDraft({ type: tool as Shape | 'measure', a: at, b: at }) }
+      return
     }
+    setMeasure(null)
+    setPicked(drawing?.id ?? null)
+    const alert = on.closest<HTMLElement>('[data-alert]')?.dataset.alert
+    take(e, drawing ? { kind: 'drawing', part: (on.getAttribute('data-part') as 'a' | 'b' | null) ?? 'all', from: pointAt(x, y), was: drawing } : alert ? { kind: 'alert', id: alert, y } : { kind: 'move', x, y, end: view.end, range })
   }
-  const move = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const { x, y } = local(e)
+  const move = (e: PointerEvent<HTMLDivElement>) => {
+    const { x, y } = local(e), g = held.current
     setHover({ x, y })
-    if (drag.current) { const d = drag.current; setView((v) => clamp(d.end - Math.round((x - d.x) / step), v.count)) }
-    else if (draft) setDraft({ ...draft, b: pointAt(x, y) })
+    if (draft) { setDraft({ ...draft, b: pointAt(x, y) }); return }
+    if (!g) return
+    if (g.kind === 'move') {
+      const end = g.end - Math.round((x - g.x) / step)
+      if (end !== view.end) { setView((v) => hold(end, v.count)); touched() }
+      // Where the person set the prices shown, the chart moves up and down too.
+      if (g.range) setRange(shiftOf(g.range, (y - g.y) / mainH, s.prices.log))
+    } else if (g.kind === 'price') setRange(stretch(g.range, Math.exp(((y - g.y) / mainH) * 2.2), s.prices.log))
+    else if (g.kind === 'time') { setView(hold(g.view.end, g.view.count * Math.exp((g.x - x) / W * -2.2))); touched() }
+    else if (g.kind === 'drawing') { const to = pointAt(x, y); setDragged(moved(g.was, g.part, { i: to.i - g.from.i, p: to.p - g.from.p })) }
+    else if (Math.abs(y - g.y) > 3 || alertAt) setAlertAt({ id: g.id, price: P(Math.max(0, Math.min(mainH, y))) })
   }
+  const letGo = () => { held.current = null; setHolding(false); setDraft(null); setDragged(null); setAlertAt(null) }
   const up = () => {
-    drag.current = null
-    if (!draft) return
-    const moved = Math.abs(draft.a.i - draft.b.i) > 0.4 || Math.abs(Y(draft.a.p) - Y(draft.b.p)) > 3
-    if (draft.type === 'measure') { if (moved) setMeasure({ a: draft.a, b: draft.b }) }
-    else if (moved) onDrawings([...drawings, { id: Date.now(), type: draft.type, a: draft.a, b: draft.b }])
-    setDraft(null)
-    onToolDone()
+    const g = held.current
+    if (draft) {
+      const far = Math.abs(draft.a.i - draft.b.i) * step > 4 || Math.abs(Y(draft.a.p) - Y(draft.b.p)) > 4
+      if (draft.type === 'measure') { if (far) setMeasure({ a: draft.a, b: draft.b }) }
+      else if (far) onDrawings([...drawings, { id: Date.now(), type: draft.type, a: draft.a, b: draft.b }])
+      if (far) onTool('cursor')
+    } else if (g?.kind === 'drawing' && dragged) {
+      // Under a new name: one that keeps its name is where it was kept (drawings.ts).
+      const now = { ...dragged, id: Date.now() }
+      onDrawings(drawings.map((d) => (d.id === g.was.id ? now : d)))
+      setPicked(now.id)
+    } else if (g?.kind === 'alert') { if (alertAt) onAlertMove(g.id, alertAt.price); else onAlertPick(g.id) }
+    letGo()
   }
-  const wheel = (e: ReactWheelEvent<HTMLDivElement>) => {
-    const f = Math.min(local(e).x, W) / W
-    const zoom = e.deltaY > 0 ? 1.18 : 1 / 1.18
-    setView((v) => {
-      const count = Math.max(24, Math.min(history, v.count * zoom))
-      const under = v.end - v.count + f * v.count
-      return clamp(under - f * count + count, count)
-    })
+  const zoom = (by: number, at = 1) => { setView((v) => { const c = hold(v.end, v.count * by).count, under = v.end - v.count + at * v.count; return hold(under - at * c + c, c) }); touched() }
+  // Heard by the browser's own listener: React's cannot keep the page from scrolling or zooming with it.
+  const wheel = useRef<(e: globalThis.WheelEvent) => void>(() => {})
+  wheel.current = (e) => {
+    e.preventDefault()
+    const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0
+    if (sideways) { const by = Math.sign(sideways) * Math.max(1, Math.round(Math.abs(sideways) / step)); setView((v) => hold(v.end + by, v.count)); touched(); return }
+    if (e.deltaY) zoom(e.deltaY > 0 ? 1.15 : 1 / 1.15, Math.min(local(e).x, W) / W)
+  }
+  useEffect(() => { const el = box.current, on = (e: globalThis.WheelEvent) => wheel.current(e); el?.addEventListener('wheel', on, { passive: false }); return () => el?.removeEventListener('wheel', on) }, [])
+  const twice = (e: MouseEvent) => { const { x, y } = local(e); if (x > W && y <= mainH) setRange(null); else if (y > h - TIME) { setView(hold(all.length + AFTER, 120)); touched() } }
+  const rightClick = (e: MouseEvent) => {
+    if (!menu) return
+    e.preventDefault(); e.stopPropagation()
+    const { y } = local(e)
+    setPicked(drawings.find((d) => String(d.id) === (e.target as Element).closest<HTMLElement>('[data-drawing]')?.dataset.drawing)?.id ?? null)
+    setAsked({ x: e.clientX, y: e.clientY, price: P(Math.max(0, Math.min(mainH, y))) })
+  }
+  const keys = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || e.altKey) return
+    const by = e.shiftKey || e.ctrlKey ? 10 : 1
+    const go = (end: number) => { setView((v) => hold(end, v.count)); touched() }
+    const does: Record<string, () => void> = {
+      ArrowLeft: () => go(view.end - by), ArrowRight: () => go(view.end + by), ArrowUp: () => zoom(1 / 1.15), ArrowDown: () => zoom(1.15), '+': () => zoom(1 / 1.15), '=': () => zoom(1 / 1.15), '-': () => zoom(1.15),
+      Home: () => go(0), End: () => go(all.length + AFTER),
+    }
+    if (e.key === 'Escape' && (holding || draft || measure || picked !== null || tool !== 'cursor')) { letGo(); setMeasure(null); setPicked(null); onTool('cursor') }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && picked !== null) { onDrawings(drawings.filter((d) => d.id !== picked)); setPicked(null) }
+    else if (does[e.key]) does[e.key]!()
+    else if (/^[a-z]$/i.test(e.key) && !e.ctrlKey && !e.metaKey && onLetter) onLetter(e.key)
+    else return
+    e.preventDefault()
   }
 
-  const inside = hover && hover.x <= W ? hover : null
-  const at = inside ? Math.max(first, Math.min(last - 1, Math.round(start + inside.x / step - 0.5))) : last - 1
-  const cur = data[at]
-  const everyLabel = Math.max(1, Math.ceil(96 / step))
+  /* ───────── what is read under the pointer ───────── */
+  const inside = hover && hover.x <= W && hover.y <= h - TIME && !(holding && held.current?.kind !== 'drawing') ? hover : null
+  const at = Math.max(0, inside ? Math.max(first, Math.min(last - 1, Math.round(start + inside.x / step - 0.5))) : last - 1)
+  const cur = data[at] ?? newest
   const m = draft?.type === 'measure' ? draft : measure
-  const erase = tool === 'erase'
+  const drawn = dragged ? drawings.map((d) => (held.current?.kind === 'drawing' && d.id === held.current.was.id ? dragged : d)) : drawings
+  const when = times[at] === undefined ? '' : timeWhole(times[at]!, tf.minutes), wide = when.length * 6.7 + 14
+  const moves = ((cur.c - cur.o) / cur.o) * 100
+  const canAlert = inside && inside.y <= mainH && tool === 'cursor' && !holding && onAlert
+  const items: MenuEntry[] = asked ? [...(picked !== null ? [{ label: 'Remove this drawing', lead: <Icon icon={Cross} size="sm" />, danger: true, onSelect: () => { onDrawings(drawings.filter((d) => d.id !== picked)); setPicked(null) } } as MenuEntry, { kind: 'sep' } as MenuEntry] : []), ...(menu?.(asked.price) ?? [])] : []
 
   return (
-    <div className="mk__box" ref={box} data-candles={hollow && type === 'candles' ? 'hollow' : undefined} data-tool={tool} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => setHover(null)} onWheel={wheel}>
+    <div className="mk__box" ref={box} data-candles={hollow && type === 'candles' ? 'hollow' : undefined} data-tool={tool} data-holding={holding ? '' : undefined} data-over={hover && hover.x > W ? 'price' : hover && hover.y > h - TIME ? 'time' : undefined}
+      tabIndex={0} role="group" aria-label={`${title}, a chart. Arrows move and zoom it, a letter finds a symbol.`}
+      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={letGo} onPointerLeave={() => setHover(null)} onDoubleClick={twice} onContextMenu={rightClick} onKeyDown={keys}>
       {size.w > 0 && (
         <svg className="mk__svg" width={size.w} height={size.h} role="img" aria-label={`${title}: chart of prices with ${shown.length} indicators`}>
-          <defs>
-            <clipPath id="mk-main"><rect width={W} height={mainH} /></clipPath>
-            <linearGradient id="mk-area" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="currentColor" stopOpacity="0.28" /><stop offset="1" stopColor="currentColor" stopOpacity="0" /></linearGradient>
-          </defs>
-          {ticks.map((t) => (
-            <g key={t}>
-              <line className="mk__grid" x1={0} x2={W} y1={Y(t)} y2={Y(t)} />
-              <text className="mk__tick" x={W + 8} y={Y(t) + 4}>{axis(t)}</text>
-            </g>
-          ))}
-          <g clipPath="url(#mk-main)">
-            {overlays.filter((p) => p.plot.band).map((p) => <Band key={p.key} band={p.plot.band!} first={first} last={last} X={X} Y={Y} />)}
-            {(type === 'candles' || type === 'heikin') && vis.map((i) => {
-              const d = data[i]
-              return (
-                <g key={i} className="mk__candle" data-up={d.c >= d.o ? '' : undefined}>
-                  <line x1={X(i)} x2={X(i)} y1={Y(d.h)} y2={Y(d.l)} />
-                  <rect x={X(i) - bw / 2} width={bw} y={Y(Math.max(d.o, d.c))} height={Math.max(1, Math.abs(Y(d.o) - Y(d.c)))} rx={bw > 4 ? 1 : 0} />
-                </g>
-              )
-            })}
-            {type === 'bars' && vis.map((i) => {
-              const d = data[i]
-              return (
-                <g key={i} className="mk__candle" data-up={d.c >= d.o ? '' : undefined}>
-                  <line x1={X(i)} x2={X(i)} y1={Y(d.h)} y2={Y(d.l)} />
-                  <line x1={X(i) - bw / 2} x2={X(i)} y1={Y(d.o)} y2={Y(d.o)} />
-                  <line x1={X(i)} x2={X(i) + bw / 2} y1={Y(d.c)} y2={Y(d.c)} />
-                </g>
-              )
-            })}
-            {(type === 'line' || type === 'area') && (() => {
-              const d = vis.map((i, k) => `${k ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(data[i].c).toFixed(1)}`).join('')
-              return (
-                <g className="mk__close">
-                  {type === 'area' && <path d={`${d}L${X(last - 1)} ${mainH}L${X(first)} ${mainH}Z`} fill="url(#mk-area)" />}
-                  <path className="mk__line" d={d} />
-                </g>
-              )
-            })()}
-            {overlays.flatMap((p) => (p.plot.lines ?? []).map((l, k) => <Series key={`${p.key}-${k}`} line={l} first={first} last={last} X={X} Y={Y} />))}
-            {rebased.map((s) => <Series key={`cmp-${s.key}`} line={s.line} first={first} last={last} X={X} Y={Y} />)}
-            {(() => {
-              // Orders: entries in blue (long) or red (short), exits in purple; under the candle when buying, over it when selling.
-              const stack = new Map<string, number>()
-              return marks.filter((m) => m.i >= first && m.i < last).map((m, k) => {
-                const under = m.long !== m.exit
-                const key = `${m.i}${under ? 'u' : 'o'}`
-                const n = stack.get(key) ?? 0
-                stack.set(key, n + 1)
-                const x = X(m.i), y = under ? Y(data[m.i].l) + 6 + n * 26 : Y(data[m.i].h) - 6 - n * 26
-                const s = 5
-                const arrow = under ? `M${x} ${y}l${s} ${s * 1.6}h${-2 * s}z` : `M${x} ${y}l${s} ${-s * 1.6}h${-2 * s}z`
-                return (
-                  <g key={k} className="mk__mark" data-kind={m.exit ? 'exit' : m.long ? 'long' : 'short'}>
-                    <title>{m.title}</title>
-                    <path d={arrow} />
-                    {step > 5 && <text x={x} y={under ? y + s * 1.6 + 11 : y - s * 1.6 - 4} textAnchor="middle">{m.label}</text>}
-                  </g>
-                )
-              })
-            })()}
-
-            {alerts.map((a) => <line key={a.id} className="mk__alert" x1={0} x2={W} y1={Y(a.price)} y2={Y(a.price)} />)}
-            {!hideDrawings && drawings.map((d) => {
-              const hit = { onPointerDown: (e: ReactPointerEvent) => { if (erase) { e.stopPropagation(); onDrawings(drawings.filter((x) => x.id !== d.id)) } } }
-              const x1 = X(d.a.i), y1 = Y(d.a.p), x2 = X(d.b.i), y2 = Y(d.b.p)
-              return (
-                <g key={d.id} className="mk__drawing" data-erase={erase ? '' : undefined} {...hit}>
-                  {d.type === 'hline' && <><line x1={0} x2={W} y1={y1} y2={y1} /><line className="mk__hit" x1={0} x2={W} y1={y1} y2={y1} /></>}
-                  {d.type === 'trend' && <><line x1={x1} y1={y1} x2={x2} y2={y2} /><line className="mk__hit" x1={x1} y1={y1} x2={x2} y2={y2} /><circle cx={x1} cy={y1} r={3} /><circle cx={x2} cy={y2} r={3} /></>}
-                  {d.type === 'rect' && <rect x={Math.min(x1, x2)} y={Math.min(y1, y2)} width={Math.abs(x2 - x1)} height={Math.abs(y2 - y1)} />}
-                </g>
-              )
-            })}
-            {draft && draft.type !== 'measure' && (
-              <g className="mk__drawing">
-                {draft.type === 'trend' ? <line x1={X(draft.a.i)} y1={Y(draft.a.p)} x2={X(draft.b.i)} y2={Y(draft.b.p)} /> : <rect x={Math.min(X(draft.a.i), X(draft.b.i))} y={Math.min(Y(draft.a.p), Y(draft.b.p))} width={Math.abs(X(draft.b.i) - X(draft.a.i))} height={Math.abs(Y(draft.b.p) - Y(draft.a.p))} />}
-              </g>
-            )}
-            {m && (() => {
-              const x1 = X(m.a.i), y1 = Y(m.a.p), x2 = X(m.b.i), y2 = Y(m.b.p)
-              const diff = m.b.p - m.a.p
-              const text = `${diff >= 0 ? '+' : '−'}${fmt(Math.abs(diff))} (${((diff / m.a.p) * 100).toFixed(2)}%) · ${Math.round(Math.abs(m.b.i - m.a.i))} candles`
-              return (
-                <g className="mk__measure" data-up={diff >= 0 ? '' : undefined}>
-                  <rect x={Math.min(x1, x2)} y={Math.min(y1, y2)} width={Math.abs(x2 - x1)} height={Math.abs(y2 - y1)} />
-                  <text x={(x1 + x2) / 2} y={Math.min(y1, y2) - 6} textAnchor="middle">{text}</text>
-                </g>
-              )
-            })()}
+          <Scene s={s} tags={tags} data={data} times={times} type={type} overlays={overlays} panes={panes} rebased={rebased} marks={marks} />
+          <g clipPath={`url(#${id}-main)`}>
+            {alerts.map((a) => { const y = Y(alertAt?.id === a.id ? alertAt.price : a.price); return <g key={a.id} data-alert={a.id} className="mk__alert"><line x1={0} x2={W} y1={y} y2={y} /><line className="mk__hit" x1={0} x2={W} y1={y} y2={y} /></g> })}
+            {!hideDrawings && drawn.map((d) => <g key={d.id} data-drawing={d.id} data-held={picked === d.id || (dragged && d === dragged) ? '' : undefined} className="mk__drawing"><DrawingShape d={d} X={X} Y={Y} w={W} h={mainH} held={picked === d.id || d === dragged} axis={axis} /></g>)}
+            {draft && draft.type !== 'measure' && <g className="mk__drawing" data-held=""><DrawingShape d={{ ...draft, type: draft.type }} X={X} Y={Y} w={W} h={mainH} axis={axis} /></g>}
+            {m && <Measured m={m} X={X} Y={Y} w={W} />}
+            <line className="mk__now" x1={0} x2={W} y1={Y(newest.c)} y2={Y(newest.c)} data-up={newest.c >= newest.o ? '' : undefined} />
           </g>
-          {!hideDrawings && drawings.filter((d) => d.type === 'hline').map((d) => (
-            <g key={d.id}><rect className="mk__tag" x={W} y={Y(d.a.p) - 9} width={AXIS} height={18} rx={3} /><text className="mk__tick mk__tick--tag" x={W + 8} y={Y(d.a.p) + 4}>{axis(d.a.p)}</text></g>
-          ))}
-          {alerts.map((a) => (
-            <g key={a.id}><rect className="mk__tag mk__tag--alert" x={W} y={Y(a.price) - 9} width={AXIS} height={18} rx={3} /><text className="mk__tick mk__tick--last" x={W + 8} y={Y(a.price) + 4}>{fmt(a.price)}</text></g>
-          ))}
-          <line className="mk__now" x1={0} x2={W} y1={Y(newest.c)} y2={Y(newest.c)} data-up={newest.c >= newest.o ? '' : undefined} />
-          <rect className="mk__last" x={W} y={Y(newest.c) - 9} width={AXIS} height={18} rx={3} data-up={newest.c >= newest.o ? '' : undefined} />
-          <text className="mk__tick mk__tick--last" x={W + 8} y={Y(newest.c) + 4}>{axis(newest.c)}</text>
-
-          {panes.map((p, k) => {
-            const top = mainH + k * paneH
-            const vals: number[] = []
-            for (const i of vis) {
-              for (const l of p.plot.lines ?? []) { const v = l.values[i]; if (v != null) vals.push(v) }
-              const b = p.plot.bars?.values[i]
-              if (b != null) vals.push(b)
-            }
-            let min = p.plot.range?.[0] ?? Math.min(...vals, p.plot.bars ? 0 : Infinity)
-            let max = p.plot.range?.[1] ?? Math.max(...vals, p.plot.bars ? 0 : -Infinity)
-            if (!p.plot.range) { const g = (max - min) * 0.1 || 1; max += g; if (min < 0 || !p.plot.bars) min -= g }
-            const PY: Scale = (v) => top + 20 + ((max - v) / (max - min)) * (paneH - 26)
-            return (
-              <g key={p.key}>
-                <line className="mk__rule" x1={0} x2={size.w} y1={top} y2={top} />
-                {(p.plot.guides ?? []).map((g) => (
-                  <g key={g}>
-                    <line className="mk__grid" x1={0} x2={W} y1={PY(g)} y2={PY(g)} strokeDasharray="3 4" />
-                    <text className="mk__tick" x={W + 8} y={PY(g) + 4}>{g}</text>
-                  </g>
-                ))}
-                {p.plot.bars && vis.map((i) => {
-                  const v = p.plot.bars!.values[i]
-                  if (v == null) return null
-                  return <rect key={i} className="mk__bar" x={X(i) - bw / 2} width={bw} y={PY(Math.max(v, 0))} height={Math.max(1, Math.abs(PY(v) - PY(0)))} style={{ fill: p.plot.bars!.colorAt(i) }} />
-                })}
-                {p.plot.band && <Band band={p.plot.band} first={first} last={last} X={X} Y={PY} />}
-                {(p.plot.lines ?? []).map((l, j) => <Series key={j} line={l} first={first} last={last} X={X} Y={PY} />)}
-              </g>
-            )
-          })}
-
-          <line className="mk__rule" x1={0} x2={size.w} y1={size.h - TIME} y2={size.h - TIME} />
-          {vis.filter((i) => i % everyLabel === 0).map((i) => <text key={i} className="mk__tick" x={X(i)} y={size.h - 7} textAnchor="middle">{label(i)}</text>)}
-
-          {inside && !drag.current && (
+          {!hideDrawings && drawn.filter((d) => d.type === 'hline').map((d) => <Tag key={d.id} s={s} y={Y(d.a.p)} text={axis(d.a.p)} kind="line" />)}
+          {alerts.map((a) => { const p = alertAt?.id === a.id ? alertAt.price : a.price, y = Y(p); return y > 0 && y < mainH ? <Tag key={a.id} s={s} y={y} text={axis(p)} kind="alert" /> : null })}
+          {Y(newest.c) > 0 && Y(newest.c) < mainH && <Tag s={s} y={Y(newest.c)} text={axis(newest.c)} kind="last" up={newest.c >= newest.o} />}
+          {inside && (
             <g className="mk__cross">
-              <line x1={X(at)} x2={X(at)} y1={0} y2={size.h - TIME} />
-              <rect className="mk__tag" x={Math.max(0, Math.min(W - 112, X(at) - 56))} y={size.h - TIME + 2} width={112} height={18} rx={3} />
-              <text className="mk__tick mk__tick--tag" x={Math.max(56, Math.min(W - 56, X(at)))} y={size.h - 7} textAnchor="middle">{label(at, true)}</text>
-              {inside.y <= mainH && (
-                <>
-                  <line x1={0} x2={W} y1={inside.y} y2={inside.y} />
-                  <rect className="mk__tag" x={W} y={inside.y - 9} width={AXIS} height={18} rx={3} />
-                  <text className="mk__tick mk__tick--tag" x={W + 8} y={inside.y + 4}>{axis(P(inside.y))}</text>
-                </>
-              )}
+              <line x1={X(at)} x2={X(at)} y1={0} y2={h - TIME} />
+              <rect className="mk__tag" x={Math.max(0, Math.min(W - wide, X(at) - wide / 2))} y={h - TIME + 2} width={wide} height={18} rx={3} />
+              <text className="mk__tick mk__tick--tag" x={Math.max(wide / 2, Math.min(W - wide / 2, X(at)))} y={h - 7} textAnchor="middle">{when}</text>
+              {inside.y <= mainH && <><line x1={0} x2={W} y1={inside.y} y2={inside.y} /><Tag s={s} y={inside.y} text={axis(P(inside.y))} /></>}
             </g>
           )}
         </svg>
       )}
-      {inside && inside.y <= mainH && tool === 'cursor' && !drag.current && onAlert && (
-        <button type="button" className="mk__plus" style={{ left: W - 22, top: inside.y - 10 }} aria-label={`Add an alert at ${fmt(P(inside.y))}`} onClick={() => onAlert(P(inside.y))}><Icon icon={Plus} size="sm" /></button>
-      )}
-      <div className="mk__legend">
-        <p className="d-mono mk__ohlc">O {fmt(cur.o)}  H {fmt(cur.h)}  L {fmt(cur.l)}  C {fmt(cur.c)}  <span className="mk__change" data-up={cur.c >= cur.o ? '' : undefined}>{cur.c >= cur.o ? '+' : '−'}{Math.abs(((cur.c - cur.o) / cur.o) * 100).toFixed(2)}%</span></p>
-        {listed.map((p) => <LegendRow key={p.key} item={p} value={p.plot.read(at)} onHide={() => onHide(p.key)} onRemove={() => onRemove(p.key)} />)}
-        {rebased.map((s) => {
-          const v = s.line.values[at]
-          return (
-            <div key={s.key} className="mk__row">
-              <span className="mk__dot" style={{ background: s.color }} />
-              <span className="d-mono">{s.name}</span>
-              <span className="d-mono d-text-secondary">{v == null ? '–' : `${axis(v)} · ${fmt(s.values[at] as number)}`}</span>
-              {onUncompare && <button type="button" className="mk__mini" aria-label={`Stop comparing ${s.name}`} onClick={() => onUncompare(s.key)}><Icon icon={Cross} size="sm" /></button>}
-            </div>
-          )
-        })}
+      {canAlert && <button type="button" className="mk__plus" style={{ left: W - 22, top: inside.y - 10 }} aria-label={`Add an alert at ${fmt(P(inside.y))}`} onClick={() => onAlert(P(inside.y))}><Icon icon={Plus} size="sm" /></button>}
+      <div className="mk__legend" style={{ maxWidth: Math.max(120, W - 16) }}>
+        <p className="mk__ohlc">{([['Open', cur.o], ['High', cur.h], ['Low', cur.l], ['Close', cur.c]] as const).map(([k, v]) => <span key={k}><abbr title={k}>{k[0]}</abbr>{fmt(v)}</span>)}<span className="mk__change" data-moved={moves > 0 ? 'up' : moves < 0 ? 'down' : undefined}>{percent(moves)}</span>{cur.v > 0 && <span><abbr title="Volume">V</abbr>{volume(cur.v)}</span>}</p>
+        {note}
+        {plots.filter((p) => p.drawer.where === 'price' || p.hidden).map((p) => <LegendRow key={p.key} name={p.name} colour={colourOf(p)} value={p.plot.read(at)} hidden={p.hidden} removes="Remove" onHide={() => onHide(p.key)} onRemove={() => onRemove(p.key)} />)}
+        {rebased.map((r) => { const v = r.line.values[at]; return <LegendRow key={r.key} name={r.name} colour={r.color} value={v == null ? '–' : `${axis(v)} · ${fmt(r.values[at] as number)}`} removes="Stop comparing" onRemove={onUncompare && (() => onUncompare(r.key))} /> })}
       </div>
       {panes.map((p, k) => (
-        <div key={p.key} className="mk__legend" style={{ top: mainH + k * paneH + 2 }}>
-          <LegendRow item={p} value={p.plot.read(at)} onHide={() => onHide(p.key)} onRemove={() => onRemove(p.key)} />
+        <div key={p.key} className={cx('mk__legend', 'mk__legend--pane')} style={{ top: mainH + k * paneH + 2, maxWidth: Math.max(120, W - 16) }}>
+          <LegendRow name={p.name} colour={colourOf(p)} value={p.plot.read(at)} removes="Remove" onHide={() => onHide(p.key)} onRemove={() => onRemove(p.key)} />
         </div>
       ))}
+      <MenuAt at={asked} items={items} onClose={() => setAsked(null)} />
     </div>
   )
+}
+const NO_MARKS: Mark[] = []
+const NO_COMPARED: Compared[] = []
+
+/** From one price and time to another: how much, how far in percent, over how many candles. */
+function Measured({ m, X, Y, w }: { m: { a: Point; b: Point }; X: Scale; Y: Scale; w: number }) {
+  const x1 = X(m.a.i), y1 = Y(m.a.p), x2 = X(m.b.i), y2 = Y(m.b.p), diff = m.b.p - m.a.p
+  const text = `${diff >= 0 ? '+' : '−'}${fmt(Math.abs(diff))} (${percent((diff / m.a.p) * 100)}) · ${Math.round(Math.abs(m.b.i - m.a.i))} candles`
+  const half = text.length * 3.4, top = Math.min(y1, y2)
+  return (
+    <g className="mk__measure" data-up={diff >= 0 ? '' : undefined}>
+      <rect x={Math.min(x1, x2)} y={top} width={Math.abs(x2 - x1)} height={Math.abs(y2 - y1)} />
+      <text x={Math.max(half, Math.min(w - half, (x1 + x2) / 2))} y={top > 18 ? top - 6 : Math.max(y1, y2) + 14} textAnchor="middle">{text}</text>
+    </g>
+  )
+}
+
+/** The prices shown, stretched or shifted; in equal percents on a logarithmic axis. */
+function stretch({ lo, hi }: Range, by: number, log: boolean): Range {
+  if (log) { const mid = Math.log(lo * hi) / 2, half = (Math.log(hi / lo) / 2) * by; return { lo: Math.exp(mid - half), hi: Math.exp(mid + half) } }
+  const mid = (lo + hi) / 2, half = ((hi - lo) / 2) * by
+  return { lo: mid - half, hi: mid + half }
+}
+function shiftOf({ lo, hi }: Range, by: number, log: boolean): Range {
+  if (log) { const k = (hi / lo) ** by; return { lo: lo * k, hi: hi * k } }
+  const d = (hi - lo) * by
+  return { lo: lo + d, hi: hi + d }
 }

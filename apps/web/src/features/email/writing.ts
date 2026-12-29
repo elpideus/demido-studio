@@ -15,7 +15,11 @@ export type Written = Omit<Composing, 'files'> & { key: string; named: string[];
 const MAIL = 'mail'
 const ASIDE = 'mail-aside/'
 const none: Written | null = null
+/** In the place of an account: every account at once. */
+export const ALL = 'all'
 export const draftsKey = (account: string) => `email/${account}/drafts`
+/** An account's drafts changed: they are shown with it, and with those of every account. */
+export const draftsChanged = (account: string) => { refresh(draftsKey(account)); refresh(draftsKey(ALL)) }
 
 export const useFiles = create<Record<string, Picked[]>>(() => ({}))
 export const NO_FILES: Picked[] = []
@@ -65,7 +69,7 @@ async function keep(c: Written, quietly: boolean) {
   try {
     const kept = await keepDraft(c)
     if (draftOf<Written | null>(ASIDE + c.key, none) === c) dropDraft(ASIDE + c.key)
-    refresh(draftsKey(c.account))
+    draftsChanged(c.account)
     if (quietly) return
     const where = kept.on_server ? 'Kept as a draft, here and in the server’s Drafts folder.' : 'Kept as a draft.'
     toast(c.named.length ? `${where} Its files are not kept with it: attach them again when you send it.` : where)
@@ -111,7 +115,7 @@ export function closeWritten(key: string) {
   const c = writtenNow()
   if (c?.key !== key || useSending.getState().key === key) return
   if (hasWords(c) || c.named.length) putAside(c)
-  else if (c.draft) void forgetDraft(c.account, c.draft).then(() => refresh(draftsKey(c.account)), () => {})
+  else if (c.draft) void forgetDraft(c.account, c.draft).then(() => draftsChanged(c.account), () => {})
   endWritten(key)
 }
 
@@ -119,6 +123,6 @@ export function closeWritten(key: string) {
 export function throwAway(key: string) {
   const c = writtenNow()
   if (c?.key !== key || useSending.getState().key === key) return
-  if (c.draft) void forgetDraft(c.account, c.draft).then(() => refresh(draftsKey(c.account)), (e: Error) => toast(`Its draft was not deleted. ${e.message}`, undefined, 'task-failed'))
+  if (c.draft) void forgetDraft(c.account, c.draft).then(() => draftsChanged(c.account), (e: Error) => toast(`Its draft was not deleted. ${e.message}`, undefined, 'task-failed'))
   endWritten(key)
 }

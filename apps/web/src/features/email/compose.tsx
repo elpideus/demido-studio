@@ -1,18 +1,19 @@
 /* Writing mail (DECISIONS Y12–Y14, Y16): a new message, a reply in its thread, a reply to everyone, a
-   forward with its files, to whom it is for and to Cc and Bcc. The window floats over the corner, so what you
-   answer stays readable. Closing it keeps the text as a draft in Demido, and in the server's Drafts folder where
-   there is one; files are not kept with a draft. One of your models can write it or make it better, on your word
-   ("Help me write"); nothing is sent by it. Sending cannot be undone, so the window asks once more, with the whole
-   message in view. */
-import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Paperclip, SendHorizontal, Sparkles, Trash2, Undo2, X } from 'lucide-react'
+   forward with its files, to whom it is for and to Cc and Bcc. It stands over the corner, so what you
+   answer stays readable, or over the whole window. Closing it keeps the text as a draft in Demido, and in the server's
+   Drafts folder where there is one; files are not kept with a draft. Sending cannot be undone, so the window asks once more,
+   with the whole message in view. */
+import { useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
+import { ChevronDown, ChevronUp, Maximize2, Minimize2, Paperclip, SendHorizontal, Sparkles, Trash2, Undo2, X } from 'lucide-react'
 import { coreSend } from '@/data/core'
-import { refresh } from '@/data/read'
+import { setSetting, useSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
-import { useChoices, type Choice } from '@/desktop/change-this'
-import { Button, Dialog, Icon, Select, Signal, Tip } from '@/ui'
-import { isSend } from '@/ui/keys'
-import { changeFiles, changeWritten, closeWritten, draftsKey, endWritten, NO_FILES, throwAway, useFiles, useSending, useWritten, writtenNow, type Written } from './writing'
+import { Button, cx, Dialog, Icon, Select, Signal, Tip } from '@/ui'
+import { shortSize } from '@/ui/format'
+import { Helper } from './help'
+import { To } from './to'
+import { calledIn, people, type Person } from './words'
+import { changeFiles, changeWritten, closeWritten, draftsChanged, endWritten, NO_FILES, throwAway, useFiles, useSending, useWritten, writtenNow, type Written } from './writing'
 
 interface KeyFacts { kept_in: 'keyring' | 'file'; ends_with: string }
 export interface Account { id: string; address: string; label: string; preset: 'gmail' | 'other'; incoming: 'imap' | 'pop3'; has_labels: boolean; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string; password: KeyFacts | null }
@@ -39,8 +40,7 @@ export interface Composing {
 }
 
 /** The most that may be sent with one message: what Gmail takes. The core says the same (`MOST_FILES`). */
-export const MOST_FILES = 25 * 1024 * 1024
-export const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
+const MOST_FILES = 25 * 1024 * 1024
 const TITLE = { new: 'New message', reply: 'Reply', replyAll: 'Reply to everyone', forward: 'Forward' } as const
 const drafts = (account: string) => `/email/accounts/${encodeURIComponent(account)}/drafts`
 
@@ -58,90 +58,29 @@ export function asBase64(blob: Blob): Promise<string> {
 export async function keepDraft(c: Omit<Composing, 'files'>): Promise<KeptDraft> {
   return coreSend<KeptDraft>('PUT', drafts(c.account), { id: c.draft ?? '', to: c.to, cc: c.cc, bcc: c.bcc, subject: c.subject, text: c.text, in_reply_to: c.in_reply_to, references: c.references })
 }
-
-/** The model "Help me write" asked last, kept in this browser. */
-const HELPER = 'demido.emailHelp'
-
-/** What the person writes, and what follows it that is not theirs to rewrite: the message answered, quoted, or
-    forwarded below (as `quote` and Forward put it). */
-export function ownPart(text: string): [string, string] {
-  const at = text.search(/\n\n(On [^\n]* wrote:\n|---------- Forwarded message ----------\n)/)
-  return at < 0 ? [text, ''] : [text.slice(0, at), text.slice(at)]
-}
-
-/** The models that help with mail (Y16): the person's own, on this computer or at a provider. Not Claude Code or
-    OpenCode, which have no tools for mail. The one asked last, kept in this browser, is chosen first. */
-export function useMailModel(): [Choice[], Choice | undefined, (id: string) => void] {
-  const choices = useChoices().filter((m) => !m.id.startsWith('claude-code/') && !m.id.startsWith('opencode/'))
-  const [model, setModel] = useState(() => { try { return localStorage.getItem(HELPER) ?? '' } catch { return '' } })
-  const choose = (id: string) => {
-    setModel(id)
-    try { localStorage.setItem(HELPER, id) } catch { /* asked again next time */ }
-  }
-  return [choices, choices.find((m) => m.id === model) ?? choices[0], choose]
-}
-
-/** "Help me write" (Y16): one of the person's models writes the message from their words, or makes what is written
-    better. */
-function Helper({ c, onWritten, onClose }: { c: Written; onWritten: (given: string, text: string, model: string) => void; onClose: () => void }) {
-  const [choices, chosen, setModel] = useMailModel()
-  const [ask, setAsk] = useState('')
-  const [busy, setBusy] = useState(false)
-  // Closed while the model writes: its words are not wanted any more.
-  const here = useRef(true)
-  useEffect(() => { here.current = true; return () => { here.current = false } }, [])
-  const help = async () => {
-    if (!chosen || busy) return
-    setBusy(true)
-    setModel(chosen.id)
-    try {
-      // Only what the person writes is given and rewritten; the message quoted or forwarded below stays as it is.
-      const [own, below] = ownPart(c.text)
-      const done = await coreSend<{ text: string; model: string }>('POST', `/email/accounts/${encodeURIComponent(c.account)}/help`, {
-        model: chosen.id, ask, to: c.to, subject: c.subject, text: own, folder: c.about?.folder ?? null, uid: c.about?.uid ?? null,
-      })
-      if (here.current) onWritten(c.text, `${done.text}${below}`, chosen.label)
-    } catch (e) {
-      if (here.current) toast(`Not written. ${(e as Error).message}`, undefined, 'task-failed')
-    }
-    setBusy(false)
-  }
-  return (
-    <div className="email__helper" role="group" aria-label="Help me write">
-      {choices.length === 0 ? (
-        <Signal level="note">No model to write with: download one in Models, or choose one in Providers.</Signal>
-      ) : (
-        <>
-          <input className="d-input" autoFocus placeholder={ownPart(c.text)[0].trim() ? 'What should change? Left empty: make it clearer and well put' : 'What should it say? "Yes, but not before Friday"'} value={ask}
-            onChange={(e) => setAsk(e.target.value)} onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void help() } if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); onClose() } }} />
-          <Select label="The model that writes" value={chosen?.id ?? ''} onChange={setModel} options={choices.map((m) => ({ value: m.id, label: m.label }))} />
-          <Button size="sm" variant="primary" disabled={busy} onClick={() => void help()}>{busy ? 'Writing…' : ownPart(c.text)[0].trim() ? 'Rewrite' : 'Write it'}</Button>
-          <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
-          <span className="d-type-caption d-text-tertiary">{c.about ? 'It reads the message you answer, as someone else’s words. ' : ''}Nothing is sent: you read it first.</span>
-        </>
-      )}
-    </div>
-  )
-}
-
 export function forgetDraft(account: string, id: string): Promise<void> {
   return coreSend<boolean>('DELETE', `${drafts(account)}/${encodeURIComponent(id)}`).then(() => undefined)
 }
 
-/** The window a message is written in: one at a time, kept in writing.ts, so that it is there again after the screen was
-    left or the page read again. */
-export function Compose({ accounts, onSent }: { accounts: Account[]; onSent: (account: string) => void }) {
+/** The pane a message is written in: one at a time, kept in writing.ts, so that it is there again after the screen was
+    left or the page read again. `known`: whom the person has mail with. */
+export function Compose({ accounts, known, onSent }: { accounts: Account[]; known: Person[]; onSent: (account: string) => void }) {
   const c = useWritten()
-  return c && <Writing key={c.key} c={c} accounts={accounts} onSent={onSent} />
+  return c && <Writing key={c.key} c={c} accounts={accounts} known={known} onSent={onSent} />
 }
 
-function Writing({ c, accounts, onSent }: { c: Written; accounts: Account[]; onSent: (account: string) => void }) {
+/** Addresses, without the comma that waits for one more. */
+const tidy = (line: string) => line.replace(/[\s,;]+$/, '').trim()
+
+function Writing({ c, accounts, known, onSent }: { c: Written; accounts: Account[]; known: Person[]; onSent: (account: string) => void }) {
   const [sure, setSure] = useState(false)
   const [reading, setReading] = useState(false)
   const [copies, setCopies] = useState(Boolean(c.cc || c.bcc))
   const [helping, setHelping] = useState(false)
+  const [over, setOver] = useState(false)
   /** What was written before a model rewrote it, for Undo. */
   const [before, setBefore] = useState<string | null>(null)
+  const full = useSetting('ui.email.full', false)
   const input = useRef<HTMLInputElement>(null)
   const busy = useSending((s) => s.key === c.key)
   const files = useFiles((s) => s[c.key]) ?? NO_FILES
@@ -149,12 +88,14 @@ function Writing({ c, accounts, onSent }: { c: Written; accounts: Account[]; onS
   const lost = c.named.filter((name) => !files.some((f) => f.name === name))
   const small = c.small
   const set = (patch: Partial<Written>) => void changeWritten(c.key, () => patch)
-  const from = accounts.find((a) => a.id === c.account) ?? accounts[0]
+  const from = accounts.find((a) => a.id === c.account) ?? accounts[0]!
   const total = files.reduce((n, f) => n + f.size, 0)
   const tooBig = total > MOST_FILES
-  const ready = /\S+@\S+/.test(c.to) && (c.subject.trim() !== '' || c.text.trim() !== '') && !tooBig && !lost.length
+  // The first thing that is missing, said where Send is.
+  const odd = [c.to, c.cc, c.bcc].flatMap(people).find((p) => !/^\S+@\S+$/.test(p.address))
+  const missing = !/\S+@\S+/.test(`${c.to} ${c.cc} ${c.bcc}`) ? 'Say who it is for.' : !/\S+@\S+/.test(c.to) ? 'Put somebody in To.' : odd ? `“${odd.name || odd.address}” is not an address.` : !c.subject.trim() && !c.text.trim() ? 'Write something first.' : tooBig ? 'Its files are too large together.' : lost.length ? 'A file is missing.' : reading ? 'Its files are still being read.' : null
 
-  const attach = async (list: FileList | null) => {
+  const attach = async (list: FileList | File[] | null) => {
     if (!list?.length) return
     setReading(true)
     try {
@@ -168,7 +109,7 @@ function Writing({ c, accounts, onSent }: { c: Written; accounts: Account[]; onS
   }
   /** A draft belongs to its account: written from another, the old one is thrown away and a new one kept. */
   const fromAccount = (id: string) => {
-    if (c.draft) void forgetDraft(c.account, c.draft).then(() => refresh(draftsKey(c.account)), () => undefined)
+    if (c.draft) void forgetDraft(c.account, c.draft).then(() => draftsChanged(c.account), () => undefined)
     set({ account: id, draft: null })
   }
   /** A model's words, for the text it was given. What the person typed meanwhile is never written over. */
@@ -189,12 +130,12 @@ function Writing({ c, accounts, onSent }: { c: Written; accounts: Account[]; onS
     try {
       // Its draft goes with it: the core forgets it once it is sent, on the server too.
       await coreSend('POST', `/email/accounts/${encodeURIComponent(from.id)}/send`, {
-        to: c.to, cc: c.cc, bcc: c.bcc, subject: c.subject, text: c.text, in_reply_to: c.in_reply_to, references: c.references, draft: c.draft,
+        to: tidy(c.to), cc: tidy(c.cc), bcc: tidy(c.bcc), subject: c.subject, text: c.text, in_reply_to: c.in_reply_to, references: c.references, draft: c.draft,
         files: files.map((f) => ({ name: f.name, content_type: f.content_type, base64: f.base64 })),
       })
       endWritten(c.key)
       onSent(from.id)
-      toast(`Sent from ${from.address} to ${c.to}.`, undefined, 'task-done')
+      toast(`Sent from ${from.address} to ${tidy(c.to)}.`, undefined, 'task-done')
     } catch (e) {
       toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed')
       setSure(false)
@@ -202,59 +143,67 @@ function Writing({ c, accounts, onSent }: { c: Written; accounts: Account[]; onS
     useSending.setState({ key: null })
   }
 
+  const drop = (e: DragEvent) => { setOver(false); if (!e.dataTransfer.files.length) return; e.preventDefault(); void attach(e.dataTransfer.files) }
+  const paste = (e: ClipboardEvent) => { const some = [...e.clipboardData.files]; if (!some.length || e.clipboardData.types.includes('text/plain')) return; e.preventDefault(); void attach(some) }
+  const press = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || busy || sure) return
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!missing) setSure(true); else toast(missing) }
+    else if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); closeWritten(c.key) }
+  }
+  const fold = () => changeWritten(c.key, (w) => ({ small: !w.small, touched: w.touched }))
+
   return (
-    <section className="email__compose" data-small={small ? '' : undefined} aria-label={TITLE[c.mode]}>
-      <header className="email__compose-head">
-        <span className="d-type-headline">{TITLE[c.mode]}{small && c.subject ? `: ${c.subject}` : ''}</span>
-        <span className="app-spacer" />
-        <Tip label={small ? 'Open' : 'Make small'}><Button variant="ghost" size="sm" iconOnly aria-label={small ? 'Open' : 'Make small'} onClick={() => changeWritten(c.key, (w) => ({ small: !w.small, touched: w.touched }))}><Icon icon={small ? ChevronUp : ChevronDown} /></Button></Tip>
+    <section className="mail__write" data-small={small ? '' : undefined} data-full={full && !small ? '' : undefined} data-over={over ? '' : undefined} aria-label={TITLE[c.mode]} onKeyDown={press} onPaste={paste}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true) } }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false) }} onDrop={drop}>
+      <header className="mail__write-head" onDoubleClick={fold}>
+        <h2 dir="auto">{(small && c.subject.trim()) || TITLE[c.mode]}</h2>
+        <Tip label={small ? 'Open' : 'Make small'}><Button variant="ghost" size="sm" iconOnly aria-label={small ? 'Open' : 'Make small'} onClick={fold}><Icon icon={small ? ChevronUp : ChevronDown} /></Button></Tip>
+        {!small && <Tip label={full ? 'Back to the corner' : 'Over the whole window'}><Button variant="ghost" size="sm" iconOnly className="mail__write-full" aria-label={full ? 'Back to the corner' : 'Over the whole window'} onClick={() => setSetting('ui.email.full', full ? undefined : true)}><Icon icon={full ? Minimize2 : Maximize2} size="sm" /></Button></Tip>}
         <Tip label="Close and keep as a draft"><Button variant="ghost" size="sm" iconOnly aria-label="Close and keep as a draft" disabled={busy} onClick={() => closeWritten(c.key)}><Icon icon={X} /></Button></Tip>
       </header>
       {!small && (
         <>
-          <div className="email__compose-fields" inert={busy}>
-            <label><span>From</span><Select label="From" value={from.id} onChange={fromAccount} options={accounts.map((a) => ({ value: a.id, label: `${a.label} · ${a.address}` }))} /></label>
-            <label><span>To</span><span className="app-row" style={{ gap: 'var(--d-space-4)' }}><input className="d-input" type="text" autoFocus={c.mode === 'new' || c.mode === 'forward'} placeholder="name@example.com, another@example.com" value={c.to} onChange={(e) => set({ to: e.target.value })} />
-              {!copies && <Tip label="Send copies to others, seen or unseen"><Button variant="ghost" size="sm" onClick={() => setCopies(true)}>Cc Bcc</Button></Tip>}</span></label>
-            {copies && <label><span>Cc</span><input className="d-input" type="text" placeholder="Also to, seen by everyone" value={c.cc} onChange={(e) => set({ cc: e.target.value })} /></label>}
-            {copies && <label><span>Bcc</span><input className="d-input" type="text" placeholder="Also to, unseen by the others" value={c.bcc} onChange={(e) => set({ bcc: e.target.value })} /></label>}
-            <label><span>Subject</span><input className="d-input" type="text" value={c.subject} onChange={(e) => set({ subject: e.target.value })} /></label>
+          <div className="mail__lines" inert={busy}>
+            {accounts.length > 1 && <div className="mail__field"><span>From</span><Select label="From" value={from.id} onChange={fromAccount} options={accounts.map((a) => ({ value: a.id, label: a.label === a.address ? calledIn(a.address, 60) : `${calledIn(a.label)} · ${calledIn(a.address, 40)}` }))} /></div>}
+            <div className="mail__field"><span>To</span><To label="To" known={known} autoFocus={c.mode === 'new' || c.mode === 'forward'} placeholder="name@example.com, another@example.com" value={c.to} onChange={(to) => set({ to })} />
+              {!copies && <Tip label="Send copies to others, seen or unseen"><Button variant="ghost" size="sm" onClick={() => setCopies(true)}>Cc Bcc</Button></Tip>}</div>
+            {copies && <div className="mail__field"><span>Cc</span><To label="Cc" known={known} placeholder="Seen by everyone" value={c.cc} onChange={(cc) => set({ cc })} /></div>}
+            {copies && <div className="mail__field"><span>Bcc</span><To label="Bcc" known={known} placeholder="Unseen by the others" value={c.bcc} onChange={(bcc) => set({ bcc })} /></div>}
+            <div className="mail__field"><span>Subject</span><input className="mail__line" type="text" aria-label="Subject" value={c.subject} onChange={(e) => set({ subject: e.target.value })} /></div>
           </div>
-          <textarea className="email__compose-body" readOnly={busy} aria-label="Message" autoFocus={c.mode === 'reply' || c.mode === 'replyAll'} placeholder="Write your message" value={c.text}
+          <textarea className="mail__write-text" dir="auto" readOnly={busy} aria-label="Message" autoFocus={c.mode === 'reply' || c.mode === 'replyAll'} placeholder="Write your message" value={c.text} onFocus={(e) => { if (!c.touched) e.target.setSelectionRange(0, 0) }}
             onChange={(e) => set({ text: e.target.value })} />
           {helping && <Helper c={c} onClose={() => setHelping(false)} onWritten={written} />}
-          {lost.length > 0 && (
-            <Signal level="caution">{lost.length === 1 ? `${lost[0]} is` : `${lost.join(', ')} are`} not here any more: files are held only while this page is open. Attach {lost.length === 1 ? 'it' : 'them'} again, or <button type="button" className="app-link" onClick={() => set({ named: files.map((f) => f.name) })}>send without</button>.</Signal>
-          )}
-          {(files.length > 0 || reading) && (
-            <div className="app-row email__compose-files">
+          {(files.length > 0 || reading || lost.length > 0) && (
+            <div className="mail__write-files">
               {files.map((f, i) => (
-                <span key={`${f.name}-${i}`} className="d-chip"><Icon icon={Paperclip} size="sm" />{f.name} <span className="d-text-tertiary">{bytes(f.size)}</span>
-                  <button type="button" className="mk__mini" style={{ opacity: 1 }} aria-label={`Remove ${f.name}`} onClick={() => changeFiles(c.key, (was) => was.filter((x) => x !== f))}><Icon icon={X} size="sm" /></button></span>
+                <span key={`${f.name}-${i}`} className="d-chip" title={f.name}><Icon icon={Paperclip} size="sm" /><span className="mail__write-file">{f.name}</span><small>{shortSize(f.size)}</small>
+                  <button type="button" className="mail__off" aria-label={`Remove ${f.name}`} onClick={() => changeFiles(c.key, (was) => was.filter((x) => x !== f))}><Icon icon={X} size="sm" /></button></span>
               ))}
               {reading && <span className="d-type-caption d-text-tertiary">Reading the files…</span>}
-              {tooBig && <Signal level="caution">{bytes(total)} of files: a message carries {bytes(MOST_FILES)} at most.</Signal>}
+              {tooBig && <Signal level="caution">{shortSize(total)} of files: a message carries {shortSize(MOST_FILES)} at most.</Signal>}
+              {lost.length > 0 && <Signal level="caution" actions={<Button size="sm" onClick={() => set({ named: files.map((f) => f.name) })}>Send without {lost.length === 1 ? 'it' : 'them'}</Button>}>{lost.join(', ')} {lost.length === 1 ? 'is' : 'are'} not here any more: files are held only while this page is open. Attach {lost.length === 1 ? 'it' : 'them'} again.</Signal>}
             </div>
           )}
-          <footer className="email__compose-foot">
-            <Button variant="primary" size="sm" disabled={!ready || reading || busy} onClick={() => setSure(true)}><Icon icon={SendHorizontal} size="sm" />Send…</Button>
+          <footer className="mail__write-foot">
+            <Tip label={missing ?? 'You see the whole message once more first'}><span className="mail__send"><Button variant="primary" size="sm" disabled={Boolean(missing) || busy} onClick={() => setSure(true)}><Icon icon={SendHorizontal} size="sm" />Send…</Button></span></Tip>
             <input ref={input} type="file" multiple hidden onChange={(e) => void attach(e.target.files)} />
-            <Tip label="Attach files"><Button variant="ghost" size="sm" iconOnly aria-label="Attach files" onClick={() => input.current?.click()}><Icon icon={Paperclip} /></Button></Tip>
-            <Tip label="Help me write: one of your models writes it, or makes it better"><Button variant="ghost" size="sm" iconOnly pressed={helping} aria-label="Help me write" onClick={() => setHelping(!helping)}><Icon icon={Sparkles} /></Button></Tip>
+            <Tip label="Attach files, or drop them here"><Button variant="ghost" size="sm" iconOnly aria-label="Attach files" disabled={busy} onClick={() => input.current?.click()}><Icon icon={Paperclip} /></Button></Tip>
+            <Tip label="One of your models writes it, or makes it better"><Button variant="ghost" size="sm" pressed={helping} disabled={busy} onClick={() => setHelping(!helping)}><Icon icon={Sparkles} size="sm" />Help me write</Button></Tip>
             {before !== null && <Tip label="Back to what you wrote"><Button variant="ghost" size="sm" onClick={() => { set({ text: before }); setBefore(null) }}><Icon icon={Undo2} size="sm" />Undo</Button></Tip>}
-            <span className="app-spacer" />
-            {c.in_reply_to && <span className="d-type-caption d-text-tertiary">In the same thread</span>}
+            <span className="mail__gap" />
+            {c.in_reply_to && <span className="mail__in-thread">In the same thread</span>}
             <Tip label="Throw this message away"><Button variant="ghost" size="sm" iconOnly aria-label="Throw this message away" disabled={busy} onClick={() => throwAway(c.key)}><Icon icon={Trash2} /></Button></Tip>
           </footer>
         </>
       )}
       {sure && (
         <Dialog open wide onOpenChange={(o) => !o && !busy && setSure(false)} title="Send this message?" text="Sending cannot be undone: once it has gone, it is in their mailbox."
-          actions={<><Button disabled={busy} onClick={() => setSure(false)}>Back to it</Button><Button variant="primary" disabled={busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send'}</Button></>}>
-          <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
-            <p className="d-mono">From: {from.address}<br />To: {c.to}{c.cc.trim() && <><br />Cc: {c.cc}</>}{c.bcc.trim() && <><br />Bcc: {c.bcc} (the others do not see this)</>}<br />Subject: {c.subject || '(no subject)'}{files.length > 0 && <><br />Files: {files.map((f) => `${f.name} (${bytes(f.size)})`).join(', ')}</>}</p>
-            <div className="d-prose" style={{ whiteSpace: 'pre-wrap', maxHeight: '18rem', overflow: 'auto' }}>{c.text}</div>
-          </div>
+          actions={<><Button disabled={busy} onClick={() => setSure(false)}>Back to it</Button><Button variant="primary" autoFocus disabled={busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send'}</Button></>}>
+          <dl className="mail__whole mail__whole--sure">
+            {([['From', from.address], ['To', tidy(c.to)], ['Cc', tidy(c.cc)], ['Bcc', tidy(c.bcc) && `${tidy(c.bcc)} (the others do not see this)`], ['Subject', c.subject || '(no subject)'], ['Files', files.map((f) => `${f.name} (${shortSize(f.size)})`).join(', ')]] as const).filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd dir="auto">{v}</dd></div>)}
+          </dl>
+          <div className={cx('mail__sure-text', !c.text.trim() && 'd-text-tertiary')} dir="auto" tabIndex={0}>{c.text.trim() ? c.text : '(It has no text.)'}</div>
         </Dialog>
       )}
     </section>
