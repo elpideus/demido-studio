@@ -1,31 +1,12 @@
-/* A model in words, for the screens where one is chosen away from a session (Voice, Characters, Schedules): the name a person
-   knows it by, whether it is still there, and what becomes of what is said to it. */
+/* A model in words, for the screens where one is chosen away from a session (Voice, Characters, Schedules): whether it is
+   still there, and what becomes of what is said to it. */
 import { useLocal } from '@/data/local-models'
 import { firstElsewhere } from '@/data/model-choices'
+import { called } from '@/data/model-names'
 import { ownModels, ownParts, serverOf, useOwnServers } from '@/data/own-servers'
-import { leavesHome, modelName, useProviders } from '@/data/providers'
+import { leavesHome, useProviders } from '@/data/providers'
 import { useSetting } from '@/data/settings'
-import { nameOf } from '@/features/models/words'
 import { byProgram, elsewhere } from '@/features/sessions/controls'
-
-/** A name made of a provider's id, for a model whose name is not known: "claude-sonnet-5-6" is "Claude Sonnet 5.6". */
-function spelled(id: string): string {
-  const words = id.slice(id.lastIndexOf('/') + 1).replace(/(?<=-\d{1,2})-(?=\d{1,2}(-|$))/g, '.').split('-')
-  return words.map((w) => (/^[^\Waeiouy\d_]+$/i.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(' ')
-}
-
-/** A model by its name, never by its id: that is only for the core. */
-export function called(model: string): string {
-  if (!model.includes('/')) return nameOf(model).name
-  const name = modelName(model)
-  return name === model.slice(model.indexOf('/') + 1) && !ownParts(model) ? spelled(name) : name
-}
-/** The same, drawn again when the providers or the person's servers are read. */
-export function useCalled(): (model: string) => string {
-  useProviders((s) => s.providers)
-  useOwnServers((s) => s.servers)
-  return called
-}
 
 /** Whether a model that was chosen is there no longer: not on this computer, or not among those chosen at its provider or server.
     The core then refuses to ask it. False while that is not known. */

@@ -14,12 +14,6 @@ export const numbersShort = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(n >=
 /** A wait in words, rounded up: "5 min", "40 s". */
 export const wait = (seconds: number) => (seconds > 90 ? `${Math.ceil(seconds / 60)} min` : `${Math.round(seconds)} s`)
 
-const QUANT = /^(.+?)[-._ ]((?:UD[-_])?(?:I?Q\d(?:_[A-Z0-9]+)*|TQ\d_\d|BF16|F16|F32|MXFP4(?:_[A-Z]+)?))$/i
-/** A model's name without the size its file is packed to, and that size: two things, though a file's name says them in one. */
-export function nameOf(id: string): { name: string; pack: string | null } {
-  const at = QUANT.exec(id)
-  return at ? { name: at[1]!, pack: at[2]! } : { name: id, pack: null }
-}
 /** A repository's model by its name: without its maker, and without the word for the kind of file. */
 export const repoName = (repo: string) => (repo.split('/').at(-1) ?? repo).replace(/[-_.]GGUF$/i, '')
 

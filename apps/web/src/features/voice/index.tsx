@@ -6,6 +6,7 @@ import { AudioLines, Box, Download, Ear, Globe, Hand, Hourglass, House, Language
 import type { Feature } from '@/app/registry'
 import { onCoreEvent } from '@/data/core'
 import { useModelChoices } from '@/data/model-choices'
+import { useCalled } from '@/data/model-names'
 import { costsMoney } from '@/data/providers'
 import { setSetting, useSetting } from '@/data/settings'
 import { downloadVoice, voiceStatus, type VoiceStatus } from '@/data/voice'
@@ -19,7 +20,7 @@ import { Main, Screen } from '@/ui/screen'
 import { VoiceMode } from './live'
 import { Microphone } from './microphone'
 import { FIRST, useHear, voiceName } from './voices'
-import { useAnswers, useCalled, useGone, useWeb, wordsGo } from './where'
+import { useAnswers, useGone, useWeb, wordsGo } from './where'
 import './voice.css'
 
 function VoicePage() {

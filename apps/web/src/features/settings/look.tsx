@@ -16,6 +16,7 @@ import { entries } from '@/desktop/entries'
 import { useLight } from '@/desktop/tone'
 import { DOCK, pin, pinned, unpin } from '@/desktop/pins'
 import { useApps } from '@/data/apps'
+import { called } from '@/data/model-names'
 
 /* ───────── a theme, drawn ───────── */
 
@@ -158,7 +159,7 @@ function CssWarning({ asking, onClose, onAdd }: { asking: Read | null; onClose: 
             <Select label="The model to look at it" value={model} onChange={setModel} options={choices} />
             {waiting ? (
               <>
-                <span className="audit__waiting"><Glyph name="task-running" busy size="1rem" />{model} is reading it{local ? ': a model on this computer can take a minute' : ''}…</span>
+                <span className="audit__waiting"><Glyph name="task-running" busy size="1rem" />{called(model)} is reading it{local ? ': a model on this computer can take a minute' : ''}…</span>
                 <Button size="sm" variant="ghost" onClick={() => waiting.abort()}>Stop</Button>
               </>
             ) : (

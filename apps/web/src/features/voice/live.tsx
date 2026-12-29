@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { ArrowLeft, CornerDownLeft, Keyboard, Mic, MicOff, RotateCcw, ScrollText, Square } from 'lucide-react'
 import { pictureOf, useCharacters, watchCharacters } from '@/data/characters'
+import { useCalled } from '@/data/model-names'
 import { useReal } from '@/data/real-sessions'
 import { useSetting } from '@/data/settings'
 import { Conversation, type Snapshot } from '@/data/voice'
@@ -15,7 +16,7 @@ import { Face } from '@/ui/list'
 import { inField, inFront, useKeysHere } from '@/ui/keys'
 import { BARS, EYES, HALOS, STEMS } from './symbol'
 import { FIRST, useVoices, voiceName } from './voices'
-import { useAnswers, useCalled, useGone, useWeb, wordsGo } from './where'
+import { useAnswers, useGone, useWeb, wordsGo } from './where'
 
 /** `who`: Demido, or the character that is talked with. */
 function stateOf(s: Snapshot, who: string): string {

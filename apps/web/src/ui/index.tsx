@@ -422,13 +422,15 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
     </label>
   )
 }
-export function Select<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; label: string }) {
+/** `group`: a heading over those that share it, in the order they come. */
+export function Select<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: string; group?: string }[]; label: string }) {
+  const groups = new Map<string, typeof options>()
+  for (const o of options) groups.set(o.group ?? '', [...(groups.get(o.group ?? '') ?? []), o])
+  const drawn = (of: typeof options) => of.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)
   return (
     <span className="d-select">
       <select className="d-input" aria-label={label} value={value} onChange={(e) => onChange(e.target.value as T)}>
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>{o.label}</option>
-        ))}
+        {[...groups].map(([name, of]) => (name ? <optgroup key={name} label={name}>{drawn(of)}</optgroup> : drawn(of)))}
       </select>
     </span>
   )

@@ -72,7 +72,7 @@ describe('their models', () => {
     let choices: ReturnType<typeof useModelChoices> = []
     function Choices() { choices = useModelChoices(); return null }
     render(<Choices />)
-    expect(choices.map((c) => c.label)).toEqual(['qwen3:8b, on Office', 'org/model:7b, on Rented', 'Big, through openrouter'])
+    expect(choices.map((c) => [c.group, c.label])).toEqual([['Your server Office', 'qwen3:8b'], ['Your server Rented', 'org/model:7b'], ['At OpenRouter', 'Big']])
     // One turned off is in none.
     act(() => have(server('office', 'Office', { models: [model({ id: 'office', name: 'Office' }, 'qwen3:8b', { chosen: false })] })))
     expect(choices.map((c) => c.value)).toEqual(['openrouter/big'])

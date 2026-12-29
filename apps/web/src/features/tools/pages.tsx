@@ -8,6 +8,7 @@ import { showSettings } from '@/app/settings-at'
 import { coreSend } from '@/data/core'
 import { LEVELS } from '@/data/levels'
 import { useModelChoices } from '@/data/model-choices'
+import { called as modelCalled } from '@/data/model-names'
 import { openOutside } from '@/data/outside'
 import { refresh, useRead } from '@/data/read'
 import type { Level } from '@/data/real-sessions'
@@ -145,7 +146,7 @@ export function ChecksPage({ tools }: { tools: Installed[] }) {
         <div className="d-settings">
           <SettingRow wide icon={ShieldCheck} label="A model looks at every tool first" desc="With one chosen, a tool is installed only once it has looked."
             details="It is given what the tool asks for and what it tells a model, and for an update the version before; nothing of yours. A model at a provider costs a little each time. A small model on this computer may miss what a larger one sees, so Demido’s own reading is shown whatever it says." changed={auditor !== ''} onReset={() => setSetting('tools.audit', undefined)}>
-            <Select label="The model that looks at tools" value={auditor} onChange={(v) => setSetting('tools.audit', v)} options={[{ value: '', label: 'None' }, ...choices, ...(auditor && !choices.some((c) => c.value === auditor) ? [{ value: auditor, label: `${auditor} (not here now)` }] : [])]} />
+            <Select label="The model that looks at tools" value={auditor} onChange={(v) => setSetting('tools.audit', v)} options={[{ value: '', label: 'None' }, ...choices, ...(auditor && !choices.some((c) => c.value === auditor) ? [{ value: auditor, label: `${modelCalled(auditor)}, not here now` }] : [])]} />
           </SettingRow>
           <SettingRow icon={RefreshCw} label="Tools update by themselves" desc="Without asking you, when the same key signed the new version and it asks for nothing more."
             details="Off unless you turn it on. Demido looks every six hours. With a model chosen above, a tool is updated only when that model found the new version fine. Anything else waits for you. You take on not checking each update yourself." changed={auto} onReset={() => setSetting('tools.auto_update', undefined)}>

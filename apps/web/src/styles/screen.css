@@ -12,8 +12,9 @@
     min-width: 0;
     min-height: 0;
     height: 100%;
+    /* No background of its own: the window has it. A square one under the window's round corners leaves a hole in them while
+       something inside turns (Chromium leaves out what it thinks is covered). */
     overflow: clip;
-    background: var(--d-color-bg-canvas);
   }
   .scr__col { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; outline: 0; }
   .scr__side { width: var(--scr-side, 16.5rem); }

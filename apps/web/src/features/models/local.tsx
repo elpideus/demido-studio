@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AudioLines, Brain, Copy, Eye, FlaskConical, FolderOpen, MessageSquarePlus, Power, PowerOff, SlidersHorizontal, Trash2, Video, Wrench } from 'lucide-react'
 import { deleteLocal, loadLocal, stopTrying, unloadLocal, unloadsIn, useLocal, type LocalModel, type ModelList } from '@/data/local-models'
+import { nameOf } from '@/data/model-names'
 import { newSession } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Signal, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
@@ -14,7 +15,7 @@ import { Bar, CanDo, CardMemory, type Can } from './parts'
 import { SamplingPart } from './sampling'
 import { SightPart, type Sight } from './sight'
 import { ToolsPart, tryTools } from './tools'
-import { gb, measuredOf, nameOf, notWhole, seesHere, stateOf, tokens, traits, wait } from './words'
+import { gb, measuredOf, notWhole, seesHere, stateOf, tokens, traits, wait } from './words'
 
 /** Draws again every few seconds so that a countdown moves. Asks nothing of anyone. */
 function useNow(everyMs: number): number {

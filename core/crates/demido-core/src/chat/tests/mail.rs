@@ -395,6 +395,9 @@ async fn help_with_an_answer_reads_the_message_in_the_account_it_is_in() {
     .await
     .unwrap();
     let work = mail.accounts().unwrap().into_iter().find(|a| a.id != mine).unwrap().id;
+    for account in [&mine, &work] {
+        mail.refresh(account, "INBOX").await.unwrap();
+    }
 
     w.stand.replies.lock().unwrap().push_back("I will be there.".into());
     let help: crate::chat::MailHelp = serde_json::from_value(json!({ "model": "small", "ask": "say yes", "folder": "INBOX", "uid": 7, "of": mine })).unwrap();

@@ -6,11 +6,12 @@ import { AudioLines, Brain, Box, Play, Square, Thermometer } from 'lucide-react'
 import { changeCharacter, readCharacters, type Character, type NewCharacter } from '@/data/characters'
 import { useLocal } from '@/data/local-models'
 import { useModelChoices } from '@/data/model-choices'
+import { useCalled } from '@/data/model-names'
 import { useChosenModels } from '@/data/providers'
 import { toast } from '@/data/toasts'
 import { goesTo } from '@/features/sessions/controls'
 import { useHear, useVoices, voiceName } from '@/features/voice/voices'
-import { useCalled, useGone } from '@/features/voice/where'
+import { useGone } from '@/features/voice/where'
 import { Button, Icon, Select, SettingRow, Slider, Switch, Tip } from '@/ui'
 
 /** What of a character is written by hand: all but its id, its picture and its dates. */

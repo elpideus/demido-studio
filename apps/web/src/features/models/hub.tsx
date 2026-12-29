@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AudioLines, Boxes, Brain, Check, Copy, Download as DownloadIcon, ExternalLink, Eye, KeyRound, Wrench } from 'lucide-react'
 import { hubModel, readToken, removeToken, saveToken, searchHub, startDownload, stopDownload, useDownloads, type Download, type HubDetail, type HubModel, type HubQuant, type Search, type TokenFacts } from '@/data/hub'
+import { nameOf } from '@/data/model-names'
 import { openOutside } from '@/data/outside'
 import { About, Button, Dialog, Icon, Section, Signal, Skeleton, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
@@ -11,7 +12,7 @@ import { Face, Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Prose } from '@/ui/prose'
 import { Main } from '@/ui/screen'
 import { Bar, CanDo } from './parts'
-import { FIT, fitOf, fitWhy, gb, nameOf, numbers, numbersShort, repoName, tokens } from './words'
+import { FIT, fitOf, fitWhy, gb, numbers, numbersShort, repoName, tokens } from './words'
 
 /* ───────── searching ───────── */
 

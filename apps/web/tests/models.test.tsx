@@ -47,7 +47,7 @@ const title = () => screen.getByRole('heading', { level: 1 }).textContent
 
 describe('the words said of a model', () => {
   it('part its name from the size it is packed to', async () => {
-    const { nameOf } = await import('@/features/models/words')
+    const { nameOf } = await import('@/data/model-names')
     expect(nameOf('Lumen-7B-Instruct-Q5_K_M')).toEqual({ name: 'Lumen-7B-Instruct', pack: 'Q5_K_M' })
     expect(nameOf('Tiny.IQ4_XS')).toEqual({ name: 'Tiny', pack: 'IQ4_XS' })
     expect(nameOf('日本語-7B-BF16')).toEqual({ name: '日本語-7B', pack: 'BF16' })
