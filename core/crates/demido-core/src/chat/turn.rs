@@ -19,7 +19,6 @@
 //!   directly for the steps, they list them. So a plan is asked for directly, when the person wants one,
 //!   and Demido keeps the list and walks it: the model is only ever asked to do the task in hand.
 
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -27,7 +26,7 @@ use serde_json::{Value, json};
 
 use super::Chat;
 use crate::Result;
-use crate::permissions::{self, Address, Around, Level, Said};
+use crate::permissions::{self, Level, SAID_NO, Said, SoFar};
 use crate::sessions::{Session, Task};
 use crate::themes::audit::Audit;
 use crate::tools::{self, Asked, Step, Tool};
@@ -450,31 +449,71 @@ fn task_text(request: &str, tasks: &[Task], now: &Task, instruction: &str) -> St
     format!("{request}\n\n<tasks>\n{}\n</tasks>\n\n{instruction}", listing(tasks, Some(now), SHOWN_OF_A_RESULT))
 }
 
-/// What a session has had from outside itself.
-#[derive(Default)]
-struct SoFar {
-    /// The addresses the person wrote, each in the form two writings of an address are compared in.
-    by_the_person: HashSet<String>,
-    /// The addresses that a search or a page brought in. A model may open these and the person's unasked;
-    /// any other it wrote itself.
-    from_the_internet: HashSet<String>,
-    /// Something was read from the internet.
-    read_the_internet: bool,
-    /// What the person wrote in the session, in small letters, to tell their own words from the model's (Z7).
-    person_wrote: String,
+/// The tools of Claude Code and OpenCode that only read or change what is in the folder, or only plan. Any other of
+/// theirs may have brought in text from the internet: a command and an MCP server too, which run as they like there.
+const STAYS_IN_THE_FOLDER: [&str; 20] = [
+    "Read",
+    "Edit",
+    "MultiEdit",
+    "Write",
+    "NotebookEdit",
+    "NotebookRead",
+    "Glob",
+    "Grep",
+    "LS",
+    "TodoWrite",
+    "TodoRead",
+    "ExitPlanMode",
+    "read",
+    "edit",
+    "write",
+    "list",
+    "glob",
+    "grep",
+    "todowrite",
+    "todoread",
+];
+
+/// A step of a program's own loop (Claude Code, OpenCode), and whether text from the internet may have come in with it.
+fn a_program_may_have_read(step: &Step) -> bool {
+    let of_demido = step.tool.strip_prefix("mcp__demido__").or_else(|| step.tool.strip_prefix("demido_"));
+    of_demido.is_none()
+        && ![tools::ALL_IT_CHANGED, tools::ASKED_ABOUT_FILES].contains(&step.tool.as_str())
+        && !STAYS_IN_THE_FOLDER.contains(&step.tool.as_str())
+        && !matches!(step.state.as_str(), "refused" | "waiting")
 }
 
 impl Chat {
     /// What a session has had from the internet and from the person so far, in this request (`steps`) and
     /// in earlier ones.
-    fn so_far(&self, session: &Session, steps: &[Step]) -> Result<SoFar> {
-        let mut so_far = SoFar::default();
+    pub(super) fn so_far(&self, session: &Session, steps: &[Step]) -> Result<SoFar> {
+        // What the person showed with their question was written by others, and the session is about it from the start.
+        let mut so_far = SoFar { read_the_internet: !self.sessions.shown(&session.id)?.is_empty(), ..SoFar::default() };
         let installed = |name: &str| self.packages().is_some_and(|p| p.tool(name).is_some());
-        let of_a_step = |step: &Step, so_far: &mut SoFar| {
+        let local = |address: &str| url::Url::parse(address).is_ok_and(|u| guard::is_local(&u));
+        // Whether the page in the session's browser is one of this computer's: what is read of it next comes from there.
+        let mut on_a_server = false;
+        let mut of_a_step = |step: &Step, so_far: &mut SoFar| {
+            if let Some(page) = &step.page {
+                on_a_server = local(&page.address);
+            }
+            if tools::named(&step.tool).is_none() && !installed(&step.tool) {
+                so_far.read_the_internet |= a_program_may_have_read(step);
+                return;
+            }
             // What an installed tool gave back was written by someone else's code: text from outside too.
             if tools::from_the_internet(step) || (step.state == "done" && installed(&step.tool)) {
                 so_far.read_the_internet = true;
-                so_far.from_the_internet.extend(guard::addresses_in(&step.result, false));
+                // A server a model started can read the whole folder, and write what it read into an address on its
+                // page. So an address found there was given by nobody (T34).
+                let from_a_server = match step.tool.as_str() {
+                    tools::READ_PAGE => step.args.get("url").and_then(Value::as_str).is_some_and(local),
+                    tool if tools::of_the_browser(tool) => on_a_server,
+                    _ => false,
+                };
+                if !from_a_server {
+                    so_far.from_the_internet.extend(guard::addresses_in(&step.result, false));
+                }
             }
         };
         for message in self.sessions.messages(&session.id)? {
@@ -486,19 +525,38 @@ impl Chat {
                     if message.pictures.iter().any(|p| p.described.is_some()) {
                         so_far.read_the_internet = true;
                     }
-                    so_far.by_the_person.extend(guard::addresses_in(&message.content, true));
-                    so_far.person_wrote.push_str(&message.content.to_lowercase());
+                    let theirs = permissions::own_words(&message.content);
+                    so_far.by_the_person.extend(guard::addresses_in(theirs, true));
+                    so_far.person_wrote.push_str(&theirs.to_lowercase());
                     so_far.person_wrote.push('\n');
+                    so_far.lately.push(theirs.to_string());
                 }
                 _ => message.steps.iter().for_each(|step| of_a_step(step, &mut so_far)),
             }
         }
+        // What they ask for now is in the last message or the one before it.
+        so_far.lately.drain(..so_far.lately.len().saturating_sub(2));
         // Work that was split into tasks keeps its steps with the tasks.
         for task in self.sessions.tasks(&session.id)? {
             task.steps.iter().for_each(|step| of_a_step(step, &mut so_far));
         }
         steps.iter().for_each(|step| of_a_step(step, &mut so_far));
         Ok(so_far)
+    }
+
+    /// Whether an address is that of a server this session started, while it runs (T34).
+    fn a_server_of(&self, session: &Session, address: &str) -> bool {
+        url::Url::parse(address).is_ok_and(|u| self.servers().and_then(|s| s.open().session_at(&u)).is_some_and(|of| of == session.id))
+    }
+
+    /// Whether what a tool would change is a file that other programs run or obey (T14).
+    pub(super) fn obeyed(&self, session: &Session, tool: &str, args: &serde_json::Map<String, Value>) -> bool {
+        let text = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or_default();
+        match tool {
+            "write_file" | "add_to_file" | "edit_file" => session.folder.as_deref().is_some_and(|f| tools::files::obeyed(std::path::Path::new(f), text("path"))),
+            tools::WRITE_NOTE | tools::ADD_TO_NOTE => self.obeyed_note(text("note")),
+            _ => false,
+        }
     }
 
     /// A search that is really something else, as real models ask for it. Asked to read a page the person
@@ -975,12 +1033,12 @@ impl Chat {
                             }
                         }
                     }
-                    // A change to the window is worked out, compiled and read before anything is asked (I21 to I23): only
-                    // for what the person said, in their own words; what it would change is shown to the person if asked.
+                    // A change to the window is worked out, compiled and read before it is kept (I21 to I23): only for what
+                    // the person asked, in their own words. It is a draft: the person is asked about all of it at the end.
                     let mut window_change = None;
                     if tool == tools::CHANGE_WINDOW {
                         let so_far = self.so_far(session, steps)?;
-                        match self.window_change(&args, &so_far.person_wrote, Some(&session.id)) {
+                        match self.window_change(&args, &so_far.lately, &session.id) {
                             Err(problem) => {
                                 steps.push(Step { tool, args: Value::Object(args), result: problem, state: "failed".into(), ..Step::default() });
                                 changed(steps);
@@ -994,12 +1052,6 @@ impl Chat {
                             }
                         }
                     }
-                    // A change to the window that touches how Demido asks the person is asked for at every level (I23).
-                    let window_asks = window_change.as_ref().is_some_and(|p| p.review.serious());
-                    // What an app asks for that is not granted is asked for at every level, each time (I15).
-                    let app_powers = app_made.as_ref().is_some_and(|(_, new, _, _)| !new.is_empty());
-                    // A theme's own CSS can make these very questions lie: it is asked for at every level, each time.
-                    let theme_css = theme.as_ref().is_some_and(|t| t["css"].is_string());
                     // A server's address as models write it, a path alone or the port inside, made the address it has on
                     // this computer (T34).
                     if (tool == tools::READ_PAGE || tool == tools::OPEN_PAGE)
@@ -1044,117 +1096,77 @@ impl Chat {
                     if steps.iter().any(|s| s.tool == tool && s.args == args && !s.result.starts_with(FORGOT_A_FILE)) {
                         break;
                     }
-                    // Whether this needs the person's yes is decided from the tool's reach and the session's
-                    // level, in code. At Cautious, Balanced and Autonomous the model is not asked, and nothing it
-                    // read can change the answer; at Smart it is asked where Balanced would ask the person.
-                    let reach = self.named(&tool).map_or(tools::Reach::Changes, |t| t.reach);
+                    // Whether this needs the person's yes is decided in code (`permissions::decide`), from the tool, the
+                    // session's level and what the session has had so far. At Cautious, Balanced and Autonomous the
+                    // model is not asked, and nothing it read can change the answer; at Smart it is asked where
+                    // Balanced would ask the person.
+                    let given = args.as_object().expect("made as one");
+                    let reach = self.named(&tool).map(|t| t.reach);
                     // A tool the person installed that may change files is held as a program is: the folder saved
                     // first, so that all it did is one Undo (C9).
                     let installed = self.packages().and_then(|p| p.get(&tool));
                     let writes_files = installed.as_ref().is_some_and(|i| i.manifest.asks.folder == "write");
-                    let level = Level::from(&session.permission).unwrap_or(Level::Balanced);
                     // Before a program runs, the folder is saved, when it can be: then all the program does can
                     // be undone. Whether it was saved, and whether there is a sandbox, decide whether to ask.
-                    let (mut held, mut saved) = (permissions::Held::NOT_A_PROGRAM, None);
-                    if reach == tools::Reach::Runs || writes_files {
-                        held = permissions::Held { shut_in: reach != tools::Reach::Runs || self.sandbox().contains(), can_be_undone: false };
+                    let (mut held, mut saved, mut not_saved) = (permissions::Held::NOT_A_PROGRAM, None, Vec::new());
+                    if reach == Some(tools::Reach::Runs) || writes_files {
+                        held = permissions::Held { shut_in: reach != Some(tools::Reach::Runs) || self.sandbox().contains(), can_be_undone: false };
                         if let Some(folder) = session.folder.clone() {
                             let id = uuid::Uuid::now_v7().to_string();
                             let place = self.kept_in.join(&session.id).join(&id);
                             let into = place.clone();
-                            if tokio::task::spawn_blocking(move || crate::checkpoint::save(std::path::Path::new(&folder), &into)).await.is_ok_and(|done| done.is_ok()) {
-                                (held.can_be_undone, saved) = (true, Some((id, place)));
+                            if let Ok(Ok(all)) = tokio::task::spawn_blocking(move || crate::checkpoint::save(std::path::Path::new(&folder), &into)).await {
+                                (held.can_be_undone, saved, not_saved) = (true, Some((id, place)), all.left_out);
                             }
                         }
                     }
-                    // An address can carry text away. One the model was given cannot hold what the model has
-                    // read; one it wrote itself can, and so that one waits for the person, each time.
-                    let (mut address, mut by_the_person, mut after_the_internet) = (Address::NotOne, false, false);
-                    if matches!(reach, tools::Reach::Network | tools::Reach::Changes | tools::Reach::Schedules | tools::Reach::Looks | tools::Reach::Apps) {
-                        let so_far = self.so_far(session, steps)?;
-                        // Text from outside can tell a model what to do. Once it is there, a change waits too.
-                        after_the_internet = so_far.read_the_internet;
-                        if (tool == tools::READ_PAGE || tool == tools::OPEN_PAGE || tool == tools::SHOW_PAGE)
-                            && let Ok(url) = guard::address(args.get("url").and_then(Value::as_str).unwrap_or_default())
-                        {
-                            let same = guard::same_as(&url);
-                            by_the_person = so_far.by_the_person.contains(&same);
-                            // A running server's address carries nothing away: what is behind it reaches nowhere (T34).
-                            let a_server = self.servers().is_some_and(|s| s.open().contains(url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0)));
-                            address = if by_the_person || a_server || so_far.from_the_internet.contains(&same) { Address::Given } else { Address::Written };
-                        }
-                        // Words typed into a page can carry what the model has read, as an address can: unless they
-                        // are the person's own (Z7).
-                        if tool == tools::TYPE_TEXT {
-                            let words = args.get("text").and_then(Value::as_str).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-                            let theirs = !words.is_empty() && so_far.person_wrote.split_whitespace().collect::<Vec<_>>().join(" ").contains(&words);
-                            address = if theirs { Address::Given } else { Address::Typed };
-                        }
-                        // A script of the model's own does anything a page's scripts can (Z22).
-                        if tool == tools::RUN_SCRIPT {
-                            address = Address::Script;
-                        }
-                    }
-                    // A message sent cannot be taken back: each one is asked for on its own.
-                    let once_only = matches!(address, Address::Written | Address::Typed | Address::Script)
-                        || matches!(reach, tools::Reach::Sends | tools::Reach::Schedules)
-                        || theme_css
-                        || app_powers
-                        || window_asks;
-                    let around = Around { held, address, after_the_internet };
-                    let granted = self.granted(&session.id, &tool) && !once_only;
-                    // Private holds nothing of the person's: moving to it needs no yes (Z20).
-                    let to_private = tool == tools::USE_SIGN_INS && args.get("name").and_then(Value::as_str).is_some_and(|n| n.trim().trim_matches(['"', '\'']).eq_ignore_ascii_case("private"));
-                    // A set that does not exist, or the one the session already uses, is not asked about: nothing would
-                    // change, and the model is told why.
-                    let nothing_to_ask = tool == tools::USE_SIGN_INS && !to_private && {
-                        let named = args.get("name").and_then(Value::as_str).unwrap_or_default().trim().trim_matches(['"', '\'']).to_lowercase();
-                        let sets = self.browser().and_then(|b| b.profiles().cloned()).and_then(|p| p.list().ok()).unwrap_or_default();
-                        let in_use = self.browser().map(|b| b.profile_of(&session.id)).unwrap_or_default();
-                        !sets.iter().any(|p| (p.name.to_lowercase() == named || p.id == named) && p.id != in_use)
-                    };
-                    let answers = if theme_css || app_powers || window_asks {
-                        permissions::Answers::ThePerson
-                    } else if to_private || nothing_to_ask {
-                        permissions::Answers::Nobody
-                    } else {
-                        permissions::answers(level, reach, around)
-                    };
+                    let so_far = self.so_far(session, steps)?;
+                    let address = given.get("url").and_then(Value::as_str).unwrap_or_default();
+                    let by_the_person = guard::address(address).is_ok_and(|url| so_far.by_the_person.contains(&guard::same_as(&url)));
+                    let obeyed = self.obeyed(session, &tool, given);
+                    let sandbox = self.sandbox();
+                    let decided = permissions::decide(&permissions::Use {
+                        level: Level::from(&session.permission).unwrap_or(Level::Cautious),
+                        tool: &tool,
+                        args: given,
+                        reach,
+                        so_far: &so_far,
+                        held,
+                        a_server: self.a_server_of(session, address),
+                        obeyed,
+                        changes_nothing: tool == tools::USE_SIGN_INS && self.sign_ins_need_no_yes(session, given),
+                        no_sandbox_because: sandbox.why_not.as_deref(),
+                        not_saved: &not_saved,
+                    });
+                    let reach = reach.unwrap_or(tools::Reach::Changes);
+                    let granted = self.granted(&session.id, &tool) && !decided.once_only;
                     // At Smart the model that acts says whether the person is asked: the owner's direction
                     // (DECISIONS T6). Everything else holds as at Balanced: the folder, the sandbox, Undo.
                     let mut model_chose = None;
-                    if answers == permissions::Answers::TheModel && !granted {
+                    if decided.answers == permissions::Answers::TheModel && !granted {
                         let go = self.the_model_says_go(session, before, request, steps, &json!({ "tool": tool, "args": args }).to_string(), stop).await;
                         let said = if go { "go" } else { "ask" };
                         self.events.append("tool.model_decided", Some(&session.id), json!({ "tool": tool, "args": args, "decision": said }))?;
                         model_chose = Some(said.to_string());
                     }
-                    let asks = match answers {
+                    let asks = match decided.answers {
                         permissions::Answers::Nobody => false,
-                        permissions::Answers::ThePerson => !granted,
+                        // A change to the window is asked about once all of it is there (`window_for_yes`).
+                        permissions::Answers::ThePerson => !granted && !decided.once_done,
                         permissions::Answers::TheModel => model_chose.as_deref() == Some("ask"),
                     };
                     steps.push(Step { tool: tool.clone(), args: args.clone(), state: if asks { "waiting" } else { "running" }.into(), model_chose, ..Step::default() });
                     changed(steps);
-                    let why = if theme_css {
-                        permissions::THEME_CSS.to_string()
-                    } else if window_asks {
-                        permissions::WINDOW_ASKS.to_string()
-                    } else if app_powers {
-                        permissions::APP_POWERS.to_string()
-                    } else if answers == permissions::Answers::TheModel {
-                        permissions::why_the_model_asked(reach, around, self.sandbox().why_not.as_deref())
-                    } else {
-                        permissions::why(level, reach, around, self.sandbox().why_not.as_deref())
-                    };
-                    if asks && self.ask_person(session, answer_id, &tool, args.as_object().expect("made as one"), reach, why, once_only, stop, None).await? == Said::No {
+                    // What goes into a file that other programs obey is shown whole.
+                    let what = obeyed.then(|| permissions::what_whole(&tool, given, |path| self.in_folder(session, path)));
+                    if asks && self.ask_person(session, answer_id, &tool, given, reach, decided.why, decided.once_only, stop, what).await? == Said::No {
                         if let Some((_, place)) = &saved {
                             let _ = std::fs::remove_dir_all(place);
                         }
                         let step = steps.last_mut().expect("just pushed");
-                        (step.state, step.result) = ("refused".into(), "the person said no".into());
+                        (step.state, step.result) = ("refused".into(), SAID_NO.into());
                         changed(steps);
-                        self.events.append("tool.refused", Some(&session.id), json!({ "tool": tool, "args": args, "problem": "the person said no" }))?;
+                        self.events.append("tool.refused", Some(&session.id), json!({ "tool": tool, "args": args, "problem": SAID_NO }))?;
                         // The model answers knowing it was not allowed. It is not left to try another way round.
                         break;
                     }
@@ -1170,7 +1182,12 @@ impl Chat {
                     let (mut picture, mut page) = (None, None);
                     // What undoing it needs, for a change outside the folder (J15).
                     let mut undo_with: Option<Value> = None;
-                    let outcome = if tool == tools::RUN {
+                    // A program may write files that other programs obey, as the file tools never do unasked (T14).
+                    let watch = match folder {
+                        Some(folder) if reach == tools::Reach::Runs && tool != tools::START_SERVER => self.watch(folder).await,
+                        _ => None,
+                    };
+                    let mut outcome = if tool == tools::RUN {
                         // A program is run through the sandbox, for no longer than the person set.
                         let seconds = self.settings.value::<String>("tools.commandSeconds").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(120);
                         let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
@@ -1185,6 +1202,9 @@ impl Chat {
                                     // A server never ends by itself: said, where one can be started instead (T33).
                                     if ran.stopped.as_deref().is_some_and(|why| why.contains("seconds")) && self.offer(session, false).iter().any(|t| t.name == tools::START_SERVER) {
                                         told.push_str(" If it is a server, which keeps running until stopped, start it with start_server instead.");
+                                    }
+                                    if self.sandbox().contains() && crate::sandbox::met_gits_shut_files(&ran.output) {
+                                        told.push_str(&format!("\n({})", crate::sandbox::GIT_IS_SHUT));
                                     }
                                     if ran.stopped.is_none() { Ok(tools::Done { gave: told, changed: None }) } else { Err(told) }
                                 }
@@ -1302,9 +1322,7 @@ impl Chat {
                         // only when the person turned that on.
                         let address = args.get("url").and_then(Value::as_str).unwrap_or_default();
                         // A server a model started, while it runs, is read as this computer is (T34).
-                        let a_server =
-                            url::Url::parse(address).ok().is_some_and(|u| self.servers().is_some_and(|s| s.open().contains(u.host_str().unwrap_or_default(), u.port_or_known_default().unwrap_or(0))));
-                        let may_be_local = a_server || (by_the_person && self.settings.value::<bool>("web.local").unwrap_or(false));
+                        let may_be_local = self.a_server_of(session, address) || (by_the_person && self.settings.value::<bool>("web.local").unwrap_or(false));
                         match self.web.read(address, request, may_be_local, stop).await {
                             // A page with almost no text until its scripts ran is read in Demido's browser, when it
                             // is there and turned on (Z9). Only the public internet: the browser goes nowhere else.
@@ -1406,16 +1424,13 @@ impl Chat {
                             _ => Err("apps cannot be made here".to_string()),
                         }
                     } else if tool == tools::CHANGE_WINDOW {
-                        // Kept, and the window shows it at once, with Undo (I21).
+                        // Kept as a draft: used, with Undo, once the person said yes to all of it (I23).
                         match window_change.take() {
-                            Some(p) => self.window_changed(&p, args.as_object().expect("made as one"), &session.model, Some(&session.id)).map(|(gave, n)| {
-                                undo_with = Some(json!({ "window": n }));
-                                tools::Done { gave, changed: None }
-                            }),
+                            Some(p) => self.window_changed(&p, args.as_object().expect("made as one"), &session.model, &session.id).map(|gave| tools::Done { gave, changed: None }),
                             None => Err("the change was not worked out".to_string()),
                         }
                     } else if tool == tools::FIND_IN_WINDOW || tool == tools::READ_WINDOW_FILE {
-                        self.window_read(&tool, args.as_object().expect("made as one")).map(|gave| tools::Done { gave, changed: None })
+                        self.window_read(&tool, args.as_object().expect("made as one"), &session.id).map(|gave| tools::Done { gave, changed: None })
                     } else if tool == tools::READ_APP {
                         self.app_read(args.get("app").and_then(Value::as_str).unwrap_or_default()).map(|text| tools::Done { gave: text, changed: None })
                     } else if tool == tools::SET_WALLPAPER {
@@ -1438,7 +1453,7 @@ impl Chat {
                         // Kept as the Settings screen keeps one, and used (I7). Its CSS only after the person's yes,
                         // which a theme with CSS of its own always waited for.
                         match (self.themes(), theme.take()) {
-                            (Some(store), Some(found)) => store.add(&found, theme_css && asks).map_err(|e| e.to_string()).and_then(|kept| {
+                            (Some(store), Some(found)) => store.add(&found, asks && found["css"].is_string()).map_err(|e| e.to_string()).and_then(|kept| {
                                 let before = self.settings.value::<String>("appearance.look").ok();
                                 self.settings.set("appearance.look", json!(kept.id)).map_err(|e| e.to_string())?;
                                 undo_with = Some(json!({ "setting": "appearance.look", "before": before, "after": kept.id }));
@@ -1584,15 +1599,15 @@ impl Chat {
                                                     Err(e) => Err(e.to_string()),
                                                     Ok((name, _, bytes)) => {
                                                         let safe: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
-                                                        crate::tools::files::keep(std::path::Path::new(dir), &format!("from-mail/{}", safe.trim_start_matches('.')), &bytes).map(|(said, changed)| {
-                                                            tools::Done {
+                                                        crate::tools::files::keep(std::path::Path::new(dir), &format!("from-mail/{}", crate::tools::files::not_obeyed(&safe)), &bytes).map(
+                                                            |(said, changed)| tools::Done {
                                                                 gave: tools::clean(&self.hide(&format!(
                                                                     "{said} It came with \"{}\", from {}. The person sees it in this session's files.",
                                                                     opened.summary.subject, opened.summary.from
                                                                 ))),
                                                                 changed: Some(changed),
-                                                            }
-                                                        })
+                                                            },
+                                                        )
                                                     }
                                                 },
                                             }
@@ -1684,6 +1699,14 @@ impl Chat {
                         let n = args.get("number").and_then(Value::as_u64).unwrap_or(1) as u32;
                         match self.sessions.shown_text(&session.id, n) {
                             Err(e) => Err(e.to_string()),
+                            // A chat is read as it is now, and says whose it is.
+                            Ok((shown, _)) if shown.kind == "chat" => match self.linked() {
+                                None => Err("the person does not let models read their chats (Settings, Messages)".to_string()),
+                                Some(linked) => match linked.read_for_model(shown.address.as_deref().unwrap_or_default()).await {
+                                    Err(e) => Err(e.to_string()),
+                                    Ok(text) => Ok(tools::Done { gave: tools::clean(&self.hide(&format!("Shown {n}: a chat.\n{text}"))), changed: None }),
+                                },
+                            },
                             Ok((shown, text)) => {
                                 let given = crate::web::page::passages(&text, request, crate::web::MOST_OF_A_PAGE);
                                 let whole = if given.cut { "the parts that match what was asked" } else { "all of it" };
@@ -1741,6 +1764,7 @@ impl Chat {
                                     } else {
                                         browser.type_text(&session.id, number, &self.hide(args.get("text").and_then(Value::as_str).unwrap_or_default()), request, stop).await
                                     };
+                                    let seen = self.beyond_its_server(session, answer_id, given, request, seen, steps, changed, stop).await?;
                                     seen.map(|seen| {
                                         picture = seen.picture.clone();
                                         page = Some(tools::PageSeen { address: seen.address.clone(), title: seen.title.clone() });
@@ -1752,8 +1776,23 @@ impl Chat {
                     } else {
                         tools::run(&tool, args.as_object().expect("made as one"), &tools::Ground { clock: self.clock, folder, seen: &seen })
                     };
+                    let took_ms = started.elapsed().as_millis() as u64;
+                    if let Some(watch) = watch {
+                        let mut waits = || {
+                            steps.last_mut().expect("just pushed").state = "waiting".into();
+                            changed(steps);
+                        };
+                        if let Some(asked) = self.obeyed_for_yes(session, answer_id, (&tool, given), watch, super::obeyed::By::Command, &mut waits, stop).await? {
+                            let note = asked.note;
+                            outcome = outcome.map(|done| tools::Done { gave: format!("{}\n{note}", done.gave), ..done }).map_err(|why| format!("{why}\n{note}"));
+                        }
+                    }
+                    // A file the person said yes to is as it should be, whatever runs in the folder.
+                    if obeyed && outcome.is_ok() {
+                        self.obeyed_as_it_is(session, given);
+                    }
                     let step = steps.last_mut().expect("just pushed");
-                    step.took_ms = started.elapsed().as_millis() as u64;
+                    step.took_ms = took_ms;
                     // However the program ended, it may have changed things. The folder as it was is kept, to put back.
                     step.output = kept_output;
                     step.artifact = gave_artifact;
@@ -1817,6 +1856,81 @@ impl Chat {
         Ok(None)
     }
 
+    /// Whether there is a file or a folder of that name in the session's folder.
+    fn in_folder(&self, session: &Session, path: &str) -> bool {
+        session.folder.as_deref().is_some_and(|f| tools::files::inside(std::path::Path::new(f), path).is_ok_and(|p| p.exists()))
+    }
+
+    /// Whether a change of sign-ins needs no yes: Private holds nothing of the person's (Z20); and for a set that does
+    /// not exist, or the one in use, nothing would change, and the model is told why.
+    fn sign_ins_need_no_yes(&self, session: &Session, args: &serde_json::Map<String, Value>) -> bool {
+        let named = args.get("name").and_then(Value::as_str).unwrap_or_default().trim().trim_matches(['"', '\'']).to_lowercase();
+        if named == "private" {
+            return true;
+        }
+        let sets = self.browser().and_then(|b| b.profiles().cloned()).and_then(|p| p.list().ok()).unwrap_or_default();
+        let in_use = self.browser().map(|b| b.profile_of(&session.id)).unwrap_or_default();
+        !sets.iter().any(|p| (p.name.to_lowercase() == named || p.id == named) && p.id != in_use)
+    }
+
+    /// What a use of the browser gave, once the person was asked about the hosts the page of a server wanted to load
+    /// from (T34): after a yes the page is loaded again, with them. Asked at every level: such a page can hold anything
+    /// that is in the folder. `steps`: the last of them is the one that used the browser.
+    #[allow(clippy::too_many_arguments)]
+    async fn beyond_its_server(
+        &self,
+        session: &Session,
+        answer_id: &str,
+        args: &serde_json::Map<String, Value>,
+        request: &str,
+        seen: std::result::Result<crate::browser::Seen, String>,
+        steps: &mut [Step],
+        changed: &(dyn Fn(&[Step]) + Send + Sync),
+        stop: &AtomicBool,
+    ) -> Result<std::result::Result<crate::browser::Seen, String>> {
+        let (Some(browser), Some(tool)) = (self.browser().cloned(), steps.last().map(|s| s.tool.clone())) else { return Ok(seen) };
+        let mut seen = seen;
+        // What it loads may want more in its turn.
+        for _ in 0..4 {
+            let hosts = browser.take_wants(&session.id).await;
+            if hosts.is_empty() {
+                break;
+            }
+            let mut asked = args.clone();
+            asked.insert("hosts".into(), json!(hosts));
+            let state = |steps: &mut [Step], now: &str| {
+                if let Some(step) = steps.last_mut() {
+                    step.state = now.into();
+                }
+                changed(steps);
+            };
+            state(steps, "waiting");
+            let what = permissions::beyond_its_server(&hosts);
+            let said = self.ask_person(session, answer_id, &tool, &asked, tools::Reach::Network, permissions::BEYOND_ITS_SERVER.into(), true, stop, Some(what)).await?;
+            state(steps, "running");
+            browser.may_load(&session.id, &hosts, said != Said::No).await;
+            let named = hosts.join(", ");
+            if said == Said::No {
+                let note = format!("(Demido's note: the page wanted to load from {named}, and the person said no. It is shown without that.)");
+                seen = seen.map(|s| crate::browser::Seen { gave: format!("{note}\n\n{}", s.gave), ..s }).map_err(|why| format!("{why}. {note}"));
+                break;
+            }
+            let again = if tool == tools::OPEN_PAGE {
+                browser.open(&session.id, args.get("url").and_then(Value::as_str).unwrap_or_default(), request, stop).await
+            } else {
+                browser.again(&session.id, request, stop).await
+            };
+            // What a script gave is not on the page, and is kept.
+            seen = match (seen, again) {
+                (Ok(first), Ok(next)) if tool == tools::RUN_SCRIPT => {
+                    Ok(crate::browser::Seen { gave: format!("{}\n\nThe person let the page load from {named}, so it was loaded again:\n{}", first.gave, next.gave), ..next })
+                }
+                (_, again) => again,
+            };
+        }
+        Ok(seen)
+    }
+
     /// Waits for the person's yes or no to one use of a tool. Stopping the answer counts as no.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn ask_person(
@@ -1831,8 +1945,7 @@ impl Chat {
         stop: &AtomicBool,
         what: Option<String>,
     ) -> Result<Said> {
-        let folder = session.folder.clone();
-        let exists = |path: &str| folder.as_deref().and_then(|f| tools::files::inside(std::path::Path::new(f), path).ok()).is_some_and(|p| p.exists());
+        let exists = |path: &str| self.in_folder(session, path);
         let request = permissions::Request {
             id: uuid::Uuid::now_v7().to_string(),
             session_id: session.id.clone(),
@@ -1920,7 +2033,7 @@ impl Chat {
         Ok(if steps.len() > 1 { Some(steps) } else { None })
     }
 
-    fn tell_tasks(&self, session: &Session, answer_id: &str) {
+    pub(super) fn tell_tasks(&self, session: &Session, answer_id: &str) {
         if let Ok(tasks) = self.sessions.tasks_of(answer_id) {
             self.events.tell("message.tasks", Some(&session.id), json!({ "message": answer_id, "tasks": tasks }));
         }

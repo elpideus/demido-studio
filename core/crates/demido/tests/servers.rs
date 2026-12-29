@@ -10,11 +10,17 @@ use std::sync::Arc;
 use demido_core::sandbox::Sandbox;
 use demido_core::servers::Servers;
 
-fn get(address: &str, path: &str) -> String {
+/// A server's name with its port, and the port.
+fn named(address: &str) -> (&str, u16) {
     let at = address.trim_start_matches("http://").trim_end_matches('/');
-    let mut stream = std::net::TcpStream::connect(at).expect("its address answers");
+    (at, at.rsplit(':').next().unwrap().parse().unwrap())
+}
+
+/// Asks at an address, under a name, with what a browser would send besides.
+fn get(address: &str, name: &str, path: &str, with: &str) -> String {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", named(address).1)).expect("its address answers");
     stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
-    write!(stream, "GET {path} HTTP/1.0\r\nHost: {at}\r\n\r\n").unwrap();
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: {name}\r\n{with}\r\n").unwrap();
     let mut got = String::new();
     let _ = stream.read_to_string(&mut got);
     got
@@ -51,9 +57,14 @@ for host, port in [('1.1.1.1', 80), ('127.0.0.1', 22)]:
     let address = started.shown.ports[0].address.clone();
     assert!(told.contains(&address) && told.contains("open_page"), "{told}");
 
-    let page = get(&address, "/");
+    // Under its own name only, and without the cookie the person is signed in to Demido with.
+    let (name, port) = named(&address);
+    assert!(name.starts_with("s1-") && name.ends_with(&format!(".localhost:{port}")), "{address}");
+    let page = get(&address, name, "/", "");
     assert!(page.starts_with("HTTP/1.0 200") && page.contains("Made by a model"), "{page:?} {:?}", servers.output("s1", None).map(|o| o.1));
-    assert!(servers.open().contains("127.0.0.1", address.trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap()));
+    assert_eq!(servers.open().session_of(name.split(':').next().unwrap(), port).as_deref(), Some("s1"));
+    let refused = get(&address, &format!("127.0.0.1:{port}"), "/?asked-as-this-computer", "Cookie: demido_session_7341=secret\r\n");
+    assert!(refused.starts_with("HTTP/1.1 421") && !refused.contains("Made by a model"), "{refused}");
 
     // The same command again is the same server.
     let again = servers.start("s1", &folder, script, &sandbox).await.unwrap();
@@ -61,7 +72,15 @@ for host, port in [('1.1.1.1', 80), ('127.0.0.1', 22)]:
 
     let (_, output) = servers.output("s1", None).unwrap();
     assert!(output.contains("not reached 1.1.1.1") && output.contains("not reached 127.0.0.1"), "inside, no network and no service of this computer: {output}");
-    assert!(output.contains("GET / HTTP"), "the request is in its log: {output}");
+    assert!(output.contains("GET / HTTP") && !output.contains("asked-as-this-computer"), "only the request under its own name is in its log: {output}");
+
+    // What a page of it is given of the browser's cookies.
+    std::fs::write(folder.join("echo.py"), "import http.server\nclass H(http.server.BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200); self.end_headers(); self.wfile.write(str(self.headers.get('Cookie')).encode())\nhttp.server.HTTPServer(('127.0.0.1', 8124), H).serve_forever()\n").unwrap();
+    let echo = servers.start("s1", &folder, "exec python3 echo.py", &sandbox).await.unwrap();
+    let echo = echo.shown.ports.first().unwrap_or_else(|| panic!("{}", echo.output)).address.clone();
+    let got = get(&echo, named(&echo).0, "/", "Cookie: demido_session_7341=secret; theme=dark\r\n");
+    assert!(got.ends_with("\r\n\r\ntheme=dark"), "{got}");
+    assert!(servers.stop("s1", Some(2), "The test stopped it."));
 
     // Stopped: its address goes, and nothing answers there.
     assert!(servers.stop("s1", Some(1), "The test stopped it."));
@@ -74,7 +93,7 @@ for host, port in [('1.1.1.1', 80), ('127.0.0.1', 22)]:
     let shown = &servers.of("s1")[0];
     assert_eq!(shown.ended.as_deref(), Some("The test stopped it."));
     assert!(shown.ports.is_empty());
-    assert!(std::net::TcpStream::connect(address.trim_start_matches("http://").trim_end_matches('/')).is_err());
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
 
     // A program that ends at once is said to have ended, with what it printed.
     let ended = servers.start("s1", &folder, "echo no server here; exit 3", &sandbox).await.unwrap();

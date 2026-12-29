@@ -1,7 +1,7 @@
 //! Running a tool's component (DECISIONS C9): Wasmtime, with WASI granting nothing, a time and a memory limit,
 //! and the interface's four host calls answered only as far as the tool's manifest asks.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -79,9 +79,10 @@ impl WasiView for State {
 }
 
 impl State {
-    fn in_folder(&self, path: &str) -> Result<PathBuf, String> {
+    fn in_folder(&self, path: &str) -> Result<crate::tools::files::Placed, String> {
         let folder = self.ground.folder.as_deref().ok_or("this session has no folder")?;
-        crate::tools::files::inside(Path::new(folder), path)
+        crate::places::fit_for_a_model(folder)?;
+        crate::tools::files::placed(folder, path)
     }
 }
 
@@ -108,10 +109,10 @@ impl demido::tool::host::Host for State {
         if !matches!(self.ground.asks.folder.as_str(), "read" | "write") {
             return Err("this tool did not ask for the folder".into());
         }
-        let at = self.in_folder(&path)?;
+        let file = self.in_folder(&path)?;
         let mut text = String::new();
         use std::io::Read;
-        std::fs::File::open(&at).map_err(|_| format!("there is no file {path} in the folder"))?.take(MOST_FILE).read_to_string(&mut text).map_err(|_| format!("{path} is not text"))?;
+        file.folder.open(&file.at).map_err(|_| format!("there is no file {path} in the folder"))?.take(MOST_FILE).read_to_string(&mut text).map_err(|_| format!("{path} is not text"))?;
         Ok(text)
     }
 
@@ -119,11 +120,12 @@ impl demido::tool::host::Host for State {
         if self.ground.asks.folder != "write" {
             return Err("this tool did not ask to change files".into());
         }
-        let at = self.in_folder(&path)?;
-        if let Some(parent) = at.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let file = self.in_folder(&path)?;
+        // A tool cannot ask the person, and these are changed only with their yes.
+        if self.ground.folder.as_deref().is_some_and(|folder| crate::tools::files::obeyed(folder, &path)) {
+            return Err(format!("{path} is a file that other programs run or obey, and an installed tool does not change those"));
         }
-        crate::files::write(&at, text).map_err(|e| e.to_string())?;
+        file.folder.write(&file.at, text.as_bytes()).map_err(|e| e.to_string())?;
         self.wrote.push(path);
         Ok(())
     }

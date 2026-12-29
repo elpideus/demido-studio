@@ -1058,7 +1058,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
       </section>
       {showMembers && chat && <MemberList account={account.id} chat={chat.id} version={pictures} onClose={() => setMembersOn(false)} onOpened={(id) => { setServer('home'); void readChats().then(() => openChat(id)) }} />}
       {commentsOn && chat && <Comments account={account.id} post={commentsOn} onClose={() => setCommentsOn(null)} onOpen={(src, kind) => setViewing({ src, kind })} onCommented={() => readLines(commentsOn.chat)} />}
-      {askOpen && chat && !details && !commentsOn && !secretChat && <AskBeside about={{ kind: 'chat', named: `${svc.id}:${chat.name}`, title: nameOf(chat) }} title={`About ${nameOf(chat)}`} onClose={() => setAskOpen(false)}
+      {askOpen && chat && !details && !commentsOn && !secretChat && <AskBeside about={{ kind: 'chat', named: `${svc.id}:${chat.id}`, title: nameOf(chat) }} title={`About ${nameOf(chat)}`} onClose={() => setAskOpen(false)}
         suggestions={['What in this chat needs my answer?', 'Sum up this chat: what was said, and what is open.', 'Draft a reply to the newest messages, for me to look at. Do not send it.', 'Answer the newest messages in this chat for me, as I would, and mark the chat read.']} />}
       {details && chat && !commentsOn && <Details account={account.id} service={svc.id} chat={chat} lines={lines} version={pictures} presence={seenAt(presence)} onClose={() => setDetails(false)} onOpen={(src, kind) => setViewing({ src, kind })} onSet={(c) => setChat(chat, c)} onAsk={setAsking} onLeft={() => { setDetails(false); void readChats() }} />}
       {viewing && <Lightbox src={viewing.src} kind={viewing.kind} onClose={() => setViewing(null)} />}

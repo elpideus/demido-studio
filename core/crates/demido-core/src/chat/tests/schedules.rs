@@ -311,10 +311,10 @@ async fn what_a_run_changed_is_said_with_its_report_and_undone_from_there() {
     // Undone from the list: the file is gone, and the list says so.
     let message = run.message_id.unwrap();
     let n = list[0]["n"].as_u64().unwrap() as usize;
-    let after = w.chat.undo_made(&made.session_id, &message, n).unwrap();
+    let after = w.chat.undo_made(&made.session_id, &message, n).await.unwrap();
     assert!(after[0].undone && !after[0].can_undo);
     assert!(!folder.join("buy.md").exists());
-    let again = w.chat.undo_made(&made.session_id, &message, n).unwrap_err().to_string();
+    let again = w.chat.undo_made(&made.session_id, &message, n).await.unwrap_err().to_string();
     assert!(again.contains("undone already"), "{again}");
 
     // A setting it changed goes back, but only while it holds what the run set.
@@ -329,10 +329,10 @@ async fn what_a_run_changed_is_said_with_its_report_and_undone_from_there() {
     w.sessions.set_steps(&message, &steps).unwrap();
     let n = steps.len() - 1;
     w.settings.set("browser.profile", json!("other")).unwrap();
-    let said = w.chat.undo_made(&made.session_id, &message, n).unwrap_err().to_string();
+    let said = w.chat.undo_made(&made.session_id, &message, n).await.unwrap_err().to_string();
     assert!(said.contains("changed again since"), "{said}");
     w.settings.set("browser.profile", json!("private")).unwrap();
-    let after = w.chat.undo_made(&made.session_id, &message, n).unwrap();
+    let after = w.chat.undo_made(&made.session_id, &message, n).await.unwrap();
     assert!(after.iter().find(|m| m.n == n).unwrap().undone);
     assert_eq!(w.settings.value::<String>("browser.profile").unwrap(), "mine");
     w.end().await;

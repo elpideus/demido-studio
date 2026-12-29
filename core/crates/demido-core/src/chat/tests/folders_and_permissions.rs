@@ -3,11 +3,11 @@
 use super::*;
 use crate::permissions::Said;
 
-const NONE: &str = r#"{"tool": "none", "args": {}}"#;
+pub(super) const NONE: &str = r#"{"tool": "none", "args": {}}"#;
 
 /// A world where models may use tools, a session in it with a folder of its own, and what the stand-in
 /// will say: `decisions` to the questions that want a JSON object, in order, and `replies` to the others.
-async fn with_folder(name: &str, decisions: &[&str], replies: &[&str]) -> (World, Session, PathBuf) {
+pub(super) async fn with_folder(name: &str, decisions: &[&str], replies: &[&str]) -> (World, Session, PathBuf) {
     let w = world(name);
     w.settings.set("tools.use", json!(true)).unwrap();
     w.stand.decisions.lock().unwrap().extend(decisions.iter().map(|d| d.to_string()));
@@ -72,7 +72,7 @@ async fn an_account_of_the_older_part_says_which_files_were_read_and_changed() {
     let first = turn(&w, &session.id, "Tick off the stamps and note it in notes/done.md.").await;
     turn(&w, &session.id, "Thanks.").await;
     // The note is taken back: a change undone is not counted.
-    w.chat.undo(&session.id, first.steps[1].change.as_deref().unwrap()).unwrap();
+    w.chat.undo(&session.id, first.steps[1].change.as_deref().unwrap()).await.unwrap();
     let summary = w.chat.compact(&session.id, "asked").await.unwrap();
     assert!(summary.content.ends_with("\n\nFiles read: todo.txt.\nFiles changed: todo.txt."), "{}", summary.content);
     w.end().await;
@@ -122,13 +122,13 @@ async fn a_session_with_a_folder_reads_and_changes_files_in_it_and_a_change_can_
     assert_eq!(changes.iter().map(|c| c.diff_stat.as_deref()).collect::<Vec<_>>(), [Some("+1 −0"), Some("+0 −1")]);
     assert_eq!(w.chat.change_diff(&session.id, &changes[1].id).unwrap(), "--- a/todo.txt\n+++ b/todo.txt\n@@ -1,2 +1 @@\n-Buy stamps.\n Call Mira about Friday.\n");
     assert!(w.chat.change_diff(&session.id, &changes[0].id).unwrap().starts_with("--- /dev/null\n+++ b/notes/done.md\n"));
-    let undone = w.chat.undo(&session.id, &changes[1].id).unwrap();
+    let undone = w.chat.undo(&session.id, &changes[1].id).await.unwrap();
     assert!(undone.undone_at.is_some());
     assert_eq!(std::fs::read_to_string(folder.join("todo.txt")).unwrap(), "Buy stamps.\nCall Mira about Friday.\n");
-    w.chat.undo(&session.id, &changes[0].id).unwrap();
+    w.chat.undo(&session.id, &changes[0].id).await.unwrap();
     assert!(!folder.join("notes/done.md").exists(), "undoing a change that created a file removes it");
-    assert!(matches!(w.chat.undo(&session.id, &changes[0].id), Err(Error::Invalid(_))), "not twice");
-    assert!(matches!(w.chat.undo(&session.id, "nope"), Err(Error::NotFound(_))));
+    assert!(matches!(w.chat.undo(&session.id, &changes[0].id).await, Err(Error::Invalid(_))), "not twice");
+    assert!(matches!(w.chat.undo(&session.id, "nope").await, Err(Error::NotFound(_))));
     let log = kinds(&w.events);
     assert_eq!(log.iter().filter(|k| *k == "change.undone").count(), 2);
     assert!(w.events.after(0, 300).unwrap().iter().any(|e| e.kind == "tool.used" && e.data["tool"] == "write_file" && e.data["change"] == changes[0].id.as_str()));
@@ -345,7 +345,7 @@ async fn text_from_a_file_or_a_paste_cannot_forge_a_turn() {
 }
 
 /// A chat on the same world whose sandbox is said to be what the test needs.
-fn chat_with(w: &World, sandbox: crate::sandbox::Sandbox) -> Arc<Chat> {
+pub(super) fn chat_with(w: &World, sandbox: crate::sandbox::Sandbox) -> Arc<Chat> {
     Arc::new(
         Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone())
             .with_clock(CLOCK)
@@ -354,7 +354,7 @@ fn chat_with(w: &World, sandbox: crate::sandbox::Sandbox) -> Arc<Chat> {
             .with_sandbox(sandbox),
     )
 }
-async fn answered_by(chat: &Chat, w: &World, session_id: &str) -> Message {
+pub(super) async fn answered_by(chat: &Chat, w: &World, session_id: &str) -> Message {
     for _ in 0..1000 {
         if !chat.answering(session_id) {
             return w.sessions.messages(session_id).unwrap().pop().unwrap();
@@ -364,7 +364,7 @@ async fn answered_by(chat: &Chat, w: &World, session_id: &str) -> Message {
     panic!("the answer never ended");
 }
 /// Waits until a use of a tool is waiting for the person, in a chat of its own (`chat_with`).
-async fn waiting_in(chat: &Chat, session_id: &str) -> crate::permissions::Request {
+pub(super) async fn waiting_in(chat: &Chat, session_id: &str) -> crate::permissions::Request {
     for _ in 0..500 {
         if let Some(request) = chat.waiting_for(session_id) {
             return request;
@@ -375,7 +375,7 @@ async fn waiting_in(chat: &Chat, session_id: &str) -> crate::permissions::Reques
 }
 
 /// Said to shut programs in, without doing it: for trying what the levels decide, on any computer.
-fn said_to_hold() -> crate::sandbox::Sandbox {
+pub(super) fn said_to_hold() -> crate::sandbox::Sandbox {
     crate::sandbox::Sandbox { kind: "bubblewrap".into(), program: None, why_not: None, can_set_up: false, home: None }
 }
 fn no_sandbox() -> crate::sandbox::Sandbox {
@@ -418,10 +418,10 @@ async fn a_program_runs_in_the_folder_and_all_it_did_can_be_undone() {
     let diff = chat.change_diff(&session.id, &changes[0].id).unwrap();
     assert!(diff.contains("--- /dev/null\n+++ b/made.txt") && diff.contains("-Buy stamps.") && diff.contains("+wiped"), "{diff}");
     assert_eq!(step.change.as_deref(), Some(changes[0].id.as_str()));
-    chat.undo(&session.id, &changes[0].id).unwrap();
+    chat.undo(&session.id, &changes[0].id).await.unwrap();
     assert!(!folder.join("made.txt").exists(), "what the program made is gone");
     assert_eq!(std::fs::read_to_string(folder.join("todo.txt")).unwrap(), "Buy stamps.\nCall Mira about Friday.\n", "what it replaced is back");
-    assert!(matches!(chat.undo(&session.id, &changes[0].id), Err(Error::Invalid(_))));
+    assert!(matches!(chat.undo(&session.id, &changes[0].id).await, Err(Error::Invalid(_))));
     // What a program prints is handed to the model as a result, like any other.
     let handed = last_said(asked(&w).last().unwrap());
     assert!(handed.starts_with("<result>\nIt ran, and ended without an error (exit code 0).") && handed.ends_with("The person asked: \"Run the script.\" Answer that."), "{handed}");

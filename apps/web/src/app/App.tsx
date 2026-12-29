@@ -16,6 +16,8 @@ import { Known, NOT_ANSWERING } from './known'
 import { reloadWindow } from './reload'
 import { allFeatures, GROUPS } from './registry'
 import { CallLayer } from '@/features/messages/calls'
+import { OutsideQuestion } from '@/features/browser/outside'
+import { watchLinks } from '@/data/outside'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { SignInBox } from '@/features/signin'
 
@@ -33,6 +35,8 @@ export function useAppManners(doc: Document = document) {
     doc.addEventListener('contextmenu', own)
     return () => doc.removeEventListener('contextmenu', own)
   }, [doc])
+  // A link to the page of a server a model started is asked about before it leaves Demido.
+  useEffect(() => watchLinks(doc), [doc])
   // If a core is behind these pages, its settings become the real ones.
   useEffect(() => void startCore(), [])
   // A wallpaper a model chose is told, with Undo (DECISIONS I12).
@@ -104,6 +108,7 @@ export function App() {
         <Toasts />
         <ChangeThis />
         {!locked && <CallLayer />}
+        <OutsideQuestion />
       </div>
     </TooltipProvider>
   )

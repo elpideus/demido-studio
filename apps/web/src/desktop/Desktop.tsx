@@ -8,6 +8,8 @@ import { create } from 'zustand'
 import { AppWindow, Maximize2, Minimize2, Minus, PanelLeft, Pin, PinOff, Undo2, X } from 'lucide-react'
 import { type Feature } from '@/app/registry'
 import { Fallen, Toasts, useAppManners } from '@/app/App'
+import { OutsideQuestion } from '@/features/browser/outside'
+import { watchLinks } from '@/data/outside'
 import { Known } from '@/app/known'
 import { CallLayer } from '@/features/messages/calls'
 import { coreSend, useCore } from '@/data/core'
@@ -361,6 +363,7 @@ function OutWindow({ win }: { win: Win }) {
     useHeld.setState((s) => ({ held: s.held.filter((x) => x !== win.id) }))
     const d = pop.document
     const gone = pageOpened(d)
+    const unlinked = watchLinks(d)
     // The same styles and theme as this page; the theme followed when it changes here.
     d.head.querySelectorAll('[data-demido]').forEach((n) => n.remove())
     // The theme is written there by itself, and follows it (DECISIONS I7).
@@ -415,7 +418,7 @@ function OutWindow({ win }: { win: Win }) {
       pop.removeEventListener('focus', here)
       window.removeEventListener('focus', back)
       follow.disconnect()
-      gone()
+      gone(); unlinked()
       unthemed()
       setHost(null)
       if (!pop.closed) {
@@ -678,6 +681,7 @@ export function Desktop() {
           <Toasts />
           <ChangeThis />
           {core.state !== 'locked' && <CallLayer />}
+          <OutsideQuestion />
         </Bridge>
       </div>
     </TooltipProvider>

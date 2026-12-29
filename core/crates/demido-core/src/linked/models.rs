@@ -314,7 +314,7 @@ impl Linked {
         }
         let bytes = tokio::fs::read(&path).await?;
         let safe: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
-        let (said, changed) = crate::tools::files::keep(folder, &format!("from-chats/{}", safe.trim_start_matches('.')), &bytes).map_err(Error::Invalid)?;
+        let (said, changed) = crate::tools::files::keep(folder, &format!("from-chats/{}", crate::tools::files::not_obeyed(&safe)), &bytes).map_err(Error::Invalid)?;
         Ok((format!("{said} From {}:{} (message {msg}). The person sees it in this session's files.", account.service, chat.name), changed))
     }
 

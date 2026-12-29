@@ -20,6 +20,7 @@ mod mail;
 mod markets;
 mod naming;
 mod notes;
+mod obeyed;
 mod packages;
 mod program_tools;
 mod running;

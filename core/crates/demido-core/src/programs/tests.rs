@@ -586,7 +586,7 @@ async fn a_session_on_claude_code_asks_the_person_through_demido_and_its_changes
     // All it changed is one change, undone in one go.
     let change = answer.steps[1].change.clone().unwrap();
     assert_eq!(w.chat.change_diff(&session.id, &change).unwrap(), "--- a/todo.txt\n+++ b/todo.txt\n@@ -1 +1,2 @@\n Buy stamps.\n+Milk.\n");
-    w.chat.undo(&session.id, &change).unwrap();
+    w.chat.undo(&session.id, &change).await.unwrap();
     assert_eq!(std::fs::read_to_string(folder.join("todo.txt")).unwrap(), "Buy stamps.\n");
 
     // The next turn goes on in the same Claude Code session.
@@ -651,12 +651,18 @@ async fn a_session_on_opencode_uses_its_free_model_and_says_what_it_does_with_wh
 #[test]
 fn opencode_is_told_to_ask_by_the_level() {
     use crate::permissions::Level;
-    let rules = |level| opencode_env(level).first().map(|(_, v)| serde_json::from_str::<Value>(v).unwrap()["permissions"].clone());
-    assert_eq!(rules(Level::Cautious), Some(json!([{ "action": "*", "resource": "*", "effect": "ask" }])));
-    let balanced = rules(Level::Balanced).unwrap();
-    let asked: Vec<&str> = balanced.as_array().unwrap().iter().map(|r| r["action"].as_str().unwrap()).collect();
-    assert_eq!(asked, ["shell", "webfetch", "websearch", "external_directory"]);
-    assert_eq!(rules(Level::Autonomous), None, "OpenCode's own rules, untouched");
+    let rules = |level| serde_json::from_str::<Value>(&opencode_env(level)[0].1).unwrap()["permissions"].as_array().unwrap().clone();
+    // What is asked about whatever it is used on, by level.
+    let asked = |level| rules(level).iter().filter(|r| r["resource"] == "*").map(|r| r["action"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(asked(Level::Cautious), ["*"]);
+    assert_eq!(asked(Level::Balanced), ["shell", "webfetch", "websearch", "external_directory"]);
+    assert_eq!(asked(Level::Autonomous), Vec::<String>::new(), "OpenCode's own rules, untouched");
+    // At every level, files that other programs obey (T14), at the top of the folder and further down.
+    for level in [Level::Cautious, Level::Balanced, Level::Smart, Level::Autonomous] {
+        for resource in [".git/*", "*/.git/*", ".envrc", "*/.vscode/*"] {
+            assert!(rules(level).contains(&json!({ "action": "edit", "resource": resource, "effect": "ask" })), "{level:?}: {resource}");
+        }
+    }
 }
 
 #[test]

@@ -39,6 +39,22 @@ pub(crate) enum Choice {
     Reject,
 }
 
+/// What a call is given, with the files it is about where OpenCode names them beside it: what is asked about is known
+/// by them.
+fn with_its_places(call: &Value) -> Value {
+    let mut input = call["rawInput"].clone();
+    let places: Vec<&Value> = call["locations"].as_array().into_iter().flatten().map(|l| &l["path"]).filter(|p| p.is_string()).collect();
+    if !places.is_empty() {
+        if !input.is_object() {
+            input = json!({});
+        }
+        if input["locations"].is_null() {
+            input["locations"] = json!(places);
+        }
+    }
+    input
+}
+
 /// Answers what OpenCode asks to be allowed to do.
 pub(crate) type Approver<'a> = dyn Fn(Approval) -> Pin<Box<dyn Future<Output = Choice> + Send + 'a>> + Send + Sync + 'a;
 
@@ -140,7 +156,7 @@ impl Rpc {
                             name: call["name"].as_str().or(call["kind"].as_str()).unwrap_or("tool").into(),
                             title: call["title"].as_str().unwrap_or("a tool").into(),
                             kind: call["kind"].as_str().unwrap_or("other").into(),
-                            input: call["rawInput"].clone(),
+                            input: with_its_places(call),
                         };
                         // A stop ends the waiting for the person's yes or no, too.
                         let choice = match stop {

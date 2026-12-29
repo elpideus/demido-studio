@@ -18,6 +18,8 @@
 //! - [`sessions`]  sessions and what was said in them
 //! - [`chat`]      running a turn: asking the model, streaming its answer, storing it
 //! - [`auth`]      the key that every request needs, even from this computer
+//! - [`beneath`]   opening files inside one folder, and nowhere else
+//! - [`obeyed`]    files in a folder that other programs obey: finding what a program changed in them
 //! - [`api`]       the HTTP API, and the server that offers it
 //! - [`ui`]        serving the web UI from the same address
 //! - [`web`]       reading from the internet: one page, or a search, and what may leave the computer
@@ -32,6 +34,7 @@ pub mod adapt;
 pub mod api;
 pub mod apps;
 pub mod auth;
+pub mod beneath;
 pub mod bots;
 pub mod browser;
 pub mod certificates;
@@ -53,6 +56,7 @@ mod lines;
 pub mod linked;
 pub mod listening;
 pub mod markets;
+pub mod obeyed;
 pub mod packages;
 pub mod paths;
 pub mod permissions;

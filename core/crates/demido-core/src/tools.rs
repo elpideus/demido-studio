@@ -79,7 +79,7 @@ pub const PAGE_LOG: &str = "page_log";
 /// A page opened for the person, not read (Z21); and the person's sets of sign-ins used (Z20).
 pub const SHOW_PAGE: &str = "show_page";
 pub const USE_SIGN_INS: &str = "use_sign_ins";
-/// What the person showed the model with a question (I26): a file, a page, a chart.
+/// What the person showed the model with a question (I26): a file, a page, a chart, a chat.
 pub const READ_SHOWN: &str = "read_shown";
 /// The tool that reads on in what a command printed. Run by `chat`, which keeps the whole of it. Offered
 /// only after a command whose output was shortened, in the same request.
@@ -276,7 +276,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: READ_SHOWN,
-        does: "Reads what the person showed you with their question (a file, a page, a chart), by its number: the parts that match what they asked.",
+        does: "Reads what the person showed you with their question (a file, a page, a chart, a chat), by its number: the parts that match what they asked.",
         args: &[arg("number", Kind::Whole)],
         reach: Reach::Shown,
     },
@@ -426,7 +426,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: CHANGE_WINDOW,
-        does: "Changes Demido's own window, only when the person asks: one file of its code (src/..., read first), with the exact text to find and what to put in its place, or the whole new file, written next. Styles go in src/styles/changes.css, after Demido's own. Give the person's words that asked for it, as they said them, and what you changed. It shows at once; they can undo it.",
+        does: "Changes Demido's own window, only when the person asks: one file of its code (src/..., read first), with the exact text to find and what to put in its place, or the whole new file, written next. Styles go in src/styles/changes.css, after Demido's own. Give the person's words that asked for it, as they said them, and what you changed. Demido shows them all of it and asks for their yes before it is used.",
         args: &[arg("path", Kind::Text), arg("said", Kind::Text), maybe("find", Kind::Text), maybe("replace", Kind::Text), maybe("summary", Kind::Text), maybe_later("text")],
         reach: Reach::Looks,
     },
@@ -573,6 +573,10 @@ pub fn listed(tools: &[&Tool]) -> String {
 /// The step that stands for everything a program on this computer (Claude Code, OpenCode) changed in the
 /// session's folder in one turn: undone in one go.
 pub const ALL_IT_CHANGED: &str = "all_it_changed";
+
+/// The step that says what came of asking about files that other programs obey, after such a program's turn (DECISIONS
+/// T14). It is no tool: its name is what the window shows.
+pub const ASKED_ABOUT_FILES: &str = "Asked about files that other programs obey";
 
 /// The shape a reply that names a tool is held to: a JSON object whose `tool` is one from the list.
 /// The arguments are left to the model and checked afterwards.

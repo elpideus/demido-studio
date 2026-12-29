@@ -731,3 +731,49 @@ async fn exa_with_a_key_says_its_own_cost_and_exa_is_never_kept() {
     // A key never shows in what is printed for a person.
     assert!(!format!("{which:?}").contains("exa-key-5678"));
 }
+
+/// A server a model started can read the whole folder, and could send whoever reads its page on to an address with what
+/// it read in it (DECISIONS T34).
+#[tokio::test]
+async fn a_servers_redirect_is_followed_to_a_server_of_the_same_session_and_nowhere_else() {
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut ports = Vec::new();
+    for _ in 0..3 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        ports.push(listener.local_addr().unwrap().port());
+        let asked = asked.clone();
+        // `/go?<address>` sends the request on to that address; anything else is a page.
+        let app = Router::new().fallback(move |request: Request| async move {
+            asked.lock().unwrap().push(format!("{}{}", request.headers()[header::HOST].to_str().unwrap(), request.uri()));
+            match (request.uri().path(), request.uri().query()) {
+                ("/go", Some(to)) => (StatusCode::FOUND, [(header::LOCATION, to.to_string())]).into_response(),
+                _ => ([(header::CONTENT_TYPE, "text/html")], ARTICLE).into_response(),
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    }
+    let open = crate::servers::Open::default();
+    open.add("s1-aaaaaaaa.localhost", ports[0], "mine");
+    open.add("s2-bbbbbbbb.localhost", ports[1], "mine");
+    open.add("s1-cccccccc.localhost", ports[2], "another");
+    let web = Web::new(None).with_servers(open);
+    let (first, second, anothers) = (format!("http://s1-aaaaaaaa.localhost:{}", ports[0]), format!("http://s2-bbbbbbbb.localhost:{}", ports[1]), format!("http://s1-cccccccc.localhost:{}", ports[2]));
+
+    let read = web.read(&format!("{first}/go?{second}/page"), "", true, &GO_ON).await.unwrap();
+    assert!(read.gave.contains("four hundred and twelve") && read.address == format!("{second}/page"), "{}", read.address);
+
+    asked.lock().unwrap().clear();
+    let away = [
+        "https://evil.example/?d=the-key".to_string(),
+        format!("{anothers}/?d=the-key"),
+        // The same place, but not by the name of a server.
+        format!("http://127.0.0.1:{}/?d=the-key", ports[1]),
+        "http://127.0.0.1:1/?d=the-key".to_string(),
+    ];
+    for to in away {
+        let said = web.read(&format!("{first}/go?{to}"), "", true, &GO_ON).await.unwrap_err();
+        assert!(said.contains("a redirect was not followed"), "{to}: {said}");
+    }
+    let asked = asked.lock().unwrap().clone();
+    assert!(asked.len() == 4 && asked.iter().all(|a| a.starts_with("s1-aaaaaaaa.localhost") && a.contains("/go?")), "nothing else was asked for: {asked:?}");
+}

@@ -303,6 +303,7 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // What is being found in the page: the words, which of them is chosen, and how many there are.
     let mut finding: (String, u64, u64) = (String::new(), 0, 0);
+    let mut wants: Vec<String> = Vec::new();
     // Who has the browser (Z23), as it changes; and whether the page in front is asking for a file.
     let mut turns = browser.turns().listen();
     let _ = socket.send(said("turn", json!({ "turn": browser.turns().of(&session) }))).await;
@@ -421,19 +422,23 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                     "noFiles" => browser.no_files(&session).await,
                     "go" => {
                         browser.turns().touched(&session);
-                        match browser.person_may_go(&text_of("address")) {
-                            Ok(url) => {
-                                let went = cdp.call("Page.navigate", json!({ "url": url.as_str() }), Some(&page)).await;
-                                if let Some(error) = went.ok().and_then(|w| w.get("errorText").and_then(Value::as_str).map(str::to_string)).filter(|e| !e.is_empty()) {
-                                    let _ = socket.send(said("problem", json!({ "message": super::why_not_loaded(&error) }))).await;
-                                }
-                            }
-                            Err(why) => { let _ = socket.send(said("problem", json!({ "message": why }))).await; }
+                        if let Err(why) = browser.go(&session, &text_of("address")).await {
+                            let _ = socket.send(said("problem", json!({ "message": why }))).await;
                         }
+                        // It may be another tab that went there.
+                        tick.reset_immediately();
                     }
                     "back" => { browser.turns().touched(&session); let _ = step(&cdp, &page, -1).await; }
                     "forward" => { browser.turns().touched(&session); let _ = step(&cdp, &page, 1).await; }
-                    "reload" => { browser.turns().touched(&session); let _ = cdp.call("Page.reload", json!({}), Some(&page)).await; }
+                    "reload" => { browser.turns().touched(&session); browser.ask_again(&session).await; let _ = cdp.call("Page.reload", json!({}), Some(&page)).await; }
+                    // What the person said of the hosts a server's page wants to load from (T34).
+                    "mayLoad" => {
+                        let hosts: Vec<String> = asked.get("hosts").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+                        let yes = asked.get("yes").and_then(Value::as_bool).unwrap_or(false);
+                        browser.may_load(&session, &hosts, yes).await;
+                        if yes { let _ = cdp.call("Page.reload", json!({}), Some(&page)).await; }
+                        tick.reset_immediately();
+                    }
                     "stop" => { let _ = cdp.call("Page.stopLoading", json!({}), Some(&page)).await; }
                     "newTab" => {
                         let address = Some(text_of("address")).filter(|a| !a.trim().is_empty());
@@ -475,7 +480,7 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                         let info = &heard.params["targetInfo"];
                         let (id, kind) = (info.get("targetId").and_then(Value::as_str).unwrap_or_default(), info.get("type").and_then(Value::as_str).unwrap_or_default());
                         let (opener, context) = (info.get("openerId").and_then(Value::as_str), info.get("browserContextId").and_then(Value::as_str));
-                        if kind == "page" && browser.knows(&session, id, opener, context).await.1 && browser.adopt(&session, id).await.is_ok() {
+                        if kind == "page" && browser.knows(&session, id, opener, context).await.1 && browser.adopt(&session, id, context).await.is_ok() {
                             tick.reset_immediately();
                         }
                     }
@@ -514,6 +519,12 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
             }
             _ = tick.tick() => {
                 if last_word.elapsed() > QUIET_AT_MOST { break }
+                // What a server's page here wants to load, for the window to ask the person about (T34).
+                let wants_now = browser.wants(&session).await;
+                if wants_now != wants {
+                    wants = wants_now;
+                    let _ = socket.send(said("wants", json!({ "hosts": wants }))).await;
+                }
                 // The tab in front changed (the person chose another, a model's tool, a closed tab): watch that one.
                 match browser.front_if_any(&session).await {
                     Some((now_page, now_target)) if now_target != target => {

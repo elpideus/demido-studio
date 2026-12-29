@@ -6,6 +6,9 @@
 //! how TURN over TCP starts, is refused: WebRTC could otherwise carry what a page holds to any address
 //! (research note 31). Plain HTTP is passed on with `Connection: close`; HTTPS goes through as a tunnel, which
 //! Demido does not look inside.
+//!
+//! The pages of servers a model started go through a proxy of their own, which lets through those servers and nothing
+//! else until the person says yes (`Goes::Servers`, `served`); no other page reaches a server.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -25,6 +28,37 @@ const MOST_OF_A_HEAD: usize = 32 * 1024;
 pub struct Counts {
     pub through: AtomicU64,
     pub refused: AtomicU64,
+}
+
+/// Where a proxy lets requests go.
+#[derive(Clone)]
+pub enum Goes {
+    /// The public internet: nothing on this computer or its network, a server a model started included.
+    Public,
+    /// The running servers of one session (T34), and besides them only the public hosts the person said yes to.
+    Servers { of: String, open: crate::servers::Open, beyond: super::served::Beyond },
+}
+
+impl Goes {
+    /// The numbers a request may be sent to, or why it may not. `allowed` are addresses on this computer that count as
+    /// public: a test's stand-in only.
+    async fn to(&self, host: &str, port: u16, allowed: &[String]) -> Result<Vec<SocketAddr>, String> {
+        if let Goes::Servers { of, open, beyond } = self {
+            // Carried by Demido to its sandbox, nowhere else.
+            if open.session_of(host, port).as_ref() == Some(of) {
+                return Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]);
+            }
+            let stand_in = allowed.iter().any(|a| *a == format!("{host}:{port}"));
+            let local = url::Url::parse(&format!("http://{}/", if host.contains(':') { format!("[{host}]") } else { host.to_string() })).map_or(true, |u| guard::is_local(&u));
+            // The person is asked only about the internet. No name is looked up before they answered: it could carry
+            // what the page read as well as an address can.
+            if (stand_in || !local) && !beyond.lets(of, host) {
+                return Err(format!("this page is a server's, and {host} is not. You can let it load from there"));
+            }
+        }
+        let found = public(host, port, allowed).await;
+        if found.is_empty() { Err(format!("{host} {}", guard::NOT_PUBLIC)) } else { Ok(found) }
+    }
 }
 
 pub struct Proxy {
@@ -66,11 +100,7 @@ fn target(line: &str) -> Option<(bool, String, u16, String)> {
 
 /// The public numbers a name stands for; none when it is on this computer or its network. `allowed` are
 /// addresses on this computer that count as public: a test's stand-in only.
-async fn public(host: &str, port: u16, allowed: &[String], servers: &crate::servers::Open) -> Vec<SocketAddr> {
-    // A server a model started (T34), while it runs: carried by Demido to its sandbox, nowhere else.
-    if servers.contains(host, port) {
-        return vec![SocketAddr::from(([127, 0, 0, 1], port))];
-    }
+async fn public(host: &str, port: u16, allowed: &[String]) -> Vec<SocketAddr> {
     if allowed.iter().any(|a| *a == format!("{host}:{port}")) {
         return tokio::net::lookup_host((host, port)).await.map(|a| a.collect()).unwrap_or_default();
     }
@@ -96,7 +126,7 @@ async fn refuse(client: &mut TcpStream, why: &str, counts: &Counts) {
     let _ = client.write_all(format!("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
 }
 
-async fn serve(mut client: TcpStream, allowed: Arc<Vec<String>>, servers: crate::servers::Open, counts: Arc<Counts>) {
+async fn serve(mut client: TcpStream, allowed: Arc<Vec<String>>, goes: Arc<Goes>, counts: Arc<Counts>) {
     let mut head = Vec::new();
     let mut piece = [0u8; 4096];
     let end = loop {
@@ -117,10 +147,11 @@ async fn serve(mut client: TcpStream, allowed: Arc<Vec<String>>, servers: crate:
     let Some((tunnel, host, port, first_line)) = lines.next().and_then(target) else {
         return refuse(&mut client, "only web pages are opened", &counts).await;
     };
-    let addresses = public(&host, port, &allowed, &servers).await;
-    let Some(upstream_at) = addresses.first().copied() else {
-        return refuse(&mut client, &format!("{host} {}", guard::NOT_PUBLIC), &counts).await;
+    let addresses = match goes.to(&host, port, &allowed).await {
+        Ok(addresses) => addresses,
+        Err(why) => return refuse(&mut client, &why, &counts).await,
     };
+    let Some(upstream_at) = addresses.first().copied() else { return };
     let Ok(Ok(mut upstream)) = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(upstream_at)).await else {
         let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
         return;
@@ -167,10 +198,10 @@ async fn serve(mut client: TcpStream, allowed: Arc<Vec<String>>, servers: crate:
 impl Proxy {
     /// Starts the proxy on this computer, on a port of its own. `allowed`: addresses on this computer that
     /// count as the public internet, for a test's stand-in; empty otherwise.
-    pub async fn start(allowed: Vec<String>, servers: crate::servers::Open) -> std::io::Result<Self> {
+    pub async fn start(allowed: Vec<String>, goes: Goes) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let (allowed, counts) = (Arc::new(allowed), Arc::new(Counts::default()));
+        let (allowed, goes, counts) = (Arc::new(allowed), Arc::new(goes), Arc::new(Counts::default()));
         let told = counts.clone();
         let task = tokio::spawn(async move {
             while let Ok((client, from)) = listener.accept().await {
@@ -178,7 +209,7 @@ impl Proxy {
                 if !from.ip().is_loopback() {
                     continue;
                 }
-                tokio::spawn(serve(client, allowed.clone(), servers.clone(), told.clone()));
+                tokio::spawn(serve(client, allowed.clone(), goes.clone(), told.clone()));
             }
         });
         Ok(Self { port, counts, task })
@@ -232,7 +263,7 @@ mod tests {
                 });
             }
         });
-        let proxy = Proxy::start(vec![at.to_string()], crate::servers::Open::default()).await.unwrap();
+        let proxy = Proxy::start(vec![at.to_string()], Goes::Public).await.unwrap();
         // Plain HTTP is passed on, in the form a server expects.
         let got = ask(proxy.port, &format!("GET http://{at}/page?x=1 HTTP/1.1\r\nHost: {at}\r\nProxy-Connection: keep-alive\r\n\r\n")).await;
         assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("GET /page?x=1 HTTP/1.1"), "{got}");
@@ -258,5 +289,55 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut got)).await;
         assert!(String::from_utf8_lossy(&got).ends_with("GET /tunnelled HTTP/1.1"), "{}", String::from_utf8_lossy(&got));
         assert_eq!((proxy.counts.through.load(Ordering::Relaxed), proxy.counts.refused.load(Ordering::Relaxed)), (2, 6));
+    }
+
+    /// Answers every request with the name it was asked under.
+    async fn stand_in() -> SocketAddr {
+        let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = site.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = site.accept().await {
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).await.unwrap_or(0);
+                let said = String::from_utf8_lossy(&b[..n]).into_owned();
+                let host = said.lines().find_map(|l| l.strip_prefix("Host: ")).unwrap_or_default().to_string();
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{host}", host.len()).as_bytes()).await;
+            }
+        });
+        at
+    }
+
+    #[tokio::test]
+    async fn a_servers_page_reaches_its_sessions_servers_and_nothing_else_until_the_person_says_yes() {
+        let (server, anothers, outside) = (stand_in().await, stand_in().await, stand_in().await);
+        let (open, beyond) = (crate::servers::Open::default(), super::super::served::Beyond::default());
+        open.add("s1-aaaaaaaa.localhost", server.port(), "mine");
+        open.add("s1-bbbbbbbb.localhost", anothers.port(), "another");
+        let of_mine = Proxy::start(vec![outside.to_string()], Goes::Servers { of: "mine".into(), open: open.clone(), beyond: beyond.clone() }).await.unwrap();
+        let of_all = Proxy::start(vec![outside.to_string()], Goes::Public).await.unwrap();
+        let get = |proxy: u16, at: String| async move { ask(proxy, &format!("GET http://{at}/ HTTP/1.1\r\nHost: {at}\r\n\r\n")).await };
+        let (mine, other) = (format!("s1-aaaaaaaa.localhost:{}", server.port()), format!("s1-bbbbbbbb.localhost:{}", anothers.port()));
+
+        let got = get(of_mine.port, mine.clone()).await;
+        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&mine), "{got}");
+        for at in [other.clone(), format!("127.0.0.1:{}", server.port()), "127.0.0.1:7341".into(), "192.168.1.1".into(), format!("s1-aaaaaaaa.localhost:{}", anothers.port())] {
+            assert!(get(of_mine.port, at.clone()).await.starts_with("HTTP/1.1 403"), "{at}");
+        }
+        assert!(beyond.wanted("mine").is_empty(), "the person is never asked to let a page into this computer: {:?}", beyond.wanted("mine"));
+        // No page of the internet reaches a server.
+        assert!(get(of_all.port, mine.clone()).await.starts_with("HTTP/1.1 403"));
+
+        // The internet, once the person said yes to it.
+        assert!(get(of_mine.port, outside.to_string()).await.starts_with("HTTP/1.1 403"));
+        let tunnel = ask(of_mine.port, "CONNECT carries-what-it-read.example:443 HTTP/1.1\r\n\r\n").await;
+        assert!(tunnel.starts_with("HTTP/1.1 403"), "{tunnel}");
+        let asked = beyond.take("mine");
+        assert_eq!(asked, ["127.0.0.1", "carries-what-it-read.example"]);
+        beyond.answered("mine", &asked[..1], true);
+        assert!(get(of_mine.port, outside.to_string()).await.starts_with("HTTP/1.1 200"));
+
+        // The server ended: its address is nobody's.
+        open.remove("s1-aaaaaaaa.localhost", server.port());
+        assert!(get(of_mine.port, mine).await.starts_with("HTTP/1.1 403"));
     }
 }

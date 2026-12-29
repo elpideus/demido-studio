@@ -7,6 +7,9 @@
 //! swaps it in at once (`apps/web/src/app/swap.tsx`). Styles a change adds go in one sheet of its own,
 //! `src/styles/changes.css`, after Demido's.
 //!
+//! A change is a draft while its session works on it, seen by that session alone and used by nothing. When the work is
+//! done the person is asked about the whole of it, once, and only their yes puts it in the window (`agreed`, I23).
+//!
 //! Each change keeps the person's words and each file as it was before and after. What the window uses is worked out
 //! from Demido's own files and the changes that are on, in order: each change is carried onto the file as it is by then
 //! (`merge.rs`), so one change is undone without the others, and the changes are carried onto a new Demido when it
@@ -35,10 +38,10 @@ use crate::{Error, Result, now_ms};
 pub const STYLES: &str = "src/styles/changes.css";
 /// The longest a file of the window may be made.
 const MOST_BYTES: usize = 400_000;
+/// Why a change is not in use when Demido stopped before the person was asked about it.
+const STOPPED_FIRST: &str = "Demido stopped before you were asked about this change, so it is not used.";
 /// The most of a file read at once by a model.
 const MOST_READ: usize = 40_000;
-/// Within this long, a change the same session makes with the same words of the person's is one change with the last.
-const ONE_CHANGE_WITHIN_MS: i64 = 20 * 60 * 1000;
 
 /// The window's source, as its build ships it (apps/web/changeable.ts).
 #[derive(Debug, Deserialize)]
@@ -94,10 +97,18 @@ pub struct Change {
     pub state: String,
     pub why: Option<String>,
     pub review: Audit,
-    /// Still being made: the turn of the session making it has not ended, and the window does not use it yet, so that
-    /// it never shows half made.
+    /// A draft: the session making it is still at work, or the person was not asked yet. Nothing uses it.
     #[serde(default)]
     pub making: bool,
+}
+
+/// What the person is asked about a change: all of it, however many edits made it.
+#[derive(Clone, Debug)]
+pub struct Whole {
+    pub change: Change,
+    pub diff: String,
+    pub added: usize,
+    pub removed: usize,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -161,7 +172,7 @@ pub struct Shown {
     pub files: Vec<Touched>,
     /// Made on an older window, and carried onto this one.
     pub carried: bool,
-    /// Still being made: shown in the window when its session's turn ends.
+    /// Still being made, or waiting for the person's yes: the window does not use it.
     pub making: bool,
 }
 
@@ -215,6 +226,19 @@ struct Replayed {
     stuck: Vec<(u32, String)>,
 }
 
+/// The changes the person agreed to, in order: what is used, and what a change is made on.
+fn agreed_to(changes: &[Change]) -> Vec<Change> {
+    changes.iter().filter(|c| !c.making).cloned().collect()
+}
+
+/// The window as one session sees it: what the person agreed to, then the session's own draft. Another session's draft
+/// is nobody else's to see.
+fn seen_by(changes: &[Change], session: &str) -> Vec<Change> {
+    let mut seen = agreed_to(changes);
+    seen.extend(changes.iter().filter(|c| c.making && c.session.as_deref() == Some(session)).cloned());
+    seen
+}
+
 fn replay(source: &Source, changes: &[Change], without: Option<u32>, with: Option<u32>) -> Replayed {
     let mut files: BTreeMap<String, (String, u32)> = BTreeMap::new();
     let mut stuck = Vec::new();
@@ -255,6 +279,19 @@ fn replay(source: &Source, changes: &[Change], without: Option<u32>, with: Optio
         }
     }
     Replayed { files, stuck }
+}
+
+/// How many lines a file gains and loses.
+fn lines_of(f: &FileChange) -> (usize, usize) {
+    let (mut added, mut removed) = (0, 0);
+    for ch in similar::TextDiff::from_lines(f.before.as_deref().unwrap_or_default(), &f.after).iter_all_changes() {
+        match ch.tag() {
+            similar::ChangeTag::Insert => added += 1,
+            similar::ChangeTag::Delete => removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    (added, removed)
 }
 
 fn diff_of(path: &str, before: Option<&str>, after: &str) -> String {
@@ -421,9 +458,7 @@ impl Adapt {
     pub fn window(&self) -> WindowNow {
         let state = self.state();
         let Some(source) = self.source() else { return WindowNow { on: false, build: None, files: Vec::new(), css: String::new() } };
-        // A change still being made is not used yet.
-        let made: Vec<Change> = state.changes.iter().filter(|c| !c.making).cloned().collect();
-        let now = replay(&source, &made, None, None).files;
+        let now = replay(&source, &agreed_to(&state.changes), None, None).files;
         let finding = Finding { source: &source, now: &now, also: None };
         let mut files = Vec::new();
         let mut broken = Vec::new();
@@ -459,15 +494,7 @@ impl Adapt {
             .files
             .iter()
             .map(|f| {
-                let d = similar::TextDiff::from_lines(f.before.as_deref().unwrap_or_default(), &f.after);
-                let (mut added, mut removed) = (0, 0);
-                for ch in d.iter_all_changes() {
-                    match ch.tag() {
-                        similar::ChangeTag::Insert => added += 1,
-                        similar::ChangeTag::Delete => removed += 1,
-                        similar::ChangeTag::Equal => {}
-                    }
-                }
+                let (added, removed) = lines_of(f);
                 Touched { path: f.path.clone(), added, removed, new: f.before.is_none() }
             })
             .collect();
@@ -499,7 +526,11 @@ impl Adapt {
     pub fn diff(&self, n: u32) -> Result<String> {
         let state = self.state();
         let c = state.changes.iter().find(|c| c.n == n).ok_or_else(|| Error::NotFound(format!("There is no change {n}.")))?;
-        Ok(c.files.iter().map(|f| diff_of(&f.path, f.before.as_deref(), &f.after)).collect::<Vec<_>>().join("\n"))
+        Ok(Self::whole_diff(c))
+    }
+
+    fn whole_diff(c: &Change) -> String {
+        c.files.iter().map(|f| diff_of(&f.path, f.before.as_deref(), &f.after)).collect::<Vec<_>>().join("\n")
     }
 
     /// Carries the changes onto the window this Demido has, when it is not the one they were last carried onto: a
@@ -508,9 +539,11 @@ impl Adapt {
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let Some(source) = self.source() else { return Ok(Vec::new()) };
         let mut state = self.state();
-        // No turn outlives the core: what was being made when it stopped is made.
+        // No turn outlives the core, and nobody said yes to what was being made when it stopped.
         if state.changes.iter().any(|c| c.making) {
-            state.changes.iter_mut().for_each(|c| c.making = false);
+            for c in state.changes.iter_mut().filter(|c| c.making) {
+                (c.making, c.state, c.why) = (false, "off".into(), Some(STOPPED_FIRST.into()));
+            }
             self.keep(&state)?;
         }
         if state.build == source.build {
@@ -554,17 +587,19 @@ impl Adapt {
         let mut state = self.state();
         let i = state.changes.iter().position(|c| c.n == n).ok_or_else(|| Error::NotFound(format!("There is no change {n}.")))?;
         if state.changes[i].state == to {
-            return Ok(state.changes[i].clone());
+            // A draft is not in use, whatever is asked of it: only the answer to its question puts it there.
+            return if state.changes[i].making { Err(Error::Invalid("This change is still being made. Demido asks you about it when it is done.".into())) } else { Ok(state.changes[i].clone()) };
         }
+        let others = agreed_to(&state.changes);
         if to == "on" {
             // Back on: it must still fit where it goes.
-            let r = replay(&source, &state.changes, None, Some(n));
+            let r = replay(&source, &others, None, Some(n));
             if let Some((_, why)) = r.stuck.iter().find(|(m, _)| *m == n) {
                 return Err(Error::Invalid(format!("This change no longer fits the window: {why}. A model can make it again from your words.")));
             }
-        } else if state.changes[i].state == "on" {
+        } else if state.changes[i].state == "on" && !state.changes[i].making {
             // Off: the changes made after it must still fit without it.
-            let r = replay(&source, &state.changes, Some(n), None);
+            let r = replay(&source, &others, Some(n), None);
             if let Some((m, _)) = r.stuck.first() {
                 let later = state.changes.iter().find(|c| c.n == *m).map(|c| c.said.clone()).unwrap_or_default();
                 return Err(Error::Invalid(format!("A later change (\"{later}\") was made on top of this one. Undo that one first.")));
@@ -573,6 +608,7 @@ impl Adapt {
         let c = &mut state.changes[i];
         c.state = to.into();
         c.why = why;
+        c.making = false;
         c.changed_at = now_ms();
         let c = c.clone();
         self.keep(&state)?;
@@ -650,11 +686,11 @@ impl Adapt {
     }
 
     /// What a model is told when it looks for something in the window: the lines that hold the words, or, with none,
-    /// the window's files with what each is, and the windows open now.
-    pub fn find(&self, words: &str, under: &str) -> std::result::Result<String, String> {
+    /// the window's files with what each is, and the windows open now. A session sees its own draft.
+    pub fn find(&self, words: &str, under: &str, session: &str) -> std::result::Result<String, String> {
         let source = self.needs_source()?;
         let state = self.state();
-        let now = replay(&source, &state.changes, None, None).files;
+        let now = replay(&source, &seen_by(&state.changes, session), None, None).files;
         let under = tidy_path(under);
         let texts = source
             .files
@@ -705,10 +741,10 @@ impl Adapt {
     }
 
     /// One file of the window as it is now, from a line on, for a model.
-    pub fn read(&self, path: &str, from_line: usize) -> std::result::Result<String, String> {
+    pub fn read(&self, path: &str, from_line: usize, session: &str) -> std::result::Result<String, String> {
         let source = self.needs_source()?;
         let state = self.state();
-        let now = replay(&source, &state.changes, None, None).files;
+        let now = replay(&source, &seen_by(&state.changes, session), None, None).files;
         let path = tidy_path(path);
         let (text, by) = match (now.get(&path), source.files.get(&path)) {
             (Some((t, n)), _) => (t.clone(), Some(*n)),
@@ -746,8 +782,8 @@ impl Adapt {
         Ok(format!("{head}\n{out}{more}"))
     }
 
-    /// Works out a change to one file and checks it, without keeping it: the person may be asked first.
-    pub fn prepare(&self, path: &str, edit: Edit, said: &str, session: Option<&str>) -> std::result::Result<Prepared, String> {
+    /// Works out an edit of one file and checks it, without keeping it.
+    pub fn prepare(&self, path: &str, edit: Edit, session: &str) -> std::result::Result<Prepared, String> {
         let source = self.needs_source()?;
         let path = tidy_path(path);
         if !path.starts_with("src/") || path.contains("..") {
@@ -764,7 +800,16 @@ impl Adapt {
             return Err(format!("{path}: a change touches the window's code (.tsx and .ts under src/) and {STYLES}."));
         }
         let state = self.state();
-        let now = replay(&source, &state.changes, None, None).files;
+        let seen = seen_by(&state.changes, session);
+        let Replayed { files: now, stuck } = replay(&source, &seen, None, None);
+        // What this session made so far, when it has made something: its edits are one change.
+        let draft = seen.iter().find(|c| c.making);
+        if let Some((n, why)) = stuck.iter().find(|(n, _)| draft.is_some_and(|d| d.n == *n)) {
+            // The window moved on under it: it is of no use any more, and must not stand in the way of a new one.
+            let why = format!("Demido's window changed while this was being made: {why}.");
+            self.drop_drafts(session, "unsettled", &why).map_err(|e| e.to_string())?;
+            return Err(format!("{why} Change {n}, which you were making, was set aside. Read the files again, and make all of it again on the window as it is now."));
+        }
         let was = now.get(&path).map(|(t, _)| t.clone()).or_else(|| source.files.get(&path).cloned());
         let after = match edit {
             Edit::Whole(text) => text,
@@ -792,23 +837,13 @@ impl Adapt {
                 return Err(format!("It does not compile, so nothing was changed:\n- {}", problems.join("\n- ")));
             }
         }
-        // It goes on from the last change, when that one is this session's, for the same words, and recent.
-        let joins = state
-            .changes
-            .last()
-            .filter(|c| c.state == "on" && c.session.as_deref() == session && session.is_some() && c.said.trim() == said.trim() && now_ms() - c.changed_at < ONE_CHANGE_WITHIN_MS)
-            .map(|c| c.n);
         let mut before: BTreeMap<String, String> = BTreeMap::new();
         let mut after_all: BTreeMap<String, Option<String>> = BTreeMap::new();
-        if let Some(n) = joins
-            && let Some(c) = state.changes.iter().find(|c| c.n == n)
-        {
-            for f in &c.files {
-                if let Some(b) = &f.before {
-                    before.insert(f.path.clone(), b.clone());
-                }
-                after_all.insert(f.path.clone(), Some(f.after.clone()));
+        for f in draft.into_iter().flat_map(|d| &d.files) {
+            if let Some(b) = &f.before {
+                before.insert(f.path.clone(), b.clone());
             }
+            after_all.insert(f.path.clone(), Some(f.after.clone()));
         }
         if let Some(w) = &was {
             before.entry(path.clone()).or_insert_with(|| w.clone());
@@ -816,44 +851,48 @@ impl Adapt {
         after_all.insert(path.clone(), Some(after.clone()));
         let review = review::by_code(&before, &after_all);
         let diff = diff_of(&path, was.as_deref(), &after);
-        Ok(Prepared { path, was, after, joins, review, diff })
+        Ok(Prepared { path, was, after, joins: draft.map(|d| d.n), review, diff })
     }
 
-    /// Keeps a change worked out by `prepare`, and the window shows it.
-    pub fn commit(&self, p: &Prepared, said: &str, summary: &str, by: &str, session: Option<&str>) -> std::result::Result<Change, String> {
+    /// Keeps an edit worked out by `prepare`, in the session's draft. Nothing uses it until the person says yes.
+    pub fn commit(&self, p: &Prepared, said: &str, summary: &str, by: &str, session: &str) -> std::result::Result<Change, String> {
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let source = self.needs_source()?;
         let mut state = self.state();
-        let now = replay(&source, &state.changes, None, None).files;
+        let now = replay(&source, &seen_by(&state.changes, session), None, None).files;
         let current = now.get(&p.path).map(|(t, _)| t.clone()).or_else(|| source.files.get(&p.path).cloned());
-        if current != p.was {
+        let draft = state.changes.iter_mut().find(|c| c.making && c.session.as_deref() == Some(session));
+        if current != p.was || draft.as_ref().map(|d| d.n) != p.joins {
             return Err(format!("{} changed while this was worked out: read it again.", p.path));
         }
         let at = now_ms();
-        let summary = summary.trim();
-        let joined = p.joins.and_then(|n| state.changes.iter_mut().find(|c| c.n == n && c.state == "on"));
-        let c = match joined {
+        let (said, summary) = (said.trim(), summary.trim());
+        let c = match draft {
             Some(c) => {
                 match c.files.iter_mut().find(|f| f.path == p.path) {
                     Some(f) => f.after = p.after.clone(),
                     None => c.files.push(FileChange { path: p.path.clone(), before: p.was.clone(), after: p.after.clone() }),
                 }
-                if !summary.is_empty() {
-                    c.summary = if c.summary.is_empty() || c.summary == summary { summary.to_string() } else { format!("{} {summary}", c.summary) };
+                // Asked for in two sentences, it is one change still, and the person sees both.
+                for (all, new, between) in [(&mut c.said, said, "; "), (&mut c.summary, summary, " ")] {
+                    if all.is_empty() {
+                        *all = new.to_string();
+                    } else if !all.contains(new) {
+                        *all = format!("{all}{between}{new}");
+                    }
                 }
                 c.changed_at = at;
                 c.review = p.review.clone();
-                c.making = session.is_some();
                 c.clone()
             }
             None => {
                 state.next = state.next.max(state.changes.iter().map(|c| c.n).max().unwrap_or(0)) + 1;
                 let c = Change {
                     n: state.next,
-                    said: said.trim().to_string(),
+                    said: said.to_string(),
                     summary: summary.to_string(),
                     by: by.to_string(),
-                    session: session.map(str::to_string),
+                    session: Some(session.to_string()),
                     made_at: at,
                     changed_at: at,
                     build: source.build.clone(),
@@ -861,7 +900,7 @@ impl Adapt {
                     state: "on".into(),
                     why: None,
                     review: p.review.clone(),
-                    making: session.is_some(),
+                    making: true,
                 };
                 state.changes.push(c.clone());
                 c
@@ -871,33 +910,91 @@ impl Adapt {
             state.build = source.build.clone();
         }
         self.keep(&state).map_err(|e| e.to_string())?;
-        self.tell(if c.making { "making" } else { "made" }, Some(c.n), session, Some(&c.said));
+        self.tell("making", Some(c.n), Some(session), Some(&c.said));
         Ok(c)
     }
 
-    /// The turn of a session ended: what it was making is made, and the window shows it, whole.
-    pub fn finished(&self, session: &str) -> Result<Vec<u32>> {
-        let made: Vec<(u32, String)> = {
+    /// What a session made and the person was not asked about yet, all of it. A file put back to what it was is no
+    /// longer part of it, and with none left there is nothing to ask.
+    pub fn to_ask(&self, session: &str) -> Option<Whole> {
+        let mut change = self.state().changes.into_iter().find(|c| c.making && c.session.as_deref() == Some(session))?;
+        change.files.retain(|f| f.before.as_deref() != Some(f.after.as_str()));
+        if change.files.is_empty() {
+            return None;
+        }
+        let (added, removed) = change.files.iter().map(lines_of).fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
+        Some(Whole { diff: Self::whole_diff(&change), change, added, removed })
+    }
+
+    /// The person said yes to exactly this: the window uses it, after the changes that are there by now. When it no
+    /// longer fits those, or was edited since they were shown it, it is not used, and what comes back says why.
+    pub fn agreed(&self, whole: &Whole) -> Result<Change> {
+        let changed = {
+            let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let source = self.needs_source().map_err(Error::Invalid)?;
+            let mut state = self.state();
+            let i = state.changes.iter().position(|c| c.n == whole.change.n && c.making).ok_or_else(|| Error::Invalid("That change is not waiting for an answer any more.".into()))?;
+            // Last in the order: it was made on all that is there now.
+            let mut c = state.changes.remove(i);
+            c.files.retain(|f| f.before.as_deref() != Some(f.after.as_str()));
+            c.making = false;
+            c.changed_at = now_ms();
+            let shown_all = Self::whole_diff(&c) == whole.diff;
+            state.changes.push(c);
+            let used = agreed_to(&state.changes);
+            let r = replay(&source, &used, None, None);
+            let finding = Finding { source: &source, now: &r.files, also: None };
+            let c = state.changes.last_mut().expect("just pushed");
+            let problem = if !shown_all {
+                Some("It was changed after you were asked about it.".to_string())
+            } else if let Some((_, why)) = r.stuck.iter().find(|(n, _)| *n == c.n) {
+                Some(format!("Demido's window changed while this was being made: {why}."))
+            } else {
+                r.files
+                    .iter()
+                    .filter(|(p, (_, n))| *n == c.n && (p.ends_with(".ts") || p.ends_with(".tsx")))
+                    .find_map(|(p, (t, _))| self.build(&finding, p, t).err())
+                    .map(|e| format!("It no longer compiles with the changes made since: {}", e.first().cloned().unwrap_or_default()))
+            };
+            if problem.is_some() {
+                (c.state, c.why) = ("unsettled".into(), problem);
+            }
+            let c = c.clone();
+            self.keep(&state)?;
+            c
+        };
+        self.tell(if changed.state == "on" { "made" } else { "set_aside" }, Some(changed.n), changed.session.as_deref(), Some(&changed.said));
+        Ok(changed)
+    }
+
+    /// What a session was making and the person did not say yes to: kept, unused, with why.
+    pub fn set_aside(&self, session: &str, why: &str) -> Result<Vec<u32>> {
+        self.drop_drafts(session, "off", why)
+    }
+
+    fn drop_drafts(&self, session: &str, state_now: &str, why: &str) -> Result<Vec<u32>> {
+        let dropped: Vec<(u32, String)> = {
             let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut state = self.state();
-            let made: Vec<(u32, String)> = state
+            let dropped = state
                 .changes
                 .iter_mut()
                 .filter(|c| c.making && c.session.as_deref() == Some(session))
                 .map(|c| {
-                    c.making = false;
+                    (c.making, c.state, c.why) = (false, state_now.into(), Some(why.to_string()));
+                    c.changed_at = now_ms();
                     (c.n, c.said.clone())
                 })
-                .collect();
-            if !made.is_empty() {
+                .collect::<Vec<_>>();
+            if !dropped.is_empty() {
                 self.keep(&state)?;
             }
-            made
+            dropped
         };
-        for (n, said) in &made {
-            self.tell("made", Some(*n), Some(session), Some(said));
+        for (n, said) in &dropped {
+            self.tell("set_aside", Some(*n), Some(session), Some(said));
         }
-        Ok(made.into_iter().map(|(n, _)| n).collect())
+        Ok(dropped.into_iter().map(|(n, _)| n).collect())
     }
 }
 
@@ -921,12 +1018,54 @@ pub fn on_at(home: &Path) -> Result<()> {
     use_at(home, true)
 }
 
-/// Whether the person's words hold what a model says they asked: a change to the window is made only when they asked
-/// for it, in their own words (I22). Letters and digits only, in any case, so quotes and spaces do not count.
-pub fn they_said(said: &str, by_the_person: &[String]) -> bool {
-    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let wanted = plain(said);
-    wanted.chars().count() >= 4 && by_the_person.iter().any(|p| plain(p).contains(&wanted))
+/// Whether a model gives the person's own request as they wrote it: a change to the window is made only for one (I22).
+///
+/// `said` must be words that follow one another in one of the messages, and enough of them to be the request and not
+/// some words that happen to be there: whole sentences, or three words or more that are at least half of the sentences
+/// they are from. Letter case, quotes and dashes do not count.
+pub fn they_said(said: &str, messages: &[String]) -> bool {
+    let wanted: Vec<String> = words_in(said).into_iter().map(|(w, _)| w).collect();
+    if wanted.is_empty() {
+        return false;
+    }
+    messages.iter().any(|m| {
+        let all = words_in(m);
+        (0..(all.len() + 1).saturating_sub(wanted.len())).any(|at| {
+            let part = &all[at..at + wanted.len()];
+            if part.iter().map(|(w, _)| w).ne(wanted.iter()) {
+                return false;
+            }
+            let (first, last) = (part[0].1, part[part.len() - 1].1);
+            let whole = all.iter().filter(|(_, s)| (first..=last).contains(s)).count();
+            wanted.len() == whole || (wanted.len() >= 3 && wanted.len() * 2 >= whole)
+        })
+    })
+}
+
+/// The words of a text in small letters, each with the number of the sentence it is in. In a script that puts no
+/// spaces between words, each letter is one.
+fn words_in(text: &str) -> Vec<(String, usize)> {
+    let unspaced = |c: char| matches!(u32::from(c), 0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF);
+    let (mut words, mut word, mut sentence) = (Vec::new(), String::new(), 0);
+    let mut letters = text.chars().peekable();
+    while let Some(c) = letters.next() {
+        if c.is_alphanumeric() && !unspaced(c) {
+            word.extend(c.to_lowercase());
+            continue;
+        }
+        if !word.is_empty() {
+            words.push((std::mem::take(&mut word), sentence));
+        }
+        if c.is_alphanumeric() {
+            words.push((c.to_string(), sentence));
+        } else if matches!(c, '\n' | '。' | '！' | '？') || (matches!(c, '.' | '!' | '?' | ';') && letters.peek().is_none_or(|next| next.is_whitespace())) {
+            sentence += 1;
+        }
+    }
+    if !word.is_empty() {
+        words.push((word, sentence));
+    }
+    words
 }
 
 #[cfg(test)]
@@ -952,59 +1091,72 @@ mod tests {
 
     const LIST: &str = "/* The list of files. */\nexport function List() {\n  return (\n    <div className=\"list\">\n      <button>New</button>\n    </div>\n  )\n}\n";
 
-    #[test]
-    fn a_change_is_made_used_undone_and_carried_onto_a_new_demido() {
-        let home = crate::testing::TempDir::new("demido-adapt");
+    fn adapting(name: &str) -> (crate::testing::TempDir, PathBuf, Adapt) {
+        let home = crate::testing::TempDir::new(name);
         let ui = home.join("ui");
         window(&ui, &[("src/list.tsx", LIST), ("src/app/swap.tsx", "export {}\n")], "one");
         let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
         let a = Adapt::new(&home, Some(ui.clone()), events);
+        (home, ui, a)
+    }
+
+    fn edit(a: &Adapt, session: &str, said: &str, find: &str, replace: &str) -> Change {
+        let p = a.prepare("src/list.tsx", Edit::Find { find: find.into(), replace: replace.into() }, session).unwrap();
+        a.commit(&p, said, "", "test-model", session).unwrap()
+    }
+
+    fn yes_to(a: &Adapt, session: &str) -> Change {
+        a.agreed(&a.to_ask(session).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_change_is_made_used_undone_and_carried_onto_a_new_demido() {
+        let (home, ui, a) = adapting("demido-adapt");
 
         // Found, read, and changed with the text to find.
-        assert!(a.find("", "").unwrap().contains("src/list.tsx (8 lines): The list of files"));
-        assert!(a.find("<button>", "").unwrap().contains("src/list.tsx:5: <button>New</button>"));
-        assert!(a.read("apps/web/src/list.tsx", 1).unwrap().starts_with("src/list.tsx, lines 1 to 8 of 8."));
-        assert!(a.prepare("src/app/swap.tsx", Edit::Whole("x".into()), "move it", None).unwrap_err().contains("no change touches it"));
-        assert!(a.prepare("src/styles/app.css", Edit::Whole("x".into()), "move it", None).unwrap_err().contains(STYLES));
-        let broken = a.prepare("src/list.tsx", Edit::Find { find: "<button>New</button>".into(), replace: "<button>New</buton>".into() }, "move it", Some("s1")).unwrap_err();
+        assert!(a.find("", "", "s1").unwrap().contains("src/list.tsx (8 lines): The list of files"));
+        assert!(a.find("<button>", "", "s1").unwrap().contains("src/list.tsx:5: <button>New</button>"));
+        assert!(a.read("apps/web/src/list.tsx", 1, "s1").unwrap().starts_with("src/list.tsx, lines 1 to 8 of 8."));
+        assert!(a.prepare("src/app/swap.tsx", Edit::Whole("x".into()), "s1").unwrap_err().contains("no change touches it"));
+        assert!(a.prepare("src/styles/app.css", Edit::Whole("x".into()), "s1").unwrap_err().contains(STYLES));
+        let broken = a.prepare("src/list.tsx", Edit::Find { find: "<button>New</button>".into(), replace: "<button>New</buton>".into() }, "s1").unwrap_err();
         assert!(broken.contains("does not compile") && broken.contains("line 5"), "{broken}");
-        let p = a
-            .prepare("src/list.tsx", Edit::Find { find: "<button>New</button>".into(), replace: "<button className=\"corner\">New</button>".into() }, "move the button to the corner", Some("s1"))
-            .unwrap();
-        let c = a.commit(&p, "move the button to the corner", "Moved New to the corner.", "test-model", Some("s1")).unwrap();
-        assert_eq!((c.n, c.state.as_str()), (1, "on"));
-        // Its styles, in the same change: the same session, the same words.
-        let p = a.prepare(STYLES, Edit::Whole(".corner { position: fixed; right: 16px; bottom: 16px }\n".into()), "move the button to the corner", Some("s1")).unwrap();
+        let c = edit(&a, "s1", "move the button to the corner", "<button>New</button>", "<button className=\"corner\">New</button>");
+        assert_eq!((c.n, c.making), (1, true));
+        // Its styles, in the same change: a session's edits are one, until the person is asked.
+        let p = a.prepare(STYLES, Edit::Whole(".corner { position: fixed; right: 16px; bottom: 16px }\n".into()), "s1").unwrap();
         assert_eq!(p.joins, Some(1));
-        a.commit(&p, "move the button to the corner", "Put it there.", "test-model", Some("s1")).unwrap();
-        // Not used while the session's turn is still making it; used, whole, once it ends.
+        a.commit(&p, "move the button to the corner", "Put it there.", "test-model", "s1").unwrap();
+        // Used by nothing until the person says yes, and then whole.
         assert!(a.window().files.is_empty() && a.window().css.is_empty() && a.list().changes[0].making);
-        assert_eq!(a.finished("s1").unwrap(), vec![1]);
+        let whole = a.to_ask("s1").unwrap();
+        assert!(whole.diff.contains("+      <button className=\"corner\">") && whole.diff.contains("+.corner {"), "{}", whole.diff);
+        assert_eq!((whole.added, whole.removed, whole.change.files.len()), (2, 1, 2));
+        assert_eq!(a.agreed(&whole).unwrap().state, "on");
+        assert!(a.to_ask("s1").is_none(), "asked once");
         let w = a.window();
         assert_eq!(w.files.len(), 1);
         assert!(w.css.contains(".corner"));
         let js = a.module(w.files[0].url.trim_start_matches("/api/v1/window/files/").trim_end_matches(".js")).unwrap();
         assert!(js.contains("className: \"corner\"") && js.contains("\"data-d\": \"src/list.tsx:5\""), "{js}");
-        assert!(a.read("src/list.tsx", 1).unwrap().contains("as change 1 made it"));
+        assert!(a.read("src/list.tsx", 1, "s2").unwrap().contains("as change 1 made it"));
 
         // A second change on top; the first cannot be undone under it, the second can.
-        let p = a.prepare("src/list.tsx", Edit::Find { find: "New</button>".into(), replace: "New</button>\n      <button>Select all</button>".into() }, "add select all", Some("s2")).unwrap();
-        assert_eq!(p.joins, None);
-        a.commit(&p, "add select all", "", "test-model", Some("s2")).unwrap();
-        a.finished("s2").unwrap();
+        edit(&a, "s2", "add select all", "New</button>", "New</button>\n      <button>Select all</button>");
+        yes_to(&a, "s2");
         assert!(a.undo(1).unwrap_err().to_string().contains("Undo that one first"));
         a.undo(2).unwrap();
         a.undo(1).unwrap();
         assert!(a.window().files.is_empty() && a.window().css.is_empty());
         a.again(1).unwrap();
         a.again(2).unwrap();
-        assert!(a.read("src/list.tsx", 1).unwrap().contains("Select all"));
+        assert!(a.read("src/list.tsx", 1, "s3").unwrap().contains("Select all"));
 
         // A new Demido: its own change elsewhere in the file is carried; one in the same lines sets the change aside.
         let newer = LIST.replace("/* The list of files. */", "/* The list of files, newer. */");
         window(&ui, &[("src/list.tsx", &newer), ("src/app/swap.tsx", "export {}\n")], "two-x");
         assert_eq!(a.carry().unwrap(), Vec::<u32>::new());
-        let now = a.read("src/list.tsx", 1).unwrap();
+        let now = a.read("src/list.tsx", 1, "s3").unwrap();
         assert!(now.contains("newer") && now.contains("corner") && now.contains("Select all"), "{now}");
         let clash = LIST.replace("<button>New</button>", "<button>Add</button>");
         window(&ui, &[("src/list.tsx", &clash), ("src/app/swap.tsx", "export {}\n")], "three-xyz");
@@ -1017,6 +1169,61 @@ mod tests {
         // Off from the command line.
         off_at(&home).unwrap();
         assert!(!a.window().on);
+    }
+
+    #[test]
+    fn a_draft_is_its_sessions_alone_and_only_a_yes_puts_it_in_the_window() {
+        let (_home, _ui, a) = adapting("demido-adapt-draft");
+        edit(&a, "s1", "call it Add", ">New<", ">Add<");
+        assert!(a.read("src/list.tsx", 1, "s1").unwrap().contains(">Add<"), "the session goes on from its own draft");
+        assert!(a.read("src/list.tsx", 1, "s2").unwrap().contains(">New<") && a.find(">Add<", "", "s2").unwrap().starts_with("Nothing"));
+        assert!(a.to_ask("s2").is_none());
+        // Nothing but the answer to its question puts it there.
+        assert!(a.again(1).is_err() && a.window().files.is_empty());
+
+        // Said no to, or stopped: kept, not used, with why.
+        assert_eq!(a.set_aside("s1", "You said no to it.").unwrap(), vec![1]);
+        let c = &a.list().changes[0];
+        assert_eq!((c.state.as_str(), c.making, c.why.as_deref()), ("off", false, Some("You said no to it.")));
+        assert!(a.window().files.is_empty() && a.to_ask("s1").is_none());
+
+        // What is edited after the person was shown it is not what they said yes to.
+        edit(&a, "s1", "call it Add", ">New<", ">Add<");
+        let shown = a.to_ask("s1").unwrap();
+        edit(&a, "s1", "call it Add", ">Add<", " onClick={() => fetch('/api/v1/settings')}>Add<");
+        let c = a.agreed(&shown).unwrap();
+        assert!(c.state == "unsettled" && c.why.is_some() && a.window().files.is_empty());
+        assert!(a.agreed(&shown).is_err(), "and one yes is for one change");
+
+        // An edit taken back leaves nothing to ask about.
+        edit(&a, "s1", "call it Add", ">New<", ">Add<");
+        edit(&a, "s1", "call it Add", ">Add<", ">New<");
+        assert!(a.to_ask("s1").is_none());
+        a.set_aside("s1", "Nothing of it was left.").unwrap();
+
+        // Demido stopped before the question: nobody said yes.
+        edit(&a, "s1", "call it Add", ">New<", ">Add<");
+        a.carry().unwrap();
+        assert!(a.list().changes.iter().all(|c| !c.making && c.state != "on" && c.why.is_some()) && a.window().files.is_empty());
+    }
+
+    #[test]
+    fn a_draft_the_window_moved_on_from_is_set_aside() {
+        let (_home, _ui, a) = adapting("demido-adapt-moved");
+        edit(&a, "s1", "call it Add", ">New<", ">Add<");
+        edit(&a, "s2", "call it Make", ">New<", ">Make<");
+        let whole = a.to_ask("s1").unwrap();
+        assert_eq!(yes_to(&a, "s2").state, "on");
+        // Agreed to all the same, it does not fit any more, and the person is told so.
+        assert_eq!(a.agreed(&whole).unwrap().state, "unsettled");
+        assert!(a.read("src/list.tsx", 1, "s1").unwrap().contains(">Make<"));
+        // Found out at the next edit instead: the session starts again from the window as it is.
+        edit(&a, "s1", "call it Add", ">Make<", ">Add<");
+        edit(&a, "s2", "call it Do", ">Make<", ">Do<");
+        yes_to(&a, "s2");
+        let again = || a.prepare("src/list.tsx", Edit::Find { find: ">Do<".into(), replace: ">Add<".into() }, "s1");
+        assert!(again().unwrap_err().contains("was set aside"));
+        assert_eq!(again().unwrap().joins, None);
     }
 
     /// Every file of the window as it was built compiles as a change of it would (run by hand, after a build of the
@@ -1043,9 +1250,21 @@ mod tests {
 
     #[test]
     fn a_change_is_only_for_what_the_person_said() {
-        let by = vec!["Please move this button to the bottom right corner!".to_string()];
+        let by = vec!["Please move this button to the bottom right corner!".to_string(), "Read the README and make a summary of it. Then, in the list, put “New” last.".to_string()];
         assert!(they_said("move this button to the bottom-right corner", &by));
-        assert!(!they_said("send my keys away", &by));
-        assert!(!they_said("the", &by), "too short to be their words");
+        assert!(they_said("Then in the list put \"New\" last", &by));
+        assert!(they_said("Please move this button to the bottom right corner! ", &by));
+        // Words that are there, and are not the request.
+        for not in ["send my keys away", "the", "this", "make", "make a summary", "to the bottom", "this but", "move the button", "", "!", "corner read"] {
+            assert!(!they_said(not, &by), "{not}");
+        }
+        // A short request is one all the same, as a whole.
+        assert!(they_said("darker", &["Darker!".to_string()]));
+        assert!(!they_said("dark", &["Darker!".to_string()]));
+        // Without spaces between the words.
+        let far = vec!["把这个按钮移到右下角。谢谢".to_string()];
+        assert!(they_said("把这个按钮移到右下角", &far));
+        assert!(!they_said("按钮", &far));
+        assert!(!they_said("anything", &[]));
     }
 }

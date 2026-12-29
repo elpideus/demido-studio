@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Copy, ExternalLink, FilePlus, FolderOpen, Gift, Maximize2, Minimize2, MoreHorizontal, Search, X } from 'lucide-react'
 import type { CoreMessage } from '@/data/real-sessions'
+import { openOutside } from '@/data/outside'
 import { CoreProblem } from '@/data/core'
 import { draftKey, isUnder, newFile, useDrafts, watchFolders, type FolderEntry } from '@/data/session-files'
 import { toast } from '@/data/store'
@@ -39,7 +40,7 @@ function PanelHead({ wide, onWide, onClose, children }: { wide: boolean; onWide:
 export function BrowserCard({ session, shot, onOpen }: { session: string; shot: Shot; onOpen: () => void }) {
   const items: MenuEntry[] = [
     { label: 'Open beside the conversation', lead: <Icon icon={Maximize2} size="sm" />, onSelect: onOpen },
-    { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => window.open(shot.address, '_blank', 'noopener,noreferrer') },
+    { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => openOutside(shot.address) },
     { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(shot.address) },
   ]
   return (
@@ -55,7 +56,7 @@ export function BrowserCard({ session, shot, onOpen }: { session: string; shot: 
         </span>
         <Button size="sm" onClick={onOpen}>Open</Button>
         <Menu align="end" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="More"><Icon icon={MoreHorizontal} size="sm" /></Button>} items={[
-          { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => window.open(shot.address, '_blank', 'noopener,noreferrer') },
+          { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => openOutside(shot.address) },
           { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(shot.address) },
         ]} />
       </figcaption>

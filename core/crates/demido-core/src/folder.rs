@@ -2,8 +2,9 @@
 //! look at and, for text, to save (DECISIONS Q1 to Q6).
 //!
 //! Only inside the session's folder: every path is checked the way the tools check theirs
-//! (`tools::files::inside`), so `..`, an absolute path elsewhere or a link that leads out is refused before
-//! anything is opened.
+//! (`tools::files::placed`), so `..`, an absolute path elsewhere or a link that leads out is refused before
+//! anything is opened. What passed is then opened from the folder itself, held open (`crate::beneath`): a server a
+//! model left running there cannot put a link in its way.
 //!
 //! A file is given back as what it is, with one exception made for safety: whatever a browser would run as
 //! a page (HTML, XML, JavaScript) is sent as plain text, and every file goes with `nosniff` and a `sandbox`
@@ -11,11 +12,16 @@
 //! it. The files are served from the same address as Demido's own API, which the person's sign-in opens; a
 //! page in their folder that ran there could act on Demido as them.
 
-use std::path::{Path, PathBuf};
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, Metadata};
+use std::io::ErrorKind;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::beneath::{Beneath, Dir};
+use crate::tools::files::{Placed, placed, placed_itself};
 use crate::{Error, Result};
 
 /// A folder is listed up to this many entries.
@@ -112,17 +118,21 @@ pub fn kind_by_name(path: &Path) -> Option<Kind> {
 
 /// What a file is shown as: by its name, and for a name that says nothing, by whether its start is text.
 pub fn kind_of(path: &Path) -> Kind {
-    match kind_by_name(path) {
-        Some(kind) => kind,
-        None => {
-            // Text is valid UTF-8 without a zero byte, in its first 8 kB.
-            let mut start = vec![0u8; 8192];
-            let read = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut start)).unwrap_or(0);
-            start.truncate(read);
-            let text = !start.contains(&0) && (std::str::from_utf8(&start).is_ok() || std::str::from_utf8(&start[..start.len().saturating_sub(3)]).is_ok());
-            if text { Kind::Text } else { Kind::Other }
-        }
-    }
+    kind_by_name(path).unwrap_or_else(|| kind_by_start(File::open(path).ok()))
+}
+
+/// The same for a file of a folder held open.
+fn kind_in(folder: &Beneath, at: &Path) -> Kind {
+    kind_by_name(at).unwrap_or_else(|| kind_by_start(folder.open(at).ok()))
+}
+
+/// Text is valid UTF-8 without a zero byte, in its first 8 kB.
+fn kind_by_start(file: Option<File>) -> Kind {
+    let mut start = vec![0u8; 8192];
+    let read = file.and_then(|mut f| std::io::Read::read(&mut f, &mut start).ok()).unwrap_or(0);
+    start.truncate(read);
+    let text = !start.contains(&0) && (std::str::from_utf8(&start).is_ok() || std::str::from_utf8(&start[..start.len().saturating_sub(3)]).is_ok());
+    if text { Kind::Text } else { Kind::Other }
 }
 
 /// One thing in a folder.
@@ -155,63 +165,74 @@ pub struct Listing {
     pub more: usize,
 }
 
-/// A path inside the folder, as given in a request: `` is the folder itself.
-fn resolved(folder: &Path, path: &str) -> Result<PathBuf> {
-    let path = path.trim().trim_start_matches('/');
-    if path.is_empty() {
-        return folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")));
-    }
-    crate::tools::files::inside(folder, path).map_err(|why| Error::Invalid(format!("{why}.")))
+/// A path inside the folder, as given in a request: `` is the folder itself. Links on it are followed.
+fn resolved(folder: &Path, path: &str) -> Result<Placed> {
+    placed(folder, path.trim().trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))
+}
+
+/// The same for the thing itself: a link at its end is the link.
+fn resolved_itself(folder: &Path, path: &str) -> Result<Placed> {
+    placed_itself(folder, path.trim().trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))
+}
+
+/// What is at a path, or that there is nothing there, in words.
+fn looked_at(place: &Placed, path: &str, what: &str) -> Result<Metadata> {
+    place.folder.look(&place.at).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => Error::NotFound(format!("There is no {what}\"{path}\" in the folder.")),
+        _ => e.into(),
+    })
 }
 
 /// When a file last changed, in milliseconds since 1970.
-fn modified_of(meta: &std::fs::Metadata) -> Option<i64> {
+fn modified_of(meta: &Metadata) -> Option<i64> {
     meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64)
 }
 
-/// A path as the window is given it: from the folder, with `/`.
-fn shown(folder: &Path, path: &Path) -> String {
-    let within = path.strip_prefix(folder).unwrap_or(path);
-    within.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+/// Something in a folder, as the window is given it. A link is shown for what it leads to.
+fn entry_of(place: &Placed) -> Result<Entry> {
+    let mut meta = place.folder.look(&place.at)?;
+    let path = place.shown();
+    let led_to = if meta.is_symlink() { placed(place.folder.path(), &path).ok() } else { None };
+    let real = led_to.as_ref().unwrap_or(place);
+    if led_to.is_some() {
+        meta = real.folder.look(&real.at)?;
+    }
+    Ok(Entry {
+        name: place.at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        path,
+        kind: if meta.is_dir() { "folder" } else { "file" }.into(),
+        shown_as: (!meta.is_dir()).then(|| kind_in(&real.folder, &real.at).word().to_string()),
+        size: if meta.is_dir() { 0 } else { meta.len() },
+        modified: modified_of(&meta),
+    })
 }
 
 /// What is in a folder of the session's folder.
 pub fn list(folder: &Path, path: &str) -> Result<Listing> {
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
-    let dir = resolved(folder, path)?;
-    if !dir.is_dir() {
-        return Err(Error::NotFound(format!("\"{path}\" is not a folder in the folder.")));
+    let mut place = resolved(folder, path)?;
+    let not_one = || Error::NotFound(format!("\"{path}\" is not a folder in the folder."));
+    let dir = place.folder.dir(&place.at).map_err(|e| if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) { not_one() } else { e.into() })?;
+    let listed = if place.at.as_os_str().is_empty() { String::new() } else { place.shown() };
+    let within = std::mem::take(&mut place.at);
+    let mut entries: Vec<Entry> = Vec::new();
+    for found in dir.entries()? {
+        place.at = within.join(found.file_name());
+        // A link is shown only if what it leads to is inside the folder.
+        if found.file_type().is_ok_and(|kind| kind.is_symlink()) && resolved(folder, &place.shown()).is_err() {
+            continue;
+        }
+        entries.extend(entry_of(&place).ok());
     }
-    let mut entries: Vec<Entry> = std::fs::read_dir(&dir)?
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let p = e.path();
-            // A link is shown for what it leads to, and only if that is inside the folder.
-            let real = p.canonicalize().ok()?;
-            if !real.starts_with(&base) {
-                return None;
-            }
-            let meta = std::fs::metadata(&real).ok()?;
-            let modified = modified_of(&meta);
-            Some(Entry {
-                name: e.file_name().to_string_lossy().into_owned(),
-                path: shown(&base, &p),
-                kind: if meta.is_dir() { "folder" } else { "file" }.into(),
-                shown_as: (!meta.is_dir()).then(|| kind_of(&real).word().to_string()),
-                size: if meta.is_dir() { 0 } else { meta.len() },
-                modified,
-            })
-        })
-        .collect();
     entries.sort_by(|a, b| (a.kind != "folder").cmp(&(b.kind != "folder")).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     let more = entries.len().saturating_sub(MOST_LISTED);
     entries.truncate(MOST_LISTED);
-    Ok(Listing { folder: base.display().to_string(), path: shown(&base, &dir), entries, more })
+    Ok(Listing { folder: place.folder.path().display().to_string(), path: listed, entries, more })
 }
 
 /// A file of the session's folder, opened to be sent.
+#[derive(Debug)]
 pub struct Opened {
-    pub path: PathBuf,
+    pub file: File,
     pub size: u64,
     pub kind: Kind,
     pub content_type: &'static str,
@@ -220,14 +241,15 @@ pub struct Opened {
 
 /// Opens a file of the session's folder to be looked at.
 pub fn open(folder: &Path, path: &str) -> Result<Opened> {
-    let file = resolved(folder, path)?;
-    let meta = std::fs::metadata(&file).map_err(|_| Error::NotFound(format!("There is no file \"{path}\" in the folder.")))?;
-    if meta.is_dir() {
+    let place = resolved(folder, path)?;
+    if looked_at(&place, path, "file ")?.is_dir() {
         return Err(Error::Invalid(format!("\"{path}\" is a folder.")));
     }
-    let kind = kind_of(&file);
-    let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    Ok(Opened { size: meta.len(), content_type: kind.content_type(&ext), kind, modified: meta.modified().ok(), path: file })
+    let file = place.folder.open(&place.at)?;
+    let meta = file.metadata()?;
+    let kind = kind_in(&place.folder, &place.at);
+    let ext = place.at.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    Ok(Opened { size: meta.len(), content_type: kind.content_type(&ext), kind, modified: meta.modified().ok(), file })
 }
 
 /// A `Range` that asks for bytes the file does not have, or that cannot be read.
@@ -288,12 +310,11 @@ pub fn save(folder: &Path, path: &str, text: &[u8], replaces: &str) -> Result<Sa
     // A link (to a file inside the folder: `resolved` saw to that) is saved through, as an editor does,
     // not replaced by a file of its own.
     let file = resolved(folder, path)?;
-    let file = file.canonicalize().unwrap_or(file);
-    let meta = std::fs::metadata(&file).map_err(|_| Error::NotFound(format!("There is no file \"{path}\" in the folder.")))?;
+    let meta = looked_at(&file, path, "file ")?;
     if meta.is_dir() {
         return Err(Error::Invalid(format!("\"{path}\" is a folder.")));
     }
-    if !kind_of(&file).is_text() {
+    if !kind_in(&file.folder, &file.at).is_text() {
         return Err(Error::Invalid(format!("\"{path}\" is not a text file. Only text is edited here.")));
     }
     if text.len() as u64 > MOST_SAVED {
@@ -307,13 +328,13 @@ pub fn save(folder: &Path, path: &str, text: &[u8], replaces: &str) -> Result<Sa
         if meta.len() > MOST_SAVED {
             return Err(Error::Invalid(format!("\"{path}\" is larger than {} MB, so it is not edited here.", MOST_SAVED / 1_000_000)));
         }
-        let now = version_of(&std::fs::read(&file)?);
+        let now = version_of(&file.folder.read(&file.at)?);
         if !replaces.split(',').any(|v| v.trim() == now) {
             return Err(Error::Changed(format!("\"{path}\" changed after it was opened (the model or another program wrote it), so it was not saved. Open it again to see what changed.")));
         }
     }
-    crate::files::write(&file, text)?;
-    let meta = std::fs::metadata(&file)?;
+    file.folder.write(&file.at, text)?;
+    let meta = file.folder.look(&file.at)?;
     Ok(Saved { path: path.trim().trim_start_matches('/').to_string(), size: meta.len(), modified: modified_of(&meta), version: version_of(text) })
 }
 
@@ -325,64 +346,40 @@ pub fn put(folder: &Path, path: &str, text: &[u8], replace: bool) -> Result<Entr
     if path.is_empty() {
         return Err(Error::Invalid("Name the file it goes in.".into()));
     }
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
-    let file = resolved(folder, path)?;
     // A link that is there is written through, to its file inside the folder.
-    let file = file.canonicalize().unwrap_or(file);
-    if file.is_dir() {
-        return Err(Error::Invalid(format!("\"{path}\" is a folder.")));
+    let file = resolved(folder, path)?;
+    match file.folder.look(&file.at) {
+        Ok(there) if there.is_dir() => return Err(Error::Invalid(format!("\"{path}\" is a folder."))),
+        Ok(_) if !replace => return Err(Error::Busy(format!("There is a file \"{path}\" in the folder already."))),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
     }
-    let there = file.exists();
-    if there && !replace {
-        return Err(Error::Busy(format!("There is a file \"{path}\" in the folder already.")));
-    }
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    crate::files::write(&file, text)?;
-    let meta = std::fs::metadata(&file)?;
-    Ok(Entry {
-        name: file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        path: shown(&base, &file),
-        kind: "file".into(),
-        shown_as: Some(kind_of(&file).word().to_string()),
-        size: meta.len(),
-        modified: modified_of(&meta),
-    })
+    file.folder.write(&file.at, text)?;
+    entry_of(&file)
 }
 
 /// Renames a file or a folder of the session's folder, as the person asks: both names inside it, and the new
 /// one not taken. The folders on the way to the new name are made.
 pub fn rename(folder: &Path, from: &str, to: &str) -> Result<Entry> {
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
     let (from, to) = (from.trim().trim_start_matches('/'), to.trim().trim_start_matches('/'));
     if from.is_empty() || to.is_empty() {
         return Err(Error::Invalid("Name what is renamed, and its new name.".into()));
     }
-    let old = resolved(folder, from)?;
-    if !old.exists() || old == base {
+    let old = resolved_itself(folder, from)?;
+    if old.at.as_os_str().is_empty() || old.folder.look(&old.at).is_err() {
         return Err(Error::NotFound(format!("There is no \"{from}\" in the folder.")));
     }
-    let new = resolved(folder, to)?;
-    if new.exists() {
+    let new = resolved_itself(folder, to)?;
+    if new.folder.look(&new.at).is_ok() {
         return Err(Error::Busy(format!("There is a \"{to}\" in the folder already.")));
     }
-    if new.starts_with(&old) {
+    if new.at.starts_with(&old.at) {
         return Err(Error::Invalid(format!("\"{from}\" cannot go inside itself.")));
     }
-    if let Some(parent) = new.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::rename(&old, &new)?;
-    let meta = std::fs::metadata(&new)?;
-    Ok(Entry {
-        name: new.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        path: shown(&base, &new),
-        kind: if meta.is_dir() { "folder" } else { "file" }.into(),
-        shown_as: (!meta.is_dir()).then(|| kind_of(&new).word().to_string()),
-        size: if meta.is_dir() { 0 } else { meta.len() },
-        modified: modified_of(&meta),
-    })
+    let (into, name) = new.folder.make_place(&new.at)?;
+    let (from, old_name) = old.folder.place(&old.at)?;
+    from.rename(old_name, &into, name)?;
+    entry_of(&new)
 }
 
 /// A file or a folder the person deleted in the window, kept for a while so that it can be put back.
@@ -419,58 +416,92 @@ pub const KEPT_DELETED_MS: i64 = 30 * 24 * 3600 * 1000;
 /// it would otherwise only be moved): 1 GB. Beyond it the person deletes it for good, or moves it themselves.
 pub const KEPT_ACROSS_DISKS: u64 = 1 << 30;
 
-/// What a file or a folder holds, its links not followed.
-fn size_of(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
-    if !meta.is_dir() {
-        return if meta.file_type().is_symlink() { 0 } else { meta.len() };
+/// Something by its name in a folder held open: what is moved or copied, or where it goes.
+pub(crate) struct Spot {
+    dir: Dir,
+    name: OsString,
+}
+
+impl Spot {
+    /// By its path, in a folder that is there: Demido's own places, where nobody puts links.
+    pub(crate) fn at(path: &Path) -> std::io::Result<Self> {
+        let none = || std::io::Error::new(ErrorKind::InvalidInput, "that is no place for a file");
+        let name = path.file_name().ok_or_else(none)?.to_os_string();
+        Ok(Self { dir: Beneath::of(path.parent().ok_or_else(none)?)?.dir(Path::new(""))?, name })
     }
-    std::fs::read_dir(path).map(|entries| entries.filter_map(|e| e.ok()).map(|e| size_of(&e.path())).sum()).unwrap_or(0)
+
+    /// In a session's folder.
+    fn of(place: &Placed) -> std::io::Result<Self> {
+        let (dir, name) = place.folder.place(&place.at)?;
+        Ok(Self { dir, name: name.to_os_string() })
+    }
+
+    /// The same, the folders on the way made.
+    fn made(place: &Placed) -> std::io::Result<Self> {
+        let (dir, name) = place.folder.make_place(&place.at)?;
+        Ok(Self { dir, name: name.to_os_string() })
+    }
+
+    fn remove(&self) -> std::io::Result<()> {
+        self.dir.remove(&self.name)
+    }
+
+    /// What it holds, its links not followed.
+    fn size(&self) -> u64 {
+        size_of(&self.dir, &self.name)
+    }
+}
+
+fn size_of(dir: &Dir, name: &OsStr) -> u64 {
+    match dir.look(name) {
+        Ok(meta) if meta.is_dir() => dir.dir(name).and_then(|own| Ok(own.entries()?.iter().map(|e| size_of(&own, &e.file_name())).sum())).unwrap_or(0),
+        Ok(meta) if meta.is_file() => meta.len(),
+        _ => 0,
+    }
 }
 
 /// Copies a file or a folder with all it holds: a link is copied as a link, never followed; permissions and
 /// the time each last changed (which Files shows) are kept.
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    let meta = std::fs::symlink_metadata(from)?;
-    if meta.file_type().is_symlink() {
-        let target = std::fs::read_link(from)?;
-        #[cfg(unix)]
-        return std::os::unix::fs::symlink(target, to);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::FileTypeExt;
-            return if meta.file_type().is_symlink_dir() { std::os::windows::fs::symlink_dir(target, to) } else { std::os::windows::fs::symlink_file(target, to) };
-        }
+fn copy_tree(from: &Dir, name: &OsStr, to: &Dir, as_name: &OsStr) -> std::io::Result<()> {
+    let meta = from.look(name)?;
+    if meta.is_symlink() {
+        return to.link_like(as_name, &from.read_link(name)?, &meta);
     }
     if meta.is_dir() {
-        std::fs::create_dir(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        let (source, copy) = (from.dir(name)?, to.make_dir(as_name)?);
+        for entry in source.entries()? {
+            copy_tree(&source, &entry.file_name(), &copy, &entry.file_name())?;
         }
-        std::fs::set_permissions(to, meta.permissions())?;
-    } else {
+    } else if meta.is_file() {
         // On the disk before the one it is a copy of may go.
-        crate::files::copy(from, to)?;
+        to.copy_in_for_good(as_name, &mut from.open(name)?)?;
+    } else {
+        // A pipe or a socket is of the program that made it, and holds nothing.
+        return Ok(());
     }
-    // The time is a nicety: a file system that will not take it does not stop what is being kept.
-    let _ = std::fs::set_times(to, std::fs::FileTimes::new().set_modified(meta.modified()?));
-    Ok(())
+    to.set_like(as_name, &meta)
 }
 
-/// Removes a file or a folder with all it holds; a link inside is removed, never followed.
-fn remove_tree(path: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(path)?.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+/// Copies a file or a folder with all it holds, or nothing: what was half copied is removed.
+fn copy_whole(from: &Spot, to: &Spot) -> Result<()> {
+    copy_tree(&from.dir, &from.name, &to.dir, &to.name).map_err(|e| {
+        let _ = to.remove();
+        e.into()
+    })
 }
 
 /// Moves a file or a folder, across disks too, by copying: the session's folder and Demido's own may be on
 /// different ones. Copying across disks stops at `most` (409); what was half copied is removed.
-pub(crate) fn move_tree(from: &Path, to: &Path, most: Option<u64>) -> Result<()> {
-    if std::fs::rename(from, to).is_ok() {
+fn move_tree(from: &Spot, to: &Spot, most: Option<u64>) -> Result<()> {
+    if from.dir.rename(&from.name, &to.dir, &to.name).is_ok() {
         return Ok(());
     }
+    carry_across(from, to, most)
+}
+
+fn carry_across(from: &Spot, to: &Spot, most: Option<u64>) -> Result<()> {
     if let Some(most) = most {
-        let size = size_of(from);
+        let size = from.size();
         if size > most {
             return Err(Error::Busy(format!(
                 "It holds {} and is on another disk than Demido's own folder: too much to copy there and keep. Delete it for good, or move it out yourself.",
@@ -479,15 +510,32 @@ pub(crate) fn move_tree(from: &Path, to: &Path, most: Option<u64>) -> Result<()>
         }
     }
     copy_whole(from, to)?;
-    remove_tree(from).map_err(Into::into)
+    from.remove().map_err(Into::into)
 }
 
-/// Copies a file or a folder with all it holds, or nothing: what was half copied is removed.
-pub(crate) fn copy_whole(from: &Path, to: &Path) -> Result<()> {
-    copy_tree(from, to).map_err(|e| {
-        let _ = remove_tree(to);
-        e.into()
-    })
+/// Moves something from one place to another, or copies it: all there is in it, hidden files and links too, and the
+/// first one goes only once the other is whole. A link is moved as the link it is.
+pub fn across(folder: &Path, from: &str, to_folder: &Path, to: &str, copy: bool) -> Result<Entry> {
+    let (old, new) = (resolved_itself(folder, from)?, resolved_itself(to_folder, to)?);
+    if old.at.as_os_str().is_empty() || new.at.as_os_str().is_empty() {
+        return Err(Error::Invalid("Name what moves, and where to.".into()));
+    }
+    looked_at(&old, from, "")?;
+    match new.folder.look(&new.at) {
+        Ok(_) => return Err(Error::Busy(format!("There is a \"{to}\" there already."))),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    if new.path().starts_with(old.path()) {
+        return Err(Error::Invalid(format!("\"{from}\" cannot go inside itself.")));
+    }
+    let (source, target) = (Spot::of(&old)?, Spot::made(&new)?);
+    if copy {
+        copy_whole(&source, &target)?
+    } else {
+        move_tree(&source, &target, None)?
+    }
+    entry_of(&new)
 }
 
 /// Deletes a file or a folder of the session's folder, as the person asks: it is moved into `kept_in`
@@ -495,26 +543,26 @@ pub(crate) fn copy_whole(from: &Path, to: &Path) -> Result<()> {
 /// `for_good`, removed with nothing kept. Not the session's folder itself, and not a link (which would be
 /// put back as something else).
 pub fn delete(folder: &Path, path: &str, kept_in: &Path, for_good: bool) -> Result<Deleted> {
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
-    let target = resolved(folder, path)?;
-    if target == base {
+    let target = resolved_itself(folder, path)?;
+    if target.at.as_os_str().is_empty() {
         return Err(Error::Invalid("The folder itself is not deleted here.".into()));
     }
-    let meta = std::fs::symlink_metadata(&target).map_err(|_| Error::NotFound(format!("There is nothing named \"{path}\" in the folder.")))?;
-    if meta.file_type().is_symlink() {
+    let meta = target.folder.look(&target.at).map_err(|_| Error::NotFound(format!("There is nothing named \"{path}\" in the folder.")))?;
+    if meta.is_symlink() {
         return Err(Error::Invalid(format!("\"{path}\" is a link. Links are not deleted here.")));
     }
+    let there = Spot::of(&target)?;
     let kind = if meta.is_dir() { "folder" } else { "file" };
-    let mut deleted = Deleted { id: uuid::Uuid::now_v7().to_string(), path: shown(&base, &target), size: size_of(&target), at: crate::now_ms(), kind: kind.into(), kept: !for_good };
+    let mut deleted = Deleted { id: uuid::Uuid::now_v7().to_string(), path: target.shown(), size: there.size(), at: crate::now_ms(), kind: kind.into(), kept: !for_good };
     if for_good {
-        remove_tree(&target)?;
+        there.remove()?;
         deleted.id = String::new();
         return Ok(deleted);
     }
     let place = kept_in.join(&deleted.id);
     std::fs::create_dir_all(&place)?;
     crate::files::write(&place.join("deleted.json"), serde_json::to_vec(&deleted).map_err(|e| Error::Other(e.to_string()))?)?;
-    if let Err(e) = move_tree(&target, &place.join("file"), Some(KEPT_ACROSS_DISKS)) {
+    if let Err(e) = Spot::at(&place.join("file")).map_err(Error::from).and_then(|kept| move_tree(&there, &kept, Some(KEPT_ACROSS_DISKS))) {
         // A copy that is there is whole: part of what it was made from may be gone already, so it stays.
         if std::fs::symlink_metadata(place.join("file")).is_err() {
             let _ = std::fs::remove_dir_all(&place);
@@ -560,25 +608,13 @@ pub fn put_back(folder: &Path, kept_in: &Path, id: &str) -> Result<Entry> {
     }
     let place = kept_in.join(id);
     let deleted: Deleted = serde_json::from_slice(&std::fs::read(place.join("deleted.json")).map_err(|_| gone())?).map_err(|_| gone())?;
-    let base = folder.canonicalize().map_err(|e| Error::NotFound(format!("The folder cannot be opened: {e}")))?;
-    let target = resolved(folder, &deleted.path)?;
-    if std::fs::symlink_metadata(&target).is_ok() {
+    let target = resolved_itself(folder, &deleted.path)?;
+    if target.folder.look(&target.at).is_ok() {
         return Err(Error::Busy(format!("There is a \"{}\" in the folder now. Rename it first, and put this one back.", deleted.path)));
     }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    move_tree(&place.join("file"), &target, None)?;
+    move_tree(&Spot::at(&place.join("file"))?, &Spot::made(&target)?, None)?;
     let _ = std::fs::remove_dir_all(&place);
-    let meta = std::fs::metadata(&target)?;
-    Ok(Entry {
-        name: target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        path: shown(&base, &target),
-        kind: if meta.is_dir() { "folder" } else { "file" }.into(),
-        shown_as: (!meta.is_dir()).then(|| kind_of(&target).word().to_string()),
-        size: if meta.is_dir() { 0 } else { meta.len() },
-        modified: modified_of(&meta),
-    })
+    entry_of(&target)
 }
 
 /// What is different between a text file as it is now and the person's edit of it, as a unified diff:
@@ -593,10 +629,10 @@ pub struct Compared {
 /// Compares a text file of the session's folder with `mine`, the person's edit of it.
 pub fn compare(folder: &Path, path: &str, mine: &[u8]) -> Result<Compared> {
     let file = resolved(folder, path)?;
-    if !file.is_file() || !kind_of(&file).is_text() {
+    if !file.folder.look(&file.at).is_ok_and(|m| m.is_file()) || !kind_in(&file.folder, &file.at).is_text() {
         return Err(Error::Invalid(format!("\"{path}\" is not a text file in the folder.")));
     }
-    let now = std::fs::read(&file)?;
+    let now = file.folder.read(&file.at)?;
     let shown = crate::tools::diff::of_file(path.trim().trim_start_matches('/'), Some(&now), Some(mine));
     let stat = shown.stat();
     Ok(Compared { diff: shown.text, stat })
@@ -813,15 +849,78 @@ mod tests {
         std::fs::set_times(dir.join("src/main.rs"), std::fs::FileTimes::new().set_modified(old)).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink("main.rs", dir.join("src/link.rs")).unwrap();
-        copy_tree(&dir.join("src"), &elsewhere.join("src")).unwrap();
+        let (from, to) = (Spot::at(&dir.join("src")).unwrap(), Spot::at(&elsewhere.join("src")).unwrap());
+        copy_whole(&from, &to).unwrap();
         assert_eq!(std::fs::metadata(elsewhere.join("src/main.rs")).unwrap().modified().unwrap(), old);
         #[cfg(unix)]
         assert!(std::fs::symlink_metadata(elsewhere.join("src/link.rs")).unwrap().file_type().is_symlink());
-        // Over the limit, as on another disk: nothing is copied, nothing is lost. (`move_tree` copies only when
-        // a rename fails; a rename into a folder that is not there fails here the same way.)
-        let missing = elsewhere.join("not-there/src");
-        assert!(matches!(move_tree(&dir.join("src"), &missing, Some(5)), Err(Error::Busy(_))));
-        assert!(dir.join("src/main.rs").is_file() && !missing.exists());
+        // Over the limit, on another disk: nothing is copied, nothing is lost.
+        let too_much = Spot::at(&elsewhere.join("more")).unwrap();
+        assert!(matches!(carry_across(&from, &too_much, Some(5)), Err(Error::Busy(_))));
+        assert!(dir.join("src/main.rs").is_file() && !elsewhere.join("more").exists());
+        carry_across(&from, &too_much, None).unwrap();
+        assert!(!dir.join("src").exists() && elsewhere.join("more/main.rs").is_file());
+    }
+
+    /// A server left running in the folder swaps a folder for a link while the person works there: whatever they do
+    /// lands in the folder or not at all.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_the_person_does_is_led_outside_by_a_link_swapped_in() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = folder();
+        let outside = crate::testing::TempDir::new("demido-folder-outside");
+        let kept = crate::testing::TempDir::new("demido-folder-kept");
+        std::fs::write(outside.join("main.rs"), "the person's own").unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = std::fs::rename(dir.join("src"), dir.join("aside"));
+                    let _ = std::os::unix::fs::symlink(&*outside, dir.join("src"));
+                    let _ = std::fs::remove_file(dir.join("src"));
+                    let _ = std::fs::rename(dir.join("aside"), dir.join("src"));
+                }
+            });
+            for n in 0..2_000 {
+                let _ = put(&dir, &format!("src/new{n}.md"), b"x", false);
+                let _ = save(&dir, "src/main.rs", b"fn main() { }", "*");
+                let _ = rename(&dir, "README.md", "src/README.md").and_then(|_| rename(&dir, "src/README.md", "README.md"));
+                let _ = delete(&dir, "src/main.rs", &kept, false).and_then(|gone| put_back(&dir, &kept, &gone.id));
+                if let Ok(mut opened) = open(&dir, "src/main.rs") {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut opened.file, &mut text).unwrap();
+                    assert_ne!(text, "the person's own");
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(std::fs::read_to_string(outside.join("main.rs")).unwrap(), "the person's own");
+        assert_eq!(std::fs::read_dir(&*outside).unwrap().count(), 1, "nothing was made or removed there");
+    }
+
+    #[test]
+    fn what_goes_to_another_place_goes_whole_and_a_link_goes_as_the_link_it_is() {
+        let (dir, other) = (folder(), crate::testing::TempDir::new("demido-folder-other"));
+        std::fs::write(dir.join("src/.hidden"), "h").unwrap();
+        across(&dir, "src", &other, "from/src", true).unwrap();
+        assert!(dir.join("src/main.rs").exists() && other.join("from/src/main.rs").exists() && other.join("from/src/.hidden").exists());
+        assert!(matches!(across(&dir, "src", &other, "from/src", false), Err(Error::Busy(_))));
+        assert!(matches!(across(&dir, "nothing", &other, "x", false), Err(Error::NotFound(_))));
+        assert!(across(&dir, "src", &dir, "src/in/itself", true).is_err() && across(&dir, "../x", &other, "x", true).is_err() && across(&dir, "", &other, "x", true).is_err());
+        let moved = across(&dir, "src", &other, "moved", false).unwrap();
+        assert_eq!((moved.path.as_str(), moved.kind.as_str(), dir.join("src").exists()), ("moved", "folder", false));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("README.md", dir.join("to-readme")).unwrap();
+            across(&dir, "to-readme", &other, "to-readme", false).unwrap();
+            assert!(dir.join("README.md").exists() && other.join("to-readme").is_symlink(), "what a link leads to stays where it is");
+        }
+        // On the disk before the original goes, whichever way it is copied.
+        std::fs::write(other.join("a.txt"), "whole").unwrap();
+        let (from, to) = (Spot::at(&other.join("a.txt")).unwrap(), Spot::at(&dir.join("a.txt")).unwrap());
+        carry_across(&from, &to, None).unwrap();
+        assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap() == "whole" && !other.join("a.txt").exists());
     }
 
     #[test]

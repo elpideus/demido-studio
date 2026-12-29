@@ -50,6 +50,65 @@ fn name_of(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| path.display().to_string())
 }
 
+/// Whether a path (a real one) is in the vaults of a Demido's folder: the only part of it that is the person's to open.
+fn in_the_vaults_of(home: &Path, path: &Path) -> bool {
+    ["vault", "vaults"].iter().any(|v| path.starts_with(home.join(v)))
+}
+
+/// The Demido's own folder a path (a real one) is in, if it is in one. Known by the database in it, so that it is found
+/// wherever it is, and one of another Demido, or a copy the person keeps, is left alone too.
+fn demidos_folder(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|a| a.join("demido.db").is_file())
+}
+
+/// Whether a path (a real one) is in Demido's own folder, which holds its database and the person's keys, and not in
+/// one of its vaults: never opened for a session, whatever folder holds it.
+pub(crate) fn is_demidos_own(path: &Path) -> bool {
+    demidos_folder(path).is_some_and(|home| !in_the_vaults_of(home, path))
+}
+
+/// The same for a folder by its name in one held open, when the folders above it are known not to be.
+pub(crate) fn is_demidos_own_from(dir: &crate::beneath::Dir, name: &std::ffi::OsStr) -> bool {
+    dir.dir(name).is_ok_and(|own| own.look(std::ffi::OsStr::new("demido.db")).is_ok_and(|m| m.is_file()))
+}
+
+/// The person's own home folder.
+fn home_of_the_person() -> Option<PathBuf> {
+    directories::BaseDirs::new().and_then(|d| d.home_dir().canonicalize().ok())
+}
+
+/// Whether a folder (a real path) is the person's home, or holds it.
+pub(crate) fn holds_the_home(folder: &Path) -> bool {
+    home_of_the_person().is_some_and(|home| home.starts_with(folder))
+}
+
+/// Whether a model may work in a folder at all: not in the person's whole home. `Err` says why, to the model.
+pub(crate) fn fit_for_a_model(folder: &Path) -> std::result::Result<(), String> {
+    let real = folder.canonicalize().map_err(|_| "the session's folder is not there any more".to_string())?;
+    if holds_the_home(&real) {
+        return Err("this session's folder is the person's whole home folder, with their keys and passwords in it, so nothing in it is used. Ask them to choose a folder inside it, under Folder in this session".into());
+    }
+    Ok(())
+}
+
+/// Whether a file is one that other programs run or obey because of where it lies: in a folder of a program's own
+/// (`~/.config`, `~/.ssh`), whose names say nothing by themselves, or where systems keep what starts by itself. The
+/// folder and the file are real paths.
+pub(crate) fn obeyed_by_place(folder: &Path, file: &Path) -> bool {
+    if demidos_folder(folder).is_some_and(|home| in_the_vaults_of(home, folder)) {
+        return false;
+    }
+    let names = |path: &Path| path.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    let on_the_way = names(folder);
+    // Copies of a project that git and assistants keep for work beside it.
+    let a_copy = |i: usize| on_the_way[i] == ".worktrees" || (on_the_way[i] == ".claude" && on_the_way.get(i + 1).is_some_and(|n| n == "worktrees"));
+    if on_the_way.iter().enumerate().any(|(i, name)| name.starts_with('.') && !a_copy(i)) {
+        return true;
+    }
+    let Some(at) = home_of_the_person().and_then(|home| file.strip_prefix(home).ok().map(names)) else { return false };
+    matches!(at.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["bin" | "library" | "appdata", ..] | ["documents", "powershell" | "windowspowershell", ..])
+}
+
 /// A folder's name made fit for a path: letters, digits, spaces, `-` and `_`.
 pub fn safe_name(name: &str) -> String {
     let kept: String = name.trim().chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '-' }).collect();
@@ -244,17 +303,45 @@ impl Places {
     pub fn outside_demido(&self, path: &Path) -> bool {
         let home = self.home.canonicalize().unwrap_or_else(|_| self.home.clone());
         let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        if !real.starts_with(&home) {
-            return true;
-        }
-        let own = [home.join("vault"), self.vaults_dir()];
-        own.iter().any(|v| real.starts_with(v))
+        !real.starts_with(&home) || in_the_vaults_of(&home, &real)
+    }
+
+    /// Whether Demido's own folder is a path, or lies in it.
+    pub fn holds_demido(&self, path: &Path) -> bool {
+        let home = self.home.canonicalize().unwrap_or_else(|_| self.home.clone());
+        home.starts_with(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demidos_own_folder_is_known_wherever_it_is_and_its_vaults_are_the_persons() {
+        let dir = crate::testing::TempDir::new("demido-places-own");
+        let root = dir.canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("share/demido/vaults/Ideas")).unwrap();
+        std::fs::create_dir_all(root.join("share/demido/vault")).unwrap();
+        std::fs::write(root.join("share/demido/demido.db"), "").unwrap();
+        for own in ["share/demido", "share/demido/key", "share/demido/vault-keys.json", "share/demido/models/new.gguf", "share/demido/vaults-of-mine"] {
+            assert!(is_demidos_own(&root.join(own)), "{own}");
+        }
+        for not in ["share", "share/other", "share/demido/vault/a.md", "share/demido/vaults/Ideas/a.md"] {
+            assert!(!is_demidos_own(&root.join(not)), "{not}");
+        }
+    }
+
+    #[test]
+    fn what_other_programs_obey_is_told_by_where_it_lies() {
+        let home = home_of_the_person().expect("a home to test with");
+        let in_home = |folder: &str, file: &str| obeyed_by_place(&home.join(folder), &home.join(folder).join(file));
+        assert!(in_home(".config/autostart", "a.desktop") && in_home("work/.git", "config") && in_home("bin", "tool") && in_home("Documents", "PowerShell/profile.ps1"));
+        assert!(!in_home("work", "bin/tool") && !in_home("Documents", "letter.txt") && !in_home("work/.claude/worktrees/one", "src/main.rs") && !in_home("work/.worktrees/one", "a.txt"));
+        // The person's whole home, and what holds it, are no folder to give a model.
+        assert!(holds_the_home(&home) && holds_the_home(home.parent().unwrap()) && !holds_the_home(&home.join("work")));
+        assert!(fit_for_a_model(&home).unwrap_err().contains("home folder"));
+    }
 
     #[test]
     fn places_are_only_those_added_and_demidos_own_folder_is_never_one() {

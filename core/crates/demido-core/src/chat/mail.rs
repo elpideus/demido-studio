@@ -169,10 +169,23 @@ impl Chat {
         Ok((account, opened))
     }
 
+    /// The message a session is about, when the person asked about one ("Ask Demido about this").
+    fn mail_asked_about(&self, session: &str) -> Option<Where> {
+        let shown = self.sessions.shown(session).ok()?.into_iter().find(|s| s.kind == "mail")?;
+        serde_json::from_str(shown.address.as_deref()?).ok()
+    }
+
     /// What a session's model was shown of the mail, or else the first account's inbox, as it is kept (Y4): a model
-    /// may read, answer or save from a message by its number before it listed anything.
+    /// may read, answer or save from a message by its number before it listed anything. In a session about one message,
+    /// that one is number 1, also after Demido was closed: never another in its place.
     pub(crate) async fn mail_shown_or_inbox(&self, session: &str, mail: &Mail, account: &Account) {
         if self.listed_mail(session, 1).is_ok() {
+            return;
+        }
+        if let Some((at, folder, uid)) = self.mail_asked_about(session) {
+            if let Ok(opened) = mail.open_message(&at, &folder, uid).await {
+                self.remember_mail(session, std::slice::from_ref(&opened.summary));
+            }
             return;
         }
         let list = match mail.kept(&account.id, "INBOX") {
@@ -255,23 +268,24 @@ impl Chat {
         let mut total = 0u64;
         let mut shown = Vec::new();
         for name in names {
-            let mut path = crate::tools::files::inside(std::path::Path::new(folder), &name)?;
+            let mut file = crate::tools::files::placed(std::path::Path::new(folder), &name)?;
+            let there = |file: &crate::tools::files::Placed| file.folder.look(&file.at).is_ok();
             // A word with no ending and no folder that is no file there names none: a model copied the message's
             // words into it (research note 70: Qwen3 1.7B, "heron", each time it answered). The request shows what
             // goes.
-            if !path.exists() && !name.contains(['.', '/', '\\']) {
+            if !there(&file) && !name.contains(['.', '/', '\\']) {
                 continue;
             }
             // A file named without its folder ("notes.txt" for from-mail/notes.txt), as models name one (research note
             // 70): taken when the folder holds just one file of that name.
-            if !path.exists() && !name.contains(['/', '\\']) {
+            if !there(&file) && !name.contains(['/', '\\']) {
                 let mut found = Vec::new();
                 named_under(std::path::Path::new(folder), &name, 0, &mut found);
                 if let [only] = found.as_slice() {
-                    path = crate::tools::files::inside(std::path::Path::new(folder), &only.to_string_lossy())?;
+                    file = crate::tools::files::placed(std::path::Path::new(folder), &only.to_string_lossy())?;
                 }
             }
-            let meta = std::fs::metadata(&path).map_err(|_| format!("there is no file \"{name}\" in this session's folder. {}", crate::tools::files::glance(std::path::Path::new(folder))))?;
+            let meta = file.folder.look(&file.at).map_err(|_| format!("there is no file \"{name}\" in this session's folder. {}", crate::tools::files::glance(std::path::Path::new(folder))))?;
             if !meta.is_file() {
                 return Err(format!("\"{name}\" is a folder, not a file"));
             }
@@ -279,8 +293,7 @@ impl Chat {
             if total > crate::email::MOST_FILES as u64 {
                 return Err("the files are more than 25 MB together: more than a mail server takes".into());
             }
-            let relative = path.strip_prefix(std::path::Path::new(folder).canonicalize().unwrap_or_default()).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or(name);
-            shown.push(relative);
+            shown.push(file.shown());
         }
         Ok(shown)
     }
@@ -292,8 +305,8 @@ impl Chat {
         Self::mail_files_named(Some(folder), named)?
             .into_iter()
             .map(|name| {
-                let path = crate::tools::files::inside(std::path::Path::new(folder), &name)?;
-                let bytes = std::fs::read(&path).map_err(|e| format!("\"{name}\" cannot be read: {e}"))?;
+                let file = crate::tools::files::placed(std::path::Path::new(folder), &name)?;
+                let bytes = file.folder.read(&file.at).map_err(|e| format!("\"{name}\" cannot be read: {e}"))?;
                 let file_name = std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(name.clone());
                 Ok(OutFile { content_type: Some(crate::email::type_by_name(&file_name).into()), name: file_name, base64: base64::engine::general_purpose::STANDARD.encode(bytes) })
             })
@@ -341,8 +354,8 @@ impl Chat {
     }
 
     /// "Ask Demido about this" (Y16): a session of its own, whose model is shown the message as the first of its mail
-    /// (`read_mail(1)` reads it, as someone else's words), and the person's question. The message's text is never put
-    /// in the person's own words, where what it says could pass for theirs.
+    /// (`read_mail(1)` reads it, as someone else's words), and the person's question. Nothing of the message is put in
+    /// the person's own words, where what it says could pass for theirs: not its subject, nor who it says it is from.
     pub async fn ask_about_mail(self: &Arc<Self>, account_id: &str, folder: &str, uid: u32, question: &str, model: Option<&str>) -> Result<Session> {
         let question = question.trim();
         if question.is_empty() {
@@ -357,13 +370,12 @@ impl Chat {
         let mail = self.mail.clone().ok_or_else(|| Error::Invalid("Email is not set up here.".into()))?;
         let account = mail.account(account_id)?;
         let opened = mail.open_message(account_id, folder, uid).await?;
+        let place = serde_json::to_string(&(&account.id, folder, uid))?;
         let subject: String = opened.summary.subject.chars().take(60).collect();
         let session = self.start(Some(&format!("About: {subject}")), model).await?;
         self.remember_mail(&session.id, std::slice::from_ref(&opened.summary));
-        let said = format!(
-            "{question}\n\n(This is about an email in my mail, “{}”, from {}, in {} ({folder}). It is message 1 of what you have been shown: read it with read_mail(1).)",
-            opened.summary.subject, opened.summary.from, account.address
-        );
+        self.sessions.show(&session.id, "mail", &opened.summary.subject, Some(&place), "")?;
+        let said = format!("{question}\n\n(This is about an email in my mail. It is message 1 of what you have been shown: read it with read_mail(1).)");
         self.say_watched(&session.id, &said, false, true, &[])?;
         self.events.append("email.asked", Some(&account.id), json!({ "session": session.id, "folder": folder, "uid": uid }))?;
         self.sessions.get(&session.id)

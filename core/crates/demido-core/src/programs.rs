@@ -325,20 +325,53 @@ pub(crate) fn claude_code_env() -> Vec<(&'static str, String)> {
     claude_code::env()
 }
 
+/// The names, among those that other programs obey, that OpenCode is told to ask about before it changes them.
+const ASKED_AS_THEY_GO: [&str; 21] = [
+    ".git",
+    ".envrc",
+    ".vscode",
+    ".idea",
+    ".zed",
+    ".cursor",
+    ".claude",
+    ".codex",
+    ".gemini",
+    ".opencode",
+    ".husky",
+    ".githooks",
+    ".github",
+    ".mcp.json",
+    ".npmrc",
+    ".cargo",
+    ".bashrc",
+    ".zshrc",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "opencode.json",
+];
+
 /// The rules OpenCode is started with for a session's level, as configuration given at start
 /// (`OPENCODE_CONFIG_CONTENT`), so nothing is written into the person's folder. OpenCode's own default is to
 /// allow everything but reading `.env` files (opencode.ai/docs/permissions): left so, a session at Cautious
 /// would run commands without anyone asked. Rules come after the person's own, and the last that matches
 /// wins: at Cautious everything asks; at Balanced and Smart, commands, the internet and anything outside the
-/// folder ask, and the person's own rules decide the rest; at Autonomous OpenCode's own rules are left alone.
+/// folder ask, and the person's own rules decide the rest; at Autonomous OpenCode's own rules are left alone. At
+/// every level a change to a file that other programs obey asks (T14): those with the names in `ASKED_AS_THEY_GO`
+/// before it is made, any other once the turn is done (`chat::obeyed`).
 pub(crate) fn opencode_env(level: crate::permissions::Level) -> Vec<(&'static str, String)> {
     use crate::permissions::Level;
     let ask = |action: &str| serde_json::json!({ "action": action, "resource": "*", "effect": "ask" });
-    let rules = match level {
-        Level::Autonomous => return Vec::new(),
+    let mut rules = match level {
+        Level::Autonomous => vec![],
         Level::Cautious => vec![ask("*")],
         Level::Balanced | Level::Smart => vec![ask("shell"), ask("webfetch"), ask("websearch"), ask("external_directory")],
     };
+    // `*` stands for any letters, a slash too: the thing itself and what is in it, at the top and further down.
+    for name in ASKED_AS_THEY_GO {
+        for resource in [name.to_string(), format!("{name}/*"), format!("*/{name}"), format!("*/{name}/*")] {
+            rules.push(serde_json::json!({ "action": "edit", "resource": resource, "effect": "ask" }));
+        }
+    }
     vec![("OPENCODE_CONFIG_CONTENT", serde_json::json!({ "permissions": rules }).to_string())]
 }
 

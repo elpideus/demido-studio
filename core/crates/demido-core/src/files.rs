@@ -108,7 +108,7 @@ fn in_place<T>(path: &Path, make: impl FnOnce(&Path, Option<std::fs::Permissions
 
 /// Moves a file onto its place. On Windows a virus scanner or the search index may hold the old file for a moment:
 /// it is tried again for about a second.
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
         match std::fs::rename(from, to) {

@@ -28,12 +28,19 @@ export async function openSession(id: string) {
   } else window.location.hash = `#/sessions/${encodeURIComponent(id)}`
 }
 
-interface Picked { el: Element; rect: DOMRect; at: string[]; parts: string[]; what: string }
+/** `what`: as the person is shown it. `kind`: what the model is told of it, without the words on the screen, which may be
+    anyone's: a mail's subject, a file's name. */
+interface Picked { el: Element; rect: DOMRect; at: string[]; parts: string[]; what: string; kind: string }
+
+/** What kind of thing an element is, in words. */
+function kindOf(el: Element): string {
+  const tag = el.tagName.toLowerCase()
+  return ({ button: 'a button', a: 'a link', input: 'a field', textarea: 'a text box', select: 'a choice', img: 'a picture', ul: 'a list', ol: 'a list', li: 'an item of a list', table: 'a table', tr: 'a row', nav: 'a navigation', header: 'a header', section: 'a section', aside: 'a side panel', h1: 'a heading', h2: 'a heading', h3: 'a heading', p: 'a paragraph', label: 'a label' } as Record<string, string>)[tag] ?? `a ${tag}`
+}
 
 /** The element as the person sees it: its kind, and its name or its words. */
 function what(el: Element): string {
-  const tag = el.tagName.toLowerCase()
-  const kind = ({ button: 'a button', a: 'a link', input: 'a field', textarea: 'a text box', select: 'a choice', img: 'a picture', ul: 'a list', ol: 'a list', li: 'an item of a list', table: 'a table', tr: 'a row', nav: 'a navigation', header: 'a header', section: 'a section', aside: 'a side panel', h1: 'a heading', h2: 'a heading', h3: 'a heading', p: 'a paragraph', label: 'a label' } as Record<string, string>)[tag] ?? `a ${tag}`
+  const kind = kindOf(el)
   const name = el.getAttribute('aria-label') ?? el.getAttribute('title') ?? (el instanceof HTMLInputElement ? el.placeholder : '') ?? ''
   // As it reads on screen (`innerText`): the words of its parts apart, not run together.
   const words = (name || (el instanceof HTMLElement ? el.innerText : el.textContent) || '').replace(/\s+/g, ' ').trim()
@@ -52,7 +59,7 @@ function brief(said: string, p: Picked, pictured: boolean) {
   const where = p.at.length ? `It is written at ${p.at[0]}${p.at.length > 1 ? `, inside what ${p.at.slice(1, 4).join(', ')} write` : ''}` : 'Demido could not tell where it is written'
   const drawn = p.parts.length ? `; it is drawn by ${p.parts.slice(0, 5).map(named).join(', inside ')}` : ''
   const shown = pictured ? ' The first picture shows it, outlined in red, in the window it is in.' : ''
-  return `${said}\n\n(I pointed at this part of Demido's window: ${p.what}. ${where}${drawn}.${shown} Change Demido's own window for this, with find_in_window, read_window_file and change_window.)`
+  return `${said}\n\n(I pointed at this part of Demido's window: ${p.kind}. ${where}${drawn}.${shown} Change Demido's own window for this, with find_in_window, read_window_file and change_window.)`
 }
 
 /** A picture of the part pointed at (research note 51): the window it is in, drawn by the page itself
@@ -308,7 +315,7 @@ export function ChangeThis() {
       const el = under(e.clientX, e.clientY)
       if (!el) return
       const p = pointed(el)
-      setPicked({ el, rect: el.getBoundingClientRect(), at: p.at, parts: p.parts, what: what(el) })
+      setPicked({ el, rect: el.getBoundingClientRect(), at: p.at, parts: p.parts, what: what(el), kind: kindOf(el) })
     }
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return

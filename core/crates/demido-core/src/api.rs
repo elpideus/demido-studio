@@ -116,8 +116,9 @@ impl Core {
         let sessions = Arc::new(Sessions::new(db.clone()));
         let schedules = Arc::new(crate::schedules::Schedules::new(db.clone()));
         let characters = Arc::new(crate::characters::Characters::new(db.clone()));
-        let web = Arc::new(crate::web::Web::new(Some(paths.home().join("cache").join("web"))).reading_pdfs_apart(std::env::current_exe().ok()).with_settings(settings.clone()));
         let servers = Arc::new(crate::servers::Servers::new(paths.home(), std::env::current_exe().ok().filter(|p| p.file_stem().is_some_and(|s| s == "demido")), events.clone()));
+        let web =
+            Arc::new(crate::web::Web::new(Some(paths.home().join("cache").join("web"))).reading_pdfs_apart(std::env::current_exe().ok()).with_settings(settings.clone()).with_servers(servers.open()));
         let browser = Arc::new(crate::browser::Browser::new(paths.home(), web.clone(), events.clone()).with_profiles(db.clone(), settings.clone()).with_servers(servers.open()));
         let mail = Arc::new(crate::email::Mail::new(db.clone(), vault.clone(), events.clone()));
         let bots_db = db.clone();
@@ -307,7 +308,18 @@ fn host_of<'a>(headers: &'a HeaderMap, uri: &'a axum::http::Uri) -> Option<&'a s
     headers.get(header::HOST).and_then(|h| h.to_str().ok()).or_else(|| uri.authority().map(|a| a.as_str()))
 }
 
-async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
+async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response {
+    // Of a browser's cookies, only the sessions made at the address it is at go on: all that is asked of them after
+    // (how fresh a sign-in is, which browser stays signed in) is asked of those.
+    let at = crate::auth::signed_in_at(host_of(req.headers(), req.uri()).unwrap_or(""), req.extensions().get::<OverHttps>().is_some());
+    // Over HTTP/2 a browser may send each cookie in a header of its own.
+    let cookies = req.headers().get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join("; ");
+    let good = app.auth.good_at(Some(&cookies), &at).and_then(|c| header::HeaderValue::from_str(&c).ok());
+    let signed_in = good.is_some();
+    match good {
+        Some(cookies) => req.headers_mut().insert(header::COOKIE, cookies),
+        None => req.headers_mut().remove(header::COOKIE),
+    };
     let headers = req.headers();
     let text = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
     let host = host_of(headers, req.uri()).unwrap_or("");
@@ -322,7 +334,7 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     if needs_key {
         // The key, or a paired device's token (F26).
         let by_key = app.auth.bearer_ok(text(header::AUTHORIZATION)) || text(header::AUTHORIZATION).and_then(|h| h.strip_prefix("Bearer ")).is_some_and(|t| app.signin.device(t.trim()).is_some());
-        let by_cookie = !by_key && app.auth.cookie_ok(text(header::COOKIE));
+        let by_cookie = !by_key && signed_in;
         if !by_key && !by_cookie {
             return problem(StatusCode::UNAUTHORIZED, "no_key", "This needs the key. Programs on this computer read it from Demido's data folder; a browser gets in with `demido open`.");
         }
@@ -1250,7 +1262,14 @@ async fn file_sent(folder: PathBuf, path: String, headers: &HeaderMap) -> Result
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let opened = tokio::task::spawn_blocking(move || crate::folder::open(&folder, &path)).await.map_err(|e| Error::Other(e.to_string()))??;
     // A text file that can be saved is read whole, so that its version is of exactly what is sent.
-    let whole = if opened.kind.is_text() && opened.size <= crate::folder::MOST_SAVED { Some(tokio::fs::read(&opened.path).await?) } else { None };
+    let mut file = tokio::fs::File::from_std(opened.file);
+    let whole = if opened.kind.is_text() && opened.size <= crate::folder::MOST_SAVED {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).await?;
+        Some(bytes)
+    } else {
+        None
+    };
     let size = whole.as_ref().map_or(opened.size, |b| b.len() as u64);
     let wanted = crate::folder::range(headers.get(header::RANGE).and_then(|v| v.to_str().ok()), size);
     let Ok(wanted) = wanted else {
@@ -1261,7 +1280,6 @@ async fn file_sent(folder: PathBuf, path: String, headers: &HeaderMap) -> Result
     let body = match whole {
         Some(bytes) => axum::body::Body::from(bytes[start as usize..(start + length) as usize].to_vec()),
         None => {
-            let mut file = tokio::fs::File::open(&opened.path).await?;
             file.seek(std::io::SeekFrom::Start(start)).await?;
             axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file.take(length)))
         }
@@ -1535,7 +1553,7 @@ async fn session_plan(State(app): State<App>, Path(id): Path<String>, Json(body)
 /// removes a file the change created.
 #[utoipa::path(post, path = "/api/v1/sessions/{id}/changes/{change}/undo", tag = "sessions", params(("id" = String, Path, description = "The session's id"), ("change" = String, Path, description = "The change's id")), responses((status = 200, body = Change), (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
 async fn session_undo(State(app): State<App>, Path((id, change)): Path<(String, String)>) -> Result<Json<Change>> {
-    Ok(Json(app.chat.undo(&id, &change)?))
+    Ok(Json(app.chat.undo(&id, &change).await?))
 }
 
 /// What an answer changed outside the conversation, said by Demido (DECISIONS J15): files, notes, a program's
@@ -1548,7 +1566,7 @@ async fn message_made(State(app): State<App>, Path((id, message)): Path<(String,
 /// Undoes one thing an answer changed, by its step (J15). Gives the list as it is after.
 #[utoipa::path(post, path = "/api/v1/sessions/{id}/messages/{message}/made/{n}/undo", tag = "sessions", params(("id" = String, Path, description = "The session's id"), ("message" = String, Path, description = "The answer's id"), ("n" = usize, Path, description = "The step's place, from 0")), responses((status = 200, body = [crate::chat::made::Made]), (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
 async fn message_made_undo(State(app): State<App>, Path((id, message, n)): Path<(String, String, usize)>) -> Result<Json<Vec<crate::chat::made::Made>>> {
-    Ok(Json(app.chat.undo_made(&id, &message, n)?))
+    Ok(Json(app.chat.undo_made(&id, &message, n).await?))
 }
 
 #[derive(Deserialize, ToSchema, utoipa::IntoParams)]
@@ -2128,7 +2146,7 @@ async fn email_ask(State(app): State<App>, Path((id, uid)): Path<(String, u32)>,
 #[derive(Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum About {
-    /// One of the person's chats, by the name the chat tools know it by (`whatsapp:Ana`), and as it is shown.
+    /// One of the person's chats, by its service and its id or name there (`whatsapp:Ana`), and as it is shown.
     Chat { named: String, title: String },
     /// A message of a mail account.
     Mail { account: String, folder: Option<String>, uid: u32 },
@@ -2149,8 +2167,8 @@ pub struct AskAbout {
 }
 
 /// A question about the thing in front of the person, in a session of its own that the window shows beside it (I26):
-/// a mail and a chat are read with their own tools, a file, a page and a chart are shown to its model as someone
-/// else's words (`read_shown`).
+/// it is shown to its model as someone else's words (`read_mail` for a mail, `read_shown` for the rest), and nothing of
+/// it, nor what it is called, is in the person's own message.
 #[utoipa::path(post, path = "/api/v1/ask", tag = "sessions", request_body = AskAbout, responses((status = 200, body = crate::sessions::Session), (status = 404, body = Problem), (status = 422, body = Problem)))]
 async fn ask_about(State(app): State<App>, Json(body): Json<AskAbout>) -> Result<Json<crate::sessions::Session>> {
     let model = body.model.as_deref().filter(|m| !m.trim().is_empty());
@@ -4553,8 +4571,10 @@ async fn sign_in_passkey_finish(
     Json(body): Json<Signed>,
 ) -> Result<Response> {
     let signed: webauthn_rs::prelude::PublicKeyCredential = serde_json::from_value(body.signed).map_err(|_| Error::Invalid("That is not what a passkey signs.".into()))?;
-    app.signin.sign_in_finish(&body.id, &signed, over_https(https, host_of(&headers, &uri).unwrap_or("")), &caller(connected))?;
-    let session = app.auth.new_session();
+    let host = host_of(&headers, &uri).unwrap_or("");
+    let at = crate::auth::signed_in_at(host, https.is_some());
+    app.signin.sign_in_finish(&body.id, &signed, over_https(https, host), &caller(connected))?;
+    let session = app.auth.new_session(&at);
     Ok(([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Json(true)).into_response())
 }
 
@@ -4567,13 +4587,21 @@ pub struct PasswordAndCode {
 
 /// Signs in with the password and a code (F25): the browser gets its session. Needs no sign-in.
 #[utoipa::path(post, path = "/api/v1/sign-in/password", tag = "server", request_body = PasswordAndCode, responses((status = 200, body = bool), (status = 422, body = Problem), (status = 409, body = Problem)))]
-async fn sign_in_password(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, connected: Connected, Json(body): Json<PasswordAndCode>) -> Result<Response> {
+async fn sign_in_password(
+    State(app): State<App>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    https: Option<axum::Extension<OverHttps>>,
+    connected: Connected,
+    Json(body): Json<PasswordAndCode>,
+) -> Result<Response> {
     let host = host_of(&headers, &uri).unwrap_or("").to_string();
+    let at = crate::auth::signed_in_at(&host, https.is_some());
     let signin = app.signin.clone();
     let who = caller(connected);
     // Argon2 takes a moment of the processor's own: not on the server's threads that answer.
     tokio::task::spawn_blocking(move || signin.sign_in_with_password(&body.password, &body.code, &host, &who)).await.map_err(|e| Error::Other(e.to_string()))??;
-    let session = app.auth.new_session();
+    let session = app.auth.new_session(&at);
     Ok(([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Json(true)).into_response())
 }
 
@@ -4781,8 +4809,9 @@ async fn authority(State(app): State<App>, uri: axum::http::Uri) -> Response {
 }
 
 /// Where a one-use link lands: it is traded for a session cookie, then the UI opens.
-async fn enter(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, Query(q): Query<EnterQuery>) -> Response {
-    match app.auth.redeem(&q.code) {
+async fn enter(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>, Query(q): Query<EnterQuery>) -> Response {
+    let at = crate::auth::signed_in_at(host_of(&headers, &uri).unwrap_or(""), https.is_some());
+    match app.auth.redeem(&q.code, &at) {
         Some(session) => ([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Redirect::to("/")).into_response(),
         None => (StatusCode::FORBIDDEN, "This link was already used, or is older than a minute. Run `demido open` again.\n").into_response(),
     }
@@ -6381,7 +6410,7 @@ mod tests {
     #[tokio::test]
     async fn a_browser_gets_in_with_a_one_use_link_and_may_only_change_things_from_our_own_pages() {
         let (r, auth) = app();
-        let session = auth.redeem(&auth.new_link()).unwrap();
+        let session = auth.redeem(&auth.new_link(), "").unwrap();
         let cookie = format!("{COOKIE}={session}");
         let (status, _) = send(&r, request("GET", "/api/v1/settings").header("cookie", &cookie).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::OK);

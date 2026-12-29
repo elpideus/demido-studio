@@ -767,7 +767,7 @@ impl Web {
         let from = match self.kept::<String>("form", form.as_str()) {
             Some((age, page)) if age < A_FORM_IS_FRESH => page,
             _ => {
-                let got = self.get_page(&form, false, None, BETWEEN_TWO_DUCKDUCKGO, stop).await?;
+                let got = self.get_page(&form, Through::Strict, None, BETWEEN_TWO_DUCKDUCKGO, stop).await?;
                 let html = String::from_utf8_lossy(&got.body);
                 if puzzle(&html) {
                     return Err(refused());

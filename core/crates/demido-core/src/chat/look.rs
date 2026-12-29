@@ -56,13 +56,13 @@ impl Chat {
             }
             Asked::File(path) => {
                 let folder = session.folder.as_deref().ok_or("this session has no folder, so there is no picture to take")?;
-                let file = crate::tools::files::inside(std::path::Path::new(folder), &path)?;
-                let size = std::fs::metadata(&file).map_err(|_| format!("there is no file \"{path}\""))?.len();
+                let file = crate::tools::files::placed(std::path::Path::new(folder), &path)?;
+                let size = file.folder.look(&file.at).map_err(|_| format!("there is no file \"{path}\""))?.len();
                 if size > crate::wallpaper::LARGEST_PICTURE as u64 {
                     return Err(format!("\"{path}\" is larger than a wallpaper may be"));
                 }
-                let bytes = std::fs::read(&file).map_err(|_| format!("\"{path}\" could not be read"))?;
-                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let bytes = file.folder.read(&file.at).map_err(|_| format!("\"{path}\" could not be read"))?;
+                let name = file.at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let kept = pictures.add(&bytes, &name, &format!("{path} in the folder of \"{}\"", session.title)).map_err(|e| e.to_string())?;
                 self.events.tell("wallpaper.pictures", None, json!({ "added": kept.id }));
                 Ok((format!("picture:{}", kept.id), format!("the picture {name}")))
@@ -115,12 +115,12 @@ impl Chat {
             }
             path => {
                 let folder = session.folder.as_deref().ok_or("this session has no folder, so there is no file to read the theme from")?;
-                let file = crate::tools::files::inside(std::path::Path::new(folder), path)?;
-                let size = std::fs::metadata(&file).map_err(|_| format!("there is no file \"{path}\""))?.len();
+                let file = crate::tools::files::placed(std::path::Path::new(folder), path)?;
+                let size = file.folder.look(&file.at).map_err(|_| format!("there is no file \"{path}\""))?.len();
                 if size > LARGEST_FILE {
                     return Err(format!("\"{path}\" is larger than a theme can be"));
                 }
-                let text = std::fs::read_to_string(&file).map_err(|_| format!("\"{path}\" is not a text file"))?;
+                let text = file.folder.read(&file.at).ok().and_then(|bytes| String::from_utf8(bytes).ok()).ok_or_else(|| format!("\"{path}\" is not a text file"))?;
                 audit::theme_in(&text).ok_or_else(|| format!("\"{path}\" is not a theme: a theme is a JSON object with \"format\": \"demido-theme/1\""))?
             }
         };

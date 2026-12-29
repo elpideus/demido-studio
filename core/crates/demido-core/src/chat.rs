@@ -60,6 +60,7 @@ pub mod made;
 mod mail;
 pub mod naming;
 mod notes;
+mod obeyed;
 mod program;
 mod program_tools;
 mod sight;
@@ -138,6 +139,8 @@ pub struct Chat {
     beyond: Mutex<std::collections::HashSet<String>>,
     /// The plans waiting for the person's yes, by session.
     plans: Mutex<HashMap<String, PlanWaiting>>,
+    /// Files that other programs obey which the person said a program's own tool may change, by answer, until it has.
+    yes_to: Mutex<HashMap<String, HashSet<std::path::PathBuf>>>,
     /// The tools the person said need not ask again, by session. Kept while Demido runs, and no longer.
     granted: Mutex<HashMap<String, HashSet<String>>>,
     /// The trials of models running now (L30), each with how to stop it.
@@ -385,6 +388,7 @@ impl Chat {
             asking: Mutex::default(),
             beyond: Mutex::default(),
             plans: Mutex::default(),
+            yes_to: Mutex::default(),
             granted: Mutex::default(),
             trials: Mutex::default(),
             turns_started: std::sync::atomic::AtomicU64::new(0),
@@ -830,8 +834,8 @@ impl Chat {
                 std::iter::once(tools::START_SERVER).chain(started.then_some([tools::SERVER_LOG, tools::STOP_SERVER]).into_iter().flatten()).filter_map(tools::named).collect();
             all.splice(at..at, more);
         }
-        // What the person showed with a question (I26), first: it is what the question is about.
-        if self.sessions.shown(&session.id).is_ok_and(|s| !s.is_empty()) {
+        // What the person showed with a question (I26), first: it is what the question is about. A mail has a tool of its own.
+        if self.sessions.shown(&session.id).is_ok_and(|s| s.iter().any(|s| s.kind != "mail")) {
             all.splice(0..0, tools::named(tools::READ_SHOWN));
         }
         if let Some(p) = &self.packages {
@@ -1667,6 +1671,13 @@ impl Chat {
                 if real.parent().is_none() {
                     return Err(Error::Invalid("The whole computer cannot be a session's folder. Choose a folder inside it.".into()));
                 }
+                // Their keys, passwords and mail are in it, and what starts when they sign in.
+                if crate::places::holds_the_home(&real) {
+                    return Err(Error::Invalid("That is your whole home folder, with your passwords and keys in it. Choose a folder inside it, or make a new one for this.".into()));
+                }
+                if crate::places::is_demidos_own(&real) {
+                    return Err(Error::Invalid("That is Demido's own folder, where it keeps your sessions and keys. Choose another one.".into()));
+                }
                 Some(real.to_string_lossy().into_owned())
             }
         };
@@ -1693,7 +1704,7 @@ impl Chat {
 
     /// Undoes a change a tool made to a file: puts back what the file held, or removes a file the change
     /// created. What is in the file now is lost; that is what undoing means.
-    pub fn undo(&self, session_id: &str, change_id: &str) -> Result<Change> {
+    pub async fn undo(&self, session_id: &str, change_id: &str) -> Result<Change> {
         if self.answering(session_id) {
             return Err(Error::Busy("This session is writing an answer. Wait for it, or stop it, and then undo.".into()));
         }
@@ -1720,6 +1731,10 @@ impl Chat {
             let Some(place) = self.sessions.checkpoint_of(change_id)? else {
                 return Err(Error::Invalid("The folder as it was before that command is no longer kept.".into()));
             };
+            // A server at work in the folder would write into it while it is put back.
+            if let Some(servers) = &self.servers {
+                servers.end_in(std::path::Path::new(&folder), "The folder was put back as it was before, so it was stopped.").await;
+            }
             crate::checkpoint::restore(std::path::Path::new(&folder), std::path::Path::new(&place)).map_err(Error::Invalid)?;
             let _ = std::fs::remove_dir_all(&place);
         } else {
@@ -1969,6 +1984,10 @@ impl Chat {
                     }
                     How::Again { task, said } => self.redo_task(&session, &answer_id, task, said, &live.stop).await?,
                 }
+                // What was changed in Demido's window waits for the person's yes: all of it at once (I23).
+                self.window_for_yes(&session, &answer_id, &live.stop).await?;
+                // And what its servers did to files that other programs obey.
+                self.servers_for_yes(&session, &answer_id, &live.stop).await?;
                 if live.stopped() {
                     return Ok(Answer { stopped: true, ..Answer::default() });
                 }
@@ -2157,12 +2176,12 @@ impl Chat {
             && self.settings.value::<bool>("models.tryTools").unwrap_or(true)
             && self.settings.value::<bool>("tools.use").unwrap_or(true)
             && self.engine.tried(&session.model).is_none();
-        // A change to the window this turn made is shown now, whole (DECISIONS I21): not each of its edits as it was
-        // made. Before the answer is said to be done, so the window hears of the change first.
+        // A change to the window that the person was not asked about, as the answer was stopped or failed before that,
+        // is not used (I23).
         if let Some(adapt) = self.adapt()
-            && let Err(e) = adapt.finished(&session.id)
+            && let Err(e) = adapt.set_aside(&session.id, "The answer ended before you were asked about this change, so it is not used.")
         {
-            tracing::warn!("A change to the window could not be shown: {e}");
+            tracing::warn!("A change to the window could not be set aside: {e}");
         }
         // The session is free from here on, and a window that is told so finds it free.
         drop(place);

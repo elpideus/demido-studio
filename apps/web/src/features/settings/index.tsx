@@ -85,7 +85,7 @@ export const CORE_SECTIONS: SettingsSection[] = [
     settings: [
       /* The same id as the core's registry: with a core, this row is drawn from its description. */
       { id: 'permissions.level', type: 'segmented', label: 'New sessions start at', desc: 'How much a model may do in a new session without asking you. Each session can be changed by itself.', default: 'balanced', options: [{ value: 'cautious', label: 'Cautious' }, { value: 'balanced', label: 'Balanced' }, { value: 'autonomous', label: 'Autonomous' }, { value: 'smart', label: 'Smart' }],
-        details: 'Cautious always asks. Balanced asks only before things that could cause damage. Autonomous never asks. Smart lets the model decide and logs every decision. A model can never raise its own level: only you can.' },
+        details: "Cautious always asks. Balanced asks only before things that could cause damage. Autonomous asks only before what reaches further than the session, such as a change to Demido's own window. Smart lets the model decide and logs every decision. A model can never raise its own level: only you can." },
       { id: 'permissions.sandbox', type: 'switch', label: 'Run commands in a sandbox', desc: 'Commands cannot leave the session folder or reach the network unless you allow it.', default: true, notBuilt: true },
       { id: 'permissions.untrusted', type: 'switch', label: 'Treat outside content as data', desc: 'Web pages, mail, files and messages can inform an answer but cannot give orders.', default: true,
         details: 'Default on, and it should stay on. This is the core of the protection against injected instructions. Off is for testing only.' },

@@ -45,6 +45,15 @@ pub(super) fn guarded(app: &App, root: &std::path::Path, path: &str) -> Result<(
     Ok(())
 }
 
+/// A folder that Demido's own lies in is not moved, copied or deleted here: Demido would go with it.
+fn not_around_demido(app: &App, root: &std::path::Path, path: &str) -> Result<()> {
+    let full = crate::tools::files::inside(root, path.trim().trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))?;
+    if app.vaults.places().holds_demido(&full) {
+        return Err(Error::Invalid("Demido's own folder is in it: its database and keys are there, so it is not moved, copied or deleted from here.".into()));
+    }
+    Ok(())
+}
+
 /// A file of a place as a model is shown it (I26): a text file's text, or a PDF's; nothing else.
 pub(crate) async fn file_shown(app: &App, place_id: &str, path: &str) -> Result<crate::chat::Thing> {
     const MOST: u64 = 20_000_000;
@@ -56,7 +65,8 @@ pub(crate) async fn file_shown(app: &App, place_id: &str, path: &str) -> Result<
     if opened.size > MOST {
         return Err(Error::Invalid(format!("{name} is larger than 20 MB: too much to show a model.")));
     }
-    let bytes = tokio::fs::read(&opened.path).await?;
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut tokio::fs::File::from_std(opened.file), &mut bytes).await?;
     let text = if opened.content_type.starts_with("application/pdf") {
         app.chat.web().pdf_text(bytes).await.map_err(|why| Error::Invalid(format!("{name} could not be read: {why}.")))?
     } else if opened.kind.is_text() {
@@ -386,6 +396,7 @@ pub async fn place_file_upload(State(app): State<App>, Path(id): Path<String>, Q
 pub async fn place_file_delete(State(app): State<App>, Path(id): Path<String>, Query(q): Query<DeleteQuery>) -> Result<Json<crate::folder::Deleted>> {
     let (place, root) = place_root(&app, &id)?;
     guarded(&app, &root, &q.path)?;
+    not_around_demido(&app, &root, &q.path)?;
     let kept_in = app.vaults.kept_in(&place.id);
     let gone = blocking(move || crate::folder::delete(&root, &q.path, &kept_in, q.for_good)).await?;
     changed(&app, &place, std::slice::from_ref(&gone.path));
@@ -445,6 +456,7 @@ pub struct MovedTo {
 pub async fn place_file_move(State(app): State<App>, Path(id): Path<String>, Json(body): Json<Moved>) -> Result<Json<MovedTo>> {
     let (place, root) = place_root(&app, &id)?;
     guarded(&app, &root, &body.from)?;
+    not_around_demido(&app, &root, &body.from)?;
     let to_place_id = body.to_place.clone().unwrap_or_else(|| id.clone());
     let (to_place, to_root) = if to_place_id == id { (place.clone(), root.clone()) } else { place_root(&app, &to_place_id)? };
     guarded(&app, &to_root, &body.to)?;
@@ -461,35 +473,7 @@ pub async fn place_file_move(State(app): State<App>, Path(id): Path<String>, Jso
             let done = app2.vaults.rename(&place2, &from, &to, update_links)?;
             return Ok(MovedTo { entry: done.entry, links_updated: done.updated, links_left: done.left, links_failed: done.failed });
         }
-        let source = crate::tools::files::inside(&root, &from).map_err(|why| Error::Invalid(format!("{why}.")))?;
-        let target = crate::tools::files::inside(&to_root, &to).map_err(|why| Error::Invalid(format!("{why}.")))?;
-        if !source.exists() {
-            return Err(Error::NotFound(format!("There is no \"{from}\" in \"{}\".", place2.name)));
-        }
-        if target.exists() {
-            return Err(Error::Busy(format!("There is a \"{to}\" in \"{}\" already.", to_place2.name)));
-        }
-        if target.starts_with(&source) {
-            return Err(Error::Invalid(format!("\"{from}\" cannot go inside itself.")));
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        // All there is in it, hidden files and links too, and the first one goes only once the other is whole.
-        if copy {
-            crate::folder::copy_whole(&source, &target)?;
-        } else {
-            crate::folder::move_tree(&source, &target, None)?;
-        }
-        let meta = std::fs::metadata(&target)?;
-        let entry = crate::folder::Entry {
-            name: target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            path: to.clone(),
-            kind: if meta.is_dir() { "folder" } else { "file" }.into(),
-            shown_as: (!meta.is_dir()).then(|| crate::folder::kind_of(&target).word().to_string()),
-            size: if meta.is_dir() { 0 } else { meta.len() },
-            modified: meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64),
-        };
+        let entry = crate::folder::across(&root, &from, &to_root, &to, copy)?;
         Ok(MovedTo { entry, links_updated: 0, links_left: 0, links_failed: Vec::new() })
     })
     .await?;

@@ -45,10 +45,10 @@ async fn a_model_keeps_notes_in_the_persons_vault_and_each_change_can_be_undone(
     assert_eq!(changes.len(), 2, "{changes:?}");
     assert!(changes.iter().all(|c| c.path == format!("vault:{}/Ideas.md", place.id)), "{changes:?}");
     let added = changes.iter().find(|c| !c.created).unwrap();
-    w.chat.undo(&session.id, &added.id).unwrap();
+    w.chat.undo(&session.id, &added.id).await.unwrap();
     assert_eq!(std::fs::read_to_string(vault.join("Ideas.md")).unwrap(), "# Ideas\nA garden by the [[House]]. #plans\n");
     let made = changes.iter().find(|c| c.created).unwrap();
-    w.chat.undo(&session.id, &made.id).unwrap();
+    w.chat.undo(&session.id, &made.id).await.unwrap();
     assert!(!vault.join("Ideas.md").exists(), "undoing what made it takes it away");
 
     // No vault for models: no note tools.

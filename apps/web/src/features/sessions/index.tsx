@@ -15,7 +15,7 @@ import type { FileEntry } from './files'
 export const PERMISSION: Record<PermissionLevel, { label: string; text: string }> = {
   cautious: { label: 'Cautious', text: 'Always asks before acting. Very safe, and it interrupts often.' },
   balanced: { label: 'Balanced', text: 'Asks only before things that could cause damage.' },
-  autonomous: { label: 'Autonomous', text: 'Never asks. Use it only for work you can undo.' },
+  autonomous: { label: 'Autonomous', text: 'Asks only before a change to Demido itself, or to a file that other programs obey.' },
   smart: { label: 'Smart', text: 'The model decides when to ask. Every decision is logged.' },
 }
 /* One shield per level, so the level reads from the icon alone: whole, half, deciding, off. */

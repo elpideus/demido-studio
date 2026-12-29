@@ -180,13 +180,14 @@ pub struct Described {
     pub at: i64,
 }
 
-/// Something the person showed a session's model with a question (I26): a file, a page, a chart.
+/// Something the person showed a session's model with a question (I26): a file, a page, a chart, a mail, a chat.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Shown {
     pub n: u32,
-    /// `file`, `page` or `chart`.
+    /// `file`, `page`, `chart`, `mail` or `chat`.
     pub kind: String,
     pub title: String,
+    /// Where it is. Of a mail and a chat, which are read from there each time, as their parts name it.
     pub address: Option<String>,
     /// How long its text is.
     pub characters: i64,

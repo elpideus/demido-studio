@@ -10,13 +10,14 @@
    downloads, the right-click menu, copying out, typing with an input method, a finger, zoom, finding in the page,
    a tab's history; and turns, so that the person and the model never act on a page at once. */
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, ClipboardPaste, Copy, Download, ExternalLink, FileUp, Globe, Hand, Image as ImageIcon, Link, Maximize2, MessageSquarePlus, MessagesSquare, Minimize2, MousePointer2, Pencil, Plus, RotateCw, Search, Square, SquareDashedMousePointer, TextSelect, Trash2, Type, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, ClipboardPaste, Copy, Download, ExternalLink, FileUp, Globe, Hand, Image as ImageIcon, Link, Maximize2, MessageSquarePlus, MessagesSquare, Minimize2, MousePointer2, Pencil, Plus, RotateCw, Search, ShieldQuestion, Square, SquareDashedMousePointer, TextSelect, Trash2, Type, X } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { toast } from '@/data/store'
 import { downloadUrl, forgetDownload, isPerson, keepUpload, liveOf, nameOf, readDownloads, readProfiles, sessionProfile, useBrowser, useProfileIn, type Download as Downloaded } from '@/data/browser'
 import { Button, ContextMenu, Glyph, Icon, MenuAt, Tip, cx, useOwnDocument, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { insert } from './draft'
+import { openOutside } from '@/data/outside'
 
 interface Meta { deviceWidth: number; deviceHeight: number; offsetTop: number; pageScaleFactor: number; scrollOffsetX: number; scrollOffsetY: number }
 interface TabFacts { id: string; address: string; title: string }
@@ -109,6 +110,8 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
   // The rest of a browser's hands (Z23).
   const [turn, setTurn] = useState<Turn>({ held: false, acting: null, waiting: false })
   const [asksFiles, setAsksFiles] = useState<string | null>(null)
+  // The sites the page of a session's server wants to load from, which only the person lets it (T34).
+  const [wants, setWants] = useState<string[]>([])
   const [downloads, setDownloads] = useState<Downloaded[]>([])
   const [zoom, setZoom] = useState(1)
   const [finding, setFinding] = useState<{ text: string; count: number; at: number } | null>(null)
@@ -301,6 +304,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
       toast(`Not given to the page. ${(e as Error).message}`, undefined, 'task-failed')
     }
   }
+  const mayLoad = (yes: boolean) => { send({ type: 'mayLoad', hosts: wants, yes }); setWants([]) }
   const noFiles = () => { send({ type: 'noFiles' }); setAsksFiles(null) }
   const keyCombo = (key: string, code: string, keyCode: number) => {
     send({ type: 'key', event: 'rawKeyDown', key, code, keyCode, modifiers: 2 })
@@ -370,6 +374,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
   heard.current = (said) => {
     if (said.type === 'turn') setTurn(said.turn as Turn)
     else if (said.type === 'files') setAsksFiles(String(said.mode ?? 'selectSingle'))
+    else if (said.type === 'wants') setWants(said.hosts as string[])
     else if (said.type === 'copied') { if (said.text) void copyText(String(said.text)) }
     else if (said.type === 'zoomed') setZoom(Number(said.zoom) || 1)
     else if (said.type === 'found') setFinding((f) => (f ? { ...f, count: Number(said.count), at: Number(said.at) } : f))
@@ -441,7 +446,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
               { kind: 'sep' },
               ...(!blank(t.address) ? [
                 { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(t.address) },
-                { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => window.open(t.address, '_blank', 'noopener,noreferrer') },
+                { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => openOutside(t.address) },
                 { kind: 'sep' as const },
               ] : []),
               { label: 'Close the others', disabled: tabs.length < 2, onSelect: () => tabs.filter((o) => o.id !== t.id).forEach((o) => send({ type: 'closeTab', id: o.id })) },
@@ -548,6 +553,14 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
             <Icon icon={FileUp} size="sm" /><span>The page asks for {asksFiles === 'selectMultiple' ? 'files' : 'a file'}. Only you choose {asksFiles === 'selectMultiple' ? 'them' : 'it'}.</span>
             <Button size="sm" variant="primary" onClick={() => filePick.current?.click()}>Choose…</Button>
             <Button size="sm" variant="ghost" onClick={noFiles}>Not now</Button>
+          </div>
+        )}
+        {wants.length > 0 && state === 'open' && !asksFiles && (
+          <div className="lb__turn lb__turn--asks" role="status" onMouseDown={(e) => e.stopPropagation()}>
+            <Icon icon={ShieldQuestion} size="sm" />
+            <span>This server’s page wants to load from {wants.join(', ')}. What is in the session’s folder could be sent there.</span>
+            <Button size="sm" onClick={() => mayLoad(true)}>Let it</Button>
+            <Button size="sm" variant="primary" onClick={() => mayLoad(false)}>Do not</Button>
           </div>
         )}
         {finding && (

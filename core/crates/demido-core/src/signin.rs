@@ -151,7 +151,7 @@ fn fingerprint(token: &str) -> String {
 }
 
 /// The name of an address, without its port: `demido.example.com:7443` is `demido.example.com`.
-fn name_of(host: &str) -> &str {
+pub(crate) fn name_of(host: &str) -> &str {
     if host.starts_with('[') {
         return host.split(']').next().map_or(host, |h| &h[1..]);
     }

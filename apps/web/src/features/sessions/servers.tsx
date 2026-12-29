@@ -8,6 +8,7 @@ import { coreSend, onCoreEvent } from '@/data/core'
 import { refresh, useRead } from '@/data/read'
 import { toast } from '@/data/store'
 import { Button, Dialog, Icon, Tip } from '@/ui'
+import { inDemidosBrowser } from '@/features/browser/outside'
 
 export interface ServerPort { inside: number; address: string }
 export interface ServerShown { n: number; session: string; command: string; started: number; ports: ServerPort[]; ended: string | null; last_used: number }
@@ -46,13 +47,8 @@ export function ServersBar({ id }: { id: string }) {
   const navigate = useNavigate()
   const running = useServers(id).filter((s) => !s.ended)
   const [log, setLog] = useState<ServerShown | null>(null)
+  const inDemido = (address: string) => inDemidosBrowser(address, navigate, id)
   if (running.length === 0) return null
-  const inDemido = async (address: string) => {
-    try {
-      await coreSend('POST', `/browser/places/${encodeURIComponent(id)}/tabs`, { address })
-      navigate(`/browser?place=${encodeURIComponent(id)}`)
-    } catch (e) { toast(`Not opened. ${(e as Error).message}`, undefined, 'task-failed') }
-  }
   const stop = (s: ServerShown) => void coreSend<boolean>('DELETE', `${base(id)}/${s.n}`).then(() => toast(`Server ${s.n} is stopped.`), (e) => toast(`Not stopped. ${(e as Error).message}`, undefined, 'task-failed'))
   return (
     <>

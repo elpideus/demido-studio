@@ -2,13 +2,19 @@
 //!
 //! A session has a folder. Every path a model names is taken as a path inside it; one that leads out, by
 //! `..`, by an absolute path or through a link, is refused before anything is opened. That check is in
-//! code, here, and does not depend on what the model was told.
+//! code, here, and does not depend on what the model was told. What passed it is then opened from the folder
+//! itself, held open (`crate::beneath`), so that a program running there cannot put a link in its way.
+//!
+//! Some files in a folder are not only the session's: git, a shell, an editor or another assistant runs or obeys what
+//! they say, outside the sandbox and without asking ([`obeyed`]). A change to one is the person's to allow, each time.
 //!
 //! What a tool gives back is bounded, and says so when it has left something out: a model's room is small,
 //! and a file that fills it helps nobody.
 
-use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+
+use crate::beneath::Beneath;
 
 /// A file is given this many lines at a time, and no more than this many bytes.
 const MOST_LINES: usize = 300;
@@ -36,66 +42,225 @@ pub struct Changed {
 /// What a refusal for leaving the folder says. A use that ends this way is not followed by another try.
 pub const OUTSIDE: &str = "is outside this session's folder";
 
-/// A path a model named, as a real path inside the folder. `Err` when it leads outside, in words.
-pub fn inside(folder: &Path, named: &str) -> Result<PathBuf, String> {
-    let named = named.trim().trim_matches(['"', '\'', '`']);
+/// A path a model or the person named, found: the folder, held open, and where in it the path really is.
+pub(crate) struct Placed {
+    pub folder: Beneath,
+    /// From the folder, every link on the way followed: what is opened is this, and no link in it.
+    pub at: PathBuf,
+}
+
+impl Placed {
+    /// The whole path. For messages and for what only takes a path: what is read or written goes by the folder.
+    pub fn path(&self) -> PathBuf {
+        self.folder.path().join(&self.at)
+    }
+
+    /// The path as it is shown: from the folder, with forward slashes.
+    pub fn shown(&self) -> String {
+        let text = self.at.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+        if text.is_empty() { ".".into() } else { text }
+    }
+}
+
+/// A path as it was named, from the folder: plain names only, `..` worked out. `Err` when it leads outside, in words.
+fn from_the_folder(folder: &Path, named: &str) -> Result<PathBuf, String> {
     let outside = || format!("\"{named}\" {OUTSIDE}. Only files inside the folder can be used");
-    let folder = folder.canonicalize().map_err(|e| format!("the session's folder cannot be opened: {e}"))?;
     let given = Path::new(named);
     // An absolute path is fine when it is inside the folder: models repeat paths as they were shown them.
-    let relative = if given.is_absolute() { given.strip_prefix(&folder).map_err(|_| outside())?.to_path_buf() } else { given.to_path_buf() };
-    let mut path = folder.clone();
+    let relative = if given.is_absolute() { given.strip_prefix(folder).map_err(|_| outside())? } else { given };
+    let mut at = PathBuf::new();
     for part in relative.components() {
         match part {
-            Component::Normal(name) => path.push(name),
+            Component::Normal(name) => at.push(name),
             Component::CurDir => {}
             Component::ParentDir => {
-                if path == folder {
+                if !at.pop() {
                     return Err(outside());
                 }
-                path.pop();
             }
             Component::RootDir | Component::Prefix(_) => return Err(outside()),
         }
     }
-    // A link inside the folder may lead out of it. Every link on the way is followed, and must lead to
-    // something there, inside: a link to a file that is not there yet, outside the folder, would be written
-    // through, and the file made out there. A program run in the folder can make such a link.
-    let mut walked = folder.clone();
-    for part in path.strip_prefix(&folder).unwrap_or(Path::new("")).components() {
-        walked.push(part);
-        match fs::symlink_metadata(&walked) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                let real = walked.canonicalize().map_err(|_| format!("\"{named}\" goes through a link that leads to nothing, and is not followed"))?;
-                if !real.starts_with(&folder) {
-                    return Err(outside());
+    Ok(at)
+}
+
+/// A name as it was given, without what models put round one.
+fn bare(named: &str) -> &str {
+    named.trim().trim_matches(['"', '\'', '`'])
+}
+
+/// Finds a path in a folder. `Err` when it leads outside it, or into Demido's own folder, in words.
+///
+/// A link inside the folder may lead out of it. Every link on the way is followed, and must lead to something there,
+/// inside: a link to a file that is not there yet, outside the folder, would be written through, and the file made out
+/// there. A program run in the folder can make such a link.
+pub(crate) fn placed(folder: &Path, named: &str) -> Result<Placed, String> {
+    placed_by(folder, named, true)
+}
+
+/// The same for the thing at the path itself: a link at its end is that link, not what it leads to. For moving and
+/// removing.
+pub(crate) fn placed_itself(folder: &Path, named: &str) -> Result<Placed, String> {
+    placed_by(folder, named, false)
+}
+
+fn placed_by(folder: &Path, named: &str, follow_the_last: bool) -> Result<Placed, String> {
+    let named = bare(named);
+    let folder = Beneath::of(folder).map_err(|e| format!("the session's folder cannot be opened: {e}"))?;
+    let root = folder.path().to_path_buf();
+    let given = from_the_folder(&root, named)?;
+    let mut real = root.clone();
+    let mut parts = given.components().peekable();
+    while let Some(part) = parts.next() {
+        real.push(part);
+        match std::fs::symlink_metadata(&real) {
+            Ok(meta) if meta.file_type().is_symlink() && (follow_the_last || parts.peek().is_some()) => {
+                let leads_to = real.canonicalize().map_err(|_| format!("\"{named}\" goes through a link that leads to nothing, and is not followed"))?;
+                if !leads_to.starts_with(&root) {
+                    return Err(format!("\"{named}\" {OUTSIDE}. Only files inside the folder can be used"));
                 }
+                real = leads_to;
             }
             Ok(_) => {}
             // From here on, nothing of the path is there yet.
-            Err(_) => break,
+            Err(e) if e.kind() == ErrorKind::NotFound => real.extend(parts.by_ref()),
+            Err(e) => return Err(format!("\"{named}\" cannot be opened: {e}")),
         }
     }
-    // What exists of the path is followed, and must still be inside.
-    let mut exists = path.clone();
-    while !exists.exists() {
-        if !exists.pop() {
-            break;
-        }
+    // A folder that holds Demido's own never leads into it: its database and the person's keys are there.
+    if crate::places::is_demidos_own(&real) {
+        return Err(format!("\"{named}\" is in Demido's own folder, which is not opened from here"));
     }
-    let real = exists.canonicalize().map_err(|e| format!("\"{named}\" cannot be opened: {e}"))?;
-    if !real.starts_with(&folder) {
-        return Err(outside());
-    }
-    Ok(path)
+    let at = real.strip_prefix(&root).unwrap_or(Path::new("")).to_path_buf();
+    Ok(Placed { folder, at })
 }
 
-/// A path as the model is shown it: from the folder, with forward slashes.
-fn shown(folder: &Path, path: &Path) -> String {
-    let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
-    let within = path.strip_prefix(&folder).unwrap_or(path);
-    let text = within.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-    if text.is_empty() { ".".into() } else { text }
+/// A path a model or the person named, as a real path inside the folder. `Err` when it leads outside, in words. For
+/// what needs a path; what only reads or writes the file does it through [`placed`].
+pub fn inside(folder: &Path, named: &str) -> Result<PathBuf, String> {
+    placed(folder, named).map(|p| p.path())
+}
+
+/// A path a model named, in a folder a model may work in: not the person's whole home folder, where their keys are and
+/// what starts when they sign in. A session is not given that folder any more; one from before may have it.
+fn for_a_model(folder: &Path, named: &str) -> Result<Placed, String> {
+    crate::places::fit_for_a_model(folder)?;
+    placed(folder, named)
+}
+
+/// Files whose name starts with a dot that no program runs anything for: they say what to leave out, or are examples.
+const HARMLESS: [&str; 20] = [
+    ".gitignore",
+    ".gitkeep",
+    ".keep",
+    ".ignore",
+    ".rgignore",
+    ".editorconfig",
+    ".dockerignore",
+    ".npmignore",
+    ".prettierignore",
+    ".eslintignore",
+    ".stylelintignore",
+    ".markdownlintignore",
+    ".markdownlint.json",
+    ".markdownlint.yaml",
+    ".markdownlint.yml",
+    ".nojekyll",
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    ".well-known",
+];
+
+/// Files without a dot that other programs obey as soon as they work in the folder: what assistants are told, what a
+/// tool runs by itself, and what makes a folder a git repository.
+const OBEYED: [&str; 24] = [
+    "claude.md",
+    "claude.local.md",
+    "agents.md",
+    "agents.override.md",
+    "agent.md",
+    "gemini.md",
+    "copilot-instructions.md",
+    "opencode.json",
+    "opencode.jsonc",
+    "crush.json",
+    "mise.toml",
+    "mise.local.toml",
+    "lefthook.yml",
+    "lefthook.yaml",
+    "lefthook.toml",
+    "lefthook-local.yml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "bunfig.toml",
+    "pnpmfile.cjs",
+    "pnpmfile.mjs",
+    "head",
+    "desktop.ini",
+    "autorun.inf",
+];
+
+/// Endings of files that an editor or a file manager acts on when it only shows the folder.
+const OBEYED_ENDINGS: [&str; 7] = ["code-workspace", "lnk", "url", "scf", "library-ms", "searchconnector-ms", "pth"];
+
+/// A name as file systems that are easy on names take it: `.GIT`, `.git.` and `.git::$DATA` are `.git` too, and so is
+/// one with a letter in it that is not shown.
+pub(crate) fn plain(name: &str) -> String {
+    let name: String = name.split(':').next().unwrap_or_default().chars().filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')).collect();
+    name.trim_end_matches(['.', ' ']).to_lowercase()
+}
+
+/// Whether one name on a path is one that other programs run or obey. Any name that starts with a dot is taken to be,
+/// but for a short list: `.git`, `.envrc`, `.vscode`, `.claude`, `.npmrc`, `.cargo`, `.bashrc` and all the others are
+/// programs' own, and new ones come every year.
+pub(crate) fn a_programs_own(name: &str) -> bool {
+    let name = plain(name);
+    // The short name Windows gives a longer one: `GIT~1` is `.git`.
+    let short = name.split_once('~').is_some_and(|(start, n)| start.len() <= 6 && n.split('.').next().is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())));
+    let dotted = name.starts_with('.') && name.len() > 1 && !HARMLESS.contains(&name.as_str());
+    dotted || short || OBEYED.contains(&name.as_str()) || name.rsplit_once('.').is_some_and(|(_, ending)| OBEYED_ENDINGS.contains(&ending))
+}
+
+/// Whether a file a model would change is one that other programs run or obey, outside Demido's sandbox and without
+/// asking the person: git's own files and hooks, a shell's, an editor's tasks, another assistant's instructions
+/// (DECISIONS T14). By the name it was given and by where it really is, and by where the folder is.
+pub fn obeyed(folder: &Path, named: &str) -> bool {
+    // A path that is refused changes nothing.
+    let Ok(found) = placed(folder, named) else { return false };
+    let given = from_the_folder(found.folder.path(), bare(named)).unwrap_or_default();
+    let own = |path: &Path| path.components().any(|c| a_programs_own(&c.as_os_str().to_string_lossy()));
+    if own(&given) || own(&found.at) || crate::places::obeyed_by_place(found.folder.path(), &found.path()) {
+        return true;
+    }
+    // A folder with git's own files in it is a repository to git without being called `.git`, and its `config` and
+    // `hooks` are obeyed as that one's are.
+    found.at.ancestors().skip(1).any(|dir| {
+        let there = |name: &str| found.folder.look(&dir.join(name)).is_ok();
+        there("HEAD") && (there("objects") || there("refs"))
+    })
+}
+
+/// The same for a path a program of the person's own names, which works outside the sandbox and may reach out of the
+/// folder, or have none of the session's.
+pub(crate) fn obeyed_anywhere(folder: Option<&Path>, named: &str) -> bool {
+    if let Some(folder) = folder
+        && placed(folder, named).is_ok()
+    {
+        return obeyed(folder, named);
+    }
+    let path = Path::new(bare(named));
+    // From the home or from the disk's top, a name says it; the folders above the home are nobody's choice.
+    let from_home = directories::BaseDirs::new().and_then(|d| path.strip_prefix(d.home_dir()).ok().map(Path::to_path_buf)).unwrap_or_else(|| path.to_path_buf());
+    let own = from_home.components().any(|c| a_programs_own(&c.as_os_str().to_string_lossy()));
+    own || crate::places::obeyed_by_place(path.parent().unwrap_or(path), path)
+}
+
+/// A name for a file that came from someone else (a mail, a chat), under which no program obeys it: with `.txt` after
+/// it where one would.
+pub fn not_obeyed(name: &str) -> String {
+    let name = name.trim_start_matches('.');
+    if a_programs_own(name) { format!("{name}.txt") } else { name.to_string() }
 }
 
 /// A size as people say it: bytes, kB, MB or GB.
@@ -109,41 +274,61 @@ pub(crate) fn sized(bytes: u64) -> String {
 }
 
 /// Text, or `Err` for a file that is not text. A file is text when it is valid UTF-8 without a zero byte.
-fn text_of(path: &Path, named: &str) -> Result<String, String> {
-    let meta = fs::metadata(path).map_err(|_| format!("there is no file \"{named}\""))?;
+fn text_of(file: &Placed, named: &str) -> Result<String, String> {
+    let meta = file.folder.look(&file.at).map_err(|_| format!("there is no file \"{named}\""))?;
     if meta.is_dir() {
         return Err(format!("\"{named}\" is a folder, not a file. list_files shows what is in it"));
     }
-    let bytes = fs::read(path).map_err(|e| format!("\"{named}\" cannot be read: {e}"))?;
+    let bytes = file.folder.read(&file.at).map_err(|e| format!("\"{named}\" cannot be read: {e}"))?;
     if bytes.contains(&0) {
         return Err(format!("\"{named}\" is not a text file ({})", sized(meta.len())));
     }
     String::from_utf8(bytes).map_err(|_| format!("\"{named}\" is not a text file ({})", sized(meta.len())))
 }
 
+/// What a file holds before it is changed; `None` when it is not there. One that is there and cannot be read is not an
+/// empty one: it is not written over.
+fn held_before(file: &Placed, named: &str) -> Result<Option<Vec<u8>>, String> {
+    match file.folder.look(&file.at) {
+        Ok(meta) if meta.is_dir() => return Err(format!("\"{named}\" is a folder. Give the file a name inside it")),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        _ => {}
+    }
+    file.folder.read(&file.at).map(Some).map_err(|e| format!("\"{named}\" is there but cannot be read, so it is left as it is: {e}"))
+}
+
+/// Writes a file whole, the folders on the way made.
+fn written(file: &Placed, named: &str, bytes: &[u8]) -> Result<(), String> {
+    file.folder.write(&file.at, bytes).map_err(|e| format!("\"{named}\" cannot be written: {e}"))
+}
+
 /// Every file under the folder, as (path from the folder, size), near ones before deep ones. Folders that
 /// programs fill are named and not gone into. Stops at `most`; the second value is how many more there are.
 fn files_under(folder: &Path, most: usize) -> (Vec<(String, u64)>, usize, Vec<String>) {
-    let root = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
     let (mut found, mut more, mut skipped) = (Vec::new(), 0usize, Vec::new());
-    let mut waiting = std::collections::VecDeque::from([(root.clone(), 0usize)]);
+    let Some(root) = crate::places::fit_for_a_model(folder).ok().and_then(|_| Beneath::of(folder).ok()) else { return (found, more, skipped) };
+    let shown = |path: &Path| path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+    let mut waiting = std::collections::VecDeque::from([(PathBuf::new(), 0usize)]);
     while let Some((dir, depth)) = waiting.pop_front() {
-        let mut entries: Vec<_> = fs::read_dir(&dir).into_iter().flatten().filter_map(|e| e.ok()).collect();
+        if crate::places::is_demidos_own(&root.path().join(&dir)) {
+            continue;
+        }
+        let mut entries = root.dir(&dir).and_then(|d| d.entries()).unwrap_or_default();
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
-            let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+            let (path, name) = (dir.join(entry.file_name()), entry.file_name().to_string_lossy().into_owned());
             // A link is not followed: it may lead out of the folder, or round in a circle.
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
                 if NOT_SEARCHED.contains(&name.as_str()) {
-                    skipped.push(format!("{}/", shown(&root, &path)));
+                    skipped.push(format!("{}/", shown(&path)));
                 } else if depth < DEEPEST {
                     waiting.push_back((path, depth + 1));
                 }
             } else if kind.is_file() {
                 if found.len() < most {
                     // A name is text from outside too: nothing in it may break out of its line.
-                    let name: String = shown(&root, &path).chars().filter(|c| !c.is_control()).collect();
+                    let name: String = shown(&path).chars().filter(|c| !c.is_control()).collect();
                     found.push((name, entry.metadata().map_or(0, |m| m.len())));
                 } else {
                     more += 1;
@@ -175,8 +360,8 @@ pub fn glance(folder: &Path) -> String {
 pub fn notes(folder: &Path) -> Option<String> {
     const MOST_CHARS: usize = 6_000;
     for name in ["AGENTS.md", "CLAUDE.md"] {
-        let Ok(path) = inside(folder, name) else { continue };
-        let Ok(text) = text_of(&path, name) else { continue };
+        let Ok(file) = for_a_model(folder, name) else { continue };
+        let Ok(text) = text_of(&file, name) else { continue };
         let text = text.trim();
         if text.is_empty() {
             continue;
@@ -199,6 +384,7 @@ pub fn list(folder: &Path) -> Result<String, String> {
     if !folder.is_dir() {
         return Err("the session's folder is not there any more".into());
     }
+    crate::places::fit_for_a_model(folder)?;
     let (files, more, skipped) = files_under(folder, MOST_ENTRIES);
     if files.is_empty() && skipped.is_empty() {
         return Ok("The folder is empty.".into());
@@ -213,7 +399,7 @@ pub fn list(folder: &Path) -> Result<String, String> {
 
 /// The text of a file, from a line on. Long files come a piece at a time, and say where the next piece starts.
 pub fn read(folder: &Path, named: &str, from_line: Option<i64>) -> Result<String, String> {
-    let text = text_of(&inside(folder, named)?, named)?;
+    let text = text_of(&for_a_model(folder, named)?, named)?;
     if text.is_empty() {
         return Ok(format!("The file {named} is empty."));
     }
@@ -253,14 +439,15 @@ pub fn read(folder: &Path, named: &str, from_line: Option<i64>) -> Result<String
 /// The lines that contain a text, in every text file in the folder. Capital letters do not matter.
 pub fn search(folder: &Path, wanted: &str) -> Result<String, String> {
     let needle = wanted.to_lowercase();
-    let root = folder.canonicalize().map_err(|_| "the session's folder is not there any more".to_string())?;
+    let root = Beneath::of(folder).map_err(|_| "the session's folder is not there any more".to_string())?;
+    crate::places::fit_for_a_model(folder)?;
     let (files, _, _) = files_under(folder, 5_000);
     let (mut found, mut more, mut looked_at) = (Vec::new(), 0usize, 0usize);
     for (name, size) in files {
         if size > LARGEST_SEARCHED {
             continue;
         }
-        let Ok(bytes) = fs::read(root.join(&name)) else { continue };
+        let Ok(bytes) = root.read(Path::new(&name)) else { continue };
         let Ok(text) = String::from_utf8(bytes) else { continue };
         looked_at += 1;
         for (n, line) in text.lines().enumerate() {
@@ -298,22 +485,12 @@ pub fn write(folder: &Path, named: &str, content: &str, seen: &[String]) -> Resu
     if content.len() > LARGEST_WRITTEN {
         return Err(format!("that is {} of text. A file written here can be {} at most", sized(content.len() as u64), sized(LARGEST_WRITTEN as u64)));
     }
-    let path = inside(folder, named)?;
-    if path.is_dir() {
-        return Err(format!("\"{named}\" is a folder. Give the file a name inside it"));
-    }
-    // Only a file that is not there counts as none: one that cannot be read is not written over.
-    let before = match fs::read(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("\"{named}\" is there but cannot be read, so it is left as it is: {e}")),
-        read => read.ok(),
-    };
+    let file = for_a_model(folder, named)?;
+    let before = held_before(&file, named)?;
     if before.as_ref().is_some_and(|old| !old.is_empty()) && !seen.iter().any(|read| same_file(folder, read, named)) {
         return Err(format!(
             "{named} already has text in it, and write_file would replace all of it. To add to its end, use add_to_file. To change part of it, use edit_file. To replace all of it, read it first"
         ));
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("the folder for \"{named}\" cannot be made: {e}"))?;
     }
     // A file rewritten whole keeps its byte-order mark and its Windows line breaks: the model was shown it without
     // either, and writes it back the same way.
@@ -321,8 +498,8 @@ pub fn write(folder: &Path, named: &str, content: &str, seen: &[String]) -> Resu
         Some(old) => kept_as(old, content),
         None => content.to_string(),
     };
-    crate::files::write(&path, &content).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
-    let name = shown(folder, &path);
+    written(&file, named, content.as_bytes())?;
+    let name = file.shown();
     let said = match &before {
         Some(old) => format!("Replaced all of {name}. It was {}, and is now {}.", sized(old.len() as u64), sized(content.len() as u64)),
         None => format!("Created {name} ({}).", sized(content.len() as u64)),
@@ -332,35 +509,29 @@ pub fn write(folder: &Path, named: &str, content: &str, seen: &[String]) -> Resu
 
 /// Keeps bytes as a new file, never over one that is there: "name (2).ext" then. Folders on the way are made.
 pub fn keep(folder: &Path, named: &str, bytes: &[u8]) -> Result<(String, Changed), String> {
-    let mut path = inside(folder, named)?;
+    let mut file = for_a_model(folder, named)?;
     let (stem, ext) = {
         let p = Path::new(named);
         (p.file_stem().and_then(|s| s.to_str()).unwrap_or("file").to_string(), p.extension().and_then(|e| e.to_str()).map(|e| format!(".{e}")).unwrap_or_default())
     };
     let parent = Path::new(named).parent().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty());
     let mut n = 2;
-    while path.exists() {
+    while file.folder.look(&file.at).is_ok() {
         let again = format!("{stem} ({n}){ext}");
-        path = inside(folder, &parent.as_ref().map(|p| format!("{p}/{again}")).unwrap_or(again))?;
+        file = placed(folder, &parent.as_ref().map(|p| format!("{p}/{again}")).unwrap_or(again))?;
         n += 1;
     }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("the folder for \"{named}\" cannot be made: {e}"))?;
-    }
-    crate::files::write(&path, bytes).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
-    let name = shown(folder, &path);
+    written(&file, named, bytes)?;
+    let name = file.shown();
     Ok((format!("Saved {name} ({}).", sized(bytes.len() as u64)), Changed { path: name, before: None }))
 }
 
 /// Adds text at the end of a file, on a line of its own. A file that is not there is made.
 pub fn add(folder: &Path, named: &str, text: &str) -> Result<(String, Changed), String> {
-    let path = inside(folder, named)?;
-    if path.is_dir() {
-        return Err(format!("\"{named}\" is a folder. Give the file a name inside it"));
-    }
-    let before = match fs::read(&path) {
-        Ok(bytes) => Some(String::from_utf8(bytes).map_err(|_| format!("\"{named}\" is not a text file"))?),
-        Err(_) => None,
+    let file = for_a_model(folder, named)?;
+    let before = match held_before(&file, named)? {
+        Some(bytes) => Some(String::from_utf8(bytes).map_err(|_| format!("\"{named}\" is not a text file"))?),
+        None => None,
     };
     let mut after = before.clone().unwrap_or_default();
     // In the file's own line breaks: a file with Windows ones goes on with them.
@@ -376,11 +547,8 @@ pub fn add(folder: &Path, named: &str, text: &str) -> Result<(String, Changed), 
     if after.len() > LARGEST_WRITTEN {
         return Err(format!("the file would be {}. A file written here can be {} at most", sized(after.len() as u64), sized(LARGEST_WRITTEN as u64)));
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("the folder for \"{named}\" cannot be made: {e}"))?;
-    }
-    crate::files::write(&path, &after).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
-    let name = shown(folder, &path);
+    written(&file, named, after.as_bytes())?;
+    let name = file.shown();
     let lines = text.lines().count().max(1);
     let said = match &before {
         Some(_) => format!("Added {lines} {} at the end of {name}. Nothing that was there was changed.", if lines == 1 { "line" } else { "lines" }),
@@ -538,8 +706,8 @@ fn loosely(view: &str, find: &str) -> Result<(usize, usize), usize> {
 /// 42), and used only if it is then there once. The file keeps its byte-order mark and its line breaks, the new
 /// text's among them; everything outside the change stays byte for byte.
 pub fn edit(folder: &Path, named: &str, find: &str, replace: &str) -> Result<(String, Changed), String> {
-    let path = inside(folder, named)?;
-    let text = text_of(&path, named)?;
+    let place = for_a_model(folder, named)?;
+    let text = text_of(&place, named)?;
     if find.is_empty() {
         return Err("the text to find is empty. Give the exact text that is to change".into());
     }
@@ -567,8 +735,8 @@ pub fn edit(folder: &Path, named: &str, find: &str, replace: &str) -> Result<(St
     if after.len() > LARGEST_WRITTEN {
         return Err(format!("the file would be {}. A file written here can be {} at most", sized(after.len() as u64), sized(LARGEST_WRITTEN as u64)));
     }
-    crate::files::write(&path, &after).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
-    let name = shown(folder, &path);
+    written(&place, named, after.as_bytes())?;
+    let name = place.shown();
     let mut said = format!("Changed {name} in one place, at line {}.", file.line_of(from));
     if loosely_found {
         said.push_str(" The text was there once its spaces at line ends, quotes and dashes were set aside.");
@@ -578,12 +746,12 @@ pub fn edit(folder: &Path, named: &str, find: &str, replace: &str) -> Result<(St
 
 /// Puts a file back as it was before a change: its old contents, or gone if it did not exist.
 pub fn put_back(folder: &Path, changed: &Changed) -> Result<(), String> {
-    let path = inside(folder, &changed.path)?;
+    let file = placed(folder, &changed.path)?;
     match &changed.before {
-        Some(before) => crate::files::write(&path, before).map_err(|e| format!("\"{}\" cannot be written: {e}", changed.path)),
-        None => match fs::remove_file(&path) {
+        Some(before) => written(&file, &changed.path, before),
+        None => match file.folder.place(&file.at).and_then(|(dir, name)| dir.remove_file(name)) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(format!("\"{}\" cannot be removed: {e}", changed.path)),
         },
     }
@@ -592,6 +760,7 @@ pub fn put_back(folder: &Path, changed: &Changed) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("demido-files-{name}-{}", uuid::Uuid::new_v4()));
@@ -793,5 +962,117 @@ mod tests {
         assert!(!dir.join("notes/new/idea.md").exists());
         put_back(&dir, &made).unwrap();
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn files_that_other_programs_obey_are_told_by_name_place_and_folder() {
+        let dir = folder("obeyed");
+        fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+        for name in [
+            ".git/config",
+            ".git/hooks/pre-commit",
+            ".git",
+            "sub/.git",
+            ".gitattributes",
+            ".gitmodules",
+            ".gitconfig",
+            ".envrc",
+            ".vscode/tasks.json",
+            ".idea/workspace.xml",
+            ".claude/settings.json",
+            ".mcp.json",
+            ".husky/pre-commit",
+            ".npmrc",
+            ".cargo/config.toml",
+            ".bashrc",
+            ".github/workflows/x.yml",
+            ".something-new-next-year",
+            "CLAUDE.md",
+            "docs/agents.md",
+            "opencode.json",
+            "mise.toml",
+            "my.code-workspace",
+            "HEAD",
+            // The same, as easier file systems and hasty eyes take it.
+            ".GIT/config",
+            ".Git./config",
+            ".git /config",
+            ".git::$INDEX_ALLOCATION/config",
+            ".g\u{200C}it/config",
+            "GIT~1/config",
+            "notes/../.git/config",
+            " './.envrc' ",
+        ] {
+            assert!(obeyed(&dir, name), "{name}");
+        }
+        assert!(obeyed(&dir, dir.canonicalize().unwrap().join(".envrc").to_str().unwrap()), "the whole path");
+        for name in ["todo.txt", "notes/plan.md", ".gitignore", ".editorconfig", "src/main.rs", "package.json", "Makefile", "config", "git/config", "header.h", "a.b.c", "notes~old.txt"] {
+            assert!(!obeyed(&dir, name), "{name}");
+        }
+        // A repository is one by what is in it, whatever it is called.
+        fs::create_dir_all(dir.join("shared/objects")).unwrap();
+        assert!(!obeyed(&dir, "shared/config"));
+        fs::write(dir.join("shared/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(obeyed(&dir, "shared/config") && obeyed(&dir, "shared/hooks/pre-commit") && !obeyed(&dir, "beside/config"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join(".git"), dir.join("looks-harmless")).unwrap();
+            assert!(obeyed(&dir, "looks-harmless/config"), "through a link");
+        }
+        // What came from someone else is never saved under such a name.
+        assert_eq!([".bashrc", "CLAUDE.md", "plan.pdf", "..envrc", "x.url"].map(not_obeyed), ["bashrc", "CLAUDE.md.txt", "plan.pdf", "envrc", "x.url.txt"]);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_read_is_not_taken_for_empty_and_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = folder("unreadable");
+        let at = dir.join("todo.txt");
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o200)).unwrap();
+        // The one who runs the tests may be one who reads everything.
+        if fs::read(&at).is_err() {
+            assert!(write(&dir, "todo.txt", "x", &[]).unwrap_err().contains("cannot be read"));
+            assert!(add(&dir, "todo.txt", "x").unwrap_err().contains("cannot be read"));
+        }
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(fs::read_to_string(&at).unwrap().starts_with("Buy stamps."));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    /// The race that a server left running in the folder could win (T25): it swaps a folder for a link while a file is
+    /// written there again and again. Nothing may land outside.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_swapped_in_while_files_are_written_never_leads_a_write_outside() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = folder("race");
+        let outside = std::env::temp_dir().join(format!("demido-files-outside-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "the key").unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = fs::rename(dir.join("src"), dir.join("aside"));
+                    let _ = std::os::unix::fs::symlink(&outside, dir.join("src"));
+                    let _ = fs::remove_file(dir.join("src"));
+                    let _ = fs::rename(dir.join("aside"), dir.join("src"));
+                }
+            });
+            for n in 0..3_000 {
+                let _ = add(&dir, "src/planted.txt", "x");
+                let _ = write(&dir, &format!("src/deep{}/planted.txt", n % 5), "x", &[]);
+                let _ = put_back(&dir, &Changed { path: "src/secret.txt".into(), before: None });
+                assert!(!read(&dir, "src/secret.txt", None).is_ok_and(|text| text.contains("the key")), "nothing outside is read");
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        let left: Vec<_> = fs::read_dir(&outside).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["secret.txt"], "nothing was made, changed or removed outside");
+        fs::remove_dir_all(dir).ok();
+        fs::remove_dir_all(outside).ok();
     }
 }

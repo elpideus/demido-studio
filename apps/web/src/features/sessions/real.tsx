@@ -96,7 +96,7 @@ const LEVELS: Record<Level, { label: string; hint: string; text: string; icon: L
   cautious: { label: 'Cautious', icon: ShieldCheck, hint: 'Asks before every tool', text: 'Asks you before every use of a tool that reaches the folder or the internet, reading included.' },
   balanced: { label: 'Balanced', icon: ShieldHalf, hint: 'Asks before programs', text: 'Reads and changes files in the folder without asking: a change can be undone. Asks before every program, before an address the model wrote itself, and, once the session read the internet, before a change to a file.' },
   smart: { label: 'Smart', icon: ShieldEllipsis, hint: 'The model decides', text: 'The model decides when to ask you, wherever Balanced would ask. A page or a file can talk a small model into going ahead; the folder, the sandbox and Undo hold as at Balanced.' },
-  autonomous: { label: 'Autonomous', icon: ShieldOff, hint: 'Never asks', text: 'Never asks. A model that obeys something it read can then send what it has read to any address.' },
+  autonomous: { label: 'Autonomous', icon: ShieldOff, hint: 'Hardly ever asks', text: 'Asks only before what reaches further than this session: a change to Demido itself, or to a file that other programs obey. A model that obeys something it read can then send what it has read to any address.' },
 }
 const flat = (text: string, most: number) => { const one = text.replace(/\s+/g, ' ').trim(); return one.length > most ? `${one.slice(0, most)}…` : one }
 
@@ -188,12 +188,32 @@ function AppAsked({ args }: { args: Record<string, unknown> }) {
   )
 }
 
+/** What a question is about, in a few words. */
+export function riskOf({ tool, reach, once_only, args }: PermissionRequest): string {
+  if (tool === 'spend_more') return 'Costs more than you set for one answer'
+  // The page of a server a model started, and the sites it wants to load from (DECISIONS T34).
+  if (Array.isArray(args.hosts)) return "A server's page wants to reach the internet"
+  switch (reach) {
+    case 'runs': return 'Runs a program'
+    case 'changes': return once_only ? 'Changes a file that other programs obey' : 'Changes a file'
+    case 'looks': return tool === 'change_window' ? "Changes Demido's window" : 'Changes how Demido looks'
+    case 'apps': return 'An app in Demido'
+    case 'network': return tool === 'run_script' ? 'A script the model wrote' : !once_only ? 'Reads the internet' : tool === 'type_text' ? 'Words the model wrote' : 'An address the model wrote'
+    case 'mail': return 'Reads your mail'
+    case 'chats': return 'Reads your chats'
+    case 'sends': return tool === 'mark_chat_read' ? 'Marks a chat as read' : 'Sends a message as you'
+    case 'schedules': return 'Makes a schedule'
+    case 'signins': return 'Uses your sign-ins'
+    default: return 'Reads'
+  }
+}
+
 export function Asking({ request }: { request: PermissionRequest }) {
   const answer = (said: 'once' | 'session' | 'no') => void answerPermission(request.session_id, request.id, said)
   return (
     <section className="d-permission" data-risk={request.reach === 'runs' || request.once_only ? 'high' : request.reach === 'changes' ? 'medium' : 'low'} aria-label={request.what}>
       <header className="d-permission__head">
-        <span className="d-permission__risk">{request.tool === 'spend_more' ? 'Costs more than you set for one answer' : request.reach === 'runs' ? 'Runs a program' : request.reach === 'changes' ? 'Changes a file' : request.reach === 'looks' ? 'Changes how Demido looks' : request.reach === 'apps' ? 'An app in Demido' : request.reach === 'network' ? (request.tool === 'run_script' ? 'A script the model wrote' : request.tool === 'type_text' && request.once_only ? 'Words the model wrote' : request.once_only ? 'An address the model wrote' : 'Reads the internet') : 'Reads'}</span>
+        <span className="d-permission__risk">{riskOf(request)}</span>
       </header>
       <pre className="d-permission__what"><code>{request.what}</code></pre>
       <p className="d-permission__why">{request.why}</p>
@@ -216,7 +236,8 @@ export function Asking({ request }: { request: PermissionRequest }) {
         <Button onClick={() => answer('no')}>No</Button>
         {/* A yes to an address the model wrote is for that one address. */}
         {!request.once_only && <Tip label={`Do not ask again for ${request.tool} in this session`}><Button onClick={() => answer('session')}>Always here</Button></Tip>}
-        <Button variant="primary" onClick={() => answer('once')}>Yes</Button>
+        {/* What is asked each time is asked for a reason: neither answer is the louder one. */}
+        <Button variant={request.once_only ? undefined : 'primary'} onClick={() => answer('once')}>Yes</Button>
       </div>
     </section>
   )

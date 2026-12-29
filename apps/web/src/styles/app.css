@@ -5722,6 +5722,10 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .lb__turn { position: absolute; inset-block-start: var(--d-space-12); inset-inline-start: 50%; translate: -50% 0; z-index: 3; display: flex; align-items: center; gap: var(--d-space-8); max-width: calc(100% - 2 * var(--d-space-16)); padding: var(--d-space-4) var(--d-space-4) var(--d-space-4) var(--d-space-12); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-full); background: var(--d-color-bg-raised); box-shadow: var(--d-shadow-3); font-size: var(--d-type-caption-size); }
 .lb__turn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lb__turn ~ .lb__turn { inset-block-start: calc(var(--d-space-12) + 2.75rem); }
+/* A question that names sites is never cut short: what is not seen cannot be answered. */
+.lb__turn--asks { width: max-content; border-radius: var(--d-radius-lg); }
+.lb__turn--asks > span { overflow: visible; overflow-wrap: anywhere; white-space: normal; }
+.lb__turn--asks > .d-button { flex: none; }
 .lb__find { position: absolute; inset-block-start: var(--d-space-8); inset-inline-end: var(--d-space-8); z-index: 4; display: flex; align-items: center; gap: var(--d-space-2); padding: var(--d-space-4); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-lg); background: var(--d-color-bg-raised); box-shadow: var(--d-shadow-3); }
 .lb__find > .d-input { width: 12rem; height: var(--d-size-control-sm); }
 .lb__find-count { min-width: 4.5rem; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; text-align: center; }
@@ -6371,3 +6375,5 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .start .d-tasks { margin: 0; }
 .start__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-8); }
 .start__looking { margin: 0; color: var(--d-color-text-tertiary); }
+/* What is asked is read whole: its lines wrap, and none runs out of sight. */
+.d-permission__what, .d-permission__what > code { white-space: pre-wrap; overflow-wrap: anywhere; }

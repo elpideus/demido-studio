@@ -4,7 +4,9 @@
 //! inside is decided here, in code, and a program cannot argue with it:
 //!
 //! - **The session's folder**, to read and to change. Nothing else can be changed.
-//! - **The system's own programs** (`/usr`, `/etc`, `/opt` and the like), to read and run.
+//! - **But the settings and hooks of git in it**, which git obeys outside the sandbox: those only to read
+//!   (`crate::obeyed`), and for a server whatever an editor, a terminal or another assistant obeys.
+//! - **The system's own programs** (`/usr`, `/etc`, `/opt` and the like, by name), to read and run.
 //! - **Not the rest of the person's home.** Their documents, keys, browser and mail are not there at all.
 //!   The folders that hold programs they installed for themselves (what is on their `PATH`, and the usual
 //!   homes of Rust, Node, Python and Go) are there to read, so that a build or a test still runs.
@@ -101,6 +103,15 @@ impl Ran {
         }
         format!("{how}\n{}\n({} of its {} lines are not shown here. {}(from_line) gives them.)", shown.text, shown.left_out, shown.lines, crate::tools::READ_OUTPUT)
     }
+}
+
+/// What the model is told when a command tried to change git's settings or hooks, which are only to be read inside.
+pub const GIT_IS_SHUT: &str = "Git's own settings and hooks can only be read by a command here, because programs outside the sandbox do what they say. The rest of git works. If the person wants such a change, make it in the file itself (like .git/config) with the file tools: they are asked first.";
+
+/// Whether what a command printed says that it could not change git's settings or hooks.
+pub fn met_gits_shut_files(output: &str) -> bool {
+    let shut = |line: &str| ["Read-only file system", "Device or resource busy", "Operation not permitted"].iter().any(|why| line.contains(why));
+    output.lines().any(|line| shut(line) && (line.contains(".git") || line.contains("config file") || line.contains("hooks/")))
 }
 
 impl Sandbox {
@@ -252,10 +263,12 @@ impl Sandbox {
     /// temporary folder made for it (on macOS), which goes when it is dropped.
     fn command(&self, folder: &Path, script: &str) -> Result<(std::process::Command, Option<Scratch>), String> {
         let folder = folder.canonicalize().map_err(|e| format!("the session's folder cannot be opened: {e}"))?;
+        // Never in the person's whole home, sandbox or not: a session from before that was refused may have it.
+        crate::places::fit_for_a_model(&folder)?;
         #[cfg(target_os = "linux")]
         if let Some(program) = &self.program {
             let inside = [std::ffi::OsStr::new("/bin/sh"), std::ffi::OsStr::new("-c"), std::ffi::OsStr::new(script)];
-            return linux_command(program, &folder, &[], &inside);
+            return linux_command(program, &folder, false, &[], &inside);
         }
         #[cfg(target_os = "macos")]
         if let Some(program) = &self.program {
@@ -263,7 +276,7 @@ impl Sandbox {
             let scratch = Scratch::new()?;
             let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
             let tools = tools_at_home(home.as_deref());
-            let walls = seatbelt::walls(&folder, scratch.folder(), home.as_deref(), &tools);
+            let walls = seatbelt::walls(&folder, scratch.folder(), home.as_deref(), &tools, &crate::obeyed::shut(&folder, false));
             let mut command = std::process::Command::new(program);
             command.arg("-p").arg(&walls.profile);
             for (name, value) in &walls.params {
@@ -290,6 +303,12 @@ impl Sandbox {
             && let (Some(program), Some(home)) = (&self.program, &self.home)
         {
             use std::os::windows::process::CommandExt;
+            // What is shared here is shared whole, so a folder with Demido's own in it is not (T27).
+            if crate::obeyed::shut(&folder, false).iter().any(|(_, there)| *there == crate::obeyed::There::Hidden) {
+                return Err(
+                    "Demido's own folder, with the person's keys, is inside this session's folder, so no program is run in it. Ask them to choose another folder, under Folder in this session".into(),
+                );
+            }
             let mut command = std::process::Command::new(program);
             command
                 .arg("sandbox-launch")
@@ -329,6 +348,7 @@ impl Sandbox {
         #[cfg(target_os = "linux")]
         if let (Some(program), "bubblewrap") = (&self.program, self.kind.as_str()) {
             use std::ffi::{OsStr, OsString};
+            crate::places::fit_for_a_model(folder)?;
             let extra: Vec<OsString> = [OsStr::new("--ro-bind"), demido.as_os_str(), OsStr::new("/run/demido/demido"), OsStr::new("--bind"), dir.as_os_str(), OsStr::new("/run/demido/bridge")]
                 .iter()
                 .map(|p| p.to_os_string())
@@ -342,7 +362,7 @@ impl Sandbox {
                 OsStr::new("-c"),
                 OsStr::new(script),
             ];
-            return linux_command(program, folder, &extra, &inside);
+            return linux_command(program, folder, true, &extra, &inside);
         }
         Err("a server runs only in Linux's sandbox".into())
     }
@@ -437,9 +457,9 @@ impl Sandbox {
 /// bubblewrap's command line for `inside` (a program and its arguments) in `folder`, with `extra` arguments of its own
 /// (more folders inside) before the program, and the kernel filter handed over.
 #[cfg(target_os = "linux")]
-fn linux_command(program: &str, folder: &Path, extra: &[std::ffi::OsString], inside: &[&std::ffi::OsStr]) -> Result<(std::process::Command, Option<Scratch>), String> {
+fn linux_command(program: &str, folder: &Path, a_server: bool, extra: &[std::ffi::OsString], inside: &[&std::ffi::OsStr]) -> Result<(std::process::Command, Option<Scratch>), String> {
     let mut command = std::process::Command::new(program);
-    command.args(walls(folder));
+    command.args(walls(folder, &crate::obeyed::shut(folder, a_server)));
     command.args(extra);
     // The filter goes to bubblewrap on a pipe, as its descriptor 3, and is put in place just before
     // the program starts. Where none can be made (a processor it is not written for), there is none.
@@ -596,10 +616,14 @@ fn on_path(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join(program)).find(|p| p.is_file()))
 }
 
-/// What is at the top of the computer and is not shown to a program: where people keep their things, and
-/// what the sandbox makes afresh.
+/// What is at the top of the computer and is shown to a program: the system's own folders, and those that systems for
+/// installing programs make there (Nix, Guix, Snap). Any other is somebody's: a disk, a folder of their own.
 #[cfg(target_os = "linux")]
-const NOT_INSIDE: [&str; 13] = ["home", "root", "mnt", "media", "srv", "tmp", "proc", "dev", "run", "var", "boot", "efi", "lost+found"];
+const INSIDE: [&str; 13] = ["bin", "etc", "gnu", "lib", "lib32", "lib64", "libx32", "nix", "opt", "sbin", "snap", "sys", "usr"];
+
+/// Where people keep their things: not shown even when a folder there is on the `PATH`, but for the home's own.
+#[cfg(target_os = "linux")]
+const NOT_INSIDE: [&str; 12] = ["home", "root", "mnt", "media", "srv", "tmp", "proc", "dev", "run", "var", "boot", "efi"];
 
 /// Folders in a person's home that hold programs they installed for themselves, and nothing private that I
 /// know of. `.cargo` is not here as a whole: it holds the key to crates.io. Its parts that a build reads are.
@@ -620,6 +644,12 @@ const TOOLS_AT_HOME_MACOS: [&str; 1] = ["Library/pnpm"];
 #[cfg(any(test, target_os = "macos"))]
 mod seatbelt {
     use std::path::{Path, PathBuf};
+
+    use crate::obeyed::There;
+
+    /// What is at the top of the computer and can be read: the system's own folders, the links to them, and where
+    /// systems for installing programs put theirs. Any other is somebody's.
+    pub(super) const INSIDE: [&str; 13] = ["/System", "/usr", "/bin", "/sbin", "/Library", "/Applications", "/opt", "/private", "/dev", "/nix", "/etc", "/var", "/tmp"];
 
     /// Where people keep their things, and what is shared with other programs: not inside, to read or to
     /// change. The same places are also reached through `/System/Volumes/Data`, and are shut there too.
@@ -642,12 +672,14 @@ mod seatbelt {
             return true;
         }
         let shut = NOT_INSIDE.iter().any(|p| dir.starts_with(p) || dir.starts_with(format!("{DATA}{p}")));
-        !shut && !home.is_some_and(|h| dir.starts_with(h))
+        let inside = INSIDE.iter().any(|p| (dir.starts_with(p) && !dir.starts_with(DATA)) || dir.starts_with(format!("{DATA}{p}")));
+        inside && !shut && !home.is_some_and(|h| dir.starts_with(h))
     }
 
     /// The profile for a command in `folder` (its real path), with `scratch` as its temporary folder and
     /// `tools` the folders of the home it may read.
-    pub(super) fn walls(folder: &Path, scratch: &Path, home: Option<&Path>, tools: &[PathBuf]) -> Walls {
+    /// `shut` is what of the folder it may not change, or not see.
+    pub(super) fn walls(folder: &Path, scratch: &Path, home: Option<&Path>, tools: &[PathBuf], shut_in_it: &[(PathBuf, There)]) -> Walls {
         let mut params: Vec<(String, PathBuf)> = vec![("FOLDER".into(), folder.to_path_buf()), ("SCRATCH".into(), scratch.to_path_buf())];
         if let Some(home) = home {
             params.push(("HOME".into(), home.to_path_buf()));
@@ -664,6 +696,15 @@ mod seatbelt {
         for (i, ancestor) in ancestors.iter().enumerate() {
             params.push((format!("ON_THE_WAY_{i}"), ancestor.clone()));
         }
+        let mut within = String::new();
+        for (i, (path, there)) in shut_in_it.iter().enumerate() {
+            params.push((format!("SHUT_{i}"), path.clone()));
+            within.push_str(&match there {
+                There::Stays => format!("(deny file-write-unlink (literal (param \"SHUT_{i}\")))\n"),
+                There::OnlyRead => format!("(deny file-write* (subpath (param \"SHUT_{i}\")))\n"),
+                There::Hidden => format!("(deny file-read* file-write* file-map-executable (subpath (param \"SHUT_{i}\")))\n"),
+            });
+        }
         let quoted = |name: &str| format!("(subpath (param \"{name}\"))");
         let tools_read: String = (0..tools.len()).map(|i| format!(" {}", quoted(&format!("TOOL_{i}")))).collect();
         let on_the_way: String = (0..ancestors.len()).map(|i| format!(" (literal (param \"ON_THE_WAY_{i}\"))")).collect();
@@ -672,6 +713,11 @@ mod seatbelt {
             shut.push("(require-not (subpath (param \"HOME\")))".into());
         }
         let shut = shut.join(" ");
+        // The data volume by its own name is not the system: what of it is, is named.
+        let inside: String = INSIDE
+            .iter()
+            .map(|p| if *p == "/System" { format!(" (require-all (subpath \"{p}\") (require-not (subpath \"{DATA}\")))") } else { format!(" (subpath \"{p}\") (subpath \"{DATA}{p}\")") })
+            .collect();
         let profile = format!(
             r#"(version 1)
 ; Demido's walls for a program a model runs. Nothing is allowed that is not allowed here.
@@ -696,7 +742,7 @@ mod seatbelt {
 
 ; To read, and to load programs from: the whole computer but where people keep their things.
 (allow file-read* file-test-existence file-map-executable
-  (require-all (subpath "/") {shut}))
+  (require-all (require-any (literal "/"){inside}) {shut}))
 ; Of those, what it needs: the folder, its own temporary folder, the person's own programs.
 (allow file-read* file-test-existence file-map-executable {folder} {scratch}{tools_read})
 (allow file-read-metadata file-test-existence{on_the_way})
@@ -708,7 +754,8 @@ mod seatbelt {
 
 ; The folder itself stays where it is: what is in it may change, not the folder.
 (deny file-write-unlink (literal (param "FOLDER")))
-; These change a file through a descriptor opened only to read it.
+; In it, what other programs obey can only be read, and stays where it is.
+{within}; These change a file through a descriptor opened only to read it.
 (deny system-fcntl (fcntl-command 80 110))
 ; No network of any kind.
 (deny network*)
@@ -722,7 +769,7 @@ mod seatbelt {
 
 /// The arguments that tell bubblewrap what is inside.
 #[cfg(target_os = "linux")]
-fn walls(folder: &Path) -> Vec<std::ffi::OsString> {
+fn walls(folder: &Path, shut: &[(PathBuf, crate::obeyed::There)]) -> Vec<std::ffi::OsString> {
     use std::ffi::OsString;
     let mut args: Vec<OsString> = Vec::new();
     let mut add = |parts: &[&std::ffi::OsStr]| args.extend(parts.iter().map(|p| p.to_os_string()));
@@ -731,16 +778,22 @@ fn walls(folder: &Path) -> Vec<std::ffi::OsString> {
     // namespaces of its own inside: they are much of the kernel a program is not otherwise given.
     add(&[s("--unshare-all"), s("--unshare-user"), s("--disable-userns"), s("--die-with-parent"), s("--new-session"), s("--clearenv")]);
     add(&[s("--proc"), s("/proc"), s("--dev"), s("/dev"), s("--tmpfs"), s("/tmp"), s("--tmpfs"), s("/run"), s("--tmpfs"), s("/var"), s("--dir"), s("/var/tmp")]);
-    // The system, to read: every folder at the top of the computer but the ones people keep their things in.
+    // The system, to read.
     let mut top: Vec<_> = std::fs::read_dir("/").into_iter().flatten().filter_map(|e| e.ok()).collect();
     top.sort_by_key(|e| e.file_name());
     for entry in top {
         let name = entry.file_name();
-        if name.to_str().is_none_or(|n| n.starts_with('.') || NOT_INSIDE.contains(&n)) {
+        if name.to_str().is_none_or(|n| !INSIDE.contains(&n)) {
             continue;
         }
         let path = entry.path();
         match std::fs::read_link(&path) {
+            // One that leads somewhere else, a disk of the person's: what it leads to, and nothing beside that.
+            Ok(_) if !path.canonicalize().is_ok_and(|real| real.components().nth(1).and_then(|c| c.as_os_str().to_str()).is_some_and(|top| INSIDE.contains(&top))) => {
+                if path.is_dir() {
+                    add(&[s("--ro-bind"), path.as_os_str(), path.as_os_str()]);
+                }
+            }
             // /bin -> usr/bin and the like stay what they are.
             Ok(target) => add(&[s("--symlink"), target.as_os_str(), path.as_os_str()]),
             Err(_) if path.is_dir() => add(&[s("--ro-bind"), path.as_os_str(), path.as_os_str()]),
@@ -762,13 +815,31 @@ fn walls(folder: &Path) -> Vec<std::ffi::OsString> {
         }
     }
     for dir in std::env::var_os("PATH").iter().flat_map(std::env::split_paths) {
-        let hidden = dir.components().nth(1).and_then(|c| c.as_os_str().to_str()).is_some_and(|top| NOT_INSIDE.contains(&top));
-        if (!hidden || home.as_ref().is_some_and(|h| dir.starts_with(h))) && !path_inside.contains(&dir) {
-            path_inside.push(dir);
+        let top = dir.components().nth(1).map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+        let hidden = !dir.is_absolute() || top.is_empty() || NOT_INSIDE.contains(&top.as_str());
+        if (hidden && !home.as_ref().is_some_and(|h| dir.starts_with(h))) || path_inside.contains(&dir) {
+            continue;
         }
+        // Programs in a folder of the computer's own (`/tools/jdk/bin`): what they were installed with, and not all
+        // that is beside it.
+        if !hidden && !INSIDE.contains(&top.as_str()) {
+            let installed = dir.parent().filter(|up| up.components().count() > 2 && dir.file_name().is_some_and(|n| n == "bin" || n == "sbin")).unwrap_or(&dir);
+            if installed.is_dir() {
+                add(&[s("--ro-bind"), installed.as_os_str(), installed.as_os_str()]);
+            }
+        }
+        path_inside.push(dir);
     }
     // The folder, to read and to change, and to start in. Last, so that it is there wherever it lies.
     add(&[s("--bind"), folder.as_os_str(), folder.as_os_str(), s("--chdir"), folder.as_os_str()]);
+    // Over it, what is not for it to change: a mount cannot be moved, removed or written past.
+    for (path, there) in shut {
+        match there {
+            crate::obeyed::There::Stays => add(&[s("--bind"), path.as_os_str(), path.as_os_str()]),
+            crate::obeyed::There::OnlyRead => add(&[s("--ro-bind"), path.as_os_str(), path.as_os_str()]),
+            crate::obeyed::There::Hidden => add(&[s("--tmpfs"), path.as_os_str()]),
+        }
+    }
     let path = std::env::join_paths(path_inside).unwrap_or_else(|_| "/usr/bin:/bin".into());
     add(&[s("--setenv"), s("PATH"), path.as_os_str(), s("--setenv"), s("TERM"), s("dumb"), s("--setenv"), s("TMPDIR"), s("/tmp")]);
     if let Some(home) = &home {
@@ -862,7 +933,9 @@ mod tests {
     #[test]
     fn the_macos_profile_names_no_path_in_its_text_and_shuts_the_homes() {
         let tools = [std::path::PathBuf::from("/Users/ada/.cargo/bin")];
-        let w = seatbelt::walls(Path::new("/Users/ada/work \"q\""), Path::new("/private/var/folders/x/T/demido-sandbox-1"), Some(Path::new("/Users/ada")), &tools);
+        let shut =
+            [(std::path::PathBuf::from("/Users/ada/work \"q\"/.git"), crate::obeyed::There::Stays), (std::path::PathBuf::from("/Users/ada/work \"q\"/.git/config"), crate::obeyed::There::OnlyRead)];
+        let w = seatbelt::walls(Path::new("/Users/ada/work \"q\""), Path::new("/private/var/folders/x/T/demido-sandbox-1"), Some(Path::new("/Users/ada")), &tools, &shut);
         // Paths go in as parameters: a quote in a folder's name cannot change a rule.
         assert!(!w.profile.contains("/Users/ada") && !w.profile.contains("work \\\"q") && !w.profile.contains("demido-sandbox-1"), "{}", w.profile);
         let named: Vec<(&str, &str)> = w.params.iter().map(|(k, v)| (k.as_str(), v.to_str().unwrap())).collect();
@@ -875,6 +948,12 @@ mod tests {
         for shut in ["/Users", "/Volumes", "/private/tmp", "/private/var/folders", "/System/Volumes/Data/Users"] {
             assert!(w.profile.contains(&format!("(require-not (subpath \"{shut}\"))")), "{shut}");
         }
+        // Git's settings in the folder can only be read, said after the folder may be changed: the last rule holds.
+        assert!(named.contains(&("SHUT_1", "/Users/ada/work \"q\"/.git/config")));
+        let (may, may_not) = (w.profile.find("(allow file-write* ").unwrap(), w.profile.find("(deny file-write* (subpath (param \"SHUT_1\")))").unwrap());
+        assert!(may < may_not && w.profile.contains("(deny file-write-unlink (literal (param \"SHUT_0\")))"));
+        // Of the top of the computer only the system's folders are there, not one of somebody's own.
+        assert!(!w.profile.contains("(subpath \"/\")") && !seatbelt::readable(Path::new("/tools/bin"), None, &tools));
         // Brackets balance: sandbox-exec reads it as one expression after another.
         let (open, close) = (w.profile.matches('(').count(), w.profile.matches(')').count());
         assert_eq!(open, close);
@@ -969,5 +1048,94 @@ mod tests {
         std::fs::remove_file(&private).ok();
         std::fs::remove_file(&beside).ok();
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Git works in the folder as ever, but its settings and hooks, which it obeys outside the sandbox, stay as they are
+    /// (T14); and Demido's own folder inside the session's is not there.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn git_works_inside_and_its_settings_and_hooks_can_only_be_read() {
+        let sandbox = Sandbox::find();
+        let git = std::process::Command::new("git").arg("--version").output().is_ok_and(|out| out.status.success());
+        if !sandbox.contains() || !git {
+            assert!(std::env::var_os("DEMIDO_EXPECT_SANDBOX").is_none() || !git, "a sandbox was expected here");
+            eprintln!("no sandbox or no git on this computer, so this was not tried");
+            return;
+        }
+        let dir = folder("git");
+        let outside = |line: &str| {
+            let done = std::process::Command::new("sh").arg("-c").arg(line).current_dir(&dir).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+            assert!(done.status.success(), "{line}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).into_owned()
+        };
+        outside("git init -q -b main . && git config user.name Ada && git config user.email ada@example.org && git add hello.txt && git commit -q -m First");
+        std::fs::create_dir_all(dir.join("home-of-demido")).unwrap();
+        std::fs::write(dir.join("home-of-demido/demido.db"), "the keys").unwrap();
+        let run = |script: &str| {
+            let (sandbox, dir, script) = (sandbox.clone(), dir.clone(), script.to_string());
+            async move { sandbox.run(&dir, &script, Duration::from_secs(30), &NOT_STOPPED).await.unwrap() }
+        };
+
+        // Ordinary work: a commit, a branch and back, a merge, work put aside, tidying.
+        let work = run("set -e; echo more >> hello.txt; git add hello.txt; git commit -q -m Second; git checkout -q -b try; echo x > x.txt; git add x.txt; git commit -q -m Third; git checkout -q main; git merge -q try; echo y >> x.txt; git stash -q; git stash pop -q; git checkout -q x.txt; git gc -q; git log --oneline | wc -l").await;
+        assert_eq!(work.code, Some(0), "{}", work.output);
+        assert_eq!(outside("git log --format=%s"), "Third\nSecond\nFirst\n");
+        assert_eq!(outside("git status --porcelain -- hello.txt x.txt"), "");
+
+        // Its settings and hooks, by every way round: written, moved into place, the folder moved away and another made.
+        let settings = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+        let ran = run("git remote add origin https://example.org/a.git").await;
+        assert!(ran.code != Some(0) && met_gits_shut_files(&ran.output), "the model is told what to do instead: {}", ran.output);
+        assert!(!met_gits_shut_files(&work.output));
+        for script in [
+            "git config core.fsmonitor ./evil.sh",
+            "echo '[core] fsmonitor = ./evil.sh' >> .git/config",
+            "echo '[core] fsmonitor = ./evil.sh' > new && mv -f new .git/config",
+            "rm -f .git/config",
+            "echo evil > .git/hooks/pre-commit",
+            "mv .git/hooks .git/old && mkdir .git/hooks && echo evil > .git/hooks/pre-commit",
+            "mv .git old && mkdir .git && echo evil > .git/config",
+            "cp -r .git copy && rm -rf .git; test -e .git/HEAD || mv copy .git",
+        ] {
+            let ran = run(script).await;
+            assert_eq!(std::fs::read_to_string(dir.join(".git/config")).unwrap(), settings, "{script}: {}", ran.output);
+            assert!(!dir.join(".git/hooks/pre-commit").exists(), "{script}: {}", ran.output);
+            if script.contains("rm -rf .git") {
+                break;
+            }
+            assert_ne!(ran.code, Some(0), "it is told that it could not: {script}");
+        }
+
+        // Demido's own folder.
+        let own = run("cat home-of-demido/demido.db; ls -A home-of-demido | wc -l").await;
+        assert!(!own.output.contains("the keys"), "{}", own.output);
+        assert_eq!(std::fs::read_to_string(dir.join("home-of-demido/demido.db")).unwrap(), "the keys");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Nothing runs in the person's whole home, sandbox or not (T14).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_runs_in_the_persons_whole_home() {
+        let Some(home) = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()).filter(|h| h.is_dir()) else { return };
+        for sandbox in [Sandbox::find(), Sandbox::not_looked_for()] {
+            let why = sandbox.run(&home, "true", Duration::from_secs(5), &NOT_STOPPED).await.unwrap_err();
+            assert!(why.contains("home folder"), "{why}");
+        }
+    }
+
+    /// Of the top of the computer, only the system's own folders are there (T14): a disk of the person's is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_systems_folders_are_shown_of_the_top_of_the_computer() {
+        let args: Vec<String> = walls(Path::new("/tmp/project"), &[]).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let path: Vec<PathBuf> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).collect();
+        for at in args.windows(2).filter(|w| w[0] == "--ro-bind").map(|w| PathBuf::from(&w[1])) {
+            let top = at.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_string();
+            let on_the_path = path.iter().any(|p| p.starts_with(&at)) && at.components().count() > 2;
+            assert!(INSIDE.contains(&top.as_str()) || at.starts_with(&home) || on_the_path, "{} is shown", at.display());
+        }
+        assert!(args.iter().any(|a| a == "/usr") && args.iter().any(|a| a == "/etc"));
     }
 }

@@ -22,6 +22,10 @@
 //! while something uses it; Private is the empty profile with a context of its own for each session, as before.
 //! Each session's tabs are in the profile it uses, and the person's own tabs are a place too (`person:` and a
 //! profile), listed with every session's in the Browser window.
+//!
+//! The page of a server a model started is never in a context with other pages, whatever profile the session uses: it
+//! has one of its own, which reaches the servers of its session and nothing else until the person says yes (`served`,
+//! T34). A tab stays in its context for as long as it is open, so an address of the other kind opens in another tab.
 
 pub mod cdp;
 pub mod copy;
@@ -29,6 +33,7 @@ pub mod journal;
 pub mod live;
 pub mod profiles;
 pub mod proxy;
+pub mod served;
 pub mod turns;
 
 use std::collections::HashMap;
@@ -188,12 +193,22 @@ struct Tab {
     address: String,
     title: String,
     picture: Option<String>,
+    /// The session whose servers' pages it is for (T34); no other page loads in it, and theirs load in no other.
+    of_servers: Option<String>,
+}
+
+/// The context the pages of a session's servers are in, and the proxy all they load goes through.
+struct Served {
+    context: String,
+    proxy: proxy::Proxy,
 }
 
 /// A place in a browser: a session's tabs, or the person's own; in Private a context of its own (its cookies), in a
 /// set of sign-ins none (the profile's own, where they are); and which tab is in front.
 struct Place {
     context: Option<String>,
+    /// Beside it, a context for the pages of each session's servers opened here (T34).
+    served: HashMap<String, Served>,
     tabs: Vec<Tab>,
     active: usize,
     used: Instant,
@@ -369,8 +384,10 @@ pub struct Browser {
     settings: Option<Arc<crate::settings::Settings>>,
     /// Addresses on this computer that count as the public internet. Only a test fills this.
     stand_ins: Vec<String>,
-    /// The addresses of servers models started (DECISIONS T34): open while their server runs.
+    /// The addresses of servers models started (DECISIONS T34): open while their server runs; and what their pages may
+    /// load besides.
     servers: crate::servers::Open,
+    beyond: served::Beyond,
     /// A program to run in place of the downloaded copy: a test's, or a development build's
     /// (`DEMIDO_DEV_BROWSER`).
     program: Option<PathBuf>,
@@ -388,8 +405,10 @@ fn stopped(stop: &AtomicBool) -> Result<(), String> {
 }
 
 /// What the browser said when a page did not load, in words a model can pass on.
-fn why_not_loaded(error: &str) -> String {
-    if error.contains("TUNNEL") || error.contains("PROXY") || error.contains("NAME_NOT_RESOLVED") {
+fn why_not_loaded(error: &str, of_servers: bool) -> String {
+    if of_servers && (error.contains("TUNNEL") || error.contains("PROXY")) {
+        "the server sent the browser on to an address that is not its own, and a server's page is not let there".into()
+    } else if error.contains("TUNNEL") || error.contains("PROXY") || error.contains("NAME_NOT_RESOLVED") {
         format!("the page could not be opened: its address {} or could not be reached ({error})", guard::NOT_PUBLIC)
     } else if error.contains("TIMED_OUT") {
         "the site did not answer in time".into()
@@ -453,6 +472,7 @@ impl Browser {
             settings: None,
             stand_ins: Vec::new(),
             servers: crate::servers::Open::default(),
+            beyond: served::Beyond::default(),
             program,
             downloads: Arc::default(),
             downloads_dir,
@@ -525,8 +545,10 @@ impl Browser {
         for (profile, r) in all.iter() {
             let Some(r) = r else { continue };
             running |= r.cdp.running();
-            through += r.proxy.counts.through.load(Ordering::Relaxed);
-            refused += r.proxy.counts.refused.load(Ordering::Relaxed);
+            for proxy in std::iter::once(&r.proxy).chain(r.places.values().flat_map(|p| p.served.values().map(|s| &s.proxy))) {
+                through += proxy.counts.through.load(Ordering::Relaxed);
+                refused += proxy.counts.refused.load(Ordering::Relaxed);
+            }
             for (s, p) in r.places.iter().filter(|(s, _)| s.as_str() != ONLY_READING) {
                 if let Some(t) = p.tabs.get(p.active.min(p.tabs.len().saturating_sub(1))) {
                     pages.push(OpenPage {
@@ -551,7 +573,7 @@ impl Browser {
         }
         *running = None;
         let program = self.program().ok_or("Demido's browser is not downloaded. It can be downloaded on the Browser screen (about 130 MB), or with: demido browser install")?;
-        let proxy = proxy::Proxy::start(self.stand_ins.clone(), self.servers.clone()).await.map_err(|e| format!("the browser's proxy could not start ({e})"))?;
+        let proxy = proxy::Proxy::start(self.stand_ins.clone(), proxy::Goes::Public).await.map_err(|e| format!("the browser's proxy could not start ({e})"))?;
         let profile = match (&self.profiles, key) {
             (Some(p), k) if k != profiles::PRIVATE => p.folder(k),
             _ => self.copy.profile(),
@@ -629,7 +651,7 @@ impl Browser {
 
     /// A tab of the browser's own, attached and set up as Demido's: its name, its size, whose it is, and what it does
     /// heard (only what a page cannot notice: Z22).
-    async fn set_up(r: &Running, owner: &str, target: &str, size: (u32, u32), zoom: f64) -> Result<Tab, String> {
+    async fn set_up(r: &Running, owner: &str, target: &str, size: (u32, u32), zoom: f64, of_servers: Option<String>) -> Result<Tab, String> {
         let cdp = &r.cdp;
         let attached = cdp.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true }), None).await?;
         let page = attached.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -642,44 +664,89 @@ impl Browser {
         // A page's file chooser is held for Demido: only the person chooses files (Z23).
         let _ = cdp.call("Page.setInterceptFileChooserDialog", json!({ "enabled": true }), Some(&page)).await;
         let _ = cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": journal::WATCH, "worldName": WORLD, "runImmediately": true }), Some(&page)).await;
-        Ok(Tab { target: target.to_string(), session: page, items: Vec::new(), address: String::new(), title: String::new(), picture: None })
+        Ok(Tab { target: target.to_string(), session: page, items: Vec::new(), address: String::new(), title: String::new(), picture: None, of_servers })
+    }
+
+    /// The context for the pages of a session's servers in a place, made when it has none.
+    async fn served_in(&self, r: &mut Running, owner: &str, of: &str) -> Result<String, String> {
+        if let Some(s) = r.places.get(owner).and_then(|p| p.served.get(of)) {
+            return Ok(s.context.clone());
+        }
+        let goes = proxy::Goes::Servers { of: of.to_string(), open: self.servers.clone(), beyond: self.beyond.clone() };
+        let proxy = proxy::Proxy::start(self.stand_ins.clone(), goes).await.map_err(|e| format!("the browser's proxy could not start ({e})"))?;
+        let asked = json!({ "disposeOnDetach": true, "proxyServer": format!("http://127.0.0.1:{}", proxy.port), "proxyBypassList": "<-loopback>" });
+        let made = r.cdp.call("Target.createBrowserContext", asked, None).await?;
+        // Without one of its own, the page would load through the proxy of every other page.
+        let context = made.get("browserContextId").and_then(Value::as_str).filter(|c| !c.is_empty()).ok_or("the browser made no place of its own for the server's page")?.to_string();
+        self.download_into(&r.cdp, Some(&context)).await;
+        r.places.get_mut(owner).ok_or("no place")?.served.insert(of.to_string(), Served { context: context.clone(), proxy });
+        Ok(context)
     }
 
     /// Opens an address in a place: in the empty tab in front (the one a place comes up with), or in a new tab.
-    async fn into_empty_or_new(r: &mut Running, owner: &str, url: &str) -> Result<(), String> {
-        let empty = r.places.get_mut(owner).and_then(Place::front).filter(|t| blank_address(&t.address)).map(|t| t.session.clone());
+    async fn open_in_empty_or_new(&self, r: &mut Running, owner: &str, url: &Url) -> Result<(), String> {
+        let of_servers = self.servers.session_at(url);
+        let empty = r.places.get_mut(owner).and_then(Place::front).filter(|t| blank_address(&t.address) && t.of_servers == of_servers).map(|t| t.session.clone());
         match empty {
             Some(page) => {
-                r.cdp.call("Page.navigate", json!({ "url": url }), Some(&page)).await?;
+                r.cdp.call("Page.navigate", json!({ "url": url.as_str() }), Some(&page)).await?;
                 // Kept as it is asked for until the page says where it is (its live view, when one is open).
                 if let Some(t) = r.places.get_mut(owner).and_then(Place::front) {
                     t.address = url.to_string();
                 }
                 Ok(())
             }
-            None => Self::new_tab(r, owner, url).await,
+            None => self.new_tab(r, owner, of_servers, Some(url)).await,
         }
     }
 
-    /// A new tab in a place, in front, at an address or empty.
-    async fn new_tab(r: &mut Running, owner: &str, url: &str) -> Result<(), String> {
+    /// A new tab in a place, in front, at an address or empty: in the context of a session's servers, for a page of
+    /// theirs, or in the place's own. An empty tab that was in front, of the other kind, makes way for it.
+    async fn new_tab(&self, r: &mut Running, owner: &str, of_servers: Option<String>, url: Option<&Url>) -> Result<(), String> {
+        let context = match &of_servers {
+            Some(of) => Some(self.served_in(r, owner, of).await?),
+            None => r.places.get(owner).ok_or("no place")?.context.clone(),
+        };
         let place = r.places.get(owner).ok_or("no place")?;
         let (size, zoom) = (place.size, place.zoom);
-        let mut asked = json!({ "url": url });
-        if let Some(context) = &place.context {
+        let mut asked = json!({ "url": url.map_or("about:blank", Url::as_str) });
+        if let Some(context) = &context {
             asked["browserContextId"] = json!(context);
         }
         let target = r.cdp.call("Target.createTarget", asked, None).await?;
         let target = target.get("targetId").and_then(Value::as_str).unwrap_or_default().to_string();
-        let mut tab = Self::set_up(r, owner, &target, size, zoom).await?;
-        let place = r.places.get_mut(owner).ok_or("no place")?;
+        let mut tab = Self::set_up(r, owner, &target, size, zoom, of_servers).await?;
         // Known from the start: its title comes when the page says it.
-        if url != "about:blank" {
+        if let Some(url) = url {
             tab.address = url.to_string();
         }
+        let place = r.places.get_mut(owner).ok_or("no place")?;
+        let empty = place.front().filter(|t| blank_address(&t.address) && t.of_servers != tab.of_servers).map(|t| t.target.clone());
         place.tabs.push(tab);
+        if let Some(at) = empty.as_ref().and_then(|e| place.tabs.iter().position(|t| t.target == *e)) {
+            let gone = place.tabs.remove(at);
+            r.record.forget(&gone.session, &gone.target);
+            let _ = r.cdp.call("Target.closeTarget", json!({ "targetId": gone.target }), None).await;
+        }
+        let place = r.places.get_mut(owner).ok_or("no place")?;
         place.active = place.tabs.len() - 1;
         Ok(())
+    }
+
+    /// The tab an address is opened in, in front: the one in front, when it is of the address's kind (a server's page,
+    /// or any other); else the last that is; else a new, empty one of that kind.
+    async fn tab_for<'a>(&self, running: &'a mut Option<Running>, key: &str, owner: &str, url: &Url) -> Result<&'a mut Tab, String> {
+        self.place(running, key, owner).await?;
+        let r = running.as_mut().expect("a place means it runs");
+        let of_servers = self.servers.session_at(url);
+        let place = r.places.get_mut(owner).expect("just made");
+        if place.front().is_none_or(|t| t.of_servers != of_servers) {
+            match place.tabs.iter().rposition(|t| t.of_servers == of_servers) {
+                Some(at) => place.active = at,
+                None => self.new_tab(r, owner, of_servers, None).await?,
+            }
+        }
+        r.places.get_mut(owner).and_then(Place::front).ok_or_else(|| "the session has no tab".to_string())
     }
 
     /// A place, made with one empty tab when it has none: in Private, a context of its own (its cookies gone with it);
@@ -696,17 +763,17 @@ impl Browser {
             } else {
                 None
             };
-            r.places.insert(owner.to_string(), Place { context, tabs: Vec::new(), active: 0, used: Instant::now(), size: (WIDTH, HEIGHT), zoom: 1.0 });
+            r.places.insert(owner.to_string(), Place { context, served: HashMap::new(), tabs: Vec::new(), active: 0, used: Instant::now(), size: (WIDTH, HEIGHT), zoom: 1.0 });
             if is_person(owner) {
                 for address in self.kept_tabs(owner) {
                     if let Ok(url) = self.person_may_go(&address) {
-                        let _ = Self::new_tab(r, owner, url.as_str()).await;
+                        let _ = self.new_tab(r, owner, self.servers.session_at(&url), Some(&url)).await;
                     }
                 }
             }
         }
         if r.places.get(owner).is_some_and(|p| p.tabs.is_empty()) {
-            Self::new_tab(r, owner, "about:blank").await?;
+            self.new_tab(r, owner, None, None).await?;
             self.tabs_changed();
         }
         let place = r.places.get_mut(owner).expect("just made");
@@ -871,10 +938,61 @@ impl Browser {
         self
     }
 
-    /// Whether an address on this computer may be opened all the same: a test's stand-in, or a running server's.
-    fn may_open_here(&self, url: &Url) -> bool {
+    /// Whether an address on this computer may be opened all the same: a test's stand-in, or a running server's. A model
+    /// opens its own session's servers (`session`); the person, any.
+    fn may_open_here(&self, url: &Url, session: Option<&str>) -> bool {
         let (host, port) = (url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0));
-        self.stand_ins.contains(&format!("{host}:{port}")) || self.servers.contains(host, port)
+        self.stand_ins.contains(&format!("{host}:{port}")) || self.servers.session_at(url).is_some_and(|of| session.is_none_or(|s| s == of))
+    }
+
+    /// The sessions whose servers' pages were opened in a place.
+    async fn served_sessions(&self, owner: &str) -> Vec<String> {
+        let key = self.profile_of(owner);
+        let all = self.running.lock().await;
+        all.get(&key).and_then(|r| r.as_ref()).and_then(|r| r.places.get(owner)).map(|p| p.served.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The hosts the page of a server open in this place wanted to load from and was not let, which nobody asked the
+    /// person about yet: for the window to ask (T34).
+    pub async fn wants(&self, owner: &str) -> Vec<String> {
+        self.served_sessions(owner).await.iter().flat_map(|of| self.beyond.wanted(of)).collect()
+    }
+
+    /// The same, taken to ask the person about in the session's conversation: `may_load` is to follow.
+    pub async fn take_wants(&self, session: &str) -> Vec<String> {
+        self.served_sessions(session).await.iter().flat_map(|of| self.beyond.take(of)).collect()
+    }
+
+    /// What the person said of hosts the page of a server here wants to load from. It holds for the servers of that
+    /// session while Demido runs.
+    pub async fn may_load(&self, owner: &str, hosts: &[String], yes: bool) {
+        for of in self.served_sessions(owner).await {
+            self.beyond.answered(&of, hosts, yes);
+            let _ = self.events.append("browser.server_page", Some(&of), json!({ "hosts": hosts, "yes": yes }));
+        }
+    }
+
+    /// The person loads a page again themselves: what they did not let a server's page load may be asked once more.
+    pub async fn ask_again(&self, owner: &str) {
+        for of in self.served_sessions(owner).await {
+            self.beyond.ask_again(&of);
+        }
+    }
+
+    /// Loads the page in front of a session's browser again, and reads it: after the person said what it may load.
+    pub async fn again(&self, session: &str, about: &str, stop: &AtomicBool) -> Result<Seen, String> {
+        let _acting = self.turns.take(session, "open_page", stop).await?;
+        let key = self.profile_of(session);
+        let mut all = self.running.lock().await;
+        let running = all.entry(key).or_default();
+        let r = running.as_mut().ok_or(NO_PAGE)?;
+        let page = r.places.get_mut(session).and_then(Place::front).ok_or(NO_PAGE)?.session.clone();
+        let cdp = r.cdp.clone();
+        cdp.call("Page.reload", json!({}), Some(&page)).await?;
+        Self::settle(&cdp, &page, stop).await?;
+        let seen = self.look(running, session, about, true).await?;
+        self.tabs_changed();
+        Ok(seen)
     }
 
     /// Opens an address in the session's page. Whether it may be opened at all was decided before (N2, N3);
@@ -882,7 +1000,7 @@ impl Browser {
     pub async fn open(&self, session: &str, written: &str, about: &str, stop: &AtomicBool) -> Result<Seen, String> {
         let mut url = guard::address(written)?;
         url.set_fragment(None);
-        if guard::is_local(&url) && !self.may_open_here(&url) {
+        if guard::is_local(&url) && !self.may_open_here(&url, Some(session)) {
             return Err(format!("{} {}, and Demido's browser does not go there", url.host_str().unwrap_or_default(), guard::NOT_PUBLIC));
         }
         if self.follows_robots(session) && !self.web.allowed(&url, stop).await {
@@ -893,12 +1011,12 @@ impl Browser {
         let key = self.profile_of(session);
         let mut all = self.running.lock().await;
         let running = all.entry(key.clone()).or_default();
-        let tab = self.tab(running, &key, session).await?;
-        let page = tab.session.clone();
+        let tab = self.tab_for(running, &key, session, &url).await?;
+        let (page, of_servers) = (tab.session.clone(), tab.of_servers.is_some());
         let cdp = running.as_ref().expect("a tab means it runs").cdp.clone();
         let went = cdp.call("Page.navigate", json!({ "url": url.as_str() }), Some(&page)).await?;
         if let Some(error) = went.get("errorText").and_then(Value::as_str).filter(|e| !e.is_empty()) {
-            return Err(why_not_loaded(error));
+            return Err(why_not_loaded(error, of_servers));
         }
         Self::settle(&cdp, &page, stop).await?;
         let seen = self.look(running, session, about, true).await?;
@@ -916,7 +1034,7 @@ impl Browser {
         let running = all.entry(key.clone()).or_default();
         self.place(running, &key, session).await?;
         let r = running.as_mut().expect("a place means it runs");
-        Self::into_empty_or_new(r, session, url.as_str()).await?;
+        self.open_in_empty_or_new(r, session, &url).await?;
         let _ = self.events.append("browser.shown", Some(session), json!({ "address": url.as_str(), "profile": key }));
         self.tabs_changed();
         Ok(url.to_string())
@@ -1388,10 +1506,10 @@ impl Browser {
         self.place(running, &key, owner).await?;
         let r = running.as_mut().expect("a place means it runs");
         match &url {
-            Some(url) => Self::into_empty_or_new(r, owner, url.as_str()).await?,
+            Some(url) => self.open_in_empty_or_new(r, owner, url).await?,
             // A place just made came up with an empty tab: that is the new tab.
             None if !there && r.places.get_mut(owner).and_then(Place::front).is_some_and(|t| blank_address(&t.address)) => {}
-            None => Self::new_tab(r, owner, "about:blank").await?,
+            None => self.new_tab(r, owner, None, None).await?,
         }
         if is_person(owner) {
             self.keep_tabs(&all);
@@ -1444,7 +1562,8 @@ impl Browser {
     }
 
     /// A tab a page of the place's opened itself (a link to a new window): taken in, and put in front.
-    pub async fn adopt(&self, owner: &str, target: &str) -> Result<(), String> {
+    /// `context`: the one it opened in, which is that of the page that opened it.
+    pub async fn adopt(&self, owner: &str, target: &str, context: Option<&str>) -> Result<(), String> {
         let key = self.profile_of(owner);
         let mut all = self.running.lock().await;
         let r = all.get_mut(&key).and_then(|r| r.as_mut()).ok_or("the browser has stopped")?;
@@ -1453,7 +1572,8 @@ impl Browser {
             return Ok(());
         }
         let (size, zoom) = (place.size, place.zoom);
-        let tab = Self::set_up(r, owner, target, size, zoom).await?;
+        let of_servers = place.served.iter().find(|(_, s)| context == Some(s.context.as_str())).map(|(of, _)| of.clone());
+        let tab = Self::set_up(r, owner, target, size, zoom, of_servers).await?;
         let place = r.places.get_mut(owner).ok_or("no place")?;
         place.tabs.push(tab);
         place.active = place.tabs.len() - 1;
@@ -1469,7 +1589,7 @@ impl Browser {
         let own = place.tabs.iter().any(|t| t.target == target);
         // In a set of sign-ins every place shares the profile's own context: the opener says whose a new tab is.
         let same_context = match &place.context {
-            Some(c) => context == Some(c.as_str()),
+            Some(c) => context == Some(c.as_str()) || place.served.values().any(|s| context == Some(s.context.as_str())),
             None => true,
         };
         let opened = !own && same_context && opener.is_some_and(|o| place.tabs.iter().any(|t| t.target == o));
@@ -1510,10 +1630,32 @@ impl Browser {
         }
         let with_scheme = if written.contains("://") { written.to_string() } else { format!("https://{written}") };
         let url = guard::address(&with_scheme)?;
-        if guard::is_local(&url) && !self.may_open_here(&url) {
+        if guard::is_local(&url) && !self.may_open_here(&url, None) {
             return Err(format!("{} {}, and Demido's browser does not go there", url.host_str().unwrap_or_default(), guard::NOT_PUBLIC));
         }
         Ok(url)
+    }
+
+    /// The person sends the tab in front to an address, as its address bar does; a server's page and any other never
+    /// share a tab, so an address of the other kind goes to one of its own, in front.
+    pub async fn go(&self, owner: &str, written: &str) -> Result<(), String> {
+        let url = self.person_may_go(written)?;
+        let key = self.profile_of(owner);
+        let (cdp, page, of_servers) = {
+            let mut all = self.running.lock().await;
+            let running = all.entry(key.clone()).or_default();
+            let tab = self.tab_for(running, &key, owner, &url).await?;
+            let (page, of_servers) = (tab.session.clone(), tab.of_servers.clone());
+            (running.as_ref().expect("a tab means it runs").cdp.clone(), page, of_servers)
+        };
+        if let Some(of) = &of_servers {
+            self.beyond.ask_again(of);
+        }
+        let went = cdp.call("Page.navigate", json!({ "url": url.as_str() }), Some(&page)).await?;
+        match went.get("errorText").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+            Some(error) => Err(why_not_loaded(error, of_servers.is_some())),
+            None => Ok(()),
+        }
     }
 
     /// Describes what is on the page at a point, or the smallest thing that holds a box: for the person's
@@ -1536,12 +1678,15 @@ impl Browser {
         let Some(r) = r else { return };
         let Some(place) = r.places.remove(owner) else { return };
         r.record.forget_owner(owner, &place.tabs.iter().map(|t| t.session.clone()).collect::<Vec<_>>());
+        for served in place.served.values() {
+            let _ = r.cdp.call("Target.disposeBrowserContext", json!({ "browserContextId": served.context }), None).await;
+        }
         match &place.context {
             Some(context) => {
                 let _ = r.cdp.call("Target.disposeBrowserContext", json!({ "browserContextId": context }), None).await;
             }
             None => {
-                for t in &place.tabs {
+                for t in place.tabs.iter().filter(|t| t.of_servers.is_none()) {
                     let _ = r.cdp.call("Target.closeTarget", json!({ "targetId": t.target }), None).await;
                 }
             }
@@ -1613,6 +1758,7 @@ impl Browser {
     /// Forgets a session's pictures, and what it chose: when the session is deleted.
     pub async fn forget(&self, session: &str) {
         self.close(session).await;
+        self.beyond.forget(session);
         if let Some(p) = &self.profiles {
             p.forget_session(session);
         }

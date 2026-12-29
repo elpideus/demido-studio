@@ -5,20 +5,28 @@
 //! empty, which is what keeps it shut in, and also what keeps anyone from reaching it. So the first program
 //! inside is Demido's bridge (`bridge`), which listens on a Unix socket in a folder of Demido's: Demido asks it
 //! which ports the server listens on, the way WebContainers notice a port open, and gives each one an address
-//! on this computer, `http://127.0.0.1:<port>/`, whose connections it carries through the bridge. Nothing is
-//! read or changed on the way, so a page's own connections back (a development server's live reload) work.
+//! on this computer whose connections it carries through the bridge (`carry`).
+//!
+//! That address has a name of the server's own, `http://s1-<random>.localhost:<port>/`, and the server is reached only
+//! under it. Browsers keep cookies and storage by name and not by port: under `127.0.0.1`, every server would be
+//! handed the cookie the person is signed in to Demido with.
 //!
 //! The model opens that address in Demido's browser, or reads it, as it would a page on the internet: those
-//! addresses, and only while their server runs, are the exception to "only the public internet" (N3). The
-//! person sees the session's servers in the window, opens them, reads what they printed, and stops them.
+//! addresses, and only while their server runs, are the exception to "only the public internet" (N3). But a server
+//! can read the whole folder, and what it serves could carry it away. So its page, in Demido's browser, loads only from
+//! the servers of its session until the person says yes to more (`browser/served.rs`), and an address written on it was
+//! given by nobody. The person sees the session's servers in the window, opens them, reads what they printed, and
+//! stops them.
 //!
 //! A server ends when its program ends, when it is stopped (by the model, the person, or its session being
 //! deleted), when nothing reached it for two hours, or when Demido stops: the sandbox dies with Demido.
 
 #[cfg(unix)]
 pub mod bridge;
+#[cfg(any(unix, test))]
+mod carry;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -44,25 +52,33 @@ pub const WAIT_FOR_A_PORT: Duration = Duration::from_secs(60);
 /// What is kept of what a server printed: the latest part.
 const MOST_KEPT: usize = 1_000_000;
 
-/// The addresses on this computer that are a running server's: the only local ones the model's browser and
-/// reading may open. Shared with them.
+/// The addresses on this computer that are a running server's, each with the session whose server it is: the only
+/// local ones the model's browser and reading may open. Shared with them.
 #[derive(Clone, Default)]
-pub struct Open(Arc<RwLock<HashSet<String>>>);
+pub struct Open(Arc<RwLock<HashMap<(String, u16), String>>>);
 
 impl Open {
-    /// Whether `host:port` is one of them (host `127.0.0.1` or `localhost`).
-    pub fn contains(&self, host: &str, port: u16) -> bool {
-        let host = host.trim_matches(['[', ']']);
-        (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")) && self.0.read().unwrap_or_else(|e| e.into_inner()).contains(&format!("127.0.0.1:{port}"))
+    /// The session whose running server is at `host:port`. Only by the server's own name: another name for this
+    /// computer is not its address.
+    pub fn session_of(&self, host: &str, port: u16) -> Option<String> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).get(&(host.to_ascii_lowercase(), port)).cloned()
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
-    fn add(&self, port: u16) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).insert(format!("127.0.0.1:{port}"));
+    /// The same, of a whole address.
+    pub fn session_at(&self, url: &url::Url) -> Option<String> {
+        if url.scheme() != "http" {
+            return None;
+        }
+        self.session_of(url.host_str()?, url.port_or_known_default()?)
     }
 
-    fn remove(&self, port: u16) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).remove(&format!("127.0.0.1:{port}"));
+    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
+    pub(crate) fn add(&self, host: &str, port: u16, session: &str) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).insert((host.to_string(), port), session.to_string());
+    }
+
+    pub(crate) fn remove(&self, host: &str, port: u16) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).remove(&(host.to_string(), port));
     }
 }
 
@@ -93,9 +109,13 @@ pub struct Port {
 
 struct Server {
     n: u32,
+    /// Its name on this computer, which nobody can guess: `s1-1a2b3c4d.localhost`.
+    host: String,
     session: String,
     command: String,
     folder: PathBuf,
+    /// The files in the folder that other programs obey, as they were before it started.
+    watch: Mutex<Option<crate::obeyed::Watch>>,
     started: i64,
     /// The sandbox's first program, whose group holds everything the server started.
     pid: Option<u32>,
@@ -201,6 +221,50 @@ impl Servers {
         }
     }
 
+    /// Stops every server that works in a folder, and waits until they have ended: what is in it is about to be
+    /// changed as a whole.
+    pub async fn end_in(&self, folder: &Path, why: &str) {
+        let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        let there: Vec<Arc<Server>> = self.all.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|s| s.running() && s.folder.starts_with(&folder)).cloned().collect();
+        for s in &there {
+            let _ = s.stop.send(Some(why.to_string()));
+        }
+        for _ in 0..100 {
+            if !there.iter().any(|s| s.running()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // What they did there is put back with the rest.
+        for s in there {
+            *s.watch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// The folder of a session's server as it was when it started, for what changed since in files that other programs
+    /// obey (`chat::obeyed`); for one that ended too, until it was looked at.
+    pub fn watch_of(&self, session: &str, n: u32) -> Option<crate::obeyed::Watch> {
+        self.find(session, Some(n))?.watch.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The person was asked about all that a server did which had ended by then: it is not looked at again.
+    pub fn looked_at(&self, session: &str, n: u32) {
+        if let Some(s) = self.find(session, Some(n)) {
+            *s.watch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// The person said yes to a file as it is now, by its path from the folder: no server of the session is asked about
+    /// for it.
+    pub fn agreed(&self, session: &str, path: &Path) {
+        let mine: Vec<Arc<Server>> = self.all.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|s| s.session == session).cloned().collect();
+        for s in mine {
+            if let Some(watch) = s.watch.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                watch.agreed(path);
+            }
+        }
+    }
+
     /// The address on this computer of what a model wrote for one of the session's running servers: a path alone
     /// ("/api/price", the server started last), or the server's port inside ("http://localhost:3000/api/price"). `None`
     /// when it is neither.
@@ -214,15 +278,17 @@ impl Servers {
         let with_scheme = if w.contains("://") { w.to_string() } else { format!("http://{w}") };
         let url = url::Url::parse(&with_scheme).ok()?;
         let host = url.host_str()?.trim_matches(['[', ']']);
-        if !["localhost", "127.0.0.1", "0.0.0.0", "::1"].contains(&host) {
+        if !["localhost", "127.0.0.1", "0.0.0.0", "::1"].contains(&host) && !host.ends_with(".localhost") {
+            return None;
+        }
+        // Already the address outside: nothing to change.
+        if self.open.session_at(&url).is_some_and(|s| s == session) {
             return None;
         }
         let port = url.port_or_known_default()?;
-        let at = running.iter().rev().flat_map(|s| s.ports.iter()).find(|p| p.inside == port)?;
-        // Already the address outside: nothing to change.
-        if at.address.trim_end_matches('/').ends_with(&format!(":{port}")) {
-            return None;
-        }
+        // Its port inside, or the one outside with the name left out or written wrong.
+        let all = || running.iter().rev().flat_map(|s| s.ports.iter());
+        let at = all().find(|p| p.inside == port).or_else(|| all().find(|p| outside(p).1 == port))?;
         let rest = &url[url::Position::BeforePath..];
         Some(format!("{}{}", at.address, rest.trim_start_matches('/')))
     }
@@ -290,6 +356,9 @@ impl Servers {
             }
             all.iter().filter(|s| s.session == session).map(|s| s.n).max().unwrap_or(0) + 1
         };
+        // The folder as it is before the server does anything in it.
+        let at = folder.clone();
+        let watch = tokio::task::spawn_blocking(move || crate::obeyed::Watch::over(&at)).await.ok().flatten();
         let dir = self.dir.join(uuid::Uuid::new_v4().simple().to_string());
         std::fs::create_dir_all(&dir).map_err(|e| format!("a folder for its connections could not be made: {e}"))?;
         let program = self.program.clone().expect("checked by why_not");
@@ -307,9 +376,11 @@ impl Servers {
         let (stop, mut stopped) = tokio::sync::watch::channel(None::<String>);
         let server = Arc::new(Server {
             n,
+            host: format!("s{n}-{}.localhost", &uuid::Uuid::new_v4().simple().to_string()[..8]),
             session: session.to_string(),
             command: command.to_string(),
             folder,
+            watch: Mutex::new(watch),
             started: now_ms(),
             pid: child.id(),
             output: Mutex::default(),
@@ -376,7 +447,8 @@ impl Servers {
             };
             for (port, task) in std::mem::take(&mut *watched.ports.lock().unwrap_or_else(|e| e.into_inner())) {
                 task.abort();
-                open.remove(outside_port(&port));
+                let (host, port) = outside(&port);
+                open.remove(&host, port);
             }
             *watched.ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
             watched.last_used.store(now_ms(), Ordering::Relaxed);
@@ -536,9 +608,10 @@ pub fn told_log(shown: &Shown, output: &str) -> String {
     format!("{state} What it printed, newest last:\n{}", last_lines(output, 60, 5_000))
 }
 
-/// The port of a server's address on this computer.
-fn outside_port(port: &Port) -> u16 {
-    port.address.trim_end_matches('/').rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(0)
+/// The name and the port of a server's address on this computer.
+fn outside(port: &Port) -> (String, u16) {
+    let url = url::Url::parse(&port.address).ok();
+    (url.as_ref().and_then(|u| u.host_str()).unwrap_or_default().to_string(), url.and_then(|u| u.port_or_known_default()).unwrap_or(0))
 }
 
 /// Ends the sandbox's group: its first program and everything it started.
@@ -582,29 +655,30 @@ async fn carry(server: &Arc<Server>, inside: &[u16], socket: &Path, open: &Open,
         if let Some(at) = ports.iter().position(|(p, _)| p.inside == *gone) {
             let (port, task) = ports.remove(at);
             task.abort();
-            open.remove(outside_port(&port));
+            let (host, port) = outside(&port);
+            open.remove(&host, port);
         }
     }
     for new in inside.iter().filter(|p| !known.contains(p)) {
         let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else { continue };
         let Ok(outside) = listener.local_addr().map(|a| a.port()) else { continue };
+        let name = format!("{}:{outside}", server.host);
+        let port = Port { inside: *new, address: format!("http://{name}/") };
         let (socket, inside_port, last_used) = (socket.to_path_buf(), *new, server.last_used.clone());
         let task = tokio::spawn(async move {
-            while let Ok((mut client, _)) = listener.accept().await {
-                last_used.store(now_ms(), Ordering::Relaxed);
-                let socket = socket.clone();
+            while let Ok((browser, _)) = listener.accept().await {
+                let (socket, last_used, name) = (socket.clone(), last_used.clone(), name.clone());
                 tokio::spawn(async move {
                     let Ok(mut bridge) = tokio::net::UnixStream::connect(&socket).await else { return };
                     if bridge.write_all(&inside_port.to_be_bytes()).await.is_err() {
                         return;
                     }
-                    let _ = client.set_nodelay(true);
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut bridge).await;
+                    let _ = browser.set_nodelay(true);
+                    carry::carry(browser, bridge, &name, || last_used.store(now_ms(), Ordering::Relaxed)).await;
                 });
             }
         });
-        open.add(outside);
-        let port = Port { inside: *new, address: format!("http://127.0.0.1:{outside}/") };
+        open.add(&server.host, outside, &server.session);
         let _ = events.append("server.port", Some(&server.session), json!({ "n": server.n, "inside": new, "address": port.address }));
         server.ports.lock().unwrap_or_else(|e| e.into_inner()).push((port, task.abort_handle()));
     }
@@ -643,12 +717,15 @@ mod tests {
         let events = std::sync::Arc::new(crate::events::EventLog::new(std::sync::Arc::new(crate::db::Db::memory().unwrap())));
         let servers = super::Servers::new(&std::env::temp_dir().join(format!("demido-servers-at-{}", uuid::Uuid::new_v4())), None, events);
         let (stop, _) = tokio::sync::watch::channel(None);
-        let port = super::Port { inside: 3000, address: "http://127.0.0.1:41234/".into() };
+        let port = super::Port { inside: 3000, address: "http://s1-ab12cd34.localhost:41234/".into() };
+        servers.open.add("s1-ab12cd34.localhost", 41234, "s");
         let server = super::Server {
             n: 1,
+            host: "s1-ab12cd34.localhost".into(),
             session: "s".into(),
             command: "node server.js".into(),
             folder: "/".into(),
+            watch: Default::default(),
             started: 0,
             pid: None,
             output: Default::default(),
@@ -660,10 +737,13 @@ mod tests {
         };
         servers.all.lock().unwrap().push(std::sync::Arc::new(server));
         let at = |w: &str| servers.address_for("s", w);
-        assert_eq!(at("/api/price").as_deref(), Some("http://127.0.0.1:41234/api/price"));
-        assert_eq!(at("http://localhost:3000/api/price?x=1").as_deref(), Some("http://127.0.0.1:41234/api/price?x=1"));
-        assert_eq!(at("127.0.0.1:3000").as_deref(), Some("http://127.0.0.1:41234/"));
-        assert_eq!(at("http://127.0.0.1:41234/api"), None, "already the address outside");
+        assert_eq!(at("/api/price").as_deref(), Some("http://s1-ab12cd34.localhost:41234/api/price"));
+        assert_eq!(at("http://localhost:3000/api/price?x=1").as_deref(), Some("http://s1-ab12cd34.localhost:41234/api/price?x=1"));
+        assert_eq!(at("127.0.0.1:3000").as_deref(), Some("http://s1-ab12cd34.localhost:41234/"));
+        assert_eq!(at("http://127.0.0.1:41234/api").as_deref(), Some("http://s1-ab12cd34.localhost:41234/api"), "the port outside, without the name");
+        assert_eq!(at("http://s1-ab12cd3.localhost:41234/api").as_deref(), Some("http://s1-ab12cd34.localhost:41234/api"), "a letter of the name left out");
+        assert_eq!(at("http://s1-ab12cd34.localhost:41234/api"), None, "already the address outside");
+        assert_eq!(at("http://127.0.0.1:7341/"), None, "another program's port is not the server's");
         assert_eq!(at("https://example.com/api"), None);
         assert_eq!(servers.address_for("another", "/api/price"), None);
     }
@@ -676,12 +756,17 @@ mod tests {
     }
 
     #[test]
-    fn only_running_servers_addresses_are_open() {
+    fn a_running_server_is_known_only_by_its_own_name_and_whose_it_is() {
         let open = super::Open::default();
-        open.add(41000);
-        assert!(open.contains("127.0.0.1", 41000) && open.contains("localhost", 41000));
-        assert!(!open.contains("127.0.0.1", 41001) && !open.contains("10.0.0.1", 41000));
-        open.remove(41000);
-        assert!(!open.contains("127.0.0.1", 41000));
+        open.add("s1-ab12cd34.localhost", 41000, "s");
+        assert_eq!(open.session_of("s1-ab12cd34.localhost", 41000).as_deref(), Some("s"));
+        for (host, port) in [("127.0.0.1", 41000), ("localhost", 41000), ("s1-ab12cd34.localhost", 41001), ("s2-ab12cd34.localhost", 41000), ("10.0.0.1", 41000)] {
+            assert_eq!(open.session_of(host, port), None, "{host}:{port}");
+        }
+        let at = |address: &str| open.session_at(&url::Url::parse(address).unwrap());
+        assert_eq!(at("http://S1-AB12CD34.localhost:41000/x").as_deref(), Some("s"));
+        assert_eq!(at("https://s1-ab12cd34.localhost:41000/x"), None);
+        open.remove("s1-ab12cd34.localhost", 41000);
+        assert_eq!(open.session_of("s1-ab12cd34.localhost", 41000), None);
     }
 }

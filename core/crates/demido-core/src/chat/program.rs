@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::charts::TOLD_PROGRAMS;
 use super::{Chat, INSTRUCTIONS};
 use crate::engine::{Answer, Piece};
-use crate::permissions::{Level, Said};
+use crate::permissions::{self, Level, SAID_NO, Said};
 use crate::programs::{self, Approval, Choice, Event};
 use crate::providers::{self, For};
 use crate::sessions::{Message, ProgramSession, Session};
@@ -172,10 +172,18 @@ impl Chat {
     /// Whether a program may do what it asks: by the session's level, by what the person said may go on
     /// in this session, and otherwise by asking the person.
     async fn approve(&self, live: &Live, tool: &str, reach: Reach, what: String, input: Value, why: &str) -> bool {
-        let level = Level::from(&live.session.permission).unwrap_or(Level::Balanced);
-        if level == Level::Autonomous || self.granted(&live.session.id, tool) {
+        let level = Level::from(&live.session.permission).unwrap_or(Level::Cautious);
+        // A file that other programs obey is asked about at every level, each time, with all that goes into it (T14).
+        // So is a change that does not say what it changes: it may be one.
+        let obeyed = if reach == Reach::Changes { self.obeyed_by_others(&live.session, &format!("{tool} {what}"), &input) } else { Some(Vec::new()) };
+        let always = obeyed.as_ref().is_none_or(|files| !files.is_empty());
+        if !always && (level == Level::Autonomous || self.granted(&live.session.id, tool)) {
             return true;
         }
+        let (what, why) = match &obeyed {
+            Some(files) if !files.is_empty() => (permissions::with_all_of_it(&what, &super::obeyed::all_it_writes(&input)), permissions::OBEYED),
+            _ => (what, why),
+        };
         let args = match &input {
             Value::Object(map) => map.clone(),
             other => serde_json::Map::from_iter([("input".to_string(), other.clone())]),
@@ -193,9 +201,12 @@ impl Chat {
             at
         };
         self.mark(live, at, "waiting", None);
-        let said = self.ask_person(&live.session, &live.answer, tool, &args, reach, why.to_string(), false, &live.stop, Some(what)).await.unwrap_or(Said::No);
+        let said = self.ask_person(&live.session, &live.answer, tool, &args, reach, why.to_string(), always, &live.stop, Some(what)).await.unwrap_or(Said::No);
         let yes = said != Said::No;
-        self.mark(live, at, if yes { "running" } else { "refused" }, (!yes).then_some("the person said no"));
+        if yes && let Some(files) = obeyed.filter(|files| !files.is_empty()) {
+            self.said_yes_to(&live.session, &live.answer, &files);
+        }
+        self.mark(live, at, if yes { "running" } else { "refused" }, (!yes).then_some(SAID_NO));
         yes
     }
 
@@ -246,6 +257,11 @@ impl Chat {
                 saved = Some((id, place));
             }
         }
+        // Its own tools ask about a file that other programs obey, where they can; a command it runs says nothing of one.
+        let watch = Mutex::new(match session.folder.as_deref() {
+            Some(folder) => self.watch(std::path::Path::new(folder)).await,
+            None => None,
+        });
         // What the program has not seen of the conversation, and the request. Its session is kept in one
         // account's profile: with another account, it starts again and is given the whole conversation.
         let known = self.sessions.program_session(&session.id, def.id)?.filter(|k| k.account == account.clone().unwrap_or_default());
@@ -257,7 +273,8 @@ impl Chat {
             return Err(Error::Invalid("There is nothing to answer.".into()));
         };
         let unseen: Vec<Message> = messages[..request_at].iter().filter(|m| i64::from(m.seq) > seen).cloned().collect();
-        let prompt = self.hide(&prompt_from(&unseen, &messages[request_at].content));
+        let note = Self::window_note(&messages[..request_at]);
+        let prompt = self.hide(&format!("{note}{}", prompt_from(&unseen, &messages[request_at].content)));
         // The request's pictures go with it (DECISIONS L31); one that is gone from the folder is left out.
         let pictures: Vec<programs::Picture> = messages[request_at].pictures.iter().filter_map(|p| self.picture(&session.id, &p.id).ok().map(|(bytes, mime)| (mime.to_string(), bytes))).collect();
 
@@ -291,6 +308,7 @@ impl Chat {
                 shown(&list);
             }
             Event::ToolDone { id, result, failed } => {
+                self.obeyed_now(answer_id, watch.lock().unwrap_or_else(|e| e.into_inner()).as_mut());
                 let list = {
                     let mut list = steps.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some((at, when)) = began.get(&id)
@@ -346,7 +364,7 @@ impl Chat {
             }
         };
 
-        let level = Level::from(&session.permission).unwrap_or(Level::Balanced);
+        let level = Level::from(&session.permission).unwrap_or(Level::Cautious);
         let (turn, external) = match def.id {
             "claude-code" => {
                 let (external, resume) = match &known {
@@ -420,11 +438,29 @@ impl Chat {
         };
         drop(on);
         let took_ms = started_at.elapsed().as_millis() as u64;
+        let mut watch = watch.into_inner().unwrap_or_else(|e| e.into_inner());
+        self.obeyed_now(answer_id, watch.as_mut());
+        if let Some(watch) = watch {
+            let name = format!("While {} worked, something", def.name);
+            let asked = self.obeyed_for_yes(session, answer_id, (def.id, &serde_json::Map::new()), watch, super::obeyed::By::Program(&name), &mut || {}, &running.stop).await?;
+            if let Some(asked) = asked {
+                let list = {
+                    let mut list = steps.lock().unwrap_or_else(|e| e.into_inner());
+                    list.push(Step { tool: crate::tools::ASKED_ABOUT_FILES.into(), args: json!({}), result: self.hide(&asked.told), state: "done".into(), ..Step::default() });
+                    list.clone()
+                };
+                self.sessions.set_steps(answer_id, &list)?;
+                self.events.tell("message.steps", Some(&session.id), json!({ "message": answer_id, "steps": list }));
+            }
+        }
         // Whatever the program did in the folder is one change, to be undone in one go.
         if let Some((id, place)) = saved {
             self.keep_what_changed(session, answer_id, &id, &place, &steps).await?;
         }
         let turn = turn?;
+        // What it changed in Demido's window waits for the person's yes: all of it at once (I23).
+        self.window_for_yes(session, answer_id, &running.stop).await?;
+        self.servers_for_yes(session, answer_id, &running.stop).await?;
         // What it said it cost. OpenCode says what its whole session has cost so far.
         let before = known.as_ref().map_or(0.0, |k| k.cost_so_far);
         let (cost, total) = match def.id {

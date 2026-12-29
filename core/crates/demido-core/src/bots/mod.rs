@@ -394,7 +394,7 @@ impl Bots {
                     let _ = self.chat.answer_request(&session, &request.id, said);
                 }
                 None => {
-                    say(format!("Demido is waiting for your yes or no first: {}. Reply yes or no.", request.what)).await;
+                    say(format!("Demido is waiting for your yes or no first: {}\n\nReply yes or no.", request.in_words())).await;
                     return;
                 }
             }
@@ -419,7 +419,7 @@ impl Bots {
         for _ in 0..(30 * 60 * 4) {
             tokio::time::sleep(Duration::from_millis(250)).await;
             if let Some(request) = self.chat.waiting_for(session) {
-                say(format!("Demido asks first: {}.\n{}\nReply yes or no.", request.what, request.why)).await;
+                say(format!("Demido asks first: {}\n\nReply yes or no.", request.in_words())).await;
                 return;
             }
             if self.chat.answering(session) {

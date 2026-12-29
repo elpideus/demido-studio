@@ -153,6 +153,8 @@ enum Through {
     Open,
     /// Only to the public internet, and only over IPv4: Exa's free service asks for that.
     StrictV4,
+    /// Only to the servers a model started in one session (T34), the one the address is of, at every redirect.
+    Servers,
 }
 
 /// What is sent with a request that is not a plain `GET`.
@@ -232,6 +234,10 @@ pub struct Web {
     open: reqwest::Client,
     /// As `strict`, over IPv4 only.
     strict_v4: reqwest::Client,
+    /// Reaches the running servers models started, and nothing else.
+    to_servers: reqwest::Client,
+    /// Those servers' addresses.
+    servers: crate::servers::Open,
     kept_in: Option<PathBuf>,
     /// When each site may next be asked.
     next: Mutex<HashMap<String, Instant>>,
@@ -398,6 +404,8 @@ impl Web {
             strict: strict.build().expect("a client can be made"),
             open: open.build().expect("a client can be made"),
             strict_v4: strict_v4.build().expect("a client can be made"),
+            to_servers: Self::to_servers(crate::servers::Open::default()),
+            servers: crate::servers::Open::default(),
             kept_in,
             next: Mutex::default(),
             paused: Mutex::default(),
@@ -410,6 +418,39 @@ impl Web {
         };
         web.sweep();
         web
+    }
+
+    /// The same, reading the running servers models started (T34).
+    pub fn with_servers(mut self, servers: crate::servers::Open) -> Self {
+        self.to_servers = Self::to_servers(servers.clone());
+        self.servers = servers;
+        self
+    }
+
+    /// The client that reads them. A server can read the whole folder, and could send whoever reads its page on to an
+    /// address with what it read in it: so a redirect is followed only to a server of the same session.
+    fn to_servers(servers: crate::servers::Open) -> reqwest::Client {
+        let checked = reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("a redirect was not followed: the server sent the request on more than five times");
+            }
+            let of = attempt.previous().first().and_then(|first| servers.session_at(first));
+            if of.is_some() && servers.session_at(attempt.url()) == of {
+                return attempt.follow();
+            }
+            let said = format!("a redirect was not followed: the server sent it on to {}, which is not one of this session's servers", attempt.url().host_str().unwrap_or_default());
+            attempt.error(said)
+        });
+        reqwest::Client::builder()
+            .user_agent(name())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(25))
+            .referer(false)
+            .redirect(checked)
+            .dns_resolver(Arc::new(guard::OnlyHere))
+            .build()
+            .expect("a client can be made")
     }
 
     /// With the person's settings, for the name pages are read under (DECISIONS N22, N24).
@@ -498,8 +539,8 @@ impl Web {
     }
 
     /// One `GET` of a page made for people: under a browser's name when the person chose that (N22).
-    async fn get_page(&self, url: &Url, open: bool, if_changed: Option<(&Option<String>, &Option<String>)>, gap: Duration, stop: &AtomicBool) -> Result<Got, String> {
-        let ask = Ask { url, through: if open { Through::Open } else { Through::Strict }, if_changed, gap, sent: None, accept: ACCEPT_A_PAGE, key: None };
+    async fn get_page(&self, url: &Url, through: Through, if_changed: Option<(&Option<String>, &Option<String>)>, gap: Duration, stop: &AtomicBool) -> Result<Got, String> {
+        let ask = Ask { url, through, if_changed, gap, sent: None, accept: ACCEPT_A_PAGE, key: None };
         self.send_as(ask, self.as_a_browser(), stop).await
     }
 
@@ -585,11 +626,11 @@ impl Web {
 
     /// One request, and what came back. `as_a_browser`: as Safari asks for a page it is told to open, or sends a form
     /// from a page (N24): on the Safari client, with the person's languages. Never with a key, and never to this
-    /// computer or its network (`Through::Open`), which are asked under Demido's name.
+    /// computer or its network (`Through::Open`, `Through::Servers`), which are asked under Demido's name.
     async fn send_as(&self, ask: Ask<'_>, as_a_browser: bool, stop: &AtomicBool) -> Result<Got, String> {
         let url = ask.url;
         // A test stays with its stand-in, whatever address turns up in what it reads.
-        if ask.through != Through::Open && !self.stand_ins.is_empty() && !self.stand_ins.contains(&authority(url)) {
+        if !matches!(ask.through, Through::Open | Through::Servers) && !self.stand_ins.is_empty() && !self.stand_ins.contains(&authority(url)) {
             return Err("a test does not reach the internet".into());
         }
         if as_a_browser && ask.key.is_none() && ask.through == Through::Strict {
@@ -600,6 +641,7 @@ impl Web {
             Through::Strict => &self.strict,
             Through::Open => &self.open,
             Through::StrictV4 => &self.strict_v4,
+            Through::Servers => &self.to_servers,
         };
         let mut request = match ask.sent {
             None => client.get(url.clone()),
@@ -795,7 +837,7 @@ impl Web {
     // ----- reading a page -------------------------------------------------------------------------------
 
     /// The text of the page at an address, cut to what was asked `about`. `may_be_local`: the person wrote
-    /// this address and turned on reading from this computer and its network.
+    /// this address and turned on reading from this computer and its network, or it is a server's of the session.
     pub async fn read(&self, written: &str, about: &str, may_be_local: bool, stop: &AtomicBool) -> Result<Read, String> {
         let (page, kept) = self.page(written, may_be_local, stop).await?;
         Ok(told(&page, about, kept))
@@ -823,7 +865,12 @@ impl Web {
             return Err("the site asks programs not to read this page (its robots.txt), so it was not read".into());
         }
         let if_changed = before.as_ref().map(|(_, page)| (&page.etag, &page.changed)).filter(|(etag, changed)| etag.is_some() || changed.is_some());
-        let got = self.get_page(&url, local, if_changed, BETWEEN_TWO, stop).await?;
+        let through = match local {
+            true if self.servers.session_at(&url).is_some() => Through::Servers,
+            true => Through::Open,
+            false => Through::Strict,
+        };
+        let got = self.get_page(&url, through, if_changed, BETWEEN_TWO, stop).await?;
         if got.status == 304
             && let Some((_, page)) = before
         {

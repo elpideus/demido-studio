@@ -64,6 +64,17 @@ impl Chat {
         Ok(())
     }
 
+    /// Whether the note a model would write is one that other programs obey (T14): a vault may be one that another
+    /// assistant works in, and `CLAUDE.md` tells it what to do.
+    pub(crate) fn obeyed_note(&self, note: &str) -> bool {
+        let Some((vaults, place)) = self.notes_vault() else { return false };
+        let named = note.trim().trim_start_matches("[[").trim_end_matches("]]").trim();
+        let Ok(index) = vaults.index(&place) else { return true };
+        let index = index.read().unwrap_or_else(|e| e.into_inner());
+        let path = index.resolve(named, "").filter(|p| p.to_lowercase().ends_with(".md")).unwrap_or_else(|| index.would_be(named, ""));
+        tools::files::obeyed(std::path::Path::new(&place.path), &path)
+    }
+
     /// Uses one of the note tools.
     pub(crate) fn note_tool(&self, tool: &str, args: &Map<String, Value>, steps: &[Step]) -> std::result::Result<Done, String> {
         let (vaults, place) = self.notes_vault().ok_or("the person has no vault for models (Settings, Tools, Notes for models)")?;
@@ -95,7 +106,9 @@ impl Chat {
             tools::READ_NOTE => {
                 let path =
                     found(&index.read().unwrap_or_else(|e| e.into_inner())).ok_or_else(|| format!("there is no note \"{named}\" in \"{}\". search_notes finds notes by their words", place.name))?;
-                let body = std::fs::read_to_string(root.join(&path)).map_err(|e| format!("\"{path}\" cannot be read: {e}"))?;
+                let note = tools::files::placed(&root, &path)?;
+                let body = note.folder.read(&note.at).map_err(|e| format!("\"{path}\" cannot be read: {e}"))?;
+                let body = String::from_utf8(body).map_err(|_| format!("\"{path}\" is not text"))?;
                 let cut = body.char_indices().nth(MOST_READ).map(|(at, _)| at);
                 let shown = cut.map_or(body.as_str(), |at| &body[..at]);
                 let more = if cut.is_some() { "\n\n(The note goes on; this is its start.)" } else { "" };
@@ -119,7 +132,13 @@ impl Chat {
                 if path.split('/').any(|part| part.starts_with('.')) {
                     return Err("that is in a hidden folder of the vault, where notes are not written".into());
                 }
-                let before = there.then(|| std::fs::read(root.join(&path)).ok()).flatten();
+                // One that is there and cannot be read is not an empty one: it is not written over.
+                let before = if there {
+                    let note = tools::files::placed(&root, &path)?;
+                    Some(note.folder.read(&note.at).map_err(|e| format!("\"{path}\" cannot be read, so it is left as it is: {e}"))?)
+                } else {
+                    None
+                };
                 // A note that has text is replaced whole only once it was read in this request: as write_file.
                 if tool == tools::WRITE_NOTE
                     && before.as_ref().is_some_and(|b| !b.is_empty())

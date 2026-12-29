@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::Chat;
 use super::program::Live;
-use crate::permissions::{self, Level, Said};
+use crate::permissions::{self, Answers, Level, SAID_NO, Said, Use};
 use crate::tools::{self, Kind, Reach, Tool};
 
 /// Demido's tools a program's session is given, when this Demido has what they need.
@@ -85,14 +85,27 @@ impl Chat {
             .collect()
     }
 
-    /// Asks the person about one of Demido's tools a program uses, on the step the program shows for it.
-    async fn program_asks(&self, live: &Live, name: &str, args: &Map<String, Value>, reach: Reach, why: &str, once_only: bool) -> bool {
+    /// Whether one of Demido's tools a program uses may go ahead, as in Demido's own sessions (`permissions::decide`):
+    /// says whether the person was asked, on the step the program shows for it. Where the model would decide, at Smart,
+    /// the person does: Demido cannot ask a model that is in the middle of its program's own loop.
+    async fn program_may(&self, live: &Live, name: &str, args: &Map<String, Value>) -> std::result::Result<bool, String> {
+        let steps = live.steps.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let so_far = self.so_far(&live.session, &steps).map_err(|e| e.to_string())?;
+        let level = Level::from(&live.session.permission).unwrap_or(Level::Cautious);
+        let obeyed = self.obeyed(&live.session, name, args);
+        let decided = permissions::decide(&Use { obeyed, ..Use::plain(level, name, args, &so_far) });
+        if decided.answers == Answers::Nobody || decided.once_done || (!decided.once_only && self.granted(&live.session.id, name)) {
+            return Ok(false);
+        }
+        let why = if decided.answers == Answers::TheModel { permissions::asked_instead(&decided.why) } else { decided.why };
         let at = live.step_of(name);
         live.mark(self, at, "waiting", None);
-        let said = self.ask_person(&live.session, &live.answer, name, args, reach, why.to_string(), once_only, &live.stop, None).await.unwrap_or(Said::No);
+        let reach = tools::named(name).map_or(Reach::Changes, |t| t.reach);
+        let what = obeyed.then(|| permissions::what_whole(name, args, |_| false));
+        let said = self.ask_person(&live.session, &live.answer, name, args, reach, why, decided.once_only, &live.stop, what).await.unwrap_or(Said::No);
         let yes = said != Said::No;
-        live.mark(self, at, if yes { "running" } else { "refused" }, (!yes).then_some("the person said no"));
-        yes
+        live.mark(self, at, if yes { "running" } else { "refused" }, (!yes).then_some(SAID_NO));
+        if yes { Ok(true) } else { Err(SAID_NO.into()) }
     }
 
     /// One of Demido's tools, used by a program in the turn the token names. Its words for the program, and whether it
@@ -104,8 +117,6 @@ impl Chat {
         }
         let mut args = args.as_object().cloned().unwrap_or_default();
         let session = live.session.clone();
-        let level = Level::from(&session.permission).unwrap_or(Level::Balanced);
-        let cautious = level == Level::Cautious && !self.granted(&session.id, name);
         let text = |args: &Map<String, Value>, k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
         let done: std::result::Result<String, String> = match name {
             tools::MAKE_APP | tools::CHANGE_APP => {
@@ -119,11 +130,7 @@ impl Chat {
                     args.insert("new_needs".into(), json!(new));
                     args.insert("needs_said".into(), json!(new.iter().map(|n| crate::apps::said(n)).collect::<Vec<_>>()));
                     args.insert("audit".into(), serde_json::to_value(&looked).map_err(|e| e.to_string())?);
-                    let powers = !new.is_empty();
-                    let asked = powers || cautious;
-                    if asked && !self.program_asks(&live, name, &args, Reach::Apps, if powers { permissions::APP_POWERS } else { "Cautious asks before every change." }, powers).await {
-                        return Err("the person said no".to_string());
-                    }
+                    let asked = self.program_may(&live, name, &args).await?;
                     let store = self.apps().ok_or("there are no apps here")?;
                     let more: &[String] = if asked { &new } else { &[] };
                     let kept = match &id {
@@ -148,46 +155,23 @@ impl Chat {
                 .await
             }
             tools::READ_APP => self.app_read(&text(&args, "app")),
-            tools::FIND_IN_WINDOW | tools::READ_WINDOW_FILE => self.window_read(name, &args),
+            tools::FIND_IN_WINDOW | tools::READ_WINDOW_FILE => self.window_read(name, &args, &session.id),
             tools::CHANGE_WINDOW => {
                 async {
-                    // Only for what the person wrote in this session (I22).
-                    let wrote: String = self.sessions.messages(&session.id).unwrap_or_default().iter().filter(|m| m.role == "user").map(|m| m.content.to_lowercase() + "\n").collect();
-                    let p = self.window_change(&args, &wrote, Some(&session.id))?;
-                    let serious = p.review.serious();
-                    args.insert("path".into(), json!(p.path));
-                    args.insert("diff".into(), json!(p.diff));
-                    args.insert("audit".into(), serde_json::to_value(&p.review).map_err(|e| e.to_string())?);
-                    if (serious || cautious)
-                        && !self.program_asks(&live, name, &args, Reach::Looks, if serious { permissions::WINDOW_ASKS } else { "Cautious asks before every change." }, serious).await
-                    {
-                        return Err("the person said no".to_string());
-                    }
-                    self.window_changed(&p, &args, &session.model, Some(&session.id)).map(|(gave, _)| gave)
+                    // Only for what the person asked in this session (I22). Kept as a draft: the person is asked about
+                    // all of it when the program has ended (`window_for_yes`).
+                    let so_far = self.so_far(&session, &[]).map_err(|e| e.to_string())?;
+                    let p = self.window_change(&args, &so_far.lately, &session.id)?;
+                    self.program_may(&live, name, &args).await?;
+                    self.window_changed(&p, &args, &session.model, &session.id)
                 }
                 .await
             }
             tools::SET_WALLPAPER => {
                 async {
-                    if cautious && !self.program_asks(&live, name, &args, Reach::Looks, "Cautious asks before every change.", false).await {
-                        return Err("the person said no".to_string());
-                    }
+                    self.program_may(&live, name, &args).await?;
                     // A picture's address is read only when the person gave it.
-                    let given: Vec<String> = self
-                        .sessions
-                        .messages(&session.id)
-                        .unwrap_or_default()
-                        .iter()
-                        .filter(|m| m.role == "user")
-                        .flat_map(|m| {
-                            m.content
-                                .split_whitespace()
-                                .filter(|w| w.starts_with("http://") || w.starts_with("https://"))
-                                .filter_map(|w| crate::web::guard::address(w.trim_end_matches(['.', ',', ')'])).ok())
-                                .map(|u| crate::web::guard::same_as(&u))
-                                .collect::<Vec<_>>()
-                        })
-                        .collect();
+                    let given: Vec<String> = self.so_far(&session, &[]).map_err(|e| e.to_string())?.by_the_person.into_iter().collect();
                     let (value, said) = self.wallpaper_for(&session, &text(&args, "wallpaper"), &given).await?;
                     let before = self.settings.value::<String>(crate::wallpaper::SETTING).unwrap_or_else(|_| "theme".into());
                     self.settings.set(crate::wallpaper::SETTING, json!(value)).map_err(|e| e.to_string())?;
@@ -198,10 +182,7 @@ impl Chat {
             }
             _ => {
                 async {
-                    let reach = if name == tools::WRITE_NOTE || name == tools::ADD_TO_NOTE { Reach::Changes } else { Reach::Reads };
-                    if cautious && !self.program_asks(&live, name, &args, reach, "Cautious asks before every use.", false).await {
-                        return Err("the person said no".to_string());
-                    }
+                    self.program_may(&live, name, &args).await?;
                     let done = self.note_tool(name, &args, &[])?;
                     // A note changed is kept as a change of this turn, to be undone as a file's.
                     if let Some(made) = done.changed {

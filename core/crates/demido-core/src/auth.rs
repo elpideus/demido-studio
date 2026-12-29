@@ -8,7 +8,8 @@
 //!
 //! A browser that got in stays in when the server is restarted: the server keeps a fingerprint of each
 //! session beside the key (a SHA-256 of it, not the session itself, so the file lets nobody in). A session
-//! is good for thirty days from the day it was made.
+//! is good for thirty days from the day it was made, at the address it was made at: one made on this computer is no
+//! use to anyone at the name Demido has on a network (F14), however they came by it.
 //!
 //! This is for one user on one computer. Use from other devices adds passkeys and encryption later.
 
@@ -41,10 +42,32 @@ const MOST_SESSIONS: usize = 50;
 pub struct Auth {
     key: String,
     links: Mutex<HashMap<String, Instant>>,
-    /// The fingerprint of each live session, and when it was made (milliseconds since 1970).
-    sessions: Mutex<HashMap<String, i64>>,
+    /// Each live session, by its fingerprint.
+    sessions: Mutex<HashMap<String, Signed>>,
     /// Where the fingerprints are kept, so a restart does not sign every browser out. `None` in tests.
     kept: Option<PathBuf>,
+}
+
+/// A browser that signed in.
+#[derive(Clone, Debug)]
+struct Signed {
+    /// When, in milliseconds since 1970.
+    made: i64,
+    /// The address it signed in at (`signed_in_at`), the only one its session is good at.
+    at: String,
+}
+
+impl Signed {
+    fn live(&self) -> bool {
+        now_ms() - self.made < SESSION_LIFETIME_MS
+    }
+}
+
+/// The address a browser is at, as its session is tied to it: nothing for this computer's own, by whichever of its
+/// names and whatever the port; else the name it came by. `https`: it came to the listener other devices reach, where
+/// it may call itself this computer and is not.
+pub fn signed_in_at(host: &str, https: bool) -> String {
+    if !https && crate::signin::this_computer(host) { String::new() } else { crate::signin::name_of(host).to_ascii_lowercase() }
 }
 
 /// What is kept of a session: enough to recognise it, not enough to use it.
@@ -86,8 +109,12 @@ impl Auth {
         let sessions = std::fs::read_to_string(&kept)
             .unwrap_or_default()
             .lines()
-            .filter_map(|line| line.split_once(' ').and_then(|(print, made)| Some((print.to_string(), made.parse::<i64>().ok()?))))
-            .filter(|(print, made)| print.len() == 64 && now_ms() - made < SESSION_LIFETIME_MS)
+            .filter_map(|line| {
+                // Its fingerprint, when, and where; without the last it is this computer's (all of them, before 29 December 2026).
+                let mut parts = line.splitn(3, ' ');
+                Some((parts.next()?.to_string(), Signed { made: parts.next()?.parse().ok()?, at: parts.next().unwrap_or_default().to_string() }))
+            })
+            .filter(|(print, signed)| print.len() == 64 && signed.live())
             .collect();
         Ok(Self { key, links: Mutex::new(HashMap::new()), sessions: Mutex::new(sessions), kept: Some(kept) })
     }
@@ -114,70 +141,80 @@ impl Auth {
         code
     }
 
-    /// Trades a link for a session. A link works once.
-    pub fn redeem(&self, code: &str) -> Option<String> {
+    /// Trades a link for a session, good at the address it is traded at (`signed_in_at`). A link works once.
+    pub fn redeem(&self, code: &str, at: &str) -> Option<String> {
         let made = self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(code)?;
         if made.elapsed() >= LINK_LIFETIME {
             return None;
         }
-        Some(self.new_session())
+        Some(self.new_session(at))
     }
 
     /// A new session for a browser that proved it may come in: by a link, a passkey, or the password and a code
-    /// (DECISIONS F24, F25).
-    pub fn new_session(&self) -> String {
+    /// (DECISIONS F24, F25). `at`: the address it is at (`signed_in_at`).
+    pub fn new_session(&self, at: &str) -> String {
         let session = random();
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions.insert(fingerprint(&session), now_ms());
-        sessions.retain(|_, made| now_ms() - *made < SESSION_LIFETIME_MS);
+        sessions.insert(fingerprint(&session), Signed { made: now_ms(), at: at.to_string() });
+        sessions.retain(|_, signed| signed.live());
         while sessions.len() > MOST_SESSIONS {
-            let oldest = sessions.iter().min_by_key(|(_, made)| **made).map(|(print, _)| print.clone()).expect("not empty");
+            let oldest = sessions.iter().min_by_key(|(_, signed)| signed.made).map(|(print, _)| print.clone()).expect("not empty");
             sessions.remove(&oldest);
         }
         self.keep(&sessions);
         session
     }
 
-    fn keep(&self, sessions: &HashMap<String, i64>) {
+    fn keep(&self, sessions: &HashMap<String, Signed>) {
         if let Some(kept) = &self.kept {
-            let lines: String = sessions.iter().map(|(print, made)| format!("{print} {made}\n")).collect();
+            let lines: String = sessions.iter().map(|(print, Signed { made, at })| if at.is_empty() { format!("{print} {made}\n") } else { format!("{print} {made} {at}\n") }).collect();
             if let Err(e) = crate::files::write_private(kept, &lines) {
                 tracing::warn!("The sign-in could not be kept on disk, so a restart will ask for it again: {e}");
             }
         }
     }
 
-    /// The sessions the `Cookie` header carries, live: their fingerprints and when each was made.
-    fn carried(&self, header: Option<&str>) -> Vec<(String, i64)> {
+    /// The sessions the `Cookie` header carries, live: the cookie, its fingerprint, and what is known of it. The cookie
+    /// is named after the port it was given on (`cookie_name`): a browser keeps one jar for a host whatever the port, so
+    /// two servers on one computer would otherwise take each other's place.
+    fn carried<'a>(&self, header: Option<&'a str>) -> Vec<(&'a str, String, Signed)> {
         let Some(header) = header else { return Vec::new() };
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         header
             .split(';')
-            .filter_map(|p| p.trim().split_once('='))
-            .filter(|(name, _)| {
+            .map(str::trim)
+            .filter_map(|cookie| cookie.split_once('=').map(|(name, value)| (cookie, name, value)))
+            .filter(|(_, name, _)| {
                 name.strip_prefix(COOKIE).is_some_and(|rest| rest.is_empty() || rest.strip_prefix('_').is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())))
             })
-            .filter_map(|(_, v)| {
-                let print = fingerprint(v);
-                sessions.get(&print).filter(|made| now_ms() - **made < SESSION_LIFETIME_MS).map(|made| (print, *made))
+            .filter_map(|(cookie, _, value)| {
+                let print = fingerprint(value);
+                sessions.get(&print).filter(|signed| signed.live()).map(|signed| (cookie, print, signed.clone()))
             })
             .collect()
+    }
+
+    /// What lets a browser in at an address (`signed_in_at`): of a `Cookie` header, the sessions that were made there. A
+    /// request goes on with these and no other cookie, so that nothing after reads one that is not good here.
+    pub fn good_at(&self, header: Option<&str>, at: &str) -> Option<String> {
+        let good: Vec<&str> = self.carried(header).into_iter().filter(|(_, _, signed)| signed.at == at).map(|(cookie, _, _)| cookie).collect();
+        (!good.is_empty()).then(|| good.join("; "))
     }
 
     /// How long ago the session a `Cookie` header carries was made: a sign-in recent enough may change how one signs
     /// in (DECISIONS F24).
     pub fn session_age(&self, header: Option<&str>) -> Option<Duration> {
-        self.carried(header).into_iter().map(|(_, made)| made).max().map(|made| Duration::from_millis((now_ms() - made).max(0) as u64))
+        self.carried(header).into_iter().map(|(_, _, signed)| signed.made).max().map(|made| Duration::from_millis((now_ms() - made).max(0) as u64))
     }
 
     /// How many browsers are signed in.
     pub fn browsers(&self) -> usize {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|made| now_ms() - **made < SESSION_LIFETIME_MS).count()
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|signed| signed.live()).count()
     }
 
     /// Signs every browser out but the one whose `Cookie` header this is. How many were signed out.
     pub fn sign_out_others(&self, header: Option<&str>) -> usize {
-        let keep: Vec<String> = self.carried(header).into_iter().map(|(print, _)| print).collect();
+        let keep: Vec<String> = self.carried(header).into_iter().map(|(_, print, _)| print).collect();
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let before = sessions.len();
         sessions.retain(|print, _| keep.contains(print));
@@ -185,26 +222,18 @@ impl Auth {
         self.keep(&sessions);
         gone
     }
-
-    /// True when the `Cookie` header carries a live session.
-    pub fn cookie_ok(&self, header: Option<&str>) -> bool {
-        let Some(header) = header else { return false };
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        // The cookie is named after the port it was given on (`cookie_name`): a browser keeps one jar for a
-        // host whatever the port, so two servers on one computer would otherwise take each other's place.
-        header
-            .split(';')
-            .filter_map(|p| p.trim().split_once('='))
-            .filter(|(name, _)| {
-                name.strip_prefix(COOKIE).is_some_and(|rest| rest.is_empty() || rest.strip_prefix('_').is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())))
-            })
-            .any(|(_, v)| sessions.get(&fingerprint(v)).is_some_and(|made| now_ms() - *made < SESSION_LIFETIME_MS))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Auth {
+        /// Whether a `Cookie` header lets a browser in on this computer.
+        fn cookie_ok(&self, header: Option<&str>) -> bool {
+            self.good_at(header, "").is_some()
+        }
+    }
 
     #[test]
     fn only_the_right_key_gets_in() {
@@ -219,8 +248,8 @@ mod tests {
     fn a_link_works_once_and_gives_a_session() {
         let a = Auth::with_key(random());
         let link = a.new_link();
-        let session = a.redeem(&link).expect("the link is fresh");
-        assert!(a.redeem(&link).is_none(), "a link must not work twice");
+        let session = a.redeem(&link, "").expect("the link is fresh");
+        assert!(a.redeem(&link, "").is_none(), "a link must not work twice");
         assert!(a.cookie_ok(Some(&format!("other=1; {COOKIE}={session}"))));
         assert!(!a.cookie_ok(Some(&format!("{COOKIE}=made-up"))));
         // Named after the port it was given on, beside another server's cookie for the same host.
@@ -238,7 +267,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("key");
         let first = Auth::open(&path).unwrap();
-        let session = first.redeem(&first.new_link()).unwrap();
+        let session = first.redeem(&first.new_link(), "").unwrap();
         let cookie = format!("{COOKIE}={session}");
         drop(first);
 
@@ -261,6 +290,29 @@ mod tests {
         // A session made more than thirty days ago is forgotten at the next start.
         std::fs::write(dir.join("browsers"), format!("{print} {}\n", now_ms() - SESSION_LIFETIME_MS - 1)).unwrap();
         assert!(!Auth::open(&path).unwrap().cookie_ok(Some(&cookie)));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_session_is_good_only_at_the_address_it_was_made_at() {
+        let dir = std::env::temp_dir().join(format!("demido-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("key");
+        let auth = Auth::open(&path).unwrap();
+        let here = signed_in_at("127.0.0.1:7341", false);
+        assert_eq!((signed_in_at("localhost:9000", false), signed_in_at("[::1]:7341", false)), (here.clone(), here.clone()));
+        let away = signed_in_at("Demido.example.com:7443", true);
+        let cookie = |session: String| format!("{COOKIE}_7341={session}");
+        let (ours, theirs) = (cookie(auth.new_session(&here)), cookie(auth.new_session(&away)));
+        for auth in [auth, Auth::open(&path).unwrap()] {
+            assert_eq!(auth.good_at(Some(&ours), &here).as_ref(), Some(&ours));
+            assert_eq!(auth.good_at(Some(&ours), &away), None, "one made on this computer, brought to the name others reach");
+            assert_eq!(auth.good_at(Some(&ours), &signed_in_at("127.0.0.1:7341", true)), None, "the same, by one who calls that listener this computer");
+            assert_eq!(auth.good_at(Some(&theirs), &away).as_ref(), Some(&theirs));
+            assert_eq!(auth.good_at(Some(&theirs), &here), None);
+            // Of several, only the one that is good here goes on.
+            assert_eq!(auth.good_at(Some(&format!("theme=dark; {theirs}; {ours}")), &here).as_ref(), Some(&ours));
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 

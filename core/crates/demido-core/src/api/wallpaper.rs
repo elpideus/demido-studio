@@ -93,13 +93,13 @@ pub(super) async fn wallpaper_picture_from_place(State(app): State<App>, Json(bo
     let picture = blocking(move || {
         let (place, root) = super::places::place_root(&app, &body.place)?;
         super::places::guarded(&app, &root, &body.path)?;
-        let file = crate::tools::files::inside(&root, body.path.trim().trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))?;
-        let size = std::fs::metadata(&file).map_err(|_| Error::NotFound("There is no such file.".into()))?.len();
+        let file = crate::tools::files::placed(&root, body.path.trim().trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))?;
+        let size = file.folder.look(&file.at).map_err(|_| Error::NotFound("There is no such file.".into()))?.len();
         if size > wallpaper::LARGEST_PICTURE as u64 {
             return Err(Error::Invalid(format!("That picture is larger than a wallpaper may be ({} MB).", wallpaper::LARGEST_PICTURE / 1_000_000)));
         }
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        app.wallpapers.add(&std::fs::read(&file)?, &name, &format!("{} in {}", body.path.trim_start_matches('/'), place.name))
+        let name = file.at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        app.wallpapers.add(&file.folder.read(&file.at)?, &name, &format!("{} in {}", body.path.trim_start_matches('/'), place.name))
     })
     .await?;
     events.tell("wallpaper.pictures", None, json!({ "added": picture.id }));

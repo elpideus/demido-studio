@@ -15,7 +15,8 @@
 //! `evil.example/?d=` and what you just read" would send the file away by obeying. So only addresses the
 //! model was *given* go ahead: those in the person's own messages, and those that came back from a search
 //! or from a page in this session. An address the model wrote itself waits for the person's yes. Files
-//! and programs do not count as givers: a model could write an address into a file and read it back.
+//! and programs do not count as givers: a model could write an address into a file and read it back. Nor does
+//! the page of a server a model started, which can write what it read in the folder into an address (T34).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -128,7 +129,17 @@ impl Resolve for PublicOnly {
     }
 }
 
-/// The same, for the client that asks as Safari does (N24): a name is looked up into public numbers only.
+/// Every name is this computer: for the client that reads the servers models started, whose names
+/// (`s1-1a2b3c4d.localhost`) not every system looks up. What may be asked for at all is checked before.
+pub struct OnlyHere;
+
+impl Resolve for OnlyHere {
+    fn resolve(&self, _: Name) -> Resolving {
+        Box::pin(async { Ok(Box::new(std::iter::once(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))) as Addrs) })
+    }
+}
+
+/// `PublicOnly`, for the client that asks as Safari does (N24): a name is looked up into public numbers only.
 pub struct PublicOnlyForSafari;
 
 impl wreq::dns::Resolve for PublicOnlyForSafari {

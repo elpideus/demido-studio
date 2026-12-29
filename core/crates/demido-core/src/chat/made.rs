@@ -124,7 +124,7 @@ impl Chat {
     /// Undoes one thing an answer changed, from the list (J15): a file, a note or a program's folder through its
     /// change; a schedule deleted; the wallpaper or the theme as they were, when nobody changed them since; an app
     /// removed or back at its version before; a change to the window turned off. Gives the list as it is after.
-    pub fn undo_made(&self, session_id: &str, message_id: &str, n: usize) -> Result<Vec<Made>> {
+    pub async fn undo_made(&self, session_id: &str, message_id: &str, n: usize) -> Result<Vec<Made>> {
         let message = self.sessions.message(message_id)?;
         if message.session_id != session_id {
             return Err(Error::NotFound(format!("There is no message \"{message_id}\" in this session.")));
@@ -142,7 +142,7 @@ impl Chat {
         let mut steps = message.steps.clone();
         let step = &steps[n];
         if let Some(change) = &step.change {
-            self.undo(session_id, change)?;
+            self.undo(session_id, change).await?;
             return self.made(session_id, message_id);
         }
         let undo = step.undo.clone().unwrap_or(Value::Null);

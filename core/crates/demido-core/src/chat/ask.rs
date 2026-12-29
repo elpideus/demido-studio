@@ -1,9 +1,10 @@
 //! One ask panel everywhere (IDEAS 66, DECISIONS I26): a question about the thing in front of the person (a chat, a
 //! mail, a file, a page, a chart), asked in a session of its own that the window shows beside the thing.
 //!
-//! The thing is never put in the person's own words, where what it says could pass for theirs: a mail and a chat are
-//! read with their own tools (`read_mail`, `read_chat`); a file, a page and a chart are kept with the session as
-//! something shown (`Sessions::show`) and read with `read_shown`, as someone else's words.
+//! The thing is never put in the person's own words, where what it says could pass for theirs. Nor is what it is called:
+//! a mail's subject, a page's title and a group's name are written by anyone. So the thing is kept with the session as
+//! something shown (`Sessions::show`), the person's message says only its number, and what it is called comes with what
+//! it says, as someone else's words: with `read_mail` for a mail, and with `read_shown` for the rest.
 
 use std::sync::Arc;
 
@@ -52,20 +53,21 @@ impl Chat {
         let short: String = thing.title.chars().take(60).collect();
         let session = self.start(Some(&format!("About: {short}")), model).await?;
         let n = self.sessions.show(&session.id, thing.kind, &thing.title, thing.address.as_deref(), &text)?;
+        // What it is called is not said here: a title is as much someone else's words as the rest.
         let what = match thing.kind {
             "file" => "a file of mine",
             "page" => "the page I have open in Demido's browser",
             "chart" => "the chart I have open in Markets",
             _ => "something I am looking at",
         };
-        let said = format!("{question}\n\n(This is about {what}, “{}”. It is shown to you as number {n}: read it with read_shown({n}).)", thing.title);
+        let said = format!("{question}\n\n(This is about {what}. It is shown to you as number {n}: read it with read_shown({n}).)");
         self.say_watched(&session.id, &said, false, true, &[])?;
         self.events.append("ask.asked", Some(&session.id), json!({ "kind": thing.kind, "title": thing.title, "characters": text.chars().count() }))?;
         self.sessions.get(&session.id)
     }
 
-    /// A question about one of the person's chats (G28): its model reads it with `read_chat`, by the name the chat
-    /// tools know it by (`whatsapp:Ana`).
+    /// A question about one of the person's chats (G28), by its service and its id or name there (`whatsapp:Ana`). Its
+    /// model reads it as it is when it reads it.
     pub async fn ask_about_chat(self: &Arc<Self>, named: &str, title: &str, question: &str, model: Option<&str>) -> Result<Session> {
         let question = Self::asked(question)?;
         if !self.settings.value::<bool>("linked.models").unwrap_or(true) {
@@ -74,9 +76,15 @@ impl Chat {
         if model.and_then(crate::providers::split).is_some_and(|(d, _)| d.program) {
             return Err(Error::Invalid("Claude Code and OpenCode have no tools for chats: choose a model on this computer or at a provider for this.".into()));
         }
+        let linked = self.linked().ok_or_else(|| Error::Invalid("There are no linked chats that models may read.".into()))?;
+        let (account, chat) = linked.find_chat(named).map_err(|e| match e {
+            Error::NotFound(_) => Error::NotFound(format!("The chat \"{title}\" is not among those that models may read.")),
+            other => other,
+        })?;
         let short: String = title.chars().take(60).collect();
         let session = self.start(Some(&format!("About: {short}")), model).await?;
-        self.say_watched(&session.id, &format!("{question}\n\n(This is about my chat “{named}”: read it with read_chat \"{named}\".)"), false, true, &[])?;
+        let n = self.sessions.show(&session.id, "chat", title, Some(&format!("{}:{}", account.service, chat.id)), "")?;
+        self.say_watched(&session.id, &format!("{question}\n\n(This is about one of my chats. It is shown to you as number {n}: read it with read_shown({n}).)"), false, true, &[])?;
         self.events.append("ask.asked", Some(&session.id), json!({ "kind": "chat" }))?;
         self.sessions.get(&session.id)
     }
