@@ -1657,6 +1657,9 @@ impl Linked {
         let service = self.get(id).map_or("The service", |a| orders::service_name(&a.service));
         let link = Arc::new(Link::said_as(self.events.clone(), "linked", service, id));
         let (orders, inbox) = mpsc::channel::<Order>(64);
+        // Held until the account is among those that run: a connection that is made at once is told to `links`, and would
+        // find nobody there, and the account would stand at "Connecting" for good.
+        let mut running = self.lock();
         let task = tokio::spawn({
             let (me, id, link) = (self.clone(), id.to_string(), link.clone());
             async move {
@@ -1666,7 +1669,6 @@ impl Linked {
                 me.events.tell("linked.changed", Some(&id), json!({}));
             }
         });
-        let mut running = self.lock();
         running.links.insert(id.into(), link);
         running.orders.insert(id.into(), orders);
         if let Some(old) = running.tasks.insert(id.into(), task) {
