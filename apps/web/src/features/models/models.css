@@ -1,0 +1,111 @@
+/* Models (index.tsx): what a model can do, the sizes it comes in, how it runs here, and what is coming. */
+@layer demido.app {
+  .mdl-find { display: contents; }
+  .mdl-places > .d-group { margin-block-start: var(--d-space-16); }
+  .mdl-none { margin: 0; padding: var(--d-space-6) var(--d-space-8); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .mdl-more { justify-self: start; margin-block-start: var(--d-space-4); }
+  .mdl-sort { padding: 0 var(--d-space-4); border: 0; border-radius: var(--d-radius-sm); background: none; color: inherit; font: inherit; cursor: pointer; }
+  @media (hover: hover) and (pointer: fine) { .mdl-sort:hover { background: var(--d-color-fill-hover); color: var(--d-color-text-secondary); } }
+  .mdl-blank { display: grid; align-content: center; min-height: 100%; padding: var(--d-space-24); }
+
+  /* ───────── a model's page ───────── */
+  .mdl-page { max-width: 46rem; }
+  /* A long choice is cut, so that the words beside it keep their room. */
+  .mdl-page .d-setting :is(.d-select, select) { max-inline-size: 13rem; text-overflow: ellipsis; }
+  .mdl-page .app-section__title { font-size: var(--d-type-headline-size); }
+  .mdl-page .app-section > .d-signal { margin-block-start: var(--d-space-2); }
+  .mdl-value { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+  .mdl-under { padding: 0 var(--d-space-16) var(--d-space-12); }
+  .mdl-loading { display: grid; gap: var(--d-space-8); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+
+  .mdl-can { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--d-space-8); margin: 0; padding: 0; list-style: none; }
+  .mdl-can > li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    align-items: center;
+    column-gap: var(--d-space-12);
+    min-width: 0;
+    padding: var(--d-space-12) var(--d-space-16);
+    border: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+    border-radius: var(--d-radius-lg);
+  }
+  .mdl-can .d-icon { grid-row: 1 / 3; color: var(--d-color-text-primary); }
+  .mdl-can b { font-weight: var(--d-font-weight-medium); }
+  .mdl-can small { overflow: hidden; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
+  .mdl-can > [data-off] :is(.d-icon, b) { color: var(--d-color-text-tertiary); }
+  @container page (max-width: 30rem) {
+    .mdl-can { gap: var(--d-space-6); }
+    .mdl-can > li { column-gap: var(--d-space-8); padding: var(--d-space-8) var(--d-space-10); }
+    .mdl-can small { white-space: normal; }
+  }
+
+  /* ───────── the sizes it comes in ───────── */
+  .mdl-sizes { margin: 0; padding: 0; list-style: none; }
+  .mdl-size {
+    display: grid;
+    grid-template-columns: minmax(8rem, 1.1fr) 4rem minmax(0, 2fr) minmax(8.5rem, auto);
+    align-items: center;
+    gap: var(--d-space-4) var(--d-space-12);
+    min-height: 2.75rem;
+    padding: var(--d-space-6) var(--d-space-8) var(--d-space-6) var(--d-space-16);
+    font-variant-numeric: tabular-nums;
+  }
+  .mdl-size + .mdl-size { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .mdl-size__name { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; }
+  .mdl-size__name > b { overflow: hidden; font-family: var(--d-font-family-mono); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+  .mdl-size__name > .d-badge { flex: none; }
+  .mdl-size__much { color: var(--d-color-text-secondary); text-align: end; white-space: nowrap; }
+  .mdl-size__fit { display: flex; align-items: center; gap: var(--d-space-4); min-width: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .mdl-size__fit > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mdl-size__fit > .d-meter { flex: 1; }
+  .mdl-size__do { display: flex; align-items: center; justify-content: flex-end; gap: var(--d-space-8); }
+  .mdl-size[data-fits="no"] :is(b, .mdl-size__much, .mdl-size__fit) { color: var(--d-color-text-tertiary); }
+  @container (max-width: 36rem) {
+    .mdl-size { grid-template-columns: minmax(0, 1fr) auto; padding-block: var(--d-space-8); }
+    .mdl-size__much { order: -1; grid-column: 2; }
+    .mdl-size__name { order: -2; }
+  }
+
+  .mdl-card { min-width: 0; padding: var(--d-space-16) var(--d-space-20); border: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-radius: var(--d-radius-lg); overflow-wrap: anywhere; }
+  .mdl-card :is(img, video) { max-width: 100%; height: auto; }
+
+  /* ───────── the words each question is asked in ───────── */
+  .mdl-words { display: grid; gap: var(--d-space-4); margin: 0 0 var(--d-space-8); padding: 0; list-style: none; }
+  .mdl-words > li { display: flex; justify-content: space-between; gap: var(--d-space-16); color: var(--d-color-text-secondary); font-variant-numeric: tabular-nums; }
+  .mdl-words > [data-used] { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-medium); }
+  .mdl-words > li > :last-child { flex: none; }
+
+  /* ───────── downloads ───────── */
+  .mdl-dl { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) auto; align-items: center; gap: var(--d-space-8) var(--d-space-12); padding: var(--d-space-10) var(--d-space-8) var(--d-space-10) var(--d-space-16); }
+  .mdl-dl + .mdl-dl { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .mdl-dl__lead { display: grid; place-items: center; color: var(--d-color-text-secondary); }
+  .mdl-dl__lead[data-state="done"] { color: var(--d-color-success-base); }
+  .mdl-dl__lead[data-state="failed"] { color: var(--d-color-caution-base); }
+  .mdl-dl__text { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; min-width: 0; }
+  .mdl-dl__name { display: flex; align-items: baseline; gap: var(--d-space-8); max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: var(--d-font-weight-medium); text-align: start; cursor: pointer; }
+  .mdl-dl__name > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mdl-dl__name > .d-mono { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-regular); }
+  @media (hover: hover) and (pointer: fine) { .mdl-dl__name:hover > :first-child { text-decoration: underline; } }
+  .mdl-dl__state { overflow-wrap: anywhere; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .mdl-dl__do { display: flex; align-items: center; gap: var(--d-space-4); }
+  .mdl-dl > .d-meter { grid-column: 2 / -1; margin-inline-end: var(--d-space-8); }
+
+  /* ───────── dialogs ───────── */
+  .mdl-folders { display: grid; margin: 0; padding: 0; list-style: none; }
+  .mdl-folders > li { display: flex; align-items: center; gap: var(--d-space-10); min-height: var(--d-size-control-lg); }
+  .mdl-folders > li + li { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .mdl-folders .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  .mdl-folders span { flex: 1; min-width: 0; overflow: hidden; font-family: var(--d-font-family-mono); font-size: var(--d-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
+  .mdl-folders small { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .mdl-add { display: flex; gap: var(--d-space-8); }
+  .mdl-add > .d-input { flex: 1; min-width: 0; }
+  .mdl-into { display: flex; align-items: center; justify-content: space-between; gap: var(--d-space-16); }
+  .mdl-into > .d-select { min-width: 0; max-width: 60%; }
+  .mdl-knobs { display: grid; grid-template-columns: minmax(0, 1fr) 6.5rem 6.5rem; align-items: center; gap: var(--d-space-8) var(--d-space-12); }
+  .mdl-knobs + .d-signal { margin-block-start: var(--d-space-12); }
+  .mdl-knobs > div { display: contents; }
+  .mdl-knobs > div > span { display: grid; min-width: 0; }
+  .mdl-knobs b { font-weight: var(--d-font-weight-medium); }
+  .mdl-knobs small { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+}

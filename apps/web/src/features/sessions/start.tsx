@@ -53,7 +53,8 @@ export function useSetupPlan(): { plan: SetupPlan | null; error: string | null; 
   return { plan, error, again: () => setTick((n) => n + 1) }
 }
 
-export function GettingStarted({ plan, again }: { plan: SetupPlan; again: () => void }) {
+/** `inSetup`: it is shown in Setup itself, so the way there is left out. */
+export function GettingStarted({ plan, again, inSetup }: { plan: SetupPlan; again: () => void; inSetup?: boolean }) {
   const [starting, setStarting] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const elsewhere = chosenModels(useProviders((s) => s.providers)).length > 0
@@ -91,9 +92,9 @@ export function GettingStarted({ plan, again }: { plan: SetupPlan; again: () => 
       <div className="start__acts">
         {missing && <Button variant="primary" disabled={starting} onClick={get}>{starting ? 'Starting…' : 'Get them'}</Button>}
         <Button onClick={() => open('/models')}>Choose a model myself</Button>
-        <Button variant="ghost" onClick={() => open('/setup')}>Setup</Button>
+        {!inSetup && <Button variant="ghost" onClick={() => open('/setup')}>Setup</Button>}
+        {!elsewhere && <Button variant="ghost" onClick={() => open('/providers')}>Use one elsewhere, with a key</Button>}
       </div>
-      {!elsewhere && <p className="d-type-caption d-text-tertiary">Or use a model elsewhere with a key of yours, in Models → Providers.</p>}
     </div>
   )
 }

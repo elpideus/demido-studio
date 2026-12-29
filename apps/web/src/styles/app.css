@@ -242,6 +242,24 @@
   .app-page__inner--narrow {
     max-width: 46rem;
   }
+  /* A page's sections in one column, or in two where the window is wide: `<div class="app-cols"><div>…</div><div>…</div></div>`. */
+  .app-cols,
+  .app-cols > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: var(--d-space-24);
+    min-width: 0;
+  }
+  @container page (min-width: 72rem) {
+    .app-page__inner:has(> .app-cols > :nth-child(2)) {
+      max-width: 100rem;
+    }
+    .app-cols:has(> :nth-child(2)) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--d-space-32);
+    }
+  }
   .app-page__head {
     display: flex;
     align-items: flex-end;
@@ -484,39 +502,6 @@
     background: var(--d-color-fill-selected);
   }
 
-  /* ───────── models: a model's settings, a row each, thinking and not ───────── */
-  .mdl__sampling {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 7rem 7rem;
-    align-items: center;
-    gap: var(--d-space-10) var(--d-space-12);
-    margin-block-start: var(--d-space-16);
-  }
-
-  /* ───────── providers: the accounts of one provider ───────── */
-  .prov__accounts {
-    display: grid;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .prov__accounts > li {
-    display: grid;
-    grid-template-columns: minmax(0, 15rem) minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--d-space-16);
-    padding-block: var(--d-space-10);
-    border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
-  }
-  .prov__accounts .d-check__text {
-    display: grid;
-    justify-items: start;
-    gap: var(--d-space-2);
-  }
-  .prov__usage {
-    display: grid;
-    gap: var(--d-space-4);
-  }
   /* A message from another session: set apart from the person's own words and the model's. */
   .chat__from-session {
     border-inline-start: 2px solid var(--d-color-border-hairline);
@@ -531,40 +516,6 @@
     border: 1px solid var(--d-color-border-hairline);
     border-radius: var(--d-radius-md);
   }
-  /* The models of a provider: chosen ones on its card, all of them in the dialog that chooses. */
-  .prov__models,
-  .prov__spent {
-    display: grid;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .prov__models > li,
-  .prov__spent > li {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--d-space-12);
-    padding-block: var(--d-space-8);
-    border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
-  }
-  .prov__spent > li {
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
-  }
-  .app-dialog--wide .prov__models {
-    max-height: min(60vh, 32rem);
-    overflow-y: auto;
-  }
-  @container screen (max-width: 40rem) {
-    .prov__spent > li {
-      grid-template-columns: minmax(0, 1fr) auto;
-    }
-    .prov__spent > li > :nth-child(2) {
-      grid-column: 1 / -1;
-      grid-row: 2;
-    }
-  }
-
   /* ───────── messaging: chats and bots ───────── */
   /* the page: a bar on top, then the service's own layout, then the model's panel */
   .msgs {
@@ -3793,56 +3744,6 @@
     .email__chip:hover {
       background: var(--d-color-fill-hover);
     }
-  }
-
-  /* ───────── models: the list and the model card ───────── */
-  .app-split.models {
-    grid-template-columns: 24rem minmax(0, 1fr);
-  }
-  .models .d-row__title {
-    display: flex;
-    align-items: center;
-    gap: var(--d-space-4);
-  }
-  .models .d-row__title .d-icon {
-    color: var(--d-color-text-tertiary);
-  }
-  .models__sort {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--d-space-8);
-    padding: var(--d-space-2) var(--d-space-6);
-  }
-  .models__sort .d-select {
-    width: 11.5rem;
-  }
-  .models__detail {
-    max-width: 52rem;
-    gap: var(--d-space-16);
-  }
-  .models__head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: var(--d-space-16);
-  }
-  .models__stats {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--d-space-6) var(--d-space-20);
-    color: var(--d-color-text-secondary);
-    font-size: var(--d-type-caption-size);
-  }
-  .models__stats > span {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--d-space-4);
-  }
-  .models__card h3 {
-    margin-block: var(--d-space-16) var(--d-space-4);
-    font-size: var(--d-type-headline-size);
-    font-weight: var(--d-type-headline-weight);
   }
 
   /* ───────── sessions: groups, the row menu, "@" files ───────── */

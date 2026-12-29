@@ -48,6 +48,7 @@
   }
   .d-signal__body {
     min-width: 0;
+    overflow-wrap: anywhere; /* what went wrong may name a file, which may be one long word */
   }
   .d-signal__actions {
     grid-column: 2;

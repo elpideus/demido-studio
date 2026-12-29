@@ -39,6 +39,10 @@
     text-wrap: pretty;
   }
   .d-empty__action {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--d-space-8);
     margin-block-start: var(--d-space-8);
   }
   .d-empty--compact {

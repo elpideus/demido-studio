@@ -1,0 +1,76 @@
+/* Providers (index.tsx): accounts, the models chosen, what each cost, and the keys. */
+@layer demido.app {
+  .prov-blank { padding: var(--d-space-24); }
+  .app-cols .app-section__head { min-height: 1.5rem; }
+  /* As tall as the answer will be: two lines of words, or the figures of one that gives them. */
+  .prov-note--asked { min-height: 2lh; }
+  .prov-note--asked[data-figures] { min-height: 6.875rem; }
+  .prov-note { margin: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .prov-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); }
+  .prov-form > p { margin: 0; }
+  .prov-line { display: flex; gap: var(--d-space-8); }
+  .prov-line > .d-input { flex: 1; min-width: 0; }
+  .prov-under { padding: 0 var(--d-space-16) var(--d-space-12); }
+  .prov-command { display: block; margin-block-start: var(--d-space-6); }
+  .prov-command code { overflow-wrap: anywhere; user-select: all; }
+
+  .prov-meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--d-space-4) var(--d-space-12); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .prov-meter > :nth-child(2) { color: var(--d-color-text-secondary); }
+  .prov-meter > .d-meter { grid-column: 1 / -1; }
+
+  /* ───────── accounts ───────── */
+  .prov-list, .prov-models, .prov-keys, .prov-spent, .prov-lines { margin: 0; padding: 0; list-style: none; }
+  .prov-account { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 0 var(--d-space-8); padding: var(--d-space-10) var(--d-space-8) var(--d-space-10) var(--d-space-16); }
+  .d-settings > li + li { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .prov-account__who { display: flex; align-items: center; gap: var(--d-space-12); min-width: 0; }
+  .prov-account__who > .d-radio { flex: none; }
+  .prov-account__text { display: grid; min-width: 0; }
+  .prov-account__text > span { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; }
+  .prov-account__text b { overflow: hidden; font-weight: var(--d-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+  .prov-account__text small { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .prov-account__cost { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .prov-account__more { display: grid; grid-column: 1 / -1; gap: var(--d-space-8); padding-inline-end: var(--d-space-8); }
+  .prov-account__more:not(:empty) { margin-block-start: var(--d-space-10); }
+
+  /* ───────── models ───────── */
+  .prov-choose { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
+  .prov-choose__find { display: flex; align-items: center; gap: var(--d-space-8); }
+  .prov-choose__find > .d-find { flex: 1; }
+  .prov-choose .prov-models { max-height: min(28rem, 50dvh); overflow-y: auto; overscroll-behavior: contain; }
+  .prov-models > li, .prov-models label { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; }
+  .prov-models label { flex: 1; gap: var(--d-space-16); padding: var(--d-space-8); border-radius: var(--d-radius-md); cursor: pointer; }
+  .prov-models label > .d-switch { flex: none; }
+  .d-settings.prov-models > li { padding: var(--d-space-8) var(--d-space-8) var(--d-space-8) var(--d-space-16); }
+  .prov-model__text { display: grid; flex: 1; min-width: 0; }
+  .prov-model__text > span { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; }
+  .prov-model__text b { overflow: hidden; font-weight: var(--d-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+  .prov-model__text .d-badge { flex: none; }
+  .prov-model__text small { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  @media (hover: hover) and (pointer: fine) { .prov-models label:hover { background: var(--d-color-fill-hover); } }
+
+  /* ───────── spending ───────── */
+  .prov-sum { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: var(--d-space-12) var(--d-space-10); font-variant-numeric: tabular-nums; }
+  .prov-sum > b { font-size: var(--d-type-title-1-size); font-weight: var(--d-type-title-1-weight); letter-spacing: var(--d-type-title-1-tracking); line-height: 1; }
+  .prov-sum > :is(span, small) { color: var(--d-color-text-secondary); }
+  .prov-sum > small { font-size: var(--d-type-caption-size); }
+  .prov-sum > .d-meter { grid-column: 1 / -1; }
+  .prov-spent > li { position: relative; display: flex; align-items: center; gap: var(--d-space-16); padding: var(--d-space-8) var(--d-space-16); overflow: clip; }
+  .prov-spent > li::after { position: absolute; inset-block-end: 0; inset-inline-start: 0; width: calc(var(--_part) * 100%); height: 2px; background: var(--d-color-fill-selected); content: ""; }
+  .prov-spent__cost { display: grid; justify-items: end; font-variant-numeric: tabular-nums; }
+  .prov-spent__cost > small { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+
+  /* ───────── keys ───────── */
+  .prov-keys > li, .prov-lines > li { display: flex; align-items: center; gap: var(--d-space-12); min-height: 2.5rem; min-width: 0; padding-inline: var(--d-space-16); }
+  .prov-keys .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  .prov-keys > li > span, .prov-lines > li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prov-keys :is(code, small), .prov-lines small { flex: none; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .prov-keys small { min-width: 3.5rem; text-align: end; }
+  .prov-lines > li { padding-inline: 0; }
+
+  @container page (max-width: 30rem) {
+    .prov-sum { grid-template-columns: auto minmax(0, 1fr); }
+    .prov-sum > small { grid-column: 1 / -1; }
+    .prov-models > li { flex-wrap: wrap; }
+    .prov-models > li > .prov-model__text { flex-basis: 100%; }
+  }
+}
