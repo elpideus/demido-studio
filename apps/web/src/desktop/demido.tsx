@@ -19,6 +19,7 @@ import { useStanding } from '@/features/sessions/standing'
 import { Button, Glyph, Icon, Tip } from '@/ui'
 import { isSend } from '@/ui/keys'
 import { Prose } from '@/ui/prose'
+import { clock } from '@/ui/format'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { open, useDesk } from './store'
 import { useSlim } from './themes'
@@ -277,7 +278,7 @@ function useShownWindows() { return useDesk((s) => s.wins.filter((w) => !w.minim
 export function Clock() {
   const [now, setNow] = useState(() => new Date())
   useEffect(() => { const t = window.setInterval(() => setNow(new Date()), 5_000); return () => window.clearInterval(t) }, [])
-  return <time className="desk-clock" dateTime={now.toISOString()}>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+  return <time className="desk-clock" dateTime={now.toISOString()}>{clock(now.getTime())}</time>
 }
 /** Whether the core has answered and let this browser in: until then there is nobody to ask. */
 export const useHasCore = () => useSettings((s) => Object.keys(s.core).length > 0)

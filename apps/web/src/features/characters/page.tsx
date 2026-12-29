@@ -7,7 +7,7 @@ import { useReal } from '@/data/real-sessions'
 import { goesTo } from '@/features/sessions/controls'
 import { Inside, Part } from '@/features/tools/part'
 import { Button, Icon, type MenuEntry } from '@/ui'
-import { longTime, shortTime } from '@/ui/format'
+import { count, longTime, shortTime } from '@/ui/format'
 import { Face, Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Main, useScreen } from '@/ui/screen'
 import { KeptAnswers } from './answers'
@@ -65,7 +65,7 @@ export function CharacterPage({ character: c, acts }: { character: Character; ac
         </Part>
         <Part title="How it answers" note="A session that has begun keeps its own model. A new one takes what is set here."><KeptAnswers character={c} /></Part>
         {sessions && sessions.length > 0 && (
-          <Part title="Sessions with it" end={sessions.length > FEW && <Button size="sm" onClick={() => setAll(!all)}>{all ? 'Show the last' : `Show all ${sessions.length.toLocaleString('en-GB')}`}</Button>}>
+          <Part title="Sessions with it" end={sessions.length > FEW && <Button size="sm" onClick={() => setAll(!all)}>{all ? 'Show the last' : `Show all ${count(sessions.length)}`}</Button>}>
             <div className="d-settings chr-talks"><List label="Sessions with it">
               {shown!.map((s) => <Row key={s.id} title={s.title} opens={false} lead={<Icon icon={MessageSquare} />} sub={s.last?.text || undefined} end={<time dateTime={new Date(s.updated_at).toISOString()} title={longTime(s.updated_at)}>{shortTime(s.updated_at)}</time>} onSelect={() => navigate(`/sessions/${s.id}`)} />)}
             </List></div>
@@ -82,9 +82,9 @@ export function CharacterDetails({ character: c }: { character: Character }) {
     <>
       <Fold id="characters.facts" title="Facts">
         <FactList>
-          <Fact name="Sessions">{sessions ? sessions.length.toLocaleString('en-GB') : '…'}</Fact>
+          <Fact name="Sessions">{sessions ? count(sessions.length) : '…'}</Fact>
           {sessions?.[0] && <Fact name="Last" title={longTime(sessions[0].updated_at)}>{shortTime(sessions[0].updated_at)}</Fact>}
-          <Fact name="Instructions">{`${c.instructions.length.toLocaleString('en-GB')} of ${MOST.toLocaleString('en-GB')} letters`}</Fact>
+          <Fact name="Instructions">{`${count(c.instructions.length)} of ${count(MOST)} letters`}</Fact>
           <Fact name="Made" title={longTime(c.created_at)}>{shortTime(c.created_at)}</Fact>
           {c.updated_at !== c.created_at && <Fact name="Changed" title={longTime(c.updated_at)}>{shortTime(c.updated_at)}</Fact>}
         </FactList>

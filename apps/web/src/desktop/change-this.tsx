@@ -266,7 +266,7 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
           )}
         </div>
       ) : (
-        <p className="ct__note">No model yet: download one in Models, or choose one in Providers.</p>
+        <p className="ct__note">No model yet: get one in Models, or in Providers choose one or add a server of your own.</p>
       )}
       <div className="ct__acts">
         <span className="ct__note">{into ? 'It goes on in that session, where you can say more.' : 'It opens in a session of its own, where you can say more.'} You can undo it.</span>

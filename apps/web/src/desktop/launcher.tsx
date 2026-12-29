@@ -19,7 +19,7 @@ import { askAbout, useAskModel } from '@/features/sessions/ask-beside'
 import { useEverySetting } from '@/features/settings'
 import { BUILT_IN } from '@/features/tools/built-in'
 import { ContextMenu, Icon, type MenuEntry } from '@/ui'
-import { longTime, shortTime } from '@/ui/format'
+import { count, longTime, shortTime } from '@/ui/format'
 import { startPointing } from './change-this'
 import { useHasCore } from './demido'
 import { counts, grouped, KINDS, kindNamed, kindOf, ownRows, still, together, ways, type Doing, type Kind, type More, type Row, type Shown } from './found'
@@ -342,7 +342,7 @@ export function Launcher({ all, pinnedKeys = [], menu = () => [], onOpen, onDrag
   const total = only ? (amount?.get(only) ?? 0) : [...(amount?.values() ?? [])].reduce((a, b) => a + b, 0)
   const missed = [...new Set((answer?.missed ?? []).map((m) => `${KINDS.find((k) => k.part === m.part)?.title ?? m.part}: ${m.why}`))]
   const hint = about ? 'Ask about it' : only ? `Search ${only === 'chats' ? 'WhatsApp, Telegram and Discord' : kindOf(only).say}` : 'Search everything, or ask'
-  const status = asking ? 'Showing it to the model…' : about ? '' : !seeking ? '' : !done ? 'Looking…' : failed ? '' : `${total.toLocaleString('en-GB')} found${only ? `, only ${kindOf(only).say}` : ''}`
+  const status = asking ? 'Showing it to the model…' : about ? '' : !seeking ? '' : !done ? 'Looking…' : failed ? '' : `${count(total)} found${only ? `, only ${kindOf(only).say}` : ''}`
   const to = about ? null : next()
   return (
     <>
@@ -357,7 +357,7 @@ export function Launcher({ all, pinnedKeys = [], menu = () => [], onOpen, onDrag
       {!about && (seeking || only) && (
         <div className="launcher__kinds" role="group" aria-label="What to look through">
           <button type="button" tabIndex={-1} aria-pressed={!only} onClick={() => narrow(null)}>Everything</button>
-          {chips.map((k) => <button key={k.id} type="button" tabIndex={-1} aria-pressed={k.id === only} onClick={() => narrow(k.id === only ? null : k.id)}>{k.title}{amount && (amount.get(k.id) ?? 0) > 0 && <span>{amount.get(k.id)!.toLocaleString('en-GB')}</span>}</button>)}
+          {chips.map((k) => <button key={k.id} type="button" tabIndex={-1} aria-pressed={k.id === only} onClick={() => narrow(k.id === only ? null : k.id)}>{k.title}{amount && (amount.get(k.id) ?? 0) > 0 && <span>{count(amount.get(k.id)!)}</span>}</button>)}
         </div>
       )}
       <div className="launcher__list" id="launcher-list" role="listbox" aria-label={only ? kindOf(only).title : 'What was found'}>

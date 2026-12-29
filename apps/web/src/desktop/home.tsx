@@ -6,7 +6,7 @@ import { useApps } from '@/data/apps'
 import { ASKED, useNow } from '@/data/desk'
 import { dropDraft, useDraft } from '@/data/drafts'
 import { Glyph, Icon } from '@/ui'
-import { shortTime } from '@/ui/format'
+import { namedDay, shortTime } from '@/ui/format'
 import { AskBox, NeedRow, useDeskEmpty } from './demido'
 import { entries } from './entries'
 import { grouped, type Row } from './found'
@@ -18,7 +18,7 @@ import { useToneOnWallpaper } from './tone'
 function useToday() {
   const [day, setDay] = useState(() => new Date())
   useEffect(() => { const t = window.setInterval(() => setDay((d) => (new Date().toDateString() === d.toDateString() ? d : new Date())), 30_000); return () => window.clearInterval(t) }, [])
-  return day.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })
+  return namedDay(day.getTime())
 }
 
 const NONE: never[] = []

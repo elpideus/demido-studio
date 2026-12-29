@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { near, plain, score } from '@/data/find'
 import type { Answer, Hit, Part } from '@/data/search-all'
+import { count as figures } from '@/ui/format'
 
 /** What can be looked through by itself, in the order it is shown. `say`: "Only mail". `words`: what a person may call it. */
 export type Kind = 'apps' | 'settings' | 'sessions' | 'chats' | 'mail' | 'notes' | 'files' | 'models' | 'characters' | 'schedules' | 'tools'
@@ -237,7 +238,7 @@ export interface More { key: string; label: string; where?: string; path?: strin
 export function ways(kind: Kind, words: string, shown: number, rows: readonly Row[], answer: Answer | null): More[] {
   const q = `?q=${enc(words)}`
   const count = counts(rows, answer).get(kind) ?? 0
-  const all = (n: number, app: string, path: string): More => ({ key: `all:${path}`, label: `All ${n.toLocaleString('en-GB')} in ${app}`, path: `${path}${q}` })
+  const all = (n: number, app: string, path: string): More => ({ key: `all:${path}`, label: `All ${figures(n)} in ${app}`, path: `${path}${q}` })
   if (kind === 'chats') {
     if (count <= shown) return []
     return (answer?.found ?? []).filter((f) => f.part === 'chats' && f.among).sort((a, b) => b.found - a.found).map((f) => all(f.found, SERVICES[f.among!] ?? f.among!, `/messages/${f.among}`))
@@ -245,7 +246,7 @@ export function ways(kind: Kind, words: string, shown: number, rows: readonly Ro
   if (kind === 'mail') {
     // Only what Demido keeps was looked through: the Mail app asks the server too, when the person goes there for it.
     const server = answer?.elsewhere.some((e) => e.part === 'mail')
-    if (server) return [{ ...all(count, 'Mail', '/email'), label: count > shown ? `All ${count.toLocaleString('en-GB')} in Mail, and older mail` : 'Look through older mail too', where: 'Older mail is on the server: Mail asks it' }]
+    if (server) return [{ ...all(count, 'Mail', '/email'), label: count > shown ? `All ${figures(count)} in Mail, and older mail` : 'Look through older mail too', where: 'Older mail is on the server: Mail asks it' }]
     return count > shown ? [all(count, 'Mail', '/email')] : []
   }
   if (count <= shown) return []
@@ -256,7 +257,7 @@ export function ways(kind: Kind, words: string, shown: number, rows: readonly Ro
   }
   const at: Partial<Record<Kind, [string, string]>> = { settings: ['Settings', '/settings'], sessions: ['Sessions', '/sessions'], models: ['Models', '/models/here'], characters: ['Characters', '/characters'], schedules: ['Schedules', '/schedules'], tools: ['Tools', '/tools'] }
   const to = at[kind]
-  if (!to) return shown > FEW + BEST ? [] : [{ key: `all:${kind}`, label: `All ${count.toLocaleString('en-GB')} ${kindOf(kind).say}`, only: kind }]
+  if (!to) return shown > FEW + BEST ? [] : [{ key: `all:${kind}`, label: `All ${figures(count)} ${kindOf(kind).say}`, only: kind }]
   // Sessions were looked through for what was said in them, and are there too.
   return [kind === 'sessions' ? { ...all(count, to[0], to[1]), path: `${to[1]}${q}&inside=1` } : all(count, to[0], to[1])]
 }

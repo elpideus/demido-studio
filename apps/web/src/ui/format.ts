@@ -19,7 +19,9 @@ export const month = written({ month: 'long', year: 'numeric' })
 export const fullDay = written({ day: 'numeric', month: 'short', year: 'numeric' })
 const shortDay = written({ day: 'numeric', month: 'short' })
 const longDay = written({ day: 'numeric', month: 'long' }), longDayYear = written({ day: 'numeric', month: 'long', year: 'numeric' })
-const namedDay = written({ weekday: 'long', day: 'numeric', month: 'long' }), namedDayYear = written({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+/** "Tuesday 29 December": a day by its name, also when it is today. */
+export const namedDay = written({ weekday: 'long', day: 'numeric', month: 'long' })
+const namedDayYear = written({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
 
 const startOf = (at: number) => new Date(at).setHours(0, 0, 0, 0)
 const sameYear = (at: number, now: number) => new Date(at).getFullYear() === new Date(now).getFullYear()

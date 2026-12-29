@@ -9,7 +9,7 @@ import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { useConnection } from '@/data/core'
 import { meshCss, wallpaperStyle, type Mesh } from '@/data/wallpaper'
 import { Button, Signal } from '@/ui'
-import { shortTime } from '@/ui/format'
+import { clock, namedDay } from '@/ui/format'
 import { reloadWindow } from './reload'
 import './gate.css'
 
@@ -26,8 +26,8 @@ function Clock() {
   }, [])
   return (
     <time className="gate__clock" dateTime={now.toISOString()}>
-      <span className="gate__time">{shortTime(now.getTime())}</span>
-      <span className="gate__day">{now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</span>
+      <span className="gate__time">{clock(now.getTime())}</span>
+      <span className="gate__day">{namedDay(now.getTime())}</span>
     </time>
   )
 }

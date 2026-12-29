@@ -7,6 +7,7 @@ import { useDraft } from '@/data/drafts'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Icon, Signal } from '@/ui'
 import { Face } from '@/ui/list'
+import { count } from '@/ui/format'
 import { HowItAnswers, partsOf } from './answers'
 
 const NAME = 60
@@ -71,7 +72,7 @@ export function Editor({ writing, onClose, onDone }: { writing: Writing; onClose
         <label className="d-field"><span className="d-field__label">Name</span><input className="d-input" autoFocus dir="auto" maxLength={NAME} value={c.name} onChange={(e) => change({ name: e.target.value })} placeholder="Mira" /></label>
         <label className="d-field"><span className="d-field__label">What it is for, in a few words</span><input className="d-input" dir="auto" value={c.about} onChange={(e) => change({ about: e.target.value })} placeholder="Reads long documents and answers with sources" /></label>
         <label className="d-field">
-          <span className="d-field__label chr-form__count">What it is told <small>{c.instructions.length.toLocaleString('en-GB')} of {MOST.toLocaleString('en-GB')}</small></span>
+          <span className="d-field__label chr-form__count">What it is told <small>{count(c.instructions.length)} of {count(MOST)}</small></span>
           <textarea className="d-input" rows={9} dir="auto" maxLength={MOST} value={c.instructions} onChange={(e) => change({ instructions: e.target.value })} placeholder={'You help me read contracts.\nAnswer first, then the reasons. Say where in the text you found it.'} />
           <span className="d-field__help">Who it is, how it speaks, what to do and what to leave. Short and plain works best with a small model.</span>
         </label>

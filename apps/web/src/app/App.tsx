@@ -19,6 +19,7 @@ import { applyAppearance } from '@/data/settings'
 import { startCore } from '@/data/start'
 import { dismissToast, holdToasts, isFailure, toast, useToasts } from '@/data/toasts'
 import { Button, Glyph, Icon, RailSide, Tip, TooltipProvider } from '@/ui'
+import { memory } from '@/ui/format'
 import { AwayCard } from './away'
 import { SignedOut } from './gate'
 import { Known } from './known'
@@ -229,7 +230,7 @@ function Loaded({ list }: { list: ModelList }) {
       <Tip side={side} label={says}>
         <Popover.Trigger className="app-rail__now" aria-label="What is loaded now">
           <Glyph name={glyph} busy={loading.length > 0} tone={loaded.length && !loading.length ? 'live' : undefined} size="1.25rem" />
-          <span className="d-mono">{inUse.toFixed(1)} GB</span>
+          <span className="d-mono">{memory(inUse)}</span>
         </Popover.Trigger>
       </Tip>
       <Popover.Portal>
@@ -241,16 +242,16 @@ function Loaded({ list }: { list: ModelList }) {
             {loaded.length === 0 && loading.length === 0 && <p className="d-text-tertiary app-now__empty">No model is loaded. Models unload on their own when idle.</p>}
             {loading.map((m) => <p key={m.id} className="app-now__row"><Glyph name="model-loading" busy /> {m.id} is loading</p>)}
             {loaded.map((m) => (
-              <p key={m.id} className="app-now__row"><Glyph name="model-loaded" tone="live" /> {m.id}{m.needs_mb !== null ? ` · ${(m.needs_mb / 1024).toFixed(1)} GB` : ''}<span className="app-spacer" /><Button size="sm" variant="ghost" disabled={Boolean(waiting[m.id])} onClick={() => unloadLocal(m.id)}>Unload</Button></p>
+              <p key={m.id} className="app-now__row"><Glyph name="model-loaded" tone="live" /> {m.id}{m.needs_mb !== null ? ` · ${memory(m.needs_mb / 1024)}` : ''}<span className="app-spacer" /><Button size="sm" variant="ghost" disabled={Boolean(waiting[m.id])} onClick={() => unloadLocal(m.id)}>Unload</Button></p>
             ))}
             {card && (
               <>
                 <p className="d-menu__label">Graphics memory</p>
                 <div className="d-meter" role="meter" aria-valuenow={Math.round((card.used / card.total) * 100)} aria-valuemin={0} aria-valuemax={100} aria-label="Graphics memory in use"><span style={{ '--d-meter': `${Math.min(100, (card.used / card.total) * 100)}%` } as React.CSSProperties} /></div>
-                <p className="d-type-caption d-text-secondary">{card.used.toFixed(1)} of {card.total.toFixed(1)} GB in use on {card.name}: Demido's models about {inUse.toFixed(1)} GB, everything else on this computer {Math.max(0, card.used - inUse).toFixed(1)} GB.</p>
+                <p className="d-type-caption d-text-secondary">{card.used.toFixed(1)} of {card.total.toFixed(1)} GB in use on {card.name}: Demido's models about {memory(inUse)}, everything else on this computer {Math.max(0, card.used - inUse).toFixed(1)} GB.</p>
               </>
             )}
-            <p className="d-type-caption d-text-tertiary">What a model needs is as the runtime measured it. {(list.engine.margin_mb / 1024).toFixed(1)} GB is kept free: a model that would not fit beside the others makes the one used longest ago unload first.</p>
+            <p className="d-type-caption d-text-tertiary">What a model needs is as the runtime measured it. {memory(list.engine.margin_mb / 1024)} is kept free: a model that would not fit beside the others makes the one used longest ago unload first.</p>
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

@@ -6,6 +6,7 @@
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { toast } from './toasts'
+import { count } from '@/ui/format'
 
 /** `context`: what it is loaded with room for; `own_context`: whether that is its own, or the one for every model. */
 export interface LocalModel { id: string; folder?: string | null; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null; chooses?: { listed: number; moved: number; of: number; tried_at: number } | null; copies?: [number, number] | null; setup: Setup; sight?: [number, number] | null; vision_part?: string | null }
@@ -111,7 +112,7 @@ export async function unloadLocal(id: string) {
 export async function setContext(id: string, context: number | null) {
   try {
     await coreSend('PUT', `/models/${encodeURIComponent(id)}/context`, { context })
-    toast(context ? `${id} is loaded with room for ${context.toLocaleString()} tokens from now on.` : `${id} has the context Settings gives it again.`, undefined, 'task-done')
+    toast(context ? `${id} is loaded with room for ${count(context)} tokens from now on.` : `${id} has the context Settings gives it again.`, undefined, 'task-done')
   } catch (e) {
     toast(`Not changed. ${(e as Error).message}`, undefined, 'task-failed')
   }
