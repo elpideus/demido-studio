@@ -290,6 +290,9 @@ impl Sandbox {
             if let Some(home) = &home {
                 command.env("HOME", home);
             }
+            // The person's own settings are not inside. Git does not start where it may not look for them, so it is told
+            // of a place where there are none.
+            command.env("GIT_CONFIG_GLOBAL", scratch.folder().join("gitconfig")).env("XDG_CONFIG_HOME", scratch.folder().join("config"));
             for kept in ["LANG", "LC_ALL", "USER", "LOGNAME"] {
                 if let Some(value) = std::env::var_os(kept) {
                     command.env(kept, value);
@@ -1079,6 +1082,7 @@ mod tests {
         // Ordinary work: a commit, a branch and back, a merge, work put aside, tidying.
         let work = run("set -e; echo more >> hello.txt; git add hello.txt; git commit -q -m Second; git checkout -q -b try; echo x > x.txt; git add x.txt; git commit -q -m Third; git checkout -q main; git merge -q try; echo y >> x.txt; git stash -q; git stash pop -q; git checkout -q x.txt; git gc -q; git log --oneline | wc -l").await;
         assert_eq!(work.code, Some(0), "{}", work.output);
+        assert!(!work.output.contains("unable to access"), "{}", work.output);
         assert_eq!(outside("git log --format=%s"), "Third\nSecond\nFirst\n");
         assert_eq!(outside("git status --porcelain -- hello.txt x.txt"), "");
 

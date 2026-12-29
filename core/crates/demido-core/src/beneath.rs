@@ -396,6 +396,12 @@ impl Dir {
             fs::set_permissions(self.dir(name)?.itself()?, like.permissions())?;
         }
         // The time is a nicety: a file system that will not take it does not stop what is being kept.
+        // Windows sets it only through a file opened for that, and opens no folder as one.
+        #[cfg(windows)]
+        if let (Ok(at), Ok(when)) = (self.at(name), like.modified()) {
+            let _ = fs::set_times(at, fs::FileTimes::new().set_modified(when));
+        }
+        #[cfg(not(windows))]
         if let (Ok(file), Ok(at)) = (if like.is_dir() { self.dir(name).and_then(|d| File::open(d.itself()?)) } else { self.open(name) }, like.modified()) {
             let _ = file.set_times(fs::FileTimes::new().set_modified(at));
         }

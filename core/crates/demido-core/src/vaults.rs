@@ -522,6 +522,8 @@ mod tests {
         std::fs::set_permissions(root.join("B.md"), only_read).unwrap();
     }
 
+    // The disk is taken out by renaming its folder, which Windows refuses while a folder in it is watched.
+    #[cfg(unix)]
     #[test]
     fn a_vault_that_is_held_is_told_once_and_goes_on_when_its_disk_is_back() {
         let (dir, events, vaults) = vaults();
@@ -557,6 +559,8 @@ mod tests {
         assert_eq!(read(Path::new(&place.path), "5.md"), "written while it was away");
     }
 
+    // The disk is taken out by renaming its folder, which Windows refuses while a folder in it is watched.
+    #[cfg(unix)]
     #[test]
     fn a_disk_that_is_back_is_heard_again() {
         let (dir, _, vaults) = vaults();

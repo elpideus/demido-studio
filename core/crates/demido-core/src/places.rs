@@ -105,6 +105,10 @@ pub(crate) fn obeyed_by_place(folder: &Path, file: &Path) -> bool {
     if on_the_way.iter().enumerate().any(|(i, name)| name.starts_with('.') && !a_copy(i)) {
         return true;
     }
+    // Windows keeps the folder for temporary files there too: what lies in it is no program's settings.
+    if std::env::temp_dir().canonicalize().is_ok_and(|temp| file.starts_with(temp)) {
+        return false;
+    }
     let Some(at) = home_of_the_person().and_then(|home| file.strip_prefix(home).ok().map(names)) else { return false };
     matches!(at.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["bin" | "library" | "appdata", ..] | ["documents", "powershell" | "windowspowershell", ..])
 }

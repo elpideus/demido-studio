@@ -1040,7 +1040,7 @@ mod tests {
         write(&dir, ".vscode/tasks.json", "{}");
         write(&dir, ".data/a.db", "x");
         write(&dir, "demido-home/demido.db", "x");
-        let named = |shut: Vec<(PathBuf, There)>| shut.into_iter().map(|(p, t)| (p.strip_prefix(&root).unwrap().to_string_lossy().into_owned(), t)).collect::<Vec<_>>();
+        let named = |shut: Vec<(PathBuf, There)>| shut.into_iter().map(|(p, t)| (p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"), t)).collect::<Vec<_>>();
         let of = |all: &[(&str, There)]| all.iter().map(|(p, t)| (p.to_string(), *t)).collect::<Vec<_>>();
         assert_eq!(
             named(shut(&root, false)),

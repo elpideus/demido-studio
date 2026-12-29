@@ -667,7 +667,7 @@ export function FolderForm({ id, folder, sandbox, onDone }: { id: string; folder
       </div>
       <p className="chat__where-facts">
         <span><Icon icon={shut ? ShieldCheck : ShieldOff} size="sm" /> {shut ? `Programs in a sandbox (${sandbox?.kind})` : 'No sandbox: programs ask first'}</span>
-        <span><Icon icon={RotateCcw} size="sm" /> Every change can be undone</span>
+        <span><Icon icon={RotateCcw} size="sm" /> Changes can be undone, but not in folders that programs fill again, such as node_modules</span>
       </p>
       {sandbox?.can_set_up && !shut && <SetUpSandbox id={id} />}
     </form>
