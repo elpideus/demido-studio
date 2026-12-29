@@ -1,0 +1,16 @@
+/* A line for a terminal (command.tsx). */
+@layer demido.app {
+  .cmd {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--d-space-2) var(--d-space-4);
+    max-width: 100%;
+    padding-inline: var(--d-space-8) var(--d-space-2);
+    border-radius: var(--d-radius-sm);
+    background: var(--d-color-fill-control);
+    vertical-align: middle;
+  }
+  .cmd__line { min-width: 0; padding: 0; background: none; overflow-wrap: anywhere; user-select: all; }
+  .cmd__said { padding-inline-end: var(--d-space-6); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+}

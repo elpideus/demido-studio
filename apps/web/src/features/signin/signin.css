@@ -1,0 +1,20 @@
+/* Signing in: the box (box.tsx), the password field (password.tsx) and the screen (page.tsx). */
+@layer demido.app {
+  .sin-ways, .sin-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); }
+  .sin-or { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--d-space-12); margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .sin-or::before, .sin-or::after { content: ''; border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .sin-code { font-variant-numeric: tabular-nums; letter-spacing: 0.08em; }
+  .sin-caps { color: var(--d-color-caution-base); font-size: var(--d-type-caption-size); }
+  .sin-caps:empty { position: absolute; }
+  .sin-steps { display: grid; gap: var(--d-space-12); margin: 0; padding-inline-start: var(--d-space-20); color: var(--d-color-text-secondary); text-wrap: pretty; }
+  .sin-steps .cmd { margin-block-start: var(--d-space-4); }
+
+  .sin-note { margin: 0; color: var(--d-color-text-secondary); text-wrap: pretty; }
+  .sin-print { display: block; min-width: 0; margin-block-end: var(--d-space-8); color: var(--d-color-text-secondary); font-family: var(--d-font-family-mono); font-size: var(--d-type-caption-size); overflow-wrap: anywhere; }
+  /* A field and what is done with it, side by side as long as there is room. */
+  .sin-add { display: flex; flex-wrap: wrap; align-items: start; gap: var(--d-space-12); }
+  .sin-add > .d-field { flex: 1 1 16rem; }
+  .sin-add > .d-button { margin-block-start: calc(var(--d-type-body-size) * var(--d-type-body-leading) + var(--d-space-6)); }
+  .sin-qr { display: block; margin-block: var(--d-space-8); padding: var(--d-space-8); border-radius: var(--d-radius-md); background: #fff; }
+  .sin-setup label { display: block; margin-block-end: var(--d-space-6); }
+}

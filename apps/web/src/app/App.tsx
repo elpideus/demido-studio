@@ -6,19 +6,22 @@ import { entries } from '@/desktop/entries'
 import { Launcher, showLauncher, useLauncher } from '@/desktop/launcher'
 import { watchNow } from '@/data/desk'
 import { Search, SquareDashedMousePointer, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { newSession } from '@/data/real-sessions'
 import { firstModel } from '@/data/model-choices'
 import { Popover } from '@base-ui/react/popover'
 import { useCard } from '@/data/card'
-import { useConnection, useCore } from '@/data/core'
+import { useCore } from '@/data/core'
 import { useSaid } from '@/data/announce'
 import { unloadLocal, useLocal, type ModelList } from '@/data/local-models'
 import { applyAppearance } from '@/data/settings'
 import { startCore } from '@/data/start'
 import { dismissToast, holdToasts, isFailure, toast, useToasts } from '@/data/toasts'
 import { Button, Glyph, Icon, RailSide, Tip, TooltipProvider } from '@/ui'
-import { Known, NOT_ANSWERING } from './known'
+import { AwayCard } from './away'
+import { SignedOut } from './gate'
+import { Known } from './known'
 import { reloadWindow } from './reload'
 import { allFeatures, GROUPS } from './registry'
 import { CallLayer } from '@/features/messages/calls'
@@ -57,7 +60,7 @@ export function App() {
   const { pathname } = useLocation()
   // A feature may ask for the whole window (voice mode does). The rail steps aside; the feature shows the way back.
   const immersive = features.some((f) => f.immersive?.some((p) => pathname === `/${p}` || pathname.startsWith(`/${p}/`)))
-  // A core is here, but this browser is not signed in to it: every screen then says how to get in, and shows nothing else.
+  // A core is here, but this browser is not signed in to it: the way in is over everything, and nothing is under it.
   const core = useCore()
   const locked = core.state === 'locked'
   const navigate = useNavigate()
@@ -93,12 +96,8 @@ export function App() {
     <TooltipProvider delay={500} closeDelay={0}>
       <div className="app" data-immersive={immersive ? '' : undefined}>
         {!immersive && <Rail />}
-        <main className="app-main" data-notice={locked ? '' : undefined} onPointerDownCapture={(e) => { if (!(e.target as Element).closest('.app-side')) document.documentElement.classList.remove('side-open') }}>
-          {locked && (
-            <div className="app-locked">
-              <SignInBox version={core.version} />
-            </div>
-          )}
+        <main className="app-main" onPointerDownCapture={(e) => { if (!(e.target as Element).closest('.app-side')) document.documentElement.classList.remove('side-open') }}>
+          {locked && <SignInBox version={core.version} />}
           {/* Another screen comes in with a short fade; moving within one screen does not. */}
           <div className="app-route" key={pathname.split('/')[1] ?? ''}>
             <Fallen at={pathname}>
@@ -259,11 +258,12 @@ function Loaded({ list }: { list: ModelList }) {
   )
 }
 
-/** The notices, at the top of the window under its title row: what was done, what failed, and that Demido is not answering. */
+/** The notices, at the top of the window under its title row: that Demido is away, what was done, what failed; and over
+    everything, that this browser was signed out. Drawn last in the page, so that they can stand under a call's card,
+    wherever that ends (away.css). */
 export function Toasts() {
   const toasts = useToasts((s) => s.toasts)
   const said = useSaid((s) => s.text)
-  const { lost, signedOut } = useConnection()
   const failures = toasts.filter((t) => isFailure(t) && !t.leaving)
   // A notice closed under the pointer goes without a word of the pointer leaving: the others would wait for ever.
   const box = useRef<HTMLDivElement>(null)
@@ -271,18 +271,13 @@ export function Toasts() {
     const el = box.current
     if (el && !el.matches(':hover') && !el.contains(el.ownerDocument.activeElement)) holdToasts(false)
   }, [toasts])
-  return (
+  return createPortal(
     <>
       <div className="d-visually-hidden" role="status">{said}</div>
-      <div ref={box} className="d-toasts" onPointerEnter={() => holdToasts(true)} onPointerLeave={(e) => { if (!e.currentTarget.contains(e.currentTarget.ownerDocument.activeElement)) holdToasts(false) }}
+      <SignedOut />
+      <div ref={box} className="d-toasts app-toasts" onPointerEnter={() => holdToasts(true)} onPointerLeave={(e) => { if (!e.currentTarget.contains(e.currentTarget.ownerDocument.activeElement)) holdToasts(false) }}
         onFocus={() => holdToasts(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) holdToasts(false) }}>
-        {lost && (
-          <div className="d-toast app-toast" role="status">
-            <Glyph name={signedOut ? 'task-needs-input' : 'task-running'} busy={!signedOut} />
-            <span>{signedOut ? 'This browser is no longer signed in to Demido. What you see may be old.' : NOT_ANSWERING}</span>
-            {signedOut && <Button size="sm" onClick={() => window.location.reload()}>Sign in</Button>}
-          </div>
-        )}
+        <AwayCard />
         {failures.length > 2 && <Button size="sm" className="app-toasts__all" onClick={() => failures.forEach((t) => dismissToast(t.id))}>Close all {failures.length}</Button>}
         {toasts.map((t) => (
           <div key={t.id} className="d-toast app-toast" role={isFailure(t) ? 'alert' : undefined} data-leaving={t.leaving ? '' : undefined}>
@@ -297,6 +292,7 @@ export function Toasts() {
           </div>
         ))}
       </div>
-    </>
+    </>,
+    document.body,
   )
 }

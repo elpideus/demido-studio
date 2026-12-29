@@ -1,0 +1,18 @@
+/* Updates (page.tsx). */
+@layer demido.app {
+  .upd { grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--d-space-12) var(--d-space-16); padding: var(--d-space-16); }
+  .upd__text { display: grid; gap: var(--d-space-6); min-width: 0; }
+  .upd__text > * { margin: 0; overflow-wrap: anywhere; text-wrap: pretty; }
+  .upd__text > p { color: var(--d-color-text-secondary); }
+  .upd__text > .upd__when { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .upd__text > .d-meter { margin-block: var(--d-space-4); }
+  .upd__do { align-self: center; }
+  /* In a narrow window the button is under the words. */
+  .scr[data-size="narrow"] .upd { grid-template-columns: auto minmax(0, 1fr); }
+  .scr[data-size="narrow"] .upd__do { grid-column: 2; justify-self: start; }
+
+  .upd-list { display: grid; gap: var(--d-space-8); margin: 0; padding-inline-start: var(--d-space-20); color: var(--d-color-text-secondary); text-wrap: pretty; }
+  .upd-notes { min-width: 0; overflow-wrap: anywhere; }
+  .upd-note { margin: 0; color: var(--d-color-text-secondary); text-wrap: pretty; }
+  .upd-value { color: var(--d-color-text-secondary); }
+}

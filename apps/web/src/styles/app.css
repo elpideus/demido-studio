@@ -161,13 +161,6 @@
     min-height: 0;
     container: screen / inline-size;
   }
-  /* This browser is not signed in to the core here: said above every screen. */
-  .app-main[data-notice] {
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  .app-locked {
-    padding: var(--d-space-12) var(--d-space-16) 0;
-  }
   /* A screen with its own list on the left, and optionally an inspector on the right. */
   .app-split {
     display: grid;
@@ -1586,19 +1579,5 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .ct__pictures { align-items: center; padding: 0; }
 .ct__pictures .chat__picture img { object-fit: contain; }
 
-/* What a browser that is not signed in sees elsewhere (DECISIONS F24, F25). */
-.signin-box { width: min(26rem, 100%); }
-.signin-box .d-input { width: 100%; }
-
-/* Getting started (F31): a first run's steps, where the empty conversation would be. */
-.start {
-  display: grid;
-  gap: var(--d-space-12);
-  max-width: 34rem;
-  margin: var(--d-space-32) auto 0;
-}
-.start .d-tasks { margin: 0; }
-.start__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-8); }
-.start__looking { margin: 0; color: var(--d-color-text-tertiary); }
 /* What is asked is read whole: its lines wrap, and none runs out of sight. */
 .d-permission__what, .d-permission__what > code { white-space: pre-wrap; overflow-wrap: anywhere; }

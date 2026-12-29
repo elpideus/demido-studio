@@ -5,22 +5,43 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Demido Studio</title>
 <style>
-  :root { color-scheme: light dark; --bg: #f6f6f3; --fg: #1d1f1c; --dim: #6a6d66; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #151614; --fg: #ecede8; --dim: #9a9d95; } }
-  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
-  main { height: 100%; display: grid; place-content: center; gap: 12px; text-align: center; padding: 0 24px; }
+  /* This page is there before Demido is, so it brings all it needs: the colours are the brand's, and behind them its
+     wallpaper "Tide", as on the sign-in (apps/web/src/app/gate.tsx). */
+  :root { color-scheme: light dark; --bg: #f2f6fb; --one: #b8d3f5; --two: #b3e3ee; --fg: oklch(0.222 0 0); --dim: oklch(0.409 0 0); }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0a0f1a; --one: #1c4f9c8c; --two: #0f7c9980; --fg: oklch(0.931 0 0); --dim: oklch(0.786 0 0); } }
+  html, body { height: 100%; margin: 0; }
+  body { background: radial-gradient(circle at 15% 80%, var(--one), transparent 60%), radial-gradient(circle at 80% 20%, var(--two), transparent 55%), var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+  main { box-sizing: border-box; min-height: 100%; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
+  svg { width: 56px; height: 56px; }
+  body[data-busy] svg { animation: breathe 2.4s ease-in-out infinite; }
+  @keyframes breathe { 50% { opacity: 0.45; } }
+  @media (prefers-reduced-motion: reduce) { body[data-busy] svg { animation: none; } }
   h1 { margin: 0; font-size: 20px; font-weight: 600; }
-  p { margin: 0; color: var(--dim); max-width: 36em; }
+  p { margin: 0; max-width: 34em; color: var(--dim); overflow-wrap: anywhere; text-wrap: pretty; }
+  body[data-busy] #then { display: none; }
 </style>
 </head>
-<body>
+<body data-busy>
 <main>
+  <svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="26" aria-hidden="true">
+    <circle cx="128" cy="128" r="114" stroke-width="24"/>
+    <path d="M43.23 51.87C77.15 40.24 112.47 52.29 123.34 79.82C131.79 101.19 123.1 125.82 103.48 142.65"/>
+    <path d="M93.92 148.11C102.46 142.78 112.47 139.7 123.19 139.7C154.44 139.7 179.78 165.87 179.78 198.14C179.78 212.2 174.97 225.1 166.96 235.19"/>
+    <path d="M76.14 159.36L104.74 141.27" stroke-linecap="round"/>
+    <ellipse cx="74.23" cy="102.22" rx="28.81" ry="21.36" transform="rotate(-32.3 74.23 102.22)" fill="currentColor" stroke="none"/>
+    <ellipse cx="128" cy="190.71" rx="28.81" ry="21.36" transform="rotate(-32.3 128 190.71)" fill="currentColor" stroke="none"/>
+  </svg>
   <h1>Demido Studio</h1>
-  <p id="said">Looking for Demido on this computer…</p>
+  <p id="said" role="status">Looking for Demido on this computer…</p>
+  <p id="then">To try again, close the app with its sign in the system tray, and open it again.</p>
 </main>
 <script>
-  // The shell says here what it is doing while there is no core to show (src-tauri/src/main.rs, `say`).
-  window.say = (text) => { document.getElementById('said').textContent = text }
+  // The shell says here what it is doing while there is no core to show (src-tauri/src/main.rs, `say`). What it is still
+  // doing ends in "…"; anything else is why it could not.
+  window.say = (text) => {
+    document.getElementById('said').textContent = text
+    document.body.toggleAttribute('data-busy', text.endsWith('…'))
+  }
 </script>
 </body>
 </html>

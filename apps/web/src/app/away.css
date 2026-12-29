@@ -1,0 +1,31 @@
+/* Demido is away (away.tsx), and where the notices stand. */
+@layer demido.app {
+  .away {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--d-space-12);
+    width: min(30rem, calc(100vw - 2 * var(--d-space-16)));
+    padding: var(--d-space-12) var(--d-space-16);
+    border: var(--d-stroke-hairline) solid var(--d-color-border-default);
+    border-radius: var(--d-radius-lg);
+    background: var(--d-color-bg-overlay);
+    box-shadow: var(--d-shadow-2);
+    pointer-events: auto;
+    animation: away-in var(--d-duration-moderate) var(--d-ease-out);
+  }
+  .away[data-leaving] { opacity: 0; translate: 0 calc(-1 * var(--d-space-8)); transition: opacity var(--d-duration-base) var(--d-ease-out), translate var(--d-duration-base) var(--d-ease-out); }
+  @keyframes away-in { from { opacity: 0; translate: 0 calc(-1 * var(--d-space-8)); } }
+  .away__text { display: grid; gap: var(--d-space-4); min-width: 0; }
+  .away__title { margin: 0; font-weight: var(--d-font-weight-semibold); overflow-wrap: anywhere; }
+  .away__more { margin: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); line-height: var(--d-type-body-leading); text-wrap: pretty; }
+  .away__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-8); padding-block-start: var(--d-space-4); }
+  /* The desktop's own line for the same, where no window is open: the card says it there too. */
+  .desk .desk__notice[data-silent] { display: none; }
+
+  /* A call's card (features/messages/calls.css) is at the top too, and grows with what it says: the notices stand under
+     its real edge, wherever that is. */
+  .call { anchor-name: --demido-call; }
+  @supports (top: anchor(--x bottom)) {
+    body:has(.call) > .d-toasts.app-toasts { top: max(calc(var(--d-space-12) + 2.75rem), calc(anchor(--demido-call bottom, 5.25rem) + var(--d-space-8))); }
+  }
+}

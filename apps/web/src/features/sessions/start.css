@@ -1,0 +1,26 @@
+/* The first start (start.tsx), where the empty conversation would be, and in Setup. */
+@layer demido.app {
+  .start { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); max-width: 38rem; margin: var(--d-space-24) auto; }
+  .app-page .start { margin-block: 0; }
+  .start :is(h2, h3, p) { margin: 0; text-wrap: pretty; overflow-wrap: anywhere; }
+  .start__lead, .start__best > p { color: var(--d-color-text-secondary); }
+  .start__looking { color: var(--d-color-text-tertiary); }
+  .start__best { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); padding: var(--d-space-20); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-lg); background: var(--d-color-bg-surface); }
+  .start__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-4) var(--d-space-12); }
+  .start__best > .start__computer { display: flex; align-items: start; gap: var(--d-space-8); }
+  .start__computer > svg { flex: none; width: var(--d-size-icon-md); height: calc(1em * var(--d-type-body-leading)); color: var(--d-color-text-tertiary); }
+  .start__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-8); }
+  .start__says { display: block; margin-block-start: var(--d-space-4); font-family: var(--d-font-family-mono); font-size: var(--d-type-caption-size); overflow-wrap: anywhere; }
+
+  .start__steps { display: grid; margin: 0; padding: 0; border: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-radius: var(--d-radius-lg); background: var(--d-color-bg-surface); list-style: none; }
+  .start__step { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--d-space-12); padding: var(--d-space-12) var(--d-space-16); }
+  .start__step + .start__step { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .start__step[data-state="pending"] { color: var(--d-color-text-tertiary); }
+  .start__what { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: var(--d-space-6); min-width: 0; }
+  .start__what > .d-meter { width: 100%; }
+  .start__name { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--d-space-2) var(--d-space-12); width: 100%; overflow-wrap: anywhere; }
+  .start__end, .start__far { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .start__far { display: flex; align-items: center; justify-content: space-between; gap: var(--d-space-12); width: 100%; }
+  .start__or { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .start__link { padding: 0; border: 0; background: none; color: var(--d-color-text-primary); font: inherit; text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer; }
+}

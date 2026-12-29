@@ -237,7 +237,7 @@ function connect() {
   })
 }
 /** Tries now instead of after the pause. */
-function connectNow() {
+export function connectNow() {
   if (!line && !again) return
   line?.end()
   pause = FIRST_PAUSE_MS

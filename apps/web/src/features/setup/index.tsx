@@ -6,7 +6,6 @@ import { AudioLines, Box, Cpu, Globe, HardDrive, MemoryStick, MonitorCog, Refres
 import type { Feature } from '@/app/registry'
 import { useCore, type CoreRuntimeStatus, type CoreSystem } from '@/data/core'
 import { useCoreData } from '@/data/read'
-import { open as openApp } from '@/desktop/store'
 import { GettingStarted, useSetupPlan } from '@/features/sessions/start'
 import { Button, Glyph, Icon, Section, SettingRow, Signal, Skeleton } from '@/ui'
 import { plural } from '@/ui/format'
@@ -56,8 +55,9 @@ function Page({ title, sub, actions, children }: { title: string; sub?: string; 
 
 /** A part that is fetched on the screen it is used in: what it is for, whether it is there, and the way to it. */
 function Part({ title, what, state, meta, to, label }: { title: string; what: string; state: State; meta: string; to: string; label: string }) {
+  const go = useNavigate()
   return (
-    <Page title={title} sub={GLYPH[state].words} actions={<Button size="sm" variant={state === 'missing' ? 'primary' : undefined} onClick={() => openApp(to)}>{state === 'missing' ? `Get it in ${label}` : `Open ${label}`}</Button>}>
+    <Page title={title} sub={GLYPH[state].words} actions={<Button size="sm" variant={state === 'missing' ? 'primary' : undefined} onClick={() => go(to)}>{state === 'missing' ? `Get it in ${label}` : `Open ${label}`}</Button>}>
       <p className="set-what">{what}</p>
       <div className="d-settings"><SettingRow icon={to === '/voice' ? AudioLines : Globe} label={state === 'done' ? 'It is on this computer' : state === 'busy' ? 'It is being downloaded' : state === 'missing' ? 'It is not here yet' : 'Looking…'} desc={meta} /></div>
     </Page>
@@ -112,7 +112,7 @@ function SetupPage() {
       {at === 'computer' && <Computer data={system.data} error={system.error} again={system.again} />}
       {at === 'runtime' && <Page title="Model runtime" sub={state.runtime === 'done' ? 'Installed' : state.runtime === 'broken' ? 'Does not start' : 'The program that runs models'}><Runtime onStatus={setNewer} /></Page>}
       {at === 'model' && (
-        <Page title="A model" sub={plan && plan.models > 0 ? `${plural(plan.models, 'model')} on this computer` : 'None on this computer yet'} actions={plan && plan.models > 0 ? <Button size="sm" onClick={() => openApp('/models')}>Open Models</Button> : undefined}>
+        <Page title="A model" sub={plan && plan.models > 0 ? `${plural(plan.models, 'model')} on this computer` : 'None on this computer yet'} actions={plan && plan.models > 0 ? <Button size="sm" onClick={() => go('/models')}>Open Models</Button> : undefined}>
           {error && <Signal level="caution" actions={<Button size="sm" onClick={again}>Try again</Button>}>What is missing could not be read. {error}</Signal>}
           {!plan && !error && <Skeleton rows={3} lead />}
           {plan && (plan.models > 0

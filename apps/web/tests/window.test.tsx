@@ -35,13 +35,16 @@ describe('before it is known what is behind the window', () => {
       // A web server with the window's files and no core behind it answers any address with the page.
       core.reply('GET', /^\/health$/, () => '<!doctype html><title>Demido Studio</title>')
       const { Known, NOT_ANSWERING } = await import('@/app/known')
-      render(<Known><p>The person's own</p></Known>)
+      const { Toasts } = await import('@/app/App')
+      render(<><Known><p>The person's own</p></Known><Toasts /></>)
       await act(() => vi.advanceTimersByTimeAsync(20_000))
-      expect(screen.getByRole('status').textContent).toContain(NOT_ANSWERING)
+      expect(screen.getByRole('region', { name: NOT_ANSWERING })).toBeTruthy()
+      expect(screen.getAllByRole('status').some((s) => s.textContent?.includes(NOT_ANSWERING))).toBe(true)
       expect(screen.queryByText("The person's own")).toBeNull()
       core.reply('GET', /^\/health$/, () => ({ status: 'ok', version: '0.0.0' }))
       await act(() => vi.advanceTimersByTimeAsync(15_000))
       expect(screen.getByText("The person's own")).toBeTruthy()
+      expect(screen.queryByRole('region', { name: NOT_ANSWERING })).toBeNull()
     } finally { vi.useRealTimers() }
   })
 
