@@ -25,6 +25,8 @@ export const FrameContext = createContext<Frame | null>(null)
 
 export type Size = 'narrow' | 'medium' | 'wide'
 const NARROW = 44, MEDIUM = 68
+/** From here on a wide window has so much room that its columns are wider too, and fewer names are cut. */
+const ROOMY = 104
 /** The size a width counts as, in the letters' own measure: larger letters make a window narrower. */
 export const sizeOf = (width: number, rem: number): Size => (width < NARROW * rem ? 'narrow' : width < MEDIUM * rem ? 'medium' : 'wide')
 
@@ -38,6 +40,7 @@ export interface Beside {
 interface Shape {
   name: string
   size: Size
+  roomy: boolean
   /** Narrow: the list is shown, and not what is open. */
   list: boolean
   showList: (on: boolean) => void
@@ -48,7 +51,7 @@ interface Shape {
 const ShapeContext = createContext<Shape | null>(null)
 /** How the screen around this stands now. */
 export function useScreen(): Shape {
-  return useContext(ShapeContext) ?? { name: '', size: 'wide', list: false, showList: () => {}, details: null, hasList: false }
+  return useContext(ShapeContext) ?? { name: '', size: 'wide', roomy: false, list: false, showList: () => {}, details: null, hasList: false }
 }
 
 const InDetails = createContext(false)
@@ -83,11 +86,15 @@ export function Screen({ name, place, start = 'main', list: hasList = true, deta
   const root = useRef<HTMLDivElement>(null)
   const frame = useContext(FrameContext)
   const [size, setSize] = useState<Size>('wide')
+  const [roomy, setRoomy] = useState(false)
   const [list, showList] = useState(start === 'list')
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
-    const look = () => { if (el.clientWidth) setSize(sizeOf(el.clientWidth, remOf(el))) }
+    const look = () => {
+      const width = el.clientWidth, rem = remOf(el)
+      if (width) { setSize(sizeOf(width, rem)); setRoomy(width >= ROOMY * rem) }
+    }
     look()
     const seen = new ResizeObserver(look)
     seen.observe(el)
@@ -109,7 +116,7 @@ export function Screen({ name, place, start = 'main', list: hasList = true, deta
   const has = Boolean(details)
   const open = has && (docked ? beside : over)
   const show = useCallback((on: boolean) => (docked ? setSetting(`ui.inspector.${name}`, on) : setOver(on)), [docked, name])
-  const shape = useMemo<Shape>(() => ({ name, size, list, showList, hasList, details: has ? { open, over: !docked, show, toggle: () => show(!open), title: detailsTitle, inHead: detailsBy === 'head' } : null }), [name, size, list, hasList, has, open, docked, show, detailsTitle, detailsBy])
+  const shape = useMemo<Shape>(() => ({ name, size, roomy, list, showList, hasList, details: has ? { open, over: !docked, show, toggle: () => show(!open), title: detailsTitle, inHead: detailsBy === 'head' } : null }), [name, size, roomy, list, hasList, has, open, docked, show, detailsTitle, detailsBy])
   useImperativeHandle(detailsRef, () => ({ open, over: !docked, show }), [open, docked, show])
   const told = useRef(open), from = useRef<Element | null>(null)
   useEffect(() => {
@@ -141,7 +148,7 @@ export function Screen({ name, place, start = 'main', list: hasList = true, deta
         {children}
         {open && (
           <aside className="scr__col scr__details" aria-label={detailsTitle} tabIndex={-1} onKeyDown={(e) => { if (e.key === 'Escape' && !docked && !e.defaultPrevented) { e.preventDefault(); show(false) } }}>
-            <ColumnEdge column="details" side="start" least={14} most={28} usual={17.5} />
+            <ColumnEdge column="details" side="start" least={14} most={28} usual={17.5} roomy={20} />
             <Bar>
               <h2 className="scr__title scr__title--quiet">{detailsTitle}</h2>
               {!docked && <Button variant="ghost" size="sm" iconOnly aria-label={`Hide ${detailsTitle.toLowerCase()}`} onClick={() => show(false)}><Icon icon={PanelRightClose} /></Button>}
@@ -165,7 +172,7 @@ export function Side({ icon, title, actions, find, foot, rail, children, label }
       {find && <div className="scr__find">{find}</div>}
       <div className="scr__scroll scr__list">{children}</div>
       {foot && <div className="scr__foot">{foot}</div>}
-      <ColumnEdge column="side" least={12} most={26} usual={rail ? 13 : 16.5} />
+      <ColumnEdge column="side" least={12} most={26} usual={rail ? 13 : 16.5} roomy={rail ? 14 : 20} />
     </nav>
   )
 }
@@ -181,7 +188,7 @@ export function Mid({ find, title, actions, children, label, foot }: { find?: Re
       </Bar>
       <div className="scr__scroll scr__list">{children}</div>
       {foot && <div className="scr__foot">{foot}</div>}
-      <ColumnEdge column="mid" least={15} most={34} usual={21} />
+      <ColumnEdge column="mid" least={15} most={34} usual={21} roomy={25} />
     </section>
   )
 }
@@ -235,8 +242,9 @@ function AppName({ icon, title, level }: { icon: LucideIcon; title: string; leve
   return <Menu trigger={<button type="button" className="scr__app" aria-label={`${title}: what to do with this window`}>{name}<Icon icon={ChevronDown} size="sm" /></button>} items={frame.menu} />
 }
 
-/** The edge of a column. Its width is kept for each screen. */
-function ColumnEdge({ column, side = 'end', ...size }: { column: string; side?: 'start' | 'end'; least: number; most: number; usual: number }) {
-  const { name } = useScreen()
+/** The edge of a column. Its width is kept for each screen. `roomy`: its usual width in a window with much room. */
+function ColumnEdge({ column, side = 'end', usual, roomy: inRoom, ...rest }: { column: string; side?: 'start' | 'end'; least: number; most: number; usual: number; roomy: number }) {
+  const { name, roomy } = useScreen()
+  const size = { ...rest, usual: roomy ? inRoom : usual }
   return <Edge side={side} saved={`ui.width.${name}.${column}`} sets={`--scr-${column}`} on=".scr" label="Width of this column" {...size} />
 }

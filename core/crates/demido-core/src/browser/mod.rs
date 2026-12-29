@@ -366,7 +366,16 @@ impl Page {
         let went = self.cdp.call("Page.navigate", json!({ "url": url.as_str() }), Some(&self.id)).await;
         let went = went.map_err(|why| if why.ends_with("in time") { "the site did not answer in time".to_string() } else { why })?;
         match went.get("errorText").and_then(Value::as_str).filter(|e| !e.is_empty()) {
-            Some(error) => Err(why_not_loaded(error, self.of_servers)),
+            Some(error) => {
+                // A tab that is closed breaks off what it loads first, and says so before it says that it is gone.
+                if error.contains("ERR_ABORTED")
+                    && let Err(why) = self.cdp.call("Page.getFrameTree", json!({}), Some(&self.id)).await
+                    && why == cdp::TAB_CLOSED
+                {
+                    return Err(why);
+                }
+                Err(why_not_loaded(error, self.of_servers))
+            }
             None => Ok(()),
         }
     }
