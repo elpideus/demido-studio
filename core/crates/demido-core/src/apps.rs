@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::{Error, Result, now_ms};
+use crate::{Error, Result, files, now_ms};
 
 pub const FORMAT: &str = "demido-app/1";
 /// The largest page an app may be.
@@ -305,7 +305,7 @@ struct Kept {
 
 pub struct Apps {
     dir: PathBuf,
-    /// One change at a time to an app's data.
+    /// One change at a time to what is kept of an app, and to its data.
     writing: Mutex<()>,
 }
 
@@ -322,19 +322,35 @@ impl Apps {
     }
 
     fn kept(&self, id: &str) -> Result<Kept> {
-        let file = self.at(id)?.join("app.json");
-        serde_json::from_slice(&std::fs::read(file).map_err(|_| Error::NotFound("There is no app by that name.".into()))?).map_err(|e| Error::Other(e.to_string()))
+        let dir = self.at(id)?;
+        let file = dir.join("app.json");
+        if let Some(kept) = files::read_json_or_aside(&file) {
+            return Ok(kept);
+        }
+        // Without it, or with one that was cut short: what the app is made of is all in its versions, so it is not
+        // lost. Only what it was granted is, and the person grants that again.
+        let of = |name: &str| name.strip_prefix('v')?.strip_suffix(".json")?.parse::<u32>().ok();
+        let versions: Vec<u32> = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| of(&e.file_name().to_string_lossy())).collect();
+        let latest = versions.into_iter().max().ok_or_else(|| Error::NotFound("There is no app by that name.".into()))?;
+        let at = std::fs::metadata(dir.join(format!("v{latest}.json"))).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+        let kept = Kept { current: latest, latest, granted: Vec::new(), in_dock: true, from: String::new(), added_at: at, changed_at: at };
+        self.keep(id, &kept)?;
+        Ok(kept)
     }
 
     fn keep(&self, id: &str, kept: &Kept) -> Result<()> {
-        std::fs::write(self.at(id)?.join("app.json"), serde_json::to_vec_pretty(kept)?)?;
+        files::write(&self.at(id)?.join("app.json"), serde_json::to_vec_pretty(kept)?)?;
         Ok(())
+    }
+
+    fn one_at_a_time(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A version of an app, whole.
     pub fn version(&self, id: &str, n: u32) -> Result<Value> {
-        let text = std::fs::read(self.at(id)?.join(format!("v{n}.json"))).map_err(|_| Error::NotFound(format!("The app has no version {n}.")))?;
-        check(&serde_json::from_slice(&text)?)
+        let app: Value = files::read_json(&self.at(id)?.join(format!("v{n}.json")))?.ok_or_else(|| Error::NotFound(format!("The app has no version {n}.")))?;
+        check(&app)
     }
 
     /// The version in use, whole.
@@ -387,11 +403,12 @@ impl Apps {
     /// Adds an app (a new one, under an id of its own), with what the person granted of what it needs.
     pub fn add(&self, given: &Value, granted: &[String], from: &str) -> Result<AppSummary> {
         let mut app = check(given)?;
+        let _one = self.one_at_a_time();
         let id = self.free_id(app["id"].as_str().unwrap_or_default());
         app["id"] = json!(id);
         let dir = self.at(&id)?;
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("v1.json"), serde_json::to_vec_pretty(&app)?)?;
+        files::write(&dir.join("v1.json"), serde_json::to_vec_pretty(&app)?)?;
         let needs = needs(&app);
         let now = now_ms();
         self.keep(
@@ -412,11 +429,12 @@ impl Apps {
     /// A new version of an app, in use at once. What it needs that was granted stays granted; `more` is what the person
     /// granted of the rest.
     pub fn change(&self, id: &str, given: &Value, more: &[String]) -> Result<AppSummary> {
+        let _one = self.one_at_a_time();
         let mut kept = self.kept(id)?;
         let mut app = check(given)?;
         app["id"] = json!(id);
         let n = kept.latest + 1;
-        std::fs::write(self.at(id)?.join(format!("v{n}.json")), serde_json::to_vec_pretty(&app)?)?;
+        files::write(&self.at(id)?.join(format!("v{n}.json")), serde_json::to_vec_pretty(&app)?)?;
         let needs = needs(&app);
         let mut granted: Vec<String> = Vec::new();
         for g in kept.granted.iter().chain(more).filter(|g| needs.contains(g)) {
@@ -431,6 +449,7 @@ impl Apps {
 
     /// Back (or forward) to a version kept; what it needs that is not granted stays not granted.
     pub fn use_version(&self, id: &str, n: u32) -> Result<AppSummary> {
+        let _one = self.one_at_a_time();
         let mut kept = self.kept(id)?;
         let app = self.version(id, n)?;
         let needs = needs(&app);
@@ -442,6 +461,7 @@ impl Apps {
 
     /// Changes what is granted (only among what it needs), or whether it is in the dock.
     pub fn set(&self, id: &str, granted: Option<&[String]>, in_dock: Option<bool>) -> Result<AppSummary> {
+        let _one = self.one_at_a_time();
         let mut kept = self.kept(id)?;
         let needs = needs(&self.version(id, kept.current)?);
         if let Some(g) = granted {
@@ -466,16 +486,18 @@ impl Apps {
         self.kept(id).is_ok_and(|k| k.granted.iter().any(|g| g == need))
     }
 
-    fn data(&self, id: &str) -> BTreeMap<String, Value> {
-        self.at(id).ok().and_then(|d| std::fs::read(d.join("data.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    /// What an app keeps. Data that is there but cannot be read is an error, never no data: an app told it has none
+    /// starts afresh, and its first change would be saved over everything the person put in it.
+    fn data(&self, id: &str) -> Result<BTreeMap<String, Value>> {
+        Ok(files::read_json(&self.at(id)?.join("data.json"))?.unwrap_or_default())
     }
 
-    pub fn data_keys(&self, id: &str) -> Vec<String> {
-        self.data(id).into_keys().collect()
+    pub fn data_keys(&self, id: &str) -> Result<Vec<String>> {
+        Ok(self.data(id)?.into_keys().collect())
     }
 
-    pub fn data_get(&self, id: &str, key: &str) -> Option<Value> {
-        self.data(id).remove(key)
+    pub fn data_get(&self, id: &str, key: &str) -> Result<Option<Value>> {
+        Ok(self.data(id)?.remove(key))
     }
 
     /// Keeps a value, or forgets it (`None`). Refused past `MOST_DATA` in all.
@@ -483,8 +505,8 @@ impl Apps {
         if key.is_empty() || key.chars().count() > 200 {
             return Err(Error::Invalid("A key is text of 1 to 200 characters.".into()));
         }
-        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        let mut data = self.data(id);
+        let _one = self.one_at_a_time();
+        let mut data = self.data(id)?;
         match value {
             Some(v) => {
                 data.insert(key.to_string(), v);
@@ -497,7 +519,7 @@ impl Apps {
         if bytes.len() > MOST_DATA {
             return Err(Error::Invalid(format!("An app keeps at most {} MB of data.", MOST_DATA / 1_000_000)));
         }
-        std::fs::write(self.at(id)?.join("data.json"), bytes)?;
+        files::write(&self.at(id)?.join("data.json"), bytes)?;
         Ok(())
     }
 }
@@ -547,12 +569,49 @@ mod tests {
         assert_eq!(apps.use_version("habit-tracker", 1).unwrap().version, 1);
         assert_eq!(apps.get("habit-tracker").unwrap()["page"], "<p>1</p>");
         apps.data_set("habit-tracker", "days", Some(json!([1, 2, 3]))).unwrap();
-        assert_eq!(apps.data_get("habit-tracker", "days"), Some(json!([1, 2, 3])));
+        assert_eq!(apps.data_get("habit-tracker", "days").unwrap(), Some(json!([1, 2, 3])));
         assert!(apps.data_set("habit-tracker", "big", Some(json!("x".repeat(MOST_DATA)))).is_err());
         apps.data_set("habit-tracker", "days", None).unwrap();
-        assert!(apps.data_keys("habit-tracker").is_empty());
+        assert!(apps.data_keys("habit-tracker").unwrap().is_empty());
         apps.remove("habit-tracker").unwrap();
         assert!(apps.get("habit-tracker").is_err() && apps.list().len() == 1);
         assert!(apps.get("../etc").is_err());
+    }
+
+    #[test]
+    fn data_that_cannot_be_read_is_said_to_be_so_and_never_written_over() {
+        let home = crate::testing::TempDir::new("demido-apps");
+        let apps = Apps::new(&home);
+        apps.add(&app("<p>1</p>", json!(["storage"]), json!([])), &["storage".into()], "a file").unwrap();
+        for n in 0..50 {
+            apps.data_set("habit-tracker", &format!("day {n}"), Some(json!("ran"))).unwrap();
+        }
+        // Cut in half, as a write that was stopped left it before they were whole or not at all.
+        let file = home.join("apps/habit-tracker/data.json");
+        let whole = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+        assert!(apps.data_get("habit-tracker", "day 1").is_err() && apps.data_keys("habit-tracker").is_err());
+        assert!(apps.data_set("habit-tracker", "day 51", Some(json!("ran"))).is_err());
+        assert!(apps.data_set("habit-tracker", "day 1", None).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), &whole[..whole.len() / 2]);
+        // The good copy back in its place: everything is there.
+        std::fs::write(&file, &whole).unwrap();
+        apps.data_set("habit-tracker", "day 51", Some(json!("ran"))).unwrap();
+        assert_eq!(apps.data_keys("habit-tracker").unwrap().len(), 51);
+    }
+
+    #[test]
+    fn an_app_whose_note_is_cut_short_is_still_there_with_nothing_granted() {
+        let home = crate::testing::TempDir::new("demido-apps");
+        let apps = Apps::new(&home);
+        apps.add(&app("<p>1</p>", json!(["storage"]), json!([])), &["storage".into()], "a file").unwrap();
+        apps.change("habit-tracker", &app("<p>2</p>", json!(["storage"]), json!([])), &[]).unwrap();
+        apps.data_set("habit-tracker", "days", Some(json!(3))).unwrap();
+        std::fs::write(home.join("apps/habit-tracker/app.json"), "{\"current\": 2, \"gra").unwrap();
+        let there = apps.list();
+        assert_eq!((there.len(), there[0].version, there[0].versions, there[0].granted.len()), (1, 2, 2, 0));
+        assert!(!apps.granted("habit-tracker", "storage"));
+        assert_eq!(apps.data_get("habit-tracker", "days").unwrap(), Some(json!(3)));
+        assert!(home.join("apps/habit-tracker/app.json.broken").is_file());
     }
 }

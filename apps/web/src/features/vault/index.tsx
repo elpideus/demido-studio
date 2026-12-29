@@ -14,6 +14,7 @@ import { open as openWindow } from '@/desktop/store'
 import { setting, toast } from '@/data/store'
 import { Button, ContextMenu, Empty, Glyph, Icon, Segmented, Select, Signal, Tip, type MenuEntry } from '@/ui'
 import { isSend } from '@/ui/keys'
+import { InStep } from '@/features/files/in-step'
 import { joined, Properties, split } from './properties'
 import type { NoteHooks } from './editor'
 
@@ -507,7 +508,7 @@ function VaultHome({ place, notes, onOpen, onNew }: { place: Place; notes: NoteS
       <div className="vault__scroll">
         <div className="vault__home-body">
           <h1 className="d-type-title">{place.name}</h1>
-          <p className="d-text-secondary">{notes.length.toLocaleString()} {notes.length === 1 ? 'note' : 'notes'}{place.keep_in_step ? ` · kept in step with ${place.keep_in_step}` : place.obsidian ? ' · an Obsidian vault, where it is' : ''}</p>
+          <p className="d-text-secondary">{notes.length.toLocaleString()} {notes.length === 1 ? 'note' : 'notes'}{place.keep_in_step ? `${place.in_step?.held ? ' · to be kept in step with' : ' · kept in step with'} ${place.keep_in_step}` : place.obsidian ? ' · an Obsidian vault, where it is' : ''}</p>
           <div className="app-row"><Button onClick={onNew}><Icon icon={FilePlus} size="sm" />New note</Button></div>
           {recent.length > 0 && <>
             <p className="d-list__label">Changed lately</p>
@@ -582,6 +583,7 @@ function Vault() {
           <Icon icon={Search} />
           <input className="d-input" type="search" placeholder="Search: words, &quot;a phrase&quot;, tag:a, path:a" aria-label="Search the notes" value={typed} onChange={(e) => setTyped(e.target.value)} />
         </label>
+        <InStep place={place} />
         {!typed.trim() && <Segmented label="Show" small fill value={side} onChange={setSide} options={[{ value: 'notes', label: 'Notes' }, { value: 'tags', label: 'Tags' }]} />}
         <div className="app-side__scroll">
           {problem ? <Signal level="caution">{problem}</Signal>
@@ -590,7 +592,7 @@ function Vault() {
             : !listed ? <p className="app-empty"><Glyph name="task-running" busy /> Reading the notes…</p>
             : <ul className="d-list"><Folder name={null} tree={tree} depth={0} open={path} onOpen={(p) => openNote(p)} folded={folded} setFolded={setFolded} prefix="" /></ul>}
         </div>
-        <div className="app-side__foot"><span className="d-type-caption d-text-tertiary"><Icon icon={ListTree} size="sm" /> {listed ? `${listed.notes.length.toLocaleString()} notes` : ''}{place.keep_in_step ? ' · in step' : ''}</span></div>
+        <div className="app-side__foot"><span className="d-type-caption d-text-tertiary"><Icon icon={ListTree} size="sm" /> {listed ? `${listed.notes.length.toLocaleString()} notes` : ''}{place.keep_in_step ? (place.in_step?.held ? ' · not in step now' : ' · in step') : ''}</span></div>
       </aside>
       {view === 'graph' ? (
         <Suspense fallback={<p className="app-empty"><Glyph name="task-running" busy /></p>}>

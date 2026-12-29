@@ -288,7 +288,7 @@ impl Kept {
 
     fn change(&self, model: &str, f: impl FnOnce(&mut Yours)) -> Result<Yours> {
         let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all = self.all();
+        let mut all: HashMap<String, Yours> = crate::files::read_json(&self.path)?.unwrap_or_default();
         let mut yours = all.remove(model).unwrap_or_default();
         f(&mut yours);
         yours.changed_at = now_ms();
@@ -298,9 +298,7 @@ impl Kept {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let new = self.path.with_extension(format!("new-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&new, serde_json::to_vec_pretty(&all)?)?;
-        std::fs::rename(&new, &self.path)?;
+        crate::files::write(&self.path, serde_json::to_vec_pretty(&all)?)?;
         Ok(yours)
     }
 }

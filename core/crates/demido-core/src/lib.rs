@@ -7,6 +7,7 @@
 //!
 //! - [`paths`]     where Demido keeps its files
 //! - [`db`]        the one SQLite file, and its migrations
+//! - [`files`]     writing a file whole, and reading one without taking "cannot be read" for "is not there"
 //! - [`events`]    the append-only log of what happened, and its live stream
 //! - [`settings`]  every setting there is: what it means, its default, its value
 //! - [`system`]    what this computer has, and which model runtime suits it
@@ -42,6 +43,7 @@ pub mod email;
 pub mod engine;
 pub mod error;
 pub mod events;
+pub mod files;
 pub mod folder;
 pub mod hub;
 pub mod kept;

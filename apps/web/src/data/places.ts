@@ -14,10 +14,19 @@ export interface Place {
   path: string
   own: boolean
   keep_in_step: string | null
+  /** How keeping it in step stands. Null: it is not kept in step, or no pass was made yet. */
+  in_step?: InStepNow | null
   obsidian: boolean
   missing: boolean
   created_at: number
 }
+
+/** What could not be kept in step (or copied, or have its links changed), and why. */
+export interface Left { path: string; why: string }
+/** Why a vault is not kept in step now: a folder is away (`missing`, `unreadable`: it goes on by itself), or more is
+    gone than is deleted without asking (`empty`, `many`: `go_on` is what the person's yes is given with). */
+export interface Held { why: string; side: 'here' | 'there'; message: string; deletes_here: number; deletes_there: number; some: string[]; go_on: string | null }
+export interface InStepNow { held: Held | null; left: Left[]; left_in_all: number; at: number }
 
 /** How Files names a place for what is in it: `place:` and its id; a session's folder by the session's id, so that
     it is the same folder as the session's own panel shows, with the same deleted files. */
@@ -48,6 +57,11 @@ export function watchPlaces() {
       if (folders.some((f) => f === p.path || f.startsWith(`${p.path}/`))) useFolderTicks.getState().bump(whereOf(p))
     }
   })
+  onCoreEvent('vault.step', () => void readPlaces())
+  onCoreEvent('vault.held', (e) => {
+    const { vault, message } = e.data as { vault?: string; message?: string }
+    toast(`${vault ?? 'A vault'} is not kept in step now. ${message ?? ''}`.trim(), { label: 'Look at it', run: () => { window.location.hash = `#/vault/${encodeURIComponent(e.subject ?? 'vault')}` } }, 'task-failed')
+  })
   onCoreEvent('vault.conflict', (e) => {
     const kept = (e.data.kept as string[] | undefined) ?? []
     toast(`${String(e.data.vault ?? 'A vault')}: ${kept.length === 1 ? 'a note was' : `${kept.length} notes were`} changed in both vaults. Both are kept: ${kept.join(', ')}.`, undefined, 'task-failed')
@@ -56,13 +70,14 @@ export function watchPlaces() {
 
 export const addPlace = (path: string, kind: 'folder' | 'vault', name?: string) => coreSend<Place>('POST', '/places', { path, kind, name: name || undefined })
 export const newVault = (name: string) => coreSend<Place>('POST', '/places/vaults', { name })
-export const importVault = (from: string, name: string | undefined, keepInStep: boolean) => coreSend<{ place: Place; files: number }>('POST', '/places/import', { from, name: name || undefined, keep_in_step: keepInStep })
+export const importVault = (from: string, name: string | undefined, keepInStep: boolean) => coreSend<{ place: Place; files: number; left: Left[] }>('POST', '/places/import', { from, name: name || undefined, keep_in_step: keepInStep })
 export const renamePlace = (id: string, name: string) => coreSend<Place>('PATCH', `/places/${encodeURIComponent(id)}`, { name })
 /** Keeps a vault in step with an Obsidian vault elsewhere; an empty path stops. */
 export const keepInStep = (id: string, with_: string) => coreSend<Place>('PATCH', `/places/${encodeURIComponent(id)}`, { keep_in_step: with_ })
 export const forgetPlace = (id: string) => coreSend<Place>('DELETE', `/places/${encodeURIComponent(id)}`)
-export interface Stepped { came: string[]; went: string[]; deleted_here: string[]; deleted_there: string[]; conflicts: string[] }
-export const stepNow = (id: string) => coreSend<Stepped>('POST', `/places/${encodeURIComponent(id)}/step`)
+export interface Stepped { came: string[]; went: string[]; deleted_here: string[]; deleted_there: string[]; conflicts: string[]; left: Left[] }
+/** Keeps a vault in step now. Throws when it is held, with why. `yes`: the person's, to what it is held for. */
+export const stepNow = (id: string, yes?: string) => coreSend<Stepped>('POST', `/places/${encodeURIComponent(id)}/step${yes ? `?go_on=${encodeURIComponent(yes)}` : ''}`)
 
 /* ───────── moving files between places ───────── */
 
@@ -73,7 +88,7 @@ export const DRAGGED = 'application/x-demido-file'
 /** The core's id of a place named as Files names it (`whereOf`). */
 export const placeIdOf = (where: string) => (where.startsWith('place:') ? where.slice(6) : `session:${where}`)
 
-export interface MovedTo { entry: FolderEntry; links_updated: number; links_left: number }
+export interface MovedTo { entry: FolderEntry; links_updated: number; links_left: number; links_failed: Left[] }
 /** Moves (or copies) a file or folder to a path in a place, this one or another. In a vault the links to it are kept
     leading to it. */
 export function moveTo(from: Dragged, toWhere: string, toPath: string, copy = false): Promise<MovedTo> {

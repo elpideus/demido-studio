@@ -1128,10 +1128,10 @@ impl Hub {
     /// Writes down where a model came from, beside the models of the folder it went into.
     fn note_source(&self, folder: &Path, local_id: &str, source: &Source) {
         let path = folder.join(SOURCES);
-        let mut all: HashMap<String, Source> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut all: HashMap<String, Source> = crate::files::read_json_or_aside(&path).unwrap_or_default();
         all.insert(local_id.to_string(), source.clone());
         if let Ok(text) = serde_json::to_vec_pretty(&all) {
-            let _ = std::fs::write(path, text);
+            let _ = crate::files::write(&path, text);
         }
     }
 

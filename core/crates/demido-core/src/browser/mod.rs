@@ -731,17 +731,18 @@ impl Browser {
 
     /// Keeps the addresses of the person's own tabs, so that they come back after a restart.
     fn keep_tabs(&self, all: &HashMap<String, Option<Running>>) {
-        let mut kept = serde_json::Map::new();
+        let file = self.kept_tabs_file();
+        // From what is kept already: the tabs of a profile that is not open now stay kept.
+        let mut kept: serde_json::Map<String, Value> = crate::files::read_json_or_aside(&file).unwrap_or_default();
         for r in all.values().flatten() {
             for (owner, place) in r.places.iter().filter(|(o, _)| is_person(o)) {
                 kept.insert(owner.clone(), json!(place.tabs.iter().map(|t| t.address.clone()).filter(|a| !a.is_empty() && a != "about:blank").collect::<Vec<_>>()));
             }
         }
-        let file = self.kept_tabs_file();
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(file, Value::Object(kept).to_string());
+        let _ = crate::files::write(&file, Value::Object(kept).to_string());
     }
 
     /// Waits until the page has loaded and its scripts had a moment, or until it has taken long enough. A check its own

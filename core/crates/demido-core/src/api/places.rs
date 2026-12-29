@@ -23,6 +23,7 @@ pub(super) fn place_root(app: &App, id: &str) -> Result<(Place, PathBuf)> {
             keep_in_step: None,
             obsidian: p.join(".obsidian").is_dir(),
             created_at: s.created_at,
+            in_step: None,
         }
     } else {
         app.vaults.places().get(id)?
@@ -93,7 +94,7 @@ pub struct PlacesListed {
 /// The places of Files.
 #[utoipa::path(get, path = "/api/v1/places", tag = "files", responses((status = 200, body = PlacesListed)))]
 pub async fn places_list(State(app): State<App>) -> Result<Json<PlacesListed>> {
-    let mut places = app.vaults.places().list()?;
+    let mut places: Vec<Place> = app.vaults.places().list()?.into_iter().map(|p| app.vaults.with_step(p)).collect();
     let home = directories::BaseDirs::new().map(|d| d.home_dir().display().to_string()).filter(|h| !places.iter().any(|p| &p.path == h));
     for s in app.sessions.list()? {
         if let Some(folder) = s.folder {
@@ -108,6 +109,7 @@ pub async fn places_list(State(app): State<App>) -> Result<Json<PlacesListed>> {
                 own: false,
                 keep_in_step: None,
                 created_at: s.created_at,
+                in_step: None,
             });
         }
     }
@@ -166,6 +168,8 @@ pub struct Imported {
     pub place: Place,
     /// How many files were copied.
     pub files: usize,
+    /// What could not be read there, and so was not copied.
+    pub left: Vec<crate::vaults::sync::Left>,
 }
 
 /// Imports an Obsidian vault: copied into a new vault in Demido's folder, without its settings and trash; and, when
@@ -182,18 +186,30 @@ pub async fn vault_import(State(app): State<App>, Json(body): Json<VaultImported
     let name = body.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into()));
     let place = app.vaults.places().new_vault(&name)?;
     let (to, source) = (PathBuf::from(&place.path), from.clone());
-    let files = blocking(move || crate::vaults::sync::copy_vault(&source, &to)).await?;
+    let copied = blocking(move || crate::vaults::sync::copy_vault(&source, &to)).await;
+    let crate::vaults::sync::Copied { files, left } = match copied {
+        Ok(copied) => copied,
+        Err(why) => {
+            // Half a vault is not left behind: the folder was made for this import, a moment ago.
+            app.vaults.places().forget(&place.id)?;
+            let _ = std::fs::remove_dir_all(&place.path);
+            return Err(why);
+        }
+    };
     let place = if body.keep_in_step {
-        let place = app.vaults.places().keep_in_step(&place.id, Some(&from.display().to_string()))?;
-        let (vaults, p) = (app.vaults.clone(), place.clone());
-        blocking(move || vaults.stepped_already(&p)).await?;
-        place
+        let (vaults, id, with) = (app.vaults.clone(), place.id.clone(), from.display().to_string());
+        blocking(move || {
+            let place = vaults.keep_in_step(&id, Some(&with))?;
+            vaults.stepped_already(&place)?;
+            Ok(place)
+        })
+        .await?
     } else {
         place
     };
     app.vaults.watch(&place);
     app.events.append("place.added", Some(&place.id), json!({ "kind": "vault", "name": place.name, "imported": files, "keep_in_step": body.keep_in_step }))?;
-    Ok(Json(Imported { place, files }))
+    Ok(Json(Imported { place, files, left }))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -206,7 +222,8 @@ pub struct PlaceChanged {
 }
 
 /// Renames a place (what Files calls it), or keeps a vault in step with an Obsidian vault elsewhere, or stops.
-/// Kept in step anew, a first pass is made at once: what is on one side only is copied, what differs kept as both.
+/// Kept in step anew, a first pass is made at once: what is on one side only is copied, what differs kept as both. When
+/// it stops before it is done, `in_step.held` says why.
 #[utoipa::path(patch, path = "/api/v1/places/{id}", tag = "files", params(("id" = String, Path, description = "The place's id")), request_body = PlaceChanged, responses((status = 200, body = Place), (status = 404, body = Problem), (status = 422, body = Problem)))]
 pub async fn place_change(State(app): State<App>, Path(id): Path<String>, Json(body): Json<PlaceChanged>) -> Result<Json<Place>> {
     let mut place = app.vaults.places().get(&id)?;
@@ -214,15 +231,16 @@ pub async fn place_change(State(app): State<App>, Path(id): Path<String>, Json(b
         place = app.vaults.places().rename(&id, name)?;
     }
     if let Some(with) = &body.keep_in_step {
-        let with = with.trim();
-        place = app.vaults.places().keep_in_step(&id, (!with.is_empty()).then_some(with))?;
-        app.vaults.watch(&place);
-        if place.keep_in_step.is_some() {
-            let (vaults, p) = (app.vaults.clone(), place.clone());
-            blocking(move || vaults.step(&p, None).map(|_| ())).await?;
-        }
+        let (vaults, with) = (app.vaults.clone(), with.trim().to_string());
+        place = blocking(move || {
+            let place = vaults.keep_in_step(&id, (!with.is_empty()).then_some(with.as_str()))?;
+            vaults.watch(&place);
+            vaults.step(&place, None, None)?;
+            Ok(place)
+        })
+        .await?;
     }
-    Ok(Json(place))
+    Ok(Json(app.vaults.with_step(place)))
 }
 
 /// Forgets a place: Files no longer shows it. Nothing in it is touched.
@@ -234,12 +252,25 @@ pub async fn place_forget(State(app): State<App>, Path(id): Path<String>) -> Res
     Ok(Json(place))
 }
 
-/// Keeps a vault in step now, every file: for when changes were made while Demido was not running.
-#[utoipa::path(post, path = "/api/v1/places/{id}/step", tag = "files", params(("id" = String, Path, description = "The vault's id")), responses((status = 200, body = crate::vaults::sync::Stepped), (status = 404, body = Problem)))]
-pub async fn place_step(State(app): State<App>, Path(id): Path<String>) -> Result<Json<crate::vaults::sync::Stepped>> {
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct StepQuery {
+    /// The person's yes to what keeping in step is held for: `in_step.held.go_on` of the place, as they were shown it.
+    #[serde(default)]
+    pub go_on: Option<String>,
+}
+
+/// Keeps a vault in step now, every file: for when changes were made while Demido was not running, or (`go_on`) with the
+/// person's yes to what it is held for. A pass that is held is a 409 with the reason in words; the place's
+/// `in_step.held` has it in parts. When more would be deleted by now than the person was shown, it is held again.
+#[utoipa::path(post, path = "/api/v1/places/{id}/step", tag = "files", params(("id" = String, Path, description = "The vault's id"), StepQuery), responses((status = 200, body = crate::vaults::sync::Stepped), (status = 404, body = Problem), (status = 409, body = Problem)))]
+pub async fn place_step(State(app): State<App>, Path(id): Path<String>, Query(q): Query<StepQuery>) -> Result<Json<crate::vaults::sync::Stepped>> {
     let place = app.vaults.places().get(&id)?;
     let vaults = app.vaults.clone();
-    Ok(Json(blocking(move || vaults.step(&place, None)).await?))
+    let done = blocking(move || vaults.step(&place, None, q.go_on.as_deref())).await?;
+    match done.held {
+        Some(held) => Err(Error::Busy(held.message)),
+        None => Ok(Json(done)),
+    }
 }
 
 /* ───────── what is in a place ───────── */
@@ -404,15 +435,8 @@ pub struct MovedTo {
     pub links_updated: usize,
     /// The links that still lead to its old place, not updated as asked.
     pub links_left: usize,
-}
-
-/// What moving files of a vault needs: each file's old path and new one (a folder's every file).
-fn moves_of(index: &index::Index, from: &str, to: &str) -> Vec<(String, String)> {
-    let (from, to) = (from.trim_matches('/'), to.trim_matches('/'));
-    if index.files.contains(from) {
-        return vec![(from.to_string(), to.to_string())];
-    }
-    index.files.iter().filter_map(|f| f.strip_prefix(&format!("{from}/")).map(|rest| (f.clone(), format!("{to}/{rest}")))).collect()
+    /// The notes whose links could not be made to lead there, and why: the rest was done.
+    pub links_failed: Vec<crate::vaults::sync::Left>,
 }
 
 /// Renames or moves a file or a folder within a place, or moves or copies it to another. In a vault, the links to
@@ -434,31 +458,8 @@ pub async fn place_file_move(State(app): State<App>, Path(id): Path<String>, Jso
     let done = blocking(move || {
         // Within one place, a rename; between two, a copy, and the first one taken away unless it is a copy.
         if to_place2.id == place2.id && !copy {
-            let index = if place2.kind == "vault" { Some(app2.vaults.index(&place2)?) } else { None };
-            let plan = index.as_ref().map(|i| {
-                let i = i.read().unwrap_or_else(|e| e.into_inner());
-                i.plan_moves(&moves_of(&i, &from, &to))
-            });
-            let entry = crate::folder::rename(&root, &from, &to)?;
-            app2.vaults.refresh(&place2.id, &[from.clone(), to.clone()]);
-            let (mut links_updated, mut links_left) = (0, 0);
-            if let (Some(index), Some(plan)) = (index, plan) {
-                let (edits, update) = {
-                    let i = index.read().unwrap_or_else(|e| e.into_inner());
-                    (i.edits_for(&plan), update_links.unwrap_or(i.settings.update_links))
-                };
-                for (note, edits) in edits {
-                    if !update {
-                        links_left += edits.len();
-                        continue;
-                    }
-                    let text = std::fs::read_to_string(root.join(&note))?;
-                    crate::folder::save(&root, &note, index::with_edits(&text, &edits).as_bytes(), "*")?;
-                    app2.vaults.refresh(&place2.id, std::slice::from_ref(&note));
-                    links_updated += edits.len();
-                }
-            }
-            return Ok(MovedTo { entry, links_updated, links_left });
+            let done = app2.vaults.rename(&place2, &from, &to, update_links)?;
+            return Ok(MovedTo { entry: done.entry, links_updated: done.updated, links_left: done.left, links_failed: done.failed });
         }
         let source = crate::tools::files::inside(&root, &from).map_err(|why| Error::Invalid(format!("{why}.")))?;
         let target = crate::tools::files::inside(&to_root, &to).map_err(|why| Error::Invalid(format!("{why}.")))?;
@@ -471,27 +472,14 @@ pub async fn place_file_move(State(app): State<App>, Path(id): Path<String>, Jso
         if target.starts_with(&source) {
             return Err(Error::Invalid(format!("\"{from}\" cannot go inside itself.")));
         }
-        if source.is_dir() {
-            let files = crate::vaults::sync::files_under(&source);
-            std::fs::create_dir_all(&target)?;
-            for f in files {
-                let (a, b) = (source.join(&f), target.join(&f));
-                if let Some(parent) = b.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::copy(&a, &b)?;
-            }
-            if !copy {
-                std::fs::remove_dir_all(&source)?;
-            }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // All there is in it, hidden files and links too, and the first one goes only once the other is whole.
+        if copy {
+            crate::folder::copy_whole(&source, &target)?;
         } else {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::copy(&source, &target)?;
-            if !copy {
-                std::fs::remove_file(&source)?;
-            }
+            crate::folder::move_tree(&source, &target, None)?;
         }
         let meta = std::fs::metadata(&target)?;
         let entry = crate::folder::Entry {
@@ -502,7 +490,7 @@ pub async fn place_file_move(State(app): State<App>, Path(id): Path<String>, Jso
             size: if meta.is_dir() { 0 } else { meta.len() },
             modified: meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64),
         };
-        Ok(MovedTo { entry, links_updated: 0, links_left: 0 })
+        Ok(MovedTo { entry, links_updated: 0, links_left: 0, links_failed: Vec::new() })
     })
     .await?;
     if to_place.id == place.id {

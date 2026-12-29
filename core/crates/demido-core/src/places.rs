@@ -34,6 +34,10 @@ pub struct Place {
     /// It is not there now: a disk not attached, a folder moved or deleted.
     pub missing: bool,
     pub created_at: i64,
+    /// How keeping it in step stands: why it is held, and what could not be. None when it is not kept in step, or no
+    /// pass was made yet.
+    #[serde(default)]
+    pub in_step: Option<crate::vaults::sync::InStep>,
 }
 
 pub struct Places {
@@ -70,7 +74,7 @@ impl Places {
 
     fn of_row(&self, id: String, kind: String, name: String, path: String, keep_in_step: Option<String>, created_at: i64) -> Place {
         let p = PathBuf::from(&path);
-        Place { own: self.own(&p), obsidian: p.join(".obsidian").is_dir(), missing: !p.is_dir(), id, kind, name, path, keep_in_step, created_at }
+        Place { own: self.own(&p), obsidian: p.join(".obsidian").is_dir(), missing: !p.is_dir(), id, kind, name, path, keep_in_step, created_at, in_step: None }
     }
 
     /// Every place the person added and every vault, Demido's own first; it is made the first time it is listed.
@@ -204,10 +208,17 @@ impl Places {
                 Some(real.display().to_string())
             }
         };
-        self.db.with(|c| c.execute("UPDATE places SET keep_in_step = ?2 WHERE id = ?1", rusqlite::params![id, with]))?;
-        if with.is_none() {
-            self.db.with(|c| c.execute("DELETE FROM vault_sync WHERE place_id = ?1", [id]))?;
-        }
+        // What was the same on both sides is so of these two folders only. Kept for another folder, every file that one
+        // does not have would look deleted there.
+        let anew = with != place.keep_in_step;
+        self.db.with(|c| {
+            let both = c.unchecked_transaction()?;
+            if anew {
+                both.execute("DELETE FROM vault_sync WHERE place_id = ?1", [id])?;
+            }
+            both.execute("UPDATE places SET keep_in_step = ?2 WHERE id = ?1", rusqlite::params![id, with])?;
+            both.commit()
+        })?;
         self.get(id)
     }
 

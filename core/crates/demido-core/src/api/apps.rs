@@ -177,13 +177,13 @@ pub(super) async fn app_page(State(app): State<App>, Path(id): Path<String>) -> 
 #[utoipa::path(get, path = "/api/v1/apps/{id}/data", tag = "apps", params(("id" = String, Path, description = "The app's id")), responses((status = 200, body = Vec<String>), (status = 400, body = Problem)))]
 pub(super) async fn app_data_keys(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vec<String>>> {
     granted(&app, &id, "storage")?;
-    Ok(Json(app.apps.data_keys(&id)))
+    Ok(Json(app.apps.data_keys(&id)?))
 }
 
 #[utoipa::path(get, path = "/api/v1/apps/{id}/data/{key}", tag = "apps", params(("id" = String, Path, description = "The app's id"), ("key" = String, Path, description = "The key")), responses((status = 200, body = Value), (status = 400, body = Problem)))]
 pub(super) async fn app_data_get(State(app): State<App>, Path((id, key)): Path<(String, String)>) -> Result<Json<Value>> {
     granted(&app, &id, "storage")?;
-    Ok(Json(app.apps.data_get(&id, &key).unwrap_or(Value::Null)))
+    Ok(Json(app.apps.data_get(&id, &key)?.unwrap_or(Value::Null)))
 }
 
 #[derive(Deserialize, ToSchema)]

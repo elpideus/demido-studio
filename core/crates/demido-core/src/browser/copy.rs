@@ -195,7 +195,7 @@ impl Copy {
         if let Some(kept) = self.kept().filter(|k| k.version == latest.version) {
             return Ok(kept);
         }
-        let place = self.dir.join("versions").join(&latest.version);
+        let place = crate::files::inside(&self.dir.join("versions"), &latest.version)?;
         tokio::fs::create_dir_all(&place).await?;
         if let Some(free) = crate::system::free_bytes(&place)
             && free < latest.size.unwrap_or(150_000_000) * 4
@@ -239,7 +239,7 @@ impl Copy {
         let _ = tokio::fs::remove_file(&archive).await;
         let program = find_program(&unpacked).ok_or_else(|| Error::Invalid("The download holds no chrome-headless-shell program.".into()))?;
         let kept = Kept { version: latest.version.clone(), path: program.display().to_string(), size: file.size, checked, from: latest.url.clone(), kept_at: now_ms() };
-        crate::auth::write_private(&self.note(), &serde_json::to_string_pretty(&kept)?)?;
+        crate::files::write_private(&self.note(), serde_json::to_string_pretty(&kept)?)?;
         // The versions kept before go: one copy is kept.
         if let Ok(entries) = std::fs::read_dir(self.dir.join("versions")) {
             for e in entries.flatten().filter(|e| e.file_name() != latest.version.as_str()) {

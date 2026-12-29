@@ -468,7 +468,7 @@ mod imp {
             if before_sign_in && !lingering() {
                 run_tool("loginctl", &["enable-linger"])?;
             }
-            std::fs::write(&unit, systemd_unit(s, before_sign_in))?;
+            crate::files::write(&unit, systemd_unit(s, before_sign_in))?;
             // What `systemctl --user enable` makes for `WantedBy=default.target`.
             if wants.symlink_metadata().is_err() {
                 std::os::unix::fs::symlink(format!("../{UNIT}"), &wants)?;
@@ -478,7 +478,7 @@ mod imp {
         } else {
             let file = autostart_path()?;
             std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
-            std::fs::write(&file, desktop_entry(s))?;
+            crate::files::write(&file, desktop_entry(s))?;
         }
         Ok(())
     }
@@ -558,7 +558,7 @@ mod imp {
             std::fs::create_dir_all(dir)?;
         }
         // Loaded by launchd at the next sign-in; not started now: a server runs.
-        std::fs::write(path, launch_agent(s, &logs))?;
+        crate::files::write(&path, launch_agent(s, &logs))?;
         Ok(())
     }
 

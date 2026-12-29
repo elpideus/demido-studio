@@ -100,6 +100,142 @@ fn a_package_is_installed_only_when_it_is_signed_by_the_key_it_names_and_the_per
     assert!(p.all().is_empty() && p.tool("word_count").is_none());
 }
 
+/// What is in a tool's folder, by name.
+fn beside(home: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(home.join("tools/word_count")).into_iter().flatten().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_version_that_leads_out_of_the_tools_folder_is_refused_and_nothing_is_removed() {
+    let home = crate::testing::TempDir::new("demido-packages");
+    let precious = home.join("precious");
+    std::fs::create_dir_all(precious.join("deep")).unwrap();
+    std::fs::write(precious.join("deep/novel.md"), "chapter one").unwrap();
+    let p = packages(&home);
+    let publisher = Publisher::new();
+    let absolute = precious.display().to_string();
+    let bad = [
+        "../../precious",
+        "../../precious/deep",
+        absolute.as_str(),
+        ".",
+        "..",
+        "",
+        "1/../../../precious",
+        "1\\..\\..\\precious",
+        "C:\\precious",
+        "1:x",
+        "1.0.",
+        "1.0\n",
+        "installed.json",
+        "latest",
+        &"1".repeat(41),
+    ];
+    // As the first install, and as an update of a tool that is there.
+    for updating in [false, true] {
+        if updating {
+            let (archive, sig) = publisher.package("0.1.0", reading(), None);
+            p.install(&archive, &sig, true).unwrap();
+        }
+        for version in bad {
+            let (archive, sig) = publisher.package(version, reading(), None);
+            assert!(matches!(p.check(&archive, &sig), Err(Error::Invalid(_))), "{version:?}");
+            assert!(matches!(p.install(&archive, &sig, true), Err(Error::Invalid(_))), "{version:?}");
+            assert_eq!(std::fs::read_to_string(precious.join("deep/novel.md")).unwrap(), "chapter one", "{version:?}");
+        }
+        assert_eq!(beside(&home), if updating { vec!["0.1.0", "installed.json"] } else { vec![] });
+    }
+    // A note that names a place elsewhere (kept from before this was checked) leads nowhere either.
+    let note = home.join("tools/word_count/installed.json");
+    let mut said: serde_json::Value = serde_json::from_slice(&std::fs::read(&note).unwrap()).unwrap();
+    said["version"] = json!("../../precious");
+    std::fs::write(&note, said.to_string()).unwrap();
+    std::fs::write(precious.join("tool.json"), std::fs::read(home.join("tools/word_count/0.1.0/tool.json")).unwrap()).unwrap();
+    assert!(packages(&home).all().is_empty());
+    // The versions people do use.
+    for version in ["1.4.0", "2.0.0-beta.1+linux", "v3", "2026-12-29", "7"] {
+        let (archive, sig) = publisher.package(version, reading(), None);
+        assert_eq!(p.install(&archive, &sig, true).unwrap().manifest.version, version);
+    }
+    assert!(precious.join("deep/novel.md").exists());
+}
+
+#[test]
+fn an_update_that_fails_leaves_the_version_before() {
+    let home = crate::testing::TempDir::new("demido-packages");
+    let p = packages(&home);
+    let publisher = Publisher::new();
+    let (old, old_sig) = publisher.package("0.1.0", reading(), None);
+    let (new, new_sig) = publisher.package("0.2.0", reading(), None);
+    p.install(&old, &old_sig, true).unwrap();
+    let still_there = || {
+        for p in [&p, &packages(&home)] {
+            assert_eq!(p.get("word_count").unwrap().manifest.version, "0.1.0");
+            assert_eq!(p.wasm("word_count").unwrap(), WASM);
+        }
+        assert_eq!(beside(&home), ["0.1.0", "installed.json"], "and nothing of the new one is left");
+    };
+    // It stops at the last step: everything is written, but the note cannot be changed.
+    let note = home.join("tools/word_count/installed.json");
+    let before = std::fs::metadata(&note).unwrap().permissions();
+    let mut shut = before.clone();
+    shut.set_readonly(true);
+    std::fs::set_permissions(&note, shut).unwrap();
+    let why = p.install(&new, &new_sig, true).unwrap_err().to_string();
+    assert!(why.contains("0.1.0 is still installed"), "{why}");
+    still_there();
+    // The same for the same version again, whose files are there already.
+    assert!(p.install(&old, &old_sig, true).is_err());
+    still_there();
+    std::fs::set_permissions(&note, before).unwrap();
+
+    // Demido stopped in the middle of an update: what is half there is not used, and the next one clears it.
+    std::fs::create_dir_all(home.join("tools/word_count/0.2.0")).unwrap();
+    std::fs::write(home.join("tools/word_count/0.2.0/tool.json"), "{\"name\"").unwrap();
+    std::fs::create_dir_all(home.join("tools/word_count/.new-1")).unwrap();
+    let p = packages(&home);
+    assert_eq!(p.get("word_count").unwrap().manifest.version, "0.1.0");
+    assert_eq!(p.install(&new, &new_sig, true).unwrap().manifest.version, "0.2.0");
+    assert_eq!((beside(&home).len(), p.wasm("word_count").unwrap().as_slice()), (2, WASM));
+}
+
+#[test]
+fn the_same_version_installed_again_takes_the_place_of_the_first() {
+    let home = crate::testing::TempDir::new("demido-packages");
+    let p = packages(&home);
+    let publisher = Publisher::new();
+    let (first, first_sig) = publisher.package("0.1.0", reading(), None);
+    let (again, again_sig) = publisher.package("0.1.0", Asks { folder: "write".into(), network: vec![] }, None);
+    p.install(&first, &first_sig, true).unwrap();
+    for (archive, sig, asks) in [(&again, &again_sig, "write"), (&first, &first_sig, "read"), (&again, &again_sig, "write")] {
+        p.install(archive, sig, true).unwrap();
+        for p in [&p, &packages(&home)] {
+            assert_eq!(p.get("word_count").unwrap().manifest.asks.folder, asks);
+            assert_eq!(p.wasm("word_count").unwrap(), WASM);
+            assert!(p.looked_at(archive).unwrap().1.is_some_and(|(_, guidance)| guidance == "Count a file."));
+        }
+        assert_eq!(beside(&home).len(), 2, "one version is kept");
+    }
+}
+
+#[test]
+fn a_list_of_servers_or_skills_that_cannot_be_read_is_not_written_over() {
+    let home = crate::testing::TempDir::new("demido-packages");
+    let skill = "---\nname: tidy-notes\ndescription: Tidy a notes file.\n---\nSort the lines.";
+    packages(&home).add_skill(skill).unwrap();
+    for file in ["skills.json", "mcp-servers.json"] {
+        std::fs::write(home.join(file), "[{\"name\": \"mine\", \"te").unwrap();
+    }
+    let p = packages(&home);
+    assert!(p.skills().is_err() && p.servers().is_err(), "said, not shown as none");
+    assert!(p.add_skill(skill).is_err() && p.remove_skill("mine").is_err() && p.remove_server("mine").is_err());
+    for file in ["skills.json", "mcp-servers.json"] {
+        assert_eq!(std::fs::read_to_string(home.join(file)).unwrap(), "[{\"name\": \"mine\", \"te");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_runs_shut_in_and_reaches_only_what_its_manifest_asks_for() {
     let home = crate::testing::TempDir::new("demido-packages-run");
@@ -234,9 +370,9 @@ async fn an_mcp_server_is_listed_once_and_runs_shut_in_and_a_skill_is_only_text(
     }
     let _ = std::fs::remove_file(&private);
     // Kept on disk: another start sees them.
-    assert_eq!(packages(&home).servers(), p.servers());
-    assert_eq!(p.servers().len(), 3);
+    assert_eq!(packages(&home).servers().unwrap(), p.servers().unwrap());
+    assert_eq!(p.servers().unwrap().len(), 3);
 
     p.remove_server("shout").unwrap();
-    assert!(p.tool("mcp_shout_shout").is_none() && p.servers().len() == 2);
+    assert!(p.tool("mcp_shout_shout").is_none() && p.servers().unwrap().len() == 2);
 }

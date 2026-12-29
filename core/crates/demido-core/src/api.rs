@@ -3607,8 +3607,8 @@ async fn tools_listed_install(State(app): State<App>, Json(body): Json<ListedAsk
 
 /// The MCP servers the person added, each with the tools it listed when it was added (DECISIONS C14).
 #[utoipa::path(get, path = "/api/v1/tools/mcp", tag = "tools", responses((status = 200, body = Vec<crate::packages::external::Server>)))]
-async fn mcp_servers(State(app): State<App>) -> Json<Vec<crate::packages::external::Server>> {
-    Json(app.packages.servers())
+async fn mcp_servers(State(app): State<App>) -> Result<Json<Vec<crate::packages::external::Server>>> {
+    Ok(Json(app.packages.servers()?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -3634,8 +3634,8 @@ async fn mcp_server_remove(State(app): State<App>, Path(name): Path<String>) -> 
 
 /// The skills brought in: guidance only, nothing of theirs run (DECISIONS C16).
 #[utoipa::path(get, path = "/api/v1/tools/skills", tag = "tools", responses((status = 200, body = Vec<crate::packages::external::Skill>)))]
-async fn skills_list(State(app): State<App>) -> Json<Vec<crate::packages::external::Skill>> {
-    Json(app.packages.skills())
+async fn skills_list(State(app): State<App>) -> Result<Json<Vec<crate::packages::external::Skill>>> {
+    Ok(Json(app.packages.skills()?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -5614,7 +5614,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         });
     }
     let remote_url = remote_at.map(|r| crate::listening::remote_url(r, &plan.names));
-    std::fs::write(opts.paths.running(), json!({ "address": local.to_string(), "remote": remote_url, "pid": std::process::id(), "started_at": now_ms(), "version": VERSION }).to_string())?;
+    crate::files::write(&opts.paths.running(), json!({ "address": local.to_string(), "remote": remote_url, "pid": std::process::id(), "started_at": now_ms(), "version": VERSION }).to_string())?;
     core.events.append("server.started", None, json!({ "address": local.to_string(), "version": VERSION }))?;
     // Starting with the computer (DECISIONS F20): the entry is written again for this program when the setting is on,
     // and one this Demido folder made is taken out when it is off.
@@ -5744,7 +5744,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         let vaults = core.vaults.clone();
         tokio::task::spawn_blocking(move || {
             for place in vaults.places().list().unwrap_or_default().into_iter().filter(|p| p.keep_in_step.is_some()) {
-                if let Err(e) = vaults.step(&place, None) {
+                if let Err(e) = vaults.step(&place, None, None) {
                     tracing::warn!("The vault \"{}\" could not be kept in step: {e}", place.name);
                 }
             }
@@ -6460,6 +6460,78 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(doc["paths"]["/api/v1/settings/{id}"]["put"].is_object(), "the settings path is missing from the description");
         assert_eq!(doc["info"]["version"], VERSION);
+    }
+
+    /// A vault kept in step whose other folder lost many files waits for the person (DECISIONS I10): the window is told
+    /// why, and their yes is for what they were shown.
+    #[tokio::test]
+    async fn a_vault_that_waits_says_why_and_goes_on_with_the_persons_yes() {
+        let outer = crate::testing::TempDir::new("demido-api-held");
+        let (home, vault) = (outer.join("demido"), outer.join("Obsidian"));
+        std::fs::create_dir_all(home.join("models")).unwrap();
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        for i in 0..12 {
+            std::fs::write(vault.join(format!("{i}.md")), format!("note {i}")).unwrap();
+        }
+        let (r, _, _, _) = app_with_sessions(&home);
+        let key = |b: axum::http::request::Builder| b.header("authorization", format!("Bearer {KEY}"));
+        let with = |method: &str, path: &str, body: Value| key(request(method, path)).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+        let get = |path: &str| key(request("GET", path)).body(Body::empty()).unwrap();
+        let (status, made) = send(&r, with("POST", "/api/v1/places/import", json!({ "from": vault.display().to_string(), "keep_in_step": true }))).await;
+        assert_eq!((status, made["files"].as_u64(), made["left"].as_array().map(Vec::len)), (StatusCode::OK, Some(12), Some(0)), "{made}");
+        let id = made["place"]["id"].as_str().unwrap().to_string();
+        let mine = PathBuf::from(made["place"]["path"].as_str().unwrap());
+        for i in 0..11 {
+            std::fs::remove_file(vault.join(format!("{i}.md"))).unwrap();
+        }
+        let step = format!("/api/v1/places/{id}/step");
+        let (status, said) = send(&r, with("POST", &step, json!({}))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{said}");
+        assert!(mine.join("0.md").exists());
+        let (_, listed) = send(&r, get("/api/v1/places")).await;
+        let place = listed["places"].as_array().unwrap().iter().find(|p| p["id"] == id.as_str()).unwrap();
+        let held = &place["in_step"]["held"];
+        assert_eq!((held["why"].as_str(), held["side"].as_str(), held["deletes_here"].as_u64()), (Some("many"), Some("there"), Some(11)), "{place}");
+        assert_eq!(said["error"]["message"], held["message"]);
+        assert_eq!(send(&r, with("POST", &format!("{step}?go_on=not-it"), json!({}))).await.0, StatusCode::CONFLICT);
+        let (status, done) = send(&r, with("POST", &format!("{step}?go_on={}", held["go_on"].as_str().unwrap()), json!({}))).await;
+        assert_eq!((status, done["deleted_here"].as_array().map(Vec::len)), (StatusCode::OK, Some(11)), "{done}");
+        assert!(!mine.join("0.md").exists() && mine.join("11.md").exists());
+        let (_, listed) = send(&r, get("/api/v1/places")).await;
+        let place = listed["places"].as_array().unwrap().iter().find(|p| p["id"] == id.as_str()).unwrap();
+        assert!(place["in_step"]["held"].is_null() && place["in_step"]["at"].as_i64() > Some(0), "{place}");
+    }
+
+    /// A folder moved from a place to another goes whole: hidden files and links too.
+    #[tokio::test]
+    async fn a_folder_moved_to_another_place_takes_all_it_holds() {
+        let outer = crate::testing::TempDir::new("demido-api-across");
+        let home = outer.join("demido");
+        std::fs::create_dir_all(home.join("models")).unwrap();
+        for (path, text) in [("one/project/a.txt", "a"), ("one/project/.git/HEAD", "ref"), ("one/project/node_modules/x.js", "x"), ("one/project/.env", "secret"), ("two/there.txt", "t")] {
+            std::fs::create_dir_all(outer.join(path).parent().unwrap()).unwrap();
+            std::fs::write(outer.join(path), text).unwrap();
+        }
+        std::fs::create_dir_all(outer.join("one/project/empty")).unwrap();
+        let (r, _, _, _) = app_with_sessions(&home);
+        let post =
+            |path: &str, body: Value| request("POST", path).header("authorization", format!("Bearer {KEY}")).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+        let mut ids = Vec::new();
+        for name in ["one", "two"] {
+            let (_, place) = send(&r, post("/api/v1/places", json!({ "path": outer.join(name).display().to_string() }))).await;
+            ids.push(place["id"].as_str().unwrap().to_string());
+        }
+        let go = |to: &str, copy: bool| post(&format!("/api/v1/places/{}/files/move", ids[0]), json!({ "from": "project", "to_place": ids[1], "to": to, "copy": copy }));
+        for (to, copy) in [("in/copied", true), ("moved", false)] {
+            let (status, said) = send(&r, go(to, copy)).await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            let at = outer.join("two").join(to);
+            for path in ["a.txt", ".git/HEAD", "node_modules/x.js", ".env", "empty"] {
+                assert!(at.join(path).exists(), "{to}/{path}");
+            }
+            assert_eq!(outer.join("one/project/.git/HEAD").exists(), copy);
+        }
+        assert_eq!(send(&r, go("moved", false)).await.0, StatusCode::NOT_FOUND);
     }
 
     /// Files reaches only the places added and the vaults (DECISIONS I8, I9): a vault opened where it is, its notes

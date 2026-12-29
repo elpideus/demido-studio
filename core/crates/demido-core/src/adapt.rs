@@ -354,14 +354,12 @@ impl Adapt {
     }
 
     fn state(&self) -> State {
-        std::fs::read(self.file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(State { on: true, ..State::default() })
+        crate::files::read_json_or_aside(&self.file()).unwrap_or(State { on: true, ..State::default() })
     }
 
     fn keep(&self, state: &State) -> Result<()> {
         std::fs::create_dir_all(&self.dir)?;
-        let tmp = self.dir.join("changes.json.new");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(state)?)?;
-        std::fs::rename(&tmp, self.file())?;
+        crate::files::write(&self.file(), serde_json::to_vec_pretty(state)?)?;
         Ok(())
     }
 
@@ -905,10 +903,10 @@ impl Adapt {
 
 fn use_at(home: &Path, on: bool) -> Result<()> {
     let file = home.join("window").join("changes.json");
-    let mut state: State = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(State { on: true, ..State::default() });
+    let mut state: State = crate::files::read_json_or_aside(&file).unwrap_or(State { on: true, ..State::default() });
     state.on = on;
     std::fs::create_dir_all(home.join("window"))?;
-    std::fs::write(&file, serde_json::to_vec_pretty(&state)?)?;
+    crate::files::write(&file, serde_json::to_vec_pretty(&state)?)?;
     Ok(())
 }
 

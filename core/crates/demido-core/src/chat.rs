@@ -493,7 +493,7 @@ impl Chat {
 
     pub(crate) fn keep_description(&self, session_id: &str, id: &str, described: &crate::sessions::Described) {
         if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()) {
-            let _ = std::fs::write(self.pictures.join(session_id).join(format!("{id}.described.json")), serde_json::to_vec(described).unwrap_or_default());
+            let _ = crate::files::write(&self.pictures.join(session_id).join(format!("{id}.described.json")), serde_json::to_vec(described).unwrap_or_default());
         }
     }
 

@@ -91,6 +91,7 @@ pub fn read(bytes: &[u8], signature: &str, key: &str) -> Result<(String, Vec<Lis
     let mut tools = Vec::new();
     for t in file.tools {
         let fine = super::name_is_fine(&t.name)
+            && super::version_is_fine(&t.version)
             && minisign_verify::PublicKey::from_base64(t.publisher_key.trim()).is_ok()
             && [&t.package, &t.signature].iter().all(|u| u.starts_with("https://") || u.starts_with("http://"))
             && matches!(t.asks.folder.as_str(), "none" | "read" | "write");
@@ -106,7 +107,11 @@ pub fn read(bytes: &[u8], signature: &str, key: &str) -> Result<(String, Vec<Lis
 impl Lists {
     pub fn new(home: &Path) -> Self {
         let file = home.join("tool-lists.json");
-        let all = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let all = crate::files::read_json(&file).unwrap_or_else(|why| {
+            tracing::error!("{why}");
+            None
+        });
+        let all = all.unwrap_or_default();
         Self { file, all: RwLock::new(all) }
     }
 
@@ -115,9 +120,9 @@ impl Lists {
     }
 
     fn keep(&self, all: Vec<List>) -> Result<()> {
-        let tmp = self.file.with_extension("json.new");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&all)?)?;
-        std::fs::rename(&tmp, &self.file)?;
+        // Lists that are there and cannot be read are not written over: the person is told, and they stay.
+        crate::files::read_json::<Vec<List>>(&self.file)?;
+        crate::files::write(&self.file, serde_json::to_vec_pretty(&all)?)?;
         *self.all.write().unwrap_or_else(|e| e.into_inner()) = all;
         Ok(())
     }

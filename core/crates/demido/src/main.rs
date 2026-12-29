@@ -955,7 +955,7 @@ async fn run(cli: Cli) -> Result<()> {
         if matches!(cli.command, Command::Serve { .. } | Command::StartWithComputer { .. } | Command::Remote { .. } | Command::Open { .. } | Command::Server { .. }) {
             bail!("--at is for a command that asks a server; this one works on this computer itself.");
         }
-        let remotes = demido_core::remote::all(paths.home());
+        let remotes = demido_core::remote::all(paths.home())?;
         let remote = remotes.get(name).with_context(|| format!("No Demido is paired as \"{name}\": `demido remote list` shows them."))?;
         let server = Server::elsewhere(remote)?;
         server.get("/api/v1/health").with_context(|| format!("{name} ({}) does not answer", remote.address))?;
@@ -1283,7 +1283,7 @@ Who gives a task to which model is in Settings, under Agents. `demido agents try
 /// `demido remote` (DECISIONS F26).
 fn remote(paths: &Paths, what: RemoteCommand) -> Result<()> {
     use demido_core::remote::{self as elsewhere, Refused};
-    let mut remotes = elsewhere::all(paths.home());
+    let mut remotes = elsewhere::all(paths.home())?;
     match what {
         RemoteCommand::Add { name, address, code, trust } => {
             let url = elsewhere::address_of(&address)?;
@@ -1993,7 +1993,7 @@ async fn tools_command(paths: &Paths, command: ToolsCommand) -> Result<()> {
             McpCommand::List => {
                 let all = match (&server, &core) {
                     (Some(s), _) => s.get("/api/v1/tools/mcp")?,
-                    (None, Some(c)) => serde_json::to_value(c.packages.servers())?,
+                    (None, Some(c)) => serde_json::to_value(c.packages.servers()?)?,
                     _ => unreachable!(),
                 };
                 let all = all.as_array().cloned().unwrap_or_default();
@@ -2045,7 +2045,7 @@ async fn tools_command(paths: &Paths, command: ToolsCommand) -> Result<()> {
             SkillsCommand::List => {
                 let all = match (&server, &core) {
                     (Some(s), _) => s.get("/api/v1/tools/skills")?,
-                    (None, Some(c)) => serde_json::to_value(c.packages.skills())?,
+                    (None, Some(c)) => serde_json::to_value(c.packages.skills()?)?,
                     _ => unreachable!(),
                 };
                 let all = all.as_array().cloned().unwrap_or_default();

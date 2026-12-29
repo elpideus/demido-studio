@@ -223,7 +223,7 @@ impl Router {
         std::fs::create_dir_all(work)?;
         let (port, key) = (free_port()?, new_key());
         let key_file = work.join("router.key");
-        crate::auth::write_private(&key_file, &format!("{key}\n"))?;
+        crate::files::write_private(&key_file, format!("{key}\n"))?;
         let log = work.join("router.log");
         let text = |p: &Path| p.to_string_lossy().into_owned();
         #[rustfmt::skip]
@@ -243,7 +243,7 @@ impl Router {
         let mut running = launcher.launch(&Launch { root: root.to_path_buf(), server, lib_dirs: runtime.lib_dirs.clone(), args, port })?;
         let note = work.join(NOTE);
         if let Some(pid) = running.pid() {
-            std::fs::write(&note, json!({ "pid": pid, "port": port, "started_at": now_ms() }).to_string()).ok();
+            crate::files::write(&note, json!({ "pid": pid, "port": port, "started_at": now_ms() }).to_string()).ok();
         }
         // Never through a proxy: this is a program on this computer.
         let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(30)).build().map_err(|e| Error::Other(e.to_string()))?;

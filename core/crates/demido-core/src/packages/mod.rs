@@ -15,6 +15,11 @@
 //!   of pages (only the public internet, N), `read-file` and `write-file` inside the session's folder (T1).
 //!   It is stopped after 30 s and 256 MB.
 //! - **Its guidance is the person's to change** (X2): an edit is kept beside it and survives updates.
+//!
+//! On disk a tool is `tools/<name>/<version>/` with the package's three files, and `installed.json` beside it, which
+//! says which version is the installed one (C6). A version is put beside the one before, whole, and `installed.json` is
+//! what changes over to it, in one step: whatever stops an update, the version before is still there and still the
+//! one used.
 
 pub mod audit;
 pub mod external;
@@ -30,6 +35,7 @@ use serde_json::json;
 use utoipa::ToSchema;
 
 use crate::events::EventLog;
+use crate::files;
 use crate::tools::{Arg, Kind, Reach, Tool};
 use crate::{Error, Result, now_ms};
 
@@ -161,9 +167,14 @@ pub struct Installed {
     pub does: String,
 }
 
+/// What `installed.json` says: which version is installed, whose it is, and since when.
 #[derive(Serialize, Deserialize)]
 struct Note {
     version: String,
+    /// The folder its files are in, when it is not the version's own name: the same version installed again, with
+    /// other files, goes beside the one it replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
     key_id: String,
     publisher_key: String,
     installed_at: i64,
@@ -176,8 +187,21 @@ pub(crate) struct Opened {
     pub wasm: Vec<u8>,
 }
 
+const NOTE: &str = "installed.json";
+/// What the folder of a tool that is being removed is called from.
+const GONE: &str = ".gone-";
+
 fn name_is_fine(name: &str) -> bool {
-    (2..=40).contains(&name.len()) && name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    (2..=40).contains(&name.len()) && name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && files::is_plain_name(name)
+}
+
+/// A version is a folder's name too: `1.4.0`, `2.0.0-beta.1`, `v3`. It starts with a digit, so it is never the name of
+/// something else that is kept beside it.
+fn version_is_fine(version: &str) -> bool {
+    version.len() <= 40
+        && version.strip_prefix('v').unwrap_or(version).starts_with(|c: char| c.is_ascii_digit())
+        && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+        && files::is_plain_name(version)
 }
 
 /// Reads a package's three files out of its archive, with limits on what comes out.
@@ -208,6 +232,9 @@ pub(crate) fn open(archive: &[u8]) -> Result<Opened> {
     let manifest = manifest.ok_or_else(|| Error::Invalid("The package has no tool.json.".into()))?;
     if !name_is_fine(&manifest.name) {
         return Err(Error::Invalid(format!("\"{}\" cannot be a tool's name: 2 to 40 small letters, digits and _, starting with a letter.", manifest.name)));
+    }
+    if !version_is_fine(&manifest.version) {
+        return Err(Error::Invalid(format!("\"{}\" cannot be a tool's version: at most 40 letters, digits, dots, - and +, starting with a digit, such as 1.4.0.", manifest.version.escape_debug())));
     }
     if crate::tools::named(&manifest.name).is_some() || manifest.name == crate::tools::NONE {
         return Err(Error::Invalid(format!("\"{}\" is the name of one of Demido's own tools.", manifest.name)));
@@ -267,6 +294,8 @@ pub struct Packages {
     home: PathBuf,
     events: Arc<EventLog>,
     pub(crate) runtime: run::Runtime,
+    /// Held while the files of an installed tool are changed or read: one at a time.
+    changing: std::sync::Mutex<()>,
     /// What is installed, with the tool the chat offers for each.
     installed: RwLock<Vec<(Installed, &'static Tool)>>,
     /// MCP servers and skills (C14 to C17), each tool with what it came from.
@@ -305,6 +334,7 @@ impl Packages {
             home: home.to_path_buf(),
             events,
             runtime: run::Runtime::new(),
+            changing: std::sync::Mutex::default(),
             installed: RwLock::default(),
             external: RwLock::default(),
             lists: list::Lists::new(home),
@@ -312,6 +342,10 @@ impl Packages {
             audited: std::sync::Mutex::default(),
             held: std::sync::Mutex::default(),
         };
+        // What a removal that was stopped half way left.
+        for left in std::fs::read_dir(&p.dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(GONE)) {
+            let _ = std::fs::remove_dir_all(left.path());
+        }
         p.reload();
         p.reload_external();
         p
@@ -320,30 +354,58 @@ impl Packages {
     fn reload(&self) {
         let mut all = Vec::new();
         for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
-            if let Some(found) = self.read_installed(&entry.path()) {
-                let tool = as_tool(&found.manifest, &found.does);
-                all.push((found, tool));
+            let name = entry.file_name();
+            if !entry.path().is_dir() || !name.to_str().is_some_and(name_is_fine) {
+                continue;
+            }
+            match self.read_installed(&entry.path()) {
+                // A folder holds the tool it is named after, and no other.
+                Ok(Some(found)) if name == found.manifest.name.as_str() => {
+                    let tool = as_tool(&found.manifest, &found.does);
+                    all.push((found, tool));
+                }
+                Ok(Some(found)) => tracing::warn!("{} holds a tool named {}, so it is not used.", entry.path().display(), found.manifest.name),
+                Ok(None) => {}
+                Err(why) => tracing::warn!("The tool in {} cannot be used: {why}", entry.path().display()),
             }
         }
         all.sort_by(|a, b| a.0.manifest.name.cmp(&b.0.manifest.name));
         *self.installed.write().unwrap_or_else(|e| e.into_inner()) = all;
     }
 
-    fn read_installed(&self, dir: &Path) -> Option<Installed> {
-        let note: Note = serde_json::from_slice(&std::fs::read(dir.join("installed.json")).ok()?).ok()?;
-        let at = dir.join(&note.version);
-        let manifest: Manifest = serde_json::from_slice(&std::fs::read(at.join("tool.json")).ok()?).ok()?;
+    /// The installed version's note, and the folder its files are in. `None`: nothing is installed there.
+    fn place_in(dir: &Path) -> Result<Option<(Note, PathBuf)>> {
+        let Some(note) = files::read_json::<Note>(&dir.join(NOTE))? else { return Ok(None) };
+        let at = files::inside(dir, note.folder.as_deref().unwrap_or(&note.version))?;
+        Ok(Some((note, at)))
+    }
+
+    /// The folder an installed tool's own files are in.
+    fn place_of(&self, name: &str) -> Result<PathBuf> {
+        Self::place_in(&files::inside(&self.dir, name)?)?.map(|(_, at)| at).ok_or_else(|| Error::NotFound(format!("There is no tool \"{name}\" installed.")))
+    }
+
+    fn read_installed(&self, dir: &Path) -> Result<Option<Installed>> {
+        let Some((note, at)) = Self::place_in(dir)? else { return Ok(None) };
+        let manifest: Manifest = files::read_json(&at.join("tool.json"))?.ok_or_else(|| Error::NotFound("its files are gone. Install it again.".into()))?;
         let own = std::fs::read_to_string(at.join("guidance.md")).unwrap_or_default();
-        let edited_guidance = std::fs::read_to_string(dir.join("guidance.edited.md")).ok();
-        let edited_does = std::fs::read_to_string(dir.join("does.edited.txt")).ok().map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
-        Some(Installed {
+        // The person's own words, in place of the package's.
+        let edited = |file: &str| {
+            files::read_text(&dir.join(file)).unwrap_or_else(|why| {
+                tracing::warn!("{why}");
+                None
+            })
+        };
+        let edited_guidance = edited("guidance.edited.md");
+        let edited_does = edited("does.edited.txt").map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+        Ok(Some(Installed {
             edited: edited_guidance.is_some() || edited_does.is_some(),
             guidance: edited_guidance.unwrap_or(own),
             does: edited_does.unwrap_or_else(|| manifest.does.clone()),
             key_id: note.key_id,
             installed_at: note.installed_at,
             manifest,
-        })
+        }))
     }
 
     fn servers_file(&self) -> PathBuf {
@@ -355,25 +417,27 @@ impl Packages {
 
     fn reload_external(&self) {
         let mut all = Vec::new();
-        for server in self.servers() {
+        // Said once, here; whoever asks for the list, or changes it, is told too.
+        let told = |why: Error| tracing::error!("{why}");
+        for server in self.servers().map_err(told).unwrap_or_default() {
             for t in &server.tools {
                 all.push((External::Server { server: server.clone(), tool: t.name.clone() }, external::server_tool(&server.name, t)));
             }
         }
-        for skill in self.skills() {
+        for skill in self.skills().map_err(told).unwrap_or_default() {
             all.push((External::Skill(skill.clone()), external::skill_tool(&skill)));
         }
         *self.external.write().unwrap_or_else(|e| e.into_inner()) = all;
     }
 
     /// The MCP servers added.
-    pub fn servers(&self) -> Vec<external::Server> {
-        std::fs::read(self.servers_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    pub fn servers(&self) -> Result<Vec<external::Server>> {
+        Ok(files::read_json(&self.servers_file())?.unwrap_or_default())
     }
 
     /// The skills brought in.
-    pub fn skills(&self) -> Vec<external::Skill> {
-        std::fs::read(self.skills_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    pub fn skills(&self) -> Result<Vec<external::Skill>> {
+        Ok(files::read_json(&self.skills_file())?.unwrap_or_default())
     }
 
     /// Adds an MCP server: started once shut in, asked for its tools, and that list kept (C14).
@@ -412,9 +476,10 @@ impl Packages {
             return Err(Error::Invalid("The server listed no tools.".into()));
         }
         let server = external::Server { name: plain.clone(), command: command.trim().into(), tools, era, added_at: now_ms() };
-        let mut all: Vec<external::Server> = self.servers().into_iter().filter(|s| s.name != plain).collect();
+        let _one = self.one_at_a_time();
+        let mut all: Vec<external::Server> = self.servers()?.into_iter().filter(|s| s.name != plain).collect();
         all.push(server.clone());
-        std::fs::write(self.servers_file(), serde_json::to_vec_pretty(&all)?)?;
+        files::write(&self.servers_file(), serde_json::to_vec_pretty(&all)?)?;
         self.reload_external();
         let _ = self.events.append("mcp.added", Some(&plain), json!({ "tools": server.tools.len() }));
         Ok(server)
@@ -423,7 +488,7 @@ impl Packages {
     /// Calls one of a server's tools by hand, shut in as a model's call is, in the server's own folder: for trying
     /// a server out. What it gives back, as text.
     pub async fn try_server(&self, name: &str, tool: &str, args: serde_json::Value, sandbox: &crate::sandbox::Sandbox) -> Result<String> {
-        let server = self.servers().into_iter().find(|s| s.name == name).ok_or_else(|| Error::NotFound(format!("There is no MCP server called \"{name}\". `demido tools mcp` lists them.")))?;
+        let server = self.servers()?.into_iter().find(|s| s.name == name).ok_or_else(|| Error::NotFound(format!("There is no MCP server called \"{name}\". `demido tools mcp` lists them.")))?;
         if !server.tools.iter().any(|t| t.name == tool) {
             return Err(Error::NotFound(format!("{name} has no tool \"{tool}\".")));
         }
@@ -437,8 +502,9 @@ impl Packages {
     }
 
     pub fn remove_server(&self, name: &str) -> Result<()> {
-        let all: Vec<external::Server> = self.servers().into_iter().filter(|s| s.name != name).collect();
-        std::fs::write(self.servers_file(), serde_json::to_vec_pretty(&all)?)?;
+        let _one = self.one_at_a_time();
+        let all: Vec<external::Server> = self.servers()?.into_iter().filter(|s| s.name != name).collect();
+        files::write(&self.servers_file(), serde_json::to_vec_pretty(&all)?)?;
         self.reload_external();
         Ok(())
     }
@@ -446,17 +512,19 @@ impl Packages {
     /// Brings in a skill from its `SKILL.md` text (C16).
     pub fn add_skill(&self, text: &str) -> Result<external::Skill> {
         let skill = external::read_skill(text)?;
-        let mut all: Vec<external::Skill> = self.skills().into_iter().filter(|s| s.name != skill.name).collect();
+        let _one = self.one_at_a_time();
+        let mut all: Vec<external::Skill> = self.skills()?.into_iter().filter(|s| s.name != skill.name).collect();
         all.push(skill.clone());
-        std::fs::write(self.skills_file(), serde_json::to_vec_pretty(&all)?)?;
+        files::write(&self.skills_file(), serde_json::to_vec_pretty(&all)?)?;
         self.reload_external();
         let _ = self.events.append("skill.added", None, json!({ "name": skill.name }));
         Ok(skill)
     }
 
     pub fn remove_skill(&self, name: &str) -> Result<()> {
-        let all: Vec<external::Skill> = self.skills().into_iter().filter(|s| s.name != name).collect();
-        std::fs::write(self.skills_file(), serde_json::to_vec_pretty(&all)?)?;
+        let _one = self.one_at_a_time();
+        let all: Vec<external::Skill> = self.skills()?.into_iter().filter(|s| s.name != name).collect();
+        files::write(&self.skills_file(), serde_json::to_vec_pretty(&all)?)?;
         self.reload_external();
         Ok(())
     }
@@ -510,6 +578,8 @@ impl Packages {
 
     /// Installs a package, once it is checked, and once the person said yes to its publisher and to what it asks
     /// for (`agreed`). Its component is compiled first: one that is not a tool of this interface is refused.
+    ///
+    /// The version before stays the installed one until the new one is all there, and goes only after that.
     pub fn install(&self, archive: &[u8], signature: &str, agreed: bool) -> Result<Installed> {
         let checked = self.check(archive, signature)?;
         if !agreed {
@@ -518,30 +588,78 @@ impl Packages {
         let opened = open(archive)?;
         self.runtime.compile(&opened.wasm).map_err(|e| Error::Invalid(format!("tool.wasm is not a tool for Demido: {e}")))?;
         let m = &opened.manifest;
-        let dir = self.dir.join(&m.name);
-        let at = dir.join(&m.version);
-        let _ = std::fs::remove_dir_all(&at);
-        std::fs::create_dir_all(&at)?;
-        std::fs::write(at.join("tool.json"), serde_json::to_vec_pretty(m)?)?;
-        std::fs::write(at.join("guidance.md"), &opened.guidance)?;
-        std::fs::write(at.join("tool.wasm"), &opened.wasm)?;
-        let note = Note { version: m.version.clone(), key_id: checked.key_id.clone(), publisher_key: m.publisher_key.clone(), installed_at: now_ms() };
-        crate::auth::write_private(&dir.join("installed.json"), &serde_json::to_string_pretty(&note)?)?;
-        // The versions before go: one is kept.
+        let one = self.one_at_a_time();
+        let dir = files::inside(&self.dir, &m.name)?;
+        std::fs::create_dir_all(&dir)?;
+        let used = match self.put_beside(&dir, &opened, &checked.key_id) {
+            Ok(used) => used,
+            Err(why) => {
+                // A tool that was not there before leaves nothing: the folder goes only if it is empty.
+                let _ = std::fs::remove_dir(&dir);
+                let kept = checked.replaces.as_ref().map(|v| format!(" Version {v} is still installed.")).unwrap_or_default();
+                return Err(Error::Other(format!("{} could not be installed: {why}.{kept}", m.name)));
+            }
+        };
+        // The versions before go: one is kept. What an install that was stopped half way left goes with them.
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if e.path().is_dir() && e.file_name() != m.version.as_str() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name() != used.as_str() {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
+        drop(one);
         self.reload();
         let _ = self.events.append("tool.installed", Some(&m.name), json!({ "version": m.version, "key_id": checked.key_id, "replaced": checked.replaces, "asks": m.asks }));
         self.get(&m.name).ok_or_else(|| Error::Other("the tool was installed but could not be read back".into()))
     }
 
+    /// Puts a package's files into the tool's folder, beside what is there, and makes them the installed version. The
+    /// name of the folder they are in. When it fails, what was installed still is, and nothing new is left.
+    fn put_beside(&self, dir: &Path, opened: &Opened, key_id: &str) -> std::io::Result<String> {
+        let m = &opened.manifest;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let fresh = dir.join(format!(".new-{id}"));
+        let folder = match dir.join(&m.version).symlink_metadata() {
+            Ok(_) => format!("{}~{}", m.version, &id[..8]),
+            Err(_) => m.version.clone(),
+        };
+        let at = files::inside(dir, &folder).map_err(std::io::Error::other)?;
+        let mut placed = false;
+        let done = (|| {
+            std::fs::create_dir(&fresh)?;
+            files::write(&fresh.join("tool.json"), serde_json::to_vec_pretty(m)?)?;
+            files::write(&fresh.join("guidance.md"), &opened.guidance)?;
+            files::write(&fresh.join("tool.wasm"), &opened.wasm)?;
+            std::fs::rename(&fresh, &at)?;
+            placed = true;
+            files::settle(&at);
+            let note =
+                Note { folder: (folder != m.version).then(|| folder.clone()), version: m.version.clone(), key_id: key_id.to_string(), publisher_key: m.publisher_key.clone(), installed_at: now_ms() };
+            // One that cannot be read is why the tool was not seen as installed: it is kept beside.
+            let _ = files::read_json_or_aside::<Note>(&dir.join(NOTE));
+            files::write_private(&dir.join(NOTE), serde_json::to_vec_pretty(&note)?)
+        })();
+        if done.is_err() {
+            let _ = std::fs::remove_dir_all(if placed { &at } else { &fresh });
+        }
+        done.map(|()| folder)
+    }
+
+    fn one_at_a_time(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Removes a tool, with the person's edits of its guidance.
     pub fn remove(&self, name: &str) -> Result<Installed> {
         let gone = self.get(name).ok_or_else(|| Error::NotFound(format!("There is no tool \"{name}\" installed.")))?;
-        std::fs::remove_dir_all(self.dir.join(name))?;
+        {
+            let _one = self.one_at_a_time();
+            // Out of its place in one step, so that it is never half there, and then away.
+            let out = self.dir.join(format!("{GONE}{}", uuid::Uuid::new_v4().simple()));
+            std::fs::rename(files::inside(&self.dir, name)?, &out)?;
+            if let Err(e) = std::fs::remove_dir_all(&out) {
+                tracing::warn!("{} could not be removed whole; it goes at the next start: {e}", out.display());
+            }
+        }
         self.reload();
         let _ = self.events.append("tool.removed", Some(name), json!({ "version": gone.manifest.version }));
         Ok(gone)
@@ -551,18 +669,25 @@ impl Packages {
     /// package's back. Kept beside the tool, so an update keeps it.
     pub fn edit(&self, name: &str, guidance: Option<&str>, does: Option<&str>) -> Result<Installed> {
         self.get(name).ok_or_else(|| Error::NotFound(format!("There is no tool \"{name}\" installed.")))?;
-        let dir = self.dir.join(name);
-        match guidance {
-            Some(g) => std::fs::write(dir.join("guidance.edited.md"), g)?,
-            None => {
-                let _ = std::fs::remove_file(dir.join("guidance.edited.md"));
+        let dir = files::inside(&self.dir, name)?;
+        let keep = |file: &str, words: Option<String>| -> Result<()> {
+            let at = dir.join(file);
+            match words {
+                Some(words) => {
+                    // An edit that is there and cannot be read is not written over.
+                    files::read_text(&at)?;
+                    files::write(&at, words)?;
+                }
+                None => {
+                    let _ = std::fs::remove_file(&at);
+                }
             }
-        }
-        match does.map(str::trim).filter(|d| !d.is_empty()) {
-            Some(d) => std::fs::write(dir.join("does.edited.txt"), d.chars().take(400).collect::<String>())?,
-            None => {
-                let _ = std::fs::remove_file(dir.join("does.edited.txt"));
-            }
+            Ok(())
+        };
+        {
+            let _one = self.one_at_a_time();
+            keep("guidance.edited.md", guidance.map(str::to_string))?;
+            keep("does.edited.txt", does.map(str::trim).filter(|d| !d.is_empty()).map(|d| d.chars().take(400).collect()))?;
         }
         self.reload();
         let _ = self.events.append("tool.edited", Some(name), json!({ "guidance": guidance.is_some(), "does": does.is_some() }));
@@ -573,7 +698,8 @@ impl Packages {
     pub(crate) fn looked_at(&self, archive: &[u8]) -> Result<(Opened, Option<(Manifest, String)>)> {
         let opened = open(archive)?;
         let before = self.get(&opened.manifest.name).map(|b| {
-            let guidance = std::fs::read_to_string(self.dir.join(&b.manifest.name).join(&b.manifest.version).join("guidance.md")).unwrap_or_else(|_| b.guidance.clone());
+            let own = self.place_of(&b.manifest.name).ok().and_then(|at| std::fs::read_to_string(at.join("guidance.md")).ok());
+            let guidance = own.unwrap_or_else(|| b.guidance.clone());
             (b.manifest, guidance)
         });
         Ok((opened, before))
@@ -671,8 +797,8 @@ impl Packages {
 
     /// The component of an installed tool.
     pub(crate) fn wasm(&self, name: &str) -> Result<Vec<u8>> {
-        let i = self.get(name).ok_or_else(|| Error::NotFound(format!("There is no tool \"{name}\" installed.")))?;
-        Ok(std::fs::read(self.dir.join(name).join(&i.manifest.version).join("tool.wasm"))?)
+        let _one = self.one_at_a_time();
+        Ok(std::fs::read(self.place_of(name)?.join("tool.wasm"))?)
     }
 }
 

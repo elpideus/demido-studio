@@ -104,7 +104,7 @@ pub fn kept(home: &Path) -> Result<Kept, String> {
         kept.key = base64::engine::general_purpose::STANDARD.encode(protect(&password, false)?);
         kept.scope = "person".into();
         let text = serde_json::to_string_pretty(&kept).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| format!("the sandbox's password could not be kept: {e}"))?;
+        crate::files::write(&path, text).map_err(|e| format!("the sandbox's password could not be kept: {e}"))?;
     }
     Ok(kept)
 }
@@ -433,7 +433,9 @@ pub fn kept_out(home: &Path) -> Vec<PathBuf> {
 }
 
 fn keep_list(home: &Path, list: &[PathBuf]) -> Result<(), String> {
-    std::fs::write(kept_out_path(home), serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?).map_err(|e| format!("the list of folders kept from the sandbox could not be written: {e}"))
+    // A list that is there and cannot be read is not an empty one: it is not written over.
+    crate::files::read_json::<Vec<PathBuf>>(&kept_out_path(home)).map_err(|e| e.to_string())?;
+    crate::files::write(&kept_out_path(home), serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?).map_err(|e| format!("the list of folders kept from the sandbox could not be written: {e}"))
 }
 
 /// Keeps the sandbox's user out of one of the person's folders: an entry that refuses it everything, which
@@ -955,7 +957,7 @@ pub fn setup(home: &Path, person: &str) -> Result<(), String> {
         scope: if mine { "person" } else { "machine" }.into(),
     };
     std::fs::create_dir_all(home.join("sandbox")).map_err(|e| format!("Demido's folder could not be written: {e}"))?;
-    std::fs::write(kept_path(home), serde_json::to_string_pretty(&kept).map_err(|e| e.to_string())?).map_err(|e| format!("what setup made could not be kept: {e}"))?;
+    crate::files::write(&kept_path(home), serde_json::to_string_pretty(&kept).map_err(|e| e.to_string())?).map_err(|e| format!("what setup made could not be kept: {e}"))?;
     Ok(())
 }
 

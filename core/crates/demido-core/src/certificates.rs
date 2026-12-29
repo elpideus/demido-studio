@@ -153,7 +153,9 @@ impl Lan {
 
     /// The authority, made the first time it is needed.
     fn authority(&self) -> Result<(rcgen::CertificateParams, rcgen::KeyPair)> {
-        if let (Some(made), Ok(key)) = (self.read_made("authority.json"), std::fs::read_to_string(self.path("authority-key.pem"))) {
+        // Another authority would have to be trusted again on every device, so one is made only when there is none: an
+        // authority that is there and cannot be read is said to be so.
+        if let (Some(made), Some(key)) = (crate::files::read_json::<Made>(&self.path("authority.json"))?, crate::files::read_text(&self.path("authority-key.pem"))?) {
             let key = rcgen::KeyPair::from_pem(&key).map_err(|e| Error::Other(format!("Demido's authority's key cannot be read ({e}).")))?;
             return Ok((Self::authority_params(&made)?, key));
         }
@@ -164,9 +166,9 @@ impl Lan {
         let params = Self::authority_params(&made)?;
         let key = rcgen::KeyPair::generate().map_err(|e| Error::Other(e.to_string()))?;
         let cert = params.self_signed(&key).map_err(|e| Error::Other(format!("Demido's authority could not be made ({e}).")))?;
-        crate::auth::write_private(&self.path("authority-key.pem"), &key.serialize_pem())?;
-        std::fs::write(self.path("authority.pem"), cert.pem())?;
-        std::fs::write(self.path("authority.json"), serde_json::to_string_pretty(&made)?)?;
+        crate::files::write_private(&self.path("authority-key.pem"), key.serialize_pem())?;
+        crate::files::write(&self.path("authority.pem"), cert.pem())?;
+        crate::files::write(&self.path("authority.json"), serde_json::to_string_pretty(&made)?)?;
         Ok((params, key))
     }
 
@@ -249,9 +251,12 @@ impl Lan {
         params.not_after = date!(until);
         let key = rcgen::KeyPair::generate().map_err(|e| Error::Other(e.to_string()))?;
         let cert = params.signed_by(&key, &issuer).map_err(|e| Error::Other(format!("The certificate could not be made ({e}).")))?;
-        crate::auth::write_private(&key_at, &key.serialize_pem())?;
-        std::fs::write(&cert_at, format!("{}{authority_pem}", cert.pem()))?;
-        std::fs::write(self.path("server.json"), serde_json::to_string_pretty(&Made { name: String::new(), names, addresses, made_at: now, until })?)?;
+        // What says that the two files belong together goes first and comes back last: stopped in between, they are made
+        // again instead of used as a pair.
+        let _ = std::fs::remove_file(self.path("server.json"));
+        crate::files::write_private(&key_at, key.serialize_pem())?;
+        crate::files::write(&cert_at, format!("{}{authority_pem}", cert.pem()))?;
+        crate::files::write(&self.path("server.json"), serde_json::to_string_pretty(&Made { name: String::new(), names, addresses, made_at: now, until })?)?;
         Ok((cert_at, key_at))
     }
 }

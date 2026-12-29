@@ -189,7 +189,7 @@ impl Sight {
     /// `home` is Demido's data folder.
     pub fn new(home: &std::path::Path, hub: Arc<Hub>, engine: Arc<Engine>, events: Arc<EventLog>) -> Self {
         let kept_at = home.join("engine").join("sight.json");
-        let kept = std::fs::read(&kept_at).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let kept = crate::files::read_json_or_aside(&kept_at).unwrap_or_default();
         Self { hub, engine, events, kept_at, kept: Mutex::new(kept), lendings: Mutex::default() }
     }
 
@@ -199,7 +199,7 @@ impl Sight {
         if let Some(dir) = self.kept_at.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(&self.kept_at, serde_json::to_vec_pretty(&*all).unwrap_or_default());
+        let _ = crate::files::write(&self.kept_at, serde_json::to_vec_pretty(&*all).unwrap_or_default());
     }
 
     fn kept(&self, model: &str) -> Option<Found> {

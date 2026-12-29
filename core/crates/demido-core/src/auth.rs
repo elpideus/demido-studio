@@ -65,11 +65,19 @@ fn same(a: &str, b: &str) -> bool {
 impl Auth {
     /// Reads the key file, or makes it on first start.
     pub fn open(path: &Path) -> Result<Self> {
-        let key = match std::fs::read_to_string(path) {
-            Ok(k) if k.trim().len() >= 32 => k.trim().to_string(),
-            _ => {
+        let key = match crate::files::read_text(path)? {
+            Some(k) if k.trim().len() >= 32 => k.trim().to_string(),
+            cut_short => {
+                if cut_short.is_some() {
+                    let kept = crate::files::set_aside(path)?;
+                    tracing::warn!(
+                        "The key in {} was cut short. It is kept as {}, and Demido makes a new one: what was signed in with the old one has to sign in again.",
+                        path.display(),
+                        kept.display()
+                    );
+                }
                 let k = random();
-                write_private(path, &k)?;
+                crate::files::write_private(path, &k)?;
                 k
             }
         };
@@ -133,7 +141,7 @@ impl Auth {
     fn keep(&self, sessions: &HashMap<String, i64>) {
         if let Some(kept) = &self.kept {
             let lines: String = sessions.iter().map(|(print, made)| format!("{print} {made}\n")).collect();
-            if let Err(e) = write_private(kept, &lines) {
+            if let Err(e) = crate::files::write_private(kept, &lines) {
                 tracing::warn!("The sign-in could not be kept on disk, so a restart will ask for it again: {e}");
             }
         }
@@ -192,23 +200,6 @@ impl Auth {
             })
             .any(|(_, v)| sessions.get(&fingerprint(v)).is_some_and(|made| now_ms() - *made < SESSION_LIFETIME_MS))
     }
-}
-
-/// Writes a file that only the user can read.
-pub fn write_private(path: &Path, text: &str) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-        f.write_all(text.as_bytes())?;
-    }
-    #[cfg(not(unix))]
-    {
-        // On Windows the user's data folder is already private to the user.
-        std::fs::write(path, text)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

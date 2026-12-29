@@ -259,12 +259,9 @@ impl Runtimes {
 
     fn keep(&self, answer: &catalog::Published) {
         self.state().published = Some(answer.clone());
-        // Written beside its final place and moved there, so a crash never leaves half a file.
         let saved = (|| -> std::io::Result<()> {
             std::fs::create_dir_all(&self.dir)?;
-            let beside = self.dir.join(format!("{KEPT_ANSWER}.new"));
-            std::fs::write(&beside, serde_json::to_vec(answer).unwrap_or_default())?;
-            std::fs::rename(beside, self.dir.join(KEPT_ANSWER))
+            crate::files::write(&self.dir.join(KEPT_ANSWER), serde_json::to_vec(answer).unwrap_or_default())
         })();
         if let Err(e) = saved {
             tracing::warn!("The publisher's answer could not be kept on disk, so it will be asked again after a restart: {e}");
@@ -378,13 +375,13 @@ impl Runtimes {
                     self.tell(Progress { id: id.clone(), name: offer.name.clone(), step: "downloading".into(), file: Some(f.name.clone()), done: before + done, total });
                 }
             };
-            checked &= fetch::download(&self.http, f, &downloads.join(&f.name), stop, heard).await?;
+            checked &= fetch::download(&self.http, f, &crate::files::inside(&downloads, &f.name)?, stop, heard).await?;
             before += f.size;
         }
 
         // 2. Unpack beside the others, under a name that says it is not finished.
         self.tell(Progress { id: id.clone(), name: offer.name.clone(), step: "unpacking".into(), file: None, done: total, total });
-        let partial = self.dir.join(format!("{id}.partial"));
+        let partial = crate::files::inside(&self.dir, &format!("{id}.partial"))?;
         let archives: Vec<PathBuf> = files.iter().map(|f| downloads.join(&f.name)).collect();
         let unpacked = {
             let (partial, stop, archives) = (partial.clone(), stop.clone(), archives.clone());
@@ -441,7 +438,7 @@ impl Runtimes {
             installed_at: now_ms(),
             size,
         };
-        let place = self.dir.join(&id);
+        let place = crate::files::inside(&self.dir, &id)?;
         let written: Result<()> = (|| {
             std::fs::write(partial.join(NOTE), serde_json::to_vec_pretty(&done)?)?;
             if place.exists() {
@@ -482,7 +479,7 @@ impl Runtimes {
         let changed = (&found.version, &found.problem, &found.devices, &found.caution) != (&tried.version, &tried.problem, &tried.devices, &tried.caution);
         (found.version, found.problem, found.devices, found.caution) = (tried.version, tried.problem, tried.devices, tried.caution);
         if changed {
-            std::fs::write(root.join(NOTE), serde_json::to_vec_pretty(&found)?)?;
+            crate::files::write(&root.join(NOTE), serde_json::to_vec_pretty(&found)?)?;
             self.events.append("runtime.checked", Some(&found.id), json!({ "version": found.version, "problem": found.problem, "devices": found.devices, "caution": found.caution }))?;
         }
         Ok(found)

@@ -158,9 +158,9 @@ pub(super) struct Known {
 }
 
 impl Known {
-    /// Reads what was kept. A missing or unreadable file means nothing is known yet.
+    /// Reads what was kept. A missing file means nothing is known yet; one that cannot be read is kept beside.
     pub fn open(path: PathBuf) -> Self {
-        let by_id = std::fs::read(&path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        let by_id = crate::files::read_json_or_aside(&path).unwrap_or_default();
         Self { path, by_id: Mutex::new(by_id) }
     }
 
@@ -296,14 +296,11 @@ impl Known {
             return;
         }
         all.insert(id.to_string(), facts);
-        // Written beside its place and moved there, so a crash never leaves half a file.
         let saved = (|| -> std::io::Result<()> {
             if let Some(dir) = self.path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            let beside = self.path.with_extension("json.new");
-            std::fs::write(&beside, serde_json::to_vec_pretty(&*all).unwrap_or_default())?;
-            std::fs::rename(beside, &self.path)
+            crate::files::write(&self.path, serde_json::to_vec_pretty(&*all).unwrap_or_default())
         })();
         if let Err(e) = saved {
             tracing::warn!("What was learned about {id} could not be kept on disk: {e}");

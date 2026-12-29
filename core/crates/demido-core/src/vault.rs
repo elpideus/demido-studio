@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::files::{read_json, write_private};
 use crate::{Error, Result, now_ms};
 
 /// The keys there can be: a name, and what it is for.
@@ -223,30 +224,6 @@ fn platform_keyring() -> Keyring {
     }
 }
 
-/// Writes a file only this user can read, whole or not at all: to a new file first, then in its place.
-fn write_private(path: &Path, text: &str) -> Result<()> {
-    let new = path.with_extension(format!("new-{}", uuid::Uuid::new_v4()));
-    let written = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut open = std::fs::OpenOptions::new();
-        open.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            open.mode(0o600);
-        }
-        // On Windows the user's data folder is private to the user already.
-        let mut f = open.open(&new)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        std::fs::rename(&new, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&new);
-    }
-    Ok(written?)
-}
-
 /// What a key is for. A key is named `<provider>.<account>`: which provider, and which of the person's
 /// accounts there (DECISIONS U32).
 fn label_of(name: &str) -> Option<&'static str> {
@@ -308,12 +285,14 @@ impl Vault {
         format!("{name} ({})", self.tag)
     }
 
-    fn index(&self) -> Index {
-        std::fs::read_to_string(&self.index).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    /// Which keys are kept, and where. A list that is there and cannot be read is an error, not an empty list: saved
+    /// over, it would leave the keys in the keyring with nobody knowing their names.
+    fn index(&self) -> Result<Index> {
+        Ok(read_json(&self.index)?.unwrap_or_default())
     }
 
-    fn file_values(&self) -> HashMap<String, String> {
-        std::fs::read_to_string(&self.file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    fn file_values(&self) -> Result<HashMap<String, String>> {
+        Ok(read_json(&self.file)?.unwrap_or_default())
     }
 
     fn reading(&self) -> std::sync::MutexGuard<'_, HashMap<String, (i64, String)>> {
@@ -336,18 +315,18 @@ impl Vault {
             ),
             Keyring::None(why) => ("file", format!("Keys are kept in {}, which only your user can read: {why}. A passphrase can lock it.", self.file.display())),
         };
-        VaultView {
-            new_keys_go_to: new_keys_go_to.into(),
-            where_words,
-            lock,
-            keys: self.index().keys,
-            known: KNOWN.iter().map(|(name, label)| KnownKey { name: name.to_string(), label: label.to_string() }).collect(),
-        }
+        // A list of keys that cannot be read is said to be so, where the person looks for them.
+        let (keys, where_words) = match self.index() {
+            Ok(index) => (index.keys, where_words),
+            Err(why) => (Vec::new(), why.to_string()),
+        };
+        VaultView { new_keys_go_to: new_keys_go_to.into(), where_words, lock, keys, known: KNOWN.iter().map(|(name, label)| KnownKey { name: name.to_string(), label: label.to_string() }).collect() }
     }
 
     /// What is known about one key, if it is kept.
     pub fn facts(&self, name: &str) -> Option<KeyFacts> {
-        self.index().keys.into_iter().find(|k| k.name == name)
+        let index = self.index().map_err(|why| tracing::error!("{why}")).ok()?;
+        index.keys.into_iter().find(|k| k.name == name)
     }
 
     /// Keeps a key, in place of the one of that name if there was one. Returns what is known about it now.
@@ -366,7 +345,8 @@ impl Vault {
             return Err(Error::Invalid("That is not a key: a key is one word of letters, digits and signs, with no spaces.".into()));
         }
         let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        let mut index = self.index();
+        // Both read before anything is changed: when one cannot be, nothing is.
+        let (mut index, mut in_file) = (self.index()?, self.file_values()?);
         let before = index.keys.iter().find(|k| k.name == name).cloned();
         // Into the keyring when there is one. When it says no, into the file, and the person is told where it went.
         let kept_in = match &self.keyring {
@@ -394,7 +374,6 @@ impl Vault {
             }
             write_private(&self.locked, &serde_json::to_string_pretty(&sealed.with_values(&key, &values)?)?)?;
         }
-        let mut in_file = self.file_values();
         if kept_in == "file" {
             in_file.insert(name.to_string(), value.to_string());
             write_private(&self.file, &serde_json::to_string_pretty(&in_file)?)?;
@@ -430,7 +409,7 @@ impl Vault {
     /// Lets a key go: it is deleted from wherever it was kept.
     pub fn remove(&self, name: &str) -> Result<KeyFacts> {
         let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        let mut index = self.index();
+        let (mut index, mut in_file) = (self.index()?, self.file_values()?);
         let Some(gone) = index.keys.iter().find(|k| k.name == name).cloned() else {
             return Err(Error::NotFound(format!("No \"{name}\" key is kept.")));
         };
@@ -443,7 +422,6 @@ impl Vault {
         if gone.kept_in == "keyring" {
             self.forget_in_keyring(name);
         }
-        let mut in_file = self.file_values();
         if in_file.remove(name).is_some() {
             write_private(&self.file, &serde_json::to_string_pretty(&in_file)?)?;
         }
@@ -455,7 +433,7 @@ impl Vault {
 
     /// The value of a key, for the core to send to its provider. `None` when no such key is kept.
     pub(crate) fn get(&self, name: &str) -> Result<Option<String>> {
-        let Some(facts) = self.facts(name) else { return Ok(None) };
+        let Some(facts) = self.index()?.keys.into_iter().find(|k| k.name == name) else { return Ok(None) };
         if let Some((added, value)) = self.reading().get(name)
             && *added == facts.added_at
         {
@@ -483,7 +461,7 @@ impl Vault {
                     None => return Err(Error::Invalid(format!("The {} should be in {}, and it is not there. Add it again.", facts.label, self.locked.display()))),
                 }
             }
-            _ => match self.file_values().remove(name) {
+            _ => match self.file_values()?.remove(name) {
                 Some(value) => value,
                 None => return Err(Error::Invalid(format!("The {} should be in {}, and it is not there. Add it again.", facts.label, self.file.display()))),
             },
@@ -495,16 +473,9 @@ impl Vault {
     // ───────── the locked file (U41 to U43) ─────────
 
     fn sealed(&self) -> Result<Option<locked::Sealed>> {
-        match std::fs::read_to_string(&self.locked) {
-            Ok(text) => {
-                let sealed: locked::Sealed = serde_json::from_str(&text).map_err(|e| Error::Other(format!("{} cannot be read ({e}).", self.locked.display())))?;
-                if sealed.format != locked::FORMAT {
-                    return Err(Error::Other(format!("{} is of another kind ({}): a newer Demido made it.", self.locked.display(), sealed.format)));
-                }
-                Ok(Some(sealed))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+        match read_json::<locked::Sealed>(&self.locked)? {
+            Some(sealed) if sealed.format != locked::FORMAT => Err(Error::Other(format!("{} is of another kind ({}): a newer Demido made it.", self.locked.display(), sealed.format))),
+            sealed => Ok(sealed),
         }
     }
 
@@ -528,7 +499,8 @@ impl Vault {
     pub fn lock_facts(&self) -> LockFacts {
         let sealed = self.sealed().ok().flatten();
         LockFacts {
-            set_up: sealed.is_some(),
+            // Also when it cannot be read: what is locked is still locked.
+            set_up: self.locked.exists(),
             by: sealed.map(|s| s.locks.into_iter().map(|l| l.by).collect()).unwrap_or_default(),
             unlocked: self.open_key().is_some(),
             systemd_possible: systemd_possible(),
@@ -562,8 +534,8 @@ impl Vault {
         match self.sealed()? {
             None => {
                 let key = locked::random_key()?;
-                let mut index = self.index();
-                let mut plain = self.file_values();
+                let mut index = self.index()?;
+                let mut plain = self.file_values()?;
                 let moving: HashMap<String, String> = index.keys.iter().filter(|k| k.kept_in == "file").filter_map(|k| plain.remove(&k.name).map(|v| (k.name.clone(), v))).collect();
                 let sealed = locked::Sealed::new(&key, vec![locked::Lock::passphrase(&key, passphrase)?], &moving)?;
                 write_private(&self.locked, &serde_json::to_string_pretty(&sealed)?)?;
@@ -601,10 +573,9 @@ impl Vault {
         let key =
             sealed.lock("passphrase").map(|l| l.open_with_passphrase(passphrase)).transpose()?.flatten().ok_or_else(|| Error::Invalid("That is not the vault's passphrase: the lock stays.".into()))?;
         let values = sealed.values(&key)?;
-        let mut plain = self.file_values();
+        let (mut index, mut plain) = (self.index()?, self.file_values()?);
         plain.extend(values);
         write_private(&self.file, &serde_json::to_string_pretty(&plain)?)?;
-        let mut index = self.index();
         for k in index.keys.iter_mut().filter(|k| k.kept_in == "locked") {
             k.kept_in = "file".into();
         }
@@ -633,8 +604,11 @@ impl Vault {
     pub fn lock(&self) -> LockFacts {
         if self.locked.exists() {
             *self.open_key() = None;
-            let locked: Vec<String> = self.index().keys.into_iter().filter(|k| k.kept_in == "locked").map(|k| k.name).collect();
-            self.reading().retain(|name, _| !locked.contains(name));
+            // Which were read from it: all of them, when that cannot be told.
+            match self.index() {
+                Ok(index) => self.reading().retain(|name, _| !index.keys.iter().any(|k| k.name == *name && k.kept_in == "locked")),
+                Err(_) => self.reading().clear(),
+            }
             self.unlocked.send_replace(false);
         }
         self.lock_facts()
@@ -720,7 +694,7 @@ impl Vault {
         let (mut sealed, key) = self.opened().unwrap();
         let unlock = locked::random_key().unwrap();
         sealed.locks.push(locked::Lock::systemd(&key, &unlock).unwrap());
-        write_private(&self.locked, &serde_json::to_string_pretty(&sealed).unwrap()).unwrap();
+        write_private(&self.locked, serde_json::to_string_pretty(&sealed).unwrap()).unwrap();
         unlock
     }
 
@@ -732,8 +706,12 @@ impl Vault {
 
     /// Every kept value that can be read now.
     fn values(&self) -> Vec<String> {
-        let names: Vec<String> = self.index().keys.into_iter().map(|k| k.name).collect();
-        names.iter().filter_map(|name| self.get(name).ok().flatten()).filter(|v| v.chars().count() >= SHORTEST_LOOKED_FOR).collect()
+        let known: Vec<String> = match self.index() {
+            Ok(index) => index.keys.iter().filter_map(|k| self.get(&k.name).ok().flatten()).collect(),
+            // Without the list, those read before and those in the plain file are still hidden.
+            Err(_) => self.reading().values().map(|(_, value)| value.clone()).chain(self.file_values().unwrap_or_default().into_values()).collect(),
+        };
+        known.into_iter().filter(|v| v.chars().count() >= SHORTEST_LOOKED_FOR).collect()
     }
 
     /// The text with every kept value taken out.
@@ -759,6 +737,34 @@ mod tests {
 
     fn home() -> crate::testing::TempDir {
         crate::testing::TempDir::new("demido-vault")
+    }
+
+    #[test]
+    fn a_list_of_keys_that_cannot_be_read_is_not_written_over() {
+        let dir = home();
+        let vault = Vault::in_file(&dir);
+        vault.put("anthropic.a1", "sk-ant-test-0123456789abcdWXYZ").unwrap();
+        vault.put("gemini.a1", "AIza-test-0123456789abcdWXYZ").unwrap();
+        for file in ["vault.json", "vault-keys.json"] {
+            let whole = std::fs::read(dir.join(file)).unwrap();
+            std::fs::write(dir.join(file), &whole[..whole.len() / 2]).unwrap();
+            let again = Vault::in_file(&dir);
+            assert!(again.get("anthropic.a1").is_err(), "{file}: said, not taken for no key");
+            assert!(again.put("openrouter.a1", "sk-or-test-0123456789abcdWXYZ").is_err());
+            assert!(again.remove("gemini.a1").is_err());
+            assert!(again.set_passphrase("four plain words here", None).is_err());
+            assert_eq!(std::fs::read(dir.join(file)).unwrap(), &whole[..whole.len() / 2], "{file} is as it was");
+            std::fs::write(dir.join(file), &whole).unwrap();
+        }
+        assert!(!dir.join("vault-keys.locked").exists());
+        // The list alone broken: a key is still kept out of what is shown and sent.
+        let whole = std::fs::read(dir.join("vault.json")).unwrap();
+        std::fs::write(dir.join("vault.json"), "{").unwrap();
+        let again = Vault::in_file(&dir);
+        assert!(!again.hide_in("it is AIza-test-0123456789abcdWXYZ").contains("AIza"));
+        assert!(again.view().where_words.contains("vault.json"));
+        std::fs::write(dir.join("vault.json"), whole).unwrap();
+        assert_eq!(Vault::in_file(&dir).get("gemini.a1").unwrap().as_deref(), Some("AIza-test-0123456789abcdWXYZ"));
     }
 
     #[test]

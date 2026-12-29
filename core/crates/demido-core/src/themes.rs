@@ -273,9 +273,7 @@ impl Themes {
         theme["css_allowed"] = json!(allow_css && theme["css"].is_string());
         std::fs::create_dir_all(&self.dir)?;
         let path = self.path_of(&id)?;
-        let partial = path.with_extension("json.partial");
-        std::fs::write(&partial, serde_json::to_vec_pretty(&theme)?)?;
-        std::fs::rename(&partial, &path)?;
+        crate::files::write(&path, serde_json::to_vec_pretty(&theme)?)?;
         Ok(summary(&theme))
     }
 

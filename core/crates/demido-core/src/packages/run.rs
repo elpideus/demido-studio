@@ -123,7 +123,7 @@ impl demido::tool::host::Host for State {
         if let Some(parent) = at.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&at, text).map_err(|e| e.to_string())?;
+        crate::files::write(&at, text).map_err(|e| e.to_string())?;
         self.wrote.push(path);
         Ok(())
     }

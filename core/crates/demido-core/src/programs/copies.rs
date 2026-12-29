@@ -331,7 +331,7 @@ impl Copies {
         if let Some(kept) = self.kept(provider).filter(|k| k.version == latest.version) {
             return Ok(kept);
         }
-        let place = self.dir(provider).join("versions").join(&latest.version);
+        let place = crate::files::inside(&self.dir(provider).join("versions"), &latest.version)?;
         tokio::fs::create_dir_all(&place).await?;
         if let Some(free) = crate::system::free_bytes(&place)
             && free < file.size.max(200_000_000) + 100_000_000
@@ -373,7 +373,7 @@ impl Copies {
         }
         let size = std::fs::metadata(&program)?.len();
         let kept = Kept { provider: provider.into(), version: latest.version.clone(), path: program.display().to_string(), size, checked, from: file.url.clone(), kept_at: now_ms() };
-        crate::auth::write_private(&self.note(provider), &serde_json::to_string_pretty(&kept)?)?;
+        crate::files::write_private(&self.note(provider), serde_json::to_string_pretty(&kept)?)?;
         // The versions kept before go: one copy is kept.
         if let Ok(entries) = std::fs::read_dir(self.dir(provider).join("versions")) {
             for e in entries.flatten().filter(|e| e.file_name() != latest.version.as_str()) {

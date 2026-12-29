@@ -302,7 +302,11 @@ pub fn write(folder: &Path, named: &str, content: &str, seen: &[String]) -> Resu
     if path.is_dir() {
         return Err(format!("\"{named}\" is a folder. Give the file a name inside it"));
     }
-    let before = fs::read(&path).ok();
+    // Only a file that is not there counts as none: one that cannot be read is not written over.
+    let before = match fs::read(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("\"{named}\" is there but cannot be read, so it is left as it is: {e}")),
+        read => read.ok(),
+    };
     if before.as_ref().is_some_and(|old| !old.is_empty()) && !seen.iter().any(|read| same_file(folder, read, named)) {
         return Err(format!(
             "{named} already has text in it, and write_file would replace all of it. To add to its end, use add_to_file. To change part of it, use edit_file. To replace all of it, read it first"
@@ -317,7 +321,7 @@ pub fn write(folder: &Path, named: &str, content: &str, seen: &[String]) -> Resu
         Some(old) => kept_as(old, content),
         None => content.to_string(),
     };
-    fs::write(&path, &content).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
+    crate::files::write(&path, &content).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
     let name = shown(folder, &path);
     let said = match &before {
         Some(old) => format!("Replaced all of {name}. It was {}, and is now {}.", sized(old.len() as u64), sized(content.len() as u64)),
@@ -343,7 +347,7 @@ pub fn keep(folder: &Path, named: &str, bytes: &[u8]) -> Result<(String, Changed
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("the folder for \"{named}\" cannot be made: {e}"))?;
     }
-    fs::write(&path, bytes).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
+    crate::files::write(&path, bytes).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
     let name = shown(folder, &path);
     Ok((format!("Saved {name} ({}).", sized(bytes.len() as u64)), Changed { path: name, before: None }))
 }
@@ -375,7 +379,7 @@ pub fn add(folder: &Path, named: &str, text: &str) -> Result<(String, Changed), 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("the folder for \"{named}\" cannot be made: {e}"))?;
     }
-    fs::write(&path, &after).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
+    crate::files::write(&path, &after).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
     let name = shown(folder, &path);
     let lines = text.lines().count().max(1);
     let said = match &before {
@@ -563,7 +567,7 @@ pub fn edit(folder: &Path, named: &str, find: &str, replace: &str) -> Result<(St
     if after.len() > LARGEST_WRITTEN {
         return Err(format!("the file would be {}. A file written here can be {} at most", sized(after.len() as u64), sized(LARGEST_WRITTEN as u64)));
     }
-    fs::write(&path, &after).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
+    crate::files::write(&path, &after).map_err(|e| format!("\"{named}\" cannot be written: {e}"))?;
     let name = shown(folder, &path);
     let mut said = format!("Changed {name} in one place, at line {}.", file.line_of(from));
     if loosely_found {
@@ -576,7 +580,7 @@ pub fn edit(folder: &Path, named: &str, find: &str, replace: &str) -> Result<(St
 pub fn put_back(folder: &Path, changed: &Changed) -> Result<(), String> {
     let path = inside(folder, &changed.path)?;
     match &changed.before {
-        Some(before) => fs::write(&path, before).map_err(|e| format!("\"{}\" cannot be written: {e}", changed.path)),
+        Some(before) => crate::files::write(&path, before).map_err(|e| format!("\"{}\" cannot be written: {e}", changed.path)),
         None => match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

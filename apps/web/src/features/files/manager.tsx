@@ -16,6 +16,7 @@ import { Button, ContextMenu, Dialog, Glyph, Icon, Signal, Tip, Toggle, type Men
 import { copyText } from '@/ui/clipboard'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { ArtifactList, ArtifactView, useArtifacts } from './artifact'
+import { InStep } from './in-step'
 import { DeletedFiles, ICON, NameIt, size, useEntryMenu, Viewer } from './real'
 
 type Open = { kind: 'file'; entry: FolderEntry } | { kind: 'artifact'; id: string; n?: number }
@@ -77,6 +78,7 @@ async function dropInto(e: DragEvent, where: string, folder: string, after: () =
     const moved = await moveTo(what, where, to, copy)
     const links = moved.links_updated ? ` ${moved.links_updated === 1 ? 'One link' : `${moved.links_updated} links`} to it ${moved.links_updated === 1 ? 'was' : 'were'} updated.` : ''
     toast(`${what.name} ${copy ? 'copied' : 'moved'} to ${folder || 'the top of the place'}.${links}`, undefined, 'task-done')
+    if (moved.links_failed.length) toast(`The links in ${moved.links_failed.map((l) => `${l.path} (${l.why})`).join(', ')} still lead to its old place.`, undefined, 'task-failed')
   } catch (err) {
     toast(`${what.name} was not ${copy ? 'copied' : 'moved'}. ${(err as Error).message}`, undefined, 'task-failed')
   }
@@ -111,7 +113,7 @@ function PlaceRow({ place, current, onGo, onChanged }: { place: Place; current: 
     { label: 'Copy its path', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(place.path) },
     ...(place.kind !== 'session' ? [{ label: 'Rename…', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => setAsking('rename') }] : []),
     ...(place.kind === 'vault' && place.own ? [{ label: place.keep_in_step ? 'Kept in step with…' : 'Keep in step with an Obsidian vault…', lead: <Icon icon={RefreshCw} size="sm" />, onSelect: () => setAsking('step') }] : []),
-    ...(place.keep_in_step ? [{ label: 'Step now', onSelect: () => void stepNow(place.id).then((s) => toast(s.came.length + s.went.length + s.conflicts.length ? `${s.came.length} came, ${s.went.length} went${s.conflicts.length ? `, ${s.conflicts.length} kept as both` : ''}.` : 'They are in step.'), (e: Error) => toast(e.message, undefined, 'task-failed')) }] : []),
+    ...(place.keep_in_step ? [{ label: 'Step now', onSelect: () => void stepNow(place.id).then((s) => toast(s.came.length + s.went.length + s.conflicts.length ? `${s.came.length} came, ${s.went.length} went${s.conflicts.length ? `, ${s.conflicts.length} kept as both` : ''}.` : 'They are in step.'), (e: Error) => toast(e.message, undefined, 'task-failed')).finally(() => void readPlaces()) }] : []),
     ...(place.kind !== 'session' && place.id !== 'vault' ? [{ kind: 'sep' as const }, { label: 'Forget it…', hint: 'touches nothing in it', danger: true, onSelect: () => setAsking('forget') }] : []),
   ]
   const Ic = PLACE_ICON[place.kind]
@@ -124,7 +126,9 @@ function PlaceRow({ place, current, onGo, onChanged }: { place: Place; current: 
             <span className="d-row__title">{place.name}</span>
             {place.missing && <span className="d-row__sub">Not there now</span>}
           </span>
-          {place.keep_in_step && <Tip label={`Kept in step with ${place.keep_in_step}`}><span className="d-row__meta"><Icon icon={RefreshCw} size="sm" /></span></Tip>}
+          {place.keep_in_step && (place.in_step?.held
+            ? <Tip label={`Not kept in step now. ${place.in_step.held.message}`}><span className="d-row__meta"><Glyph name="task-needs-input" label="Not kept in step now" /></span></Tip>
+            : <Tip label={`Kept in step with ${place.keep_in_step}`}><span className="d-row__meta"><Icon icon={RefreshCw} size="sm" /></span></Tip>)}
           {place.obsidian && !place.keep_in_step && <span className="d-row__meta">Obsidian</span>}
         </button>
       </ContextMenu>
@@ -178,6 +182,7 @@ function AddPlace({ how, home, onClose, onAdded }: { how: 'place' | 'vault' | 'i
       else if (how === 'import') {
         const got = await importVault(path.trim(), name.trim(), step)
         toast(`${got.files.toLocaleString()} files imported into ${got.place.name}${step ? ', kept in step with the Obsidian vault from now on' : ''}.`, undefined, 'task-done')
+        if (got.left.length) toast(`${got.left.length === 1 ? '1 file was' : `${got.left.length.toLocaleString()} files were`} not imported: ${got.left.slice(0, 3).map((l) => `${l.path} (${l.why})`).join(', ')}${got.left.length > 3 ? ' and others' : ''}.`, undefined, 'task-failed')
         onAdded(got.place)
       } else onAdded(await addPlace(path.trim(), obsidian ? 'vault' : 'folder', name.trim()))
       onClose()
@@ -312,6 +317,7 @@ function FolderView({ place, where, path, hidden, onGo, onOpen }: { place: Place
           void Promise.all(files.map((f) => upload(where, path, f).catch((err: Error) => toast(`${f.name}: ${err.message}`, undefined, 'task-failed')))).then(() => again())
         }} />
       </header>
+      {!path && <InStep place={place} />}
       <div className="files__list" role="grid" aria-label="What is in the folder" data-over={drop.over ? '' : undefined} onKeyDown={keys}
         {...drop.props((e) => { if (!(e.target as HTMLElement).closest('.files__entry[data-over]')) void dropInto(e, where, path, again) })}>
         <div className="files__entry files__entry--head" role="row"><span role="columnheader">Name</span><span role="columnheader">Size</span><span role="columnheader">Changed</span></div>

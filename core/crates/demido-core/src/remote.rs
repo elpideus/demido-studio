@@ -34,12 +34,12 @@ fn file(home: &Path) -> PathBuf {
     home.join("remotes.json")
 }
 
-pub fn all(home: &Path) -> BTreeMap<String, Remote> {
-    std::fs::read_to_string(file(home)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+pub fn all(home: &Path) -> Result<BTreeMap<String, Remote>> {
+    Ok(crate::files::read_json(&file(home))?.unwrap_or_default())
 }
 
 pub fn keep(home: &Path, remotes: &BTreeMap<String, Remote>) -> Result<()> {
-    crate::auth::write_private(&file(home), &serde_json::to_string_pretty(remotes)?)
+    Ok(crate::files::write_private(&file(home), serde_json::to_string_pretty(remotes)?)?)
 }
 
 /// An address as given, made whole: `demido.example.org:7443` is `https://demido.example.org:7443`. Only HTTPS: a
@@ -169,7 +169,7 @@ mod tests {
         let mut kept = BTreeMap::new();
         kept.insert("home".to_string(), Remote { address: "https://demido.example.org:7443".into(), token: "dmd_x".into(), pinned: None, paired_at: 1 });
         keep(&home, &kept).unwrap();
-        assert_eq!(all(&home)["home"].token, "dmd_x");
+        assert_eq!(all(&home).unwrap()["home"].token, "dmd_x");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

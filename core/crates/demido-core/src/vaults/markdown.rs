@@ -41,6 +41,10 @@ pub struct Link {
     pub end: usize,
     /// Its line, from 1.
     pub line: usize,
+    /// Where its target alone is in the text, in bytes: what a rename writes anew, so that the text shown, a title or a
+    /// table's `\|` stay as they were written. None for a link whose address is given elsewhere in the note (`[a][b]`).
+    #[serde(skip)]
+    pub target_at: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
@@ -98,8 +102,7 @@ pub fn decoded(text: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16)
+            && let Some(b) = text.get(i + 1..i + 3).and_then(|two| u8::from_str_radix(two, 16).ok())
         {
             out.push(b);
             i += 3;
@@ -157,6 +160,29 @@ fn texts(value: &Value, split: bool) -> Vec<String> {
     }
 }
 
+/// Where a wikilink's target is: what is between `[[` and its heading, its text or its end.
+fn wiki_target(text: &str, start: usize, end: usize, embed: bool) -> Option<(usize, usize)> {
+    let from = start + if embed { 3 } else { 2 };
+    let inside = text.get(from..end)?.strip_suffix("]]")?;
+    let to = inside.find(['#', '|']).unwrap_or(inside.len());
+    // In a table the bar is written `\|`.
+    let to = if inside[to..].starts_with('|') && inside[..to].ends_with('\\') { to - 1 } else { to };
+    Some((from, from + to))
+}
+
+/// Where a Markdown link's target is, after the text it shows (which ends at `shown_to`): `](Name.md#A "title")`.
+fn address_target(text: &str, shown_to: usize, end: usize) -> Option<(usize, usize)> {
+    let after = text.get(shown_to..end)?.strip_suffix(')')?;
+    let open = after.find("](").filter(|open| after[..*open].trim().is_empty())? + 2;
+    let address = after[open..].trim_start();
+    let from = shown_to + after.len() - address.len();
+    let (from, address) = match address.strip_prefix('<') {
+        Some(inner) => (from + 1, inner.split_once('>')?.0),
+        None => (from, address.split_whitespace().next()?),
+    };
+    Some((from, from + address.find('#').unwrap_or(address.len())))
+}
+
 /// The wikilinks written in a run of text that Markdown does not read (a property's YAML): `[[...]]`, each with where
 /// it is, from `offset`.
 fn wikilinks_in(text: &str, offset: usize, starts: &[usize], form: Form, into: &mut Vec<Link>) {
@@ -174,7 +200,8 @@ fn wikilinks_in(text: &str, offset: usize, starts: &[usize], form: Form, into: &
             };
             let (target, heading, block) = split_target(dest);
             let start = offset + at - usize::from(embed);
-            into.push(Link { target, heading, block, shown, embed, form, start, end: offset + end, line: line_of(starts, start) });
+            let target_at = Some((offset + at + 2, offset + at + 2 + dest.find('#').unwrap_or(dest.len())));
+            into.push(Link { target, heading, block, shown, embed, form, start, end: offset + end, line: line_of(starts, start), target_at });
         }
         from = end;
     }
@@ -196,9 +223,16 @@ pub fn read(text: &str) -> Read {
     let mut properties = String::new();
     let mut properties_at = 0;
     let mut heading: Option<(u8, String, usize)> = None;
-    let mut link: Option<(Link, bool, String)> = None;
+    // The links being read, one in another (a picture that is a link), each with whether its own text is the one shown,
+    // that text, and where what is in it ends.
+    let mut open: Vec<(Link, bool, String, usize)> = Vec::new();
     let mut in_code = 0usize;
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+        if !matches!(event, Event::End(TagEnd::Link | TagEnd::Image)) {
+            for (_, _, _, to) in &mut open {
+                *to = (*to).max(range.end);
+            }
+        }
         match event {
             Event::Start(Tag::MetadataBlock(MetadataBlockKind::YamlStyle)) => {
                 in_properties = true;
@@ -226,15 +260,35 @@ pub fn read(text: &str) -> Read {
                 if !wiki && (elsewhere(&dest_url) || dest_url.trim().is_empty()) {
                     continue;
                 }
-                let dest = if wiki { dest_url.to_string() } else { decoded(&dest_url) };
-                let (target, heading, block) = split_target(&dest);
-                let item =
-                    Link { target, heading, block, shown: None, embed, form: if wiki { Form::Wiki } else { Form::Markdown }, start: range.start, end: range.end, line: line_of(&starts, range.start) };
+                let (target, heading, block) = if wiki {
+                    // In a table the bar is written `\|`, and the parser leaves the `\` in the name.
+                    split_target(dest_url.strip_suffix('\\').filter(|_| piped).unwrap_or(&dest_url))
+                } else {
+                    // Taken apart first: a `%23` is a `#` of the name.
+                    let (target, heading, block) = split_target(&dest_url);
+                    (decoded(&target), heading.map(|h| decoded(&h)), block.map(|b| decoded(&b)))
+                };
+                let item = Link {
+                    target,
+                    heading,
+                    block,
+                    shown: None,
+                    embed,
+                    form: if wiki { Form::Wiki } else { Form::Markdown },
+                    start: range.start,
+                    end: range.end,
+                    line: line_of(&starts, range.start),
+                    target_at: if wiki { wiki_target(text, range.start, range.end, embed) } else { None },
+                };
                 // A wikilink's own text is the shown one only when it was piped; a Markdown link's always is.
-                link = Some((item, piped || !wiki, String::new()));
+                open.push((item, piped || !wiki, String::new(), range.start + 1 + usize::from(embed)));
             }
+            // The end of a link to elsewhere is not the end of one that was kept.
             Event::End(TagEnd::Link) | Event::End(TagEnd::Image) => {
-                if let Some((mut item, shown, words)) = link.take() {
+                if let Some((mut item, shown, words, to)) = open.pop_if(|(l, ..)| (l.start, l.end) == (range.start, range.end)) {
+                    if item.form == Form::Markdown {
+                        item.target_at = address_target(text, to, item.end);
+                    }
                     if shown && !words.trim().is_empty() {
                         item.shown = Some(words.trim().to_string());
                     }
@@ -245,12 +299,12 @@ pub fn read(text: &str) -> Read {
                 if let Some((_, words, _)) = &mut heading {
                     words.push_str(&t);
                 }
-                if let Some((_, _, words)) = &mut link {
+                for (_, _, words, _) in &mut open {
                     words.push_str(&t);
                 }
                 if in_code == 0 {
                     out.words += t.split_whitespace().count();
-                    if link.is_none() {
+                    if open.is_empty() {
                         tags_in(&t, &mut out.tags);
                     }
                     // A block's id ends its paragraph or its line: ` ^id`.
@@ -266,7 +320,7 @@ pub fn read(text: &str) -> Read {
                 }
             }
             Event::Code(t) => {
-                if let Some((_, _, words)) = &mut link {
+                for (_, _, words, _) in &mut open {
                     words.push_str(&t);
                 }
             }
@@ -361,5 +415,6 @@ mod tests {
         assert!(plain.words >= 5);
         assert_eq!(split_target("Name#A#B"), ("Name".into(), Some("A#B".into()), None));
         assert_eq!(decoded("Second%20law.md"), "Second law.md");
+        assert_eq!((decoded("100%aé.md"), decoded("50%")), ("100%aé.md".into(), "50%".into()), "a percent sign that writes nothing stays");
     }
 }

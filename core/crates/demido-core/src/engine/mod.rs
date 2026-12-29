@@ -426,9 +426,9 @@ impl Engine {
     /// Keeps what was found of a model's maker, or that nothing was: it is looked for once.
     pub fn keep_maker(&self, id: &str, found: FoundMaker) -> Result<()> {
         let path = self.models_dir.join(MAKERS);
-        let mut all: HashMap<String, FoundMaker> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut all: HashMap<String, FoundMaker> = crate::files::read_json_or_aside(&path).unwrap_or_default();
         all.insert(id.to_string(), found);
-        std::fs::write(&path, serde_json::to_vec_pretty(&all)?)?;
+        crate::files::write(&path, serde_json::to_vec_pretty(&all)?)?;
         Ok(())
     }
 
@@ -589,7 +589,7 @@ impl Engine {
     /// Writes down (or, with `None`, takes away) where a model's vision part came from, in `.sources.json` beside it.
     fn note_vision_part(&self, dir: &Path, m: &LocalModel, note: Option<Value>) {
         let path = dir.join(".sources.json");
-        let mut all: serde_json::Map<String, Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut all: serde_json::Map<String, Value> = crate::files::read_json_or_aside(&path).unwrap_or_default();
         let entry = all.entry(Self::noted_as(m)).or_insert_with(|| json!({}));
         if let Some(obj) = entry.as_object_mut() {
             match note {
@@ -602,7 +602,7 @@ impl Engine {
             }
         }
         if let Ok(text) = serde_json::to_vec_pretty(&all) {
-            let _ = std::fs::write(path, text);
+            let _ = crate::files::write(&path, text);
         }
     }
 
@@ -948,7 +948,7 @@ impl Engine {
             }
         }
         let path = self.work.join("presets.ini");
-        std::fs::write(&path, ini)?;
+        crate::files::write(&path, ini)?;
         Ok(path)
     }
 
@@ -1584,7 +1584,7 @@ impl Engine {
         if let Some(mut sources) = std::fs::read(&sources_path).ok().and_then(|b| serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok())
             && sources.remove(id).is_some()
         {
-            let _ = std::fs::write(&sources_path, serde_json::to_vec_pretty(&sources)?);
+            let _ = crate::files::write(&sources_path, serde_json::to_vec_pretty(&sources)?);
         }
         let _ = self.yours.forget(id);
         self.headers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);

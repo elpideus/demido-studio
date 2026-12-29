@@ -174,12 +174,15 @@ impl Settings {
     }
 }
 
-/// A change to a note's text: what replaces the bytes from `start` to `end`.
+/// A change to a note's text: what replaces the bytes from `start` to `end`, so that its link number `link` leads to
+/// `to`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Edit {
-    pub start: usize,
-    pub end: usize,
-    pub with: String,
+struct Edit {
+    link: usize,
+    start: usize,
+    end: usize,
+    with: String,
+    to: String,
 }
 
 /// A vault, known.
@@ -237,6 +240,7 @@ fn encoded(path: &str) -> String {
             '<' => "%3C".to_string(),
             '>' => "%3E".to_string(),
             '#' => "%23".to_string(),
+            '%' => "%25".to_string(),
             c => c.to_string(),
         })
         .collect()
@@ -260,7 +264,16 @@ impl Index {
     pub fn build(root: &Path) -> Index {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let mut index = Index { settings: Settings::of(&root), root, notes: BTreeMap::new(), files: BTreeSet::new(), names: HashMap::new() };
-        let mut stack = vec![index.root.clone()];
+        index.catch_up();
+        index
+    }
+
+    /// Looks through the whole vault, and reads again what is not as it is known: changes are told by the watcher a
+    /// moment late, and not at all for some folders (one on the network).
+    pub fn catch_up(&mut self) {
+        self.settings = Settings::of(&self.root);
+        let mut gone = self.files.clone();
+        let mut stack = vec![self.root.clone()];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
             for entry in entries.flatten() {
@@ -271,7 +284,7 @@ impl Index {
                 let path = entry.path();
                 // A link is followed only to what is inside the vault, and a folder only once.
                 let Ok(real) = path.canonicalize() else { continue };
-                if !real.starts_with(&index.root) {
+                if !real.starts_with(&self.root) {
                     continue;
                 }
                 let Ok(meta) = std::fs::metadata(&real) else { continue };
@@ -279,13 +292,21 @@ impl Index {
                     if entry.file_type().is_ok_and(|t| !t.is_symlink()) {
                         stack.push(path);
                     }
-                } else if index.files.len() < MOST_FILES {
-                    let rel = index.relative(&path);
-                    index.add(&rel, &meta);
+                    continue;
+                }
+                let rel = self.relative(&path);
+                if gone.remove(&rel) && self.notes.get(&rel).is_none_or(|n| n.size == meta.len() && n.modified == modified_of(&meta)) {
+                    continue;
+                }
+                self.remove(&rel);
+                if self.files.len() < MOST_FILES {
+                    self.add(&rel, &meta);
                 }
             }
         }
-        index
+        for rel in gone {
+            self.remove(&rel);
+        }
     }
 
     /// A path under the root, from it, with `/`.
@@ -697,71 +718,134 @@ impl Index {
         found.into_iter().take(most).map(|(_, f)| f).collect()
     }
 
-    /// What every link to a moved file needs, so that it still leads there once the files are moved (`moved`: each
-    /// file's old path and new one): the notes' edits, by each note's path after the move. Asked before the move; the
-    /// edits are worked out against the vault as it will be.
-    pub fn plan_moves(&self, moved: &[(String, String)]) -> Vec<(String, Link, String)> {
+    /// Each file that moves when a file or a folder is renamed, by its old path and its new one.
+    pub fn moves_of(&self, from: &str, to: &str) -> Vec<(String, String)> {
+        let (from, to) = (from.trim_matches('/'), to.trim_matches('/'));
+        if self.files.contains(from) {
+            return vec![(from.to_string(), to.to_string())];
+        }
+        self.files.iter().filter_map(|f| f.strip_prefix(&format!("{from}/")).map(|rest| (f.clone(), format!("{to}/{rest}")))).collect()
+    }
+
+    /// What the links of each note must lead to once files are moved (`moved`: each file's old path and new one), by the
+    /// note's path after the move: only the links a move can touch. Asked before the move.
+    pub fn plan_moves(&self, moved: &[(String, String)]) -> BTreeMap<String, Wants> {
         let map: HashMap<&str, &str> = moved.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        let mut plan = Vec::new();
+        let mut plan: BTreeMap<String, Wants> = BTreeMap::new();
         for note in self.notes.values() {
-            let after = map.get(note.path.as_str()).map_or(note.path.clone(), |p| p.to_string());
-            for l in &note.read.links {
-                if l.target.is_empty() {
-                    continue;
-                }
+            let moves = map.get(note.path.as_str());
+            for l in note.read.links.iter().filter(|l| !l.target.is_empty()) {
                 let Some(was) = self.resolve(&l.target, &note.path) else { continue };
-                let want = map.get(was.as_str()).map_or(was.clone(), |p| p.to_string());
-                // Only what a move can touch: a link to a moved file, or any link in a moved note.
-                if map.contains_key(was.as_str()) || map.contains_key(note.path.as_str()) {
-                    plan.push((after.clone(), l.clone(), want));
+                let goes = map.get(was.as_str());
+                // A link to a moved file, or any link in a moved note.
+                if goes.is_some() || moves.is_some() {
+                    let want = goes.map_or(was.clone(), |p| p.to_string());
+                    plan.entry(moves.map_or(note.path.clone(), |p| p.to_string())).or_default().insert(l.target.clone(), want);
                 }
             }
         }
         plan
     }
 
-    /// The edits to make, after the move, for each planned link that no longer leads where it should: each note's
-    /// edits by its path.
-    pub fn edits_for(&self, plan: &[(String, Link, String)]) -> BTreeMap<String, Vec<Edit>> {
-        let mut edits: BTreeMap<String, Vec<Edit>> = BTreeMap::new();
-        for (note, link, want) in plan {
-            if self.resolve(&link.target, note).as_deref() == Some(want.as_str()) {
-                continue;
-            }
-            let keep_md = link.target.to_lowercase().ends_with(".md");
-            let name = self.link_name(want, note, keep_md);
-            let anchor = match (&link.heading, &link.block) {
-                (_, Some(b)) => format!("#^{b}"),
-                (Some(h), None) => format!("#{h}"),
-                _ => String::new(),
-            };
-            let with = match link.form {
-                Form::Markdown => {
-                    let shown = link.shown.clone().unwrap_or_default();
-                    format!("{}[{shown}]({}{anchor})", if link.embed { "!" } else { "" }, encoded(&name))
-                }
-                Form::Wiki | Form::Property => {
-                    let shown = link.shown.as_ref().map(|s| format!("|{s}")).unwrap_or_default();
-                    format!("{}[[{name}{anchor}{shown}]]", if link.embed { "!" } else { "" })
-                }
-            };
-            edits.entry(note.clone()).or_default().push(Edit { start: link.start, end: link.end, with });
+    /// A note's text with its links made to lead where they should. Asked after the move, of the text as it is on disk
+    /// now and not as it was indexed: another program may have written the note since, and a link is where it is in this
+    /// text only. A link is written only if the note then reads as it did but for where that link leads.
+    pub fn relinked(&self, text: &str, note: &str, wants: &Wants) -> Relinked {
+        let before = markdown::read(text);
+        let edits: Vec<Edit> = before
+            .links
+            .iter()
+            .enumerate()
+            .filter_map(|(n, link)| {
+                let want = wants.get(&link.target)?;
+                (self.resolve(&link.target, note).as_ref() != Some(want)).then(|| self.edit(text, note, n, link, want))
+            })
+            .collect();
+        let mut out = Relinked { text: text.to_string(), links: edits.len(), refused: 0 };
+        if edits.is_empty() {
+            return out;
         }
-        edits
+        let all: Vec<&Edit> = edits.iter().collect();
+        if let Some(whole) = self.tried(text, note, &before, &all) {
+            out.text = whole;
+            return out;
+        }
+        // One of them does not come out right (a new name with a `#` or a quote in it): the others are still made.
+        let mut good: Vec<&Edit> = Vec::new();
+        for edit in &edits {
+            good.push(edit);
+            match self.tried(text, note, &before, &good) {
+                Some(better) => out.text = better,
+                None => {
+                    good.pop();
+                    out.refused += 1;
+                }
+            }
+        }
+        out.links -= out.refused;
+        out
+    }
+
+    fn edit(&self, text: &str, note: &str, n: usize, link: &Link, want: &str) -> Edit {
+        let name = self.link_name(want, note, link.target.to_lowercase().ends_with(".md"));
+        let name = if link.form == Form::Markdown { encoded(&name) } else { name };
+        let (start, end, with) = match link.target_at {
+            Some((start, end)) => (start, end, name),
+            // Its address is given elsewhere in the note, maybe for other links too: this one gets its own.
+            None => {
+                let anchor = match (&link.heading, &link.block) {
+                    (_, Some(b)) => format!("#^{b}"),
+                    (Some(h), None) => format!("#{}", encoded(h)),
+                    _ => String::new(),
+                };
+                let whole = &text[link.start..link.end];
+                let shown = whole.rsplit_once("][").map_or(whole.trim_end_matches(']'), |(shown, _)| shown);
+                (link.start, link.end, format!("{shown}]({name}{anchor})"))
+            }
+        };
+        Edit { link: n, start, end, with, to: want.to_string() }
+    }
+
+    /// The text with these edits made, if it then reads as it did but for where those links lead.
+    fn tried(&self, text: &str, note: &str, before: &markdown::Read, edits: &[&Edit]) -> Option<String> {
+        let mut sorted = edits.to_vec();
+        sorted.sort_by_key(|e| e.start);
+        if sorted.windows(2).any(|w| w[1].start < w[0].end) {
+            return None;
+        }
+        let mut out = String::with_capacity(text.len() + 64);
+        let mut at = 0;
+        for e in sorted {
+            out.push_str(text.get(at..e.start)?);
+            out.push_str(&e.with);
+            at = e.end;
+        }
+        out.push_str(text.get(at..)?);
+        let after = markdown::read(&out);
+        let as_it_was = after.links.len() == before.links.len()
+            && after.properties_problem.is_some() == before.properties_problem.is_some()
+            && after.links.iter().zip(&before.links).enumerate().all(|(n, (new, old))| {
+                (&new.heading, &new.block, &new.shown, new.embed, new.form) == (&old.heading, &old.block, &old.shown, old.embed, old.form)
+                    && match edits.iter().find(|e| e.link == n) {
+                        Some(e) => self.resolve(&new.target, note).as_ref() == Some(&e.to),
+                        None => new.target == old.target,
+                    }
+            });
+        as_it_was.then_some(out)
     }
 }
 
-/// A text with its edits made, from the last to the first so that each keeps its place.
-pub fn with_edits(text: &str, edits: &[Edit]) -> String {
-    let mut sorted = edits.to_vec();
-    sorted.sort_by_key(|e| std::cmp::Reverse(e.start));
-    let mut out = text.to_string();
-    for e in sorted {
-        if e.end <= out.len() && out.is_char_boundary(e.start) && out.is_char_boundary(e.end) {
-            out.replace_range(e.start..e.end, &e.with);
-        }
-    }
-    out
+/// What each link of a note must lead to, by its target as written in the note.
+pub type Wants = BTreeMap<String, String>;
+
+/// A note's text with its links made to lead where they should.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Relinked {
+    pub text: String,
+    /// How many links were written anew.
+    pub links: usize,
+    /// How many could not be: the new name cannot be written in a link of that kind.
+    pub refused: usize,
 }
 
 #[cfg(test)]
@@ -839,11 +923,64 @@ mod tests {
         std::fs::create_dir_all(dir.join("Laws")).unwrap();
         std::fs::rename(dir.join("physics/Inertia.md"), dir.join("Laws/First law.md")).unwrap();
         let after = Index::build(&dir);
-        let edits = after.edits_for(&plan);
-        let home = with_edits(&std::fs::read_to_string(dir.join("Home.md")).unwrap(), &edits["Home.md"]);
-        assert_eq!(home, "[[First law]] and [[First law#Why|why]] and [x](First%20law.md) and ![[First law]]");
-        let other = with_edits(&std::fs::read_to_string(dir.join("physics/Other.md")).unwrap(), &edits["physics/Other.md"]);
-        assert_eq!(other, "[[First law]]");
-        assert!(!edits.contains_key("Laws/First law.md"), "its own link to Home still leads there");
+        let relinked = |note: &str| after.relinked(&std::fs::read_to_string(dir.join(note)).unwrap(), note, &plan[note]);
+        assert_eq!(relinked("Home.md"), Relinked { text: "[[First law]] and [[First law#Why|why]] and [x](First%20law.md) and ![[First law]]".into(), links: 4, refused: 0 });
+        assert_eq!(relinked("physics/Other.md").text, "[[First law]]");
+        assert_eq!(relinked("Laws/First law.md").links, 0, "its own link to Home still leads there");
+    }
+
+    #[test]
+    fn a_moved_note_s_links_are_found_in_the_text_as_it_is_now() {
+        let dir = vault(&[("Home.md", "First [[Inertia]], then [[Other]]."), ("Inertia.md", "x"), ("Other.md", "y")]);
+        let index = Index::build(&dir);
+        let plan = index.plan_moves(&[("Inertia.md".to_string(), "Law.md".to_string())]);
+        std::fs::rename(dir.join("Inertia.md"), dir.join("Law.md")).unwrap();
+        let after = Index::build(&dir);
+        // Another program wrote the note since it was indexed: longer, shorter, or with the link gone.
+        for (now, want) in [
+            ("A new first line, with é.\n\nFirst [[Inertia]], then [[Other]] and [[Inertia|it]].", "A new first line, with é.\n\nFirst [[Law]], then [[Other]] and [[Law|it]]."),
+            ("[[Inertia]]", "[[Law]]"),
+            ("Only words now, as many as before.", "Only words now, as many as before."),
+        ] {
+            assert_eq!(after.relinked(now, "Home.md", &plan["Home.md"]).text, want);
+        }
+    }
+
+    #[test]
+    fn only_where_a_link_leads_is_written_anew() {
+        let note = "---\nsource: \"[[Old]]\"\n---\n| a | b |\n|---|---|\n| [[Old\\|shown]] | [**bold** `x`](Old.md \"A title\") |\n\n[one](<Old.md#Part one>) [two][ref] [![pic](p.png)](Old.md)\n\n[ref]: Old.md\n";
+        let dir = vault(&[("Home.md", note), ("Old.md", "x"), ("p.png", "p")]);
+        let index = Index::build(&dir);
+        let of = |new: &str| {
+            let plan = index.plan_moves(&[("Old.md".to_string(), new.to_string())]);
+            std::fs::rename(dir.join("Old.md"), dir.join(new)).unwrap();
+            let done = Index::build(&dir).relinked(note, "Home.md", &plan["Home.md"]);
+            std::fs::rename(dir.join(new), dir.join("Old.md")).unwrap();
+            done
+        };
+        let done = of("New name.md");
+        assert_eq!(
+            done.text,
+            "---\nsource: \"[[New name]]\"\n---\n| a | b |\n|---|---|\n| [[New name\\|shown]] | [**bold** `x`](New%20name.md \"A title\") |\n\n[one](<New%20name.md#Part one>) [two](New%20name.md) [![pic](p.png)](New%20name.md)\n\n[ref]: Old.md\n"
+        );
+        assert_eq!((done.links, done.refused), (6, 0));
+        // A name a wikilink cannot hold: those are left as they were, and the others still made.
+        let done = of("C# notes.md");
+        assert!(done.text.contains("source: \"[[Old]]\"") && done.text.contains("[[Old\\|shown]]") && done.text.contains("(C%23%20notes.md \"A title\")"), "{}", done.text);
+        assert_eq!((done.links, done.refused), (4, 2));
+    }
+
+    #[test]
+    fn what_changed_unseen_is_read_again() {
+        let dir = vault(&[("Home.md", "[[A]]"), ("A.md", "a"), ("B.md", "b"), ("pic.png", "p")]);
+        let mut index = Index::build(&dir);
+        std::fs::write(dir.join("Home.md"), "Now it is [[B]].").unwrap();
+        std::fs::remove_file(dir.join("A.md")).unwrap();
+        std::fs::create_dir_all(dir.join("new")).unwrap();
+        std::fs::write(dir.join("new/C.md"), "[[B]]").unwrap();
+        index.catch_up();
+        assert_eq!(index.files.iter().map(String::as_str).collect::<Vec<_>>(), ["B.md", "Home.md", "new/C.md", "pic.png"]);
+        assert_eq!(index.shown("B.md").unwrap().backlinks.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["Home.md", "new/C.md"]);
+        assert_eq!(index.resolve("A", "Home.md"), None);
     }
 }

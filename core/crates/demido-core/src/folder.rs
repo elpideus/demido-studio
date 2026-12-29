@@ -259,8 +259,12 @@ pub fn range(header: Option<&str>, size: u64) -> std::result::Result<Option<(u64
 /// have the same time and the same size.
 pub fn version_of(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(bytes);
-    format!("\"{}\"", hash[..16].iter().map(|b| format!("{b:02x}")).collect::<String>())
+    version_from(&Sha256::digest(bytes))
+}
+
+/// The same, from the SHA-256 of what is in the file.
+pub(crate) fn version_from(sha256: &[u8]) -> String {
+    format!("\"{}\"", sha256[..16].iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 /// A text file, once saved.
@@ -308,31 +312,9 @@ pub fn save(folder: &Path, path: &str, text: &[u8], replaces: &str) -> Result<Sa
             return Err(Error::Changed(format!("\"{path}\" changed after it was opened (the model or another program wrote it), so it was not saved. Open it again to see what changed.")));
         }
     }
-    write_whole(&file, text, Some(meta.permissions()))?;
+    crate::files::write(&file, text)?;
     let meta = std::fs::metadata(&file)?;
     Ok(Saved { path: path.trim().trim_start_matches('/').to_string(), size: meta.len(), modified: modified_of(&meta), version: version_of(text) })
-}
-
-/// Writes `text` beside `file` and then moves it into place, so that a file is never left half written.
-/// It keeps the permissions of the file it replaces.
-fn write_whole(file: &Path, text: &[u8], keep: Option<std::fs::Permissions>) -> std::io::Result<()> {
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let beside = file.with_file_name(format!(".{name}.demido-{}", uuid::Uuid::new_v4().simple()));
-    let written = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut out = std::fs::File::create(&beside)?;
-        out.write_all(text)?;
-        if let Some(keep) = keep {
-            out.set_permissions(keep)?;
-        }
-        out.sync_all()?;
-        drop(out);
-        std::fs::rename(&beside, file)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    written
 }
 
 /// Puts text into the session's folder as a file, as the person asks: a file a model gave (an artifact),
@@ -357,8 +339,7 @@ pub fn put(folder: &Path, path: &str, text: &[u8], replace: bool) -> Result<Entr
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let keep = if there { Some(std::fs::metadata(&file)?.permissions()) } else { None };
-    write_whole(&file, text, keep)?;
+    crate::files::write(&file, text)?;
     let meta = std::fs::metadata(&file)?;
     Ok(Entry {
         name: file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -469,7 +450,8 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         std::fs::set_permissions(to, meta.permissions())?;
     } else {
-        std::fs::copy(from, to)?;
+        // On the disk before the one it is a copy of may go.
+        crate::files::copy(from, to)?;
     }
     // The time is a nicety: a file system that will not take it does not stop what is being kept.
     let _ = std::fs::set_times(to, std::fs::FileTimes::new().set_modified(meta.modified()?));
@@ -483,7 +465,7 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
 
 /// Moves a file or a folder, across disks too, by copying: the session's folder and Demido's own may be on
 /// different ones. Copying across disks stops at `most` (409); what was half copied is removed.
-fn move_tree(from: &Path, to: &Path, most: Option<u64>) -> Result<()> {
+pub(crate) fn move_tree(from: &Path, to: &Path, most: Option<u64>) -> Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
@@ -496,11 +478,16 @@ fn move_tree(from: &Path, to: &Path, most: Option<u64>) -> Result<()> {
             )));
         }
     }
-    if let Err(e) = copy_tree(from, to) {
-        let _ = remove_tree(to);
-        return Err(e.into());
-    }
+    copy_whole(from, to)?;
     remove_tree(from).map_err(Into::into)
+}
+
+/// Copies a file or a folder with all it holds, or nothing: what was half copied is removed.
+pub(crate) fn copy_whole(from: &Path, to: &Path) -> Result<()> {
+    copy_tree(from, to).map_err(|e| {
+        let _ = remove_tree(to);
+        e.into()
+    })
 }
 
 /// Deletes a file or a folder of the session's folder, as the person asks: it is moved into `kept_in`
@@ -526,27 +513,39 @@ pub fn delete(folder: &Path, path: &str, kept_in: &Path, for_good: bool) -> Resu
     }
     let place = kept_in.join(&deleted.id);
     std::fs::create_dir_all(&place)?;
-    std::fs::write(place.join("deleted.json"), serde_json::to_vec(&deleted).map_err(|e| Error::Other(e.to_string()))?)?;
+    crate::files::write(&place.join("deleted.json"), serde_json::to_vec(&deleted).map_err(|e| Error::Other(e.to_string()))?)?;
     if let Err(e) = move_tree(&target, &place.join("file"), Some(KEPT_ACROSS_DISKS)) {
-        let _ = std::fs::remove_dir_all(&place);
+        // A copy that is there is whole: part of what it was made from may be gone already, so it stays.
+        if std::fs::symlink_metadata(place.join("file")).is_err() {
+            let _ = std::fs::remove_dir_all(&place);
+        }
         return Err(e);
     }
     Ok(deleted)
 }
 
 /// The files and folders deleted from a session's folder that are still kept, the most recent first. Those
-/// kept longer than 30 days are let go.
+/// kept longer than 30 days are let go. One whose note cannot be read is not listed, for nobody knows where it was;
+/// what was deleted is still there, and stays as long as any other.
 pub fn deleted(kept_in: &Path) -> Result<Vec<Deleted>> {
     let Ok(entries) = std::fs::read_dir(kept_in) else { return Ok(Vec::new()) };
     let now = crate::now_ms();
     let mut kept: Vec<Deleted> = Vec::new();
     for entry in entries.filter_map(|e| e.ok()) {
-        let read = std::fs::read(entry.path().join("deleted.json")).ok().and_then(|b| serde_json::from_slice::<Deleted>(&b).ok());
-        match read {
-            Some(d) if now - d.at <= KEPT_DELETED_MS && std::fs::symlink_metadata(entry.path().join("file")).is_ok() => kept.push(d),
-            _ => {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
+        let note = crate::files::read_json::<Deleted>(&entry.path().join("deleted.json"));
+        // Without its note, its age is that of its place, which nothing has changed since.
+        let at = match &note {
+            Ok(Some(d)) => d.at,
+            _ => entry.metadata().map(|m| modified_of(&m).unwrap_or(now)).unwrap_or(now),
+        };
+        let there = !matches!(std::fs::symlink_metadata(entry.path().join("file")), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        // A place without its note and what it is for is one that is being made this moment.
+        if now - at > KEPT_DELETED_MS || (!there && now - at > 60_000) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        } else if let (Ok(Some(d)), true) = (&note, there) {
+            kept.push(d.clone());
+        } else if let (Err(why), true) = (&note, there) {
+            tracing::warn!("Something deleted is kept in {} but its note is lost: {why}", entry.path().display());
         }
     }
     kept.sort_by_key(|d| std::cmp::Reverse(d.at));
@@ -747,6 +746,28 @@ mod tests {
         assert!(deleted(&kept).unwrap().is_empty());
         assert!(!kept.join(&old.id).exists(), "let go of");
         assert!(put_back(&dir, &kept, "../../etc").is_err());
+    }
+
+    #[test]
+    fn what_was_deleted_stays_when_only_its_note_is_broken() {
+        let dir = folder();
+        let kept = crate::testing::TempDir::new("demido-deleted");
+        let (cut, none) = (delete(&dir, "src", &kept, false).unwrap(), delete(&dir, "Makefile", &kept, false).unwrap());
+        std::fs::write(kept.join(&cut.id).join("deleted.json"), "{\"id\": \"01").unwrap();
+        std::fs::remove_file(kept.join(&none.id).join("deleted.json")).unwrap();
+        assert!(deleted(&kept).unwrap().is_empty(), "nobody knows where they were");
+        assert_eq!(std::fs::read_to_string(kept.join(&cut.id).join("file/main.rs")).unwrap(), "fn main() {}\n");
+        assert!(kept.join(&none.id).join("file").is_file());
+        // As long as any other.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_millis(KEPT_DELETED_MS as u64 + 60_000);
+        #[cfg(unix)]
+        {
+            std::fs::File::open(kept.join(&cut.id)).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+            deleted(&kept).unwrap();
+            assert!(!kept.join(&cut.id).exists() && kept.join(&none.id).exists());
+        }
+        #[cfg(not(unix))]
+        let _ = old;
     }
 
     #[test]
