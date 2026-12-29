@@ -1,0 +1,75 @@
+/* The one search and the launcher (DECISIONS I29, I38): in the middle near the top, in every layout. */
+@layer demido.app {
+  .launcher__veil { position: fixed; inset: 0; z-index: 259999; background: rgb(0 0 0 / 0.36); pointer-events: none; animation: veil-in var(--d-duration-base) var(--d-ease-out); }
+  @keyframes veil-in { from { opacity: 0; } }
+  .launcher { position: fixed; z-index: 260000; inset-block-start: clamp(var(--desk-gap, 8px), 11dvh, 7rem); inset-inline: 0; display: flex; flex-direction: column; inline-size: min(42rem, calc(100vw - 2 * var(--desk-gap, 8px))); max-block-size: min(40rem, calc(100dvh - 2 * clamp(var(--desk-gap, 8px), 11dvh, 7rem))); margin-inline: auto; overflow: hidden; border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 1.5rem 4rem -0.75rem rgb(0 0 0 / 0.5); animation: askwin-in var(--d-spring-default-duration) var(--d-spring-default) both; }
+  /* With words it keeps its size: what is found comes in without moving anything. */
+  .launcher[data-words] { block-size: 40rem; }
+
+  .launcher__search { display: flex; flex: none; align-items: center; gap: var(--d-space-12); min-block-size: 3.25rem; padding-inline: var(--d-space-16) var(--d-space-12); color: var(--d-color-text-secondary); }
+  .launcher__search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: var(--d-color-text-primary); font: inherit; font-size: var(--d-type-title-3-size); }
+  .launcher__search input::placeholder { color: var(--d-color-text-tertiary); opacity: 1; }
+  .launcher__about { display: flex; flex: 0 1 auto; align-items: center; gap: var(--d-space-6); min-width: 0; max-inline-size: 45%; padding: var(--d-space-4) var(--d-space-10); border-radius: 999px; background: var(--d-color-fill-control); color: var(--d-color-text-primary); }
+  .launcher__about > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .launcher__clear { display: grid; flex: none; place-items: center; inline-size: 1.75rem; block-size: 1.75rem; padding: 0; border: 0; border-radius: var(--d-radius-md); background: none; color: inherit; cursor: pointer; }
+  .launcher__clear:hover { background: var(--d-color-fill-hover); }
+
+  .launcher__kinds { display: flex; flex: none; gap: var(--d-space-2); padding: 0 var(--d-space-12) var(--d-space-8); overflow-x: auto; scrollbar-width: none; }
+  .launcher__kinds button { display: flex; flex: none; align-items: baseline; gap: var(--d-space-4); min-block-size: 1.75rem; padding: var(--d-space-4) var(--d-space-10); border: 0; border-radius: 999px; background: none; color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); cursor: pointer; }
+  .launcher__kinds button:hover { background: var(--d-color-fill-hover); }
+  .launcher__kinds button[aria-pressed='true'] { background: var(--d-color-fill-control); color: var(--d-color-text-primary); font-weight: var(--d-font-weight-medium); }
+  .launcher__kinds span { color: var(--d-color-text-tertiary); font-variant-numeric: tabular-nums; }
+
+  .launcher__list { display: flex; flex: 1; flex-direction: column; min-block-size: 0; border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .launcher__found { flex: 1; min-block-size: 0; padding: var(--d-space-8) var(--d-space-8) var(--d-space-4); overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
+  .launcher[data-words] .launcher__found { scrollbar-gutter: stable; }
+  .launcher__found .desk-label { padding-block: var(--d-space-10) var(--d-space-4); }
+  .launcher__found > :first-child .desk-label { padding-block-start: var(--d-space-4); }
+  .launcher [aria-selected='true'] { background: var(--d-color-fill-hover); }
+  .launcher__none { margin: 0; padding: var(--d-space-12) var(--d-space-10); color: var(--d-color-text-secondary); overflow-wrap: anywhere; }
+  .launcher__none button { padding: 0; border: 0; background: none; color: var(--d-color-text-primary); font: inherit; text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer; }
+
+  /* One thing found. */
+  .found { display: flex; align-items: center; gap: var(--d-space-12); inline-size: 100%; min-block-size: 2.5rem; padding: var(--d-space-6) var(--d-space-10); border: 0; border-radius: var(--d-radius-md); background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .found:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: -2px; }
+  .found__lead { display: grid; flex: none; place-items: center; inline-size: 1.25rem; color: var(--d-color-text-secondary); }
+  .found__text { display: grid; flex: 1; min-width: 0; }
+  .found__text > :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .found__text b { font-weight: var(--d-font-weight-regular, 400); }
+  .found__text small { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .found mark { background: none; color: inherit; font-weight: var(--d-font-weight-semibold); }
+  .found small mark { color: var(--d-color-text-primary); }
+  .found__when { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .found:has(small) .found__when { align-self: start; padding-block-start: 0.125rem; }
+  .found--way b { color: var(--d-color-text-secondary); }
+  .launcher__ask { position: relative; flex: none; inline-size: auto; margin: var(--d-space-6) var(--d-space-8); }
+  .launcher__ask::before { content: ''; position: absolute; inset: calc(-1 * var(--d-space-6)) calc(-1 * var(--d-space-8)) auto; border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+
+  .launcher__keys { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: var(--d-space-4); min-block-size: 2.25rem; padding-inline: var(--d-space-16) var(--d-space-8); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .launcher__keys button { display: flex; flex: none; align-items: center; gap: var(--d-space-6); padding: var(--d-space-4) var(--d-space-8); border: 0; border-radius: var(--d-radius-sm); background: none; color: inherit; font: inherit; cursor: pointer; }
+  .launcher__keys button:hover { background: var(--d-color-fill-hover); }
+  .launcher__status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  /* On the home screen, under the box: over the cards, so that they stay where they are. */
+  .me-home__ask { position: relative; display: grid; justify-items: center; inline-size: 100%; }
+  .me-home__found { position: absolute; inset-block-start: calc(100% + var(--d-space-6)); z-index: 2; inline-size: min(34rem, 100%); padding: var(--d-space-6); border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 1rem 2.5rem -0.75rem rgb(0 0 0 / 0.4); }
+  .me-home__found .found:is(:hover, :focus-visible) { background: var(--d-color-fill-hover); }
+
+  /* A card that a hit opened, among the others of its page. */
+  [data-thing] { transition: box-shadow var(--d-duration-base) var(--d-ease-out); }
+  [data-thing][data-shown] { box-shadow: 0 0 0 2px var(--d-color-accent-base); }
+
+  /* The apps, while there are no words. */
+  .launcher__apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.75rem, 1fr)); gap: var(--d-space-4); }
+  .launcher__app { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--d-space-8); min-width: 0; padding: var(--d-space-12) var(--d-space-4) var(--d-space-8); border: 0; border-radius: var(--d-radius-lg); background: none; color: inherit; font: inherit; cursor: pointer; }
+  .launcher__icon { position: relative; display: grid; place-items: center; inline-size: 2.75rem; block-size: 2.75rem; border-radius: var(--d-radius-lg); background: var(--d-color-bg-raised); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
+  .launcher__icon .dock__n { inset-block-start: -0.25rem; inset-inline-end: -0.25rem; }
+  .launcher__name { max-inline-size: 100%; overflow: hidden; font-size: var(--d-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
+  .launcher__pin { position: absolute; inset-block-start: var(--d-space-6); inset-inline-end: var(--d-space-6); color: var(--d-color-text-tertiary); } .launcher__pin svg { inline-size: 0.75rem; block-size: 0.75rem; }
+  .launcher__foot { flex: none; padding: var(--d-space-8); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .launcher__foot .dock__foot { flex-direction: row; justify-content: center; } .launcher__foot .app-rail__now { grid-auto-flow: column; align-items: center; inline-size: auto; white-space: nowrap; }
+
+  /* On a small screen it takes the desktop. */
+  @media (max-width: 44rem) { .launcher, .launcher[data-words] { inset: var(--desk-gap, 8px); inline-size: auto; block-size: auto; max-block-size: none; margin: 0; } }
+  @media (prefers-reduced-motion: reduce) { .launcher, .launcher__veil { animation: none; } }
+}

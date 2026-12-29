@@ -3,11 +3,11 @@
 //! WAL mode, so the command line can read while the server writes. Migrations are numbered and only ever
 //! added to: the file remembers how many it has had (`user_version`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use crate::Result;
 
@@ -743,11 +743,13 @@ const MIGRATIONS: &[&str] = &[
 
 pub struct Db {
     conn: Mutex<Connection>,
+    /// Where it is, to be read beside the connection above. None in memory.
+    file: Option<PathBuf>,
 }
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::prepare(Connection::open(path)?)
+        Ok(Self { file: Some(path.to_path_buf()), ..Self::prepare(Connection::open(path)?)? })
     }
 
     /// A database that lives in memory and vanishes with the process. For tests.
@@ -764,12 +766,21 @@ impl Db {
             // On a line of its own: a migration that ends in a comment must not swallow the COMMIT.
             conn.execute_batch(&format!("BEGIN; {sql}\n; PRAGMA user_version = {}; COMMIT;", i + 1))?;
         }
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self { conn: Mutex::new(conn), file: None })
     }
 
     /// Runs `f` with the connection. Keep it short: one connection serves everyone.
     pub fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(f(&conn)?)
+    }
+
+    /// Runs `f`, which reads for long (a search through every message), with a connection of its own that can only
+    /// read: nobody waits for it. In memory there is only the one.
+    pub fn reading<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        let Some(file) = &self.file else { return self.with(f) };
+        let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         Ok(f(&conn)?)
     }
 }
@@ -786,6 +797,23 @@ mod tests {
         let tables: i64 =
             db.with(|c| c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('settings', 'events', 'sessions', 'messages', 'summaries')", [], |r| r.get(0))).unwrap();
         assert_eq!(tables, 5);
+    }
+
+    #[test]
+    fn a_long_read_holds_nobody_up_and_can_change_nothing() {
+        let dir = crate::testing::TempDir::new("demido-db-reading");
+        let db = Db::open(&dir.join("demido.db")).unwrap();
+        db.with(|c| c.execute("INSERT INTO settings (key, value, updated_at) VALUES ('a', '1', 1)", [])).unwrap();
+        db.reading(|c| {
+            let count = |c: &Connection| c.query_row("SELECT count(*) FROM settings", [], |r| r.get::<_, i64>(0));
+            assert_eq!(count(c)?, 1);
+            // Written while it reads, on the one connection: it neither waits nor is waited for.
+            db.with(|w| w.execute("INSERT INTO settings (key, value, updated_at) VALUES ('b', '2', 2)", [])).unwrap();
+            assert_eq!(count(c)?, 2);
+            assert!(c.execute("DELETE FROM settings", []).is_err(), "it only reads");
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// Mail an earlier Demido kept: the list stays as it was until the server is asked, and only what it could not read

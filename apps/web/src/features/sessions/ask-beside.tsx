@@ -26,9 +26,17 @@ export type About =
 const asked = new Map<string, string>()
 const CHOSEN = 'demido.askModel'
 
+/** Asks about a thing in a session of its own, and gives its id. Its panel goes on in the same one. */
+export async function askAbout(about: About, question: string, model: string | undefined): Promise<string> {
+  const made = await coreSend<{ id: string }>('POST', '/ask', { about, question, model })
+  asked.set(JSON.stringify(about), made.id)
+  await readSession(made.id)
+  return made.id
+}
+
 /** The models that can answer here: those that use Demido's tools (Claude Code and OpenCode work with their own). The
     last one chosen is remembered. */
-function useAskModel(): [{ id: string; label: string }[], string | undefined, (id: string) => void] {
+export function useAskModel(): [{ id: string; label: string }[], string | undefined, (id: string) => void] {
   const choices = useChoices().filter((m) => !m.id.startsWith('claude-code/') && !m.id.startsWith('opencode/'))
   const [model, setModel] = useState(() => { try { return localStorage.getItem(CHOSEN) ?? '' } catch { return '' } })
   const choose = (id: string) => {
@@ -81,9 +89,7 @@ export function AskBeside({ about, title, suggestions, onClose }: { about: About
       if (session) {
         if (!(await say(session, mine))) putBack()
       } else {
-        const made = await coreSend<{ id: string }>('POST', '/ask', { about, question: mine, model })
-        asked.set(key, made.id)
-        await readSession(made.id)
+        await askAbout(about, mine, model)
       }
     } catch (e) {
       putBack()

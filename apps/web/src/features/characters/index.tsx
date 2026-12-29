@@ -2,15 +2,19 @@
    message box, is told its instructions after Demido's own, as the person's, and answers with its model,
    thinking and temperature where it has them. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
-import { AudioLines, Copy, Download, ImagePlus, MessageSquare, MoreHorizontal, Pencil, Play, Plus, Trash2, Upload, UserRound } from 'lucide-react'
+import { useNavigate, useParams } from 'react-router'
+import { AudioLines, Copy, Download, ImagePlus, MessageSquare, MoreHorizontal, Pencil, Play, Plus, SearchX, Trash2, Upload, UserRound } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { changeCharacter, deleteCharacter, fileOf, importCharacter, initials, makeCharacter, pictureOf, removePicture, setPicture, useCharacters, watchCharacters, type Character, type NewCharacter } from '@/data/characters'
+import { answers } from '@/data/find'
 import { voiceStatus, type VoiceStatus } from '@/data/voice'
 import { useModelChoices } from '@/data/model-choices'
 import { newSession } from '@/data/real-sessions'
 import { toast } from '@/data/toasts'
 import { Brief, Button, ContextMenu, Dialog, Empty, Facts, Icon, Menu, Page, Select, Signal, Skeleton, Slider, Switch, type MenuEntry } from '@/ui'
+import { plural } from '@/ui/format'
+import { Find } from '@/ui/list'
+import { useSearched, useThingShown } from '@/ui/searched'
 
 const BLANK: NewCharacter = { name: '', about: '', model: null, thinking: null, temperature: null, instructions: '', voice: null }
 
@@ -122,6 +126,11 @@ export function Characters() {
     if (id) navigate(`/sessions/${id}`)
   }
   const modelName = (m: string | null) => (m ? choices.find((x) => x.value === m)?.label.replace(/, loaded$/, '') ?? m : 'the session’s')
+  const [q, setQ] = useSearched()
+  const page = useRef<HTMLDivElement>(null)
+  const needle = q.trim()
+  useThingShown(page, useParams()['*'], list !== null && !needle)
+  const found = list && needle ? list.filter((c) => answers(needle, c.name, `${c.about} ${c.instructions} ${c.model ?? ''}`)) : list
   const bring = useRef<HTMLInputElement>(null)
   const bringIn = async (file: File) => {
     try {
@@ -149,10 +158,13 @@ export function Characters() {
       {!list && !error && <Skeleton rows={3} lead />}
       {list && list.length === 0 && <Empty icon={UserRound} title="No characters yet" text="A name, a model and your instructions: a session started with it follows them." action={<Button variant="primary" onClick={() => setEditing(BLANK)}><Icon icon={Plus} />New character</Button>} />}
       {list && list.length > 0 && (
-        <div className="app-grid">
-          {list.map((c) => (
+        <>
+        <Find value={q} onChange={setQ} label={`Search ${plural(list.length, 'character')}`} />
+        {!found!.length && <Empty compact icon={SearchX} title={`No character answers to “${needle}”`} text="Their names, what is said about them, their instructions and their models are searched." action={<Button size="sm" onClick={() => setQ('')}>Show all characters</Button>} />}
+        <div className="app-grid" ref={page}>
+          {found!.map((c) => (
             <ContextMenu key={c.id} items={menu(c)}>
-              <article className="d-card chr__card">
+              <article className="d-card chr__card" data-thing={c.id}>
                 <header className="d-card__head">
                   <Avatar c={c} size="lg" />
                   <div className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1, minWidth: 0 }}>
@@ -173,6 +185,7 @@ export function Characters() {
             </ContextMenu>
           ))}
         </div>
+        </>
       )}
       {editing && <Editor character={editing} onClose={() => setEditing(null)} />}
       {deleting && <Dialog open onOpenChange={(o) => !o && setDeleting(null)} title={`Delete ${deleting.name}?`} text="Sessions set to it stay, with everything said in them, and are set to none."

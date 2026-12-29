@@ -116,6 +116,15 @@ describe('the search', () => {
     expect(core.all('GET', /search/).slice(1).map((a) => folderOf(a.path)).sort()).toEqual(['Garden', 'INBOX', 'Put away'])
     expect(listed()).toEqual(['Beans'])
   })
+  it('takes its words from the address, for all the mail of every account, once', async () => {
+    await show('/email?q=beans')
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('beans')
+    expect(core.all('GET', /search/).map((a) => `${idOf(a.path)} ${folderOf(a.path)}`).sort()).toEqual(['home Garden', 'home INBOX', 'home Put away', 'work Garden', 'work INBOX', 'work Put away'])
+    expect(listed()).toEqual(['Beans'])
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } }); await settle(5)
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('')
+    expect(core.all('GET', /search/)).toHaveLength(6)
+  })
 })
 
 describe('a message', () => {

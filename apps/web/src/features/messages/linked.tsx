@@ -1,7 +1,8 @@
 /* One chat app: WhatsApp, Telegram or Discord. The person's own accounts of it (DECISIONS G17 to G21, G26), each with its
    chats (conversation.tsx); where there is none yet, or another one is wanted, the steps to link it (link.tsx); and the
    service's bots (bots.tsx). Which of these is shown is chosen at the left. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useLocation } from 'react-router'
 import { ArrowLeft, Bot, KeyRound, Link2, Trash2 } from 'lucide-react'
 import { coreSend, onCoreEvent } from '@/data/core'
 import { draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
@@ -11,7 +12,7 @@ import { Button, Dialog, Icon, Signal, Skeleton } from '@/ui'
 import { List, Place } from '@/ui/list'
 import { Main, Screen, Side } from '@/ui/screen'
 import { BotsPage, type CoreBot } from './bots'
-import { Chats, type AppPage } from './conversation'
+import { Chats, type AppPage, type Told } from './conversation'
 import { LinkSteps } from './link'
 import { forgetAccount, moveTo } from './outbox'
 import type { Service } from './services'
@@ -48,6 +49,27 @@ export function ChatApp({ svc }: { svc: Service }) {
     setChosen(id)
     try { localStorage.setItem(remembered, id) } catch { /* the first is shown next time */ }
   }
+  // What the address asks for: `?account=&chat=&message=`, or `?q=<words>`. Done once each time it is asked for.
+  const { search: query, state, key: arrival } = useLocation()
+  const [told, setTold] = useState<Told | null>(null)
+  const done = useCallback(() => setTold(null), [])
+  useEffect(() => {
+    const of = new URLSearchParams(query), chat = of.get('chat'), q = of.get('q')
+    if (!chat && !q) return
+    let wanted = true
+    // What is known of the accounts may be of an hour ago: whether this one is there is said by the core.
+    void again().then(() => {
+      if (!wanted) return
+      setTold({ account: of.get('account'), chat, message: of.get('message'), said: (state as { said?: number } | null)?.said, q })
+      setPage(null)
+    })
+    return () => { wanted = false }
+  }, [arrival])
+  useEffect(() => {
+    if (!told?.account || !accounts) return
+    if (accounts.some((a) => a.id === told.account && a.state !== 'linking')) choose(told.account)
+    else { setTold(null); toast('That chat is of an account that is no longer in Demido.') }
+  }, [told, Boolean(accounts)])
   useEffect(() => {
     const offs = ['linked.added', 'linked.changed', 'linked.linked', 'linked.removed', 'linked.gone', 'linked.stopped'].map((k) => onCoreEvent(k, () => void again()))
     return () => offs.forEach((o) => o())
@@ -129,7 +151,7 @@ export function ChatApp({ svc }: { svc: Service }) {
     <>
       {linked ? (
         <WordsAccount.Provider value={linked.id}>
-          <Chats key={linked.id} account={linked} accounts={all} svc={svc} page={beside} onPage={setPage} bots={marks} onRemove={() => setRemoving(linked)} onAccount={choose} onLinkAgain={() => setEnding(linked)} onLinkMore={linkMore} />
+          <Chats key={linked.id} account={linked} accounts={all} svc={svc} told={told} onTold={done} page={beside} onPage={setPage} bots={marks} onRemove={() => setRemoving(linked)} onAccount={choose} onLinkAgain={() => setEnding(linked)} onLinkMore={linkMore} />
         </WordsAccount.Provider>
       ) : bare(relinking ? 'Link your account again' : 'Link your account', steps)}
       {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(null)} title={`Remove ${removing.name} from Demido?`} text={svc.id === 'discord' ? 'Demido forgets its token and what it kept. Change your Discord password to end the token.' : `Demido signs out at ${svc.name} and forgets what it kept. Nothing is deleted at ${svc.name}.`}

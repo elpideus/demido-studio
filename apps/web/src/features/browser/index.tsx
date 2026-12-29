@@ -4,15 +4,18 @@
    sets of sign-ins are made, renamed and deleted here, and the program itself is one press away. */
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { AppWindow, ChevronDown, ChevronRight, Copy, Globe, KeyRound, MessageSquare, Plus, Settings2, Trash2, X } from 'lucide-react'
+import { AppWindow, ChevronDown, ChevronRight, Copy, Globe, KeyRound, MessageSquare, Plus, SearchX, Settings2, Trash2, X } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { coreGet, coreSend } from '@/data/core'
 import { addProfile, colourOf, front, isPerson, nameOf, PERSON, readGroups, readProfiles, removeProfile, renameProfile, useBrowser, watchBrowser, type Group, type Profile } from '@/data/browser'
+import { answers } from '@/data/find'
 import { useReal } from '@/data/real-sessions'
 import { setSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Select, Signal, Tip, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
+import { Find } from '@/ui/list'
+import { useSearched } from '@/ui/searched'
 import { LiveBrowser } from '@/features/sessions/live-browser'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { Program } from './program'
@@ -124,6 +127,7 @@ export function Browser() {
   const [managing, setManaging] = useState(false)
   // The one ask panel (I26), beside the page in front.
   const [askOpen, setAskOpen] = useState(false)
+  const [q, setQ] = useSearched()
   const [downloaded, setDownloaded] = useState<boolean | null>(null)
   useEffect(() => { watchBrowser(); void readProfiles(); void readGroups() }, [])
   useEffect(() => { coreGet<{ kept: unknown }>('/browser').then((s) => setDownloaded(Boolean(s.kept)), () => setDownloaded(false)) }, [view])
@@ -145,8 +149,15 @@ export function Browser() {
     try { await coreSend('POST', `/browser/places/${encodeURIComponent(o)}/tabs`, {}); void readGroups() } catch (e) { toast(`No tab. ${(e as Error).message}`, undefined, 'task-failed') }
   }
   if (view === 'program' || downloaded === false) return <Program onBack={downloaded ? () => setView('tabs') : undefined} />
-  const own = shownGroups.filter((g) => isPerson(g.owner))
-  const theirs = shownGroups.filter((g) => !isPerson(g.owner))
+  // By a page's name and address, and by the session it is in, which then keeps all of its tabs.
+  const needle = q.trim()
+  const found = !needle ? shownGroups : shownGroups.flatMap((g) => {
+    if (!isPerson(g.owner) && answers(needle, titleOf(g.owner), '')) return g
+    const tabs = g.tabs.filter((t) => answers(needle, blank(t.address) ? 'New tab' : `${t.title} ${t.address}`, titleOf(g.owner)))
+    return tabs.length ? { ...g, tabs } : []
+  })
+  const own = found.filter((g) => isPerson(g.owner))
+  const theirs = found.filter((g) => !isPerson(g.owner))
   return (
     <div className="app-split bw" data-ask={askOpen ? '' : undefined}>
       <aside className="app-side" aria-label="Tabs">
@@ -160,12 +171,14 @@ export function Browser() {
         {profiles && profiles.length > 2 && (
           <Select label="Your new tabs in" value={yours} onChange={(v) => { setYours(v); setOwner(`${PERSON}${v}`) }} options={profiles.map((p) => ({ value: p.id, label: p.private ? 'Private: nothing kept' : `Your tabs in ${p.name}` }))} />
         )}
+        {groups && groups.some((g) => g.tabs.length) && <Find value={q} onChange={setQ} label="Search tabs" />}
         <div className="app-side__scroll">
           {!groups ? <p className="app-empty"><Glyph name="task-running" busy /> Reading the tabs…</p> : (
             <>
               <ul className="bw__groups">{own.map((g) => <GroupList key={g.owner} group={g} title={titleOf(g.owner)} shown={g.owner === owner} onShow={() => setOwner(g.owner)} onChoose={(tab) => { setOwner(g.owner); void front(g.owner, tab) }} />)}</ul>
-              <p className="d-list__label">Sessions' tabs</p>
-              {!theirs.length ? <p className="app-empty">No session has a page open. A model opens one, and its tabs are listed here in a colour of their own.</p>
+              {needle && !found.length && <Empty compact icon={SearchX} title={`No tab answers to “${needle}”`} action={<Button size="sm" onClick={() => setQ('')}>Show all tabs</Button>} />}
+              {(!needle || theirs.length > 0) && <p className="d-list__label">Sessions' tabs</p>}
+              {needle && !theirs.length ? null : !theirs.length ? <p className="app-empty">No session has a page open. A model opens one, and its tabs are listed here in a colour of their own.</p>
                 : <ul className="bw__groups">{theirs.map((g) => <GroupList key={g.owner} group={g} title={titleOf(g.owner)} shown={g.owner === owner} onShow={() => setOwner(g.owner)} onChoose={(tab) => { setOwner(g.owner); void front(g.owner, tab) }} />)}</ul>}
             </>
           )}

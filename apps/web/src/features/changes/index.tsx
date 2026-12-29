@@ -24,6 +24,7 @@ import { copyText } from '@/ui/clipboard'
 import { dayGroup, longTime, plural, shortTime } from '@/ui/format'
 import { Fact, FactList, Find, Fold, Group, List, Place, Row, Some } from '@/ui/list'
 import { Main, Screen, Side, useScreen } from '@/ui/screen'
+import { useSearched } from '@/ui/searched'
 import { Lines, piecesOf } from './diff'
 import './changes.css'
 
@@ -183,7 +184,7 @@ function ChangesPage() {
   const failed = useChanges((s) => s.failed)
   const [chosen, setChosen] = useState<number | 'all' | null>(null)
   const [forgetting, setForgetting] = useState<WinChange | null>(null)
-  const [q, setQ] = useState('')
+  const [q, setQ] = useSearched()
   const [only, setOnly] = useState<string[]>([])
   useEffect(() => watchChanges(), [])
   // What was open last: a change that is forgotten leaves a narrow window on the page of them all, not on nothing.

@@ -14,6 +14,7 @@ import { Button, Empty, Icon, Menu, Signal, Skeleton, type MenuEntry } from '@/u
 import { plural, shortSize } from '@/ui/format'
 import { Find, Group, List, Place, Some, type Filter } from '@/ui/list'
 import { Main, Screen, Side } from '@/ui/screen'
+import { useSearched } from '@/ui/searched'
 import { ComingRow, DownloadsMain } from './downloads'
 import { FoldersDialog } from './folders'
 import { HubDetails, HubMain, HubRow, under, useHubModel, useHubSearch } from './hub'
@@ -71,7 +72,7 @@ function ModelsScreen() {
   const named = asked.get('model')
   useEffect(() => { if (named) go(addressOf('here', named), { replace: true }) }, [named, go, setAsked])
 
-  const [q, setQ] = useState('')
+  const [q, setQ] = useSearched()
   const [caps, setCaps] = useState<Cap[]>([])
   const [folders, setFolders] = useState(false)
   const [ask, setAsk] = useState<Asked | null>(null)

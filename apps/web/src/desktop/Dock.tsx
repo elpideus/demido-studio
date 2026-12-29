@@ -157,8 +157,8 @@ export function Dock() {
   const shown = pages[page] ?? []
   const elsewhere = (from: number, to: number) => pages.slice(from, to).flat(2).some((e) => countOf(e) > 0)
   const start = (
-    <Tip side={away} label="All apps (Ctrl+K)">
-      <button type="button" className="dock__item" data-launcher="" aria-label="All apps" aria-expanded={launching} aria-haspopup="dialog" onClick={() => showLauncher(!launching)}><Icon icon={Grip} size="lg" /></button>
+    <Tip side={away} label="Search, and all apps (Ctrl+K)">
+      <button type="button" className="dock__item" data-launcher="" aria-label="Search, and all apps" aria-expanded={launching} aria-haspopup="dialog" onClick={() => showLauncher(!launching)}><Icon icon={Grip} size="lg" /></button>
     </Tip>
   )
   const pager = pages.length > 1 && (
@@ -194,7 +194,7 @@ export function Dock() {
       )}
     </nav>
     {wide && <div className="desk__corner" data-at="end"><DockFoot side={away} /></div>}
-    {launching && <Launcher all={all} pinnedKeys={own} menu={(e) => menu(e as Entry)} onOpen={(e) => { const mine = mineOf(e as Entry); if (mine.length) focus(mine[0].id); else open(e.path) }} onDrag={(ev, e) => carry(ev, e.key, e.icon, drop(e.key), () => showLauncher(false))} foot={short ? <DockFoot side="top" /> : null} />}
+    {launching && <Launcher all={all} pinnedKeys={own} menu={(e) => menu(e as Entry)} onOpen={(e) => { const mine = mineOf(e as Entry); if (mine.length) focus(mine[0].id); else open(e.path) }} onDrag={(ev, e) => carry(ev, e.key, e.icon, drop(e.key), () => showLauncher(false))} go={(path, how) => void open(path, how)} foot={short ? <DockFoot side="top" /> : null} />}
     </RailSide.Provider>
   )
 }

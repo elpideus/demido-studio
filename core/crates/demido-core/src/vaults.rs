@@ -49,6 +49,8 @@ pub struct Vaults {
     /// Where files deleted in a place are kept (`<deleted>/place-<id>`).
     deleted_in: PathBuf,
     indexes: Mutex<HashMap<String, Arc<RwLock<Index>>>>,
+    /// Held while a vault is read for the first time: whoever asks for it meanwhile waits, and does not read it too.
+    building: Mutex<()>,
     /// The vaults watched whole, and the Obsidian vaults they are kept in step with: by `place:` or `step:` and id.
     whole: Mutex<HashMap<String, Watcher>>,
     /// The folders the window looks at, each with when it last listed it.
@@ -72,6 +74,7 @@ impl Vaults {
             events,
             deleted_in,
             indexes: Mutex::default(),
+            building: Mutex::default(),
             whole: Mutex::default(),
             looked: Mutex::default(),
             stepping: Mutex::default(),
@@ -188,8 +191,13 @@ impl Vaults {
         if place.missing {
             return Err(Error::NotFound(format!("The vault \"{}\" is not there now ({}).", place.name, place.path)));
         }
-        if let Some(index) = self.indexes.lock().unwrap_or_else(|e| e.into_inner()).get(&place.id) {
-            return Ok(index.clone());
+        let there = || self.indexes.lock().unwrap_or_else(|e| e.into_inner()).get(&place.id).cloned();
+        if let Some(index) = there() {
+            return Ok(index);
+        }
+        let _one = self.building.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = there() {
+            return Ok(index);
         }
         let index = Arc::new(RwLock::new(Index::build(Path::new(&place.path))));
         self.indexes.lock().unwrap_or_else(|e| e.into_inner()).entry(place.id.clone()).or_insert(index.clone());

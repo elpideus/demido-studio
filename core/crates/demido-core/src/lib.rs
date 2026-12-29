@@ -69,6 +69,7 @@ pub mod remote;
 pub mod runtime;
 pub mod sandbox;
 pub mod schedules;
+pub mod search_all;
 pub mod servers;
 pub mod sessions;
 pub mod settings;

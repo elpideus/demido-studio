@@ -2,7 +2,10 @@ import { Component, useContext, useEffect, useLayoutEffect, useRef, useState, ty
 import { heedModels } from '@/data/wallpaper'
 import { watchChanges } from '@/data/changes'
 import { ChangeThis, startPointing } from '@/desktop/change-this'
-import { SquareDashedMousePointer, X } from 'lucide-react'
+import { entries } from '@/desktop/entries'
+import { Launcher, showLauncher, useLauncher } from '@/desktop/launcher'
+import { watchNow } from '@/data/desk'
+import { Search, SquareDashedMousePointer, X } from 'lucide-react'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { newSession } from '@/data/real-sessions'
 import { firstModel } from '@/data/model-choices'
@@ -64,8 +67,8 @@ export function App() {
     if (here && (here.id !== 'sessions' || pathname === '/sessions')) document.title = `${here.title} · Demido Studio`
     else if (!here) document.title = 'Demido Studio'
   }, [pathname, features])
-  // A few keys, as a desktop app has them: Ctrl+, opens Settings; Ctrl+Shift+O starts a session; / goes to the
-  // message box. None of them while typing, except the first two.
+  // A few keys, as a desktop app has them: Ctrl+, opens Settings; Ctrl+K searches all of Demido; Ctrl+Shift+O starts a
+  // session; / goes to the message box, but not while typing.
   useEffect(() => {
     const keys = async (e: KeyboardEvent) => {
       // A key something took already (the live browser's page, an editor) is not the window's.
@@ -73,6 +76,7 @@ export function App() {
       const typing = e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"], .lb__view')
       const mod = e.ctrlKey || e.metaKey
       if (mod && !e.shiftKey && e.key === ',') { e.preventDefault(); navigate('/settings') }
+      else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showLauncher(!useLauncher.getState().shown) }
       else if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); startPointing() }
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
@@ -109,6 +113,7 @@ export function App() {
         </main>
         <Toasts />
         <ChangeThis />
+        {!locked && <SearchAll />}
         {!locked && <CallLayer />}
         <OutsideQuestion />
       </div>
@@ -140,6 +145,14 @@ export class Fallen extends Component<{ at: string; children: ReactNode }, { pro
   }
 }
 
+/** The one search (DECISIONS I38), as the desktop has it: here everything it finds opens in this one place. */
+function SearchAll() {
+  const shown = useLauncher((s) => s.shown)
+  const navigate = useNavigate()
+  useEffect(() => { if (shown) watchNow() }, [shown])
+  return shown && <Launcher all={entries()} desktop={false} onOpen={(e) => navigate(e.path)} go={(path, how) => navigate(path, { state: how.state })} />
+}
+
 function Rail() {
   const features = allFeatures()
   const { pathname } = useLocation()
@@ -165,6 +178,10 @@ function Rail() {
   return (
     <nav className="app-rail" aria-label="Demido Studio">
       <NavLink to="/" className="app-rail__brand" aria-label="Demido Studio" dangerouslySetInnerHTML={{ __html: logo }} />
+      <button type="button" className="app-rail__item" data-launcher="" onClick={() => showLauncher(!useLauncher.getState().shown)} title="Search all of Demido (Ctrl+K)">
+        <span className="d-icon d-icon--lg" aria-hidden="true"><Search /></span>
+        <span>Search</span>
+      </button>
       <div className="app-rail__scroll" ref={scroll} data-pill={pill ? '' : undefined}>
         {pill && <span className="app-rail__pill" aria-hidden="true" data-moved={pill.moved ? '' : undefined} style={{ width: pill.w, height: pill.h, transform: `translate(${pill.x}px, ${pill.y}px)` }} />}
         {GROUPS.map((g) => {

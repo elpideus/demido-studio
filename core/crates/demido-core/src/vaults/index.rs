@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
 use super::markdown::{self, Form, Heading, Link};
+use crate::sessions::find::{Query, fold};
 
 /// Folders that are never read: Obsidian's own settings and trash, a repository's history, and any other folder or
 /// file whose name starts with a dot (as Obsidian hides them), Demido's half-written files among them.
@@ -138,6 +139,10 @@ pub struct Found {
     pub path: String,
     pub title: String,
     pub lines: Vec<FoundLine>,
+    /// When it last changed, in milliseconds since 1970.
+    pub modified: Option<i64>,
+    /// How many of its lines have one of the words.
+    pub in_all: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
@@ -260,6 +265,15 @@ fn line_around(text: &str, at: usize) -> String {
     let end = text[at.min(text.len())..].find('\n').map_or(text.len(), |n| at + n);
     let line = text[start..end].trim();
     if line.chars().count() <= 300 { line.to_string() } else { format!("{}…", line.chars().take(300).collect::<String>()) }
+}
+
+/// A line as a search shows it: whole, or, when it is long, the piece of it the words are in.
+fn around(line: &str, words: &[String]) -> String {
+    if line.chars().count() <= 200 {
+        return line.to_string();
+    }
+    let (before, hit, after) = Query::of_words(words).cut(line);
+    format!("{before}{hit}{after}")
 }
 
 impl Index {
@@ -654,7 +668,7 @@ impl Index {
                 }
             } else if let Some(inner) = rest.strip_prefix("-\"") {
                 let end = inner.find('"').unwrap_or(inner.len());
-                not.push(inner[..end].to_lowercase());
+                not.push(fold(&inner[..end]));
                 rest = inner.get(end + 1..).unwrap_or("").trim_start();
                 continue;
             } else {
@@ -662,7 +676,7 @@ impl Index {
                 (rest[..end].to_string(), &rest[end..])
             };
             rest = after.trim_start();
-            let lower = token.to_lowercase();
+            let lower = fold(&token);
             if let Some(t) = lower.strip_prefix("tag:") {
                 tags.push(t.trim_start_matches('#').to_string());
             } else if let Some(p) = lower.strip_prefix("path:") {
@@ -680,45 +694,54 @@ impl Index {
         }
         let mut found: Vec<(usize, Found)> = Vec::new();
         for note in self.notes.values() {
-            let title = note.title.to_lowercase();
-            let aliases: Vec<String> = note.read.aliases.iter().map(|a| a.to_lowercase()).collect();
-            let text = note.text.to_lowercase();
+            let title = fold(&note.title);
+            let aliases: Vec<String> = note.read.aliases.iter().map(|a| fold(a)).collect();
+            let text = fold(&note.text);
             let has = |w: &str| title.contains(w) || aliases.iter().any(|a| a.contains(w)) || text.contains(w);
             if !words.iter().all(|w| has(w)) || not.iter().any(|w| has(w)) {
                 continue;
             }
             if !tags.iter().all(|t| {
                 note.read.tags.iter().any(|nt| {
-                    let nt = nt.to_lowercase();
+                    let nt = fold(nt);
                     nt == *t || nt.starts_with(&format!("{t}/"))
                 })
             }) {
                 continue;
             }
-            if !paths.iter().all(|p| note.path.to_lowercase().contains(p)) || !files.iter().all(|f| title.contains(f)) {
+            if !paths.iter().all(|p| fold(&note.path).contains(p)) || !files.iter().all(|f| title.contains(f)) {
                 continue;
             }
             let mut lines = Vec::new();
             for (i, line) in note.text.lines().enumerate() {
-                let l = line.to_lowercase();
-                if !words.is_empty() && words.iter().any(|w| l.contains(w)) {
-                    let shown = line.trim();
-                    let shown = if shown.chars().count() <= 200 { shown.to_string() } else { format!("{}…", shown.chars().take(200).collect::<String>()) };
-                    lines.push(FoundLine { line: i + 1, text: shown });
+                let l = fold(line);
+                let has = words.iter().filter(|w| l.contains(w.as_str())).count();
+                if has > 0 {
+                    lines.push((has, i, line));
                 }
             }
+            let in_all = lines.len();
             let score = if words.iter().any(|w| title.contains(w)) {
                 10_000
             } else if words.iter().any(|w| aliases.iter().any(|a| a.contains(w))) {
                 5_000
             } else {
                 0
-            } + lines.len();
+            } + in_all;
+            // The lines with the most of the words, as they come in the note.
+            lines.sort_by_key(|(has, i, _)| (std::cmp::Reverse(*has), *i));
             lines.truncate(3);
-            found.push((score, Found { path: note.path.clone(), title: note.title.clone(), lines }));
+            lines.sort_by_key(|(_, i, _)| *i);
+            let lines = lines.into_iter().map(|(_, i, line)| FoundLine { line: i + 1, text: around(line.trim(), &words) }).collect();
+            found.push((score, Found { path: note.path.clone(), title: note.title.clone(), lines, modified: note.modified, in_all }));
         }
         found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
         found.into_iter().take(most).map(|(_, f)| f).collect()
+    }
+
+    /// Every note by its path, with its title, its other names and when it last changed.
+    pub(crate) fn notes(&self) -> impl Iterator<Item = (&str, &str, &[String], Option<i64>)> {
+        self.notes.values().map(|n| (n.path.as_str(), n.title.as_str(), n.read.aliases.as_slice(), n.modified))
     }
 
     /// Each file that moves when a file or a folder is renamed, by its old path and its new one.

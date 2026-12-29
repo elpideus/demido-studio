@@ -105,7 +105,7 @@ export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boole
   return (
     <form className="me-askbox" data-place={place} onSubmit={(e) => { e.preventDefault(); void ask() }}>
       {lead}
-      <textarea ref={box} rows={1} value={text} aria-label="Ask Demido" placeholder={session && shown ? 'Ask more' : 'Ask Demido, or give it a task'} data-askbox
+      <textarea ref={box} rows={1} value={text} aria-label="Ask Demido" placeholder={session && shown ? 'Ask more' : place === 'home' ? 'Search, or ask Demido' : 'Ask Demido, or give it a task'} data-askbox
         onChange={(e) => setText(e.target.value)}
         onFocus={() => { if (place !== 'home' && !useTalk.getState().open) useTalk.setState({ open: true }) }}
         onKeyDown={(e) => {

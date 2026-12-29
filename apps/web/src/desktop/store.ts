@@ -92,9 +92,19 @@ export const fresh = new Set<string>()
 
 const id = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`)
 
+/** What a window's place is told beside its address (the message to show, a note's line), by the window's id: heard once
+    by its screen, as a router's state is, and not kept with the layout. */
+export const useTold = create<Record<string, { path: string; state: unknown } | undefined>>(() => ({}))
+
 /** Opens a route in a window. An app that opens once brings its window to the front and goes there; `fresh` always
-    opens a new one. Returns the window's id, or null when no app has that route. */
-export function open(path: string, opts: { fresh?: boolean; maximized?: boolean } = {}): string | null {
+    opens a new one. `state` is for its screen, also when the window is at that address already. Returns the window's
+    id, or null when no app has that route. */
+export function open(path: string, opts: { fresh?: boolean; maximized?: boolean; state?: unknown } = {}): string | null {
+  const id = opened(path, opts)
+  if (id && opts.state !== undefined) useTold.setState({ [id]: { path, state: opts.state } })
+  return id
+}
+function opened(path: string, opts: { fresh?: boolean; maximized?: boolean }): string | null {
   const app = appOf(path)
   if (!app) return null
   const wins = get().wins

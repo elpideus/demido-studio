@@ -9,6 +9,7 @@ import { answers } from '@/data/find'
 import { useSettings } from '@/data/settings'
 import { Button, Empty, SettingRow, Skeleton } from '@/ui'
 import { Find, Group, List, Place } from '@/ui/list'
+import { useSearched, useThingShown } from '@/ui/searched'
 import { Main, Screen, Side } from '@/ui/screen'
 import { GROUPS, OTHER, SIGNS, type Category } from './plan'
 import { CoreRow, FULL, INSIDE_ANOTHER, OwnRow } from './rows'
@@ -58,6 +59,12 @@ function useSections(): ShownSection[] {
   }, [core, known])
 }
 
+/** Every setting there is, for the search across all of Demido: its name, the words it is found by, and where it is. */
+export function useEverySetting(): { id: string; name: string; words: string; section: string; sectionId: string; icon: LucideIcon }[] {
+  const sections = useSections()
+  return useMemo(() => sections.flatMap((s) => s.rows.map((r) => ({ id: r.id, name: r.name, words: r.words, section: s.title, sectionId: s.id, icon: SIGNS[r.id] ?? s.icon }))), [sections])
+}
+
 /** A category's settings, those that belong together in one card under a heading; a picker of pictures stands by itself. */
 function Rows({ section }: { section: ShownSection }) {
   const inPart = new Set(section.parts?.flatMap((p) => p.ids))
@@ -91,7 +98,7 @@ function SettingsPage() {
   const [wanted = '', one] = rest.split('/')
   const go = useNavigate()
   const { key } = useLocation()
-  const [q, setQ] = useState('')
+  const [q, setQ] = useSearched()
   const sections = useSections()
   const read = useSettings((s) => s.sections.length > 0)
   const needle = q.trim()
@@ -101,19 +108,12 @@ function SettingsPage() {
   const hits = found.reduce((n, s) => n + s.rows.length, 0)
   const open = (id: string) => { setQ(''); go(`/settings/${id}`) }
 
-  // Asked for one setting (from the search over all of Demido, or from another screen): it is brought into view, and shown for a moment.
   const page = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!one || !read) return
-    const el = [...(page.current?.querySelectorAll<HTMLElement>('[data-setting]') ?? [])].find((e) => e.dataset.setting === one)
-    if (!el) return
-    el.scrollIntoView({ block: 'center' })
-    el.setAttribute('data-shown', '')
-    const done = setTimeout(() => el.removeAttribute('data-shown'), 1600)
-    return () => { clearTimeout(done); el.removeAttribute('data-shown') }
-  }, [one, wanted, read, key])
   // Another category starts at its top.
   useEffect(() => { page.current?.closest('.scr__scroll')?.scrollTo({ top: 0 }) }, [at?.id, needle])
+  // Asked for one setting, by the search over all of Demido or by another screen: an old search does not hide it.
+  useEffect(() => { if (one) setQ('') }, [one, key, setQ])
+  useThingShown(page, one, read && !needle, 'setting')
 
   return (
     <Screen name="settings" place={at?.id} start={wanted ? 'main' : 'list'}>

@@ -91,12 +91,18 @@ const PANELS: Record<Panel, string> = { about: 'Details', members: 'Members', co
 /** A page of the app beside its chats: its bots, or linking another account. */
 export interface AppPage { name: 'bots' | 'link'; title: string; actions?: ReactNode; content: ReactNode }
 
+/** What another part of Demido asked for: a chat, a message in it (and when it was said), or words to look for. */
+export interface Told { account: string | null; chat: string | null; message: string | null; said?: number; q: string | null }
+
 /** The chats and the open one, as the service lays them out. `accounts`: all those of the service, where there are
     several. `onLinkAgain`: for an account whose link the service ended. `onLinkMore`: to link another one beside it. */
-export function Chats({ account, accounts, svc, page = null, onPage, bots, onRemove, onAccount, onLinkAgain, onLinkMore }: {
+export function Chats({ account, accounts, svc, told = null, onTold, page = null, onPage, bots, onRemove, onAccount, onLinkAgain, onLinkMore }: {
   account: LinkedAccount
   accounts?: LinkedAccount[]
   svc: Service
+  told?: Told | null
+  /** It was done, and is not to be done again. */
+  onTold?: () => void
   page?: AppPage | null
   onPage?: (name: AppPage['name'] | null) => void
   /** How the service's bots stand, on their place. */
@@ -610,6 +616,24 @@ export function Chats({ account, accounts, svc, page = null, onPage, bots, onRem
     setOpen(id)
     setPanel((p) => (p === 'ask' ? p : null))
   }
+  // From the search across all of Demido, a link or a notice. The list shows the chat too, so nothing may hide it there.
+  useEffect(() => {
+    if (!told || (told.account && told.account !== account.id) || (told.chat && !readList)) return
+    onTold?.()
+    setView('chats'); setFilter('all'); setFolder(null)
+    setQ(told.q ?? '')
+    if (!told.chat) return
+    const bring = (c: Chat) => {
+      if (discord) setServer(c.place || 'home')
+      if (c.archived) setView('archived')
+      openChat(c.id)
+      if (told.message) setGoing({ chat: c.id, id: told.message, at: told.said })
+    }
+    const there = () => known<Chat[]>(listKey)?.find((x) => x.id === told.chat)
+    const c = there()
+    if (c) bring(c)
+    else void readChats().then(() => { const now = there(); if (now) bring(now); else toast('That chat is no longer here.') })
+  }, [told, account.id, Boolean(readList)])
   // A page of the app in the chat's place: the chat is left, as when its window is closed.
   useEffect(() => { if (page) setOpen(null) }, [page?.name])
   /** What stands beside the chat, or that it goes, when it was there already. */

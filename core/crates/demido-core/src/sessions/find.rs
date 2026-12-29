@@ -8,10 +8,13 @@
 //!
 //! No index is kept: what was said is read when it is searched, so nothing has to be kept in step with it, and
 //! nothing said is kept twice.
+//!
+//! [`Query`] is that language for every other search of what Demido keeps: the chats, the mail, the search across all
+//! of it (`search_all`).
 
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 use utoipa::ToSchema;
 
 use super::{Session, Sessions};
@@ -52,10 +55,32 @@ pub struct Bit {
 
 /// A text without its capitals and its accents, as searches compare them.
 pub fn fold(text: &str) -> String {
-    if text.is_ascii() {
-        return text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    fold_into(&mut out, text);
+    out
+}
+
+/// The same, written over what is in `out`: a search through many texts makes no new one for each.
+pub(crate) fn fold_into(out: &mut String, text: &str) {
+    out.clear();
+    let mut rest = text;
+    while !rest.is_empty() {
+        // Most of a text is plain letters, also where it has accents: those are taken as they are, all at once.
+        let plain = rest.as_bytes().iter().position(|b| !b.is_ascii()).unwrap_or(rest.len());
+        let from = out.len();
+        out.push_str(&rest[..plain]);
+        out[from..].make_ascii_lowercase();
+        rest = &rest[plain..];
+        let others = rest.find(|c: char| c.is_ascii()).unwrap_or(rest.len());
+        for c in rest[..others].chars() {
+            decompose_canonical(c, |c| {
+                if !is_combining_mark(c) {
+                    out.extend(c.to_lowercase());
+                }
+            });
+        }
+        rest = &rest[others..];
     }
-    text.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
 }
 
 /// The same, with the place in `text` each byte of the folded text came from.
@@ -72,10 +97,10 @@ fn folded_with_places(text: &str) -> (String, Vec<usize>) {
 }
 
 /// What a search asks for, read from what was typed.
-#[derive(Debug, Default, PartialEq)]
-struct Query {
-    words: Vec<String>,
-    not: Vec<String>,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Query {
+    pub(crate) words: Vec<String>,
+    pub(crate) not: Vec<String>,
     tags: Vec<String>,
     groups: Vec<String>,
     models: Vec<String>,
@@ -83,7 +108,12 @@ struct Query {
 }
 
 impl Query {
-    fn from(typed: &str) -> Self {
+    /// Words alone, as they are once folded.
+    pub(crate) fn of_words(words: &[String]) -> Self {
+        Self { words: words.to_vec(), ..Self::default() }
+    }
+
+    pub(crate) fn from(typed: &str) -> Self {
         let mut q = Query::default();
         let mut rest = typed.trim();
         while !rest.is_empty() {
@@ -121,6 +151,11 @@ impl Query {
         self == &Query::default()
     }
 
+    /// Whether it asks for what only a session has: a tag, a group, a model, a folder.
+    pub(crate) fn of_sessions(&self) -> bool {
+        !(self.tags.is_empty() && self.groups.is_empty() && self.models.is_empty() && self.folders.is_empty())
+    }
+
     /// Whether a session may be found at all: what is not about its words.
     fn allows(&self, s: &Session, group: &str) -> bool {
         let tags: Vec<String> = s.tags.iter().map(|t| fold(t)).collect();
@@ -130,13 +165,22 @@ impl Query {
             && self.folders.iter().all(|f| s.folder.as_deref().is_some_and(|sf| fold(sf).contains(f.as_str())))
     }
 
+    /// Its words as bits, for what is found in several places: all of them, and those a folded text has.
+    pub(crate) fn bits(&self) -> u64 {
+        u64::MAX.checked_shr(64 - self.words.len().min(64) as u32).unwrap_or(0)
+    }
+
+    pub(crate) fn bits_in(&self, folded: &str) -> u64 {
+        self.words.iter().take(64).enumerate().fold(0, |bits, (i, w)| if folded.contains(w.as_str()) { bits | 1 << i } else { bits })
+    }
+
     /// Whether a folded text has all the words and none of those it must not have.
-    fn in_text(&self, folded: &str) -> bool {
+    pub(crate) fn in_text(&self, folded: &str) -> bool {
         self.words.iter().all(|w| folded.contains(w.as_str())) && !self.not.iter().any(|w| folded.contains(w.as_str()))
     }
 
     /// The piece of a text around the first word that is in it.
-    fn cut(&self, text: &str) -> (String, String, String) {
+    pub(crate) fn cut(&self, text: &str) -> (String, String, String) {
         let (folded, places) = folded_with_places(text);
         let Some((at, word)) = self.words.iter().filter_map(|w| folded.find(w.as_str()).map(|at| (at, w))).min_by_key(|(at, _)| *at) else {
             return (String::new(), String::new(), flat(text.chars().take(BEFORE + AFTER).collect::<String>().as_str()));
@@ -176,49 +220,62 @@ fn flat_keeping(text: &str) -> String {
 
 impl Sessions {
     /// The sessions a search finds: those found by their name first, each lot newest first. `inside`: what was said
-    /// is read too, message by message; the database is let go between sessions, so nobody waits long for it.
+    /// is read too, message by message, over a connection of its own, so that nobody waits for it.
     pub fn find(&self, typed: &str, inside: bool) -> Result<Vec<Found>> {
+        self.find_among(self.list()?.iter(), typed, inside, &|| false)
+    }
+
+    /// The same among some of them, ended where it is once `stopped`: with what was found until then.
+    pub(crate) fn find_among<'a>(&self, all: impl Iterator<Item = &'a Session>, typed: &str, inside: bool, stopped: &dyn Fn() -> bool) -> Result<Vec<Found>> {
         let q = Query::from(typed);
         if q.is_empty() {
             return Ok(Vec::new());
         }
         let groups: std::collections::HashMap<String, String> = self.groups()?.into_iter().map(|g| (g.id, fold(&g.name))).collect();
-        let (mut by_name, mut by_words) = (Vec::new(), Vec::new());
-        for s in self.list()? {
+        let mut found = Vec::new();
+        for s in all {
             let group = s.group_id.as_ref().and_then(|g| groups.get(g)).map(String::as_str).unwrap_or("");
-            if !q.allows(&s, group) {
-                continue;
-            }
-            let named = q.in_text(&format!("{}\n{}\n{group}", fold(&s.title), fold(&s.tags.join("\n"))));
-            let (said, messages) = if inside && !q.words.is_empty() { self.said_with(&s.id, &q)? } else { (Vec::new(), 0) };
-            if named {
-                by_name.push(Found { session: s.id, by_name: true, said, messages });
-            } else if messages > 0 {
-                by_words.push(Found { session: s.id, by_name: false, said, messages });
+            if q.allows(s, group) {
+                let by_name = q.in_text(&format!("{}\n{}\n{group}", fold(&s.title), fold(&s.tags.join("\n"))));
+                found.push(Found { session: s.id.clone(), by_name, said: Vec::new(), messages: 0 });
             }
         }
-        by_name.append(&mut by_words);
-        Ok(by_name)
+        if inside && !q.words.is_empty() {
+            self.db.reading(|c| {
+                let mut text = String::new();
+                for f in &mut found {
+                    if stopped() {
+                        break;
+                    }
+                    (f.said, f.messages) = said_with(c, &f.session, &q, &mut text)?;
+                }
+                Ok(())
+            })?;
+        }
+        found.retain(|f| f.by_name || f.messages > 0);
+        found.sort_by_key(|f| !f.by_name);
+        Ok(found)
     }
+}
 
-    /// The messages of a session that match, the first few as they are shown, and how many there are.
-    fn said_with(&self, session_id: &str, q: &Query) -> Result<(Vec<Bit>, u32)> {
-        let said: Vec<(String, u32, String, String)> = self.db.with(|c| {
-            c.prepare_cached("SELECT id, seq, role, content FROM messages WHERE session_id = ?1 ORDER BY seq")?.query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
-        })?;
-        let (mut bits, mut count) = (Vec::new(), 0);
-        for (message, seq, role, content) in said {
-            if !q.in_text(&fold(&content)) {
-                continue;
-            }
-            count += 1;
-            if bits.len() < BITS_AT_MOST {
-                let (before, hit, after) = q.cut(&content);
-                bits.push(Bit { message, seq, role, before, hit, after });
-            }
+/// The messages of a session that match, the first few as they are shown, and how many there are. `text`: to write in.
+fn said_with(c: &rusqlite::Connection, session_id: &str, q: &Query, text: &mut String) -> rusqlite::Result<(Vec<Bit>, u32)> {
+    let mut read = c.prepare_cached("SELECT content, id, seq, role FROM messages WHERE session_id = ?1 ORDER BY seq")?;
+    let mut rows = read.query([session_id])?;
+    let (mut bits, mut count) = (Vec::new(), 0);
+    while let Some(r) = rows.next()? {
+        let content = r.get_ref(0)?.as_str()?;
+        fold_into(text, content);
+        if !q.in_text(text) {
+            continue;
         }
-        Ok((bits, count))
+        count += 1;
+        if bits.len() < BITS_AT_MOST {
+            let (before, hit, after) = q.cut(content);
+            bits.push(Bit { message: r.get(1)?, seq: r.get(2)?, role: r.get(3)?, before, hit, after });
+        }
     }
+    Ok((bits, count))
 }
 
 #[cfg(test)]
@@ -227,6 +284,21 @@ mod tests {
 
     use super::*;
     use crate::db::Db;
+
+    #[test]
+    fn a_text_is_folded_the_same_by_pieces_as_whole() {
+        for (text, folded) in [
+            ("Perché PIOVE a Città Alta?", "perche piove a citta alta?"),
+            ("e\u{301}te\u{301} E\u{301}", "ete e"),
+            ("İstanbul’DA Çay", "istanbul’da cay"),
+            ("Žlutý KŮŇ 日本 🍣 한국 Straße", "zluty kun 日本 🍣 \u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8} straße"),
+            ("\u{301}", ""),
+            ("", ""),
+        ] {
+            let whole: String = text.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect();
+            assert_eq!((fold(text), whole), (folded.to_string(), folded.to_string()), "{text}");
+        }
+    }
 
     #[test]
     fn a_search_is_read_as_it_is_typed() {

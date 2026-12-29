@@ -28,7 +28,7 @@ let lines: Line[] = []
 const account = (more: object = {}) => ({ id: `win${++n}`, service: 'whatsapp', name: 'Me', handle: `+1555${n}`, state: 'linked', step: null, running: true, problem: null, connection: { state: 'connected', since: 1, why: null, again_at: null, tries: 0 }, send_read: true, created_at: 1, ...more })
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({ account: 'x', id, name: `Chat ${id}`, kind: 'direct', place: null, last_at: 1, last_text: '', unread: 0, pinned: false, archived: false, muted_until: 0, about: null, members: null, marked: false, extra: null, ...more })
 const line = (id: string, more: Partial<Line> = {}): Line => ({ chat: 'a', id, from_id: 'x', from_name: 'Xenia', mine: false, text: `Said ${id}`, at: Date.now() - 60_000, media: null, file: false, quote: null, reactions: [], edited: false, deleted: false, forwarded: false, state: null, extra: null, starred: false, pinned: false, ...more })
-const show = async (service = 'whatsapp') => { const page = render(<MemoryRouter initialEntries={[`/messages/${service}`]}><Routes><Route path="/messages/*" element={<feature.Page />} /></Routes></MemoryRouter>); await settle(10); return page }
+const show = async (service = 'whatsapp', state?: object) => { const page = render(<MemoryRouter initialEntries={[{ pathname: `/messages/${service.split('?')[0]}`, search: service.includes('?') ? `?${service.split('?')[1]}` : '', state }]}><Routes><Route path="/messages/*" element={<feature.Page />} /></Routes></MemoryRouter>); await settle(10); return page }
 const rows = () => [...document.querySelectorAll('.chats .d-row')].map((r) => (r as HTMLElement).dataset.item)
 const open = async (id: string) => { fireEvent.click(document.querySelector(`.chats .d-row[data-item="Chat ${id}"]`)!); await settle(10) }
 const press = async (name: string | RegExp) => { fireEvent.click(screen.getByRole('button', { name })); await settle(20) }
@@ -337,5 +337,39 @@ describe('a thread whose window changes its size', () => {
       el.scrollTop = 900; fireEvent.scroll(el); expect(down()).not.toBeNull()
       size.clientHeight = 400; resized(); expect(el.scrollTop).toBe(900)
     } finally { vi.unstubAllGlobals() }
+  })
+})
+
+describe('what another part of Demido leads to', () => {
+  const box = () => screen.getByRole('searchbox') as HTMLInputElement
+  it('is a message of a chat, of the account it is in, also one older than what is shown', async () => {
+    accounts = [account({ name: 'First' }), account({ name: 'Second' })]
+    const second = String(accounts[1]!.id)
+    const asked: string[] = []
+    core.reply('GET', /\/chats\/a\/messages/, (_, p) => { asked.push(p); return p.includes('before=501') ? [line('old', { at: 500 })] : p.includes('before=') ? [] : lines })
+    await show(`whatsapp?account=${second}&chat=a&message=old`, { said: 500 })
+    await settle(40)
+    expect(asked.every((p) => p.includes(second))).toBe(true)
+    expect(asked.some((p) => p.includes('before=501'))).toBe(true)
+    expect(message('old')).toBeTruthy()
+  })
+  it('is a chat that was put away, shown among those', async () => {
+    chats = [chat('a'), chat('b', { archived: true })]
+    core.reply('GET', /\/chats\/b\/messages/, () => [line('9', { chat: 'b' })])
+    await show(`whatsapp?account=${accounts[0]!.id}&chat=b`)
+    expect(message('9')).toBeTruthy()
+    expect(rows()).toEqual(['Chat b'])
+  })
+  it('is words to look for, which can then be changed', async () => {
+    await show('whatsapp?q=lisbon')
+    expect(box().value).toBe('lisbon')
+    fireEvent.change(box(), { target: { value: '' } }); await settle(10)
+    expect(box().value).toBe('')
+  })
+  it('is said to be gone, where the chat or its account is', async () => {
+    await show(`whatsapp?account=${accounts[0]!.id}&chat=gone`)
+    expect(useToasts.getState().toasts.map((t) => t.text)).toContain('That chat is no longer here.')
+    await show('whatsapp?account=other&chat=a')
+    expect(useToasts.getState().toasts.map((t) => t.text)).toContain('That chat is of an account that is no longer in Demido.')
   })
 })

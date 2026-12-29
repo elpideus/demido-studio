@@ -60,12 +60,14 @@ async function look(s: OwnServer) {
 
 /* ───────── in the list ───────── */
 
-/** `at`: what is open in Providers, as its address has it: `own` or `own/<id>` for these. */
-export function OwnServersGroup({ at }: { at: string }) {
+/** `at`: what is open in Providers, as its address has it: `own` or `own/<id>` for these. `only`: those a search found. */
+export function OwnServersGroup({ at, only }: { at: string; only?: OwnServer[] }) {
   const go = useNavigate()
-  const { servers, error } = useOwnServers()
+  const { servers: all, error } = useOwnServers()
+  const servers = only ?? all
   const [doing, setDoing] = useState<Doing | null>(null)
   const add = () => setDoing({ what: 'add' })
+  if (only && !only.length && !doing) return null
   return (
     <>
       <Group label="Your own servers" menu={[{ label: 'Add a server…', lead: <Icon icon={Plus} size="sm" />, onSelect: add }]}>
@@ -73,7 +75,7 @@ export function OwnServersGroup({ at }: { at: string }) {
           <Row key={s.id} name={s.name} title={s.name} lead={<Face size="sm" name={s.name} seed={s.id} />} sub={ownStanding(s)} quiet={!wellNow(s)} current={at === `own/${s.id}`} onSelect={() => go(`/providers/own/${s.id}`)} menu={menuOf(s, setDoing)} />
         ))}
         {!servers && !error && <Skeleton rows={1} lead />}
-        {(servers || error) && <Row name="Add a server" title="Add a server…" lead={<Icon icon={Plus} />} opens={false} current={at === 'own' && !servers?.length} onSelect={add} />}
+        {!only && (servers || error) && <Row name="Add a server" title="Add a server…" lead={<Icon icon={Plus} />} opens={false} current={at === 'own' && !servers?.length} onSelect={add} />}
       </Group>
       <Dialogs doing={doing} at={at} onClose={() => setDoing(null)} />
     </>

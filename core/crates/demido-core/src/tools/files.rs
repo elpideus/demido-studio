@@ -28,7 +28,7 @@ const DEEPEST: usize = 12;
 /// A file a tool writes is no larger than this.
 const LARGEST_WRITTEN: usize = 1_000_000;
 /// Folders a search does not go into: what programs make, not what people write.
-const NOT_SEARCHED: [&str; 8] = [".git", "node_modules", "target", ".venv", "venv", "__pycache__", "dist", ".cache"];
+pub(crate) const NOT_SEARCHED: [&str; 8] = [".git", "node_modules", "target", ".venv", "venv", "__pycache__", "dist", ".cache"];
 
 /// A change a tool made to a file, with what was there before, so that it can be undone.
 #[derive(Clone, Debug, PartialEq)]

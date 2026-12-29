@@ -60,10 +60,12 @@ const byFolder = (ms: Summary[]) => [...ms.reduce((all, m) => all.set(listKey(m)
 
 export function useMailbox(accounts: Account[]) {
   const navigate = useNavigate()
-  const { pathname, search: query } = useLocation()
+  const { pathname, search: query, key: arrival } = useLocation()
   const asked = placeIn(pathname)
+  // `/email?q=<words>`, from the search across all of Demido: looked for in all the mail there is.
+  const sought = new URLSearchParams(query).get('q')?.trim() || null
   const last = useSetting<string>('ui.email.who', ALL)
-  const one = accounts.find((a) => a.id === (asked?.who ?? last)) ?? (accounts.length > 1 ? null : accounts[0]!)
+  const one = accounts.find((a) => a.id === (asked?.who ?? (sought ? ALL : last))) ?? (accounts.length > 1 ? null : accounts[0]!)
   const who = one?.id ?? ALL
   const ids = (one ? [one] : accounts).map((a) => a.id).join()
 
@@ -226,6 +228,16 @@ export function useMailbox(accounts: Account[]) {
     // What was kept first, at once; then what is new on the server.
     void askServer()
   }, [here])
+  // Once each time it is asked for, and once the folders are known: they say where all of the mail is. After the
+  // above, which empties the search of another place.
+  const sent = useRef('')
+  useEffect(() => {
+    if (!sought || !here || boxes === NO_BOXES || sent.current === arrival) return
+    sent.current = arrival
+    say(sought)
+    setEverywhere(true)
+    void lookFor(sought, true)
+  }, [sought, here, boxes, arrival])
   useEffect(keepTheRest, [])
   useEffect(() => {
     // Changed by a model, a schedule or another window: this one shows it too.

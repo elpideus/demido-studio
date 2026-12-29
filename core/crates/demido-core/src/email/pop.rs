@@ -6,7 +6,7 @@
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::{Account, LISTED_AGAIN, MOST_LISTED, Mail, Stream, Summary, TAKES_AT_MOST, Wire, connect, start_tls, summary_of, upgrade};
+use super::{Account, LISTED_AGAIN, Mail, Stream, Summary, TAKES_AT_MOST, Wire, connect, start_tls, summary_of, upgrade};
 use crate::{Error, Result};
 
 /// A signed-in POP3 connection.
@@ -208,20 +208,5 @@ impl Mail {
         })?;
         self.events.append("email.deleted", Some(&account.id), serde_json::json!({ "folder": "INBOX", "uids": uids, "pop3": true }))?;
         Ok(())
-    }
-
-    /// A search of what is kept of an account's mail, for POP3, which has no search on the server: the words in who
-    /// it is from or to, its subject, or its text once read.
-    pub(super) fn search_kept(&self, account: &str, words: &str) -> Result<Vec<Summary>> {
-        let like = format!("%{}%", words.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        self.db.with(|c| {
-            c.prepare(
-                "SELECT account, folder, uid, from_who, to_who, subject, date, seen, size, flagged, cc_who FROM email_messages
-                 WHERE account = ?1 AND (from_who LIKE ?2 ESCAPE '\\' OR to_who LIKE ?2 ESCAPE '\\' OR subject LIKE ?2 ESCAPE '\\' OR coalesce(text, '') LIKE ?2 ESCAPE '\\')
-                 ORDER BY coalesce(date, 0) DESC, uid DESC LIMIT ?3",
-            )?
-            .query_map(rusqlite::params![account, like, MOST_LISTED as i64], super::summary_row)?
-            .collect()
-        })
     }
 }

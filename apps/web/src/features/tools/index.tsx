@@ -6,7 +6,7 @@
    the same key, and what a model is told about it is the person's to change. A server is someone else's program, run shut in
    for each use, its tools listed when it was read. A skill is instructions only, given to a model as someone else's words.
    Lists of tools (C19) are signed files on the internet to install from. */
-import { useRef, useState, type ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import type { LucideIcon } from 'lucide-react'
 import { Blocks, BookOpen, Download, ListPlus, Package, PackagePlus, Plug, Plus, ShieldCheck, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react'
@@ -17,6 +17,7 @@ import { Button, Empty, Icon, Menu, Signal, Skeleton, type MenuEntry } from '@/u
 import { plural, shortTime } from '@/ui/format'
 import { Find, Group, List, Place, Row, Some } from '@/ui/list'
 import { Mid, Screen, Side, useScreen } from '@/ui/screen'
+import { useSearched } from '@/ui/searched'
 import { BUILT_IN } from './built-in'
 import { begin, Doings } from './dialogs'
 import { called, inShort, newerOf, useKept, useLatest } from './kept'
@@ -105,7 +106,7 @@ export function Tools() {
   const go = (place: PlaceId, thing?: string) => navigate(`/tools/${place}${thing ? `/${encodeURIComponent(thing)}` : ''}`)
   const all = useEverything(go)
   const place = all.find((p) => isPlace(wanted) && p.id === wanted) ?? all[0]
-  const [q, setQ] = useState('')
+  const [q, setQ] = useSearched()
   const needle = q.trim()
   const found = needle ? all.map((p) => ({ ...p, things: (p.things ?? []).map((t) => [answers(needle, t.name, t.words), t] as const).filter(([n]) => n).sort(([a], [b]) => b - a).map(([, t]) => t) })).filter((p) => p.things.length) : []
   const open = place.things?.find((t) => t.id === id) ?? place.things?.find((t) => place.id === 'built-in' || !t.about) ?? (place.id === 'lists' ? place.things?.[0] : undefined)

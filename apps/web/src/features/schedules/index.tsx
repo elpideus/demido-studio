@@ -1,14 +1,19 @@
 /* Schedules, from the core (DECISIONS section J). Made from a sentence and shown back as "Understood as …"
    before anything is kept (J1), every part of it changeable there; each a session of its own, which runs on
    its own and asks nobody (J2). A monitor reads the shop's own price by code (J5). */
-import { useEffect, useState } from 'react'
-import { MoreHorizontal, CalendarClock, BellOff, BellRing, Trash2, MessageSquare, Pencil, Pause, Play, Plus } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { useParams } from 'react-router'
+import { MoreHorizontal, CalendarClock, BellOff, BellRing, Trash2, MessageSquare, Pencil, Pause, Play, Plus, SearchX } from 'lucide-react'
 import type { Feature } from '@/app/registry'
+import { answers } from '@/data/find'
 import { useLocal } from '@/data/local-models'
 import { useModelChoices } from '@/data/model-choices'
 import { costsMoney } from '@/data/providers'
 import { changeSchedule, deleteSchedule, desktopNotices, makeSchedule, runSchedule, scheduleRuns, setDesktopNotices, understand, useSchedules, whenFromNow, type Run, type Schedule, type Understood, type When } from '@/data/schedules'
 import { Button, Dialog, Facts, Glyph, Icon, Page, Section, Segmented, Select, Signal, Tip, ContextMenu, Empty, Menu } from '@/ui'
+import { plural } from '@/ui/format'
+import { Find } from '@/ui/list'
+import { useSearched, useThingShown } from '@/ui/searched'
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const RUN_GLYPH: Record<Run['state'], [string, string]> = {
@@ -175,6 +180,9 @@ function EditSchedule({ schedule, onClose, onChanged }: { schedule: Schedule; on
   )
 }
 
+/** What a schedule is found by: what it does, in the person's words and as Demido says it, when, and with which model. */
+const wordsOf = (s: Schedule) => `${s.said} ${s.when_said} ${s.watch ? 'monitor' : ''} ${s.model} ${s.state === 'on' ? '' : s.state}`
+
 function ScheduleCard({ schedule: s, running, onChanged }: { schedule: Schedule; running: boolean; onChanged: () => void }) {
   const [deleting, setDeleting] = useState(false)
   const [editing, setEditing] = useState(false)
@@ -194,7 +202,7 @@ function ScheduleCard({ schedule: s, running, onChanged }: { schedule: Schedule;
       { kind: 'sep' },
       { label: 'Delete…', lead: <Icon icon={Trash2} size="sm" />, danger: true, disabled: running, onSelect: () => setDeleting(true) },
     ]}>
-    <article className="d-card">
+    <article className="d-card" data-thing={s.id}>
       <header className="d-card__head">
         <Glyph name={glyph} busy={running} tone={s.state === 'paused' ? 'caution' : undefined} size="1.25rem" style={{ marginTop: '0.125rem' }} label={running ? 'Running' : s.state === 'on' ? 'Waiting for its time' : s.state === 'paused' ? 'Paused' : 'Done'} />
         <div className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1, minWidth: 0 }}>
@@ -241,6 +249,11 @@ export function Schedules() {
   const [adding, setAdding] = useState(false)
   const [desktop, setDesktop] = useState(desktopNotices())
   const on = list?.filter((s) => s.state === 'on').length ?? 0
+  const [q, setQ] = useSearched()
+  const page = useRef<HTMLDivElement>(null)
+  const needle = q.trim()
+  useThingShown(page, useParams()['*'], list !== null && !needle)
+  const found = list && needle ? list.filter((s) => answers(needle, s.watch_said ?? s.what, wordsOf(s))) : list
   const desktopTip = desktop === 'shell' ? 'The desktop app shows a notice on the desktop for each run that has something to say, while its window is not in front. A click on it opens the run.'
     : desktop === 'none' ? 'This browser cannot show notices on the desktop from this address.'
     : desktop === 'blocked' ? "Notices are blocked for this page in the browser's own settings."
@@ -257,7 +270,9 @@ export function Schedules() {
       {list && list.length === 0 && <Empty icon={CalendarClock} title="No schedules yet" text={<>Make one from a sentence, like “Give me my email report every morning at 7”.</>} action={<Button onClick={() => setAdding(true)}><Icon icon={Plus} />New schedule</Button>} />}
       {list && list.length > 0 && (
         <Section title={`${on} on · ${list.length - on} not`}>
-          <div className="app-grid">{list.map((s) => <ScheduleCard key={s.id} schedule={s} running={running.has(s.id) || s.last_run?.state === 'running'} onChanged={again} />)}</div>
+          <Find value={q} onChange={setQ} label={`Search ${plural(list.length, 'schedule')}`} />
+          {!found!.length && <Empty compact icon={SearchX} title={`No schedule answers to “${needle}”`} text="What they do, when, and their models are searched." action={<Button size="sm" onClick={() => setQ('')}>Show all schedules</Button>} />}
+          <div className="app-grid" ref={page}>{found!.map((s) => <ScheduleCard key={s.id} schedule={s} running={running.has(s.id) || s.last_run?.state === 'running'} onChanged={again} />)}</div>
         </Section>
       )}
       {adding && <NewSchedule onClose={() => setAdding(false)} onMade={again} />}

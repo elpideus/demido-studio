@@ -3,6 +3,7 @@
 //! and a search of everything kept. Done for WhatsApp, through its helper; Telegram and Discord say so where
 //! they do not have it yet.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use utoipa::ToSchema;
 
 use super::sends::Sending;
 use super::{Account, Heard, Line, Linked, NewChat};
+use crate::sessions::find::{Query, fold, fold_into};
 use crate::{Error, Result, now_ms};
 
 /// The most a file sent may be: what WhatsApp takes for a document is more, but a window's upload this big is
@@ -21,6 +23,16 @@ pub const MOST_SENT: usize = 100 * 1024 * 1024;
 const PICTURE_KEPT: i64 = 24 * 60 * 60 * 1000;
 /// At most a few pictures are asked for at once: a list of chats asks for many.
 static PICTURES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+
+/// The kept messages a search found.
+pub(crate) struct Said {
+    /// The newest, each with its account.
+    pub lines: Vec<(String, Line)>,
+    /// How many there are in each account.
+    pub count: HashMap<String, usize>,
+    /// Every message was read: the search was not ended before.
+    pub whole: bool,
+}
 
 /// A message to send, as the person wrote it: words, perhaps in answer to another, perhaps with a file.
 #[derive(Clone, Debug, Default, Deserialize, ToSchema)]
@@ -648,22 +660,79 @@ impl Linked {
         self.search_in(id, words, None)
     }
 
-    /// The kept messages that hold some words, in one chat or all, the newest first.
+    /// The kept messages a search finds, in one chat or all, the newest first.
     pub fn search_in(&self, id: &str, words: &str, chat: Option<&str>) -> Result<Vec<Line>> {
         self.get(id)?;
-        let words = words.trim();
-        if words.is_empty() {
-            return Ok(Vec::new());
+        Ok(self.find_said(Some(id), chat, &Query::from(words), 200, &|| false)?.lines.into_iter().map(|(_, line)| line).collect())
+    }
+
+    /// The kept messages a search finds: in one chat, in one account, or in all of them, the newest first. Every word is
+    /// in the message, or in the name of its chat or of who wrote it ("mara lisbon"), and one at least in the message
+    /// itself. No index is kept for it, as for what was said in sessions (S12): every message is read, beside the one
+    /// connection, which takes a tenth of a second for some hundred thousand. Ended where it is once `stopped`.
+    pub(crate) fn find_said(&self, id: Option<&str>, chat: Option<&str>, q: &Query, most: usize, stopped: &dyn Fn() -> bool) -> Result<Said> {
+        let mut said = Said { lines: Vec::new(), count: HashMap::new(), whole: true };
+        if q.words.is_empty() || q.of_sessions() || q.words.len() > 64 {
+            return Ok(said);
         }
-        let like = format!("%{}%", words.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        self.db.with(|c| {
-            c.prepare(&format!(
-                "SELECT {} FROM linked_messages WHERE account = ?1 AND deleted = 0 AND text LIKE ?2 ESCAPE '\\' AND (?3 IS NULL OR chat = ?3) ORDER BY at DESC LIMIT 200",
-                super::LINE_COLUMNS
-            ))?
-            .query_map(rusqlite::params![id, like, chat], super::line_row)?
-            .collect()
-        })
+        // Which of the words are in each chat's name: a bit for each.
+        let mut named: HashMap<String, HashMap<String, u64>> = HashMap::new();
+        for account in self.all()?.into_iter().filter(|a| id.is_none_or(|id| a.id == id)) {
+            let chats = self.db.with(|c| {
+                c.prepare("SELECT id, name FROM linked_chats WHERE account = ?1 AND (?2 IS NULL OR id = ?2)")?
+                    .query_map(rusqlite::params![account.id, chat], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })?;
+            named.insert(account.id, chats.into_iter().map(|(chat, name)| (chat, q.bits_in(&fold(&name)))).collect());
+        }
+        let every = q.bits();
+        self.db.reading(|c| {
+            // All of them are read in the order they lie in the file: an index would send it from page to page.
+            let from = if chat.is_some() { "linked_messages WHERE account = ?1 AND chat = ?2" } else { "linked_messages NOT INDEXED WHERE (?1 IS NULL OR account = ?1) AND ?2 IS NULL" };
+            let mut read = c.prepare(&format!("SELECT rowid, account, chat, from_name, text, at FROM {from} AND deleted = 0"))?;
+            let mut rows = read.query(rusqlite::params![id, chat])?;
+            let (mut found, mut text, mut n): (Vec<(i64, i64)>, String, usize) = (Vec::new(), String::new(), 0);
+            while let Some(r) = rows.next()? {
+                n += 1;
+                if n.is_multiple_of(512) && stopped() {
+                    said.whole = false;
+                    break;
+                }
+                let of = |i: usize| r.get_ref(i).and_then(|v| Ok(v.as_str()?));
+                fold_into(&mut text, of(4)?);
+                let mut have = q.bits_in(&text);
+                if have == 0 || q.not.iter().any(|w| text.contains(w.as_str())) {
+                    continue;
+                }
+                let account = of(1)?;
+                if have != every {
+                    have |= named.get(account).and_then(|chats| chats.get(of(2).ok()?)).copied().unwrap_or(0);
+                }
+                if have != every {
+                    fold_into(&mut text, of(3)?);
+                    have |= q.bits_in(&text);
+                }
+                if have == every {
+                    match said.count.get_mut(account) {
+                        Some(count) => *count += 1,
+                        None => _ = said.count.insert(account.to_string(), 1),
+                    }
+                    found.push((r.get(5)?, r.get(0)?));
+                }
+            }
+            found.sort_unstable_by(|a, b| b.cmp(a));
+            let mut one = c.prepare(&format!("SELECT {}, account FROM linked_messages WHERE rowid = ?1", super::LINE_COLUMNS))?;
+            for (_, row) in found.into_iter().take(most) {
+                // One taken away since is not shown.
+                match one.query_row([row], |r| Ok((r.get::<_, String>("account")?, super::line_row(r)?))) {
+                    Ok(line) => said.lines.push(line),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        })?;
+        Ok(said)
     }
 
     /// Whether opening a chat sends read receipts, for this account.

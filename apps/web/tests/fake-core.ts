@@ -2,7 +2,8 @@
    by hand. Nothing here asks anything of a network. */
 import { act } from '@testing-library/react'
 
-interface Asked { method: string; path: string; body: unknown; answer: (body: unknown, status?: number) => Promise<void>; breaks: () => Promise<void> }
+/** `stopped`: whoever asked gave it up. */
+interface Asked { method: string; path: string; body: unknown; stopped: () => boolean; answer: (body: unknown, status?: number) => Promise<void>; breaks: () => Promise<void> }
 
 /** Lets what was started finish: promises, and React's drawing after them. */
 export const settle = (ms = 0) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
@@ -39,7 +40,7 @@ export class FakeCore {
         const body = typeof init.body === 'string' ? (() => { try { return JSON.parse(init.body as string) } catch { return init.body } })() : init.body
         const give = (answer: unknown, status = 200) => resolve(new Response(typeof answer === 'string' ? answer : JSON.stringify(answer), { status, headers: { 'content-type': typeof answer === 'string' ? 'text/html' : 'application/json' } }))
         init.signal?.addEventListener('abort', () => reject(init.signal!.reason))
-        this.asked.push({ method, path, body, answer: async (a, status) => { give(a, status); await settle() }, breaks: async () => { reject(new TypeError('Failed to fetch')); await settle() } })
+        this.asked.push({ method, path, body, stopped: () => init.signal?.aborted ?? false, answer: async (a, status) => { give(a, status); await settle() }, breaks: async () => { reject(new TypeError('Failed to fetch')); await settle() } })
         const reply = this.replies.find((r) => r.method === method && r.path.test(path))
         if (!reply) return
         const said = reply.how(body, path)

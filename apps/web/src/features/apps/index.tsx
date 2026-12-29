@@ -21,6 +21,7 @@ import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, SettingRow, Signal, Sk
 import { longTime, plural, shortSize, shortTime } from '@/ui/format'
 import { Fact, FactList, Find, Fold, List, Place, Row, Some } from '@/ui/list'
 import { Main, Screen, Side } from '@/ui/screen'
+import { useSearched } from '@/ui/searched'
 import { Asking } from './ask'
 import { AppFrame } from './frame'
 import './apps.css'
@@ -211,7 +212,7 @@ function Manager() {
   const [chosen, setChosen] = useState<string | null>(null)
   const [checked, setChecked] = useState<Checked | null>(null)
   const [doing, setDoing] = useState<Doing | null>(null)
-  const [q, setQ] = useState('')
+  const [q, setQ] = useSearched()
   const { desktop, open } = useOpenApp()
   const file = useRef<HTMLInputElement>(null)
   const pick = async (f: File) => {

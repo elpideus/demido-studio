@@ -18,6 +18,7 @@
 //! to in the clear (`stand_in`).
 
 mod charset;
+mod kept;
 mod pop;
 
 #[cfg(any(test, debug_assertions))]
@@ -35,6 +36,7 @@ use utoipa::ToSchema;
 
 use crate::db::Db;
 use crate::events::EventLog;
+use crate::sessions::find::Query;
 use crate::vault::Vault;
 use crate::{Error, Result, now_ms};
 
@@ -872,7 +874,9 @@ impl Mail {
         }
         let account = self.account(account_id)?;
         if account.incoming == "pop3" {
-            return self.search_kept(&account.id, text);
+            // POP3 has no search on the server.
+            let found = self.find_kept(Some(&account.id), &Query::from(text), MOST_LISTED, &|| false)?;
+            return Ok(found.mail.into_iter().map(|(summary, _)| summary).collect());
         }
         let password = self.password(&account).await?;
         let mut session = self.open(&account, &password).await?;

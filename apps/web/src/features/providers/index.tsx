@@ -4,12 +4,15 @@
    `/providers/own/lm-studio`, `/providers/search/brave`, `/providers/spending`. */
 import { useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { Cloud, Coins, KeyRound } from 'lucide-react'
+import { Cloud, Coins, KeyRound, SearchX } from 'lucide-react'
 import type { Feature } from '@/app/registry'
+import { answers } from '@/data/find'
+import { useOwnServers } from '@/data/own-servers'
 import { dollars, readProviders, useProviders, type ProviderView, type SearchService } from '@/data/providers'
-import { Button, Signal, Skeleton } from '@/ui'
-import { Face, Group, List, Place, Row } from '@/ui/list'
+import { Button, Empty, Signal, Skeleton } from '@/ui'
+import { Face, Find, Group, List, Place, Row } from '@/ui/list'
 import { Main, Screen, Side } from '@/ui/screen'
+import { useSearched } from '@/ui/searched'
 import { KeysMain, vaultLocked } from './keys'
 import { nearLimit, programReady, searchStanding, standing } from './parts'
 import { OwnServerDetails, OwnServerMain, OwnServersGroup } from './own-server'
@@ -35,6 +38,15 @@ function Providers() {
   const last = useRef(asked || 'first')
   if (asked) last.current = asked
   const open = (to: string) => go(`/providers/${to}`)
+  const [q, setQ] = useSearched()
+  const needle = q.trim()
+  const those = <T extends { name: string }>(all: T[], also: string) => (needle ? all.filter((x) => answers(needle, x.name, also)) : all)
+  const elsewhere = those(providers?.filter((x) => x.kind !== 'program') ?? [], 'models elsewhere cloud api')
+  const owned = useOwnServers((o) => o.servers), servers = those(owned ?? [], 'your own servers model lm studio ollama llama.cpp vllm')
+  const programs = those(providers?.filter((x) => x.kind === 'program') ?? [], 'programs on this computer')
+  const services = those(search ?? [], 'search the web internet')
+  const spends = !needle || answers(needle, 'Spending', 'cost money budget price bill limit'), keys = !needle || answers(needle, 'Keys', 'vault api token secret passphrase password locked')
+  const first = needle && spends ? 'spending' : needle && keys ? 'keys' : elsewhere[0]?.id ?? (servers[0] && `own/${servers[0].id}`) ?? programs[0]?.id ?? (services[0] && `search/${services[0].id}`)
   const p = providers?.find((x) => x.id === at)
   // One of the person's own servers, or `own` for none yet.
   const own = at === 'own' ? '' : at.startsWith('own/') ? at.slice(4) : null
@@ -46,15 +58,16 @@ function Providers() {
   return (
     <Screen name="providers" place={last.current} start={asked ? 'main' : 'list'}
       details={p ? (p.kind === 'program' ? <ProgramDetails p={p} /> : <ProviderDetails p={p} spending={spending} />) : own ? <OwnServerDetails id={own} /> : s ? <SearchDetails s={s} /> : at === 'spending' && spending ? <SpendingDetails s={spending} /> : undefined}>
-      <Side icon={Cloud} title="Providers">
+      <Side icon={Cloud} title="Providers" find={providers && <Find value={q} onChange={setQ} label="Search providers" onEnter={() => { if (needle && first) open(first) }} />}>
         <List label="Providers">
-          <Place icon={Coins} name="Spending" current={at === 'spending'} onSelect={() => open('spending')} tone={spending && nearLimit(spending.spent_usd, spending.limit_usd) ? 'caution' : undefined} count={spending ? dollars(spending.spent_usd) : undefined} />
-          <Place icon={KeyRound} name="Keys" current={at === 'keys'} onSelect={() => open('keys')} tone={locked ? 'caution' : undefined} count={locked ? 'Locked' : vault?.keys.length} />
+          {spends && <Place icon={Coins} name="Spending" current={at === 'spending'} onSelect={() => open('spending')} tone={spending && nearLimit(spending.spent_usd, spending.limit_usd) ? 'caution' : undefined} count={spending ? dollars(spending.spent_usd) : undefined} />}
+          {keys && <Place icon={KeyRound} name="Keys" current={at === 'keys'} onSelect={() => open('keys')} tone={locked ? 'caution' : undefined} count={locked ? 'Locked' : vault?.keys.length} />}
           {!providers && !error && <Skeleton rows={5} lead />}
-          {providers && <Group label="Models elsewhere">{providers.filter((x) => x.kind !== 'program').map(row)}</Group>}
-          <OwnServersGroup at={at} />
-          {providers?.some((x) => x.kind === 'program') && <Group label="Programs on this computer">{providers.filter((x) => x.kind === 'program').map(row)}</Group>}
-          {search && search.length > 0 && <Group label="Search the web">{search.map(service)}</Group>}
+          {elsewhere.length > 0 && <Group label="Models elsewhere">{elsewhere.map(row)}</Group>}
+          <OwnServersGroup at={at} only={needle ? servers : undefined} />
+          {programs.length > 0 && <Group label="Programs on this computer">{programs.map(row)}</Group>}
+          {services.length > 0 && <Group label="Search the web">{services.map(service)}</Group>}
+          {needle && !first && <Empty compact icon={SearchX} title={`No provider answers to “${needle}”`} action={<Button size="sm" onClick={() => setQ('')}>Show all of them</Button>} />}
         </List>
       </Side>
       {p && vault ? (p.kind === 'program' ? <ProgramMain key={p.id} p={p} /> : <ProviderMain key={p.id} p={p} vault={vault} onKeys={() => open('keys')} />)

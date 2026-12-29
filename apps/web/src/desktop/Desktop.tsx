@@ -21,7 +21,7 @@ import { Button, ContextMenu, FrontContext, Glyph, Icon, LayerContext, Tip, Tool
 import { FrameContext, type Frame } from '@/ui/screen'
 import { usedNow } from '@/ui/clipboard'
 import { pageOpened } from '@/ui/pages'
-import { appOf, arrange, close, focus, fresh, keepLayout, load, MANY, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
+import { appOf, arrange, close, focus, fresh, keepLayout, load, MANY, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, useTold, type Rect, type Snap, type Win } from './store'
 import { looked, themeInto, useLayout, useLook } from './themes'
 import { entries, entryOf, featureOf, titleOf } from './entries'
 import { Dock, TopBar, WIDE } from './Dock'
@@ -347,21 +347,23 @@ function InWindow({ win, feature }: { win: Win; feature: Feature }) {
       return
     }
     // Another app's: its window, and this one back where it was.
-    if (app) open(path)
+    if (app) open(path, { state: loc.state ?? undefined })
     navigate(own.current, { replace: true })
   }, [loc, feature.id, navigate, win.id])
   // Sent somewhere from outside (a link elsewhere, the address bar): go there. Only when the window's path itself
   // changed: `navigate` is a new function after every move, and this runs then too, while `win.path` still names the
   // place just left; going back to it and forward again lost what the move carried (its state: a line, a message).
   const told = useRef(win.path)
+  const word = useTold((s) => s[win.id])
   useEffect(() => {
-    if (win.path === told.current) return
+    if (word) useTold.setState({ [win.id]: undefined })
+    else if (win.path === told.current) return
     told.current = win.path
-    if (win.path !== own.current) {
+    if (word || win.path !== own.current) {
       own.current = win.path
-      navigate(win.path, { replace: true })
+      navigate(win.path, { replace: true, state: word?.state })
     }
-  }, [win.path, navigate])
+  }, [win.path, win.id, word, navigate])
   return (
     <div className="app-route">
       <Routes>
