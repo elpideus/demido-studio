@@ -1,0 +1,35 @@
+{
+  "says": [
+    "Demido Studio is free software under the GNU General Public License, version 3 or later.",
+    "It is made with the parts below, which other people wrote. Each stays under its own licence; the texts follow the list."
+  ],
+  "own": { "name": "Demido Studio", "from": "https://github.com/elpideus/demido-studio" },
+  "general": {
+    "Apache-2.0": "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+    "MPL-2.0": "Mozilla Public License Version 2.0",
+    "CC0-1.0": "CC0 1.0 Universal",
+    "Unlicense": "This is free and unencumbered software released into the public domain",
+    "BSL-1.0": "Boost Software License - Version 1.0",
+    "GPL-3.0": "GNU GENERAL PUBLIC LICENSE Version 3"
+  },
+  "parts": [
+    { "name": "Geologica", "version": "font", "licence": "OFL-1.1", "from": "https://github.com/googlefonts/geologica", "in": "the window", "files": [ "brand/fonts/OFL-Geologica.txt" ] },
+    { "name": "JetBrains Mono", "version": "font", "licence": "OFL-1.1", "from": "https://github.com/JetBrains/JetBrainsMono", "in": "the window", "files": [ "brand/fonts/OFL-JetBrainsMono.txt" ] },
+    { "name": "Fira Math", "version": "font", "licence": "OFL-1.1", "from": "https://github.com/firamath/firamath", "in": "the window", "files": [ "brand/fonts/OFL-FiraMath.txt" ] },
+    { "name": "ONNX Runtime", "version": "in sherpa-onnx 2.0.3", "licence": "MIT", "from": "https://github.com/microsoft/onnxruntime", "in": "the core (speech)", "files": [ "scripts/notices/onnxruntime.txt", "scripts/notices/onnxruntime-parts.txt" ] },
+    { "name": "OpenFst", "version": "in sherpa-onnx 2.0.3", "licence": "Apache-2.0", "from": "https://github.com/csukuangfj/openfst", "in": "the core (speech)", "files": [ "scripts/notices/openfst.txt" ] },
+    { "name": "kaldifst", "version": "in sherpa-onnx 2.0.3", "licence": "Apache-2.0", "from": "https://github.com/k2-fsa/kaldifst", "in": "the core (speech)", "files": [ "scripts/notices/kaldi.txt" ] },
+    { "name": "kaldi-decoder", "version": "in sherpa-onnx 2.0.3", "licence": "Apache-2.0", "from": "https://github.com/k2-fsa/kaldi-decoder", "in": "the core (speech)", "files": [] },
+    { "name": "kaldi-hmm-gmm", "version": "in sherpa-onnx 2.0.3", "licence": "Apache-2.0", "from": "https://github.com/csukuangfj/kaldi-hmm-gmm", "in": "the core (speech)", "files": [ "scripts/notices/kaldi.txt" ] },
+    { "name": "kaldi-native-fbank", "version": "in sherpa-onnx 2.0.3", "licence": "Apache-2.0", "from": "https://github.com/csukuangfj/kaldi-native-fbank", "in": "the core (speech)", "files": [] },
+    { "name": "kaldi_native_io", "version": "in sherpa-onnx 2.0.3", "licence": "Apache-2.0", "from": "https://github.com/csukuangfj/kaldi_native_io", "in": "the core (speech)", "files": [ "scripts/notices/kaldi.txt" ] },
+    { "name": "simple-sentencepiece", "version": "in sherpa-onnx 2.0.3", "licence": "Apache-2.0", "from": "https://github.com/pkufool/simple-sentencepiece", "in": "the core (speech)", "files": [] },
+    { "name": "Darts-clone", "version": "in sherpa-onnx 2.0.3", "licence": "BSD-2-Clause", "from": "https://github.com/s-yata/darts-clone", "in": "the core (speech)", "files": [ "scripts/notices/darts-clone.txt" ] },
+    { "name": "KISS FFT", "version": "in sherpa-onnx 2.0.3", "licence": "BSD-3-Clause", "from": "https://github.com/mborgerding/kissfft", "in": "the core (speech)", "files": [ "scripts/notices/kissfft.txt", "scripts/notices/kissfft-bsd.txt" ] },
+    { "name": "PortAudio", "version": "in sherpa-onnx 2.0.3", "licence": "MIT", "from": "https://github.com/PortAudio/portaudio", "in": "the core (speech)", "files": [ "scripts/notices/portaudio.txt" ] },
+    { "name": "utf8proc", "version": "in sherpa-onnx 2.0.3", "licence": "MIT AND Unicode-DFS-2016", "from": "https://github.com/JuliaStrings/utf8proc", "in": "the core (speech)", "files": [ "scripts/notices/utf8proc.txt" ] },
+    { "name": "Eigen", "version": "in sherpa-onnx 2.0.3", "licence": "MPL-2.0", "from": "https://gitlab.com/libeigen/eigen", "in": "the core (speech)", "files": [] },
+    { "name": "JSON for Modern C++", "version": "in sherpa-onnx 2.0.3", "licence": "MIT", "from": "https://github.com/nlohmann/json", "in": "the core (speech)", "files": [ "scripts/notices/json.txt" ] },
+    { "name": "hclust-cpp", "version": "in sherpa-onnx 2.0.3", "licence": "BSD-2-Clause", "from": "https://github.com/csukuangfj/hclust-cpp", "in": "the core (speech)", "files": [ "scripts/notices/hclust-cpp.txt" ] }
+  ]
+}

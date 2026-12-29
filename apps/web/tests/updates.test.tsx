@@ -44,6 +44,32 @@ describe('the screen', () => {
   }
   const press = async (el: HTMLElement) => { await act(async () => { fireEvent.click(el) }); await settle(20) }
 
+  it('shows the parts it is made with, its own licence first, and finds one by its licence', async () => {
+    const part = (name: string, licence: string, texts: number[], more = {}) => ({ name, version: '1.2.0', licence, from: `https://example.test/${name}`, in: ['the core', 'the window'], texts, ...more })
+    const notices = { parts: [part('Demido Studio', 'GPL-3.0-or-later', [0], { in: [] }), part('axum', 'MIT', [1]), part('ONNX Runtime', 'MIT', [1, 2], { version: 'in sherpa-onnx 2.0.3' }), part('brotli', 'BSD-3-Clause', [2])], texts: ['The GPL.', 'The MIT licence.', 'The BSD licence.'] }
+    const real = globalThis.fetch
+    vi.stubGlobal('fetch', (url: string, ...rest: []) => (url === './notices.json' ? Promise.resolve(new Response(JSON.stringify(notices), { headers: { 'content-type': 'application/json' } })) : real(url, ...rest)))
+    try {
+      await show(now(), '/about')
+      await press(screen.getByRole('button', { name: 'Read them' }))
+      expect(screen.getByText('The GPL.')).toBeTruthy()
+      expect(screen.getByText(/made with 3 parts that other people wrote/)).toBeTruthy()
+      await act(async () => { fireEvent.change(screen.getByRole('searchbox', { name: 'Search the parts' }), { target: { value: 'mit window' } }) }); await settle(20)
+      expect(screen.queryByText('brotli')).toBeNull()
+      await press(screen.getByText('ONNX Runtime'))
+      expect([screen.queryByText('The GPL.'), screen.getByText('The MIT licence.').tagName, screen.getByText('The BSD licence.').tagName]).toEqual([null, 'PRE', 'PRE'])
+      expect(screen.getByText('The core and the window')).toBeTruthy()
+      expect(screen.getByRole('link', { name: 'Its page' }).getAttribute('href')).toBe('https://example.test/ONNX Runtime')
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('says how to gather the licences where the window was built without them', async () => {
+    const real = globalThis.fetch
+    vi.stubGlobal('fetch', (url: string, ...rest: []) => (url === './notices.json' ? Promise.resolve(new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } })) : real(url, ...rest)))
+    try {
+      await show(now(), '/made-with')
+      expect(screen.getByText('node scripts/notices.mjs')).toBeTruthy()
+    } finally { vi.unstubAllGlobals() }
+  })
   it('installs what is offered with one button, and shows how far it is', async () => {
     core.reply('POST', /^\/updates\/install$/, () => now({ offered, installing: { version: '0.2.0', step: 'downloading', done: 1, total: 4 } }))
     await show(now({ offered }))
@@ -111,6 +137,6 @@ describe('the screen', () => {
     await press(document.querySelector<HTMLElement>('[data-item="How it updates"]')!)
     expect(screen.getAllByRole('switch')).toHaveLength(2)
     await press(document.querySelector<HTMLElement>('[data-item="About"]')!)
-    expect(screen.getByText('GPL-3.0-or-later')).toBeTruthy()
+    expect(screen.getByText(/^GPL-3.0-or-later/)).toBeTruthy()
   })
 })

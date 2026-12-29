@@ -1,5 +1,5 @@
 /* Updates (DECISIONS F10 to F13, F21 to F23): this version and what is newer, the other parts Demido downloaded, how
-   updates behave, and what this Demido is, each a place at the left. Everything here is the core's. */
+   updates behave, what this Demido is, and the parts it is made with, each a place at the left. Everything here is the core's. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Boxes, CalendarClock, Copy, Cpu, Download, ExternalLink, FlaskConical, Globe, History, Info, RefreshCw, Scale, Settings2, Tag, Terminal, Wrench } from 'lucide-react'
@@ -13,16 +13,18 @@ import { longTime, shortTime } from '@/ui/format'
 import { List, Place } from '@/ui/list'
 import { Prose } from '@/ui/prose'
 import { Main, Screen, Side } from '@/ui/screen'
+import { MadeWith } from './made-with'
 import { checkNow, goBack, install, readUpdates, useUpdates, watchUpdates, type UpdatesNow } from './store'
 import { installs, partOf, plainNotes, standing, versionName } from './words'
 import './updates.css'
 
-type At = 'version' | 'behaviour' | 'parts' | 'about'
+type At = 'version' | 'behaviour' | 'parts' | 'about' | 'made-with'
 const PLACES: { id: At; name: string; icon: typeof Tag }[] = [
   { id: 'version', name: 'This version', icon: RefreshCw },
   { id: 'behaviour', name: 'How it updates', icon: Settings2 },
   { id: 'parts', name: 'Other parts', icon: Boxes },
   { id: 'about', name: 'About', icon: Info },
+  { id: 'made-with', name: 'Made with', icon: Scale },
 ]
 const HOW: Record<UpdatesNow['how'], string> = { itself: 'By itself, from the project’s releases', desktop: 'With the desktop app, from its tray', development: 'Built from the source: with git', unsigned: 'Not at all: built without the project’s release key', elsewhere: 'The project makes no release for this system' }
 
@@ -31,7 +33,8 @@ export function UpdatesPage() {
   const go = useNavigate()
   const { now, error } = useUpdates()
   const word = useLocation().pathname.replace(/^\/?updates\/?/, '').replace(/\/$/, '')
-  const asked = PLACES.find((p) => p.id === word)?.id
+  const [first, ...rest] = word.split('/')
+  const asked = PLACES.find((p) => p.id === first)?.id
   const at = asked ?? 'version'
   const last = useRef<string>(asked ?? 'first')
   if (asked) last.current = asked
@@ -42,7 +45,7 @@ export function UpdatesPage() {
           {PLACES.map((p) => <Place key={p.id} icon={p.icon} name={p.name} current={at === p.id} onSelect={() => go(`/updates/${p.id}`)} count={p.id === 'version' && now?.offered ? 'New' : undefined} tone="accent" />)}
         </List>
       </Side>
-      {at === 'behaviour' ? <Behaviour /> : at === 'parts' ? <Parts /> : !now ? (
+      {at === 'made-with' ? <MadeWith part={decodeURIComponent(rest.join('/'))} /> : at === 'behaviour' ? <Behaviour /> : at === 'parts' ? <Parts /> : !now ? (
         <Page title={PLACES.find((p) => p.id === at)!.name}>
           {error ? <Signal level="caution" actions={<Button size="sm" onClick={() => void readUpdates()}>Try again</Button>}>How updates stand could not be read. {error}</Signal> : <Skeleton rows={3} lead />}
         </Page>
@@ -158,6 +161,7 @@ function Parts() {
 }
 
 function About({ now }: { now: UpdatesNow }) {
+  const go = useNavigate()
   const details = `Demido Studio ${now.version}\nChannel: ${now.channel}\nUpdated: ${now.how}\nWindow: ${navigator.userAgent}`
   return (
     <Page title="About" sub="Demido Studio" actions={<Button size="sm" onClick={() => void copyText(details, 'Details copied. Paste them into a bug report.')}><Icon icon={Copy} size="sm" />Copy for a bug report</Button>}>
@@ -165,7 +169,7 @@ function About({ now }: { now: UpdatesNow }) {
         <SettingRow icon={Tag} label="Version"><span className="d-mono upd-value">{versionName(now.version)}</span></SettingRow>
         <SettingRow icon={RefreshCw} label="How it is updated" desc={HOW[now.how]} />
         <SettingRow icon={Terminal} label="On a server, without a window"><Command>demido update</Command></SettingRow>
-        <SettingRow icon={Scale} label="Licence"><span className="upd-value">GPL-3.0-or-later</span></SettingRow>
+        <SettingRow icon={Scale} label="Licence" desc="GPL-3.0-or-later: free software, made with parts of other people’s"><Button size="sm" onClick={() => go('/updates/made-with')}>Read them</Button></SettingRow>
       </div>
     </Page>
   )

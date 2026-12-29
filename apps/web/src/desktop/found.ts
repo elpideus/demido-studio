@@ -2,9 +2,7 @@
    which of them come first, what stands under which heading, and what stays where it is when a later answer comes in.
    Nothing here draws or asks: `launcher.tsx` does. */
 import type { LucideIcon } from 'lucide-react'
-import {
-  AppWindow, AudioLines, BookOpen, Box, CalendarClock, Cloud, Coins, Cpu, Download, File as FileIcon, FileText, Folder, KeyRound, ListPlus, Mail, MessageCircle, MessageSquare, Search, Server, Settings, Users, UserRound, Wrench,
-} from 'lucide-react'
+import { AppWindow, AudioLines, BookOpen, Box, CalendarClock, Cloud, Coins, Cpu, Download, File as FileIcon, FileText, Folder, KeyRound, ListPlus, Mail, MessageCircle, MessageSquare, Scale, Search, Server, Settings, Users, UserRound, Wrench } from 'lucide-react'
 import { near, plain, score } from '@/data/find'
 import type { Answer, Hit, Part } from '@/data/search-all'
 import { count as figures } from '@/ui/format'
@@ -121,6 +119,7 @@ const INSIDE: { app: string; name: string; path: string; icon: LucideIcon; words
   { app: 'Tools', name: 'Skills', path: '/tools/skills', icon: BookOpen, words: 'instructions how to' },
   { app: 'Tools', name: 'Lists to install from', path: '/tools/lists', icon: ListPlus, words: 'store shop catalogue marketplace registry' },
   { app: 'Setup', name: 'This computer', path: '/setup/computer', icon: Cpu, words: 'hardware graphics card memory processor gpu ram specs' },
+  { app: 'Updates', name: 'Made with', path: '/updates/made-with', icon: Scale, words: 'licence license open source free software gpl third party notices credits attribution libraries about' },
   { app: 'Setup', name: 'Speech and voice', path: '/setup/voice', icon: AudioLines, words: 'install microphone speech recognition' },
 ]
 

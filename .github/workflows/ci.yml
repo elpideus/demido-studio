@@ -62,6 +62,8 @@ jobs:
         run: rustup toolchain install
       - name: Every dependency's licence fits GPL-3.0-or-later
         run: node scripts/check-licences.mjs
+      - name: Every part has the text its licence asks to be passed on
+        run: node scripts/notices.mjs --check
 
   core:
     name: Core (${{ matrix.name }})

@@ -62,6 +62,7 @@ mkdirSync(folder, { recursive: true })
 cpSync(program, join(folder, programName))
 cpSync(helper, join(folder, helperName))
 if (!windows) for (const one of [programName, helperName]) chmodSync(join(folder, one), 0o755)
+if (!existsSync(join(ui, 'notices.txt'))) stop(`${ui} holds no notices of the parts Demido is made with. Run node scripts/notices.mjs after pnpm app:build.`)
 cpSync(ui, join(folder, 'ui'), { recursive: true })
 cpSync(join(root, 'LICENSE'), join(folder, 'LICENSE.txt'))
 
@@ -115,6 +116,7 @@ WHAT IS IN THIS FOLDER
     ${helperName.padEnd(20)} WhatsApp as a linked device; the program starts it
     ${'ui/'.padEnd(20)} the web UI
     ${'LICENSE.txt'.padEnd(20)} GPL-3.0-or-later
+    ${'ui/notices.txt'.padEnd(20)} the parts it is made with, and their licences
 The program looks for the helper and the web UI right here, beside itself.
 
 WHERE IT KEEPS ITS FILES
