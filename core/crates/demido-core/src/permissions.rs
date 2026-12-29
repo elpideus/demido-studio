@@ -350,7 +350,8 @@ pub const SAID_NO: &str = "the person said no";
 /// What Demido's window and its own parts put round a person's words in a message: what they pointed at, how a thing
 /// they ask about is read, how a script is to be written. Some of it can hold text of others (a subject on the screen,
 /// a model's summary), so none of it counts as the person's own.
-const PUT_AFTER: [&str; 5] = ["\n\n(Demido's note: ", "\n\n(I pointed at this part of Demido's window:", "\n\n(I asked for this change to Demido's window before", "\n\n(This is about ", "\"\n\nWrite the whole script"];
+const PUT_AFTER: [&str; 5] =
+    ["\n\n(Demido's note: ", "\n\n(I pointed at this part of Demido's window:", "\n\n(I asked for this change to Demido's window before", "\n\n(This is about ", "\"\n\nWrite the whole script"];
 const PUT_BEFORE: [(&str, &str); 2] = [("(Demido's note: ", ")\n\n"), ("Demido's chart runs a part of Pine Script", "The person asked: \"")];
 
 /// What of a message the person wrote themselves, without what Demido put round it.
