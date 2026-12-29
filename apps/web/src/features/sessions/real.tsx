@@ -13,7 +13,8 @@ import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 're
 import { useLocal } from '@/data/local-models'
 import { getSeer, lendSight, readSeers, readSight, seerName, seesOf, size, useSight, type Seers, type SightState } from '@/data/sight'
 import { useDownloads } from '@/data/hub'
-import { chosenModels, dollars, useProviders } from '@/data/providers'
+import { holdsUp, phaseSaid } from '@/data/phase'
+import { chosenModels, dollars, modelName, useProviders } from '@/data/providers'
 import { answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, useOpenSession, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, useLayer } from '@/ui'
 import { inField, inFront, isSend, useKeysHere } from '@/ui/keys'
@@ -494,6 +495,7 @@ const MessageView = memo(function MessageView({ m, tasks, changes, asking, propo
   const doing = useReal((s) => s.working[m.id])
   const loading = useLocal((s) => s.list?.models.find((x) => x.id === m.model)?.state === 'loading')
   const at = useProviders(() => elsewhere(m.model))
+  const phase = doing?.phase
   const [again, setAgain] = useState(false)
   const article = useRef<HTMLElement>(null)
   if (m.role === 'user') return <Mine m={m} answering={answering} after={after} />
@@ -533,7 +535,7 @@ const MessageView = memo(function MessageView({ m, tasks, changes, asking, propo
     <ContextMenu items={menu}>
     <article className="d-message" data-from="assistant" data-pinned={m.pinned ? '' : undefined} ref={article}>
       <div className="d-message__body chat__blocks">
-        {writing && !text && !thought && !busy && <p className="d-text-secondary"><Glyph name="model-loading" busy /> {at ? at : loading ? m.model : ''}</p>}
+        {writing && !text && !thought && !busy && <p className="d-text-secondary"><Glyph name="model-loading" busy /> {phase ? phaseSaid(phase, modelName(m.model ?? '')) : at ? at : loading ? m.model : ''}</p>}
         {steps.map((step, i) => <ToolUse key={i} step={step} at={`${m.id}-${i}`} change={changes.find((c) => c.id === step.change)} session={m.session_id} program={byProgram(m.model)} />)}
         {page && <BrowserCard session={m.session_id} shot={page} onOpen={() => onPage(page)} />}
         {split.length > 0 && <TaskList tasks={split} changes={changes} again={!writing && !answering && after === 0 ? (t, said) => void taskAgain(m.session_id, t.id, said) : undefined} />}
@@ -549,6 +551,8 @@ const MessageView = memo(function MessageView({ m, tasks, changes, asking, propo
         {/* A provider's model cannot be told from outside to end its thought. */}
         {writing && thought && !text && !at && <div><Button size="sm" onClick={() => void answerNow(m.session_id)}>Answer now</Button></div>}
         {text && <Prose text={text} writing={writing} />}
+        {/* Held up in the middle: a provider too busy to go on, a conversation being made shorter. */}
+        {writing && (text || thought || busy) && phase && holdsUp(phase) && <p className="d-text-secondary"><Glyph name="model-loading" busy /> {phaseSaid(phase, modelName(m.model ?? ''))}</p>}
         {m.state === 'stopped' && <Signal level="note">{m.problem ?? 'Stopped.'}</Signal>}
         {/* Something Demido did about a whole answer: a chart the model was asked to write again. */}
         {m.state === 'done' && m.problem && <Signal level="note">{m.problem}</Signal>}

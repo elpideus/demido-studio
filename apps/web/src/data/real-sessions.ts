@@ -4,6 +4,7 @@
    answer's words as they arrive (`message.delta`, told several times a second), and its end. Because it
    follows the news and not its own requests, an answer started somewhere else (the command line, another
    window) appears here too, as it is written. */
+import { phaseOf, type PhaseNow } from './phase'
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { announce, firstSentence } from './announce'
@@ -72,7 +73,7 @@ interface Real {
   /** The answers being written right now, by message id: the words that have arrived so far. */
   writing: Record<string, Writing>
   /** What the answers being written have done so far, by message id: the tools used, the tasks and how they stand. */
-  working: Record<string, { steps?: CoreStep[]; tasks?: CoreTask[] }>
+  working: Record<string, { steps?: CoreStep[]; tasks?: CoreTask[]; phase?: PhaseNow }>
   /** The sessions whose older part is being written up right now. */
   shortening: Record<string, boolean>
   /** Messages whose pictures a model that sees is describing right now (L37), by message id: that model. */
@@ -218,6 +219,8 @@ export function readSession(id: string): Promise<void> {
     delete unread[id]
     const so_far = live.read((m) => pieces.get(m) ?? writing[m], detail)
     if (so_far) { pieces.delete(so_far.message); writing[so_far.message] = so_far.writing }
+    const phase = phaseOf((detail as { writing?: unknown }).writing)
+    if (so_far && phase) working[so_far.message] = { ...working[so_far.message], phase }
     set({ open: { ...get().open, [id]: keepSame(get().open[id], detail) }, writing, working, unread })
   }, (e) => {
     if (isGone(e)) { forgetSession(id); return }
@@ -508,6 +511,10 @@ export function startSessions() {
   onCoreEvent('message.steps', (e) => {
     const id = String(e.data.message)
     set({ working: { ...get().working, [id]: { ...get().working[id], steps: e.data.steps as CoreStep[] } } })
+  })
+  onCoreEvent('message.phase', (e) => {
+    const [id, phase] = [String(e.data.message), phaseOf(e.data)]
+    if (phase) set({ working: { ...get().working, [id]: { ...get().working[id], phase } } })
   })
   onCoreEvent('message.tasks', (e) => {
     const id = String(e.data.message)

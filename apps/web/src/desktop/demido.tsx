@@ -7,7 +7,8 @@ import { AppWindow, AudioLines, CornerDownLeft, Mail, MessageCircle, Mic, PanelR
 import { ask, ASKED, newTalk, stopTalk, useNow, useTalk, type Need, type Working } from '@/data/desk'
 import { setDraft, useDraft } from '@/data/drafts'
 import { useLocal } from '@/data/local-models'
-import { chosenModels, useProviders } from '@/data/providers'
+import { holdsUp, phaseSaid } from '@/data/phase'
+import { chosenModels, modelName, useProviders } from '@/data/providers'
 import { stopAnswer, useOpenSession, useReal } from '@/data/real-sessions'
 import { toast, useStore } from '@/data/store'
 import { Dictation } from '@/data/voice'
@@ -138,7 +139,7 @@ export function Talk() {
     <div className="me-talk">
       {asked && <p className="me-talk__you">{asked.content}</p>}
       {step && <p className="me-talk__step"><Glyph name={step.state === 'running' ? 'task-running' : step.state === 'failed' ? 'task-failed' : 'task-done'} busy={step.state === 'running'} tone={step.state === 'running' ? 'live' : undefined} />{stepSaid(step)}</p>}
-      {words ? <Prose text={words} writing={answer.state === 'answering'} /> : answer.state === 'answering' && !step && <p className="me-talk__step"><Glyph name="task-running" busy tone="live" />Thinking</p>}
+      {words ? <Prose text={words} writing={answer.state === 'answering'} /> : answer.state === 'answering' && (!step || holdsUp(working?.phase)) && <p className="me-talk__step"><Glyph name="task-running" busy tone="live" />{working?.phase ? phaseSaid(working.phase, modelName(answer.model ?? at.session.model)) : 'Thinking'}</p>}
       {answer.state === 'failed' && <p className="me-talk__step"><Glyph name="task-failed" tone="danger" />{answer.problem ?? 'The answer stopped.'}</p>}
       {(at.asking || at.plan) && <div ref={question}>{at.asking && <Asking request={at.asking} />}{at.plan && <PlanForYes proposal={at.plan} />}</div>}
       {at.queued?.map((q) => <p key={q.id} className="me-talk__you" data-waits="">{q.content}<small>{q.now ? 'Sending now…' : q.held ? 'Waiting for you, in the session' : at.answering ? 'After this answer' : 'Next'}</small></p>)}
@@ -161,11 +162,13 @@ function TalkActs({ onClose }: { onClose?: () => void }) {
 
 function DoingRow({ w }: { w: Working }) {
   const step = useNow((s) => s.doing[w.session])
+  const phase = useNow((s) => s.phase[w.session])
+  const name = useProviders((s) => modelName(w.model, s.providers))
   return (
     <div className="me-doing">
       <button type="button" className="me-doing__open" onClick={() => open(`/sessions/${w.session}`)}>
         <Glyph name={w.waits ? 'task-needs-input' : 'task-running'} busy={!w.waits} tone={w.waits ? 'caution' : 'live'} />
-        <span><b>{w.title}</b><small>{w.waits ? 'Waits for your answer' : step ? stepSaid(step) : `${w.model} is answering`}</small></span>
+        <span><b>{w.title}</b><small>{w.waits ? 'Waits for your answer' : phase && (holdsUp(phase) || (!step && phase.phase !== 'asking')) ? phaseSaid(phase, name) : step ? stepSaid(step) : `${name} is answering`}</small></span>
       </button>
       <Tip label="Stop"><Button variant="ghost" size="sm" iconOnly aria-label={`Stop ${w.title}`} onClick={() => void stopAnswer(w.session)}><Icon icon={Square} size="sm" /></Button></Tip>
     </div>

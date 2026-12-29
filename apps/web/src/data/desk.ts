@@ -1,5 +1,6 @@
 /* What the desktop itself shows (DECISIONS I27, I28): what Demido is doing now, what waits for the person, what to go
    on with; and the quick talk with Demido from anywhere on the desktop, which is a session like any other. */
+import { phaseOf, type PhaseNow } from './phase'
 import { create } from 'zustand'
 import { coreGet, onCoreEvent, onMissed } from './core'
 import { back, draftOf, dropDraft, setDraft, under } from './drafts'
@@ -13,14 +14,14 @@ export interface Recent { session: string; title: string; at: number; answering:
 export interface DeskNow { working: Working[]; needs: Need[]; needs_in_all: number; unread: Record<string, number>; recent: Recent[] }
 
 /** `now`: null until the core has answered. `doing`: what each session being answered does this moment, by its id. */
-export const useNow = create<{ now: DeskNow | null; failed: boolean; doing: Record<string, CoreStep> }>(() => ({ now: null, failed: false, doing: {} }))
+export const useNow = create<{ now: DeskNow | null; failed: boolean; doing: Record<string, CoreStep>; phase: Record<string, PhaseNow> }>(() => ({ now: null, failed: false, doing: {}, phase: {} }))
 
 async function read() {
   try {
     const now = await coreGet<DeskNow>('/desk')
-    const doing = useNow.getState().doing
-    const alive = Object.fromEntries(Object.entries(doing).filter(([id]) => now.working.some((w) => w.session === id)))
-    useNow.setState({ now, failed: false, doing: alive })
+    const { doing, phase } = useNow.getState()
+    const alive = <T,>(of: Record<string, T>) => Object.fromEntries(Object.entries(of).filter(([id]) => now.working.some((w) => w.session === id)))
+    useNow.setState({ now, failed: false, doing: alive(doing), phase: alive(phase) })
   } catch { useNow.setState({ failed: true }) }
 }
 let later: ReturnType<typeof setTimeout> | null = null
@@ -43,6 +44,10 @@ export function watchNow() {
       const steps = (e.data.steps ?? []) as CoreStep[]
       const step = [...steps].reverse().find((s) => s.state === 'running' || s.state === 'waiting') ?? steps[steps.length - 1]
       if (e.subject && step) useNow.setState((s) => ({ doing: { ...s.doing, [e.subject!]: step } }))
+    })
+    onCoreEvent('message.phase', (e) => {
+      const phase = phaseOf(e.data)
+      if (e.subject && phase) useNow.setState((s) => ({ phase: { ...s.phase, [e.subject!]: phase } }))
     })
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') again() })
     // Mail is fetched without news of it: looked at again now and then, from what the core already has.

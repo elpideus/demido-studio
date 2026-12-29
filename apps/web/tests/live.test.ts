@@ -1,6 +1,7 @@
 /* An answer put together from its pieces (src/data/live.ts), with a core that says where each belongs and with one that
    does not. */
 import { describe, expect, it, vi } from 'vitest'
+import { holdsUp, phaseOf, phaseSaid } from '@/data/phase'
 import { LiveText, type Writing } from '@/data/live'
 import type { SessionDetail } from '@/data/real-sessions'
 
@@ -56,5 +57,19 @@ describe('an answer as it is written', () => {
     const read = live.read(() => undefined, detail({ message: 'm', text: 'So far', thought: 'hm' }))
     expect(read?.writing).toEqual({ text: 'So far', thought: 'hm' })
     expect(live.read(() => undefined, detail(null))).toBeNull()
+  })
+})
+
+describe('what an answer is doing before it is there', () => {
+  it('is said in a few words, with the core\'s own where it has them', () => {
+    expect(phaseSaid(phaseOf({ phase: 'loading', note: null })!, 'Qwen3 4B')).toBe('Loading Qwen3 4B')
+    expect(phaseSaid(phaseOf({ phase: 'retrying', note: 'Anthropic is too busy right now. Demido asks again in 5 seconds (try 1 of 3).' })!, 'Haiku')).toContain('asks again in 5 seconds')
+    expect(holdsUp(phaseOf({ phase: 'retrying' }))).toBe(true)
+    expect(holdsUp(phaseOf({ phase: 'writing' }))).toBe(false)
+  })
+
+  it('is nothing for a core that does not tell, or tells something this window does not know', () => {
+    expect(phaseOf(undefined)).toBeNull()
+    expect(phaseOf({ phase: 'dreaming' })).toBeNull()
   })
 })

@@ -247,6 +247,11 @@ export function readAccount(provider: string, account: string): Promise<Account>
   return coreGet<Account>(`/providers/${encodeURIComponent(provider)}/account?account=${encodeURIComponent(account)}`)
 }
 
+/** A model by the name a person knows it by: a provider's own name for it, a file's name for one on this computer. */
+export function modelName(id: string, providers = useProviders.getState().providers): string {
+  return chosenModels(providers).find((m) => m.id === id)?.name ?? id.slice(id.indexOf('/') + 1)
+}
+
 /** The models chosen at every provider: the ones a session may use. */
 export function chosenModels(providers: ProviderView[] | null): RemoteModel[] {
   return providers?.flatMap((p) => p.chosen) ?? []
