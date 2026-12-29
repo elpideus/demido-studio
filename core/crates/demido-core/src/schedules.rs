@@ -48,6 +48,10 @@ pub struct Schedule {
     pub paused_why: Option<String>,
     /// When it runs next. `null` when it is not due again.
     pub next_at: Option<i64>,
+    /// It is due, runs only once, and could not run yet: since when it waits.
+    pub waits_since: Option<i64>,
+    /// What it waits for, in words.
+    pub waits_for: Option<String>,
     pub last_run_at: Option<i64>,
     /// Runs in a row that failed.
     pub failures: i64,
@@ -89,7 +93,7 @@ pub struct Run {
     /// `running`, `done`, `failed`, `told` (a monitor spoke up), `quiet` (a monitor, and nothing new) or
     /// `skipped` (it did not run, and `note` says why).
     pub state: String,
-    /// It ran after its time, because the computer was asleep or Demido was not running.
+    /// It ran after its time: the computer was asleep, Demido was not running, or it had to wait.
     pub late: bool,
     /// The person started it ("Run now").
     pub by_hand: bool,
@@ -146,7 +150,7 @@ pub struct Schedules {
     tz: TimeZone,
 }
 
-const COLUMNS: &str = "id, session_id, what, said, rule, watch, state, paused_why, next_at, last_run_at, failures, watched, limit_month_usd, created_at, updated_at, (SELECT model FROM sessions WHERE sessions.id = schedules.session_id)";
+const COLUMNS: &str = "id, session_id, what, said, rule, watch, state, paused_why, next_at, last_run_at, failures, watched, limit_month_usd, created_at, updated_at, (SELECT model FROM sessions WHERE sessions.id = schedules.session_id), waits_since, waits_for";
 const RUN_COLUMNS: &str = "id, schedule_id, due_at, started_at, ended_at, state, late, by_hand, message_id, note";
 
 impl Schedules {
@@ -189,6 +193,8 @@ impl Schedules {
             created_at: r.get(13)?,
             updated_at: r.get(14)?,
             model: r.get::<_, Option<String>>(15)?.unwrap_or_default(),
+            waits_since: r.get(16)?,
+            waits_for: r.get(17)?,
             last_run: None,
         })
     }
@@ -285,8 +291,10 @@ impl Schedules {
             Some(s @ ("on" | "paused")) => s.to_string(),
             Some(other) => return Err(Error::Invalid(format!("A schedule is \"on\" or \"paused\", not \"{other}\"."))),
         };
-        // Turned on again, or given a new time, it is due at the next moment its rule gives from now.
-        let fresh = change.when.is_some() || (state == "on" && before.state != "on");
+        // Turned on again, or given a new time, it is due at the next moment its rule gives from now. One that waits to
+        // run once goes on waiting.
+        let waits = before.waits_since.is_some() && when == before.when;
+        let fresh = !waits && (change.when.is_some() || (state == "on" && before.state != "on"));
         let next = if fresh { when.next_after(now, &self.tz) } else { before.next_at };
         let state = if state == "on" && next.is_none() { "done".to_string() } else { state };
         let (why, failures) = if state == "on" {
@@ -303,8 +311,9 @@ impl Schedules {
         let rule = serde_json::to_string(&when)?;
         self.db.with(|c| {
             c.execute(
-                "UPDATE schedules SET what = ?2, rule = ?3, state = ?4, paused_why = ?5, next_at = ?6, failures = ?7, limit_month_usd = ?8, updated_at = ?9 WHERE id = ?1",
-                rusqlite::params![id, what, rule, state, why, next, failures, limit, now],
+                "UPDATE schedules SET what = ?2, rule = ?3, state = ?4, paused_why = ?5, next_at = ?6, failures = ?7, limit_month_usd = ?8, updated_at = ?9,
+                    waits_since = CASE WHEN ?10 THEN waits_since END, waits_for = CASE WHEN ?10 THEN waits_for END WHERE id = ?1",
+                rusqlite::params![id, what, rule, state, why, next, failures, limit, now, waits],
             )
         })?;
         self.get(id)
@@ -332,9 +341,22 @@ impl Schedules {
             c.execute(
                 "INSERT INTO schedule_runs (id, schedule_id, due_at, started_at, state, late, by_hand, note) VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, '')",
                 rusqlite::params![id, schedule_id, due_at, now, i64::from(late), i64::from(by_hand)],
-            )
+            )?;
+            c.execute("UPDATE schedules SET waits_for = NULL WHERE id = ?1", [schedule_id])
         })?;
         self.run(&id)
+    }
+
+    /// Writes down that one which is due cannot run yet, and what it waits for. Gives whether that is new.
+    pub fn waits(&self, id: &str, why: &str) -> Result<bool> {
+        let changed =
+            self.db.with(|c| c.execute("UPDATE schedules SET waits_since = COALESCE(waits_since, ?2), waits_for = ?3 WHERE id = ?1 AND waits_for IS NOT ?3", rusqlite::params![id, now_ms(), why]))?;
+        Ok(changed > 0)
+    }
+
+    /// Forgets a run in which nothing was done yet.
+    pub fn take_back(&self, run_id: &str) -> Result<()> {
+        self.db.with(|c| c.execute("DELETE FROM schedule_runs WHERE id = ?1", [run_id])).map(|_| ())
     }
 
     pub fn run(&self, id: &str) -> Result<Run> {
@@ -361,8 +383,10 @@ impl Schedules {
             0
         };
         // A missed run is run once, late, and the next is counted from now: missed runs are never run several
-        // times over to catch up (J9).
-        let next = if run.by_hand { before.next_at } else { before.when.next_after(now.max(run.due_at), &self.tz) };
+        // times over to catch up (J9). One the person started moves nothing, unless it was due already: then this was
+        // that run, and there is no second one.
+        let was_due = !run.by_hand || (state != "skipped" && before.next_at.is_some_and(|at| at <= run.started_at));
+        let next = if was_due { before.when.next_after(now.max(run.due_at), &self.tz) } else { before.next_at };
         let (state, why) = if before.state != "on" {
             (before.state.clone(), before.paused_why.clone())
         } else if failures >= PAUSES_AFTER {
@@ -375,8 +399,9 @@ impl Schedules {
         let watched = watched.map(serde_json::to_string).transpose()?;
         self.db.with(|c| {
             c.execute(
-                "UPDATE schedules SET state = ?2, paused_why = ?3, next_at = ?4, last_run_at = ?5, failures = ?6, watched = COALESCE(?7, watched), updated_at = ?5 WHERE id = ?1",
-                rusqlite::params![before.id, state, why, next, now, failures, watched],
+                "UPDATE schedules SET state = ?2, paused_why = ?3, next_at = ?4, last_run_at = ?5, failures = ?6, watched = COALESCE(?7, watched), updated_at = ?5,
+                    waits_since = CASE WHEN ?8 THEN NULL ELSE waits_since END, waits_for = CASE WHEN ?8 THEN NULL ELSE waits_for END WHERE id = ?1",
+                rusqlite::params![before.id, state, why, next, now, failures, watched, was_due],
             )
         })?;
         self.get(&before.id)

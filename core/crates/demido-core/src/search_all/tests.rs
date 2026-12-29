@@ -257,6 +257,32 @@ async fn the_same_chat_in_two_accounts_of_a_service_says_which() {
     let names = w.names("lisbon").await;
     let one = of(&names, "chat").into_iter().find(|h| h.open.of.as_deref() == Some("c")).unwrap().within.clone();
     assert_eq!(one, None, "the only account of its service is not named");
+
+    // How many there are is said of each account: the window opens one of them at a time.
+    w.line("b", "1", "b2", "Mara", "Lisbon it is", 1);
+    let mut counts: Vec<_> = w.deep("lisbon").await.found.into_iter().map(|c| (c.of.unwrap_or_default(), c.name, c.found)).collect();
+    counts.sort();
+    assert_eq!(counts, [("a".to_string(), Some("Ada".to_string()), 1), ("b".into(), Some("Choir".into()), 2), ("c".into(), None, 1)]);
+    // Two that are called the same are told apart by their numbers.
+    w.sql("UPDATE linked_accounts SET name = 'Ada', handle = '+' || id WHERE service = 'telegram'", []);
+    let mut called: Vec<_> = w.names("lisbon").await.found.into_iter().filter_map(|c| c.name).collect();
+    called.sort();
+    assert_eq!(called, ["Ada +a", "Ada +b"]);
+}
+
+#[tokio::test]
+async fn the_notes_of_each_vault_are_counted_by_themselves() {
+    let w = empty();
+    w.note("Lisbon.md", "The tram is slow.");
+    w.note("Plans.md", "Three nights in Lisbon.");
+    let notes = |a: Answer| -> Vec<(Option<String>, usize)> { a.found.into_iter().filter(|c| c.part == "notes").map(|c| (c.name, c.found)).collect() };
+    assert_eq!(notes(w.deep("lisbon").await), [(None, 2)], "the only vault is not named");
+    w.file("Lisbon beds.md");
+    let garden = w.all.vaults.places().add(&w.files.display().to_string(), Some("Garden"), "vault").unwrap();
+    let mut both = notes(w.deep("lisbon").await);
+    both.sort();
+    assert_eq!(both, [(Some("Demido's vault".to_string()), 2), (Some("Garden".into()), 1)]);
+    assert!(w.names("lisbon").await.found.iter().any(|c| c.of.as_deref() == Some(garden.id.as_str()) && c.found == 1), "the names alone are counted in each too");
 }
 
 #[tokio::test]

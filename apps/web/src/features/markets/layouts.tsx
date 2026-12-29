@@ -22,17 +22,20 @@ export function useLayouts(now: Kept, { cameFor, setDrawingsNow, put }: { cameFo
   const [saving, setSaving] = useState(false)
   const current = list.find((l) => l.id === id) ?? null
   const read = () => readNow('/markets/layouts')
-  const setOpen = (to: string | null) => { setId(to); store(LAYOUT_KEY, to) }
+  /** The one that is open, for an answer that comes later. */
+  const openNow = useRef(id)
+  const setOpen = (to: string | null) => { openNow.current = to; setId(to); store(LAYOUT_KEY, to) }
   const shot = JSON.stringify(now)
   const applied = useRef<string | null>(null)
   /** Saves what was changed and is not saved yet. */
   const unsaved = useRef<(() => void) | null>(null)
   const keep = async (as: string | undefined, name: string, quiet = false) => {
     setSaving(true)
+    const from = openNow.current
     try {
       const l = await coreSend<Layout>('PUT', '/markets/layouts', { id: as, name, layout: now })
-      applied.current = shot
-      setOpen(l.id)
+      // Another one was opened meanwhile: the chart is that one's now.
+      if (openNow.current === from) { applied.current = shot; setOpen(l.id) }
       await read()
       if (!quiet) toast(`Layout saved: ${l.name}.`, undefined, 'task-done')
       return true

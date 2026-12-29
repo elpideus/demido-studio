@@ -16,6 +16,7 @@ import { count, plural, shortSize } from '@/ui/format'
 import { useKeysHere } from '@/ui/keys'
 import { Fact, FactList, Find, Fold, Group, List, Place as PlaceLine } from '@/ui/list'
 import { Main, Screen, Side, useScreen } from '@/ui/screen'
+import { useSearched } from '@/ui/searched'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import type { VaultActs } from '@/features/files/acts'
 import { fileAddress } from '@/features/files/acts'
@@ -94,14 +95,12 @@ function Vault() {
   const starred = useSetting(`ui.vault.starred.${place?.id}`, NONE), recent = useSetting(`ui.vault.recent.${place?.id}`, NONE)
   const shows = useSetting('ui.vault.graph', GRAPH)
   const [size, setSize] = useState<[number, number] | null>(null)
-  const q = new URLSearchParams(location.search).get('q') ?? ''
-  const [typed, setTyped] = useState(q)
+  const [typed, setTyped] = useSearched()
   const [found, setFound] = useState<{ q: string; list: Found[]; problem?: string } | null>(null)
   const [again, setAgain] = useState(0)
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => { watchFolders(); watchPlaces(); if (!places) void readPlaces(); saveTheRest() }, [])
   useEffect(() => { if (place) localStorage.setItem(LAST, place.id) }, [place])
-  useEffect(() => { setTyped(q) }, [q])
   useEffect(() => { setFolders([]) }, [place?.id])
   const relist = useCallback(() => {
     if (!place) return () => {}
@@ -125,7 +124,7 @@ function Vault() {
   }, [place?.id, sought, tick, again])
 
   const base = place ? noteUrl(place.id, '') : '/vault'
-  const openNote = useCallback((p: string, at?: GoTo) => { setGraph(false); navigate(`${noteUrl(place!.id, p)}${location.search}`, { state: at ?? null }) }, [place, location.search, navigate])
+  const openNote = useCallback((p: string, at?: GoTo) => { setGraph(false); navigate(noteUrl(place!.id, p), { state: at ?? null }) }, [place, navigate])
   const openAny = (p: string, newWindow = false, at?: GoTo) => {
     if (!isNote(p)) navigate(fileAddress(place!.id, entryAt(p)))
     else if (newWindow && inWindows()) openWindow(noteUrl(place!.id, p), { fresh: true })

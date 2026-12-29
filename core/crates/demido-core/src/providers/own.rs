@@ -247,6 +247,11 @@ impl Row {
     fn unencrypted(&self) -> bool {
         in_the_clear(&self.address, self.place)
     }
+
+    /// Whether nothing was found out or changed since it was read: another address or key is looked at as it is saved.
+    fn is_still(&self, was: &Row) -> bool {
+        self.address == was.address && self.looked_at == was.looked_at
+    }
 }
 
 /// A model as it is written down.
@@ -287,6 +292,9 @@ pub struct Own {
     vault: Arc<Vault>,
     events: Arc<EventLog>,
     net: Net,
+    /// Held while an address and its key are written, or read, or what was found there is: a new key never goes to the
+    /// old address, and what the old address said late is not taken for the new one's.
+    settled: tokio::sync::RwLock<()>,
     looks: Mutex<HashMap<String, Look>>,
     /// The servers being looked at behind.
     looking: Mutex<HashSet<String>>,
@@ -297,7 +305,17 @@ pub struct Own {
 
 impl Own {
     pub(super) fn new(db: Arc<Db>, vault: Arc<Vault>, events: Arc<EventLog>) -> Self {
-        Self { db, vault, events, net: Net::new(), looks: Mutex::default(), looking: Mutex::default(), plain: Mutex::default(), waits: asking::Waits::default() }
+        Self {
+            db,
+            vault,
+            events,
+            net: Net::new(),
+            settled: tokio::sync::RwLock::default(),
+            looks: Mutex::default(),
+            looking: Mutex::default(),
+            plain: Mutex::default(),
+            waits: asking::Waits::default(),
+        }
     }
 
     // ───────── what is kept ─────────
@@ -440,6 +458,12 @@ impl Own {
         self.vault.read(&key_name(OWN, id)).await
     }
 
+    /// A server with the key that belongs to it.
+    async fn with_key(&self, id: &str) -> Result<(Row, Option<String>)> {
+        let _settled = self.settled.read().await;
+        Ok((self.row(id)?, self.key(id).await?))
+    }
+
     // ───────── what the person does ─────────
 
     /// Where an address leads. Nothing is asked there: only its name is looked up.
@@ -517,6 +541,7 @@ impl Own {
             (row.address, row.kind, row.place, row.looked_at) = (now.address.clone(), now.kind, place, Some(now_ms()));
             found = Some(now);
         }
+        let _settled = if found.is_some() { Some(self.settled.write().await) } else { None };
         match new_key {
             Some("") => self.forget_key(id).await?,
             Some(key) => self.keep_key(id, key).await?,
@@ -591,13 +616,19 @@ impl Own {
     pub async fn look(self: &Arc<Self>, id: &str) -> Result<OwnServer> {
         let row = self.row(id)?;
         let before = self.view_of(&row)?;
-        let (state, problem) = match self.look_at(row).await {
+        let looked = self.look_at(&row).await;
+        let _settled = self.settled.write().await;
+        // Removed while it was looked at; or changed, and looked at as it is now: this is of what it was before.
+        let now = self.row(id)?;
+        if !now.is_still(&row) {
+            return self.view_of(&now);
+        }
+        let (state, problem) = match looked.and_then(|(found, place)| self.keep_found(id, &found, place).map_err(unknown)) {
             Ok(()) => (OwnState::Ready, None),
             Err(miss) => miss,
         };
-        // Removed while it was looked at.
-        let row = self.row(id)?;
         self.note(id, state, problem);
+        let row = self.row(id)?;
         let after = self.view_of(&row)?;
         if (OwnServer { looked_at: before.looked_at, ..after.clone() }) != before {
             self.events.tell("provider.own.looked", Some(id), json!({ "state": after.state, "models": after.models.len() }));
@@ -605,25 +636,31 @@ impl Own {
         Ok(after)
     }
 
-    async fn look_at(&self, row: Row) -> std::result::Result<(), (OwnState, Option<String>)> {
-        let failed = |e: Error| (OwnState::Silent, Some(e.to_string()));
-        let (_, place) = self.net.read(&row.address).await.map_err(failed)?;
+    /// What a server says of itself, and where it is now.
+    async fn look_at(&self, row: &Row) -> std::result::Result<(looking::Found, RunsAt), (OwnState, Option<String>)> {
+        let (_, place) = self.net.read(&row.address).await.map_err(unknown)?;
         // From home out into the world: the person is asked first, by saving its address again.
         if row.place.is_near() && !place.is_near() {
             return Err((OwnState::Moved, Some(looking::moved(&row.address))));
         }
-        let key = self.key(&row.id).await.map_err(|e| (OwnState::Refused, Some(e.to_string())))?;
+        let (now, key) = self.with_key(&row.id).await.map_err(|e| (OwnState::Refused, Some(e.to_string())))?;
+        // Changed meanwhile: its key is not for this address, and nothing said here is kept.
+        if now.address != row.address {
+            return Err((OwnState::Moved, None));
+        }
         // Its place may have changed since its key was given.
         may_send(&row.address, place, key.as_deref(), row.unencrypted_ok).map_err(|e| (OwnState::Moved, Some(e.to_string())))?;
-        let had: Vec<Seen> = self.kept(&row.id).map_err(failed)?.into_iter().map(|m| m.seen).collect();
+        let had: Vec<Seen> = self.kept(&row.id).map_err(unknown)?.into_iter().map(|m| m.seen).collect();
         let found = self.net.find(place, std::slice::from_ref(&row.address), key.as_deref(), &had).await.map_err(|miss| {
             let state = miss.state();
             (state, Some(miss.told(&row.address, place, row.kind, key.is_some()).to_string()))
         })?;
-        self.db
-            .with(|c| c.execute("UPDATE own_servers SET kind = ?2, place = ?3, looked_at = ?4 WHERE id = ?1", rusqlite::params![row.id, found.kind.as_str(), place.as_str(), now_ms()]))
-            .map_err(failed)?;
-        self.keep_seen(&row.id, &found.models).map_err(failed)
+        Ok((found, place))
+    }
+
+    fn keep_found(&self, id: &str, found: &looking::Found, place: RunsAt) -> Result<()> {
+        self.db.with(|c| c.execute("UPDATE own_servers SET kind = ?2, place = ?3, looked_at = ?4 WHERE id = ?1", rusqlite::params![id, found.kind.as_str(), place.as_str(), now_ms()]))?;
+        self.keep_seen(id, &found.models)
     }
 
     /// Writes down what a server's models are now. A new one is offered in sessions by itself, unless there are too many
@@ -664,6 +701,15 @@ impl Own {
         self.looks.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), Look { state, problem, at: Some(Instant::now()) });
     }
 
+    /// Writes down how a server stood when it was asked, and tells it. Of one that has another address by now, that says
+    /// nothing.
+    fn note_asked(&self, row: &Row, state: OwnState, problem: Option<String>) {
+        if self.row(&row.id).is_ok_and(|now| now.address == row.address) {
+            self.note(&row.id, state, problem);
+            self.events.tell("provider.own.looked", Some(&row.id), json!({ "state": state }));
+        }
+    }
+
     async fn keep_key(&self, id: &str, key: &str) -> Result<()> {
         self.vault.keep(&key_name(OWN, id), key).await.map(|_| ())
     }
@@ -691,6 +737,11 @@ impl Own {
         let free = |id: &String| !taken.contains(id) && !named.iter().any(|n| n.contains(&format!("{OWN}/{id}/")));
         Ok((1..).map(|n| if n == 1 { plain.clone() } else { format!("{plain}-{n}") }).find(free).expect("there is always a number not taken"))
     }
+}
+
+/// A look that could not be made.
+fn unknown(e: Error) -> (OwnState, Option<String>) {
+    (OwnState::Silent, Some(e.to_string()))
 }
 
 /// Whether a key may go to an address, and is one Demido can keep.

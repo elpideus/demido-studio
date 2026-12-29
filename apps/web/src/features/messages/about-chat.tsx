@@ -75,7 +75,7 @@ export function AboutChat({ account, service, serviceName, chat, lines, version,
           {username && <Fact name="Username"><Tip label="Copy it" side="left"><button type="button" className="about__copy" onClick={() => void copyText(username)}>{username.startsWith('@') ? username : `@${username}`}</button></Tip></Fact>}
         </FactList>
       )}
-      {group && service !== 'discord' && <GroupManage account={account} chat={chat.id} name={chat.name} about={about ?? null} members={members} onChanged={() => void again()} onLeft={onLeft} />}
+      {group && service !== 'discord' && <GroupManage account={account} chat={chat.id} name={chat.name} about={info?.about ?? null} members={members} onChanged={() => void again()} onLeft={onLeft} />}
 
       <Fold id="chat.media" title="Photos and videos" icon={ImageIcon} end={media.length || undefined}>
         {media.length ? <div className="about__grid"><Some of={media} first={30}>{(l) => {

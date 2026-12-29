@@ -148,9 +148,10 @@ export function Composer({ svc, chat, place, editing, saving, hint, keyboard, wo
       {recorder.recording ? (
         <div className="wa__box wa__recording">
           <Tip label="Throw it away"><Button size="sm" variant="ghost" iconOnly aria-label="Throw the recording away" onClick={() => { void recorder.stop(false); does.tellTyping('paused') }}><Icon icon={Trash2} /></Button></Tip>
-          <span className="wa__rec-dot" />
+          {!recorder.cut && <span className="wa__rec-dot" />}
           <span className="wa__rec-time" role="timer">{length(recorder.seconds)}</span>
-          <span className="wa__rec-levels" aria-hidden="true">{recorder.levels.map((v, i) => <span key={i} style={{ scale: `1 ${Math.max(0.08, v / 100)}` }} />)}</span>
+          {recorder.cut ? <span className="wa__rec-cut" role="status">The microphone went away. This much was recorded.</span>
+            : <span className="wa__rec-levels" aria-hidden="true">{recorder.levels.map((v, i) => <span key={i} style={{ scale: `1 ${Math.max(0.08, v / 100)}` }} />)}</span>}
           <Button variant="primary" size="sm" iconOnly className="wa__send" aria-label="Send the voice message" onClick={() => void recorder.stop(true).then((p) => { does.tellTyping('paused'); if (p) does.send(p) })}><Icon icon={SendHorizontal} size="sm" /></Button>
         </div>
       ) : (

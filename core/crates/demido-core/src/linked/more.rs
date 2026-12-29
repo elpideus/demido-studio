@@ -608,7 +608,7 @@ impl Linked {
     }
 
     /// Who someone is (their about text, their number), or a group's description and its members, each named as
-    /// Demido knows them.
+    /// Demido knows them. A group's description that was not read is `null`; one that says nothing is empty.
     pub async fn info(&self, id: &str, who: &str) -> Result<Value> {
         self.any_service(id)?;
         let mut answer = self.ask(id, json!({ "do": "info", "id": who }), Duration::from_secs(30)).await?;
@@ -617,14 +617,16 @@ impl Linked {
                 let ids: Vec<String> = ["id", "phone", "lid"].iter().filter_map(|k| m[*k].as_str().map(str::to_string)).collect();
                 m["name"] = json!(self.name_of(id, &ids)?);
             }
-            let about = answer["about"].as_str().map(str::to_string);
+            // WhatsApp gives none for a group without one: what was kept of it is out of date then.
+            let about = answer["about"].as_str().unwrap_or_default().to_string();
+            answer["about"] = json!(about);
             self.heard(
                 id,
                 Heard::Chats(vec![NewChat {
                     id: who.into(),
                     name: answer["name"].as_str().unwrap_or_default().into(),
                     kind: "group".into(),
-                    about,
+                    about: Some(about),
                     members: Some(answer["members"].clone()),
                     ..NewChat::default()
                 }]),

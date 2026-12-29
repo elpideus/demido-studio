@@ -641,12 +641,12 @@ function ScheduleStrip({ id }: { id: string }) {
   const key = `schedule-strip/${id}`
   const { data: s, again } = useRead<{ schedule: Schedule; running: boolean }>(key, () => scheduleRuns(id))
   useEffect(() => {
-    const offs = ['schedule.started', 'schedule.ran', 'schedule.changed'].map((k) => onCoreEvent(k, (e) => { if (e.subject === id) refresh(key) }))
+    const offs = ['schedule.started', 'schedule.ran', 'schedule.waiting', 'schedule.changed'].map((k) => onCoreEvent(k, (e) => { if (e.subject === id) refresh(key) }))
     return () => offs.forEach((off) => off())
   }, [id, key])
   if (!s) return null
   const { schedule, running } = s
-  const next = running ? 'running now' : schedule.state === 'on' && schedule.next_at ? `next ${whenFromNow(schedule.next_at)}` : schedule.state === 'paused' ? 'paused' : 'done'
+  const next = running ? 'running now' : schedule.state === 'on' && schedule.waits_since ? `waiting. ${schedule.waits_for ?? ''}` : schedule.state === 'on' && schedule.next_at ? `next ${whenFromNow(schedule.next_at)}` : schedule.state === 'paused' ? 'paused' : 'done'
   return (
     <div className="chat__schedule">
       <Icon icon={CalendarClock} size="sm" />

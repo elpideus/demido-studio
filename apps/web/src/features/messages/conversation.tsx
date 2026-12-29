@@ -253,7 +253,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   const attended = useAttended()
   const attendedNow = useRef(attended)
   attendedNow.current = attended
-  /** The place something came to that was not read yet. */
+  /** The place that was opened, or that something came to, and that was not read yet. */
   const came = useRef<string | null>(null)
   const seen = () => {
     if (!open || !came.current || came.current !== hereNow.current || !attendedNow.current || !atBottom.current) return
@@ -261,7 +261,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
     markRead(open, topic)
   }
 
-  // A chat, or a topic of one, is opened: at its newest, asked of the service itself, and marked read.
+  // A chat, or a topic of one, is opened: at its newest, asked of the service itself, and marked read once it is seen.
   useEffect(() => {
     if (!open || !here) return
     const c = chats.find((x) => x.id === open)
@@ -275,8 +275,8 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
       const first = theirs[Math.max(0, theirs.length - waiting)]
       if (first && hereNow.current === here) setMarker({ in: here, id: first.id, n: waiting })
     })
-    markRead(open, topic)
-    came.current = null
+    came.current = here
+    seen()
     return onCoreEvent('linked.message', (e) => {
       if (e.subject !== account.id || e.data.chat !== open) return
       readLines(open)
@@ -287,11 +287,18 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
     })
   }, [here])
   useEffect(seen, [attended])
+  // So too the person's own mark that it is unread.
+  const unmarked = useRef<string | null>(null)
+  useEffect(() => {
+    if (!open) { unmarked.current = null; return }
+    if (!attended || unmarked.current === open) return
+    unmarked.current = open
+    if (chats.find((x) => x.id === open)?.marked) void coreSend('PATCH', chatBase(open), { marked: false }).catch(() => {})
+  }, [open, attended])
 
   useEffect(() => {
     if (!open) return
     setEditing(null); setFinding(false); setPinnedAt(0); setCommentsOn(null); setPicked(null); setAway(false)
-    if (chats.find((x) => x.id === open)?.marked) void coreSend('PATCH', chatBase(open), { marked: false }).catch(() => {})
     const offs = [
       onCoreEvent('linked.presence', (e) => { if (e.subject === account.id && e.data.who === open) change<Presence>(`${inChat(open)}presence`, () => e.data as unknown as Presence) }),
       onCoreEvent('linked.scheduled', (e) => { if (e.subject === account.id && e.data.chat === open) readScheduled(open) }),
@@ -480,7 +487,8 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
       message. Each file is a message of its own. */
   const send = (voice?: Pending | null, silent = false) => {
     if (!open || !chat) return
-    if (editing) return void saveEdit(editing)
+    // What was recorded goes as it is, also while a message is being changed: that one waits.
+    if (editing && !voice) return void saveEdit(editing)
     // As it is this moment, not as it was last drawn: a second press finds an empty box.
     let words = voice ? '' : wordsIn(place)
     const files = voice ? [voice] : useWaiting.getState()[wordsOf(place)] ?? NO_FILES
@@ -611,6 +619,8 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
     setOpen(id)
     setPanel((p) => (p === 'ask' ? p : null))
   }
+  /** To a message that was found: in all of its chat, which may be a forum shown one topic at a time. */
+  const goTo = (l: { chat: string; id: string; at?: number }) => { openChat(l.chat); setChosen(null); setGoing(l) }
   // From the search across all of Demido, a link or a notice. The list shows the chat too, so nothing may hide it there.
   useEffect(() => {
     if (!told || (told.account && told.account !== account.id) || (told.chat && !readList)) return
@@ -621,8 +631,8 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
     const bring = (c: Chat) => {
       if (discord) setServer(c.place || 'home')
       if (c.archived) setView('archived')
-      openChat(c.id)
-      if (told.message) setGoing({ chat: c.id, id: told.message, at: told.said })
+      if (told.message) goTo({ chat: c.id, id: told.message, at: told.said })
+      else openChat(c.id)
     }
     const there = () => known<Chat[]>(listKey)?.find((x) => x.id === told.chat)
     const c = there()
@@ -772,7 +782,6 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
         place={!discord && c.place && filter !== 'communities' ? c.place : ''} pictures={pictures} nameFor={nameFor} onOpen={steady.openChat} menuOf={full && c.kind !== 'secret' ? steady.menuFor : undefined} />
     )
   }
-  const openLine = (l: Line) => { openChat(l.chat); setGoing(l) }
   const goBack = () => { setView('chats'); setStarred(null) }
   const none = (words_: string) => <p className="app-empty">{words_}</p>
   const newMenu = full && (
@@ -805,7 +814,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
         <List label={storyWord}><StoryList posting={posting} people={seenPosters} find={words} service={svc.id} onOpen={setStoryOpen} onNew={() => setStoryNew(true)} picture={(who, name) => <Picture account={account.id} who={who} name={name} version={pictures} />} /></List>
       ) : view === 'starred' ? (
         <List label="Starred messages">
-          {starred ? <Some of={starred.filter((l) => !words || l.text.toLocaleLowerCase().includes(words))} first={60}>{(l) => <LineRow key={`${l.chat}-${l.id}`} line={l} account={account.id} chat={chats.find((c) => c.id === l.chat)} service={svc.id} find={q} nameFor={nameFor} onOpen={openLine} />}</Some> : <Skeleton rows={5} lead />}
+          {starred ? <Some of={starred.filter((l) => !words || l.text.toLocaleLowerCase().includes(words))} first={60}>{(l) => <LineRow key={`${l.chat}-${l.id}`} line={l} account={account.id} chat={chats.find((c) => c.id === l.chat)} service={svc.id} find={q} nameFor={nameFor} onOpen={goTo} />}</Some> : <Skeleton rows={5} lead />}
           {starred?.length === 0 && none('No starred messages.')}
         </List>
       ) : (
@@ -821,7 +830,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
             : chats.length ? none(words ? 'No chat or message holds that.' : kind ? kind.none : view === 'archived' ? 'No archived chats.' : folder ? 'No chats in this folder.' : discord && server === 'home' ? 'No direct messages yet.' : 'No chats yet. Start one with the pen above.')
             : standing ? none('Your chats come here once it is connected.') : readList ? none('No chats yet.') : <Skeleton rows={8} lead />
           )}
-          {words && found && found.length > 0 && <Group label="Messages" end={found.length}><Some of={found} first={40}>{(l) => <LineRow key={`${l.chat}-${l.id}`} line={l} account={account.id} chat={chats.find((c) => c.id === l.chat)} service={svc.id} find={q} nameFor={nameFor} onOpen={openLine} />}</Some></Group>}
+          {words && found && found.length > 0 && <Group label="Messages" end={found.length}><Some of={found} first={40}>{(l) => <LineRow key={`${l.chat}-${l.id}`} line={l} account={account.id} chat={chats.find((c) => c.id === l.chat)} service={svc.id} find={q} nameFor={nameFor} onOpen={goTo} />}</Some></Group>}
         </List>
       )}
     </div>
@@ -907,7 +916,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   const details = chat && !page ? (
     panel === 'comments' && commentsOn ? <Comments key={commentsOn.id} account={account.id} post={commentsOn} name={nameOf(chat)} standing={standing} onClose={() => beside.current?.show(false)} onOpen={does.show} />
     : panel === 'ask' && !secretChat ? (
-      <AskBeside about={{ kind: 'chat', named: `${svc.id}:${chat.id}`, title: nameOf(chat) }} title={`About ${nameOf(chat)}`}
+      <AskBeside about={{ kind: 'chat', named: `${svc.id}/${account.id}:${chat.id}`, title: nameOf(chat) }} title={`About ${nameOf(chat)}`}
         suggestions={['What in this chat needs my answer?', 'Sum up this chat: what was said, and what is open.', 'Draft a reply to the newest messages, for me to look at. Do not send it.', 'Answer the newest messages in this chat for me, as I would, and mark the chat read.']} />
     ) : panel === 'members' && discord ? <MemberList account={account.id} chat={chat.id} version={pictures} onOpened={(id) => { setServer('home'); void readChats().then(() => openChat(id)) }} />
     : <AboutChat key={chat.id} account={account.id} service={svc.id} serviceName={svc.name} chat={chat} lines={lines} version={pictures} presence={seenAt(presence)} onShow={does.show} onJump={(l) => void jumpTo(l.id, l.at)} onSet={(c) => setChat(chat, c)} onAsk={setAsking} onLeft={() => { setOpen(null); void readChats() }}

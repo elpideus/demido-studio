@@ -2,7 +2,7 @@
    of what was written in them when they are moved, deleted and put back. */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router'
 import { look } from '@/data/core'
 import { readPlaces } from '@/data/places'
 import type { CoreSession } from '@/data/real-sessions'
@@ -227,9 +227,11 @@ const show = async (query = '') => {
   core.reply('GET', /sessions/, () => [])
   await look()
   await act(() => readPlaces())
-  render(<MemoryRouter initialEntries={[`/files?place=${id}${query}`]}><Routes><Route path="/files/*" element={<Page />} /></Routes></MemoryRouter>)
+  render(<MemoryRouter initialEntries={[`/files?place=${id}${query}`]}><Way /><Routes><Route path="/files/*" element={<Page />} /></Routes></MemoryRouter>)
   await settle(60)
 }
+let go: NavigateFunction
+function Way() { go = useNavigate(); return null }
 const rowsNow = () => within(screen.getByRole('tree', { name: /What is in/ })).getAllByRole('treeitem').map((r) => r.getAttribute('aria-label'))
 
 describe('adding a place', () => {
@@ -274,5 +276,27 @@ describe('a folder in Files', () => {
     fireEvent.change(name, { target: { value: 'plan.txt' } }); fireEvent.keyDown(name, { key: 'Enter' }); await settle(30)
     expect(says().join(' ')).toContain('plan.txt is there already.')
     expect(rowsNow()).toContain('Day 2.md')
+  })
+})
+
+describe('what another part of Demido leads to', () => {
+  const shown = () => screen.queryByLabelText('Its text') !== null
+  const to = async (query: string, asked: number) => { await act(async () => { await go(`/files?place=${query}`, { state: { asked } }) }); await settle(60) }
+  it('is opened again when it is asked for again, though the address is the same', async () => {
+    await show('&open=plan.txt')
+    expect(shown()).toBe(true)
+    // Beside an open file, one press opens another.
+    fireEvent.click(screen.getByRole('treeitem', { name: 'Day 2.md' })); await settle(60)
+    expect(screen.getByRole('treeitem', { name: 'Day 2.md' }).getAttribute('aria-current')).toBeTruthy()
+    await to(`${id}&open=plan.txt`, 2)
+    expect(screen.getByRole('treeitem', { name: 'plan.txt' }).getAttribute('aria-current')).toBeTruthy()
+  })
+  it('is a place too, by itself', async () => {
+    await show()
+    core.reply('GET', /^\/places$/, () => ({ places: [id, 'other'].map((of) => ({ id: of, kind: 'folder', name: of === id ? 'Allotment' : 'Orchard', path: `/home/a/${of}`, own: false, keep_in_step: null, obsidian: false, missing: false, created_at: 1 })), home: null }))
+    await act(() => readPlaces())
+    await to('other', 1)
+    expect(core.last('GET', /files\?/).path).toContain('other')
+    expect(screen.getByRole('tree', { name: /What is in/ }).getAttribute('aria-label')).toContain('Orchard')
   })
 })

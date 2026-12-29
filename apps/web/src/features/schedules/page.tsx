@@ -10,7 +10,7 @@ import { Inside, Part } from '@/features/tools/part'
 import { useCalled, useGone } from '@/features/voice/where'
 import { Button, Glyph, Icon, Signal, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { longTime, shortTime } from '@/ui/format'
+import { longTime, shortTime, stamp } from '@/ui/format'
 import { Fact, FactList, Fold } from '@/ui/list'
 import { Main } from '@/ui/screen'
 import { HOW_READ, type Whole } from './make'
@@ -49,6 +49,7 @@ function nextSaid(s: Whole, running: boolean): string {
   if (running) return s.last_run?.state === 'running' ? `Running since ${shortTime(s.last_run.started_at)}` : 'Running now'
   if (s.state === 'paused') return 'Paused: it does not run until you turn it on'
   if (s.state === 'done' || !s.next_at) return 'It does not run again'
+  if (s.waits_since) return `Due since ${stamp(s.waits_since)}. ${s.waits_for && !standing(s, running).wrong ? `${s.waits_for} ` : ''}It runs as soon as it can`
   return `Runs next ${comes(s.next_at)}`
 }
 const amount = (n: number | null, currency: string | null) => (n === null ? null : `${n.toLocaleString('en-GB', { minimumFractionDigits: 2 })}${currency ? ` ${currency}` : ''}`)
@@ -101,7 +102,7 @@ export function SchedulePage({ schedule: s, running, acts }: { schedule: Whole; 
 
 export function ScheduleDetails({ schedule: s, running, acts }: { schedule: Whole; running: boolean; acts: Acts }) {
   const called = useCalled()
-  const next = s.state === 'on' ? s.next_at : null
+  const next = s.state === 'on' && !s.waits_since ? s.next_at : null
   const folder = s.folder?.split(/[\\/]/).filter(Boolean).at(-1) ?? s.folder
   return (
     <>

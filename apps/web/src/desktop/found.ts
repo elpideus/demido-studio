@@ -102,7 +102,7 @@ export function rowOf(h: Hit): Row {
     title: h.title || (h.kind === 'mail' ? '(no subject)' : 'Without a name'), where: where || undefined, text, at: h.at, score: h.score, near: h.near, ...placeOf(h),
     app: h.kind === 'app' ? `apps/${id}` : undefined,
     about: h.kind === 'mail' ? { kind: 'mail', account: of, folder, uid: Number(id) } : h.kind === 'file' || h.kind === 'note' ? { kind: 'file', place: of, path: id }
-      : kind === 'chats' && !secret ? { kind: 'chat', named: `${h.open.among}:${chat}`, title: h.title } : undefined,
+      : kind === 'chats' && !secret ? { kind: 'chat', named: `${h.open.among}/${of}:${chat}`, title: h.title } : undefined,
   }
 }
 
@@ -234,14 +234,23 @@ export function counts(rows: readonly Row[], answer: Answer | null): Map<Kind, n
 
 /** `only`: no other place shows all of them, so they are shown here, that kind alone. */
 export interface More { key: string; label: string; where?: string; path?: string; only?: Kind }
-/** The ways to all of a kind, in the app that has it, with the same words searched there: one for each app. */
-export function ways(kind: Kind, words: string, shown: number, rows: readonly Row[], answer: Answer | null): More[] {
+/** So many accounts or vaults have a row of their own; the rest are behind their kind alone. */
+const OWN_WAYS = 3
+/** The ways to all of a kind, in the app that has it, with the same words searched there. Each account's chats and each
+    vault's notes are searched by themselves there, so each has its own way. `alone`: only this kind is looked through. */
+export function ways(kind: Kind, words: string, shown: number, rows: readonly Row[], answer: Answer | null, alone = false): More[] {
   const q = `?q=${enc(words)}`
   const count = counts(rows, answer).get(kind) ?? 0
   const all = (n: number, app: string, path: string): More => ({ key: `all:${path}`, label: `All ${figures(n)} in ${app}`, path: `${path}${q}` })
-  if (kind === 'chats') {
+  if (kind === 'chats' || kind === 'notes') {
     if (count <= shown) return []
-    return (answer?.found ?? []).filter((f) => f.part === 'chats' && f.among).sort((a, b) => b.found - a.found).map((f) => all(f.found, SERVICES[f.among!] ?? f.among!, `/messages/${f.among}`))
+    const each = (answer?.found ?? []).filter((f) => f.part === kind && f.of).sort((a, b) => b.found - a.found).map((f) => {
+      const [app, path] = kind === 'chats' ? [SERVICES[f.among ?? ''] ?? 'Messages', `/messages/${f.among}${q}&account=${enc(f.of!)}`] : ['the Vault', `/vault/${enc(f.of!)}${q}`]
+      return { key: `all:${kind}:${f.of}`, label: `All ${figures(f.found)} in ${app}${f.name ? ` · ${f.name}` : ''}`, path, found: f.found }
+    })
+    const own = alone || each.length <= OWN_WAYS ? each : each.slice(0, OWN_WAYS), rest = each.slice(own.length)
+    const more = rest.reduce((n, f) => n + f.found, 0), [one, many] = kind === 'chats' ? ['account', 'accounts'] : ['vault', 'vaults']
+    return [...own.map(({ key, label, path }) => ({ key, label, path })), ...(rest.length ? [{ key: `all:${kind}`, label: `${figures(more)} more in ${rest.length === 1 ? `another ${one}` : `${rest.length} other ${many}`}`, only: kind }] : [])]
   }
   if (kind === 'mail') {
     // Only what Demido keeps was looked through: the Mail app asks the server too, when the person goes there for it.
@@ -250,11 +259,6 @@ export function ways(kind: Kind, words: string, shown: number, rows: readonly Ro
     return count > shown ? [all(count, 'Mail', '/email')] : []
   }
   if (count <= shown) return []
-  if (kind === 'notes') {
-    // Each vault is searched by itself: the one the best of these is in.
-    const vault = rows.find((r) => r.kind === 'notes')?.path?.split('/')[2]
-    return vault ? [all(count, 'the Vault', `/vault/${vault}`)] : []
-  }
   const at: Partial<Record<Kind, [string, string]>> = { settings: ['Settings', '/settings'], sessions: ['Sessions', '/sessions'], models: ['Models', '/models/here'], characters: ['Characters', '/characters'], schedules: ['Schedules', '/schedules'], tools: ['Tools', '/tools'] }
   const to = at[kind]
   if (!to) return shown > FEW + BEST ? [] : [{ key: `all:${kind}`, label: `All ${figures(count)} ${kindOf(kind).say}`, only: kind }]

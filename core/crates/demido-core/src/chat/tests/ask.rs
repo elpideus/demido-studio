@@ -74,6 +74,27 @@ async fn a_question_about_a_chat_is_answered_from_it_and_its_name_is_not_in_the_
     assert!(read.starts_with("Shown 1: a chat.\ntelegram:Lunch.") && read.contains("Ana: Can you bring the bread?"), "{read}");
 
     assert!(matches!(w.chat.ask_about_chat("telegram:Nobody", "Nobody", "Sum it up.", Some("small")).await, Err(Error::NotFound(_))));
+
+    // The same group in another of the person's accounts: which one is meant goes with the question, to the reading of it.
+    w.db.with(|c| {
+        c.execute("INSERT INTO linked_accounts (id, service, name, handle, me, state, created_at, send_read) VALUES ('a2', 'telegram', 'Work', '@work', '2', 'linked', 2, 1)", [])?;
+        c.execute("INSERT INTO linked_chats (account, id, name, kind, last_text) VALUES ('a2', '-77', 'Lunch', 'group', '')", [])?;
+        for n in 1..=10 {
+            c.execute(
+                "INSERT INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at) VALUES ('a2', '-77', ?1, '5', 'Ana', 0, 'Who brings the plates?', ?2)",
+                rusqlite::params![n.to_string(), n],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let which = w.chat.ask_about_chat("telegram:-77", "Lunch", "Sum it up.", Some("small")).await.unwrap_err().to_string();
+    assert!(which.contains("2 chats") && which.contains("telegram/Me:Lunch.") && which.contains("telegram/Work:Lunch (id -77)"), "{which}");
+    w.stand.decisions.lock().unwrap().extend([r#"{"tool": "read_shown", "args": {"number": 1}}"#, NONE].map(String::from));
+    w.stand.replies.lock().unwrap().push_back("Ana asks for plates.".into());
+    let session = w.chat.ask_about_chat("telegram/a2:-77", "Lunch", "What is asked?", Some("small")).await.unwrap();
+    let read = w.answered(&session.id).await.steps[0].result.clone();
+    assert!(read.starts_with("Shown 1: a chat.\ntelegram/Work:Lunch") && read.contains("Who brings the plates?") && !read.contains("bread"), "{read}");
     // Refused when the person keeps models out of their chats.
     w.settings.set("linked.models", json!(false)).unwrap();
     assert!(matches!(w.chat.ask_about_chat(&named, NAMED, "Sum it up.", Some("small")).await, Err(Error::Invalid(_))));

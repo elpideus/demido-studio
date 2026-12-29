@@ -156,3 +156,72 @@ async fn a_schedule_leaves_a_run_out_while_its_server_is_off() {
     assert_eq!(w.sessions.messages(&made.session_id).unwrap().len(), 2, "nothing was said in its session");
     w.end().await;
 }
+
+#[tokio::test]
+async fn one_that_runs_once_waits_for_its_server_and_never_runs_twice() {
+    use super::schedules::due_since_an_hour;
+    use crate::schedules::{Change, New, Scheduler, Schedules, When};
+    let (w, server) = with_server("own-server-once").await;
+    let schedules = Arc::new(Schedules::new(w.db.clone()));
+    let s = Scheduler::new(schedules, w.sessions.clone(), w.chat.clone(), w.events.clone()).quicker(Duration::from_secs(10), Duration::from_secs(2));
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let is_at = |address: String| w.db.with(|c| c.execute("UPDATE own_servers SET address = ?1", [format!("{address}/v1")])).unwrap();
+    let make = async |what: &str| {
+        let when = When::Once { at_ms: crate::now_ms() + 3_600_000 };
+        let made = s.make(&New { said: what.into(), what: what.into(), when, watch: None, model: Some(MODEL.into()), folder: None, limit_month_usd: None }).await.unwrap();
+        due_since_an_hour(&w, &made.id);
+        made.id
+    };
+    let now = |id: &str| s.schedules().get(id).unwrap();
+    let ran = |id: &str| s.schedules().runs(id, 10).unwrap().into_iter().map(|r| (r.state, r.note)).collect::<Vec<_>>();
+    let told = |kind: &str| w.events.after(0, 500).unwrap().into_iter().filter(|e| e.kind == kind).count();
+
+    // Its computer is off at its time: it stays due, and says since when it waits, once.
+    let news = make("Give me the news").await;
+    is_at(format!("http://{free}"));
+    for _ in 0..3 {
+        s.look(crate::now_ms()).await;
+    }
+    let waits = now(&news);
+    assert_eq!((waits.state.as_str(), waits.waits_for.as_deref(), ran(&news).len()), ("on", Some("The server its model is on does not answer."), 0));
+    assert!(waits.waits_since.is_some_and(|at| crate::now_ms() - at < 60_000));
+    assert_eq!((told("schedule.waiting"), told("schedule.started")), (1, 0));
+    // Paused and turned on, or told in other words, it goes on waiting.
+    for state in ["paused", "on"] {
+        s.schedules().change(&news, &Change { state: Some(state.into()), ..Change::default() }).unwrap();
+    }
+    s.schedules().change(&news, &Change { what: Some("Give me the news of today".into()), when: Some(waits.when.clone()), ..Change::default() }).unwrap();
+    assert_eq!((now(&news).state.as_str(), now(&news).waits_since), ("on", waits.waits_since));
+
+    // The computer is on again: it runs, late, and only once.
+    is_at(server.address.clone());
+    server.will([says("Nothing new.")]);
+    s.look(crate::now_ms()).await;
+    s.look(crate::now_ms()).await;
+    assert_eq!(ran(&news), [("done".to_string(), "Nothing new.".to_string())]);
+    assert_eq!((now(&news).state.as_str(), now(&news).waits_since, now(&news).waits_for), ("done", None, None));
+
+    // One the person ran by hand while it waited has run.
+    let poem = make("Write a poem").await;
+    is_at(format!("http://{free}"));
+    s.look(crate::now_ms()).await;
+    assert_eq!(s.run(&poem, true).await.unwrap().state, "skipped", "the server is still off");
+    assert_eq!(now(&poem).state, "on", "so it still waits");
+    is_at(server.address.clone());
+    server.will([says("Roses.")]);
+    assert_eq!(s.run(&poem, true).await.unwrap().state, "done");
+    s.look(crate::now_ms()).await;
+    assert_eq!((now(&poem).state.as_str(), ran(&poem).len()), ("done", 2));
+
+    // It does not wait for ever.
+    let late = make("Water the plants").await;
+    is_at(format!("http://{free}"));
+    s.look(crate::now_ms()).await;
+    w.db.with(|c| c.execute("UPDATE schedules SET waits_since = ?2 WHERE id = ?1", rusqlite::params![late, crate::now_ms() - 8 * 24 * 3_600_000])).unwrap();
+    s.look(crate::now_ms()).await;
+    let runs = ran(&late);
+    let [(state, note)] = &runs[..] else { panic!("one run") };
+    assert!(state == "skipped" && note.starts_with("It waited for seven days. The server its model is on did not answer"), "{note}");
+    assert_eq!(now(&late).state, "done");
+    w.end().await;
+}

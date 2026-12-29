@@ -3,15 +3,18 @@
    dialogs that start something. */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from 'react-router'
 import { look, onCoreEvent } from '@/data/core'
 import { draftNames, dropDraft } from '@/data/drafts'
+import { useLocal } from '@/data/local-models'
+import { useProviders } from '@/data/providers'
 import { useToasts } from '@/data/toasts'
 import { feature } from '@/features/messages'
 import { useWaiting } from '@/features/messages/box'
 import { Lightbox, type Seen } from '@/features/messages/carried'
 import { brief, hasPicture, wayOf } from '@/features/messages/chat'
 import type { Chat, Line } from '@/features/messages/conversation'
+import { GroupManage } from '@/features/messages/groups'
 import { useUnsent } from '@/features/messages/outbox'
 import { NewChatDialog, ScheduleDialog } from '@/features/messages/pickers'
 import { moment } from '@/ui/format'
@@ -342,10 +345,97 @@ describe('what another part of Demido leads to', () => {
     fireEvent.change(box(), { target: { value: '' } }); await settle(10)
     expect(box().value).toBe('')
   })
+  it('is asked for once, and gone to again when it is opened again', async () => {
+    let at = '', to: NavigateFunction
+    function Here() { const l = useLocation(); at = l.pathname + l.search; to = useNavigate(); return null }
+    core.reply('GET', /\/chats\/b\/messages/, () => [line('9', { chat: 'b' })])
+    const hit = `/messages/whatsapp?account=${accounts[0]!.id}&chat=b&message=9`
+    render(<MemoryRouter initialEntries={[hit]}><Here /><Routes><Route path="/messages/*" element={<feature.Page />} /></Routes></MemoryRouter>)
+    await settle(40)
+    expect(message('9')).toBeTruthy()
+    expect(at, 'a page loaded again, or a window that comes back, opens nothing by itself').toBe('/messages/whatsapp')
+    await open('a')
+    expect(message('9')).toBeNull()
+    await act(async () => { await to(hit, { state: { asked: 2 } }) }); await settle(40)
+    expect(message('9')).toBeTruthy()
+    expect(at).toBe('/messages/whatsapp')
+  })
+  it('is marked read only once the person has it before them', async () => {
+    chats = [chat('a', { unread: 2, marked: true }), chat('b')]
+    core.reply('PATCH', /\/chats\/a$/, () => true)
+    const reads = () => [core.all('POST', /\/chats\/a\/read$/).length, core.all('PATCH', /\/chats\/a$/).length]
+    const has = document.hasFocus
+    try {
+      document.hasFocus = () => false
+      await show(`whatsapp?account=${accounts[0]!.id}&chat=a`); await settle(40)
+      expect(message('1')).toBeTruthy()
+      expect(reads()).toEqual([0, 0])
+    } finally { document.hasFocus = has }
+    act(() => { window.dispatchEvent(new Event('focus')) }); await settle(10)
+    expect(reads()).toEqual([1, 1])
+  })
+  it('is a message in another topic than the one shown', async () => {
+    accounts = [account({ service: 'telegram' })]
+    chats = [chat('a', { kind: 'group', extra: { forum: true } as Chat['extra'] })]
+    core.reply('GET', /\/topics$/, () => [{ id: '5', title: 'Nests', color: 0, closed: false, pinned: false, hidden: false, unread: 0, top: '1' }])
+    core.reply('GET', /\/chats\/a\/messages/, (_, p) => (p.includes('topic=5') ? [line('n')] : p.includes('before=') ? [] : lines))
+    core.reply('GET', /\/search\?q=/, () => [line('1')])
+    await show('telegram'); await open('a')
+    fireEvent.click(screen.getByRole('tab', { name: 'Nests' })); await settle(20)
+    expect([message('n'), message('1')].map(Boolean)).toEqual([true, false])
+    fireEvent.change(box(), { target: { value: 'said 1' } }); await settle(450)
+    fireEvent.click([...document.querySelectorAll('.chats .d-row')].at(-1)!); await settle(40)
+    expect(message('1')).toBeTruthy()
+  })
   it('is said to be gone, where the chat or its account is', async () => {
     await show(`whatsapp?account=${accounts[0]!.id}&chat=gone`)
     expect(useToasts.getState().toasts.map((t) => t.text)).toContain('That chat is no longer here.')
     await show('whatsapp?account=other&chat=a')
     expect(useToasts.getState().toasts.map((t) => t.text)).toContain('That chat is of an account that is no longer in Demido.')
+  })
+})
+
+it('is asked about in the account it is in, though another account has the same chat', async () => {
+  useProviders.setState({ providers: [] })
+  useLocal.setState({ list: { models: [{ id: 'small', state: 'unloaded' }], engine: {} } as never })
+  accounts = [account({ name: 'First' }), account({ name: 'Second' })]
+  await show(`whatsapp?account=${accounts[1]!.id}&chat=a`)
+  await press('Ask Demido')
+  await press('What in this chat needs my answer?')
+  expect(core.last('POST', /^\/ask$/).body).toMatchObject({ about: { kind: 'chat', named: `whatsapp/${accounts[1]!.id}:a` } })
+})
+
+describe("a group's name and description", () => {
+  const group = (about: string | null) => <GroupManage account="acc" chat="g" name="Herons" about={about} members={[]} onChanged={() => {}} onLeft={() => {}} />
+  const about = () => screen.getByLabelText<HTMLTextAreaElement>('Description')
+  const rename = async (name: string) => { fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } }); await press('Save') }
+  const sent = () => core.last('PATCH', /\/groups\/g$/).body
+  beforeEach(() => core.reply('PATCH', /\/groups\/g$/, () => ({})))
+
+  it('are there to be changed, also when they were read a moment later', async () => {
+    const { rerender } = render(group(null))
+    rerender(group('Birds on Saturdays.'))
+    await press('Name and description')
+    expect(about().value).toBe('Birds on Saturdays.')
+    await rename('Heron Watch')
+    expect(sent()).toEqual({ name: 'Heron Watch' })
+  })
+  it('are never sent empty where they were not read', async () => {
+    render(group(null))
+    await press('Name and description')
+    expect(about().placeholder).toMatch(/not read/)
+    await rename('Heron Watch')
+    expect(sent()).toEqual({ name: 'Heron Watch' })
+    await press('Name and description')
+    fireEvent.change(about(), { target: { value: 'New words' } })
+    await press('Save')
+    expect(sent()).toEqual({ about: 'New words' })
+  })
+  it('can be emptied by the person', async () => {
+    render(group('Birds on Saturdays.'))
+    await press('Name and description')
+    fireEvent.change(about(), { target: { value: '' } })
+    await press('Save')
+    expect(sent()).toEqual({ about: '' })
   })
 })

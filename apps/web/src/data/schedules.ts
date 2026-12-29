@@ -22,6 +22,8 @@ export interface Watched { first: number | null; last: number | null; currency: 
 export interface Schedule {
   id: string; session_id: string; what: string; said: string; when: When; when_said: string; watch: Watch | null; watch_said: string | null
   state: 'on' | 'paused' | 'done'; paused_why: string | null; next_at: number | null; last_run_at: number | null; failures: number
+  /** One that runs only once, is due and could not run yet: since when it waits, and what for. */
+  waits_since: number | null; waits_for: string | null
   watched: Watched | null; limit_month_usd: number | null; created_at: number; updated_at: number; model: string; last_run: Run | null
 }
 export interface NewSchedule { said: string; what: string; when: When; watch?: Watch | null; model?: string | null; folder?: string | null; limit_month_usd?: number | null }
@@ -33,7 +35,7 @@ export const deleteSchedule = (id: string) => coreSend<Schedule>('DELETE', `/sch
 export const runSchedule = (id: string) => coreSend<Schedule>('POST', `/schedules/${id}/run`)
 export const scheduleRuns = (id: string) => coreGet<{ schedule: Schedule; runs: Run[]; running: boolean }>(`/schedules/${id}`)
 
-const KINDS = ['schedule.created', 'schedule.changed', 'schedule.deleted', 'schedule.started', 'schedule.ran']
+const KINDS = ['schedule.created', 'schedule.changed', 'schedule.deleted', 'schedule.started', 'schedule.ran', 'schedule.waiting']
 
 /** Every schedule, read again whenever one is made, changed, deleted, starts or ends a run. */
 export function useSchedules(): { list: Schedule[] | null; error: string | null; running: Set<string>; again: () => void } {
@@ -49,7 +51,7 @@ export function useSchedules(): { list: Schedule[] | null; error: string | null;
   useEffect(() => {
     const offs = KINDS.map((kind) => onCoreEvent(kind, (e) => {
       if (kind === 'schedule.started' && e.subject) setRunning((r) => new Set(r).add(e.subject!))
-      if (kind === 'schedule.ran' && e.subject) setRunning((r) => { const n = new Set(r); n.delete(e.subject!); return n })
+      if ((kind === 'schedule.ran' || kind === 'schedule.waiting') && e.subject) setRunning((r) => { const n = new Set(r); n.delete(e.subject!); return n })
       setTick((t) => t + 1)
     }))
     // A run that ended while the news was away would be shown as running for good: each is asked about.
@@ -123,7 +125,7 @@ export function startSchedules() {
     const d = e.data as { state: Run['state']; note: string; what: string; watch: string | null; session: string; late: boolean; paused: boolean; paused_why: string | null; made?: { said: string }[] }
     const name = d.watch || d.what || 'A schedule'
     const open = { label: 'Open', run: () => openSession(d.session) }
-    const late = d.late ? ' (late: the computer was asleep or Demido was not running at its time)' : ''
+    const late = d.late ? ' (late: it could not run at its time)' : ''
     // What it changed, said by Demido whatever its answer says (J15): the first two, and how many more.
     const made = d.made ?? []
     const changed = made.length === 0 ? '' : ` It changed: ${made.slice(0, 2).map((m) => m.said).join('; ')}${made.length > 2 ? `, and ${made.length - 2} more` : ''}.`

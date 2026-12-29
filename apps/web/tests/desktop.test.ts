@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { pagesOf, pinned, placed } from '@/desktop/pins'
 import { answers } from '@/data/find'
 import { OTHER_WORDS } from '@/features/settings/words'
-import { moveTo, open, reshape, setArea, snap, useDesk } from '@/desktop/store'
+import { moveTo, open, reshape, setArea, setPath, snap, useDesk } from '@/desktop/store'
 import { luminance } from '@/desktop/tone'
 
 const all = [
@@ -124,4 +124,13 @@ describe('a desktop that gets another size', () => {
     setArea(1600, 1000)
     expect(at(id)).toEqual([20, 20, 1400, 900])
   })
+})
+
+it('asks the same window again for something else, though its address is the plain one by then', () => {
+  useDesk.setState({ wins: [] })
+  const id = open('/sessions?q=lisbon&inside=1')!
+  setPath(id, '/sessions')
+  expect(open('/sessions?q=porto&inside=1')).toBe(id)
+  expect(useDesk.getState().wins.map((w) => w.path)).toEqual(['/sessions?q=porto&inside=1'])
+  expect(open('/sessions/a'), 'a session has a window of its own').not.toBe(id)
 })

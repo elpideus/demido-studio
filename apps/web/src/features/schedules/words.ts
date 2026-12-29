@@ -73,6 +73,8 @@ export function standing(s: Schedule, running: boolean): Standing {
     const why = s.paused_why && s.paused_why !== 'Paused by you.' ? s.paused_why : undefined
     return why ? { glyph: 'task-needs-input', said: 'Paused itself', tone: 'caution', wrong: why } : { glyph: 'task-skipped', said: 'Paused' }
   }
+  // It runs only once, its time has come, and something is in the way: another answer passes by itself, a server may not.
+  if (s.state === 'on' && s.waits_since) return { glyph: 'task-needs-input', said: 'Due, and waiting', tone: 'caution', wrong: s.waits_for && /server/.test(s.waits_for) ? s.waits_for : undefined }
   const last = s.last_run
   if (last?.state === 'failed') return { glyph: 'task-failed', said: 'Its last run failed', tone: 'danger', wrong: last.note || 'It gave no reason.' }
   if (last?.state === 'skipped') return { glyph: 'task-needs-input', said: 'Its last run was left out', tone: 'caution', wrong: last.note || 'It gave no reason.' }
@@ -82,7 +84,7 @@ export function standing(s: Schedule, running: boolean): Standing {
 /** What to do about something that went wrong, by what the core said of it. `act`: the way there. */
 export function advice(s: Schedule, why: string): { text: string; act?: 'change' | 'page' } {
   if (/limit for this month is spent/i.test(why)) return { text: 'Raise its limit, or leave it: it goes on by itself next month.', act: 'change' }
-  if (/server its model is on did not answer/i.test(why)) return { text: 'Start that server, or give it another model.', act: 'change' }
+  if (/server its model is on (did|does) not answer/i.test(why)) return { text: 'Start that server, or give it another model.', act: 'change' }
   if (/cannot run a schedule/i.test(why)) return { text: 'Give it another model.', act: 'change' }
   if (/took longer than/i.test(why)) return { text: 'Ask for less in one run, or give it a quicker model.', act: 'change' }
   if (/still being answered after/i.test(why)) return { text: 'Nothing is wrong with it: its model was busy. It runs again at its time.' }

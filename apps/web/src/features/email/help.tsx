@@ -49,7 +49,9 @@ export function Helper({ c, onWritten, onClose }: { c: Written; onWritten: (give
       // Only what the person writes is given and rewritten; the message quoted or forwarded below stays as it is.
       const [own, below] = ownPart(c.text)
       const done = await coreSend<{ text: string; model: string }>('POST', `/email/accounts/${encodeURIComponent(c.account)}/help`, {
-        model: chosen.id, ask: how, to: c.to, subject: c.subject, text: own, folder: c.about?.folder ?? null, uid: c.about?.uid ?? null,
+        model: chosen.id, ask: how, to: c.to, subject: c.subject, text: own,
+        // Written from another account, it still answers a message of this one.
+        of: c.about?.account ?? null, folder: c.about?.folder ?? null, uid: c.about?.uid ?? null,
       })
       if (here.current) onWritten(c.text, `${done.text}${below}`, chosen.label)
     } catch (e) {

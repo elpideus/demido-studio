@@ -2468,6 +2468,9 @@ fn schedule_line(s: &Value) -> String {
     let id = s["id"].as_str().unwrap_or("");
     let name = s["watch_said"].as_str().or(s["what"].as_str()).unwrap_or("?");
     let next = match (s["state"].as_str(), s["next_at"].as_i64()) {
+        (Some("on"), Some(_)) if s["waits_since"].is_i64() => {
+            format!("waits since {}. {}", local_time(s["waits_since"].as_i64().unwrap_or(0)), s["waits_for"].as_str().unwrap_or("")).trim_end().to_string()
+        }
         (Some("on"), Some(at)) => format!("next {}", local_time(at)),
         (Some("paused"), _) => "paused".to_string(),
         _ => "not again".to_string(),

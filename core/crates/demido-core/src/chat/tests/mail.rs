@@ -370,3 +370,36 @@ async fn a_question_about_a_message_says_nothing_of_it_in_the_persons_words() {
     assert_eq!(opened.summary.uid, 8);
     w.end().await;
 }
+
+/// Written from one account in answer to a message in another: a UID is a number of its own mailbox, and the same one
+/// elsewhere is somebody else's message.
+#[tokio::test]
+async fn help_with_an_answer_reads_the_message_in_the_account_it_is_in() {
+    let (w, _, _) = mailing("mail-help").await;
+    let raw = stand_in::message("Payroll <pay@work.example>", "work@example.org", "Salaries", "Wed, 25 Nov 2026 07:30:00 +0000", "Nobody else may read this.");
+    let (imap, smtp, _box) = stand_in::start("work@example.org", "app-password-2", vec![Held { uid: 7, raw, ..Held::default() }]).await.unwrap();
+    let mail = w.chat.mail.clone().unwrap();
+    let mine = mail.accounts().unwrap()[0].id.clone();
+    mail.add(crate::email::NewAccount {
+        address: "work@example.org".into(),
+        label: Some("Work".into()),
+        preset: "other".into(),
+        imap_host: Some("127.0.0.1".into()),
+        imap_port: Some(imap),
+        smtp_host: Some("127.0.0.1".into()),
+        smtp_port: Some(smtp),
+        username: None,
+        password: "app-password-2".into(),
+        incoming: None,
+    })
+    .await
+    .unwrap();
+    let work = mail.accounts().unwrap().into_iter().find(|a| a.id != mine).unwrap().id;
+
+    w.stand.replies.lock().unwrap().push_back("I will be there.".into());
+    let help: crate::chat::MailHelp = serde_json::from_value(json!({ "model": "small", "ask": "say yes", "folder": "INBOX", "uid": 7, "of": mine })).unwrap();
+    assert_eq!(w.chat.mail_help(&work, &help).await.unwrap().text, "I will be there.");
+    let asked = w.stand.asked.lock().unwrap().last().unwrap().to_string();
+    assert!(asked.contains("The count is on Saturday at six") && !asked.contains("Nobody else may read this"), "{asked}");
+    w.end().await;
+}

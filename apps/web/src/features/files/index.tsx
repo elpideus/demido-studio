@@ -244,14 +244,22 @@ export function Files() {
   const root = useRef<HTMLDivElement>(null), pick = useRef<HTMLInputElement>(null)
   useEffect(() => { watchFolders(); watchPlaces(); void readPlaces() }, [])
 
-  // A file (`open`) or a folder (`in`) named in the address, from the Vault or for a window of its own.
+  // A place, and a file (`open`) or a folder (`in`) of it, named in the address, from elsewhere or for a window of its own.
+  // The address stays, so that such a window comes back at it; `asked` in what is told says that it is asked for once more,
+  // also when the person went elsewhere since.
   const location = useLocation()
+  const told = useRef<{ search: string; asked?: number }>({ search: '' })
   useEffect(() => {
+    const asked = (location.state as { asked?: number } | null)?.asked
+    if (told.current.search === location.search && (!asked || told.current.asked === asked)) return
+    told.current = { search: location.search, asked: asked ?? told.current.asked }
     const ask = new URLSearchParams(location.search), id = ask.get('place'), file = ask.get('open'), folder = ask.get('in')
-    if (!id || (file === null && folder === null)) return
-    const where = id.startsWith('session:') ? id.slice('session:'.length) : `place:${id}`
-    go({ page: 'place', where, path: file ? parentOf(file) : (folder ?? ''), open: file ? { kind: 'file', entry: entryAt(file) } : null })
-  }, [location.search, go])
+    if (!id) return
+    const where = id.startsWith('session:') ? id.slice('session:'.length) : `place:${id}`, path = file ? parentOf(file) : (folder ?? '')
+    const { current: at } = now
+    if (at.page === 'place' && at.where === where && at.path === path && (at.open?.kind === 'file' ? at.open.entry.path : at.open) === (file || null)) return
+    go({ page: 'place', where, path, open: file ? { kind: 'file', entry: entryAt(file) } : null })
+  }, [location, go])
   useEffect(() => { if (at !== NOWHERE) localStorage.setItem(LAST, JSON.stringify({ ...at, open: at.open?.kind === 'file' ? at.open : null })) }, [at])
   // An artifact opened from a conversation.
   useEffect(() => {

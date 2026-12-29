@@ -145,7 +145,7 @@ export function Launcher({ all, pinnedKeys = [], menu = () => [], onOpen, onDrag
   const was = kept.current?.of === of ? kept.current : null
   const firm = was && (was.named || chosen?.of === of || performance.now() - was.since > READ_AFTER_MS) ? was : null
   const groups = seeking ? grouped(rows, only, firm?.shown ?? null) : []
-  const drawn = groups.map((g) => ({ ...g, ways: g.id === 'best' || g.id === 'do' ? [] : ways(g.id, words, g.rows.length + (groups[0].id === 'best' ? groups[0].rows.filter((r) => r.kind === g.id).length : 0), rows, answer) }))
+  const drawn = groups.map((g) => ({ ...g, ways: g.id === 'best' || g.id === 'do' ? [] : ways(g.id, words, g.rows.length + (groups[0].id === 'best' ? groups[0].rows.filter((r) => r.kind === g.id).length : 0), rows, answer, only === g.id) }))
   /** The kind named by the first word: "mail lisbon". */
   const [first = '', ...rest] = words.split(/\s+/)
   const said = only ? null : kindNamed(first)

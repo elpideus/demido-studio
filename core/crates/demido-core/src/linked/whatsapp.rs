@@ -531,7 +531,10 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                     "picture" => answer["url"] = Value::Null,
                     "info" => {
                         answer["name"] = json!("Heron Watch");
-                        answer["about"] = json!("Birds on Saturdays.");
+                        // The group that was just made says nothing of itself, and WhatsApp gives none then.
+                        if text(&v, "id") != "120363000000000001@g.us" {
+                            answer["about"] = json!("Birds on Saturdays.");
+                        }
                         answer["members"] = json!([{ "id": "15550002@s.whatsapp.net", "admin": true }, { "id": "15550009@s.whatsapp.net", "admin": false }]);
                     }
                     "edit" if text(&v, "text") == "fail" => answer["error"] = json!("refused"),

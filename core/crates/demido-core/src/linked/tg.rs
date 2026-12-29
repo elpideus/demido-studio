@@ -2738,8 +2738,19 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
                     Ok(json!({ "about": f.about, "phone": u.phone().map(|p| format!("+{p}")), "username": u.username().map(|n| format!("@{n}")), "blocked": f.blocked, "bot": u.is_bot() }))
                 }
                 Some(group) => {
+                    let at = known.peer(&who)?;
+                    // What it says of itself. Not read is `null`: it is not the same as saying nothing.
+                    let full = match basic_group(&who) {
+                        Some(n) => client.invoke(&tl::functions::messages::GetFullChat { chat_id: n }).await,
+                        None => client.invoke(&tl::functions::channels::GetFullChannel { channel: at.into() }).await,
+                    };
+                    let about = full.ok().map(|tl::enums::messages::ChatFull::Full(f)| match f.full_chat {
+                        tl::enums::ChatFull::Full(c) => c.about,
+                        tl::enums::ChatFull::ChannelFull(c) => c.about,
+                        tl::enums::ChatFull::CommunityFull(c) => c.about,
+                    });
                     let mut members = Vec::new();
-                    let mut them = client.iter_participants(known.peer(&who)?);
+                    let mut them = client.iter_participants(at);
                     while let Some(p) = them.next().await.map_err(net)? {
                         let id = chat_id(p.user.id());
                         known.set_whole(id.clone(), Peer::User(p.user.clone()));
@@ -2752,7 +2763,7 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
                             break;
                         }
                     }
-                    Ok(json!({ "name": group.name(), "members": members }))
+                    Ok(json!({ "name": group.name(), "about": about, "members": members }))
                 }
                 None => Ok(json!({})),
             }

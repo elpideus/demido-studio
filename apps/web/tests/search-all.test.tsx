@@ -3,12 +3,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MessageSquare, Settings, Mail } from 'lucide-react'
-import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from 'react-router'
 import type { CoreSettings } from '@/data/core'
 import { useBrowser } from '@/data/browser'
 import { answers, isNear, near, pieces, score } from '@/data/find'
 import { useReal, type CoreSession } from '@/data/real-sessions'
-import type { Answer, Hit } from '@/data/search-all'
+import type { Answer, Hit, Part } from '@/data/search-all'
 import { useSettings } from '@/data/settings'
 import { useToasts } from '@/data/toasts'
 import { counts, grouped, kindNamed, ownRows, placeOf, rowOf, together, ways, type Row } from '@/desktop/found'
@@ -29,6 +29,7 @@ const session = (id: string, title: string, more: Partial<Hit> = {}) => hit({ ki
 const mail = (uid: number, subject: string, more: Partial<Hit> = {}) => hit({ kind: 'mail', key: `mail:home:INBOX:${uid}`, title: subject, who: 'Ada Keller', score: 60, open: { of: 'home', folder: 'INBOX', id: String(uid) }, ...more })
 const message = (id: string, text: string, more: Partial<Hit> = {}) => hit({ kind: 'message', key: `message:wa:1:${id}`, title: 'Mara', text, open: { of: 'wa', among: 'whatsapp', chat: '1', id }, ...more })
 const answer = (hits: Hit[], more: Partial<Answer> = {}): Answer => ({ ...NONE, hits, ...more })
+const many = (part: Part, found: number, of: string | null = null, among: string | null = null, name: string | null = null) => ({ part, among, of, name, found })
 
 describe("a person's own words", () => {
   const by = (words: string) => Object.entries(OTHER_WORDS).filter(([, also]) => answers(words, '', also)).map(([id]) => id)
@@ -82,14 +83,30 @@ describe('the order', () => {
     expect(after.flatMap((g) => g.rows)).toHaveLength(3)
   })
   it('counts what is not shown, and leads to all of it where that is', () => {
-    const a = answer([mail(1, 'Lisbon'), message('m', 'lisbon')], { found: [{ part: 'mail', among: null, found: 24 }, { part: 'chats', among: 'whatsapp', found: 9 }, { part: 'chats', among: 'telegram', found: 12 }] })
+    const a = answer([mail(1, 'Lisbon'), message('m', 'lisbon')], { found: [many('mail', 24), many('chats', 9, 'wa', 'whatsapp'), many('chats', 12, 'tg', 'telegram')] })
     const all = together([], null, a)
     expect(counts(all, a).get('chats')).toBe(21)
     expect(ways('mail', 'to lisbon', 1, all, a)).toEqual([{ key: 'all:/email', label: 'All 24 in Mail', path: '/email?q=to%20lisbon' }])
-    expect(ways('chats', 'lisbon', 1, all, a).map((w) => [w.label, w.path])).toEqual([['All 12 in Telegram', '/messages/telegram?q=lisbon'], ['All 9 in WhatsApp', '/messages/whatsapp?q=lisbon']])
+    expect(ways('chats', 'lisbon', 1, all, a).map((w) => [w.label, w.path])).toEqual([['All 12 in Telegram', '/messages/telegram?q=lisbon&account=tg'], ['All 9 in WhatsApp', '/messages/whatsapp?q=lisbon&account=wa']])
     expect(ways('mail', 'lisbon', 24, all, a)).toEqual([])
     const server = { ...a, elsewhere: [{ part: 'mail' as const, of: 'home', name: 'home@mail.example' }] }
     expect(ways('mail', 'lisbon', 24, all, server)[0].label).toBe('Look through older mail too')
+  })
+  it('leads to each account and each vault by itself, with its own count and its name', () => {
+    const a = answer([message('m', 'lisbon'), hit({ kind: 'note', key: 'note:v:L.md', title: 'Lisbon', open: { of: 'v', id: 'L.md' } })], { found: [
+      many('chats', 3, 't1', 'telegram', 'Ada'), many('chats', 12, 't2', 'telegram', 'Work'), many('notes', 2, 'v 1', null, 'Garden'), many('notes', 5, 'w', null, 'Travel'),
+    ] })
+    const all = together([], null, a), labels = (kind: 'chats' | 'notes', shown = 1) => ways(kind, 'lisbon', shown, all, a).map((w) => [w.label, w.path])
+    expect(labels('chats')).toEqual([['All 12 in Telegram · Work', '/messages/telegram?q=lisbon&account=t2'], ['All 3 in Telegram · Ada', '/messages/telegram?q=lisbon&account=t1']])
+    expect(labels('notes')).toEqual([['All 5 in the Vault · Travel', '/vault/w?q=lisbon'], ['All 2 in the Vault · Garden', '/vault/v%201?q=lisbon']])
+    expect(labels('notes', 7)).toEqual([])
+    expect(new Set(ways('chats', 'lisbon', 1, all, a).map((w) => w.key)).size).toBe(2)
+  })
+  it('shows three of many accounts, and the rest behind their kind alone', () => {
+    const a = answer([message('m', 'lisbon')], { found: [many('chats', 3, 'a', 'telegram', 'Ada'), many('chats', 9, 'b', 'telegram', 'Bea'), many('chats', 1, 'c', 'whatsapp'), many('chats', 7, 'd', 'discord'), many('chats', 2, 'e', 'telegram', 'Eva')] })
+    const all = together([], null, a)
+    expect(ways('chats', 'lisbon', 1, all, a).map((w) => [w.label, w.only])).toEqual([['All 9 in Telegram · Bea', undefined], ['All 7 in Discord', undefined], ['All 3 in Telegram · Ada', undefined], ['3 more in 2 other accounts', 'chats']])
+    expect(ways('chats', 'lisbon', 1, all, a, true).map((w) => w.label)).toEqual(['All 9 in Telegram · Bea', 'All 7 in Discord', 'All 3 in Telegram · Ada', 'All 2 in Telegram · Eva', 'All 1 in WhatsApp'])
   })
 })
 
@@ -104,7 +121,9 @@ describe('where a thing opens', () => {
     expect(at({ kind: 'model', open: { id: 'maker/small' } }).path).toBe('/models/here/maker/small')
   })
   it('asks about a chat, a mail and a file, and never about a secret chat', () => {
-    expect(rowOf(message('m', 'x')).about).toEqual({ kind: 'chat', named: 'whatsapp:1', title: 'Mara' })
+    expect(rowOf(message('m', 'x')).about).toEqual({ kind: 'chat', named: 'whatsapp/wa:1', title: 'Mara' })
+    const inOther = rowOf(message('m', 'x', { open: { of: 'wa2', among: 'whatsapp', chat: '1', id: 'm' } })).about
+    expect(inOther, 'the same chat in another account is another').toMatchObject({ named: 'whatsapp/wa2:1' })
     expect(rowOf(message('m', 'x', { open: { of: 'tg', among: 'telegram', chat: 'secret:4', id: 'm' } })).about).toBeUndefined()
     expect(rowOf(session('a', 'A')).about).toBeUndefined()
   })
@@ -248,7 +267,7 @@ describe('the search by keyboard', () => {
     await settle(250)
     const only = asked(true).at(-1)!
     expect(only.path).toContain('kinds=mail')
-    await only.answer(answer([mail(1, 'Lisbon'), mail(2, 'To Lisbon')], { found: [{ part: 'mail', among: null, found: 2 }] }))
+    await only.answer(answer([mail(1, 'Lisbon'), mail(2, 'To Lisbon')], { found: [many('mail', 2)] }))
     expect(screen.getByRole('button', { name: /^Mail/, pressed: true })).toBeTruthy()
     expect(screen.getByText('2 found, only mail')).toBeTruthy()
     expect(options().map((o) => o.querySelector('b')?.textContent)).toEqual(['Lisbon', 'To Lisbon', 'Ask Demido: “lisbon”'])
@@ -467,6 +486,20 @@ describe('a list that the search leads to', () => {
     expect(typed(), 'a thing opened from the search is not hidden by an old one').toBe('')
   })
 
+  it('is sent there once: a page loaded again and the way back do not search again, the same search does', async () => {
+    let where = ''
+    function At() { const l = useLocation(); where = l.pathname + l.search; return null }
+    function List() { const [q, setQ] = useSearched('inside'); return <><At /><input aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} /></> }
+    at('/x?q=four&inside=1&tab=2', <List />)
+    const typed = () => screen.getByRole<HTMLInputElement>('textbox')
+    expect([typed().value, where]).toEqual(['four', '/x?tab=2'])
+    fireEvent.change(typed(), { target: { value: '' } })
+    await go('/x/a')
+    await act(async () => { await to(-1) })
+    expect([typed().value, where]).toEqual(['', '/x?tab=2'])
+    await go('/x?q=four')
+    expect([typed().value, where]).toEqual(['four', '/x'])
+  })
   const cards = async (path: string, Page: React.ComponentType) => { Element.prototype.scrollIntoView = () => {}; at(path, <Page />); await settle(20) }
 
   it('has every tab of the browser found by its page, its address and its session', async () => {

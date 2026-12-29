@@ -63,7 +63,7 @@ export function Tester({ m, hidden, acts, onHistory }: { m: Market; hidden: bool
   const words = w >= 58
   const cur = currencyOf(symbol), times = editor?.times ?? []
   const money = (v: number | null | undefined) => (v == null ? '–' : `${v < 0 ? '−' : ''}${two(Math.abs(v))} ${cur}`)
-  const example = () => { m.replaceSource(EXAMPLE_STRATEGY, 'The example is in the editor.'); m.setDock('pine'); m.setRunAsk(Date.now()) }
+  const example = () => { m.replaceSource(EXAMPLE_STRATEGY, 'The example is in the editor.', null); m.setDock('pine'); m.setRunAsk(Date.now()) }
   const f = test?.figures
   const over = whole ? 'Over the kept history' : kept ? 'Over the chart’s candles' : 'Over a longer history…'
   return (

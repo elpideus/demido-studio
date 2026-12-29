@@ -111,13 +111,17 @@ pub struct Open {
     pub hit: Option<String>,
 }
 
-/// How many were found in a part, those not given included.
+/// How many were found in a part, those not given included: of the chats in each account, of the notes in each vault.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[schema(as = SearchCount)]
 pub struct Count {
     pub part: String,
     /// For the chats: which service's.
     pub among: Option<String>,
+    /// The account, or the vault.
+    pub of: Option<String>,
+    /// What that is called, where the service has more than one, or there is more than one vault.
+    pub name: Option<String>,
     pub found: usize,
 }
 
@@ -152,13 +156,29 @@ pub struct Answer {
     pub elsewhere: Vec<Elsewhere>,
 }
 
+/// How many were found in one place: see `Count`.
+#[derive(Default)]
+struct Tally {
+    among: Option<String>,
+    of: Option<String>,
+    name: Option<String>,
+    found: usize,
+    /// How many of those are only near what was typed.
+    near: usize,
+}
+
+impl Tally {
+    fn count(&mut self, hits: &[Hit]) {
+        self.found += hits.len();
+        self.near += hits.iter().filter(|h| !h.near.is_empty()).count();
+    }
+}
+
 /// What one part found.
 #[derive(Default)]
 struct Part {
     hits: Vec<Hit>,
-    found: Vec<(Option<String>, usize)>,
-    /// How many of those found are only near what was typed.
-    near: Vec<(Option<String>, usize)>,
+    found: Vec<Tally>,
     missed: Vec<(bool, String)>,
     elsewhere: Vec<(String, String)>,
 }
@@ -166,10 +186,11 @@ struct Part {
 impl Part {
     /// Its hits, the best first, and at most so many.
     fn of(mut hits: Vec<Hit>, most: usize) -> Self {
-        let (found, near) = (hits.len(), hits.iter().filter(|h| !h.near.is_empty()).count());
+        let mut all = Tally::default();
+        all.count(&hits);
         best_first(&mut hits);
         hits.truncate(most);
-        Self { hits, found: vec![(None, found)], near: vec![(None, near)], ..Self::default() }
+        Self { hits, found: vec![all], ..Self::default() }
     }
 
     fn cut_short(&mut self, what: &str) {
@@ -222,12 +243,10 @@ async fn together(parts: Vec<(&'static str, Doing)>, limit: Duration) -> Answer 
             Ok(Ok(mut p)) => {
                 if right {
                     p.hits.retain(|h| h.near.is_empty());
-                    for (among, near) in p.near {
-                        p.found.iter_mut().filter(|(a, _)| *a == among).for_each(|(_, n)| *n = n.saturating_sub(near));
-                    }
+                    p.found.iter_mut().for_each(|t| t.found = t.found.saturating_sub(t.near));
                 }
                 answer.hits.extend(p.hits);
-                answer.found.extend(p.found.into_iter().filter(|(_, n)| *n > 0).map(|(among, found)| Count { part: part.into(), among, found }));
+                answer.found.extend(p.found.into_iter().filter(|t| t.found > 0).map(|t| Count { part: part.into(), among: t.among, of: t.of, name: t.name, found: t.found }));
                 answer.missed.extend(p.missed.into_iter().map(|(slow, why)| missed(slow, why)));
                 answer.elsewhere.extend(p.elsewhere.into_iter().map(|(of, name)| Elsewhere { part: part.into(), of, name }));
             }
@@ -447,13 +466,19 @@ impl Everything {
         for a in &accounts {
             chats.extend(self.linked.chats(&a.id)?.into_iter().map(|c| (a, c)));
         }
-        // Which account a chat is in is said where the service has more than one.
+        // Which account a chat is in is said where the service has more than one; by its number or username too, where two
+        // are called the same.
+        let which = |a: &crate::linked::Account| {
+            let others: Vec<&crate::linked::Account> = accounts.iter().filter(|x| x.service == a.service && x.id != a.id).collect();
+            let alone = !a.name.is_empty() && others.iter().all(|x| x.name != a.name);
+            let said: Vec<&str> = [Some(&a.name), Some(&a.handle).filter(|_| !alone)].into_iter().flatten().map(String::as_str).filter(|s| !s.is_empty()).collect();
+            (!others.is_empty() && !said.is_empty()).then(|| said.join(" "))
+        };
         let within = |a: &crate::linked::Account, c: &crate::linked::Chat| {
-            let account = (accounts.iter().filter(|x| x.service == a.service).count() > 1).then(|| if a.name.is_empty() { a.handle.clone() } else { a.name.clone() });
-            let all: Vec<String> = [c.place.clone(), account].into_iter().flatten().filter(|s| !s.is_empty()).collect();
+            let all: Vec<String> = [c.place.clone(), which(a)].into_iter().flatten().filter(|s| !s.is_empty()).collect();
             (!all.is_empty()).then(|| all.join(" · "))
         };
-        let mut found: HashMap<String, usize> = HashMap::new();
+        let mut found: Vec<Tally> = accounts.iter().map(|a| Tally { among: Some(a.service.clone()), of: Some(a.id.clone()), name: which(a), ..Tally::default() }).collect();
         let mut names = named(
             q,
             chats.iter().filter(|(_, c)| !crate::linked::is_placeholder(&c.name, &c.id)),
@@ -468,21 +493,16 @@ impl Everything {
                 ..Hit::default()
             },
         );
-        let mut close: HashMap<String, usize> = HashMap::new();
         for h in &names {
-            let service = h.open.among.clone().unwrap_or_default();
-            if !h.near.is_empty() {
-                *close.entry(service.clone()).or_default() += 1;
-            }
-            *found.entry(service).or_default() += 1;
+            found.iter_mut().filter(|t| t.of == h.open.of).for_each(|t| t.count(std::slice::from_ref(h)));
         }
         best_first(&mut names);
         names.truncate(most);
         let mut part = Part { hits: names, ..Part::default() };
         if deep {
             let said = self.linked.find_said(None, None, q, most, &|| wanted.no_more())?;
-            for a in &accounts {
-                *found.entry(a.service.clone()).or_default() += said.count.get(&a.id).copied().unwrap_or(0);
+            for t in &mut found {
+                t.found += t.of.as_ref().and_then(|id| said.count.get(id)).copied().unwrap_or(0);
             }
             let by_id: HashMap<(&str, &str), &(&crate::linked::Account, crate::linked::Chat)> = chats.iter().map(|x| ((x.0.id.as_str(), x.1.id.as_str()), x)).collect();
             part.hits.extend(said.lines.into_iter().filter_map(|(account, line)| {
@@ -505,8 +525,7 @@ impl Everything {
                 part.cut_short("the messages");
             }
         }
-        part.found = found.into_iter().map(|(service, n)| (Some(service), n)).collect();
-        part.near = close.into_iter().map(|(service, n)| (Some(service), n)).collect();
+        part.found = found;
         Ok(part)
     }
 
@@ -536,7 +555,7 @@ impl Everything {
                 }
             })
             .collect();
-        let mut part = Part { found: vec![(None, kept.count)], ..Part::of(hits, most) };
+        let mut part = Part { found: vec![Tally { found: kept.count, ..Tally::default() }], ..Part::of(hits, most) };
         // Demido keeps the newest of each mailbox, and the text of what was opened. The rest is on the server.
         part.elsewhere = accounts.into_iter().filter(|a| a.incoming != "pop3").map(|a| (a.id, a.address)).collect();
         if !kept.whole {
@@ -546,9 +565,10 @@ impl Everything {
     }
 
     fn in_notes(&self, typed: &str, q: &Query, deep: bool, most: usize, wanted: &Wanted) -> Result<Part> {
-        let mut hits = Vec::new();
-        let mut missed = Vec::new();
-        for place in self.vaults.places().list()?.into_iter().filter(|p| p.kind == "vault" && !p.missing) {
+        let (mut hits, mut found, mut missed) = (Vec::new(), Vec::new(), Vec::new());
+        let vaults: Vec<crate::places::Place> = self.vaults.places().list()?.into_iter().filter(|p| p.kind == "vault" && !p.missing).collect();
+        let several = vaults.len() > 1;
+        for place in vaults {
             if wanted.no_more() {
                 missed.push((true, format!("The vault \"{}\" was not read in time.", place.name)));
                 continue;
@@ -570,28 +590,30 @@ impl Everything {
                 open: Open { of: Some(place.id.clone()), id: Some(path.into()), ..Open::default() },
                 ..Hit::default()
             };
-            let by_title = named(q, index.notes(), |(_, title, aliases, _)| (title.to_string(), aliases.join("\n")), |(path, title, _, at)| hit(path, title, at));
-            if !deep {
-                hits.extend(by_title);
-                continue;
+            let inside = if deep { index.search(typed, usize::MAX) } else { Vec::new() };
+            let mut here: Vec<Hit> = inside
+                .into_iter()
+                .map(|f| {
+                    let h = hit(&f.path, &f.title, f.modified);
+                    let score = by_name(q, &f.title, "");
+                    if score > 0 {
+                        return Hit { score: score + lately(h.at), ..h };
+                    }
+                    // The line with the most of the words.
+                    let best = f.lines.into_iter().rev().max_by_key(|l| q.bits_in(&fold(&l.text)).count_ones());
+                    let (line, text) = best.map(|l| (l.line, l.text)).unzip();
+                    Hit { score: score::INSIDE + lately(h.at), text, open: Open { line, ..h.open }, ..h }
+                })
+                .collect();
+            if here.is_empty() {
+                here = named(q, index.notes(), |(_, title, aliases, _)| (title.to_string(), aliases.join("\n")), |(path, title, _, at)| hit(path, title, at));
             }
-            let inside = index.search(typed, usize::MAX);
-            if inside.is_empty() {
-                hits.extend(by_title);
-            }
-            hits.extend(inside.into_iter().map(|f| {
-                let h = hit(&f.path, &f.title, f.modified);
-                let score = by_name(q, &f.title, "");
-                if score > 0 {
-                    return Hit { score: score + lately(h.at), ..h };
-                }
-                // The line with the most of the words.
-                let best = f.lines.into_iter().rev().max_by_key(|l| q.bits_in(&fold(&l.text)).count_ones());
-                let (line, text) = best.map(|l| (l.line, l.text)).unzip();
-                Hit { score: score::INSIDE + lately(h.at), text, open: Open { line, ..h.open }, ..h }
-            }));
+            let mut tally = Tally { of: Some(place.id.clone()), name: several.then(|| place.name.clone()), ..Tally::default() };
+            tally.count(&here);
+            found.push(tally);
+            hits.extend(here);
         }
-        Ok(Part { missed, ..Part::of(hits, most) })
+        Ok(Part { found, missed, ..Part::of(hits, most) })
     }
 
     /// The places of Files, and, in a deep search, every file and folder in them by its name. A session's folder is one
@@ -652,8 +674,10 @@ impl Everything {
             let close = found.iter().all(|(_, h)| !h.near.is_empty());
             found.retain(|(_, h)| close || h.near.is_empty());
             found.sort_by(|(_, a), (_, b)| b.score.cmp(&a.score).then_with(|| a.key.len().cmp(&b.key.len())));
-            let near = hits.iter().chain(found.iter().map(|(_, h)| h)).filter(|h| !h.near.is_empty()).count();
-            let mut part = Part { found: vec![(None, hits.len() + found.len())], near: vec![(None, near)], missed, ..Part::default() };
+            let mut all = Tally::default();
+            all.count(&hits);
+            found.iter().for_each(|(_, h)| all.count(std::slice::from_ref(h)));
+            let mut part = Part { found: vec![all], missed, ..Part::default() };
             // When each was changed is asked only of those shown.
             hits.extend(found.into_iter().take(most).map(|(root, h)| {
                 let changed = h.open.id.as_ref().and_then(|p| root.join(p).metadata().ok()).and_then(|m| m.modified().ok());

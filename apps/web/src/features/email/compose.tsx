@@ -36,7 +36,7 @@ export interface Composing {
   references: string[]
   files: Picked[]
   /** The message it answers, where it is: given to a model helping to write it, as someone else's words. */
-  about?: { folder: string; uid: number } | null
+  about?: { account: string; folder: string; uid: number } | null
 }
 
 /** The most that may be sent with one message: what Gmail takes. The core says the same (`MOST_FILES`). */

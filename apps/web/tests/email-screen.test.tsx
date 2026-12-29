@@ -1,10 +1,14 @@
 /* The Email screen: several mailboxes as one, messages chosen together, where a search looks, and what a message shows. */
+import { useState } from 'react'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from 'react-router'
 import { draftNames, dropDraft } from '@/data/drafts'
+import { useLocal } from '@/data/local-models'
+import { useProviders } from '@/data/providers'
 import { useToasts } from '@/data/toasts'
 import { Email } from '@/features/email'
+import { To } from '@/features/email/to'
 import { calledIn, linked, people, pieces, titleOf, together, type Summary } from '@/features/email/words'
 import { FakeCore, Refusal, settle } from './fake-core'
 
@@ -125,6 +129,57 @@ describe('the search', () => {
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('')
     expect(core.all('GET', /search/)).toHaveLength(6)
   })
+  it('is not made again by the way back or a page loaded again, but by the same search opened again', async () => {
+    let where = '', to: NavigateFunction
+    function Here() { const l = useLocation(); where = l.pathname + l.search; to = useNavigate(); return null }
+    const go = async (how: () => unknown) => { await act(async () => { await how() }); await settle(10) }
+    render(<MemoryRouter initialEntries={['/email?q=beans']}><Here /><Email /></MemoryRouter>); await settle(10)
+    expect(where).toBe('/email/all')
+    expect(core.all('GET', /search/)).toHaveLength(6)
+    await go(() => to('/email/home/INBOX'))
+    await go(() => to(-1))
+    expect(core.all('GET', /search/)).toHaveLength(6)
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('')
+    await go(() => to('/email?q=beans'))
+    expect(core.all('GET', /search/)).toHaveLength(12)
+    expect(listed()).toEqual(['Beans'])
+  })
+  it('of one account looks through that account only', async () => {
+    await show('/email/home?q=beans')
+    expect(new Set(core.all('GET', /search/).map((a) => idOf(a.path)))).toEqual(new Set(['home']))
+    expect(listed()).toEqual(['Beans'])
+  })
+})
+
+describe('the line of addresses', () => {
+  const known = [{ name: 'Sam Rivera', address: 'sam@example.com.au' }, { name: 'Samira', address: 'samira@example.org' }]
+  function Line() { const [v, setV] = useState(''); return <To value={v} onChange={setV} known={known} label="To" /> }
+  const box = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'To' })
+  const type = (value: string) => fireEvent.change(box(), { target: { value } })
+  /** Whether the key was left to the browser. */
+  const press = (key: string, how: object = {}) => fireEvent.keyDown(box(), { key, ...how })
+
+  it('takes the first who is offered with Tab, and nobody with Shift+Tab, which goes back', () => {
+    render(<Line />)
+    type('sam')
+    expect(press('Tab', { shiftKey: true })).toBe(true)
+    expect(box().value).toBe('sam')
+    expect(press('Tab')).toBe(false)
+    expect(box().value).toContain('sam@example.com.au')
+  })
+  it('leaves an address that is whole as it was typed, though a longer one begins with it', () => {
+    render(<Line />)
+    for (const key of ['Enter', 'Tab']) {
+      type('sam@example.com')
+      expect(screen.queryAllByRole('option', { selected: true })).toEqual([])
+      press(key)
+      expect(box().value).toBe('sam@example.com')
+      type('')
+    }
+    type('sam@example.com')
+    press('ArrowDown'); press('Enter')
+    expect(box().value, 'the longer one is an arrow away').toContain('sam@example.com.au')
+  })
 })
 
 describe('a message', () => {
@@ -145,6 +200,19 @@ describe('a message', () => {
     fireEvent.keyDown(document.querySelector('.mail__open')!, { key: 'r' }); await settle(5)
     expect(screen.getByRole<HTMLInputElement>('combobox', { name: 'To' }).value).toBe('p4@example.com')
     expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'From' }).value).toBe('work')
+  })
+  it('is still the one that is answered when it is written from another account, with a model too', async () => {
+    useProviders.setState({ providers: [] })
+    useLocal.setState({ list: { models: [{ id: 'small', state: 'unloaded' }], engine: {} } as never })
+    core.reply('POST', /\/help$/, () => ({ text: 'Yes.', model: 'small' }))
+    await show('/email/all/inbox?m=work%2FINBOX%2F4')
+    fireEvent.keyDown(document.querySelector('.mail__open')!, { key: 'r' }); await settle(5)
+    fireEvent.change(screen.getByRole('combobox', { name: 'From' }), { target: { value: 'home' } }); await settle(5)
+    await press(/^Help me write/)
+    await press('Write it')
+    const asked = core.last('POST', /\/help$/)
+    expect(idOf(asked.path)).toBe('home')
+    expect(asked.body).toMatchObject({ of: 'work', folder: 'INBOX', uid: 4 })
   })
   it('is not sent to a word that is no address', async () => {
     await show('/email/home/INBOX')

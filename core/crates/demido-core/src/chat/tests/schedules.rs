@@ -175,6 +175,46 @@ async fn a_run_waits_for_a_session_being_answered_and_gives_up_after_a_while() {
     w.end().await;
 }
 
+/// Makes one that runs only once due since an hour ago.
+pub(super) fn due_since_an_hour(w: &World, id: &str) {
+    let at_ms = crate::now_ms() - 3_600_000;
+    let rule = serde_json::to_string(&When::Once { at_ms }).unwrap();
+    w.db.with(|c| c.execute("UPDATE schedules SET next_at = ?2, rule = ?3 WHERE id = ?1", rusqlite::params![id, at_ms, rule])).unwrap();
+}
+
+#[tokio::test]
+async fn one_that_runs_once_is_not_left_out_behind_a_session_being_answered() {
+    let w = world("schedule-once-waits");
+    let s = scheduler(&w);
+    let made = s.make(&task("Summarise", When::Once { at_ms: crate::now_ms() + 3_600_000 })).await.unwrap();
+    due_since_an_hour(&w, &made.id);
+    w.stand.word_every_ms.store(5_000, Ordering::Relaxed);
+    let other = w.chat.start(None, Some("small")).await.unwrap();
+    w.chat.say(&other.id, "Write a long story.").unwrap();
+    for _ in 0..500 {
+        if !w.chat.models_in_use().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    s.look(crate::now_ms()).await;
+    let waits = s.schedules().get(&made.id).unwrap();
+    assert_eq!((waits.state.as_str(), waits.last_run, waits.waits_since.is_some()), ("on", None, true));
+    assert!(waits.waits_for.as_deref().unwrap().starts_with("Another session is still being answered"), "{:?}", waits.waits_for);
+    w.chat.stop(&other.id);
+    w.stand.word_every_ms.store(0, Ordering::Relaxed);
+    w.answered(&other.id).await;
+
+    w.stand.replies.lock().unwrap().push_back("Here it is.".into());
+    s.look(crate::now_ms()).await;
+    s.look(crate::now_ms()).await;
+    let after = s.schedules().get(&made.id).unwrap();
+    assert_eq!((after.state.as_str(), after.waits_since, after.waits_for), ("done", None, None));
+    let runs = s.schedules().runs(&made.id, 10).unwrap();
+    assert_eq!(runs.iter().map(|r| (r.state.as_str(), r.late)).collect::<Vec<_>>(), [("done", true)], "once, and late");
+    w.end().await;
+}
+
 #[tokio::test]
 async fn a_question_nobody_answers_holds_no_schedule_up() {
     let w = world("schedule-asked");

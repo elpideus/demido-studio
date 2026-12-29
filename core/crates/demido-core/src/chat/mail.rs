@@ -66,6 +66,9 @@ pub struct MailHelp {
     /// The message it answers, by its mailbox and UID: given to the model as someone else's words.
     #[serde(default)]
     pub folder: Option<String>,
+    /// The mail account that message is in. Left out: the one this is written from.
+    #[serde(default)]
+    pub of: Option<String>,
     #[serde(default)]
     pub uid: Option<u32>,
 }
@@ -322,7 +325,7 @@ impl Chat {
             return Err(Error::Invalid("Claude Code and OpenCode work in a session of their own: choose a model on this computer or at a provider for this.".into()));
         }
         let answered = match (help.folder.as_deref(), help.uid) {
-            (Some(folder), Some(uid)) => Some(mail.open_message(account_id, folder, uid).await?),
+            (Some(folder), Some(uid)) => Some(mail.open_message(help.of.as_deref().unwrap_or(account_id), folder, uid).await?),
             _ => None,
         };
         let system = format!(

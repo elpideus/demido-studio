@@ -2170,7 +2170,8 @@ async fn email_ask(State(app): State<App>, Path((id, uid)): Path<(String, u32)>,
 #[derive(Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum About {
-    /// One of the person's chats, by its service and its id or name there (`whatsapp:Ana`), and as it is shown.
+    /// One of the person's chats, by its service and its id or name there (`whatsapp:Ana`; with the account it is in,
+    /// `whatsapp/<account>:Ana`), and as it is shown.
     Chat { named: String, title: String },
     /// A message of a mail account.
     Mail { account: String, folder: Option<String>, uid: u32 },

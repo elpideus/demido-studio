@@ -14,13 +14,13 @@ vi.mock('@/features/vault/editor', () => ({ default: ({ text, onChange }: { text
 let core: FakeCore
 let disk: Record<string, { text: string; version: string }>
 let go: NavigateFunction
-let at = ''
+let at = '', asks = ''
 let n = 0
 /** A vault of its own for each test: what is kept for one is nothing to the next. */
 let vault = ''
 const pathOf = (p: string) => new URLSearchParams(p.slice(p.indexOf('?'))).get('path')!
 
-function Way() { go = useNavigate(); at = useLocation().pathname; return null }
+function Way() { const l = useLocation(); go = useNavigate(); at = l.pathname; asks = l.search; return null }
 const Page = feature.Page
 const show = async (path: string) => {
   const r = render(<MemoryRouter initialEntries={[`/vault/${vault}/${path}`]}><Way /><Routes><Route path="/vault/*" element={<Page />} /></Routes></MemoryRouter>)
@@ -128,4 +128,17 @@ describe('the name of a note', () => {
     expect(at).toBe(`/vault/${vault}/Another.md`)
     expect(note().value).toBe('written')
   })
+})
+
+it('searches for what its address asks once, and not again when a note was read and left', async () => {
+  core.reply('GET', /\/search/, () => [])
+  await show('?q=beans')
+  const box = () => screen.getByRole<HTMLInputElement>('searchbox')
+  expect([box().value, asks]).toEqual(['beans', ''])
+  fireEvent.change(box(), { target: { value: '' } })
+  await to('A.md')
+  await act(async () => { await go(-1) }); await settle(20)
+  expect([box().value, asks]).toEqual(['', ''])
+  await to('?q=beans')
+  expect([box().value, asks]).toEqual(['beans', ''])
 })

@@ -55,11 +55,12 @@ export function NewGroupDialog({ account, onMade, onClose }: { account: string; 
   )
 }
 
-/** A group's own part of its details: what can be done with it. */
+/** A group's own part of its details: what can be done with it. `about`: its description, or null where it was not read. */
 export function GroupManage({ account, chat, name, about, members, onChanged, onLeft }: { account: string; chat: string; name: string; about: string | null; members: { id: string; name?: string | null; admin?: boolean }[]; onChanged: () => void; onLeft: () => void }) {
   const [editing, setEditing] = useState(false)
-  const [newName, setNewName] = useState(name)
-  const [newAbout, setNewAbout] = useState(about ?? '')
+  /** What the person wrote for them; null: they are as the group has them. */
+  const [newName, setNewName] = useState<string | null>(null)
+  const [newAbout, setNewAbout] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [added, setAdded] = useState<string[]>([])
   const [link, setLink] = useState<string | null>(null)
@@ -81,14 +82,14 @@ export function GroupManage({ account, chat, name, about, members, onChanged, on
   return (
     <div className="grp">
       {editing ? (
-        <form className="app-stack" style={{ gap: 'var(--d-space-8)' }} onSubmit={(e) => { e.preventDefault(); void change({ name: newName !== name ? newName : undefined, about: newAbout !== (about ?? '') ? newAbout : undefined }, 'The group is changed.').then((ok) => ok && setEditing(false)) }}>
-          <label className="d-field"><span className="d-field__label">Name</span><input className="d-input" value={newName} maxLength={100} onChange={(e) => setNewName(e.target.value)} /></label>
-          <label className="d-field"><span className="d-field__label">Description</span><textarea className="d-input" rows={3} value={newAbout} maxLength={2048} onChange={(e) => setNewAbout(e.target.value)} /></label>
+        <form className="app-stack" style={{ gap: 'var(--d-space-8)' }} onSubmit={(e) => { e.preventDefault(); void change({ name: newName !== name ? newName ?? undefined : undefined, about: newAbout !== (about ?? '') ? newAbout ?? undefined : undefined }, 'The group is changed.').then((ok) => ok && setEditing(false)) }}>
+          <label className="d-field"><span className="d-field__label">Name</span><input className="d-input" value={newName ?? name} maxLength={100} onChange={(e) => setNewName(e.target.value)} /></label>
+          <label className="d-field"><span className="d-field__label">Description</span><textarea className="d-input" rows={3} value={newAbout ?? about ?? ''} placeholder={about === null ? 'It was not read. What you write here takes its place.' : undefined} maxLength={2048} onChange={(e) => setNewAbout(e.target.value)} /></label>
           <div className="app-row"><Button size="sm" onClick={() => setEditing(false)}>Cancel</Button><Button size="sm" variant="primary" type="submit" disabled={busy}>Save</Button></div>
         </form>
       ) : (
         <div className="grp__actions">
-          <Button size="sm" variant="ghost" onClick={() => setEditing(true)}><Icon icon={Pencil} size="sm" />Name and description</Button>
+          <Button size="sm" variant="ghost" onClick={() => { setNewName(null); setNewAbout(null); setEditing(true) }}><Icon icon={Pencil} size="sm" />Name and description</Button>
           <Button size="sm" variant="ghost" onClick={() => { setAdded([]); setAdding(true) }}><Icon icon={UserPlus} size="sm" />Add members</Button>
           <Button size="sm" variant="ghost" onClick={() => void getLink()}><Icon icon={Link2} size="sm" />Invite link</Button>
         </div>

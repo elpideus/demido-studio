@@ -15,7 +15,7 @@ import { COMPARE_COLOURS, useCandleColours } from './colours'
 import { byTime, onCandles, type Drawn } from './drawings'
 import {
   candlesAt, candlesPath, change, COMPARE_KEY, DAY, DRAWINGS_KEY, fmt, INTERVAL_KEY, keepStock, keepSymbol, keptStocks, lastSymbol, longOf, movedSince, percent, SOURCE_KEY, store, stored,
-  type Alert, type BuiltIn, type Candle, type Candles, type ChartType, type History, type Stocks, type Symbol,
+  type Alert, type BuiltIn, type Candle, type Candles, type ChartType, type History, type Script, type Stocks, type Symbol,
 } from './kept'
 import { useLayouts } from './layouts'
 import { drawerOf, FIRST_SCRIPT, type OnChart, type PineRan } from './pine-run'
@@ -220,10 +220,14 @@ export function useMarket() {
   const [dock, setDock] = useState<Dock>(null)
   const [source, setSourceNow] = useState(() => stored(SOURCE_KEY, FIRST_SCRIPT))
   const setSource = (s: string) => { setSourceNow(s); store(SOURCE_KEY, s) }
-  /** Another script in place of the one there, which can be had back. */
-  const replaceSource = (s: string, said: string) => {
-    if (s !== source && source.trim() && source !== FIRST_SCRIPT) toast(said, { label: 'Back to what was there', run: () => setSource(source) })
+  /** The kept script that the text in the editor is of, also once it was changed: it is what Keep writes over. */
+  const [script, setScript] = useState<Script | null>(null)
+  /** Another text in place of the one there, which can be had back. `of`: the kept script it is of; left out, it is
+      another version of the same. */
+  const replaceSource = (s: string, said: string, of: Script | null = script) => {
+    if (s !== source && source.trim() && source !== FIRST_SCRIPT) toast(said, { label: 'Back to what was there', run: () => { setSource(source); setScript(script) } })
     setSource(s)
+    setScript(of)
   }
   const [runAsk, setRunAsk] = useState(0)
   const test = editor?.ran.strategy ?? null
@@ -302,7 +306,7 @@ export function useMarket() {
     alerts, readAlerts, changeAlert, removeAlert,
     compare, setCompare, comparedLines,
     builtIn, on, turn, shown, hide, remove, offAsk,
-    dock, setDock, source, setSource, replaceSource, runAsk, setRunAsk, editor, setEditor, test, marks, focus, showTrade,
+    dock, setDock, source, setSource, replaceSource, script, setScript, runAsk, setRunAsk, editor, setEditor, test, marks, focus, showTrade,
     tool, setTool, hideDrawings, setHideDrawings, mine, placed, draw, clear: () => putDrawings([]), undo: (id?: string) => step('back', id), redo: () => step('forth'), canUndo: steps.back.length > 0, canRedo: steps.forth.length > 0,
     layouts,
   }

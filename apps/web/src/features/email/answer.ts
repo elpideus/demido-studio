@@ -37,7 +37,7 @@ export function useAnswers(box: Mailbox): Answers {
     const asked = unique([m.reply_to?.trim() ? m.reply_to : m.from], [])
     const to = asked.length ? asked : unique([m.to], [])
     const cc = everyone ? unique([m.from, m.to, m.cc], to.map((a) => a.toLowerCase())) : []
-    write({ mode: everyone ? 'replyAll' : 'reply', account: m.account, to: to.join(', '), cc: cc.join(', '), subject: re(m.subject, 'Re'), text: quote(m), about: { folder: m.folder, uid: m.uid }, ...thread(m) })
+    write({ mode: everyone ? 'replyAll' : 'reply', account: m.account, to: to.join(', '), cc: cc.join(', '), subject: re(m.subject, 'Re'), text: quote(m), about: { account: m.account, folder: m.folder, uid: m.uid }, ...thread(m) })
   }
   const forward = async (listed: Summary) => {
     setForwarding(true)

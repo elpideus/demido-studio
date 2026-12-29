@@ -193,4 +193,55 @@ describe('the microphone', () => {
     expect(useWaiting.getState()['chat/acc/b/'] ?? []).toHaveLength(0)
     expect(useWaiting.getState()['chat/acc/a/']).toEqual([expect.objectContaining({ kind: 'voice' })])
   })
+
+  describe('while it records', () => {
+    let now: Rec
+    class Rec extends Recorder {
+      state = 'recording'
+      ondataavailable: ((e: { data: Blob }) => void) | null = null
+      constructor() { super(); now = this }
+      ends(sound: string) { this.state = 'inactive'; this.ondataavailable?.({ data: new Blob(sound ? [sound] : []) }); this.onstop?.() }
+      stop() { if (this.state === 'inactive') throw new DOMException('It has ended.', 'InvalidStateError'); this.ends('sound') }
+    }
+    const letGo = vi.fn()
+    beforeEach(async () => {
+      letGo.mockClear()
+      vi.stubGlobal('MediaRecorder', Rec)
+      vi.stubGlobal('AudioContext', Sound)
+      URL.createObjectURL = () => 'blob:sound'
+      Object.assign(navigator, { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: letGo }] }) } })
+      core.reply('POST', /^\/linked\/acc\/uploads/, () => ({ upload: 'up1' }))
+      core.reply('POST', path('a/send$'), () => ({ id: 'sent' }))
+      lines.a = [{ ...line('a', 'own', 'Mine', Date.now() - 60_000), mine: true }]
+      show(); await settle(5)
+      await open('Chat a')
+      fireEvent.click(screen.getByRole('button', { name: /record/i })); await settle(5)
+    })
+    const send = async () => { fireEvent.click(screen.getByRole('button', { name: 'Send the voice message' })); await settle(30) }
+
+    it('and goes away, what was recorded is kept, said so, and can be sent', async () => {
+      act(() => now.ends('sound')); await settle(5)
+      expect(screen.getByText('The microphone went away. This much was recorded.')).toBeTruthy()
+      await send()
+      expect(sends('a').map((s) => s.body)).toEqual([expect.objectContaining({ file: expect.anything() })])
+      expect(letGo).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('button', { name: 'Send the voice message' })).toBeNull()
+    })
+
+    it('and goes away before there is any sound, that is said', async () => {
+      act(() => now.ends('')); await settle(5)
+      expect(screen.queryByRole('button', { name: 'Send the voice message' })).toBeNull()
+      expect(useToasts.getState().toasts.map((t) => t.text)).toEqual(['The microphone went away before anything was recorded.'])
+      expect(letGo).toHaveBeenCalledOnce()
+    })
+
+    it('and a message is being changed, the recording is sent and the change waits', async () => {
+      fireEvent.contextMenu(document.getElementById('m-own')!); await settle(5)
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' })); await settle(20)
+      await send()
+      expect(sends('a')).toHaveLength(1)
+      expect(core.all('PATCH', /messages/)).toHaveLength(0)
+      expect(screen.getByText('Editing your message')).toBeTruthy()
+    })
+  })
 })

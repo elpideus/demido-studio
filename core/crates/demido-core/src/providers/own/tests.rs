@@ -61,6 +61,8 @@ pub(crate) struct Now {
     /// Another model behind the first one's name (Ollama's `digest`).
     pub changed: bool,
     pub no_models: bool,
+    /// Nothing is answered until this is told.
+    pub holds: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Stand {
@@ -167,11 +169,14 @@ async fn answer(State(stand): State<Arc<Stand>>, request: Request) -> Response {
     let path = request.uri().path_and_query().map(|p| p.to_string()).unwrap_or_default();
     let key = request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::to_string);
     let body: Value = serde_json::from_slice(&axum::body::to_bytes(request.into_body(), 1 << 22).await.unwrap_or_default()).unwrap_or(Value::Null);
-    let wanted = {
+    let (wanted, holds) = {
         let mut now = stand.now();
         now.asked.push((path.clone(), key.clone(), body.clone()));
-        now.key
+        (now.key, now.holds.clone())
     };
+    if let Some(holds) = holds {
+        holds.notified().await;
+    }
     if wanted.is_some_and(|wanted| key.as_deref() != Some(wanted)) {
         // Some repeat what they were given.
         let said = json!({ "error": { "message": format!("Invalid API key: {}", key.unwrap_or_default()), "type": "authentication_error", "code": 401 } });
@@ -598,6 +603,34 @@ async fn a_server_is_changed_and_removed() {
     w.own.remove(&again.id).await.unwrap();
     w.db.with(|c| c.execute("INSERT INTO settings (key, value, updated_at) VALUES ('agents.models', '\"small, own/my-b-ro-pc-2/qwen3:8b\"', 1)", [])).unwrap();
     assert_eq!(w.own.add(NewOwnServer { name: Some("My büro PC".into()), ..at(&ollama.address) }).await.unwrap().id, "my-b-ro-pc-3");
+}
+
+#[tokio::test]
+async fn what_an_old_address_says_late_is_not_taken_for_the_new_one() {
+    // The old one answers after all, or refuses.
+    for refuses in [false, true] {
+        let w = world();
+        let (old, new) = (Stand::new(OwnKind::Ollama).await, Stand::new(OwnKind::Vllm).await);
+        let id = w.own.add(NewOwnServer { name: Some("Desk".into()), ..at(&old.address) }).await.unwrap().id;
+        let gate = Arc::new(tokio::sync::Notify::new());
+        {
+            let mut now = old.now();
+            now.holds = Some(gate.clone());
+            now.key = refuses.then_some(KEY);
+        }
+        let asked = old.paths().len();
+        let look = tokio::spawn({
+            let (own, id) = (w.own.clone(), id.clone());
+            async move { own.look(&id).await }
+        });
+        until("the old address is asked", || old.paths().len() > asked).await;
+        let changed = w.own.change(&id, OwnServerChange { address: Some(new.address.clone()), ..OwnServerChange::default() }).await.unwrap();
+        assert_eq!((changed.kind, changed.state), (OwnKind::Vllm, OwnState::Ready));
+        old.now().holds = None;
+        gate.notify_waiters();
+        assert_eq!(look.await.unwrap().unwrap(), changed, "refuses: {refuses}");
+        assert_eq!(w.own.list().unwrap(), [changed], "refuses: {refuses}");
+    }
 }
 
 #[tokio::test]

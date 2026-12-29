@@ -1,21 +1,52 @@
-/* The words a list is searched for, where its address may bring them: `/models?q=vision`, from the search across all of
-   Demido (DECISIONS I38). What is typed afterwards stays in the box: the address does not change with every letter. One
-   thing opened from that search (`asked` in what the screen is told) ends the list's own, which could hide it. */
+/* What an address asks for beside where it is: words to look for (`/models?q=vision`), a chat and its message. It comes from
+   the search across all of Demido (DECISIONS I38), a notice or a link, and is done once. */
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { useLocation } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 
-export function useSearched(): [string, (q: string) => void] {
-  const { search, key, state } = useLocation()
-  const asked = new URLSearchParams(search).get('q')
-  const [q, setQ] = useState(asked ?? '')
-  const at = useRef(key)
+export interface Asked { get: (name: string) => string | null; /** What the screen was told beside the address. */ state: unknown }
+
+/** What the address asks for under these names, once: the address is then the plain one of the place, so that a window that
+    comes back, a page loaded again and the way back do not ask it again. Asked for once more, it is another one. `null`
+    where the person came here, or went on, without asking. `place`: the plain address, where it is not simply this one
+    without what it asks. */
+export function useAsked(names: readonly string[], place?: string): Asked | null {
+  const navigate = useNavigate()
+  const { pathname, search, hash, state, key } = useLocation()
+  const all = new URLSearchParams(search), asks = names.some((n) => all.has(n))
+  const read = (): Asked | null => (asks ? { get: (n) => all.get(n), state } : null)
+  const [asked, setAsked] = useState(read)
+  const [at, setAt] = useState(key)
+  /** The next place is this one, plain. */
+  const plain = useRef(false)
+  if (at !== key) {
+    setAt(key)
+    if (asks || !plain.current) setAsked(read)
+  }
   useEffect(() => {
-    if (at.current === key) return
+    plain.current = asks
+    if (!asks) return
+    const rest = new URLSearchParams(search)
+    names.forEach((n) => rest.delete(n))
+    void navigate({ pathname: place ?? pathname, search: rest.toString(), hash }, { replace: true })
+  }, [key])
+  return asked
+}
+
+/** The words a list is searched for. What is typed afterwards stays in the box: the address does not change with every
+    letter. One thing opened from the search across all of Demido (`asked` in what the screen is told) ends the list's own,
+    which could hide it. `also`: what else the address may ask for with them. */
+export function useSearched(...also: string[]): [string, (q: string) => void, Asked | null] {
+  const asked = useAsked(['q', ...also])
+  const { key, state } = useLocation()
+  const [q, setQ] = useState(asked?.get('q') ?? '')
+  const heard = useRef(asked), at = useRef(key)
+  useEffect(() => {
+    if (asked && asked !== heard.current) setQ(asked.get('q') ?? '')
+    else if (at.current !== key && (state as { asked?: number } | null)?.asked) setQ('')
+    heard.current = asked
     at.current = key
-    if (asked !== null) setQ(asked)
-    else if ((state as { asked?: number } | null)?.asked) setQ('')
-  }, [key, asked, state])
-  return [q, setQ]
+  }, [asked, key, state])
+  return [q, setQ, asked]
 }
 
 /** What the address asks for (`/characters/<id>`, `/settings/<category>/<id>`) in a page that shows it among others: it is

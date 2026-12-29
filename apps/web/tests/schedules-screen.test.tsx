@@ -15,7 +15,7 @@ const HOUR = 3_600_000
 const run = (id: string, more: Partial<Run> = {}): Run => ({ id, schedule_id: 'a', due_at: 1, started_at: Date.now() - HOUR, ended_at: Date.now() - HOUR + 65_000, state: 'done', late: false, by_hand: false, message_id: `m${id}`, note: `Note ${id}`, ...more })
 const schedule = (id: string, what: string, more: Partial<Schedule> = {}): Schedule => ({
   id, session_id: `s-${id}`, what, said: what, when: { kind: 'daily', at: '07:00' }, when_said: 'Every day at 07:00', watch: null, watch_said: null, state: 'on', paused_why: null, next_at: Date.now() + 5 * 60_000,
-  last_run_at: null, failures: 0, watched: null, limit_month_usd: null, created_at: 1, updated_at: 1, model: 'small', last_run: null, ...more,
+  last_run_at: null, waits_since: null, waits_for: null, failures: 0, watched: null, limit_month_usd: null, created_at: 1, updated_at: 1, model: 'small', last_run: null, ...more,
 })
 const session = (id: string, more: Partial<CoreSession> = {}) => ({ id, title: id, model: 'small', thinking: 'off', created_at: 1, updated_at: 1, messages: 1, ...more }) as CoreSession
 
@@ -69,6 +69,16 @@ describe('the Schedules screen', () => {
     expect(names()).toEqual(['Water the leeks'])
     place('On')
     expect(names()).toEqual(['Watch the herons', 'Water the leeks'])
+  })
+  it('says since when one that runs once waits, and what for', async () => {
+    all[1] = schedule('b', 'Water the leeks', { when: { kind: 'once', at_ms: 1 }, next_at: 1, waits_since: new Date().setHours(0, 5, 0, 0), waits_for: 'The server its model is on does not answer.' })
+    await show('/schedules/b')
+    expect(document.querySelector('.scr__main')!.textContent).toMatch(/Due since 00:05\. It runs as soon as it can.*The server its model is on does not answer\./)
+    expect(screen.getByText('Start that server, or give it another model.')).toBeTruthy()
+    act(() => core.news.tells('schedule.started', 'b')); await settle(20)
+    expect(document.querySelector('.scr__main')!.textContent).toMatch(/Running now/)
+    act(() => core.news.tells('schedule.waiting', 'b', { for: 'the server' })); await settle(20)
+    expect(document.querySelector('.scr__main')!.textContent).not.toMatch(/Running now/)
   })
   it('says what went wrong and what to do, and leads to the answer in its session', async () => {
     const failed = run('1', { state: 'failed', note: 'The run took longer than 30 minutes.' })

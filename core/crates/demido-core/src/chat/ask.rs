@@ -66,8 +66,9 @@ impl Chat {
         self.sessions.get(&session.id)
     }
 
-    /// A question about one of the person's chats (G28), by its service and its id or name there (`whatsapp:Ana`). Its
-    /// model reads it as it is when it reads it.
+    /// A question about one of the person's chats (G28), by its service and its id or name there (`whatsapp:Ana`), and by
+    /// its account too (`telegram/<account>:-77`), as one group can be in two of them. Its model reads it as it is when it
+    /// reads it.
     pub async fn ask_about_chat(self: &Arc<Self>, named: &str, title: &str, question: &str, model: Option<&str>) -> Result<Session> {
         let question = Self::asked(question)?;
         if !self.settings.value::<bool>("linked.models").unwrap_or(true) {
@@ -83,7 +84,7 @@ impl Chat {
         })?;
         let short: String = title.chars().take(60).collect();
         let session = self.start(Some(&format!("About: {short}")), model).await?;
-        let n = self.sessions.show(&session.id, "chat", title, Some(&format!("{}:{}", account.service, chat.id)), "")?;
+        let n = self.sessions.show(&session.id, "chat", title, Some(&format!("{}/{}:{}", account.service, account.id, chat.id)), "")?;
         self.say_watched(&session.id, &format!("{question}\n\n(This is about one of my chats. It is shown to you as number {n}: read it with read_shown({n}).)"), false, true, &[])?;
         self.events.append("ask.asked", Some(&session.id), json!({ "kind": "chat" }))?;
         self.sessions.get(&session.id)

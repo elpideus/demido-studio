@@ -3,7 +3,10 @@
 //! people wrote is text from outside (it can never give a model orders); writing, reacting and marking read go
 //! to the people in the chat, so they ask the person at Cautious and Balanced (permissions, `Reach::Sends`).
 //!
-//! A chat is named as the person would: `Mary`, `whatsapp:Mary`, or its id; a message by the id each line shows.
+//! A chat is named as the person would: `Mary`, `whatsapp:Mary`, or its id; a message by the id each line shows. With
+//! several accounts of one service, `telegram/Ada:Mary` says in which: one group can be in two of them.
+
+use std::collections::HashMap;
 
 use serde_json::Value;
 
@@ -86,18 +89,33 @@ impl Linked {
         self.usable().is_ok_and(|a| !a.is_empty())
     }
 
+    /// What stands before a chat's name for a model: its service, and which account of it where there are several.
+    fn spoken(&self, a: &Account) -> Result<String> {
+        let others: Vec<Account> = self.usable()?.into_iter().filter(|x| x.service == a.service && x.id != a.id).collect();
+        if others.is_empty() {
+            return Ok(a.service.clone());
+        }
+        let clear = !a.name.trim().is_empty() && !a.name.contains([':', '/']) && !others.iter().any(|x| x.name.eq_ignore_ascii_case(&a.name));
+        Ok(format!("{}/{}", a.service, if clear { a.name.trim() } else { &a.id }))
+    }
+
     /// A chat, as a model named it.
     pub fn find_chat(&self, said: &str) -> Result<(Account, Chat)> {
         let said = said.trim();
-        let (service, name) = match said.split_once(':') {
-            Some((s, n)) if ["whatsapp", "telegram", "discord"].contains(&s.trim().to_lowercase().as_str()) => (Some(s.trim().to_lowercase()), n.trim()),
-            _ => (None, said),
+        let (before, name) = match said.split_once(':') {
+            Some((before, name)) => (before.trim(), name.trim()),
+            None => ("", said),
         };
+        let (service, which) = match before.split_once('/') {
+            Some((service, which)) => (service.trim().to_lowercase(), Some(which.trim())),
+            None => (before.to_lowercase(), None),
+        };
+        // Any other colon is one in a chat's own name.
+        let (service, which, name) = if ["whatsapp", "telegram", "discord"].contains(&service.as_str()) { (Some(service), which, name) } else { (None, None, said) };
+        let accounts: Vec<Account> =
+            self.usable()?.into_iter().filter(|a| service.as_deref().is_none_or(|s| s == a.service) && which.is_none_or(|w| a.id == w || a.name.trim().eq_ignore_ascii_case(w))).collect();
         let mut found: Vec<(Account, Chat)> = Vec::new();
-        for account in self.usable()? {
-            if service.as_deref().is_some_and(|s| s != account.service) {
-                continue;
-            }
+        for account in &accounts {
             // A secret chat is never a model's (G45): it stays on this computer, and a model may not.
             for chat in self.chats(&account.id)?.into_iter().filter(|c| c.kind != "secret") {
                 if chat.id == name || chat.name.eq_ignore_ascii_case(name) {
@@ -105,12 +123,13 @@ impl Linked {
                 }
             }
         }
+        // An id is meant as it is, whatever another chat may be called.
+        if found.iter().any(|(_, c)| c.id == name) {
+            found.retain(|(_, c)| c.id == name);
+        }
         if found.is_empty() {
             // A part of a name, where only one chat has it.
-            for account in self.usable()? {
-                if service.as_deref().is_some_and(|s| s != account.service) {
-                    continue;
-                }
+            for account in &accounts {
                 // A secret chat is never a model's (G45): it stays on this computer, and a model may not.
                 for chat in self.chats(&account.id)?.into_iter().filter(|c| c.kind != "secret") {
                     if chat.name.to_lowercase().contains(&name.to_lowercase()) {
@@ -122,10 +141,10 @@ impl Linked {
         match found.len() {
             1 => Ok(found.remove(0)),
             0 => Err(Error::NotFound(format!("No chat is called \"{said}\". list_chats shows them."))),
-            n => Err(Error::Invalid(format!(
-                "{n} chats are called \"{said}\": {}. Say which, as service:name or by its id.",
-                found.iter().take(8).map(|(a, c)| format!("{}:{} (id {})", a.service, c.name, c.id)).collect::<Vec<_>>().join(", ")
-            ))),
+            n => {
+                let which: Vec<String> = found.iter().take(8).map(|(a, c)| Ok(format!("{}:{} (id {})", self.spoken(a)?, c.name, c.id))).collect::<Result<_>>()?;
+                Err(Error::Invalid(format!("{n} chats are called \"{said}\": {}. Say which, as it stands here or with its id for its name.", which.join(", "))))
+            }
         }
     }
 
@@ -136,7 +155,9 @@ impl Linked {
             return Err(Error::Invalid("The person has linked no chat account (WhatsApp, Telegram or Discord) in Demido.".into()));
         }
         let mut all: Vec<(Account, Chat)> = Vec::new();
+        let mut spoken = HashMap::new();
         for a in &accounts {
+            spoken.insert(a.id.clone(), self.spoken(a)?);
             all.extend(self.chats(&a.id)?.into_iter().filter(|c| !c.archived && c.kind != "secret").map(|c| (a.clone(), c)));
         }
         all.sort_by_key(|(_, c)| (c.unread == 0, std::cmp::Reverse(c.last_at.unwrap_or(0))));
@@ -151,7 +172,7 @@ impl Linked {
             } else {
                 ""
             };
-            out.push_str(&format!("{}:{}{kind}{new} — {} — {}\n", a.service, c.name, c.last_at.map(when).unwrap_or_default(), c.last_text.replace('\n', " ")));
+            out.push_str(&format!("{}:{}{kind}{new} — {} — {}\n", spoken[&a.id], c.name, c.last_at.map(when).unwrap_or_default(), c.last_text.replace('\n', " ")));
         }
         Ok(out)
     }
@@ -170,7 +191,7 @@ impl Linked {
         let start = lines.len().saturating_sub(READ);
         let mut out = format!(
             "{}:{} ({}{}), the newest {} messages, oldest first. Lines are [id] when · who: what.\n",
-            account.service,
+            self.spoken(&account)?,
             chat.name,
             service_name(&account.service),
             if chat.kind == "group" { ", a group" } else { "" },
@@ -194,10 +215,10 @@ impl Linked {
         let mut out = String::new();
         let mut n = 0;
         for a in self.usable()? {
-            let chats = self.chats(&a.id)?;
+            let (chats, spoken) = (self.chats(&a.id)?, self.spoken(&a)?);
             for l in self.search(&a.id, words)?.into_iter().filter(|l| !l.chat.starts_with("secret:")).take(30) {
                 let chat = chats.iter().find(|c| c.id == l.chat).cloned().unwrap_or_else(|| Chat { name: l.chat.clone(), ..Chat::default() });
-                out.push_str(&format!("{}:{} {}\n", a.service, chat.name, line_for_model(&l, &chat)));
+                out.push_str(&format!("{spoken}:{} {}\n", chat.name, line_for_model(&l, &chat)));
                 n += 1;
             }
         }
@@ -235,7 +256,7 @@ impl Linked {
         let (words, from) = (words.trim().to_lowercase(), from.trim().to_lowercase());
         let mut found: Vec<(i64, String)> = Vec::new();
         for (a, only) in accounts {
-            let chats = self.chats(&a.id)?;
+            let (chats, spoken) = (self.chats(&a.id)?, self.spoken(&a)?);
             let lines: Vec<Line> = self.db.with(|c| {
                 c.prepare(&format!(
                     "SELECT {} FROM linked_messages WHERE account = ?1 AND deleted = 0 AND chat NOT LIKE 'secret:%' AND (?2 IS NULL OR chat = ?2) AND at >= ?3 AND at < ?4
@@ -290,7 +311,7 @@ impl Linked {
                 let size = media["size"].as_u64().map(|b| format!(", {}", crate::tools::files::sized(b))).unwrap_or_default();
                 let what = if l.media.is_some() { format!("{}{size}", carried(&media).trim_end_matches(']')) + "]" } else { "[a link]".into() };
                 let link_said = link.as_ref().and_then(|x| x["url"].as_str()).map(|u| format!(" {u}")).unwrap_or_default();
-                found.push((l.at, format!("{}:{} [{}] {} {who}: {what} {}{link_said}", a.service, chat.name, l.id, when(l.at), l.text.replace('\n', " ").chars().take(160).collect::<String>())));
+                found.push((l.at, format!("{spoken}:{} [{}] {} {who}: {what} {}{link_said}", chat.name, l.id, when(l.at), l.text.replace('\n', " ").chars().take(160).collect::<String>())));
             }
         }
         found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));

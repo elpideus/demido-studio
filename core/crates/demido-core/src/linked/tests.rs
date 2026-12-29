@@ -597,6 +597,11 @@ async fn a_whatsapp_account_is_linked_by_the_phone_through_the_helper_and_sends_
     assert_eq!((group["members"][0]["name"].as_str(), group["members"][1]["name"].as_str(), group["about"].as_str()), (Some("Charles"), None, Some("Birds on Saturdays.")));
     let group_chat = linked.chats(&account.id).unwrap().into_iter().find(|c| c.id == "120363@g.us").unwrap();
     assert_eq!((group_chat.name.as_str(), group_chat.kind.as_str()), ("Heron Watch", "group"));
+    // A description that was taken away is gone here too, and is told from one that was not read.
+    let quiet = "120363000000000001@g.us";
+    linked.heard(&account.id, Heard::Chats(vec![NewChat { id: quiet.into(), about: Some("Said before.".into()), ..NewChat::default() }])).unwrap();
+    assert_eq!(linked.info(&account.id, quiet).await.unwrap()["about"], "");
+    assert_eq!(linked.chats(&account.id).unwrap().into_iter().find(|c| c.id == quiet).unwrap().about.as_deref(), Some(""));
     assert_eq!(linked.search(&account.id, "tea").unwrap().iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["m1"]);
     assert!(linked.picture(&account.id, charles).await.unwrap().is_none());
     linked.picture(&account.id, charles).await.unwrap();

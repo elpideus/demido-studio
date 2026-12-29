@@ -13,8 +13,9 @@ export interface Hit {
 }
 export interface Answer {
   hits: Hit[]
-  /** How many there are, those not given included; for chats, of each service. */
-  found: { part: Part; among: string | null; found: number }[]
+  /** How many there are, those not given included: of the chats in each account (`among`: its service), of the notes in
+      each vault. `name`: what that is called, where there is more than one. */
+  found: { part: Part; among: string | null; of: string | null; name: string | null; found: number }[]
   /** The parts that did not answer, or not whole. */
   missed: { part: Part; slow: boolean; why: string }[]
   /** Where more may be that is not kept here: a mail account's server. */

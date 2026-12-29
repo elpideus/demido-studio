@@ -21,7 +21,7 @@ const NO_SCRIPTS: Script[] = []
 const titleIn = (source: string) => source.match(/(?:indicator|strategy)\(\s*(?:title\s*=\s*)?["']([^"']+)/)?.[1] ?? 'Script'
 
 export function Pine({ m, hidden, acts }: { m: Market; hidden: boolean; acts: React.ReactNode }) {
-  const { symbol, interval, overHistory: whole, here, source, setSource, runAsk, offAsk, last } = m
+  const { symbol, interval, overHistory: whole, here, source, setSource, script: kept, setScript: setKept, runAsk, offAsk, last } = m
   /** Changes with each new candle: what is on the chart runs again. */
   const stamp = `${m.candles.length}:${last?.t}:${last?.c}`
   const navigate = useNavigate()
@@ -29,7 +29,6 @@ export function Pine({ m, hidden, acts }: { m: Market; hidden: boolean; acts: Re
   const [got, setGot] = useState<{ at: string; ran: Ran | null } | null>(null)
   const ran = got?.at === here ? got.ran : null
   const { data: scripts = NO_SCRIPTS } = useRead<Script[]>('/markets/scripts')
-  const [kept, setKept] = useState<Script | null>(null)
   const [deleting, setDeleting] = useState<Script | null>(null)
   const [request, setRequest] = useState('')
   const [busy, setBusy] = useState(false)
@@ -68,15 +67,17 @@ export function Pine({ m, hidden, acts }: { m: Market; hidden: boolean; acts: Re
   // It was taken off the chart from the chart itself.
   useEffect(() => { if (offAsk) off() }, [offAsk])
 
-  const keep = async (as = kept?.id) => {
+  /** Keeps what is in the editor: in place of the script it is of, or as a new one (`null`). */
+  const keep = async (as: string | null = kept?.id ?? null) => {
     try {
       const k = await coreSend<Script>('PUT', '/markets/scripts', { id: as, name: titleIn(source), source })
-      setKept(k)
+      // Another one was opened meanwhile: the text is of that one now.
+      setKept((now) => (now?.id === kept?.id ? k : now))
       await readNow('/markets/scripts')
       toast(`Kept on this computer: ${k.name}.`, undefined, 'task-done')
     } catch (e) { toast(`Not kept. ${(e as Error).message}`, undefined, 'task-failed') }
   }
-  const openScript = (s: Script) => { setKept(s); m.replaceSource(s.source, `Opened ${s.name}.`); void run(s.source) }
+  const openScript = (s: Script) => { m.replaceSource(s.source, `Opened ${s.name}.`, s); void run(s.source) }
   const forget = async (s: Script) => {
     setDeleting(null)
     try { await coreSend('DELETE', `/markets/scripts/${s.id}`); if (kept?.id === s.id) setKept(null); await readNow('/markets/scripts'); toast(`Deleted ${s.name}. Its text stays in the editor.`) } catch (e) { toast(`Not deleted. ${(e as Error).message}`, undefined, 'task-failed') }
@@ -104,8 +105,8 @@ export function Pine({ m, hidden, acts }: { m: Market; hidden: boolean; acts: Re
     <section className="mkr__pine" aria-label="Pine editor" hidden={hidden}>
       <div className="mkr__dock-bar" ref={bar}>
         <Menu trigger={<Button size="sm" variant="ghost" aria-label={`Script: ${titleIn(source)}`}><span className="mkr__script" dir="auto">{titleIn(source)}</span>{changed && <span className="mkr__dot" title="Changed since it was kept" />}<Icon icon={ChevronDown} size="sm" /></Button>} items={[
-          { label: 'New script', lead: <Icon icon={FilePlus2} size="sm" />, onSelect: () => { setKept(null); m.replaceSource(FIRST_SCRIPT, 'A new script is in the editor.') } },
-          ...(kept ? [{ label: 'Keep as a copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void keep(undefined) } as const, { label: 'Delete…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setDeleting(kept) } as const] : []),
+          { label: 'New script', lead: <Icon icon={FilePlus2} size="sm" />, onSelect: () => m.replaceSource(FIRST_SCRIPT, 'A new script is in the editor.', null) },
+          ...(kept ? [{ label: 'Keep as a copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void keep(null) } as const, { label: 'Delete…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setDeleting(kept) } as const] : []),
           ...(scripts.length ? [{ kind: 'sep' } as const, { kind: 'label', label: 'Kept on this computer' } as const, ...scripts.map((s) => ({ label: s.name, lead: <Icon icon={FolderOpen} size="sm" />, checked: s.id === kept?.id, hint: shortTime(s.updated_at), onSelect: () => openScript(s) }))] : []),
         ]} />
         <Tip label={<>Run on the chart <kbd className="d-kbd">Ctrl+Enter</kbd></>}><Button size="sm" variant="primary" aria-label="Run on the chart" disabled={busy} onClick={() => void run()}><Icon icon={Play} size="sm" />{words ? 'Run on the chart' : 'Run'}</Button></Tip>

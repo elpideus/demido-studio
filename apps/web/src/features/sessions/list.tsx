@@ -5,7 +5,7 @@
    say, one way for the window and the command line. Titles, tags and groups are searched as you type. What was said is
    searched only when asked, because every message is read for it. */
 import { useEffect, useMemo, useState } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router'
+import { useNavigate, useParams } from 'react-router'
 import { CalendarClock, Copy, Ellipsis, Folder, FolderMinus, FolderPlus, MessageSquare, Pencil, Pin, PinOff, Plus, SearchX, Sparkles, SquarePen, Tag, Tags, TextSearch, Trash2, X } from 'lucide-react'
 import { Button, Dialog, Empty, Glyph, Icon, Menu, Skeleton, Tip, useLiveList, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
@@ -125,11 +125,10 @@ export function List() {
   const [grouping, setGrouping] = useState<{ group?: CoreGroup; session?: string } | null>(null)
   const [over, setOver] = useState<string | null>(null)
 
-  const [typed, setTyped] = useSearched()
+  const [typed, setTyped, asked] = useSearched('inside')
   const [inside, setInside] = useState(false)
   // Sent here with words from the search across all of Demido, which looked through what was said too.
-  const { search, key } = useLocation()
-  useEffect(() => { if (new URLSearchParams(search).has('inside')) setInside(true) }, [search, key])
+  useEffect(() => { if (asked?.get('inside')) setInside(true) }, [asked])
   const [tag, setTag] = useState<string | null>(null)
   const [found, setFound] = useState<{ typed: string; inside: boolean; all: FoundSession[] } | null>(null)
   const looking = typed.trim()

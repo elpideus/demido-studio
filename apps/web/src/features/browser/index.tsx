@@ -2,7 +2,7 @@
    in the middle the one that is shown, live and used as any browser is, its tabs on top; at the right what Demido did in
    it, or a question about its page. */
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { useNavigate } from 'react-router'
 import { AppWindow, Ellipsis, KeyRound, Plus, Settings2 } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
@@ -34,7 +34,6 @@ import './browser.css'
 const LAST = 'demido.browser.owner'
 
 export function Browser() {
-  const { search, key } = useLocation()
   const navigate = useNavigate()
   const [owner, setOwner] = useState(() => localStorage.getItem(LAST) ?? `${PERSON}mine`)
   /** The person's own browser that was shown last: a bookmark opens there while a session's is shown. */
@@ -42,7 +41,7 @@ export function Browser() {
   const [view, setView] = useState<View>('pages')
   const [managing, setManaging] = useState(false)
   const [asking, setAsking] = useState(false)
-  const [q, setQ] = useSearched()
+  const [q, setQ, asked] = useSearched('place')
   const [here, setHere] = useState<boolean | null>(null)
   const live = useRef<Live | null>(null)
   const root = useRef<HTMLSpanElement>(null)
@@ -64,7 +63,7 @@ export function Browser() {
     try { localStorage.setItem(LAST, o) } catch { /* the same one is not shown first next time */ }
   }
   // A place named in the address: a session's tabs, or the person's own.
-  useEffect(() => { const place = new URLSearchParams(search).get('place'); if (place) show(place) }, [search, key])
+  useEffect(() => { const place = asked?.get('place'); if (place) show(place) }, [asked])
   // A set of sign-ins or a session that was deleted has no tabs to show.
   const { profiles, groups } = useBrowser()
   const sessions = useReal((s) => s.list)

@@ -30,6 +30,7 @@
   .wa__rec-time { flex: none; min-width: 2.5rem; font-variant-numeric: tabular-nums; }
   .wa__rec-levels { display: flex; flex: 1; align-items: center; justify-content: flex-end; gap: 2px; height: 1.5rem; overflow: hidden; }
   .wa__rec-levels > span { flex: none; width: 3px; height: 100%; border-radius: var(--d-radius-full); background: var(--d-color-text-secondary); }
+  .wa__rec-cut { flex: 1; min-width: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
 
   /* Several messages are chosen. */
   .wa__chosen { flex-wrap: wrap; align-items: center; gap: var(--d-space-4); }

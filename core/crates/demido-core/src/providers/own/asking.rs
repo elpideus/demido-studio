@@ -65,7 +65,7 @@ impl Own {
                 return Err(Error::Invalid(format!("\"{}\": {}", row.name, now.problem.unwrap_or_default())));
             }
         }
-        let key = self.key(server).await?;
+        let (row, key) = self.with_key(server).await?;
         // A key Demido keeps goes to no model, not even here.
         change_each_text(&mut body["messages"], &|text| self.vault.hide_in(text));
         let think = Think::of(&body);
@@ -106,8 +106,7 @@ impl Own {
         if !said.stopped {
             let look = self.look_of(server);
             if look.state != OwnState::Ready {
-                self.note(server, OwnState::Ready, None);
-                self.events.tell("provider.own.looked", Some(server), json!({ "state": OwnState::Ready }));
+                self.note_asked(&row, OwnState::Ready, None);
             }
             // Loaded now, it says what it was given room for.
             if facts.unknown.iter().any(|u| u == "context") || look.at.is_none_or(|at| at.elapsed() >= super::LIST_IS_NEW_FOR) {
@@ -221,8 +220,7 @@ impl Own {
     fn silent(&self, row: &Row, e: &reqwest::Error) -> Error {
         let miss = super::looking::Miss::Silent(if e.is_timeout() && !e.is_connect() { "it said nothing for half an hour".into() } else { crate::runtime::root_cause(e) });
         let (state, why) = (miss.state(), miss.told(&row.address, row.place, row.kind, false).to_string());
-        self.note(&row.id, state, Some(why.clone()));
-        self.events.tell("provider.own.looked", Some(&row.id), json!({ "state": state }));
+        self.note_asked(row, state, Some(why.clone()));
         Error::Net(format!("\"{}\": {why}", row.name))
     }
 
@@ -253,8 +251,7 @@ impl Own {
         let e = match status {
             401 | 403 => {
                 let why = format!("\"{server}\" {}. Set it on the Providers screen. ({words})", if asked.key.is_some() { "did not accept the key" } else { "wants a key" });
-                self.note(&asked.row.id, OwnState::Refused, Some(why.clone()));
-                self.events.tell("provider.own.looked", Some(&asked.row.id), json!({ "state": OwnState::Refused }));
+                self.note_asked(asked.row, OwnState::Refused, Some(why.clone()));
                 Error::Invalid(why)
             }
             _ if has(&["no models loaded", "not loaded", "no model loaded", "is not loaded"]) => {

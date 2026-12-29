@@ -1,6 +1,6 @@
 /* The Markets screen: finding a symbol, the watchlist, alerts, drawings, layouts, and a strategy's test. */
 import { beforeEach, describe, expect, it } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { setting } from '@/data/settings'
 import { useToasts } from '@/data/toasts'
@@ -10,7 +10,7 @@ import { side, tradesCsv } from '@/features/markets/tester'
 import type { Trade } from '@/features/markets/pine-run'
 import { holdView, pricesOf, rangeOf, roundTicks, timeTicks } from '@/features/markets/scale'
 import { moved } from '@/features/markets/shapes'
-import { FakeCore, Refusal, settle } from './fake-core'
+import { FakeCore, LATER, Refusal, settle } from './fake-core'
 
 const DAY = 86_400_000
 const NAMES: Record<string, string> = { 'BTC/EUR': 'Bitcoin in euros', 'ETH/EUR': 'Ether in euros', 'EUR/USD': 'Euro in dollars' }
@@ -26,6 +26,11 @@ const press = async (name: string | RegExp) => { fireEvent.click(screen.getAllBy
 const choose = async (menu: string | RegExp, entry: string | RegExp) => {
   await press(menu)
   fireEvent.click(await screen.findByRole('menuitem', { name: entry })); await settle(10)
+}
+/** An entry that is ticked or says more than its name. */
+const pick = async (menu: RegExp, entry: string) => {
+  await press(menu)
+  fireEvent.click([...document.querySelectorAll('[role^="menuitem"]')].find((i) => i.textContent!.startsWith(entry))!); await settle(10)
 }
 const open = () => document.querySelector('.mkr__name')?.textContent
 const rows = () => [...document.querySelectorAll('.mkr__row')].map((e) => e.textContent)
@@ -152,6 +157,53 @@ describe('a layout', () => {
     expect(save().disabled).toBe(true)
     fireEvent.change(name, { target: { value: 'Evening' } })
     expect(save().disabled).toBe(false)
+  })
+  it('that is saved slowly does not take the place of the one opened meanwhile', async () => {
+    const two = [{ id: 'l1', name: 'Morning', layout: { symbol: 'BTC/EUR' }, updated_at: 1 }, { id: 'l2', name: 'Evening', layout: { symbol: 'ETH/EUR' }, updated_at: 1 }]
+    localStorage.setItem('demido.markets.layout', '"l1"')
+    core.reply('GET', /^\/markets\/layouts$/, () => two)
+    core.reply('PUT', /^\/markets\/layouts$/, () => LATER)
+    await show()
+    await pick(/^Layout/, 'Save now')
+    const saving = core.last('PUT', /^\/markets\/layouts$/)
+    expect(saving.body).toMatchObject({ id: 'l1' })
+    await pick(/^Layout/, 'Evening')
+    expect(open()).toContain('ETH/EUR')
+    await saving.answer(two[0])
+    expect(localStorage.getItem('demido.markets.layout')).toBe('"l2"')
+  })
+})
+
+describe('a script', () => {
+  const script = (n: number) => ({ id: `s${n}`, name: `Script ${n}`, source: `indicator("Script ${n}")\nplot(close * ${n})`, updated_at: 1 })
+  const kept = () => core.last('PUT', /^\/markets\/scripts$/).body
+  beforeEach(async () => {
+    // The editor measures its text, which jsdom does not.
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList
+    core.reply('GET', /^\/markets\/scripts$/, () => [script(1), script(2)])
+    core.reply('PUT', /^\/markets\/scripts$/, (b) => ({ ...(b as object), id: (b as { id: string | null }).id ?? 'new', updated_at: 2 }))
+    core.reply('POST', /^\/markets\/pine\/run$/, () => ({ ran: null, error: null, times: [] }))
+    await show()
+    await press('Pine editor')
+    await pick(/^Script: /, 'Script 1')
+  })
+  it('that is brought back is kept as itself, not over the one that was opened after it', async () => {
+    await pick(/^Script: /, 'Script 2')
+    const back = useToasts.getState().toasts.at(-1)!
+    expect(back.action?.label).toBe('Back to what was there')
+    act(() => back.action!.run())
+    await press('Keep')
+    expect(kept()).toEqual({ id: 's1', name: 'Script 1', source: script(1).source })
+  })
+  it('is kept as a copy beside itself', async () => {
+    await pick(/^Script: /, 'Keep as a copy')
+    expect(kept()).toEqual({ id: null, name: 'Script 1', source: script(1).source })
+  })
+  it('gives way to the example, which is not kept in its place', async () => {
+    await press('Strategy tester')
+    await press('Try an example strategy')
+    await press('Keep')
+    expect(kept()).toMatchObject({ id: null })
   })
 })
 

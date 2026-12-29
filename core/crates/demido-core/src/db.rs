@@ -739,6 +739,10 @@ const MIGRATIONS: &[&str] = &[
         there  INTEGER NOT NULL,            -- in the last list
         PRIMARY KEY (server, name)
      ) STRICT, WITHOUT ROWID;",
+    // 44: a schedule that runs only once stays due while its model cannot be used (DECISIONS J9): since when, and what
+    // it waits for, in words.
+    "ALTER TABLE schedules ADD COLUMN waits_since INTEGER;
+     ALTER TABLE schedules ADD COLUMN waits_for TEXT;",
 ];
 
 pub struct Db {

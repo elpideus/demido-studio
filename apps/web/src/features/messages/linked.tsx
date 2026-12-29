@@ -2,7 +2,6 @@
    chats (conversation.tsx); where there is none yet, or another one is wanted, the steps to link it (link.tsx); and the
    service's bots (bots.tsx). Which of these is shown is chosen at the left. */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useLocation } from 'react-router'
 import { ArrowLeft, Bot, KeyRound, Link2, Trash2 } from 'lucide-react'
 import { coreSend, onCoreEvent } from '@/data/core'
 import { draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
@@ -11,6 +10,7 @@ import { toast } from '@/data/toasts'
 import { Button, Dialog, Icon, Signal, Skeleton } from '@/ui'
 import { List, Place } from '@/ui/list'
 import { Main, Screen, Side } from '@/ui/screen'
+import { useAsked } from '@/ui/searched'
 import { BotsPage, type CoreBot } from './bots'
 import { Chats, type AppPage, type Told } from './conversation'
 import { LinkSteps } from './link'
@@ -49,26 +49,26 @@ export function ChatApp({ svc }: { svc: Service }) {
     setChosen(id)
     try { localStorage.setItem(remembered, id) } catch { /* the first is shown next time */ }
   }
-  // What the address asks for: `?account=&chat=&message=`, or `?q=<words>`. Done once each time it is asked for.
-  const { search: query, state, key: arrival } = useLocation()
+  // What the address asks for: `?account=&chat=&message=`, or `?account=&q=<words>`.
+  const asked = useAsked(['account', 'chat', 'message', 'q'])
   const [told, setTold] = useState<Told | null>(null)
   const done = useCallback(() => setTold(null), [])
   useEffect(() => {
-    const of = new URLSearchParams(query), chat = of.get('chat'), q = of.get('q')
-    if (!chat && !q) return
+    const chat = asked?.get('chat') ?? null, q = asked?.get('q') ?? null
+    if (!asked || (!chat && !q)) return
     let wanted = true
     // What is known of the accounts may be of an hour ago: whether this one is there is said by the core.
     void again().then(() => {
       if (!wanted) return
-      setTold({ account: of.get('account'), chat, message: of.get('message'), said: (state as { said?: number } | null)?.said, q })
+      setTold({ account: asked.get('account'), chat, message: asked.get('message'), said: (asked.state as { said?: number } | null)?.said, q })
       setPage(null)
     })
     return () => { wanted = false }
-  }, [arrival])
+  }, [asked])
   useEffect(() => {
     if (!told?.account || !accounts) return
     if (accounts.some((a) => a.id === told.account && a.state !== 'linking')) choose(told.account)
-    else { setTold(null); toast('That chat is of an account that is no longer in Demido.') }
+    else { setTold(null); toast(told.chat ? 'That chat is of an account that is no longer in Demido.' : 'That account is no longer in Demido.') }
   }, [told, Boolean(accounts)])
   useEffect(() => {
     const offs = ['linked.added', 'linked.changed', 'linked.linked', 'linked.removed', 'linked.gone', 'linked.stopped'].map((k) => onCoreEvent(k, () => void again()))

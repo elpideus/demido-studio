@@ -346,8 +346,9 @@ function InWindow({ win, feature }: { win: Win; feature: Feature }) {
       setPath(win.id, path)
       return
     }
-    // Another app's: its window, and this one back where it was.
-    if (app) open(path, { state: loc.state ?? undefined })
+    // Another app's: its window, and this one back where it was. `asked`: also where that window is at this address
+    // already, and the person went elsewhere in it since.
+    if (app) open(path, { state: loc.state ?? { asked: Date.now() } })
     navigate(own.current, { replace: true })
   }, [loc, feature.id, navigate, win.id])
   // Sent somewhere from outside (a link elsewhere, the address bar): go there. Only when the window's path itself
