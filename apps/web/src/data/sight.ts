@@ -4,7 +4,7 @@
    A model's sight is read when its page is open; a lending is followed from the core's `model.sight` news. Nothing
    is asked on a timer. */
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { readLocal, type LocalModel } from './local-models'
 import { chosenModels, useProviders } from './providers'
 import { startDownload } from './hub'
@@ -137,6 +137,7 @@ let started = false
 export function startSight() {
   if (started) return
   started = true
+  onMissed(() => set({ changed: get().changed + 1 }))
   onCoreEvent('model.sight', (e) => {
     if (!e.subject) return
     const l = e.data as unknown as Lending | { state: 'taken_away' }

@@ -2,7 +2,7 @@
    added (their home folder offered), Demido's own vault and the vaults made or imported, each session's folder; and a
    vault's notes, read as Obsidian's. What is in a place is read with `session-files.ts`, as `place:` and its id. */
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { toast } from './store'
 import { useFolderTicks, type FolderEntry } from './session-files'
 
@@ -40,6 +40,7 @@ export function watchPlaces() {
   if (heard) return
   heard = true
   for (const kind of ['place.added', 'place.forgotten', 'session.created', 'session.changed', 'session.deleted']) onCoreEvent(kind, () => void readPlaces())
+  onMissed(() => void readPlaces())
   // A folder the core watches for the window changed: every place it is in looks again.
   onCoreEvent('folder.changed', (e) => {
     const folders = (e.data.folders as string[] | undefined) ?? []

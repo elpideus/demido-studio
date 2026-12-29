@@ -4,13 +4,14 @@
    their own tools), and "Open as a session" leads to all of it. Asking again about the same thing, while the window
    is open, goes on in the same session. */
 import { useEffect, useRef, useState } from 'react'
+import { back, draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
 import { useNavigate } from 'react-router'
 import { MessageSquareText, SendHorizontal, Square, X } from 'lucide-react'
 import { Button, Glyph, Icon, Select, Signal, Tip } from '@/ui'
 import { Prose } from '@/ui/prose'
 import { coreSend } from '@/data/core'
 import { toast } from '@/data/store'
-import { readSession, say, stopAnswer, useReal } from '@/data/real-sessions'
+import { readSession, say, stopAnswer, useOpenSession, useReal, type CoreMessage } from '@/data/real-sessions'
 import { useChoices } from '@/desktop/change-this'
 
 export type About =
@@ -39,43 +40,58 @@ function useAskModel(): [{ id: string; label: string }[], string | undefined, (i
 /** The person's own words: what the core added to say how to read the thing is not theirs to see again. */
 const ownWords = (content: string) => content.replace(/\n\n\(This is about [\s\S]*\)\s*$/, '')
 
+/** One answer. The words of one being written are read here, so that they draw nothing else again. */
+function Answer({ m }: { m: CoreMessage }) {
+  const arrived = useReal((s) => s.writing[m.id]?.text)
+  const writing = m.state === 'answering'
+  const text = writing ? (arrived ?? '') : m.content
+  return (
+    <div className="app-ask__line" data-who="demido">
+      <Glyph name="model-loaded" busy={writing} tone="live" />
+      {text ? <div className="app-ask__answer"><Prose text={text} writing={writing} /></div> : <p className="d-text-tertiary">{writing ? 'Reading…' : m.state === 'failed' ? 'It could not answer.' : ''}</p>}
+    </div>
+  )
+}
+
 export function AskBeside({ about, title, suggestions, onClose }: { about: About; title: string; suggestions: string[]; onClose: () => void }) {
   const key = JSON.stringify(about)
-  const [session, setSession] = useState<string | null>(() => asked.get(key) ?? null)
-  const [q, setQ] = useState('')
-  const [sending, setSending] = useState(false)
+  // Read by the thing in front each time it is drawn: what was asked about one is never shown beside another.
+  const session = asked.get(key) ?? null
+  // What is typed about each thing is kept under that thing.
+  const [q, setQ] = useDraft(`ask/${key}`, '')
+  const [sendingFor, setSending] = useState<string | null>(null)
+  const sending = sendingFor === key
   const box = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   const [models, model, chooseModel] = useAskModel()
-  useEffect(() => { setSession(asked.get(key) ?? null); setQ('') }, [key])
-  useEffect(() => { if (session) void readSession(session) }, [session])
-  const detail = useReal((s) => (session ? s.open[session] : undefined))
-  const writing = useReal((s) => s.writing)
+  const detail = useOpenSession(session)
   const messages = (detail?.messages ?? []).filter((m) => m.role !== 'session')
   const last = messages.at(-1)
   const busy = sending || !!detail?.answering
-  const growing = last ? (writing[last.id]?.text.length ?? 0) : 0
+  const growing = useReal((s) => (last ? (s.writing[last.id]?.text.length ?? 0) : 0))
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight }, [messages.length, growing])
 
   const ask = async (text: string) => {
     const mine = text.trim()
     if (!mine || busy || (!session && !model)) return
-    setQ('')
-    setSending(true)
+    // A suggestion pressed leaves what is typed where it is.
+    const typed = draftOf(`ask/${key}`, '').trim() === mine
+    if (typed) dropDraft(`ask/${key}`)
+    const putBack = () => { if (typed) setDraft(`ask/${key}`, '', (since) => back(mine, since)) }
+    setSending(key)
     try {
       if (session) {
-        if (!(await say(session, mine))) setQ(mine)
+        if (!(await say(session, mine))) putBack()
       } else {
         const made = await coreSend<{ id: string }>('POST', '/ask', { about, question: mine, model })
         asked.set(key, made.id)
-        setSession(made.id)
         await readSession(made.id)
       }
     } catch (e) {
-      setQ(mine)
+      putBack()
       toast(`Not asked. ${(e as Error).message}`, undefined, 'task-failed')
     } finally {
-      setSending(false)
+      setSending((of) => (of === key ? null : of))
     }
   }
 
@@ -99,13 +115,7 @@ export function AskBeside({ about, title, suggestions, onClose }: { about: About
         ))}
         {messages.map((m) => {
           if (m.role === 'user') return <div key={m.id} className="app-ask__line" data-who="me"><p>{ownWords(m.content)}</p></div>
-          const text = m.state === 'answering' ? (writing[m.id]?.text ?? '') : m.content
-          return (
-            <div key={m.id} className="app-ask__line" data-who="demido">
-              <Glyph name="model-loaded" busy={m.state === 'answering'} tone="live" />
-              {text ? <div className="app-ask__answer"><Prose text={text} writing={m.state === 'answering'} /></div> : <p className="d-text-tertiary">{m.state === 'answering' ? 'Reading…' : m.state === 'failed' ? 'It could not answer.' : ''}</p>}
-            </div>
-          )
+          return <Answer key={m.id} m={m} />
         })}
         {sending && !session && <div className="app-ask__line" data-who="demido"><Glyph name="model-loaded" busy tone="live" /><p className="d-text-tertiary">Showing it to the model…</p></div>}
         {detail?.asking && (

@@ -1,6 +1,6 @@
 /* The person's characters, kept by the core (DECISIONS E): read once, and again when one changes. */
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 
 /** `voice`: one of voice mode's voices, its sessions spoken in it (E7). `picture`: what its picture is, when it has one (E6). */
 export interface Character { id: string; name: string; about: string; model: string | null; thinking: string | null; temperature: number | null; instructions: string; voice: string | null; picture: string | null; created_at: number; updated_at: number }
@@ -19,6 +19,7 @@ export function watchCharacters() {
   if (watching) return
   watching = true
   for (const kind of ['character.made', 'character.changed', 'character.deleted']) onCoreEvent(kind, () => void readCharacters())
+  onMissed(() => void readCharacters())
 }
 
 export const makeCharacter = (c: NewCharacter) => coreSend<Character>('POST', '/characters', c)

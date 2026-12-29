@@ -4,7 +4,8 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Globe, ScrollText, Server, Square } from 'lucide-react'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { coreSend, onCoreEvent } from '@/data/core'
+import { refresh, useRead } from '@/data/read'
 import { toast } from '@/data/store'
 import { Button, Dialog, Icon, Tip } from '@/ui'
 
@@ -15,16 +16,14 @@ const base = (id: string) => `/sessions/${encodeURIComponent(id)}/servers`
 /** Whether this window runs on the computer the servers run on: only then is their address one it can open. */
 const here = () => ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
 
+const NONE: ServerShown[] = []
 export function useServers(id: string): ServerShown[] {
-  const [all, setAll] = useState<ServerShown[]>([])
+  const { data } = useRead<ServerShown[]>(base(id))
   useEffect(() => {
-    let live = true
-    const read = () => void coreGet<ServerShown[]>(base(id)).then((got) => live && setAll(got), () => live && setAll([]))
-    read()
-    const off = ['server.started', 'server.port', 'server.ended'].map((kind) => onCoreEvent(kind, (e) => { if (e.subject === id) read() }))
-    return () => { live = false; off.forEach((o) => o()) }
+    const off = ['server.started', 'server.port', 'server.ended'].map((kind) => onCoreEvent(kind, (e) => { if (e.subject === id) refresh(base(id)) }))
+    return () => off.forEach((o) => o())
   }, [id])
-  return all
+  return data ?? NONE
 }
 
 function Log({ id, server, onClose }: { id: string; server: ServerShown; onClose: () => void }) {

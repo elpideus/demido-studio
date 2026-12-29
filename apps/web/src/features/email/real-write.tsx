@@ -4,12 +4,15 @@
    there is one; files are not kept with a draft. One of your models can write it or make it better, on your word
    ("Help me write"); nothing is sent by it. Sending cannot be undone, so the window asks once more, with the whole
    message in view. */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Paperclip, SendHorizontal, Sparkles, Trash2, Undo2, X } from 'lucide-react'
 import { coreSend } from '@/data/core'
+import { refresh } from '@/data/read'
 import { toast } from '@/data/store'
 import { useChoices, type Choice } from '@/desktop/change-this'
 import { Button, Dialog, Icon, Select, Signal, Tip } from '@/ui'
+import { isSend } from '@/ui/keys'
+import { changeFiles, changeWritten, closeWritten, draftsKey, endWritten, NO_FILES, throwAway, useFiles, useSending, useWritten, writtenNow, type Written } from './writing'
 
 interface KeyFacts { kept_in: 'keyring' | 'file'; ends_with: string }
 export interface Account { id: string; address: string; label: string; preset: 'gmail' | 'other'; incoming: 'imap' | 'pop3'; has_labels: boolean; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string; password: KeyFacts | null }
@@ -52,7 +55,7 @@ export function asBase64(blob: Blob): Promise<string> {
 }
 
 /** Keeps what is being written as a draft; gives back its id. */
-export async function keepDraft(c: Composing): Promise<KeptDraft> {
+export async function keepDraft(c: Omit<Composing, 'files'>): Promise<KeptDraft> {
   return coreSend<KeptDraft>('PUT', drafts(c.account), { id: c.draft ?? '', to: c.to, cc: c.cc, bcc: c.bcc, subject: c.subject, text: c.text, in_reply_to: c.in_reply_to, references: c.references })
 }
 
@@ -80,12 +83,15 @@ export function useMailModel(): [Choice[], Choice | undefined, (id: string) => v
 
 /** "Help me write" (Y16): one of the person's models writes the message from their words, or makes what is written
     better. */
-function Helper({ c, onWritten, onClose }: { c: Composing; onWritten: (text: string, model: string) => void; onClose: () => void }) {
+function Helper({ c, onWritten, onClose }: { c: Written; onWritten: (given: string, text: string, model: string) => void; onClose: () => void }) {
   const [choices, chosen, setModel] = useMailModel()
   const [ask, setAsk] = useState('')
   const [busy, setBusy] = useState(false)
+  // Closed while the model writes: its words are not wanted any more.
+  const here = useRef(true)
+  useEffect(() => { here.current = true; return () => { here.current = false } }, [])
   const help = async () => {
-    if (!chosen) return
+    if (!chosen || busy) return
     setBusy(true)
     setModel(chosen.id)
     try {
@@ -94,9 +100,9 @@ function Helper({ c, onWritten, onClose }: { c: Composing; onWritten: (text: str
       const done = await coreSend<{ text: string; model: string }>('POST', `/email/accounts/${encodeURIComponent(c.account)}/help`, {
         model: chosen.id, ask, to: c.to, subject: c.subject, text: own, folder: c.about?.folder ?? null, uid: c.about?.uid ?? null,
       })
-      onWritten(`${done.text}${below}`, chosen.label)
+      if (here.current) onWritten(c.text, `${done.text}${below}`, chosen.label)
     } catch (e) {
-      toast(`Not written. ${(e as Error).message}`, undefined, 'task-failed')
+      if (here.current) toast(`Not written. ${(e as Error).message}`, undefined, 'task-failed')
     }
     setBusy(false)
   }
@@ -107,7 +113,7 @@ function Helper({ c, onWritten, onClose }: { c: Composing; onWritten: (text: str
       ) : (
         <>
           <input className="d-input" autoFocus placeholder={ownPart(c.text)[0].trim() ? 'What should change? Left empty: make it clearer and well put' : 'What should it say? "Yes, but not before Friday"'} value={ask}
-            onChange={(e) => setAsk(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void help() } if (e.key === 'Escape') onClose() }} />
+            onChange={(e) => setAsk(e.target.value)} onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void help() } if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); onClose() } }} />
           <Select label="The model that writes" value={chosen?.id ?? ''} onChange={setModel} options={choices.map((m) => ({ value: m.id, label: m.label }))} />
           <Button size="sm" variant="primary" disabled={busy} onClick={() => void help()}>{busy ? 'Writing…' : ownPart(c.text)[0].trim() ? 'Rewrite' : 'Write it'}</Button>
           <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
@@ -122,75 +128,78 @@ export function forgetDraft(account: string, id: string): Promise<void> {
   return coreSend<boolean>('DELETE', `${drafts(account)}/${encodeURIComponent(id)}`).then(() => undefined)
 }
 
-export function Compose({ accounts, composing, onChange, onDone }: { accounts: Account[]; composing: Composing; onChange: (c: Composing) => void; onDone: () => void }) {
-  const [small, setSmall] = useState(false)
+/** The window a message is written in: one at a time, kept in writing.ts, so that it is there again after the screen was
+    left or the page read again. */
+export function Compose({ accounts, onSent }: { accounts: Account[]; onSent: (account: string) => void }) {
+  const c = useWritten()
+  return c && <Writing key={c.key} c={c} accounts={accounts} onSent={onSent} />
+}
+
+function Writing({ c, accounts, onSent }: { c: Written; accounts: Account[]; onSent: (account: string) => void }) {
   const [sure, setSure] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [reading, setReading] = useState(false)
-  const [copies, setCopies] = useState(Boolean(composing.cc || composing.bcc))
+  const [copies, setCopies] = useState(Boolean(c.cc || c.bcc))
   const [helping, setHelping] = useState(false)
   /** What was written before a model rewrote it, for Undo. */
   const [before, setBefore] = useState<string | null>(null)
-  const files = useRef<HTMLInputElement>(null)
-  const c = composing
-  const set = (patch: Partial<Composing>) => onChange({ ...c, ...patch })
+  const input = useRef<HTMLInputElement>(null)
+  const busy = useSending((s) => s.key === c.key)
+  const files = useFiles((s) => s[c.key]) ?? NO_FILES
+  // The page was read again since they were attached: their names are known, and nothing else.
+  const lost = c.named.filter((name) => !files.some((f) => f.name === name))
+  const small = c.small
+  const set = (patch: Partial<Written>) => void changeWritten(c.key, () => patch)
   const from = accounts.find((a) => a.id === c.account) ?? accounts[0]
-  const total = c.files.reduce((n, f) => n + f.size, 0)
+  const total = files.reduce((n, f) => n + f.size, 0)
   const tooBig = total > MOST_FILES
-  const ready = /\S+@\S+/.test(c.to) && (c.subject.trim() !== '' || c.text.trim() !== '') && !tooBig
-  const nothing = !c.to.trim() && !c.subject.trim() && !c.text.trim() && !c.files.length
+  const ready = /\S+@\S+/.test(c.to) && (c.subject.trim() !== '' || c.text.trim() !== '') && !tooBig && !lost.length
 
   const attach = async (list: FileList | null) => {
     if (!list?.length) return
     setReading(true)
     try {
       const read = await Promise.all(Array.from(list).map(async (f) => ({ name: f.name, content_type: f.type || null, base64: await asBase64(f), size: f.size })))
-      onChange({ ...c, files: [...c.files, ...read] })
+      if (!changeFiles(c.key, (was) => [...was, ...read])) toast('Not attached: that message is closed.', undefined, 'task-failed')
     } catch (e) {
       toast(`Not attached. ${(e as Error).message}`, undefined, 'task-failed')
     }
     setReading(false)
-    if (files.current) files.current.value = ''
+    if (input.current) input.current.value = ''
   }
   /** A draft belongs to its account: written from another, the old one is thrown away and a new one kept. */
   const fromAccount = (id: string) => {
-    if (c.draft) void forgetDraft(c.account, c.draft).catch(() => undefined)
+    if (c.draft) void forgetDraft(c.account, c.draft).then(() => refresh(draftsKey(c.account)), () => undefined)
     set({ account: id, draft: null })
   }
-  const close = async () => {
-    if (nothing) {
-      if (c.draft) await forgetDraft(c.account, c.draft).catch(() => undefined)
-      onDone()
-      return
+  /** A model's words, for the text it was given. What the person typed meanwhile is never written over. */
+  const written = (given: string, text: string, model: string) => {
+    const put = () => {
+      const was = writtenNow()
+      if (was?.key !== c.key) return
+      setBefore(was.text); set({ text }); setHelping(false)
     }
-    try {
-      const kept = await keepDraft(c)
-      const where = kept.on_server ? 'Kept as a draft, here and in the server’s Drafts folder.' : 'Kept as a draft.'
-      toast(c.files.length ? `${where} Its files are not kept with it: attach them again when you send it.` : where)
-      onDone()
-    } catch (e) {
-      toast(`Not kept. ${(e as Error).message}`, undefined, 'task-failed')
-    }
-  }
-  const discard = async () => {
-    if (c.draft) await forgetDraft(c.account, c.draft).catch(() => undefined)
-    onDone()
+    if (writtenNow()?.key !== c.key) return
+    if (writtenNow()?.text !== given) { toast(`You went on typing while ${model} was writing, so your text was left as it is.`, { label: 'Use its text', run: put }); return }
+    put()
+    toast(`Written by ${model}. Read it before you send it.`)
   }
   const send = async () => {
-    setBusy(true)
+    if (useSending.getState().key) return
+    useSending.setState({ key: c.key })
     try {
       // Its draft goes with it: the core forgets it once it is sent, on the server too.
       await coreSend('POST', `/email/accounts/${encodeURIComponent(from.id)}/send`, {
         to: c.to, cc: c.cc, bcc: c.bcc, subject: c.subject, text: c.text, in_reply_to: c.in_reply_to, references: c.references, draft: c.draft,
-        files: c.files.map((f) => ({ name: f.name, content_type: f.content_type, base64: f.base64 })),
+        files: files.map((f) => ({ name: f.name, content_type: f.content_type, base64: f.base64 })),
       })
+      endWritten(c.key)
+      onSent(from.id)
       toast(`Sent from ${from.address} to ${c.to}.`, undefined, 'task-done')
-      onDone()
     } catch (e) {
       toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed')
       setSure(false)
     }
-    setBusy(false)
+    useSending.setState({ key: null })
   }
 
   return (
@@ -198,12 +207,12 @@ export function Compose({ accounts, composing, onChange, onDone }: { accounts: A
       <header className="email__compose-head">
         <span className="d-type-headline">{TITLE[c.mode]}{small && c.subject ? `: ${c.subject}` : ''}</span>
         <span className="app-spacer" />
-        <Tip label={small ? 'Open' : 'Make small'}><Button variant="ghost" size="sm" iconOnly aria-label={small ? 'Open' : 'Make small'} onClick={() => setSmall(!small)}><Icon icon={small ? ChevronUp : ChevronDown} /></Button></Tip>
-        <Tip label="Close and keep as a draft"><Button variant="ghost" size="sm" iconOnly aria-label="Close and keep as a draft" onClick={() => void close()}><Icon icon={X} /></Button></Tip>
+        <Tip label={small ? 'Open' : 'Make small'}><Button variant="ghost" size="sm" iconOnly aria-label={small ? 'Open' : 'Make small'} onClick={() => changeWritten(c.key, (w) => ({ small: !w.small, touched: w.touched }))}><Icon icon={small ? ChevronUp : ChevronDown} /></Button></Tip>
+        <Tip label="Close and keep as a draft"><Button variant="ghost" size="sm" iconOnly aria-label="Close and keep as a draft" disabled={busy} onClick={() => closeWritten(c.key)}><Icon icon={X} /></Button></Tip>
       </header>
       {!small && (
         <>
-          <div className="email__compose-fields">
+          <div className="email__compose-fields" inert={busy}>
             <label><span>From</span><Select label="From" value={from.id} onChange={fromAccount} options={accounts.map((a) => ({ value: a.id, label: `${a.label} · ${a.address}` }))} /></label>
             <label><span>To</span><span className="app-row" style={{ gap: 'var(--d-space-4)' }}><input className="d-input" type="text" autoFocus={c.mode === 'new' || c.mode === 'forward'} placeholder="name@example.com, another@example.com" value={c.to} onChange={(e) => set({ to: e.target.value })} />
               {!copies && <Tip label="Send copies to others, seen or unseen"><Button variant="ghost" size="sm" onClick={() => setCopies(true)}>Cc Bcc</Button></Tip>}</span></label>
@@ -211,36 +220,39 @@ export function Compose({ accounts, composing, onChange, onDone }: { accounts: A
             {copies && <label><span>Bcc</span><input className="d-input" type="text" placeholder="Also to, unseen by the others" value={c.bcc} onChange={(e) => set({ bcc: e.target.value })} /></label>}
             <label><span>Subject</span><input className="d-input" type="text" value={c.subject} onChange={(e) => set({ subject: e.target.value })} /></label>
           </div>
-          <textarea className="email__compose-body" aria-label="Message" autoFocus={c.mode === 'reply' || c.mode === 'replyAll'} placeholder="Write your message" value={c.text}
+          <textarea className="email__compose-body" readOnly={busy} aria-label="Message" autoFocus={c.mode === 'reply' || c.mode === 'replyAll'} placeholder="Write your message" value={c.text}
             onChange={(e) => set({ text: e.target.value })} />
-          {helping && <Helper c={c} onClose={() => setHelping(false)} onWritten={(text, model) => { setBefore(c.text); set({ text }); setHelping(false); toast(`Written by ${model}. Read it before you send it.`) }} />}
-          {(c.files.length > 0 || reading) && (
+          {helping && <Helper c={c} onClose={() => setHelping(false)} onWritten={written} />}
+          {lost.length > 0 && (
+            <Signal level="caution">{lost.length === 1 ? `${lost[0]} is` : `${lost.join(', ')} are`} not here any more: files are held only while this page is open. Attach {lost.length === 1 ? 'it' : 'them'} again, or <button type="button" className="app-link" onClick={() => set({ named: files.map((f) => f.name) })}>send without</button>.</Signal>
+          )}
+          {(files.length > 0 || reading) && (
             <div className="app-row email__compose-files">
-              {c.files.map((f, i) => (
+              {files.map((f, i) => (
                 <span key={`${f.name}-${i}`} className="d-chip"><Icon icon={Paperclip} size="sm" />{f.name} <span className="d-text-tertiary">{bytes(f.size)}</span>
-                  <button type="button" className="mk__mini" style={{ opacity: 1 }} aria-label={`Remove ${f.name}`} onClick={() => set({ files: c.files.filter((_, j) => j !== i) })}><Icon icon={X} size="sm" /></button></span>
+                  <button type="button" className="mk__mini" style={{ opacity: 1 }} aria-label={`Remove ${f.name}`} onClick={() => changeFiles(c.key, (was) => was.filter((x) => x !== f))}><Icon icon={X} size="sm" /></button></span>
               ))}
               {reading && <span className="d-type-caption d-text-tertiary">Reading the files…</span>}
               {tooBig && <Signal level="caution">{bytes(total)} of files: a message carries {bytes(MOST_FILES)} at most.</Signal>}
             </div>
           )}
           <footer className="email__compose-foot">
-            <Button variant="primary" size="sm" disabled={!ready || reading} onClick={() => setSure(true)}><Icon icon={SendHorizontal} size="sm" />Send…</Button>
-            <input ref={files} type="file" multiple hidden onChange={(e) => void attach(e.target.files)} />
-            <Tip label="Attach files"><Button variant="ghost" size="sm" iconOnly aria-label="Attach files" onClick={() => files.current?.click()}><Icon icon={Paperclip} /></Button></Tip>
+            <Button variant="primary" size="sm" disabled={!ready || reading || busy} onClick={() => setSure(true)}><Icon icon={SendHorizontal} size="sm" />Send…</Button>
+            <input ref={input} type="file" multiple hidden onChange={(e) => void attach(e.target.files)} />
+            <Tip label="Attach files"><Button variant="ghost" size="sm" iconOnly aria-label="Attach files" onClick={() => input.current?.click()}><Icon icon={Paperclip} /></Button></Tip>
             <Tip label="Help me write: one of your models writes it, or makes it better"><Button variant="ghost" size="sm" iconOnly pressed={helping} aria-label="Help me write" onClick={() => setHelping(!helping)}><Icon icon={Sparkles} /></Button></Tip>
             {before !== null && <Tip label="Back to what you wrote"><Button variant="ghost" size="sm" onClick={() => { set({ text: before }); setBefore(null) }}><Icon icon={Undo2} size="sm" />Undo</Button></Tip>}
             <span className="app-spacer" />
             {c.in_reply_to && <span className="d-type-caption d-text-tertiary">In the same thread</span>}
-            <Tip label="Throw this message away"><Button variant="ghost" size="sm" iconOnly aria-label="Throw this message away" onClick={() => void discard()}><Icon icon={Trash2} /></Button></Tip>
+            <Tip label="Throw this message away"><Button variant="ghost" size="sm" iconOnly aria-label="Throw this message away" disabled={busy} onClick={() => throwAway(c.key)}><Icon icon={Trash2} /></Button></Tip>
           </footer>
         </>
       )}
       {sure && (
-        <Dialog open wide onOpenChange={(o) => !o && setSure(false)} title="Send this message?" text="Sending cannot be undone: once it has gone, it is in their mailbox."
-          actions={<><Button onClick={() => setSure(false)}>Back to it</Button><Button variant="primary" disabled={busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send'}</Button></>}>
+        <Dialog open wide onOpenChange={(o) => !o && !busy && setSure(false)} title="Send this message?" text="Sending cannot be undone: once it has gone, it is in their mailbox."
+          actions={<><Button disabled={busy} onClick={() => setSure(false)}>Back to it</Button><Button variant="primary" disabled={busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send'}</Button></>}>
           <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
-            <p className="d-mono">From: {from.address}<br />To: {c.to}{c.cc.trim() && <><br />Cc: {c.cc}</>}{c.bcc.trim() && <><br />Bcc: {c.bcc} (the others do not see this)</>}<br />Subject: {c.subject || '(no subject)'}{c.files.length > 0 && <><br />Files: {c.files.map((f) => `${f.name} (${bytes(f.size)})`).join(', ')}</>}</p>
+            <p className="d-mono">From: {from.address}<br />To: {c.to}{c.cc.trim() && <><br />Cc: {c.cc}</>}{c.bcc.trim() && <><br />Bcc: {c.bcc} (the others do not see this)</>}<br />Subject: {c.subject || '(no subject)'}{files.length > 0 && <><br />Files: {files.map((f) => `${f.name} (${bytes(f.size)})`).join(', ')}</>}</p>
             <div className="d-prose" style={{ whiteSpace: 'pre-wrap', maxHeight: '18rem', overflow: 'auto' }}>{c.text}</div>
           </div>
         </Dialog>

@@ -1,0 +1,45 @@
+/* The keyboard's rules, in one place: which press sends, and which window a press is for. */
+import { useEffect, useRef, type RefObject } from 'react'
+
+/** Whether this key press sends what is typed: Enter, without Shift, and not the Enter that ends a word being composed
+    (Japanese, Chinese and Korean are typed so, and that Enter belongs to the word). Safari says the word has ended just
+    before that Enter, and gives it the key code 229. */
+export function isSend(e: { key: string; shiftKey: boolean; nativeEvent?: { isComposing?: boolean }; isComposing?: boolean; keyCode?: number }): boolean {
+  return e.key === 'Enter' && !e.shiftKey && !(e.nativeEvent?.isComposing ?? e.isComposing) && e.keyCode !== 229
+}
+
+/** The window of the desktop this is drawn in; `null` in the classic layout, and in a window taken out of Demido. */
+const windowOf = (el: Element | null) => el?.closest('.win') ?? null
+
+/** Whether the window this is drawn in is the one in front, so that it may take the keyboard. */
+export function inFront(el: Element | null): boolean {
+  const win = windowOf(el)
+  return Boolean(el) && (!win || win.hasAttribute('data-front'))
+}
+
+/** Keys for a whole screen (Escape leaves the voice, the arrows turn a story): heard wherever the keyboard is in that
+    screen's own window, and nowhere else. Another window of the desktop has its own Escape, and a window taken out of
+    Demido is another document. `press` is not called for a key something inside has used already. */
+export function useKeysHere(here: RefObject<Element | null>, on: boolean, press: (e: KeyboardEvent) => void) {
+  const now = useRef(press)
+  now.current = press
+  useEffect(() => {
+    const el = here.current
+    if (!on || !el) return
+    const doc = el.ownerDocument
+    const heard = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return
+      const at = e.target as Element | null
+      // With the keyboard nowhere, a press is for the window in front.
+      const nowhere = !at || at === doc.body || at === doc.documentElement
+      const win = windowOf(el)
+      if (nowhere ? inFront(el) : win ? win.contains(at) : doc.contains(at) && !windowOf(at)) now.current(e)
+    }
+    doc.addEventListener('keydown', heard)
+    return () => doc.removeEventListener('keydown', heard)
+  }, [here, on])
+}
+
+/** Whether a key press was made in a field: a letter typed, not a command. (Not by `instanceof`: a window taken out of
+    Demido has elements of its own kind.) */
+export const inField = (e: { target: EventTarget | null }) => Boolean((e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable="true"], .lb__view'))

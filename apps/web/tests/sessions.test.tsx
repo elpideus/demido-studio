@@ -1,0 +1,139 @@
+/* The sessions' screen: each box has its own session's words, each answer lands in its own session, and an error or a
+   lost connection takes nothing off the screen. */
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router'
+import { look } from '@/data/core'
+import { draftNames, draftOf, dropDraft } from '@/data/drafts'
+import { startSessions, useReal, type CoreMessage, type SessionDetail } from '@/data/real-sessions'
+import { useStore } from '@/data/store'
+import { RealSessions } from '@/features/sessions/real'
+import { BREAKS, FakeCore, LATER, Refusal, settle } from './fake-core'
+
+/** The words of each message that is drawn, each time it is. */
+const drawn = vi.hoisted(() => [] as string[])
+vi.mock('@/ui/prose', async (real) => {
+  const { createElement } = await import('react')
+  const its = await real<typeof import('@/ui/prose')>()
+  return { ...its, Prose: (p: Parameters<typeof its.Prose>[0]) => { drawn.push(p.text); return createElement(its.Prose, p) } }
+})
+
+let core: FakeCore
+let go: NavigateFunction
+const message = (id: string, role: 'user' | 'assistant', content: string, more: Partial<CoreMessage> = {}): CoreMessage => ({ id, session_id: '', seq: 1, role, content, thought: null, state: 'done', problem: null, model: null, timings: null, steps: [], created_at: 1, ...more })
+const session = (id: string) => ({ id, title: `Session ${id}`, model: 'small', thinking: 'off', created_at: 1, updated_at: 1, messages: 1 })
+const said: Record<string, CoreMessage[]> = {}
+let answering: Record<string, boolean> = {}
+const detail = (id: string): SessionDetail => ({ session: session(id), messages: said[id] ?? [], instructions: '', answering: answering[id] ?? false, thinking_choices: null, summaries: [], context: { used: 1, limit: 1000, compact_at: 900, auto: true }, tasks: [], queued: [], changes: [] }) as SessionDetail
+
+function Way() { go = useNavigate(); return null }
+const show = (at: string) => render(<MemoryRouter initialEntries={[at]}><Way /><Routes><Route path="/sessions/*" element={<RealSessions />} /></Routes></MemoryRouter>)
+const box = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' })
+const type = (text: string) => fireEvent.change(box(), { target: { value: text } })
+const enter = (more: object = {}) => fireEvent.keyDown(box(), { key: 'Enter', ...more })
+const to = async (path: string) => { await act(async () => { await go(path) }); await settle() }
+
+beforeAll(() => { core = new FakeCore(); return look().then(() => startSessions()) })
+beforeEach(async () => {
+  core = new FakeCore()
+  for (const name of draftNames('')) dropDraft(name)
+  answering = {}
+  for (const id of ['a', 'b']) said[id] = [message(`${id}1`, 'user', `Asked in ${id}`), message(`${id}2`, 'assistant', `Answered in ${id}`)]
+  core.reply('GET', /^\/sessions$/, () => [session('a'), session('b')])
+  core.reply('GET', /^\/sessions\/groups$/, () => [])
+  core.reply('GET', /^\/sessions\/naming$/, () => ({ running: false, done: 0, of: 0 }))
+  core.reply('GET', /^\/sessions\/[ab]$/, (_, path) => detail(path.split('/')[2]))
+  useReal.setState({ list: [session('a'), session('b')], open: {}, unread: {}, writing: {}, working: {} })
+  useStore.setState({ toasts: [] })
+})
+const news = () => core.stream
+
+describe('the box of a session', () => {
+  it('has its own words, whatever session is open in between', async () => {
+    show('/sessions/a'); await settle()
+    type('half a question')
+    await to('/sessions/b')
+    expect(box().value).toBe('')
+    type('for b')
+    await to('/sessions/a')
+    expect(box().value).toBe('half a question')
+  })
+
+  it('sends once when Enter is pressed twice', async () => {
+    core.reply('POST', /messages$/, () => LATER)
+    show('/sessions/a'); await settle()
+    type('once'); enter(); enter()
+    await settle()
+    expect(core.all('POST', /^\/sessions\/a\/messages$/)).toHaveLength(1)
+  })
+
+  it('does not send with the Enter that ends a word being composed', async () => {
+    show('/sessions/a'); await settle()
+    type('こんにちは')
+    enter({ isComposing: true }); enter({ keyCode: 229 })
+    await settle()
+    expect(core.all('POST', /messages$/)).toHaveLength(0)
+    expect(box().value).toBe('こんにちは')
+  })
+
+  it('gets back what was not sent, in the session it was written in', async () => {
+    core.reply('POST', /messages$/, () => LATER)
+    show('/sessions/a'); await settle()
+    type('lost?'); enter(); await settle()
+    await to('/sessions/b')
+    await core.last('POST', /^\/sessions\/a\/messages$/).breaks()
+    expect(box().value).toBe('')
+    expect(useStore.getState().toasts.some((t) => t.text.startsWith('Not sent.'))).toBe(true)
+    await to('/sessions/a')
+    expect(box().value).toBe('lost?')
+    expect(draftOf('session/b', null)).toBeNull()
+  })
+})
+
+describe('what a session shows', () => {
+  it('is its own, when answers come in the wrong order', async () => {
+    core.reply('GET', /^\/sessions\/[ab]$/, () => LATER)
+    show('/sessions/a'); await settle()
+    const first = core.last('GET', /^\/sessions\/a$/)
+    await to('/sessions/b')
+    await core.last('GET', /^\/sessions\/b$/).answer(detail('b'))
+    await first.answer(detail('a'))
+    expect(screen.getByText('Answered in b')).toBeTruthy()
+    expect(screen.queryByText('Answered in a')).toBeNull()
+  })
+
+  it('stays when it could not be read again, and says so', async () => {
+    show('/sessions/a'); await settle()
+    core.reply('GET', /^\/sessions\/a$/, () => BREAKS)
+    act(() => news().tells('message.added', 'a', { message: 'a3' }))
+    await settle(20)
+    expect(screen.getByText('Answered in a')).toBeTruthy()
+    core.reply('GET', /^\/sessions\/a$/, () => detail('a'))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await settle(20)
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('goes when the core says that it was deleted', async () => {
+    show('/sessions/a'); await settle()
+    core.reply('GET', /^\/sessions\/a$/, () => new Refusal(404, 'not_found', 'There is no such session.'))
+    act(() => news().tells('message.added', 'a', { message: 'a3' }))
+    await settle(20)
+    expect(screen.queryByText('Answered in a')).toBeNull()
+  })
+
+  it('draws only the message being written, for each piece of it', async () => {
+    said.a = [...said.a, message('a3', 'user', 'More?'), message('a4', 'assistant', '', { state: 'answering' })]
+    answering = { a: true }
+    show('/sessions/a'); await settle()
+    drawn.length = 0
+    for (const text of ['One', ' two', ' three']) { act(() => news().tells('message.delta', 'a', { message: 'a4', text, thought: '' })); await settle(60) }
+    expect(screen.getByText('One two three')).toBeTruthy()
+    expect(drawn.at(-1)).toBe('One two three')
+    expect(drawn).not.toContain('Answered in a')
+    // Nor is what did not change drawn again when the session is read again.
+    drawn.length = 0
+    act(() => news().tells('session.message', 'a')); await settle(20)
+    expect(drawn).not.toContain('Answered in a')
+  })
+})

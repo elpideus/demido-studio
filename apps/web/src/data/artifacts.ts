@@ -1,8 +1,8 @@
 /* Artifacts, for real: the files models gave in a session, with every version, through the core
    (DECISIONS Q10 to Q14). They are the session's own, not files in its folder. */
 import { create } from 'zustand'
-import { coreGet, coreSend } from './core'
-import { CoreProblem, type FolderEntry } from './session-files'
+import { CoreProblem, coreGet, coreSend } from './core'
+import { type FolderEntry } from './session-files'
 
 export type ArtifactShownAs = 'markdown' | 'html' | 'svg' | 'text'
 export interface Artifact { id: string; session_id: string; name: string; shown_as: ArtifactShownAs; versions: number; size: number; created_at: number; updated_at: number }

@@ -183,6 +183,8 @@
       scale var(--d-spring-default-duration) var(--d-spring-default),
       box-shadow var(--d-duration-fast) var(--d-ease-standard);
   }
+  /* It takes the keyboard when it comes to the front; that it is in front is what shows it. */
+  .win:focus { outline: none; }
   .win[data-new] { animation: win-in var(--d-spring-default-duration) var(--d-spring-default) both; }
   @keyframes win-in { from { opacity: 0; scale: 0.96; } }
   /* What follows the pointer follows it at once; and while it moves, nothing on the desktop is selected. */

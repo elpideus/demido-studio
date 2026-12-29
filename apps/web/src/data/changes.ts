@@ -2,7 +2,7 @@
    and what is done with a change: undone, used again, forgotten, looked at by a model. The window swaps each change in
    while it runs (src/app/swap.tsx); this keeps the list, and tells the person when one is made or breaks. */
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { toast } from './store'
 import { again } from '@/app/swap'
 import type { Audit } from '@/desktop/audit'
@@ -54,6 +54,7 @@ export function watchChanges() {
   if (heard) return
   heard = true
   void readChanges()
+  onMissed(() => { void again(); void readChanges() })
   let toldOf = { n: 0, at: 0 }
   onCoreEvent('window.changed', (e) => {
     const n = Number(e.data.n ?? 0)

@@ -7,7 +7,8 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Bot, ExternalLink, KeyRound, Trash2 } from 'lucide-react'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { coreSend, onCoreEvent } from '@/data/core'
+import { useRead } from '@/data/read'
 import { toast } from '@/data/store'
 import { Button, Dialog, Empty, Glyph, Icon, Page, Section, Segmented, Signal } from '@/ui'
 import { YourAccount } from './linked'
@@ -52,14 +53,9 @@ function AddBot({ svc, onClose }: { svc: Service; onClose: () => void }) {
 
 function BotCard({ bot, svc }: { bot: CoreBot; svc: Service }) {
   const navigate = useNavigate()
-  const [said, setSaid] = useState<Said[]>([])
+  const { data: said = [], again: read } = useRead<Said[]>(`/bots/${encodeURIComponent(bot.id)}/messages`)
   const [removing, setRemoving] = useState(false)
-  const read = () => coreGet<Said[]>(`/bots/${encodeURIComponent(bot.id)}/messages`).then(setSaid, () => {})
-  useEffect(() => {
-    void read()
-    const off = onCoreEvent('bot.message', (e) => { if (e.subject === bot.id) void read() })
-    return off
-  }, [bot.id])
+  useEffect(() => onCoreEvent('bot.message', (e) => { if (e.subject === bot.id) void read() }), [bot.id])
   const remove = async () => {
     setRemoving(false)
     await coreSend('DELETE', `/bots/${encodeURIComponent(bot.id)}`).then(() => toast(`${bot.name} is no longer in Demido. Its session stays.`, undefined, 'task-done'), (e: Error) => toast(`Not removed. ${e.message}`, undefined, 'task-failed'))
@@ -98,15 +94,13 @@ function BotCard({ bot, svc }: { bot: CoreBot; svc: Service }) {
 }
 
 function BotsPage({ svc }: { svc: Service }) {
-  const [bots, setBots] = useState<CoreBot[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const { data, error, again: read } = useRead<CoreBot[]>('/bots')
+  const bots = data?.filter((x) => x.service === svc.id)
   const [adding, setAdding] = useState(false)
-  const read = () => coreGet<CoreBot[]>('/bots').then((b) => { setBots(b.filter((x) => x.service === svc.id)); setError(null) }, (e: Error) => setError(e.message))
   useEffect(() => {
-    void read()
     const offs = ['bot.added', 'bot.removed', 'bot.paired', 'bot.stopped'].map((k) => onCoreEvent(k, () => void read()))
     return () => offs.forEach((off) => off())
-  }, [svc.id])
+  }, [])
   return (
     <Page title={svc.name} lead={svc.bot ? `Talk to Demido from ${svc.name}, through a bot of your own.` : 'Not open to programs: there is no allowed way in.'}
       about={svc.bot ? `A bot is ${svc.name}'s own, allowed way for a program. It is an account of its own: it cannot read your chats.` : 'WhatsApp has no bots for people, and no allowed way for a program to use a personal account.'}

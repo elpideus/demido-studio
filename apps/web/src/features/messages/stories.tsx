@@ -7,8 +7,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Eye, ImagePlus, Pause, Play, Plus, Search, SendHorizontal, Trash2, Type, Users, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
+import { back as backIn, draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
 import { toast } from '@/data/store'
 import { Button, Dialog, Glyph, Icon, Segmented, Select } from '@/ui'
+import { inField, useKeysHere } from '@/ui/keys'
 import { api, type Media } from './carried'
 import { prepare, type Pending } from './files'
 import { Words, type Entity } from './words'
@@ -82,10 +84,14 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
   const [si, setSi] = useState(() => { const i = p?.stories.findIndex((s) => !s.seen) ?? 0; return i < 0 ? 0 : i })
   const [paused, setPaused] = useState(false)
   const [progress, setProgress] = useState(0)
-  const [reply, setReply] = useState('')
   const [views, setViews] = useState<{ count: number; views: View[] } | null | 'open'>(null)
   const video = useRef<HTMLVideoElement>(null)
   const s = p?.stories[si]
+  const now = useRef(s?.id)
+  now.current = s?.id
+  // An answer is typed to one person's one story, and kept under it.
+  const place = `story/${account}/${s?.who}/${s?.id}`
+  const [reply, setReply] = useDraft(place, '')
   const next = () => {
     if (!p) return
     if (si + 1 < p.stories.length) setSi(si + 1)
@@ -108,27 +114,33 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
     const t = window.setInterval(() => setProgress((v) => { if (v >= 1) { window.clearInterval(t); next(); return 1 } return v + 0.02 }), 100)
     return () => window.clearInterval(t)
   }, [s?.id, paused, pi])
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT') return
-      if (e.key === 'Escape') { if (views) { setViews(null); setPaused(false) } else onClose() }
-      else if (e.key === 'ArrowRight') next()
-      else if (e.key === 'ArrowLeft') back()
-      else if (e.key === ' ') { e.preventDefault(); setPaused((v) => !v) }
-    }
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+  const whole = useRef<HTMLDivElement>(null)
+  useKeysHere(whole, Boolean(p && s), (e) => {
+    if (inField(e)) return
+    if (e.key === 'Escape') { e.preventDefault(); if (views) { setViews(null); setPaused(false) } else onClose() }
+    else if (e.key === 'ArrowRight') next()
+    else if (e.key === 'ArrowLeft') back()
+    else if (e.key === ' ') { e.preventDefault(); setPaused((v) => !v) }
   })
   useEffect(() => { const v = video.current; if (v) { if (paused) v.pause(); else void v.play().catch(() => {}) } }, [paused])
   if (!p || !s) return null
   const send = async () => {
-    const text = reply.trim()
+    const text = draftOf(place, '').trim()
     if (!text) return
-    try { await coreSend('POST', `${base(account)}/stories/${encodeURIComponent(s.who)}/${encodeURIComponent(s.id)}/reply`, { text }); setReply(''); toast(`Sent to ${p.name}.`) } catch (e) { toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed') }
+    dropDraft(place)
+    try { await coreSend('POST', `${base(account)}/stories/${encodeURIComponent(s.who)}/${encodeURIComponent(s.id)}/reply`, { text }); toast(`Sent to ${p.name}.`) } catch (e) { setDraft(place, '', (since) => backIn(text, since)); toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed') }
   }
   const showViews = async () => {
     setPaused(true); setViews('open')
-    try { setViews(await coreGet<{ count: number; views: View[] }>(`${base(account)}/stories/${encodeURIComponent(s.id)}/viewers`)) } catch (e) { toast(`Not read. ${(e as Error).message}`, undefined, 'task-failed'); setViews(null); setPaused(false) }
+    // Another story may be on the screen by the time it comes: these are not that one's.
+    const still = () => now.current === s.id
+    try {
+      const seen = await coreGet<{ count: number; views: View[] }>(`${base(account)}/stories/${encodeURIComponent(s.id)}/viewers`)
+      if (still()) setViews(seen)
+    } catch (e) {
+      if (!still()) return
+      toast(`Not read. ${(e as Error).message}`, undefined, 'task-failed'); setViews(null); setPaused(false)
+    }
   }
   const seenCount = s.extra?.views ?? s.extra?.viewers?.length ?? 0
   const remove = async () => {
@@ -136,7 +148,7 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
   }
   const font = FONTS[s.extra?.font ?? 0] ?? FONTS[0]
   return (
-    <div className="sty__view" role="dialog" aria-label={`${p.name}'s ${s.media ? 'story' : 'status'}`}>
+    <div className="sty__view" ref={whole} role="dialog" aria-label={`${p.name}'s ${s.media ? 'story' : 'status'}`}>
       <div className="sty__stage" onPointerDown={() => setPaused(true)} onPointerUp={() => setPaused(false)}>
         <div className="sty__bars">{p.stories.map((x, i) => <span key={x.id}><span style={{ width: `${i < si ? 100 : i === si ? Math.min(100, progress * 100) : 0}%` }} /></span>)}</div>
         <div className="sty__head" onPointerDown={(e) => e.stopPropagation()}>

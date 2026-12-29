@@ -5,7 +5,8 @@
    that it never runs with Demido's address. A text file comes with its version, and is saved only over that version
    (DECISIONS Q6). */
 import { create } from 'zustand'
-import { coreGet, onCoreEvent } from './core'
+import { coreGet, onCoreEvent, onMissed, problemOf } from './core'
+import { draftNames, draftOf, dropDraft, setDraft } from './drafts'
 
 /** `shown_as`: how the window shows a file. */
 export type ShownAs = 'markdown' | 'html' | 'text' | 'image' | 'svg' | 'pdf' | 'video' | 'audio' | 'other'
@@ -32,18 +33,6 @@ export function fileUrl(session: string, path: string): string {
 /** The most of a text file that is shown: a longer one is shown up to here, says so, and is not edited. */
 export const MOST_TEXT = 2_000_000
 
-/** A problem the core named: `code` is its word for it (`changed`: the file was written since it was opened). */
-export class CoreProblem extends Error {
-  constructor(message: string, readonly code: string | null, readonly status: number) {
-    super(message)
-  }
-}
-
-async function problem(res: Response): Promise<CoreProblem> {
-  const said = await res.json().catch(() => null) as { error?: { message?: string; code?: string } } | null
-  return new CoreProblem(said?.error?.message ?? `The core answered ${res.status}.`, said?.error?.code ?? null, res.status)
-}
-
 /** A text file as it was read: its text (up to `MOST_TEXT` bytes), its version (`null`: it cannot be saved
     from here), and when it last changed. */
 export interface Opened { text: string; version: string | null; modified: number | null }
@@ -51,7 +40,7 @@ export interface Opened { text: string; version: string | null; modified: number
 /** Reads a text file. */
 export async function readText(session: string, path: string, size: number): Promise<Opened> {
   const res = await fetch(fileUrl(session, path), { headers: size > MOST_TEXT ? { Range: `bytes=0-${MOST_TEXT - 1}` } : {} })
-  if (!res.ok) throw await problem(res)
+  if (!res.ok) throw await problemOf(res)
   const modified = Date.parse(res.headers.get('last-modified') ?? '')
   return { text: await res.text(), version: res.status === 206 ? null : res.headers.get('etag'), modified: Number.isNaN(modified) ? null : modified }
 }
@@ -63,7 +52,7 @@ export async function saveText(session: string, path: string, text: string, repl
     headers: { accept: 'application/json', 'content-type': 'text/plain; charset=utf-8', 'if-match': replaces },
     body: text,
   })
-  if (!res.ok) throw await problem(res)
+  if (!res.ok) throw await problemOf(res)
   return res.json() as Promise<Saved>
 }
 
@@ -75,13 +64,13 @@ export async function compareText(session: string, path: string, text: string): 
     headers: { accept: 'application/json', 'content-type': 'text/plain; charset=utf-8' },
     body: text,
   })
-  if (!res.ok) throw await problem(res)
+  if (!res.ok) throw await problemOf(res)
   return res.json() as Promise<{ diff: string; stat: string }>
 }
 
 async function sent<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`/api/v1${path}`, { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  if (!res.ok) throw await problem(res)
+  if (!res.ok) throw await problemOf(res)
   return res.json() as Promise<T>
 }
 
@@ -89,9 +78,9 @@ async function sent<T>(path: string, body: unknown): Promise<T> {
     deleted for good. */
 export interface Deleted { id: string; path: string; size: number; at: number; kind?: 'file' | 'folder'; kept?: boolean }
 
-/** The drafts of a file, or of every file inside a folder. */
+/** The drafts of a file, or of every file inside a folder (`''`: all of them). */
 function draftsUnder(session: string, path: string): string[] {
-  const own = draftKey(session, path), inside = draftKey(session, `${path}/`)
+  const own = draftKey(session, path), inside = draftKey(session, path && `${path}/`)
   return Object.keys(useDrafts.getState().drafts).filter((k) => k === own || k.startsWith(inside))
 }
 
@@ -99,7 +88,7 @@ function draftsUnder(session: string, path: string): string[] {
     removed with nothing kept. Edits not saved inside it go. A 409 says it is too big to keep. */
 export async function deleteFile(session: string, path: string, forGood = false): Promise<Deleted> {
   const res = await fetch(`/api/v1${base(session)}/files?path=${encodeURIComponent(path)}${forGood ? '&for_good=true' : ''}`, { method: 'DELETE', headers: { accept: 'application/json' } })
-  if (!res.ok) throw await problem(res)
+  if (!res.ok) throw await problemOf(res)
   const { put } = useDrafts.getState()
   for (const key of draftsUnder(session, path)) put(key, null)
   return res.json() as Promise<Deleted>
@@ -137,29 +126,46 @@ export async function renameFile(session: string, from: string, to: string): Pro
   return moved
 }
 
-/** An edit not saved yet: the text, and the version of the file it was made to. */
-export interface Draft { text: string; version: string }
+/** Which edits were made since the page was opened. */
+const typedHere = new Set<string>()
 
-/** Edits not saved yet, kept while the window is open: moving to another file loses none of them. */
+/** An edit not saved yet: the text, and the version of the file it was made to. */
+export interface Draft { text: string; version: string; /** Of a note, which is saved as it is written: nobody has to ask for it. */ asWritten?: boolean }
+
+/** Edits not saved yet: moving to another file loses none of them, nor does a page that closes without asking (a
+    phone's, a crash). */
+const KEPT = 'file/'
 export const useDrafts = create<{ drafts: Record<string, Draft>; put: (key: string, draft: Draft | null) => void }>((set) => ({
-  drafts: {},
-  put: (key, draft) => set((s) => {
-    const drafts = { ...s.drafts }
-    if (draft) drafts[key] = draft
-    else delete drafts[key]
-    return { drafts }
-  }),
+  drafts: Object.fromEntries(draftNames(KEPT).map((n) => [n.slice(KEPT.length), draftOf<Draft | null>(n, null)!])),
+  put: (key, draft) => {
+    if (draft) { setDraft<Draft | null>(KEPT + key, null, draft); typedHere.add(key) } else { dropDraft(KEPT + key); typedHere.delete(key) }
+    set((s) => {
+      const drafts = { ...s.drafts }
+      if (draft) drafts[key] = draft
+      else delete drafts[key]
+      return { drafts }
+    })
+  },
 }))
+
+/** A session was deleted: the edits of its files go with it. */
+export function dropDraftsOf(session: string) {
+  const { put } = useDrafts.getState()
+  for (const key of draftsUnder(session, '')) put(key, null)
+}
 
 /** Which file a draft belongs to. */
 export const draftKey = (session: string, path: string) => `${session}\u0000${path}`
 
 /** How often each session's folder may have changed since the window opened. What is shown of a folder
     looks again when its count moves. */
-export const useFolderTicks = create<{ ticks: Record<string, number>; bump: (session: string) => void }>((set) => ({
+export const useFolderTicks = create<{ ticks: Record<string, number>; all: number; bump: (session: string) => void }>((set) => ({
   ticks: {},
+  all: 0,
   bump: (session) => set((s) => ({ ticks: { ...s.ticks, [session]: (s.ticks[session] ?? 0) + 1 } })),
 }))
+/** The count for one folder: it moves when that folder may have changed, and when news of any was missed. */
+export const useFolderTick = (where: string) => useFolderTicks((s) => (s.ticks[where] ?? 0) + s.all)
 
 let watching = false
 /** Hears what can change a session's folder: a tool the model used, a turn's end (a program such as Claude
@@ -172,11 +178,12 @@ export function watchFolders() {
     onCoreEvent(kind, (e) => { if (e.subject) useFolderTicks.getState().bump(e.subject) })
   }
   onCoreEvent('place.changed', (e) => { if (e.subject) useFolderTicks.getState().bump(`place:${e.subject}`) })
+  onMissed(() => useFolderTicks.setState((s) => ({ all: s.all + 1 })))
 }
 
-// Closing the window, or going to another address, with an edit not saved: the browser asks first.
+// Closing the window, or going to another address, with an edit made in it and not saved: the browser asks first.
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', (e) => {
-    if (Object.keys(useDrafts.getState().drafts).length) e.preventDefault()
+    if (typedHere.size) e.preventDefault()
   })
 }

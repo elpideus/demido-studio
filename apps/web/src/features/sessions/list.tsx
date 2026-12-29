@@ -7,6 +7,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { CalendarClock, ChevronRight, Copy, Ellipsis, FolderMinus, FolderPlus, MessageSquare, Pencil, Plus, Search, SearchX, Sparkles, Tags, Trash2, X } from 'lucide-react'
 import { Button, ContextMenu, Dialog, Empty, Icon, Menu, Skeleton, Switch, Tip, useLiveList, type MenuEntry } from '@/ui'
+import { copyText } from '@/ui/clipboard'
+import { isSend } from '@/ui/keys'
 import { chosenModels, useProviders } from '@/data/providers'
 import { useCharacters } from '@/data/characters'
 import { firstModel } from '@/data/model-choices'
@@ -29,7 +31,7 @@ function when(at: number): string {
   return 'Earlier'
 }
 
-export const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('Not copied: this browser would not let the page write to the clipboard.', undefined, 'task-failed'))
+export const copy = (text: string) => void copyText(text)
 
 /** A dialog with one line to write: a session's name, a group's. */
 function NameDialog({ title, name: was, hint, action, onSave, onClose }: { title: string; name: string; hint?: string; action: string; onSave: (name: string) => Promise<unknown>; onClose: () => void }) {
@@ -224,7 +226,7 @@ export function List() {
           <input className="d-input" type="search" placeholder="Search" aria-label="Search the sessions" value={typed} onChange={(e) => setTyped(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape' && typed) { e.preventDefault(); e.stopPropagation(); setTyped('') }
-              if (e.key === 'Enter' && results.length) navigate(`/sessions/${results[0][0].id}`)
+              if (isSend(e) && results.length) navigate(`/sessions/${results[0][0].id}`)
             }} />
           {typed && <Button variant="ghost" size="sm" iconOnly aria-label="Clear the search" onClick={() => setTyped('')}><Icon icon={X} size="sm" /></Button>}
         </div>

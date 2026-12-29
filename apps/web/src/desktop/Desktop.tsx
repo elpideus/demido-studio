@@ -8,12 +8,16 @@ import { create } from 'zustand'
 import { AppWindow, Maximize2, Minimize2, Minus, PanelLeft, Pin, PinOff, Undo2, X } from 'lucide-react'
 import { type Feature } from '@/app/registry'
 import { Fallen, Toasts, useAppManners } from '@/app/App'
+import { Known } from '@/app/known'
 import { CallLayer } from '@/features/messages/calls'
 import { coreSend, useCore } from '@/data/core'
 import { ChangeThis, startPointing } from './change-this'
+import { useKeyboardInFront } from './keyboard'
 import { newSession, useReal } from '@/data/real-sessions'
 import { firstModel } from '@/data/model-choices'
-import { Button, ContextMenu, Icon, LayerContext, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
+import { Button, ContextMenu, FrontContext, Icon, LayerContext, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
+import { usedNow } from '@/ui/clipboard'
+import { pageOpened } from '@/ui/pages'
 import { appOf, arrange, close, focus, fresh, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
 import { looked, themeInto, useLayout, useLook } from './themes'
 import { entries, entryOf, featureOf, titleOf } from './entries'
@@ -125,6 +129,7 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
   const box = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const list = useSideList(body, win.path)
+  const keyboard = useKeyboardInFront(box, front && !win.minimized)
   const [moving, setMoving] = useState<'move' | 'resize' | null>(null)
 
   /** Moving by the title bar: the window follows the pointer at once, on its own layer; a snap is shown when the pointer
@@ -248,9 +253,10 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
 
   const style = { translate: `${win.x}px ${win.y}px`, width: win.w, height: win.h, zIndex: (win.pinned ? 100_000 : 0) + win.z } as CSSProperties
   return (
-    <section ref={box} className="win" style={style} aria-label={title} data-front={front ? '' : undefined} data-snap={win.snap ?? undefined} data-pinned={win.pinned ? '' : undefined} data-moving={moving ?? undefined} data-minimized={win.minimized ? '' : undefined} data-new={fresh.has(win.id) ? '' : undefined}
+    <section ref={box} className="win" style={style} aria-label={title} tabIndex={-1} inert={win.minimized} data-front={front ? '' : undefined} data-snap={win.snap ?? undefined} data-pinned={win.pinned ? '' : undefined} data-moving={moving ?? undefined} data-minimized={win.minimized ? '' : undefined} data-new={fresh.has(win.id) ? '' : undefined}
       onAnimationEnd={(e) => { if (e.target === e.currentTarget) fresh.delete(win.id) }}
-      onPointerDownCapture={() => focus(win.id)}>
+      onFocus={keyboard.onFocus}
+      onPointerDownCapture={(e) => { keyboard.onPress(e); focus(win.id) }}>
       <header className="win__bar" onPointerDown={startMove} onDoubleClick={(e) => { if (!(e.target as Element).closest('button')) toggleMax(win.id) }}>
         <ListButton list={list} />
         <span className="win__icon" aria-hidden="true"><WinIcon win={win} feature={f} /></span>
@@ -268,7 +274,7 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
       <div ref={body} className="win__body app-main" data-side-open={list.open ? '' : undefined} onPointerDownCapture={list.closeUnlessList}>
         <Fallen at={win.path}>
           <MemoryRouter initialEntries={[win.path]}>
-            <InWindow win={win} feature={f} />
+            <FrontContext.Provider value={front && !win.minimized}><InWindow win={win} feature={f} /></FrontContext.Provider>
           </MemoryRouter>
         </Fallen>
       </div>
@@ -311,7 +317,7 @@ function InWindow({ win, feature }: { win: Win; feature: Feature }) {
   return (
     <div className="app-route">
       <Routes>
-        <Route path={`${feature.path}/*`} element={<feature.Page />} />
+        <Route path={`${feature.path}/*`} element={<Known><feature.Page /></Known>} />
         <Route path="*" element={null} />
       </Routes>
     </div>
@@ -354,6 +360,7 @@ function OutWindow({ win }: { win: Win }) {
     }
     useHeld.setState((s) => ({ held: s.held.filter((x) => x !== win.id) }))
     const d = pop.document
+    const gone = pageOpened(d)
     // The same styles and theme as this page; the theme followed when it changes here.
     d.head.querySelectorAll('[data-demido]').forEach((n) => n.remove())
     // The theme is written there by itself, and follows it (DECISIONS I7).
@@ -386,6 +393,11 @@ function OutWindow({ win }: { win: Win }) {
       const was = useDesk.getState().wins.find((w) => w.id === win.id)?.out
       if (was && (was.left !== now.left || was.top !== now.top || was.width !== now.width || was.height !== now.height)) setOut(win.id, now)
     }, 600)
+    // What is copied is copied from the window the person is in.
+    const here = () => usedNow(pop)
+    const back = () => usedNow(window)
+    pop.addEventListener('focus', here)
+    window.addEventListener('focus', back)
     const going = () => { leaving = true; pop.close() }
     window.addEventListener('pagehide', going)
     // The desktop's keys there too: Settings opens on the desktop; Ctrl+Alt+W closes this window.
@@ -400,7 +412,10 @@ function OutWindow({ win }: { win: Win }) {
       window.clearInterval(watch)
       window.removeEventListener('pagehide', going)
       pop.removeEventListener('keydown', keys)
+      pop.removeEventListener('focus', here)
+      window.removeEventListener('focus', back)
       follow.disconnect()
+      gone()
       unthemed()
       setHost(null)
       if (!pop.closed) {
@@ -636,7 +651,8 @@ export function Desktop() {
   const hasCore = useHasCore()
   const panel = usePanel() && at === 'panel' && hasCore
   const home = useSetting<boolean>('appearance.home', true) && hasCore && core.state !== 'locked'
-  const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
+  // Among those on the desktop: one that is out of Demido is in front, or not, of the system's own windows.
+  const front = [...wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
   return (
     <TooltipProvider delay={500} closeDelay={0}>
       <div className="desk" data-panel={panel ? '' : undefined}>

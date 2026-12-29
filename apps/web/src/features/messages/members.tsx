@@ -2,11 +2,12 @@
    highest first, then Online, then Offline. The core asks Discord as Discord documents it for a person's account:
    every member for someone who may manage roles, kick or ban there; else the 10,000 who joined most recently,
    1,000 at a time; and up to 100 by a name typed. A member opens a direct message with them. */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AtSign, Copy, MessageCircle, Search, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/store'
 import { Button, Glyph, Icon, Menu } from '@/ui'
+import { copyText } from '@/ui/clipboard'
 import { Picture } from './conversation'
 
 interface Member { id: string; name: string; username?: string | null; bot: boolean; status: string; color: number; roles: string[] }
@@ -37,14 +38,19 @@ export function MemberList({ account, chat, version, onClose, onOpened }: { acco
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const url = `/linked/${enc(account)}/chats/${enc(chat)}/members`
+  const asked = useRef(url)
 
   useEffect(() => {
+    let alive = true
     setProblem(null)
+    // Another server's members are never shown under this one's name.
+    if (asked.current !== url) setList(null)
+    asked.current = url
     const t = window.setTimeout(() => {
       setBusy(true)
-      void coreGet<List>(`${url}${q.trim() ? `?q=${enc(q.trim())}` : ''}`).then((l) => { setList(l); setBusy(false) }, (e: Error) => { setProblem(e.message); setList(null); setBusy(false) })
+      void coreGet<List>(`${url}${q.trim() ? `?q=${enc(q.trim())}` : ''}`).then((l) => { if (!alive) return; setList(l); setBusy(false) }, (e: Error) => { if (!alive) return; setProblem(e.message); setList(null); setBusy(false) })
     }, q ? 300 : 0)
-    return () => window.clearTimeout(t)
+    return () => { alive = false; window.clearTimeout(t) }
   }, [url, q])
 
   const more = async () => {
@@ -52,6 +58,7 @@ export function MemberList({ account, chat, version, onClose, onOpened }: { acco
     setBusy(true)
     try {
       const page = await coreGet<List>(`${url}?after=${enc(list.next)}`)
+      if (asked.current !== url) return
       setList({ ...page, shown: list.shown + page.shown, groups: merge(list.groups, page.groups) })
     } catch (e) { toast(`Not read. ${(e as Error).message}`, undefined, 'task-failed') }
     setBusy(false)
@@ -84,8 +91,8 @@ export function MemberList({ account, chat, version, onClose, onOpened }: { acco
               } items={[
                 { kind: 'label', label: `${m.name}${m.username ? ` · @${m.username}` : ''}${m.roles.length ? ` · ${m.roles.join(', ')}` : ''}` },
                 ...(m.bot ? [] : [{ label: 'Message', lead: <Icon icon={MessageCircle} size="sm" />, onSelect: () => message(m) }]),
-                ...(m.username ? [{ label: 'Copy the username', lead: <Icon icon={AtSign} size="sm" />, onSelect: () => void navigator.clipboard.writeText(m.username!).then(() => toast('Copied.')) }] : []),
-                { label: 'Copy the user id', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(m.id).then(() => toast('Copied.')) },
+                ...(m.username ? [{ label: 'Copy the username', lead: <Icon icon={AtSign} size="sm" />, onSelect: () => void copyText(m.username!) }] : []),
+                { label: 'Copy the user id', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(m.id) },
               ]} />
             ))}
           </section>

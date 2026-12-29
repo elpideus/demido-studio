@@ -3,7 +3,7 @@
    something only when what it watches for becomes true. What a run gave is a notice here, and a message in
    its session (J6). */
 import { useEffect, useState } from 'react'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { toast } from './store'
 
 export type When =
@@ -51,6 +51,14 @@ export function useSchedules(): { list: Schedule[] | null; error: string | null;
       if (kind === 'schedule.started' && e.subject) setRunning((r) => new Set(r).add(e.subject!))
       if (kind === 'schedule.ran' && e.subject) setRunning((r) => { const n = new Set(r); n.delete(e.subject!); return n })
       setTick((t) => t + 1)
+    }))
+    // A run that ended while the news was away would be shown as running for good: each is asked about.
+    offs.push(onMissed(() => {
+      setTick((t) => t + 1)
+      setRunning((r) => {
+        for (const id of r) void scheduleRuns(id).then((s) => { if (!s.running) setRunning((now) => { const n = new Set(now); n.delete(id); return n }) }, () => {})
+        return r
+      })
     }))
     return () => offs.forEach((off) => off())
   }, [])

@@ -18,12 +18,23 @@ export interface Snapshot { phase: Phase; lines: Line[]; problem: string | null;
 
 const PLAY_RATE = 24000
 
+/** Opens the microphone, unless it is no longer wanted by the time it is open: the browser asks the person first, and
+    they may have left meanwhile. Without this, it would stay on with nothing to turn it off. Null: not wanted. */
+export async function openMicrophone(over: () => boolean): Promise<MediaStream | null> {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+  if (!over()) return stream
+  stream.getTracks().forEach((t) => t.stop())
+  return null
+}
+
 /** One spoken conversation: the microphone in, Demido's voice out. */
 export class Conversation {
   private socket: WebSocket | null = null
   private capture: AudioContext | null = null
   private stream: MediaStream | null = null
   private play: AudioContext | null = null
+  /** Counts the starts and the ends: what a start still waits for is for nobody once this has moved on. */
+  private run = 0
   private analyser: AnalyserNode | null = null
   private sources: { node: AudioBufferSourceNode; sentence: number; start: number; seconds: number }[] = []
   private nextTime = 0
@@ -51,18 +62,21 @@ export class Conversation {
   }
 
   async start() {
+    const mine = ++this.run
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+      this.stream = await openMicrophone(() => this.run !== mine)
     } catch (e) {
       this.set({ phase: 'closed', problem: `The microphone could not be opened: ${(e as Error).message}` })
       return
     }
+    if (!this.stream) return
     this.play = new AudioContext({ sampleRate: PLAY_RATE })
     this.analyser = this.play.createAnalyser()
     this.analyser.fftSize = 256
     this.analyser.connect(this.play.destination)
     this.capture = new AudioContext()
     await this.capture.audioWorklet.addModule('/voice-capture.js')
+    if (this.run !== mine) return
     const mic = this.capture.createMediaStreamSource(this.stream)
     const worklet = new AudioWorkletNode(this.capture, 'demido-capture')
     mic.connect(worklet)
@@ -185,6 +199,7 @@ export class Conversation {
   }
 
   close() {
+    this.run++
     this.set({ phase: 'closed' })
     this.socket?.close()
     this.stream?.getTracks().forEach((t) => t.stop())
@@ -284,19 +299,22 @@ export class Dictation {
   private socket: WebSocket | null = null
   private capture: AudioContext | null = null
   private stream: MediaStream | null = null
+  private ended = false
 
   constructor(private onHeard: (heard: Dictated) => void, private onState: (state: 'starting' | 'listening' | 'hearing' | 'waiting' | 'closed', why?: string) => void, private session?: string) {}
 
   async start() {
     this.onState('starting')
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+      this.stream = await openMicrophone(() => this.ended)
     } catch (e) {
       this.onState('closed', `The microphone could not be opened: ${(e as Error).message}`)
       return
     }
+    if (!this.stream) return
     this.capture = new AudioContext()
     await this.capture.audioWorklet.addModule('/voice-capture.js')
+    if (this.ended) return
     const mic = this.capture.createMediaStreamSource(this.stream)
     const worklet = new AudioWorkletNode(this.capture, 'demido-capture')
     mic.connect(worklet)
@@ -321,6 +339,7 @@ export class Dictation {
   done() { if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: 'answer_now' })) }
 
   stop() {
+    this.ended = true
     this.socket?.close()
     this.socket = null
     this.stream?.getTracks().forEach((t) => t.stop())

@@ -3,8 +3,8 @@
  * model chosen for this computer, and one button that gets both. Read from the core's `/setup`, as `demido setup` is.
  */
 import { useEffect, useState } from 'react'
-import { Button, Signal, Tasks } from '@/ui'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { Button, Signal, Tasks, useOwnDocument } from '@/ui'
+import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { useProviders, chosenModels } from '@/data/providers'
 import { open } from '@/desktop/store'
 import type { Task } from '@/data/types'
@@ -27,6 +27,7 @@ const part = (done: number, total: number) => (total > 0 ? `${mb(done)} of ${mb(
 export function useSetupPlan(): { plan: SetupPlan | null; error: string | null; again: () => void } {
   const [plan, setPlan] = useState<SetupPlan | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const page = useOwnDocument()
   const [tick, setTick] = useState(0)
   useEffect(() => {
     let gone = false
@@ -42,12 +43,14 @@ export function useSetupPlan(): { plan: SetupPlan | null; error: string | null; 
   useEffect(() => {
     const ends = ['runtime.installed', 'runtime.install.failed', 'runtime.install.stopped', 'model.downloaded', 'model.download.failed', 'model.download.stopped']
     const offs = ends.map((kind) => onCoreEvent(kind, () => setTick((n) => n + 1)))
+    offs.push(onMissed(() => setTick((n) => n + 1)))
     // A model put in the folder by hand sends no event: looked at again when the window comes back to the front.
-    const look = () => { if (document.visibilityState === 'visible') setTick((n) => n + 1) }
-    window.addEventListener('focus', look)
-    document.addEventListener('visibilitychange', look)
-    return () => { offs.forEach((off) => off()); window.removeEventListener('focus', look); document.removeEventListener('visibilitychange', look) }
-  }, [])
+    const look = () => { if (page.visibilityState === 'visible') setTick((n) => n + 1) }
+    const w = page.defaultView
+    w?.addEventListener('focus', look)
+    page.addEventListener('visibilitychange', look)
+    return () => { offs.forEach((off) => off()); w?.removeEventListener('focus', look); page.removeEventListener('visibilitychange', look) }
+  }, [page])
   return { plan, error, again: () => setTick((n) => n + 1) }
 }
 

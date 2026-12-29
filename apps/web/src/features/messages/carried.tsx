@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Download, FileText, ImageIcon, MapPin, Pause, Play, UserRound, X } from 'lucide-react'
 import { toast } from '@/data/store'
 import { Button, Icon } from '@/ui'
+import { copyText } from '@/ui/clipboard'
+import { useKeysHere } from '@/ui/keys'
 
 export interface Media {
   kind: string; mime?: string | null; size?: number | null; seconds?: number | null; width?: number | null; height?: number | null; name?: string | null; pages?: number | null
@@ -260,13 +262,10 @@ export function LinkCard({ link, picture }: { link: Link; picture?: string }) {
 
 /** A photo or a video, the whole window. */
 export function Lightbox({ src, kind, onClose }: { src: string; kind: 'image' | 'video'; onClose: () => void }) {
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
-  }, [onClose])
+  const whole = useRef<HTMLDivElement>(null)
+  useKeysHere(whole, true, (e) => { if (e.key === 'Escape') { e.preventDefault(); onClose() } })
   return (
-    <div className="wa__lightbox" role="dialog" aria-label={kind === 'image' ? 'Photo' : 'Video'} onClick={onClose}>
+    <div className="wa__lightbox" ref={whole} role="dialog" aria-label={kind === 'image' ? 'Photo' : 'Video'} onClick={onClose}>
       <div className="wa__lightbox-bar" onClick={(e) => e.stopPropagation()}>
         <a className="d-button d-button--ghost" href={`${src}${src.includes('?') ? '&' : '?'}download=true`} download><Icon icon={Download} />Save</a>
         <Button variant="ghost" iconOnly aria-label="Close" onClick={onClose}><Icon icon={X} /></Button>
@@ -327,7 +326,7 @@ export function Carried({ line, account, service, onOpen, onVote }: { line: Carr
         <div className="wa__doc">
           <span className="wa__doc-icon"><Icon icon={UserRound} /></span>
           <span className="wa__doc-text"><strong>{m.name || 'Contact'}</strong><span className="d-type-caption d-text-tertiary">{number}</span></span>
-          {number && <Button size="sm" variant="ghost" iconOnly aria-label="Copy the number" onClick={() => void navigator.clipboard.writeText(number).then(() => toast('Copied.'))}><Icon icon={Copy} size="sm" /></Button>}
+          {number && <Button size="sm" variant="ghost" iconOnly aria-label="Copy the number" onClick={() => void copyText(number)}><Icon icon={Copy} size="sm" /></Button>}
         </div>
       )
     }

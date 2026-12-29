@@ -13,12 +13,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { Bell, ChartCandlestick, ChevronDown, CirclePlus, Code, Copy, Eye, EyeOff, FlaskConical, History as HistoryIcon, LineChart, MessagesSquare, PanelRight, PanelRightClose, Play, Plus, RefreshCw, Save, Search, Sparkles, Star, Trash2, X } from 'lucide-react'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { CoreProblem, coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { change as changeKept, inOrder, known, readNow, refresh, useRead } from '@/data/read'
 import { setSetting, toast, useSetting } from '@/data/store'
-import { Brief, Button, ContextMenu, Dialog, Empty, Facts, Glyph, Icon, Menu, Segmented, Signal, Skeleton, Tip, cx, type MenuEntry } from '@/ui'
+import { Brief, Button, ContextMenu, Dialog, Empty, Facts, Glyph, Icon, Menu, Segmented, Signal, Skeleton, Tip, cx, useOwnDocument, type MenuEntry } from '@/ui'
+import { copyText } from '@/ui/clipboard'
+import { isSend } from '@/ui/keys'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { Chart, TOOLS, TYPES, fmt, useCandleColours } from './chart'
-import type { ChartType, Compared, Drawing, Mark, Shown, Tool } from './chart'
+import type { ChartType, Compared, Mark, Shown, Tool } from './chart'
+import { byTime, mended, onCandles, type Drawn, type Old } from './drawings'
 import { Tester, type Backtest } from './tester'
 import { AlertDialog, AlertsList, COMPARE_COLOURS, ComparePicker, HistoryDialog, LABEL, LONG, LayoutMenu, type Alert, type History, type Layout, type Symbol } from './extras'
 import type { Drawer, Timeframe } from './data'
@@ -74,6 +78,8 @@ interface Written { session: string; source: string; tries: number; ran: Ran | n
 interface Quote { last: number; change: number }
 /** A script on the chart: a built-in, a kept one, or the one in the editor. */
 interface OnChart { key: string; name: string; ran: Ran; times: number[] }
+/** The candles something was worked out on: it is never shown on others. */
+const candlesAt = (symbol: string, interval: number, whole: boolean) => `${symbol}@${interval}${whole ? '@kept' : ''}`
 
 const QUICK = [5, 15, 60, 240, 1440, 10080]
 const WATCH_FIRST = ['BTC/EUR', 'ETH/EUR', 'SOL/EUR', 'XRP/EUR', 'EUR/USD', 'GBP/USD']
@@ -108,24 +114,26 @@ function Find({ symbols, watch, stocks, onOpen, onStar, onStocks }: { symbols: S
   const [found, setFound] = useState<Symbol[]>([])
   const [finding, setFinding] = useState(false)
   const box = useRef<HTMLDivElement>(null)
+  const doc = useOwnDocument()
   const needle = q.trim().toLowerCase()
   // Stocks and ETFs from Tiingo's search (M22), asked a moment after typing stops: its free plan counts each search.
   useEffect(() => {
     if (!stocks?.key || needle.length < 2) { setFound([]); return }
+    let alive = true
     setFinding(true)
     const timer = window.setTimeout(() => {
-      void coreGet<Symbol[]>(`/markets/search?q=${encodeURIComponent(needle)}`).then((all) => setFound(all.filter((s) => s.kind === 'stock')), () => setFound([])).finally(() => setFinding(false))
+      void coreGet<Symbol[]>(`/markets/search?q=${encodeURIComponent(needle)}`).then((all) => { if (alive) setFound(all.filter((s) => s.kind === 'stock')) }, () => { if (alive) setFound([]) }).finally(() => { if (alive) setFinding(false) })
     }, 450)
-    return () => { window.clearTimeout(timer); setFinding(false) }
+    return () => { alive = false; window.clearTimeout(timer); setFinding(false) }
   }, [needle, stocks?.key])
   const own = symbols.filter((s) => !needle || `${s.id} ${s.name} ${s.kind}`.toLowerCase().includes(needle))
   const hits = [...own, ...found.filter((f) => !own.some((o) => o.id === f.id))].slice(0, 12)
   useEffect(() => {
     const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
-    document.addEventListener('pointerdown', away)
-    return () => document.removeEventListener('pointerdown', away)
-  }, [])
-  const go = (s: Symbol) => { onOpen(s); setQ(''); setOpen(false); (document.activeElement as HTMLElement | null)?.blur() }
+    doc.addEventListener('pointerdown', away)
+    return () => doc.removeEventListener('pointerdown', away)
+  }, [doc])
+  const go = (s: Symbol) => { onOpen(s); setQ(''); setOpen(false); (doc.activeElement as HTMLElement | null)?.blur() }
   return (
     <div className="mkr__find" ref={box}>
       <label className="d-input-wrap">
@@ -135,8 +143,8 @@ function Find({ symbols, watch, stocks, onOpen, onStar, onStocks }: { symbols: S
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') { e.preventDefault(); setAt((a) => Math.min(hits.length - 1, a + 1)) }
             else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((a) => Math.max(0, a - 1)) }
-            else if (e.key === 'Enter' && hits[at]) go(hits[at])
-            else if (e.key === 'Escape') { setOpen(false); e.currentTarget.blur() }
+            else if (isSend(e) && hits[at]) go(hits[at])
+            else if (e.key === 'Escape' && !e.nativeEvent.isComposing) { setOpen(false); e.currentTarget.blur() }
           }} />
       </label>
       {open && (
@@ -178,36 +186,49 @@ const SOURCE_KEY = 'demido.markets.source'
 
 /** The Pine editor, under the chart: the script, run it, keep it, or have a model write it. It stays while the
     tester is in front, so that what is on the chart runs again on each new candle, symbol or timeframe. */
-function PinePanel({ symbol, interval, whole, stamp, source, onSource, runAsk, hidden, tabs, onRan, onTester, onClose }: {
+function PinePanel({ symbol, interval, whole, stamp, source, onSource, onReplace, runAsk, offAsk, hidden, tabs, onRan, onTester, onClose }: {
   symbol: string; interval: number; whole: boolean
   /** Changes with each new candle: what is on the chart runs again. */
   stamp: string
   source: string; onSource: (s: string) => void
+  /** Another script in place of the one there, which can be had back. */
+  onReplace: (s: string, said: string) => void
   /** Changes when the window asks for the editor's script to run (an example put in it). */
   runAsk: number
+  /** Changes when the script was taken off the chart from the chart itself. */
+  offAsk: number
   hidden: boolean; tabs: React.ReactNode
-  onRan: (r: OnChart | null) => void; onTester: () => void; onClose: () => void
+  onRan: (r: { at: string; on: OnChart } | null) => void; onTester: () => void; onClose: () => void
 }) {
   const navigate = useNavigate()
   const [error, setError] = useState<PineError | string | null>(null)
-  const [ran, setRan] = useState<Ran | null>(null)
-  const [scripts, setScripts] = useState<Script[]>([])
+  const here = candlesAt(symbol, interval, whole)
+  const [got, setGot] = useState<{ at: string; ran: Ran | null } | null>(null)
+  const ran = got?.at === here ? got.ran : null
+  const { data: scripts = [] } = useRead<Script[]>('/markets/scripts')
   const [kept, setKept] = useState<Script | null>(null)
   const [request, setRequest] = useState('')
   const [writing, setWriting] = useState(false)
   const [written, setWritten] = useState<Written | null>(null)
   // The script that is on the chart, run again as the candles change; not the one being edited since.
   const onChart = useRef<string | null>(null)
-  useEffect(() => { void coreGet<Script[]>('/markets/scripts').then(setScripts, () => {}) }, [])
+  /** Counts the runs: only the last one asked for is put on the chart. */
+  const runs = useRef(0)
   const run = async (src = source) => {
+    const mine = ++runs.current
     try {
       const r = await coreSend<PineRan>('POST', '/markets/pine/run', { source: src, symbol, interval, history: whole })
-      setRan(r.ran)
+      if (runs.current !== mine) return
+      setGot({ at: here, ran: r.ran })
       setError(r.error)
       onChart.current = r.ran ? src : null
-      onRan(r.ran ? { key: 'editor', name: r.ran.title, ran: r.ran, times: r.times } : null)
-    } catch (e) { setError((e as Error).message) }
+      onRan(r.ran ? { at: here, on: { key: 'editor', name: r.ran.title, ran: r.ran, times: r.times } } : null)
+    } catch (e) { if (runs.current === mine) setError((e as Error).message) }
   }
+  const runNow = useRef(run)
+  runNow.current = run
+  const sourceNow = useRef(source)
+  sourceNow.current = source
   useEffect(() => {
     if (onChart.current) void run(onChart.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -216,24 +237,34 @@ function PinePanel({ symbol, interval, whole, stamp, source, onSource, runAsk, h
     if (runAsk) void run()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runAsk])
+  const off = () => { runs.current++; setGot(null); setError(null); onChart.current = null; onRan(null) }
+  useEffect(() => {
+    if (offAsk) off()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offAsk])
   const keep = async () => {
     const name = source.match(/(?:indicator|strategy)\(\s*(?:title\s*=\s*)?["']([^"']+)/)?.[1] ?? 'Script'
     try {
       const k = await coreSend<Script>('PUT', '/markets/scripts', { id: kept?.id, name, source })
       setKept(k)
-      setScripts(await coreGet<Script[]>('/markets/scripts'))
+      await readNow('/markets/scripts')
       toast(`Kept on this computer: ${k.name}.`, undefined, 'task-done')
     } catch (e) { toast(`Not kept. ${(e as Error).message}`, undefined, 'task-failed') }
   }
   const write = async () => {
-    if (!request.trim()) return
+    if (!request.trim() || writing) return
     setWriting(true); setWritten(null)
     try {
       const w = await coreSend<Written>('POST', '/markets/pine/write', { request, symbol, interval, source, session: written?.session })
       setWritten(w)
-      onSource(w.source)
-      setError(w.error)
-      if (w.ran) { setRan(w.ran); void run(w.source) }
+      const put = () => {
+        onSource(w.source)
+        setError(w.error)
+        if (w.ran) void runNow.current(w.source)
+      }
+      // Typed in meanwhile: the person's script stays, and the model's is had by asking.
+      if (sourceNow.current !== source) toast('You changed the script while Demido was writing, so yours was left as it is.', { label: 'Use what it wrote', run: put })
+      else put()
     } catch (e) { toast(`Not written. ${(e as Error).message}`, undefined, 'task-failed') }
     setWriting(false)
   }
@@ -243,17 +274,17 @@ function PinePanel({ symbol, interval, whole, stamp, source, onSource, runAsk, h
       <div className="mk__pine-bar">
         {tabs}
         {scripts.length > 0 && (
-          <select className="d-input" aria-label="Kept scripts" value={kept?.id ?? ''} onChange={(e) => { const s = scripts.find((x) => x.id === e.target.value); if (s) { setKept(s); onSource(s.source); void run(s.source) } }}>
+          <select className="d-input" aria-label="Kept scripts" value={kept?.id ?? ''} onChange={(e) => { const s = scripts.find((x) => x.id === e.target.value); if (s) { setKept(s); onReplace(s.source, `Opened ${s.name}.`); void run(s.source) } }}>
             <option value="">Kept scripts…</option>
             {scripts.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         )}
         <Button size="sm" variant="primary" onClick={() => void run()}><Icon icon={Play} size="sm" />Run on the chart</Button>
         <Button size="sm" variant="ghost" onClick={() => void keep()}><Icon icon={Save} size="sm" />Keep</Button>
-        {kept && <Button size="sm" variant="ghost" onClick={() => void coreSend('DELETE', `/markets/scripts/${kept.id}`).then(async () => { setKept(null); setScripts(await coreGet<Script[]>('/markets/scripts')) })}><Icon icon={Trash2} size="sm" />Delete</Button>}
-        {ran && <Button size="sm" variant="ghost" onClick={() => { setRan(null); setError(null); onChart.current = null; onRan(null) }}>Off the chart</Button>}
+        {kept && <Button size="sm" variant="ghost" onClick={() => void coreSend('DELETE', `/markets/scripts/${kept.id}`).then(() => { setKept(null); return readNow('/markets/scripts') }, (e: Error) => toast(`Not deleted. ${e.message}`, undefined, 'task-failed'))}><Icon icon={Trash2} size="sm" />Delete</Button>}
+        {ran && <Button size="sm" variant="ghost" onClick={off}>Off the chart</Button>}
         <span className="app-spacer" />
-        <Tip label="Puts the script on the clipboard. Pasting it into TradingView is yours to do."><Button size="sm" variant="ghost" iconOnly aria-label="Copy for TradingView" onClick={() => void navigator.clipboard.writeText(source).then(() => toast('The script is on the clipboard.'))}><Icon icon={Copy} size="sm" /></Button></Tip>
+        <Tip label="Puts the script on the clipboard. Pasting it into TradingView is yours to do."><Button size="sm" variant="ghost" iconOnly aria-label="Copy for TradingView" onClick={() => void copyText(source, 'The script is on the clipboard.')}><Icon icon={Copy} size="sm" /></Button></Tip>
         <Tip label="Close the editor"><Button size="sm" variant="ghost" iconOnly aria-label="Close the editor" onClick={onClose}><Icon icon={X} size="sm" /></Button></Tip>
       </div>
       <textarea className="files__edit mk__code" spellCheck={false} aria-label="The script" value={source} onChange={(e) => onSource(e.target.value)}
@@ -270,7 +301,7 @@ function PinePanel({ symbol, interval, whole, stamp, source, onSource, runAsk, h
         <label className="d-field">
           <span className="d-field__label">Ask Demido to write or change it</span>
           <textarea className="d-input" rows={3} placeholder="A strategy that buys when the RSI crosses above 30 and sells above 70…" value={request} onChange={(e) => setRequest(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void write() } }} />
+            onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void write() } }} />
         </label>
         <Button size="sm" disabled={writing || !request.trim()} onClick={() => void write()}><Icon icon={writing ? RefreshCw : Sparkles} size="sm" />{writing ? 'Writing…' : 'Write with Demido'}</Button>
         {written && <Button size="sm" variant="ghost" onClick={() => navigate(`/sessions/${encodeURIComponent(written.session)}`)}>{written.tries} {written.tries === 1 ? 'try' : 'tries'}, in its session</Button>}
@@ -282,55 +313,76 @@ function PinePanel({ symbol, interval, whole, stamp, source, onSource, runAsk, h
 }
 
 /** What a saved layout holds (M30). */
-interface Kept { symbol: string; interval: number; type: ChartType; on: string[]; compare: string[]; whole: boolean; drawings: Record<string, Drawing[]> }
+interface Kept { symbol: string; interval: number; type: ChartType; on: string[]; compare: string[]; whole: boolean; drawings: Record<string, Drawn[]> }
 const LAYOUT_KEY = 'demido.markets.layout'
-const DRAWINGS_KEY = 'demido.markets.drawings'
+const INTERVAL_KEY = 'demido.markets.interval'
+const DRAWINGS_KEY = 'demido.markets.drawn'
+/** Where they were kept by position, before they were kept by time. */
+const OLD_DRAWINGS_KEY = 'demido.markets.drawings'
 const COMPARE_KEY = 'demido.markets.compare'
 const stored = <T,>(key: string, none: T): T => { try { const v = localStorage.getItem(key); return v == null ? none : (JSON.parse(v) as T) } catch { return none } }
 const store = (key: string, value: unknown) => { try { if (value == null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(value)) } catch { /* no storage: kept for now only */ } }
 
+const candlesPath = (symbol: string, interval: number, more = '') => `/markets/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}${more}`
+const timesOf = (symbol: string, interval: number, whole: boolean) => coreGet<Candles>(candlesPath(symbol, interval, whole ? '&history=true' : '')).then((d) => d.candles.map((c) => c.t))
+const lostDrawings = (n: number) => { if (n) toast(`${n === 1 ? 'A drawing' : `${n} drawings`} made before this version could not be kept: ${n === 1 ? 'it did' : 'they did'} not say which candles ${n === 1 ? 'it was' : 'they were'} on. New ones stay where you draw them.`) }
+
+const NO_SYMBOLS: Symbol[] = []
+const NO_HISTORIES: History[] = []
+const NO_ALERTS: Alert[] = []
+const NO_LAYOUTS: Layout[] = []
+const NO_BUILT_IN: BuiltIn[] = []
+const NO_RESULTS: Record<string, OnChart> = {}
+const NO_CANDLES: Candle[] = []
+const NO_DRAWINGS: Drawn[] = []
+
 export function RealMarkets() {
-  const [own, setSymbols] = useState<Symbol[]>([])
-  const [stocks, setStocks] = useState<Stocks | null>(null)
+  const { data: own = NO_SYMBOLS } = useRead<Symbol[]>('/markets/symbols')
+  const { data: stocks = null } = useRead<Stocks>('/markets/stocks')
   const [askingKey, setAskingKey] = useState(false)
   const [opened, setOpened] = useState<Symbol[]>(keptStocks)
   const symbols = useMemo(() => [...own, ...opened.filter((s) => !own.some((o) => o.id === s.id))], [own, opened])
   const remember = (s: Symbol) => { if (s.kind === 'stock') { keepStock(s); setOpened(keptStocks()) } }
   const [symbol, setSymbolKept] = useState(() => { try { return localStorage.getItem('demido.markets.symbol') ?? 'BTC/EUR' } catch { return 'BTC/EUR' } })
-  const [interval, setInterval] = useState(1440)
+  const [interval, setIntervalKept] = useState(() => stored(INTERVAL_KEY, 1440))
+  const setInterval = (minutes: number) => { setIntervalKept(minutes); store(INTERVAL_KEY, minutes) }
   // The one ask panel (I26): in the side column while it is open.
   const [askOpen, setAskOpen] = useState(false)
   const type = useSetting<ChartType>('markets.type', 'candles')
   const watch = useSetting<string[]>('markets.watch', WATCH_FIRST)
   const [quotes, setQuotes] = useState<Record<string, Quote>>({})
-  const [data, setData] = useState<Candles | null>(null)
-  const [problem, setProblem] = useState<string | null>(null)
-  const [builtIn, setBuiltIn] = useState<BuiltIn[]>([])
+  const { data: builtIn = NO_BUILT_IN } = useRead<BuiltIn[]>('/markets/built-in')
   const on = useSetting<string[]>('markets.on', ['ema20'])
-  const [results, setResults] = useState<Record<string, OnChart>>({})
-  const [editor, setEditor] = useState<OnChart | null>(null)
+  const [worked, setWorked] = useState<{ at: string; all: Record<string, OnChart> } | null>(null)
+  const [edited, setEditor] = useState<{ at: string; on: OnChart } | null>(null)
   const [hidden, setHidden] = useState<string[]>([])
   const [tool, setTool] = useState<Tool>('cursor')
-  const [drawings, setDrawingsNow] = useState<Record<string, Drawing[]>>(() => stored(DRAWINGS_KEY, {}))
-  const setDrawings = (d: Record<string, Drawing[]>) => { setDrawingsNow(d); store(DRAWINGS_KEY, d) }
+  const [drawings, setDrawingsNow] = useState<Record<string, Drawn[]>>(() => stored(DRAWINGS_KEY, {}))
+  const setDrawings = (d: Record<string, Drawn[]>) => { setDrawingsNow(d); store(DRAWINGS_KEY, d) }
   const [hideDrawings, setHideDrawings] = useState(false)
   const [dock, setDock] = useState<'pine' | 'tester' | null>(null)
   const [source, setSourceNow] = useState(() => stored(SOURCE_KEY, FIRST_SCRIPT))
   const setSource = (s: string) => { setSourceNow(s); store(SOURCE_KEY, s) }
+  const replaceSource = (s: string, said: string) => {
+    if (s !== source && source.trim() && source !== FIRST_SCRIPT) toast(said, { label: 'Back to what was there', run: () => setSource(source) })
+    setSource(s)
+  }
   const [runAsk, setRunAsk] = useState(0)
+  const [offAsk, setOffAsk] = useState(0)
   const [side, setSide] = useState(true)
   const [view, setView] = useState<'watch' | 'alerts'>('watch')
   // The history kept on this computer (M24): shown on the chart, and what scripts run over, when asked.
-  const [histories, setHistories] = useState<History[]>([])
+  const { data: histories = NO_HISTORIES } = useRead<History[]>('/markets/history')
   const [whole, setWhole] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
-  const [alerts, setAlerts] = useState<Alert[]>([])
+  const { data: alerts = NO_ALERTS } = useRead<Alert[]>('/markets/alerts')
   const [alertAt, setAlertAt] = useState<number | null>(null)
-  const [layouts, setLayouts] = useState<Layout[]>([])
+  const { data: saved } = useRead<Layout[]>('/markets/layouts')
+  const layouts = saved ?? NO_LAYOUTS
   const [layoutId, setLayoutId] = useState<string | null>(() => stored<string | null>(LAYOUT_KEY, null))
   const [saving, setSaving] = useState(false)
   const [compare, setCompareNow] = useState<string[]>(() => stored(COMPARE_KEY, []))
-  const setCompare = (c: string[]) => { setCompareNow(c); store(COMPARE_KEY, c) }
+  const setCompare = (next: string[] | ((was: string[]) => string[])) => setCompareNow((was) => { const c = typeof next === 'function' ? next(was) : next; store(COMPARE_KEY, c); return c })
   const [comparing, setComparing] = useState(false)
   const [compared, setCompared] = useState<Record<string, Candle[]>>({})
   const [focus, setFocus] = useState<{ i: number; at: number } | null>(null)
@@ -339,6 +391,16 @@ export function RealMarkets() {
   const sym = symbols.find((s) => s.id === symbol)
   const kept = histories.find((h) => h.symbol === symbol && h.interval === interval)
   const overHistory = whole && !!kept
+  // Everything worked out from candles is kept with what those candles are, and shown only over the same ones: an
+  // answer about the symbol that was open before is never put under this one's name.
+  const here = candlesAt(symbol, interval, overHistory)
+  const hereNow = useRef(here)
+  hereNow.current = here
+  const { data = null, error: problem, again: read } = useRead<Candles>(`candles/${here}`, () => coreGet<Candles>(candlesPath(symbol, interval, overHistory ? '&history=true' : '')))
+  /** Has the core ask the feed itself, and then reads what it gave. */
+  const readFresh = () => (overHistory ? read() : coreGet(candlesPath(symbol, interval, '&fresh=true')).then(read, (e: Error) => toast(`The feed was not read. ${e.message}`, undefined, 'task-failed')))
+  const results = worked?.at === here ? worked.all : NO_RESULTS
+  const editor = edited?.at === here ? edited.on : null
 
   const setSymbol = (id: string) => {
     setSymbolKept(id)
@@ -347,38 +409,31 @@ export function RealMarkets() {
     if (s && !s.intervals.includes(interval)) setInterval(s.intervals.includes(1440) ? 1440 : s.intervals[0])
   }
   const star = (id: string) => setSetting('markets.watch', watch.includes(id) ? watch.filter((x) => x !== id) : [...watch, id])
-  const readStocks = () => coreGet<Stocks>('/markets/stocks').then(setStocks, () => {})
-  const readHistories = () => coreGet<History[]>('/markets/history').then(setHistories, () => {})
-  const readAlerts = () => coreGet<Alert[]>('/markets/alerts').then(setAlerts, () => {})
-  const readLayouts = () => coreGet<Layout[]>('/markets/layouts').then(setLayouts, () => {})
+  const readStocks = () => refresh('/markets/stocks')
+  const readHistories = () => refresh('/markets/history')
+  const readAlerts = () => refresh('/markets/alerts')
+  const readLayouts = () => readNow('/markets/layouts')
 
   useEffect(() => {
-    void coreGet<Symbol[]>('/markets/symbols').then(setSymbols, () => {})
-    void readStocks()
-    void coreGet<BuiltIn[]>('/markets/built-in').then(setBuiltIn, () => {})
-    void readHistories()
-    void readAlerts()
-    void readLayouts()
-    const off = [onCoreEvent('markets.alerts', () => void readAlerts()), onCoreEvent('markets.alert', () => void readAlerts()), onCoreEvent('markets.history', () => void readHistories())]
+    const off = [onCoreEvent('markets.alerts', readAlerts), onCoreEvent('markets.alert', readAlerts), onCoreEvent('markets.history', readHistories)]
     return () => off.forEach((f) => f())
   }, [])
+  /** Opened for one symbol: that is what it shows, not the layout's. */
+  const cameFor = useRef(false)
   // A notice of an alert opens its chart: #/markets?symbol=…
   useEffect(() => {
     const asked = params.get('symbol')
     if (!asked) return
+    cameFor.current = true
     setSymbol(asked)
     setParams((p) => { p.delete('symbol'); return p }, { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params])
-  const read = (fresh = false) => coreGet<Candles>(`/markets/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}${overHistory ? '&history=true' : fresh ? '&fresh=true' : ''}`).then((d) => { setData(d); setProblem(null) }, (e: Error) => setProblem(e.message))
   useEffect(() => {
-    setData(null)
-    void read()
     // Asked again while the screen is open: the core keeps an answer a quarter of its interval, 15 s at least.
-    const every = window.setInterval(() => void read(), 30_000)
+    const every = window.setInterval(() => void readNow(`candles/${here}`), 30_000)
     return () => window.clearInterval(every)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, interval, overHistory])
+  }, [here])
   // The watchlist's prices: each symbol's last two days, from the same feeds, kept by the core.
   useEffect(() => {
     let alive = true
@@ -395,7 +450,12 @@ export function RealMarkets() {
     let alive = true
     const ask = () => compare.forEach((id) => {
       const has = histories.some((h) => h.symbol === id && h.interval === interval)
-      void coreGet<Candles>(`/markets/candles?symbol=${encodeURIComponent(id)}&interval=${interval}${overHistory && has ? '&history=true' : ''}`).then((d) => { if (alive) setCompared((c) => ({ ...c, [id]: d.candles })) }, (e: Error) => { if (alive) { toast(`${id} cannot be compared at this timeframe. ${e.message}`, undefined, 'task-failed'); setCompare(compare.filter((x) => x !== id)) } })
+      void coreGet<Candles>(candlesPath(id, interval, overHistory && has ? '&history=true' : '')).then((d) => { if (alive) setCompared((c) => ({ ...c, [candlesAt(id, interval, overHistory)]: d.candles })) }, (e: Error) => {
+        // Not asked at all (the network, the core starting again): it stays chosen, and is asked again.
+        if (!alive || !(e instanceof CoreProblem) || !e.status || e.status >= 500) return
+        toast(`${id} cannot be compared at this timeframe. ${e.message}`, undefined, 'task-failed')
+        setCompare((was) => was.filter((x) => x !== id))
+      })
     })
     ask()
     const every = window.setInterval(ask, 60_000)
@@ -407,12 +467,15 @@ export function RealMarkets() {
     if (!data) return
     for (const id of on) {
       const b = builtIn.find((x) => x.id === id)
-      if (b) void coreSend<PineRan>('POST', '/markets/pine/run', { source: b.source, symbol, interval, history: overHistory }).then((r) => { if (r.ran) setResults((all) => ({ ...all, [id]: { key: id, name: b.name, ran: r.ran!, times: r.times } })) }, () => {})
+      if (b) void inOrder(`pine/${here}/${id}`, () => coreSend<PineRan>('POST', '/markets/pine/run', { source: b.source, symbol, interval, history: overHistory }), (r) => {
+        if (r.ran && hereNow.current === here) setWorked((w) => ({ at: here, all: { ...(w?.at === here ? w.all : {}), [id]: { key: id, name: b.name, ran: r.ran!, times: r.times } } }))
+      }, () => {})
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, on.join(','), builtIn.length])
 
-  const candles = data?.candles ?? []
+  const candles = data?.candles ?? NO_CANDLES
+  const times = useMemo(() => candles.map((c) => c.t), [candles])
   const index = useMemo(() => new Map(candles.map((c, i) => [c.t, i])), [candles])
   const shown: Shown[] = useMemo(() => {
     const all = [...on.map((id) => results[id]).filter((r): r is OnChart => !!r), ...(editor ? [editor] : [])]
@@ -435,12 +498,12 @@ export function RealMarkets() {
   }, [test, index, hidden])
   const comparedLines: Compared[] = useMemo(() => compare.map((id, k) => {
     const values: (number | null)[] = candles.map(() => null)
-    const by = new Map((compared[id] ?? []).map((c) => [c.t, c.c]))
+    const by = new Map((compared[candlesAt(id, interval, overHistory)] ?? []).map((c) => [c.t, c.c]))
     // A market closed at weekends keeps its last close, so the line goes on as TradingView's does.
     let lastSeen: number | null = null
     candles.forEach((c, i) => { const v = by.get(c.t); if (v != null) lastSeen = v; values[i] = v ?? lastSeen })
     return { key: id, name: id, color: COMPARE_COLOURS[k % COMPARE_COLOURS.length], values }
-  }), [compare, compared, candles])
+  }), [compare, compared, candles, interval, overHistory])
   const last = candles[candles.length - 1]
   const moved = change(candles)
   const turn = (id: string) => setSetting('markets.on', on.includes(id) ? on.filter((x) => x !== id) : [...on, id])
@@ -451,13 +514,16 @@ export function RealMarkets() {
     { label: 'Write or paste a script…', lead: <Icon icon={Code} size="sm" />, onSelect: () => setDock('pine') },
   ]
   const tf = timeframe(interval)
-  const myDrawings = drawings[symbol] ?? []
+  const myDrawings = drawings[symbol] ?? NO_DRAWINGS
+  const placed = useMemo(() => onCandles(myDrawings, times, interval), [myDrawings, times, interval])
   const onThis = alerts.filter((a) => a.symbol === symbol && a.state === 'on')
 
   // Layouts (M30): what the chart is, saved by itself a moment after it changes while a layout is open.
   const snapshot: Kept = { symbol, interval, type, on, compare, whole, drawings }
   const shot = JSON.stringify(snapshot)
   const applied = useRef<string | null>(null)
+  /** Saves what was changed and is not saved yet. */
+  const unsaved = useRef<(() => void) | null>(null)
   const current = layouts.find((l) => l.id === layoutId) ?? null
   const keepLayout = async (id: string | undefined, name: string, quiet = false) => {
     setSaving(true)
@@ -471,24 +537,69 @@ export function RealMarkets() {
     } catch (e) { toast(`Not saved. ${(e as Error).message}`, undefined, 'task-failed'); return false } finally { setSaving(false) }
   }
   useEffect(() => {
-    if (!current || applied.current === shot) return
+    if (!current || applied.current === shot) { unsaved.current = null; return }
     if (applied.current == null) { applied.current = shot; return }
-    const timer = window.setTimeout(() => void keepLayout(current.id, current.name, true), 1500)
+    unsaved.current = () => { unsaved.current = null; void keepLayout(current.id, current.name, true) }
+    const timer = window.setTimeout(() => unsaved.current?.(), 1500)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shot, current?.id])
-  const openLayout = (l: Layout) => {
-    const k = l.layout as Partial<Kept>
+  // A change made just before Markets is closed is saved too.
+  useEffect(() => {
+    const now = () => unsaved.current?.()
+    window.addEventListener('pagehide', now)
+    return () => { window.removeEventListener('pagehide', now); now() }
+  }, [])
+  const openings = useRef(0)
+  const openLayout = async (l: Layout) => {
+    // What was changed in the layout before this one is saved in that one first.
+    if (l.id !== layoutId) unsaved.current?.()
+    const mine = ++openings.current
+    const k = l.layout as Partial<Omit<Kept, 'drawings'>> & { drawings?: Old }
+    let drawn: Record<string, Drawn[]> | null = null
+    if (k.drawings) {
+      try {
+        const got = await mended(k.drawings, k, timesOf)
+        if (openings.current !== mine) return
+        drawn = got.drawn
+        lostDrawings(got.lost)
+      } catch (e) { if (openings.current === mine) toast(`The layout was not opened: its drawings need its candles. ${(e as Error).message}`, undefined, 'task-failed'); return }
+    }
     if (k.symbol) { setSymbolKept(k.symbol); try { localStorage.setItem('demido.markets.symbol', k.symbol) } catch { /* for now only */ } }
     if (k.interval) setInterval(k.interval)
     if (k.type) setSetting('markets.type', k.type)
     if (k.on) setSetting('markets.on', k.on)
     setCompare(k.compare ?? [])
     setWhole(!!k.whole)
-    if (k.drawings) setDrawings(k.drawings)
+    if (drawn) setDrawings(drawn)
     applied.current = JSON.stringify({ ...snapshot, ...k })
     setLayoutId(l.id); store(LAYOUT_KEY, l.id)
   }
+  // Markets opens as the layout that was open is now: it may have been changed in another window since. Not when the
+  // person did something with the chart before that was known.
+  const shotNow = useRef(shot)
+  shotNow.current = shot
+  useEffect(() => {
+    void readLayouts().then(() => {
+      const kept = known<Layout[]>('/markets/layouts')?.find((l) => l.id === layoutId)
+      if (kept && !cameFor.current && shotNow.current === shot) void openLayout(kept)
+    })
+    // Once, as Markets opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // The drawings of this browser from before they were kept by time: mended once, by the layout that was open.
+  const mending = useRef(false)
+  useEffect(() => {
+    if (!saved || mending.current) return
+    const old = stored<Old | null>(OLD_DRAWINGS_KEY, null)
+    if (!old) return
+    mending.current = true
+    mended(old, (current?.layout as Partial<Kept> | undefined) ?? null, timesOf).then(({ drawn, lost }) => {
+      setDrawingsNow((now) => { const all = { ...drawn, ...now }; store(DRAWINGS_KEY, all); return all })
+      store(OLD_DRAWINGS_KEY, null)
+      lostDrawings(lost)
+    }, () => { mending.current = false })
+  }, [saved])
   const showTrade = (time: number) => {
     const i = index.get(time)
     if (i === undefined) { toast(kept && !overHistory ? 'That trade is before the chart’s first candle: show the kept history on the chart to see it.' : 'That trade is before the chart’s first candle.'); return }
@@ -500,17 +611,18 @@ export function RealMarkets() {
     <div className="mkr" data-side={side || askOpen ? '' : undefined} style={colours.vars}>
       <section className="chat mk" data-pine={dock ? '' : undefined} aria-label="Chart">
         <header className="mkr__top">
-          <Find symbols={symbols} watch={watch} stocks={stocks} onOpen={(s) => { remember(s); setSymbol(s.id); void readStocks() }} onStar={(s) => { remember(s); star(s.id) }} onStocks={() => setAskingKey(true)} />
+          <Find symbols={symbols} watch={watch} stocks={stocks} onOpen={(s) => { remember(s); setSymbol(s.id); readStocks() }} onStar={(s) => { remember(s); star(s.id) }} onStocks={() => setAskingKey(true)} />
           <span className="mkr__name"><span className="chat__title d-mono">{symbol}</span><span className="d-text-tertiary">{sym?.name}</span></span>
           {last && <span className="d-mono mkr__price">{fmt(last.c)}</span>}
           {last && <span className="d-badge mk__change" data-up={moved >= 0 ? '' : undefined}>{moved >= 0 ? '▲' : '▼'} {Math.abs(moved).toFixed(2)}%</span>}
+          {data && problem && <Tip label={`These are the last prices that came. ${problem}`}><span className="d-badge d-badge--outline" tabIndex={0}>Not updated</span></Tip>}
           <span className="app-spacer" />
           <LayoutMenu layouts={layouts} current={current} saving={saving}
-            onOpen={openLayout} onSave={(name) => (name == null && current ? keepLayout(current.id, current.name) : keepLayout(undefined, name ?? 'My layout'))}
+            onOpen={(l) => void openLayout(l)} onSave={(name) => (name == null && current ? keepLayout(current.id, current.name) : keepLayout(undefined, name ?? 'My layout'))}
             onRename={(l, name) => (l.id === current?.id ? keepLayout(l.id, name) : coreSend('PUT', '/markets/layouts', { id: l.id, name, layout: l.layout }).then(() => { void readLayouts(); return true }, (e: Error) => { toast(e.message, undefined, 'task-failed'); return false }))}
             onDelete={(l) => void coreSend('DELETE', `/markets/layouts/${l.id}`).then(() => { if (l.id === layoutId) { setLayoutId(null); store(LAYOUT_KEY, null); applied.current = null } void readLayouts(); toast(`Deleted the layout ${l.name}.`) })} />
           <Tip label="Ask about this chart, beside it"><Button size="sm" variant="ghost" pressed={askOpen} disabled={!candles.length} onClick={() => setAskOpen(!askOpen)}><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button></Tip>
-          <Tip label="Ask the feed again now"><Button size="sm" variant="ghost" iconOnly aria-label="Ask the feed again" onClick={() => void read(true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
+          <Tip label="Ask the feed again now"><Button size="sm" variant="ghost" iconOnly aria-label="Ask the feed again" onClick={() => void readFresh()}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
           <Tip label={side ? 'Hide the watchlist' : 'Show the watchlist'}><Button size="sm" variant="ghost" iconOnly aria-label={side ? 'Hide the watchlist' : 'Show the watchlist'} pressed={side} onClick={() => setSide(!side)}><Icon icon={side ? PanelRightClose : PanelRight} size="sm" /></Button></Tip>
         </header>
         <div className="mk__bar">
@@ -544,21 +656,21 @@ export function RealMarkets() {
             <Tip side="right" label={hideDrawings ? 'Show the drawings' : 'Hide the drawings'}><Button variant="ghost" size="sm" iconOnly pressed={hideDrawings} aria-label="Hide the drawings" onClick={() => setHideDrawings(!hideDrawings)}><Icon icon={hideDrawings ? EyeOff : Eye} /></Button></Tip>
             <Tip side="right" label="Remove every drawing on this symbol"><Button variant="ghost" size="sm" iconOnly aria-label="Remove every drawing" disabled={!myDrawings.length} onClick={() => setDrawings({ ...drawings, [symbol]: [] })}><Icon icon={Trash2} /></Button></Tip>
           </div>
-          {problem ? <div className="mkr__cover"><Signal level="caution">{problem}</Signal></div>
+          {problem && !data ? <div className="mkr__cover"><Signal level="caution">{problem}</Signal></div>
             : !data ? <div className="mkr__cover"><Skeleton rows={4} /></div>
             : candles.length === 0 ? <div className="mkr__cover"><Empty icon={ChartCandlestick} title="No candles" text="The feed gave none for this timeframe." /></div>
-            : <Chart key={`${symbol}@${interval}${overHistory ? '@kept' : ''}`} all={candles} tf={tf} type={type} hollow={colours.style === 'hollow'} shown={shown} tool={tool} onToolDone={() => setTool('cursor')}
-                drawings={myDrawings} onDrawings={(d) => setDrawings({ ...drawings, [symbol]: d })} hideDrawings={hideDrawings}
+            : <Chart key={here} all={candles} tf={tf} type={type} hollow={colours.style === 'hollow'} shown={shown} tool={tool} onToolDone={() => setTool('cursor')}
+                drawings={placed} onDrawings={(d) => setDrawings({ ...drawings, [symbol]: byTime(d, myDrawings, times, interval) })} hideDrawings={hideDrawings}
                 alerts={onThis.map((a) => ({ id: a.id, price: a.price }))} onAlert={(p) => setAlertAt(p)}
-                title={`${symbol}, ${tf.label}`} split={false} times={candles.map((c) => c.t)} warm={0} real marks={marks} compare={comparedLines} onUncompare={(id) => setCompare(compare.filter((x) => x !== id))} focus={focus}
+                title={`${symbol}, ${tf.label}`} split={false} times={times} warm={0} real marks={marks} compare={comparedLines} onUncompare={(id) => setCompare(compare.filter((x) => x !== id))} focus={focus}
                 onHide={(key) => setHidden((h) => (h.includes(key) ? h.filter((x) => x !== key) : [...h, key]))}
-                onRemove={(key) => (key === 'editor' ? setEditor(null) : turn(key))} onLocal={() => {}} />}
+                onRemove={(key) => (key === 'editor' ? setOffAsk((n) => n + 1) : turn(key))} onLocal={() => {}} />}
         </div>
-        <PinePanel symbol={symbol} interval={interval} whole={overHistory} stamp={`${candles.length}:${last?.t}:${last?.c}`} source={source} onSource={setSource} runAsk={runAsk}
+        <PinePanel symbol={symbol} interval={interval} whole={overHistory} stamp={`${candles.length}:${last?.t}:${last?.c}`} source={source} onSource={setSource} onReplace={replaceSource} runAsk={runAsk} offAsk={offAsk}
           hidden={dock !== 'pine'} tabs={dockTabs} onRan={setEditor} onTester={() => setDock('tester')} onClose={() => setDock(null)} />
         <Tester name={test ? editor?.name ?? null : null} test={test} times={editor?.times ?? []} symbol={symbol} interval={LABEL[interval] ?? `${interval}m`} whole={overHistory} kept={!!kept} tabs={dockTabs}
           hidden={dock !== 'tester'} onWhole={setWhole} onHistory={() => setHistoryOpen(true)} onFocus={showTrade} onClose={() => setDock(null)}
-          onExample={() => { setSource(EXAMPLE_STRATEGY); setDock('pine'); setRunAsk(Date.now()) }} />
+          onExample={() => { replaceSource(EXAMPLE_STRATEGY, 'The example is in the editor.'); setDock('pine'); setRunAsk(Date.now()) }} />
       </section>
 
       {askOpen && candles.length > 0 && <AskBeside about={{ kind: 'chart', symbol, interval }} title={`About ${symbol}, ${tf.label}`} onClose={() => setAskOpen(false)}
@@ -570,7 +682,7 @@ export function RealMarkets() {
             {view === 'watch' && <span className="d-type-caption d-text-tertiary">1D</span>}
           </div>
           {view === 'alerts' ? (
-            <AlertsList alerts={alerts} symbol={symbol} price={last?.c ?? null} onOpen={(id) => setSymbol(id)} onChanged={() => void readAlerts()} />
+            <AlertsList alerts={alerts} symbol={symbol} price={last?.c ?? null} onOpen={(id) => setSymbol(id)} onChanged={readAlerts} />
           ) : (
           <div className="mkr__watch">
             {watch.length === 0 && <Empty icon={Star} title="Nothing watched" text="Star a symbol in the search above." />}
@@ -619,10 +731,10 @@ export function RealMarkets() {
           )}
         </aside>
       )}
-      {askingKey && <StocksKey onClose={() => setAskingKey(false)} onKept={setStocks} />}
-      {historyOpen && <HistoryDialog symbol={symbol} sym={sym} interval={interval} histories={histories} onClose={() => setHistoryOpen(false)} onChanged={() => void readHistories()}
+      {askingKey && <StocksKey onClose={() => setAskingKey(false)} onKept={(s) => changeKept<Stocks>('/markets/stocks', () => s)} />}
+      {historyOpen && <HistoryDialog symbol={symbol} sym={sym} interval={interval} histories={histories} onClose={() => setHistoryOpen(false)} onChanged={readHistories}
         onShow={(s, i) => { if (s !== symbol) setSymbol(s); setInterval(i); setWhole(true) }} />}
-      {alertAt != null && <AlertDialog symbol={symbol} price={alertAt} onClose={() => setAlertAt(null)} onDone={() => { void readAlerts(); setView('alerts') }} />}
+      {alertAt != null && <AlertDialog symbol={symbol} price={alertAt} onClose={() => setAlertAt(null)} onDone={() => { readAlerts(); setView('alerts') }} />}
       {comparing && (
         <Dialog open onOpenChange={(o) => !o && setComparing(false)} title={`Compare with ${symbol}`} actions={<Button onClick={() => setComparing(false)}>Done</Button>}>
           <ComparePicker symbols={symbols} symbol={symbol} compare={compare} onAdd={(id) => setCompare([...compare, id])} onRemove={(id) => setCompare(compare.filter((x) => x !== id))} />

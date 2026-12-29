@@ -4,7 +4,7 @@
    permission level and the folder under the message box; the browser and the folder open beside the
    conversation (panels.tsx), from the header and from the card of each page the model opened. Each message has
    its own actions under it: copy, and for the person's own, edit and send again. */
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
 import { Tags, AppWindow, FilePen, FolderCog, Image as ImageIcon, KeyRound, Mail, MousePointerClick, NotebookPen, Palette, PanelsTopLeft, UserRound, Network, Pin, PinOff, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon, Sparkles } from 'lucide-react'
@@ -14,10 +14,14 @@ import { useLocal } from '@/data/local-models'
 import { getSeer, lendSight, readSeers, readSight, seerName, seesOf, size, useSight, type Seers, type SightState } from '@/data/sight'
 import { useDownloads } from '@/data/hub'
 import { chosenModels, dollars, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
+import { answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, useOpenSession, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, useLayer } from '@/ui'
+import { inField, inFront, isSend, useKeysHere } from '@/ui/keys'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
+import { showSettings } from '@/app/settings-at'
 import { onCoreEvent } from '@/data/core'
+import { back, draftOf, dropDraft, setDraft, under, useDraft } from '@/data/drafts'
+import { refresh, useRead } from '@/data/read'
 import { toast, useSetting } from '@/data/store'
 import { runSchedule, scheduleRuns, whenFromNow, type Schedule } from '@/data/schedules'
 import { BrowserCard, FolderPanel, shotsOf, type Shot } from './panels'
@@ -25,7 +29,7 @@ import { List, RenameSession, TagsDialog, copy } from './list'
 import { ServersBar } from './servers'
 import { LiveBrowser } from './live-browser'
 import { firstModel } from '@/data/model-choices'
-import { useInsert } from './draft'
+import { NOTHING, placeOf, useInserted, type Said } from './draft'
 import { GettingStarted, useSetupPlan } from './start'
 import { pictureOf, useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
@@ -241,7 +245,7 @@ export function PlanForYes({ proposal }: { proposal: PlanProposal }) {
           <li key={i} className="chat__plan-step">
             <input className="d-input" value={step} maxLength={300} aria-label={`Task ${i + 1}`} disabled={busy}
               onChange={(e) => setSteps(steps.map((s, j) => (j === i ? e.target.value : s)))}
-              onKeyDown={(e) => { if (e.key === 'Enter' && kept.length) { e.preventDefault(); void send(kept) } }} />
+              onKeyDown={(e) => { if (isSend(e) && kept.length && !busy) { e.preventDefault(); void send(kept) } }} />
             {roster.length > 1 && (
               <select className="d-input chat__plan-model" aria-label={`The model for task ${i + 1}`} disabled={busy} value={models[i] ?? ''} onChange={(e) => setModels(models.map((m, j) => (j === i ? e.target.value : m)))}>
                 <option value="">Chosen for it</option>
@@ -383,8 +387,6 @@ function AgainConfirm({ count, onYes, onNo }: { count: number; onYes: () => void
 
 interface MessageProps {
   m: CoreMessage
-  live?: { text: string; thought: string }
-  doing?: { steps?: CoreStep[]; tasks?: CoreTask[] }
   tasks: CoreTask[]
   changes: CoreChange[]
   asking?: PermissionRequest | null
@@ -404,7 +406,9 @@ interface MessageProps {
 
 function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; after: number }) {
   const [editing, setEditing] = useState(false)
-  const [text, setText] = useState(m.content)
+  // What was changed in it and not sent is kept, as what is typed in the box is.
+  const place = `edit/${m.session_id}/${m.id}`
+  const [text, setText] = useDraft(place, m.content)
   const [asking, setAsking] = useState<string | null | undefined>(undefined)
   const mine = useRef<HTMLElement>(null)
   // Said again with its text (null: as it was), once the person agreed when later messages go with it.
@@ -412,16 +416,20 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
     if (after > 1 && asking === undefined) return setAsking(content)
     setAsking(undefined)
     setEditing(false)
-    void sayAgain(m.session_id, m.id, content ?? undefined)
+    void sayAgain(m.session_id, m.id, content ?? undefined).then((sent) => {
+      if (content === null) return
+      if (sent) dropDraft(place)
+      else setEditing(true)
+    })
   }
   if (editing)
     return (
       <article className="d-message" data-from="user">
         <form className="chat__edit" onSubmit={(e) => { e.preventDefault(); if (text.trim()) go(text.trim()) }}>
           <textarea className="d-composer__input" aria-label="Your message, edited" autoFocus value={text} onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (text.trim()) go(text.trim()) } else if (e.key === 'Escape') setEditing(false) }} />
+            onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); if (text.trim() && !answering) go(text.trim()) } else if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); setEditing(false) } }} />
           <div className="chat__edit-bar">
-            <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setText(m.content) }}>Cancel</Button>
+            <Button size="sm" variant="ghost" onClick={() => { setEditing(false); dropDraft(place) }}>Cancel</Button>
             <Button size="sm" variant="primary" type="submit" disabled={!text.trim() || answering}>Send</Button>
           </div>
         </form>
@@ -432,7 +440,7 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
     <ContextMenu items={[
       { label: 'Copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => copy(selectedWithin(mine.current) || m.content) },
       { label: m.pinned ? 'Let go' : 'Pin: kept word for word', lead: <Icon icon={m.pinned ? PinOff : Pin} size="sm" />, onSelect: () => void pinMessage(m.session_id, m.id, !m.pinned) },
-      { label: 'Edit', lead: <Icon icon={Pencil} size="sm" />, disabled: answering, onSelect: () => { setText(m.content); setEditing(true) } },
+      { label: 'Edit', lead: <Icon icon={Pencil} size="sm" />, disabled: answering, onSelect: () => setEditing(true) },
       { label: 'Send again', lead: <Icon icon={RotateCcw} size="sm" />, disabled: answering, onSelect: () => go(null) },
     ]}>
     <article className="d-message" data-from="user" data-pinned={m.pinned ? '' : undefined} ref={mine}>
@@ -446,7 +454,7 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
       <div className="d-message__actions">
         <Tip label="Copy"><Button variant="ghost" size="sm" iconOnly aria-label="Copy" onClick={() => copy(m.content)}><Icon icon={Copy} size="sm" /></Button></Tip>
         <PinButton m={m} />
-        <Tip label="Edit"><Button variant="ghost" size="sm" iconOnly aria-label="Edit" disabled={answering} onClick={() => { setText(m.content); setEditing(true) }}><Icon icon={Pencil} size="sm" /></Button></Tip>
+        <Tip label="Edit"><Button variant="ghost" size="sm" iconOnly aria-label="Edit" disabled={answering} onClick={() => setEditing(true)}><Icon icon={Pencil} size="sm" /></Button></Tip>
         <Tip label="Send again"><Button variant="ghost" size="sm" iconOnly aria-label="Send again" disabled={answering} onClick={() => go(null)}><Icon icon={RotateCcw} size="sm" /></Button></Tip>
       </div>
       {asking !== undefined && <AgainConfirm count={after} onYes={() => go(asking)} onNo={() => setAsking(undefined)} />}
@@ -479,7 +487,11 @@ function Described({ m }: { m: CoreMessage }) {
   )
 }
 
-function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder, answering, after, request, onPage, run }: MessageProps) {
+/** One message. Drawn again only when something of it changes: while an answer is written, only that one is. */
+const MessageView = memo(function MessageView({ m, tasks, changes, asking, proposal, folder, answering, after, request, onPage, run }: MessageProps) {
+  // The words and the doings of an answer being written are read here, by that answer alone.
+  const live = useReal((s) => s.writing[m.id])
+  const doing = useReal((s) => s.working[m.id])
   const loading = useLocal((s) => s.list?.models.find((x) => x.id === m.model)?.state === 'loading')
   const at = useProviders(() => elsewhere(m.model))
   const [again, setAgain] = useState(false)
@@ -562,7 +574,7 @@ function MessageView({ m, live, doing, tasks, changes, asking, proposal, folder,
     </article>
     </ContextMenu>
   )
-}
+})
 
 const MADE_ICON: Record<string, LucideIcon> = {
   file: FilePen, folder: FolderCog, note: NotebookPen, mail: Mail, chat: MessageSquare, session: MessageSquare, schedule: CalendarClock,
@@ -672,19 +684,19 @@ function Room({ id, context, busy, canShorten }: { id: string; context: ContextU
   )
 }
 
+/** The message box of one session. What is in it (the words, the pictures, "Plan first") is kept under the session's
+    name (data/drafts.ts), so it is there again after another session, a failed send or a page read again. */
 function Composer({ id, model, answering, tools, program, children }: { id: string; model: string; answering: boolean; tools: boolean; program?: boolean; children: React.ReactNode }) {
-  const [text, setText] = useState('')
-  const [plan, setPlan] = useState(false)
+  const [{ text, plan, pictures }, setSaid] = useDraft<Said>(placeOf(id), NOTHING)
+  const setText = (next: string | ((was: string) => string)) => setSaid((s) => ({ ...s, text: typeof next === 'function' ? next(s.text) : next }))
+  const setPictures = (next: (was: CorePicture[]) => CorePicture[]) => setSaid((s) => ({ ...s, pictures: next(s.pictures) }))
+  const setPlan = (on: boolean) => setSaid((s) => ({ ...s, plan: on }))
   const input = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { input.current?.focus() }, [id])
-  // What the browser's marks put here, added to what is being written.
-  const inserted = useInsert((s) => s.waiting[id])
-  useEffect(() => {
-    if (!inserted) return
-    setText((t) => (t.trim() ? `${t.trimEnd()}\n\n${inserted}` : inserted))
-    useInsert.getState().taken(id)
-    input.current?.focus()
-  }, [inserted, id])
+  // Ready to be typed in, unless the person is in another window of the desktop.
+  useEffect(() => { if (inFront(input.current)) input.current?.focus() }, [])
+  // What the browser's marks put here was added to the words: the box is where the person goes on.
+  const inserted = useInserted((s) => s[id])
+  useEffect(() => { if (inserted) input.current?.focus() }, [inserted])
   // Dictation (DECISIONS V11): each finished sentence is put at the end of what is in the box; nothing is sent by it.
   const [dictating, setDictating] = useState<'off' | 'starting' | 'listening' | 'hearing' | 'waiting'>('off')
   const dictation = useRef<Dictation | null>(null)
@@ -711,10 +723,8 @@ function Composer({ id, model, answering, tools, program, children }: { id: stri
     void dictation.current.start()
   }
   // Pictures for the next message (DECISIONS L27): kept in the core as they are added, sent with the message.
-  const [pictures, setPictures] = useState<CorePicture[]>([])
   const [adding, setAdding] = useState(0)
   const picker = useRef<HTMLInputElement>(null)
-  useEffect(() => { setPictures([]) }, [id])
   const addPictures = async (files: File[]) => {
     for (const file of files.filter((f) => f.type.startsWith('image/'))) {
       setAdding((n) => n + 1)
@@ -725,24 +735,22 @@ function Composer({ id, model, answering, tools, program, children }: { id: stri
   // What was sent while the model worked, waiting to be said (DECISIONS L25).
   const queued = useReal((s) => s.open[id]?.queued) ?? []
   const send = async () => {
-    const mine = text.trim()
+    // As it is this moment, not as it was last drawn: a second press finds an empty box.
+    const said = draftOf(placeOf(id), NOTHING)
+    const mine = said.text.trim()
     if (!mine || adding) return
-    setText('')
+    dropDraft(placeOf(id))
     setTidied(null)
-    const given = pictures
-    setPictures([])
     // "Plan first" is for the one message it was pressed for. While the model works, the message waits for its answer.
-    const sent = answering ? await queueMessage(id, mine, plan && tools, given.map((p) => p.id)) : await say(id, mine, plan && tools, given.map((p) => p.id))
-    if (sent) setPlan(false)
-    else { setText(mine); setPictures(given) }
+    const sent = await (answering ? queueMessage : say)(id, mine, said.plan && tools, said.pictures.map((p) => p.id))
+    // Back under this session's name, wherever the person is by now, before what they typed since.
+    if (!sent) setDraft<Said>(placeOf(id), NOTHING, (now) => ({ text: back(said.text, now.text), plan: said.plan || now.plan, pictures: [...said.pictures, ...now.pictures] }))
   }
   // Taken back, unsent: its words, pictures and "Plan first" go back in the box.
-  const back = async (q: string) => {
+  const takeOut = async (q: string) => {
     const taken = await takeBack(id, q)
     if (!taken) return
-    setText((t) => (t.trim() ? `${t.trimEnd()}\n\n${taken.content}` : taken.content))
-    setPictures((p) => [...p, ...taken.pictures.filter((x) => !p.some((y) => y.id === x)).map((x) => ({ id: x, mime: '', size: 0 }))])
-    if (taken.plan) setPlan(true)
+    setSaid((s) => ({ text: under(s.text, taken.content), plan: s.plan || taken.plan, pictures: [...s.pictures, ...taken.pictures.filter((x) => !s.pictures.some((y) => y.id === x)).map((x) => ({ id: x, mime: '', size: 0 }))] }))
     input.current?.focus()
   }
   return (
@@ -757,7 +765,7 @@ function Composer({ id, model, answering, tools, program, children }: { id: stri
                 {q.pictures.length > 0 ? ` · ${q.pictures.length === 1 ? '1 picture' : `${q.pictures.length} pictures`}` : ''}
               </span>
               {!q.now && <Tip label={answering ? 'Stop the answer where it is, and send this' : 'Send it'}><Button size="sm" variant="ghost" onClick={() => void sendNow(id, q.id)}>Send now</Button></Tip>}
-              {!q.now && <Tip label="Put it back in the box, unsent"><Button size="sm" variant="ghost" onClick={() => void back(q.id)}>Take back</Button></Tip>}
+              {!q.now && <Tip label="Put it back in the box, unsent"><Button size="sm" variant="ghost" onClick={() => void takeOut(q.id)}>Take back</Button></Tip>}
             </li>
           ))}
         </ul>
@@ -794,7 +802,7 @@ function Composer({ id, model, answering, tools, program, children }: { id: stri
             {pictures.map((p) => (
               <span key={p.id} className="chat__picture">
                 <img src={pictureUrl(id, p.id)} alt="A picture to send" />
-                <Tip label="Take it away"><Button variant="ghost" size="sm" iconOnly aria-label="Take the picture away" onClick={() => setPictures(pictures.filter((x) => x.id !== p.id))}><Icon icon={X} size="sm" /></Button></Tip>
+                <Tip label="Take it away"><Button variant="ghost" size="sm" iconOnly aria-label="Take the picture away" onClick={() => setPictures((all) => all.filter((x) => x.id !== p.id))}><Icon icon={X} size="sm" /></Button></Tip>
               </span>
             ))}
             {adding > 0 && <span className="chat__picture chat__picture--adding"><Glyph name="task-running" busy /></span>}
@@ -802,7 +810,7 @@ function Composer({ id, model, answering, tools, program, children }: { id: stri
         )}
         <textarea ref={input} className="d-composer__input" rows={1} placeholder="Ask something" aria-label="Message" value={text} onChange={(e) => setText(e.target.value)}
           onPaste={(e) => { const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/')); if (files.length) { if (!e.clipboardData.getData('text/plain').trim()) e.preventDefault(); void addPictures(files) } }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }} />
+          onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void send() } }} />
         <div className="d-composer__bar">
           {/* A program keeps its own conversation and plans its own way. */}
           {!program && (
@@ -881,13 +889,12 @@ const toldShown = new Set<string>()
 
 /** At the top of a schedule's session: what it does, when it runs next, and a run now. */
 function ScheduleStrip({ id }: { id: string }) {
-  const [s, setS] = useState<{ schedule: Schedule; running: boolean } | null>(null)
-  const [tick, setTick] = useState(0)
-  useEffect(() => { scheduleRuns(id).then((r) => setS({ schedule: r.schedule, running: r.running }), () => setS(null)) }, [id, tick])
+  const key = `schedule-strip/${id}`
+  const { data: s, again } = useRead<{ schedule: Schedule; running: boolean }>(key, () => scheduleRuns(id))
   useEffect(() => {
-    const offs = ['schedule.started', 'schedule.ran', 'schedule.changed'].map((k) => onCoreEvent(k, (e) => { if (e.subject === id) setTick((t) => t + 1) }))
+    const offs = ['schedule.started', 'schedule.ran', 'schedule.changed'].map((k) => onCoreEvent(k, (e) => { if (e.subject === id) refresh(key) }))
     return () => offs.forEach((off) => off())
-  }, [id])
+  }, [id, key])
   if (!s) return null
   const { schedule, running } = s
   const next = running ? 'running now' : schedule.state === 'on' && schedule.next_at ? `next ${whenFromNow(schedule.next_at)}` : schedule.state === 'paused' ? 'paused' : 'done'
@@ -897,7 +904,7 @@ function ScheduleStrip({ id }: { id: string }) {
       <span className="chat__schedule-what">{schedule.watch ? schedule.watch_said : schedule.what}</span>
       <span className="d-text-tertiary">{schedule.when_said} · {next}</span>
       <span className="app-spacer" />
-      <Button size="sm" disabled={running} onClick={() => void runSchedule(id).then(() => setTick((t) => t + 1))}>{running ? 'Running…' : 'Run now'}</Button>
+      <Button size="sm" disabled={running} onClick={() => void runSchedule(id).then(() => again())}>{running ? 'Running…' : 'Run now'}</Button>
     </div>
   )
 }
@@ -905,18 +912,21 @@ function ScheduleStrip({ id }: { id: string }) {
 /** Scrolls a conversation to what a search found in one of its messages, and marks it: the words themselves where the
     page can mark words, or else the message. Gives back how to take the mark away. */
 function showFound(thread: HTMLElement, message: Element, hit: string): () => void {
-  const words = document.createTreeWalker(message, NodeFilter.SHOW_TEXT)
+  // Its own page: a session may be in a window taken out of Demido.
+  const doc = message.ownerDocument
+  const page = doc.defaultView as (Window & typeof globalThis) | null
+  const words = doc.createTreeWalker(message, NodeFilter.SHOW_TEXT)
   let range: Range | null = null
   for (let node = words.nextNode(); hit && node && !range; node = words.nextNode()) {
     const i = (node.textContent ?? '').indexOf(hit)
     // Not in a part folded away, which has no place on the page.
-    if (i >= 0 && node.parentElement?.getClientRects().length) { range = document.createRange(); range.setStart(node, i); range.setEnd(node, i + hit.length) }
+    if (i >= 0 && node.parentElement?.getClientRects().length) { range = doc.createRange(); range.setStart(node, i); range.setEnd(node, i + hit.length) }
   }
   const place = (range ?? message).getBoundingClientRect()
   const view = thread.getBoundingClientRect()
   thread.scrollTo({ top: thread.scrollTop + place.top - view.top - view.height * (range ? 0.35 : 0.1) })
-  const marks = range && 'highlights' in CSS ? CSS.highlights : null
-  if (marks && range) marks.set('found', new Highlight(range))
+  const marks = range && page && 'highlights' in page.CSS ? page.CSS.highlights : null
+  if (marks && range) marks.set('found', new page!.Highlight(range))
   else message.setAttribute('data-found', '')
   const clear = () => { marks?.delete('found'); message.removeAttribute('data-found') }
   const later = setTimeout(clear, 6000)
@@ -940,13 +950,16 @@ function Told({ detail, onClose }: { detail: NonNullable<ReturnType<typeof useRe
   )
 }
 
+const NO_TASKS: CoreTask[] = []
+const NO_CHANGES: CoreChange[] = []
+
 function Chat() {
   const { id = '' } = useParams()
-  const detail = useReal((s) => s.open[id])
   const known = useReal((s) => s.list?.some((x) => x.id === id))
+  // Only a session the list knows is asked for: the address may still name one that is gone, or one of the preview's.
+  const detail = useOpenSession(known ? id : null)
   const listed = useReal((s) => s.list !== null)
-  const writing = useReal((s) => s.writing)
-  const working = useReal((s) => s.working)
+  const unread = useReal((s) => s.unread[id])
   const models = useLocal((s) => s.list?.models) ?? []
   const providers = useProviders((s) => s.providers)
   const remote = chosenModels(providers)
@@ -981,17 +994,12 @@ function Chat() {
   // A panel leaves the way it came: it stays a moment, sliding out, before the conversation takes its place.
   const [shownPanel, panelLeaving] = useLeaving(panel, 180)
   // Escape closes the panel beside the conversation, when nothing else (a menu, a dialog, a field) wants it.
-  useEffect(() => {
-    if (!panel) return
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
-      const at = e.target instanceof Element ? e.target : null
-      if (at?.closest('input, textarea, select, [contenteditable="true"], .lb__view') || document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]')) return
-      setPanel(null)
-    }
-    window.addEventListener('keydown', esc)
-    return () => window.removeEventListener('keydown', esc)
-  }, [panel])
+  const whole = useRef<HTMLDivElement>(null)
+  useKeysHere(whole, panel !== null, (e) => {
+    if (e.key !== 'Escape' || inField(e) || whole.current?.ownerDocument.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]')) return
+    e.preventDefault()
+    setPanel(null)
+  })
   // The page to go back to when the browser opens on nothing: the one a card was opened from, or the last.
   const [resumeAt, setResumeAt] = useState<string | undefined>(undefined)
   const characters = useCharacters((s) => s.list)
@@ -1034,20 +1042,14 @@ function Chat() {
       : `${site} asks you to sign in. Its page is open beside the conversation: sign in there, then tell the model. It is kept in "${set}" for next time.`,
     { label: 'Show it', run: () => setPanel('browser') }, 'task-done')
   }), [id])
-  // Only a session the list knows is asked for: the address may still name one that is gone, or one of the preview's.
-  useEffect(() => { if (known) void readSession(id) }, [id, known])
-  // Follow the answer down as it is written.
-  const last = detail?.messages.at(-1)
-  const doing = last ? working[last.id] : undefined
-  const height = (last ? (writing[last.id]?.text.length ?? 0) + (writing[last.id]?.thought.length ?? 0) : 0) + (detail?.messages.length ?? 0)
-    + (doing?.steps?.length ?? 0) + (doing?.tasks?.reduce((n, t) => n + 1 + t.steps.length + (t.result?.length ?? 0), 0) ?? 0)
+  const count = detail?.messages.length ?? 0
   // Followed only while the person is at the bottom: scrolled up to read, they stay where they are, and a pill
   // takes them back down.
   useEffect(() => {
     const el = thread.current
     if (el && stuck.current) el.scrollTop = el.scrollHeight
-  }, [height, id])
-  // And when what is there grows by itself: a chart is drawn, or a picture arrives, after its words are shown.
+  }, [count, id])
+  // And as what is there grows: the answer being written, a chart drawn or a picture that arrives after its words.
   const here = Boolean(detail)
   useEffect(() => {
     const el = thread.current, inside = el?.firstElementChild
@@ -1068,8 +1070,28 @@ function Chat() {
     setAway(true)
     return showFound(el, at, asked.hit ?? '')
   }, [asked?.at, asked?.asked, asked?.hit, loaded, id])
+  const openPage = useCallback((shot: Shot) => { setResumeAt(shot.address || undefined); setPanel('browser') }, [])
+  const said = detail?.messages
+  const [tasks, changes] = [detail?.tasks, detail?.changes ?? NO_CHANGES]
+  // What each message is given, worked out once for a reading, so that a message whose part did not change is left as it is.
+  const tasksOf = useMemo(() => Map.groupBy(tasks ?? [], (t) => t.message_id), [tasks])
+  const requestOf = useMemo(() => {
+    const of = new Map<string, CoreMessage>()
+    let last: CoreMessage | undefined
+    for (const m of said ?? []) {
+      if (m.role === 'user') last = m
+      else if (m.role === 'assistant' && last) of.set(m.id, last)
+    }
+    return of
+  }, [said])
   if (listed && !known && !detail) return <Navigate to="/sessions" replace />
-  if (!detail) return <section className="chat" aria-label="Conversation" />
+  if (!detail) {
+    return (
+      <section className="chat" aria-label="Conversation">
+        {unread && <div className="chat__thread"><div className="chat__col"><Signal level="caution" actions={<Button size="sm" onClick={() => void readSession(id)}>Try again</Button>}>This conversation could not be read. {unread}</Signal></div></div>}
+      </section>
+    )
+  }
   const { session, messages } = detail
   const character = characters?.find((c) => c.id === session.character_id) ?? null
   const answering = messages.some((m) => m.state === 'answering')
@@ -1087,7 +1109,6 @@ function Chat() {
   const offLabel = program ? 'Default' : always ? 'Least' : 'Off'
   const internet = Boolean(detail.tools_told?.includes('search_web'))
   const shots = shotsOf(messages)
-  const openPage = (shot: Shot) => { setResumeAt(shot.address || undefined); setPanel('browser') }
   const toggle = (p: 'browser' | 'files') => { setPanel(panel === p ? null : p); setWide(false) }
 
   const modelState = (m: string) => models.find((x) => x.id === m)?.state
@@ -1103,7 +1124,7 @@ function Chat() {
   const thinkLabel = session.thinking === 'off' ? offLabel : session.thinking === 'on' ? 'On' : session.thinking
 
   return (
-    <div className="sess" data-panel={shownPanel ?? undefined} data-wide={shownPanel && wide ? '' : undefined}>
+    <div className="sess" ref={whole} data-panel={shownPanel ?? undefined} data-wide={shownPanel && wide ? '' : undefined}>
       <section className="chat" aria-label="Conversation">
         <header className="chat__head">
           <h1 className="chat__title" onDoubleClick={() => setRenamingThis(true)} title="Double-click to rename">{session.title}</h1>
@@ -1142,18 +1163,19 @@ function Chat() {
             {messages.map((m, i) => (
               <div key={m.id} data-message={m.id} className="chat__blocks" style={m.seq <= covered ? { opacity: 0.55 } : undefined}>
                 {account && m.seq === covered + 1 && <Cut account={account} />}
-                <MessageView m={m} live={writing[m.id]} doing={working[m.id]} tasks={(detail.tasks ?? []).filter((t) => t.message_id === m.id)} changes={detail.changes ?? []}
+                <MessageView m={m} tasks={tasksOf.get(m.id) ?? NO_TASKS} changes={changes}
                   asking={detail.asking && detail.asking.message_id === m.id ? detail.asking : null} proposal={detail.plan && detail.plan.message_id === m.id ? detail.plan : null} folder={Boolean(session.folder)} answering={answering}
-                  after={messages.length - i - 1} request={m.role === 'assistant' ? messages.slice(0, i).reverse().find((x) => x.role === 'user') : undefined} onPage={openPage} run={Boolean(session.schedule_id)} />
+                  after={messages.length - i - 1} request={requestOf.get(m.id)} onPage={openPage} run={Boolean(session.schedule_id)} />
               </div>
             ))}
             {account && covered >= (messages.at(-1)?.seq ?? 0) && <Cut account={account} />}
+            {unread && <Signal level="caution" actions={<Button size="sm" onClick={() => void readSession(id)}>Try again</Button>}>This may not be the newest of this conversation. {unread}</Signal>}
             <div className="chat__latest" data-shown={away ? '' : undefined}>
               <button type="button" className="chat__latest-pill" tabIndex={away ? 0 : -1} aria-hidden={away ? undefined : true} onClick={toLatest}><Icon icon={ArrowDown} size="sm" />Latest</button>
             </div>
           </div>
         </div>
-        <Composer id={id} model={session.model} answering={answering} tools={Boolean(detail.tools_told)} program={program}>
+        <Composer key={id} id={id} model={session.model} answering={answering} tools={Boolean(detail.tools_told)} program={program}>
           <FolderChip id={id} folder={session.folder ?? null} sandbox={detail.sandbox} disabled={answering} />
           <Chip icon={at ? Globe : Brain} title="Model" label={modelLabel} items={modelItems} tone={modelState(session.model) === 'loaded' ? 'live' : undefined} />
           {!session.schedule_id && <Chip icon={UserRound} title="Character" label={character?.name ?? 'No character'} tone={character ? 'set' : undefined} items={[
@@ -1167,7 +1189,7 @@ function Chat() {
             { label: 'Chosen for each task', checked: !session.agent_model, onSelect: () => void changeSession(id, { agent_model: '' }) },
             ...roster.map((m) => ({ label: m.id, hint: m.label.split('.')[0], checked: m.id === session.agent_model, onSelect: () => void changeSession(id, { agent_model: m.id }) })),
             { kind: 'sep' as const },
-            { label: 'Agents in Settings…', onSelect: () => { navigate('/settings'); setTimeout(() => document.getElementById('set-agents')?.scrollIntoView({ block: 'start' }), 50) } },
+            { label: 'Agents in Settings…', onSelect: () => showSettings(navigate, 'agents') },
           ]} />}
           {thinking.length > 0 && <Chip icon={Brain} title={always ? 'Thinking (it always thinks)' : 'Thinking'} label={`Think: ${thinkLabel}`} tone={session.thinking !== 'off' ? 'set' : undefined}
             items={[{ label: offLabel, checked: session.thinking === 'off', onSelect: () => void changeSession(id, { thinking: 'off' }) }, ...thinking.map((c) => ({ label: c === 'on' ? 'On' : c, checked: session.thinking === c, onSelect: () => void changeSession(id, { thinking: c }) }))]} />}

@@ -7,6 +7,8 @@ import { declineSight, lendSight, readSeers, readSight, takeSightAway, trySight,
 import { useDownloads } from '@/data/hub'
 import { open } from '@/desktop/store'
 import { Button, Dialog, Facts, Glyph, Page, Segmented, Select, Signal, ContextMenu, Icon, Empty, Skeleton, Tip } from '@/ui'
+import { copyText } from '@/ui/clipboard'
+import { isSend } from '@/ui/keys'
 
 const MB = 1024 * 1024
 export const size = (bytes: number) => (bytes >= 1024 * MB ? `${(bytes / 1024 / MB).toFixed(1)} GB` : `${Math.round(bytes / MB)} MB`)
@@ -102,7 +104,7 @@ export function LocalList({ open, onOpen }: { open: string | null; onOpen: (id: 
                 ? { label: 'Unload', lead: <Icon icon={PowerOff} size="sm" />, disabled: Boolean(waiting[m.id]), onSelect: () => void unloadLocal(m.id) }
                 : { label: 'Load', lead: <Icon icon={Power} size="sm" />, disabled: Boolean(waiting[m.id]) || !list.engine.runtime || m.state === 'loading', onSelect: () => void loadLocal(m.id) },
               { kind: 'sep' },
-              { label: 'Copy the name', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(m.id) },
+              { label: 'Copy the name', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(m.id) },
             ]}>
             <button type="button" className="d-row" aria-current={m.id === open ? 'true' : undefined} onClick={() => onOpen(m.id)}>
               <span className="d-row__lead"><Glyph name={s.glyph} tone={s.live ? 'live' : undefined} busy={s.glyph === 'model-loading'} label={s.words} /></span>
@@ -169,7 +171,7 @@ function SettingsDialog({ s, onDone }: { s: ModelSettings; onDone: (now: ModelSe
         <Button onClick={() => onDone(null)}>Cancel</Button>
         <Button variant="primary" disabled={bad || saving} onClick={() => void save()}>{saving ? 'Keeping them…' : 'Keep these'}</Button>
       </>}>
-      <form className="mdl__sampling" onSubmit={(e) => { e.preventDefault(); void save() }} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void save() } }}>
+      <form className="mdl__sampling" onSubmit={(e) => { e.preventDefault(); void save() }} onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void save() } }}>
         <span /><span className="d-type-caption d-text-secondary">When it thinks</span><span className="d-type-caption d-text-secondary">When it does not</span>
         {KNOBS.map((k) => (
           <div key={k.key} style={{ display: 'contents' }}>

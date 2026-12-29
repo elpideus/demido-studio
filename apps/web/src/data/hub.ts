@@ -3,7 +3,7 @@
    Searches and model pages are asked of the core each time; the core keeps them (ten minutes, an hour) so that
    asking again costs nothing. Downloads are the core's: this keeps the list right from the core's news. */
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { readLocal } from './local-models'
 import { toast } from './store'
 
@@ -109,6 +109,7 @@ export function startHub() {
   if (started) return
   started = true
   void readDownloads()
+  onMissed(() => void readDownloads())
   onCoreEvent('model.download', (e) => put(e.data as unknown as Download))
   onCoreEvent('model.downloaded', (e) => {
     void readDownloads()

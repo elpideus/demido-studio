@@ -6,6 +6,7 @@ import { Bell, BellOff, ChartCandlestick, Copy, Download, FolderOpen, History as
 import { coreSend } from '@/data/core'
 import { toast } from '@/data/store'
 import { Brief, Button, ContextMenu, Dialog, Empty, Facts, Glyph, Icon, Menu, Segmented, Signal, Switch, Tip, type MenuEntry } from '@/ui'
+import { isSend } from '@/ui/keys'
 import { fmt } from './chart'
 
 export interface Symbol { id: string; name: string; kind: string; from: string; intervals: number[] }
@@ -314,7 +315,7 @@ export function ComparePicker({ symbols, symbol, compare, onAdd, onRemove }: { s
       {compare.length < COMPARE_COLOURS.length ? (
         <>
           <input className="d-input" type="search" autoFocus placeholder="Add a symbol to compare" aria-label="Add a symbol to compare" value={q} onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && hits[0]) { onAdd(hits[0].id); setQ('') } e.stopPropagation() }} />
+            onKeyDown={(e) => { if (isSend(e) && hits[0]) { onAdd(hits[0].id); setQ('') } e.stopPropagation() }} />
           <ul className="mkc__hits">
             {hits.map((s) => <li key={s.id}><button type="button" className="mkc__hit" onClick={() => { onAdd(s.id); setQ('') }}><span className="d-mono">{s.id}</span><span className="d-text-tertiary">{s.name}</span></button></li>)}
             {!hits.length && <li className="mkr__none">No symbol matches.</li>}

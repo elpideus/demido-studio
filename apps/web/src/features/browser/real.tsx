@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AppWindow, Download, ExternalLink, RefreshCw, Trash2, X } from 'lucide-react'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { toast } from '@/data/store'
 import { Button, Dialog, Glyph, Icon, NotBuilt, Page, Section, Signal, Brief, Empty } from '@/ui'
 
@@ -29,6 +29,7 @@ export function Program({ onBack }: { onBack?: () => void }) {
     const offs = [
       onCoreEvent('browser.download', (e) => setProgress(e.data as unknown as Downloading)),
       ...['browser.downloaded', 'browser.download.failed', 'browser.removed', 'browser.opened', 'browser.pressed', 'browser.typed', 'browser.started', 'browser.stopped'].map((k) => onCoreEvent(k, () => { setProgress(null); void read() })),
+      onMissed(() => { setProgress(null); void read() }),
     ]
     const every = setInterval(() => void read(), 15_000)
     return () => { offs.forEach((off) => off()); clearInterval(every) }

@@ -302,7 +302,7 @@ function SettingsPage() {
           <ul className="d-list">
             {shown.map((s) => (
               <li key={s.id}>
-                <a className="d-row d-row--compact" href={`#/settings`} onClick={(e) => { e.preventDefault(); document.getElementById(`set-${s.id}`)?.scrollIntoView({ block: 'start' }) }}>
+                <a className="d-row d-row--compact" href={`#/settings`} onClick={(e) => { e.preventDefault(); e.currentTarget.ownerDocument.getElementById(`set-${s.id}`)?.scrollIntoView({ block: 'start' }) }}>
                   <span className="d-row__text"><span className="d-row__title">{s.title}</span></span>
                   <span className="d-row__meta">{s.rows.length}</span>
                 </a>

@@ -8,7 +8,7 @@ import { create } from 'zustand'
 import { NavLink, useNavigate } from 'react-router'
 import { ExternalLink, RefreshCw } from 'lucide-react'
 import type { Feature } from '@/app/registry'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { setSetting, toast, useSetting } from '@/data/store'
 import { Button, Facts, Glyph, Icon, Page, RailSide, Section, Select, Signal, Switch, Tip } from '@/ui'
 
@@ -35,6 +35,7 @@ function watch() {
   void read()
   onCoreEvent('updates.changed', () => void read())
   for (const kind of ['updates.checked', 'updates.installed', 'setting.changed']) onCoreEvent(kind, () => void read())
+  onMissed(() => void read())
 }
 async function checkNow() {
   try { useUpdates.setState({ now: await coreSend<UpdatesNow>('POST', '/updates/check') }) } catch (e) { toast(`Could not look for updates. ${(e as Error).message}`, undefined, 'task-failed') }

@@ -1,6 +1,6 @@
 /* Thin React wrappers around the brand components (brand/css/components). They add no styles of their own:
    the look lives in the brand kit, so the kit page and the app cannot drift apart. */
-import { createContext, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import { createContext, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu'
@@ -16,6 +16,29 @@ import type { Model, SignalLevel, Step, Task } from '@/data/types'
 export const LayerContext = createContext<HTMLElement | null>(null)
 export function useLayer(): HTMLElement | undefined {
   return useContext(LayerContext) ?? undefined
+}
+
+/** The document this is drawn in, for what is asked of a whole one: a part by its id, whether it is on the screen. */
+export function useOwnDocument(): Document {
+  return useContext(LayerContext)?.ownerDocument ?? document
+}
+
+/** Whether the window this is drawn in is the one in front on the desktop. True where there is no desktop. */
+export const FrontContext = createContext(true)
+/** Whether the person has this before them: its window is in front, and the page it is in is on the screen and has the
+    keyboard. A message that comes while they are elsewhere was not read by them. */
+export function useAttended(): boolean {
+  const front = useContext(FrontContext)
+  const doc = useOwnDocument()
+  const listen = useCallback((l: () => void) => {
+    const page = doc.defaultView
+    page?.addEventListener('focus', l)
+    page?.addEventListener('blur', l)
+    doc.addEventListener('visibilitychange', l)
+    return () => { page?.removeEventListener('focus', l); page?.removeEventListener('blur', l); doc.removeEventListener('visibilitychange', l) }
+  }, [doc])
+  const here = useSyncExternalStore(listen, () => doc.visibilityState === 'visible' && doc.hasFocus())
+  return front && here
 }
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ')
@@ -111,6 +134,18 @@ export type MenuEntry =
   | { kind?: 'item'; label: ReactNode; hint?: ReactNode; lead?: ReactNode; onSelect?: () => void; checked?: boolean; danger?: boolean; disabled?: boolean }
   | { kind: 'label'; label: string }
   | { kind: 'sep' }
+function MenuItem({ it }: { it: Extract<MenuEntry, { onSelect?: () => void }> }) {
+  const parts = <>
+    {it.lead ?? <span style={{ width: 0 }} />}
+    <span>{it.label}</span>
+    {it.hint && <span className="d-menu__hint">{it.hint}</span>}
+  </>
+  const how = { className: 'd-menu__item', onClick: it.onSelect, disabled: it.disabled, 'data-tone': it.danger ? 'danger' : undefined }
+  // One that is chosen or not is an entry of another kind: only then is it read out as chosen.
+  if (it.checked !== undefined) return <BaseMenu.CheckboxItem {...how} checked={it.checked} closeOnClick>{parts}</BaseMenu.CheckboxItem>
+  return <BaseMenu.Item {...how}>{parts}</BaseMenu.Item>
+}
+
 /** The entries of a menu, as one menu or another draws them (both share Base UI's menu parts). */
 function MenuItems({ items }: { items: MenuEntry[] }) {
   return items.map((it, i) =>
@@ -119,11 +154,7 @@ function MenuItems({ items }: { items: MenuEntry[] }) {
     ) : it.kind === 'label' ? (
       <p key={i} className="d-menu__label">{it.label}</p>
     ) : (
-      <BaseMenu.Item key={i} className="d-menu__item" onClick={it.onSelect} disabled={it.disabled} data-tone={it.danger ? 'danger' : undefined} aria-checked={it.checked}>
-        {it.lead ?? <span style={{ width: 0 }} />}
-        <span>{it.label}</span>
-        {it.hint && <span className="d-menu__hint">{it.hint}</span>}
-      </BaseMenu.Item>
+      <MenuItem key={i} it={it} />
     ),
   )
 }
@@ -182,7 +213,7 @@ export function ContextMenu({ items, children }: { items: MenuEntry[] | null | u
 
 /** The text selected inside an element, if any: what "Copy" copies before the whole of it. */
 export function selectedWithin(el: Element | null): string {
-  const sel = window.getSelection()
+  const sel = el?.ownerDocument.getSelection()
   if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) return ''
   return el.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.toString() : ''
 }

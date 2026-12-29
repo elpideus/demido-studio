@@ -1,11 +1,12 @@
 /* Text written by someone else (a model, a model card), drawn as Markdown and never as HTML. */
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { ContextMenu, Icon } from '@/ui'
 import { Chart } from '@/ui/chart'
 import { toast } from '@/data/store'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { writeClipboard } from './clipboard'
 
 /** A block of code in the language it names, highlighted once the highlighter and the language are loaded;
     until then, and in a language Demido does not know, as it is. Inline code has no language, and is as it is. */
@@ -30,7 +31,7 @@ function Block({ children }: { children?: ReactNode }) {
   const language = /language-([\w+#.-]+)/.exec((children as { props?: { className?: string } } | undefined)?.props?.className ?? '')?.[1]
   const copy = () => {
     const text = pre.current?.innerText ?? ''
-    navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400) }, () => toast('Not copied.', undefined, 'task-failed'))
+    writeClipboard(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400) }, () => toast('Not copied.', undefined, 'task-failed'))
   }
   return (
     <ContextMenu items={[{ label: 'Copy the code', lead: <Icon icon={Copy} size="sm" />, onSelect: copy }]}>
@@ -84,6 +85,10 @@ const PLUGINS = [remarkGfm]
     `writing`: the text is still arriving, so a chart whose block is not closed yet is shown as its text, and drawn
     when it is whole. */
 export function Prose({ text, writing = false }: { text: string; writing?: boolean }) {
+  return <Written text={text} writing={writing} />
+}
+/** Drawn again only when the words change: reading Markdown is the slowest part of showing a conversation. */
+const Written = memo(function Written({ text, writing }: { text: string; writing: boolean }) {
   const shown = useMemo(() => ({ text, writing }), [text, writing])
   return (
     <div className="d-prose">
@@ -92,4 +97,4 @@ export function Prose({ text, writing = false }: { text: string; writing?: boole
       </Shown.Provider>
     </div>
   )
-}
+})

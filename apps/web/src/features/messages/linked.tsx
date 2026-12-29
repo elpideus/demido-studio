@@ -5,11 +5,13 @@
    one line on the service's terms (using one's own account from another app can go against them). Telegram needs
    an api_id and api_hash from my.telegram.org/apps (opened from here), the number, the code Telegram sends, and
    the password where there is one. Once linked, the chats are the service's own (conversation.tsx). */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ExternalLink, Link2, Trash2, TriangleAlert } from 'lucide-react'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { coreSend, onCoreEvent } from '@/data/core'
+import { useRead } from '@/data/read'
 import { toast } from '@/data/store'
 import { Button, Dialog, Glyph, Icon, Signal } from '@/ui'
+import { useKeysHere } from '@/ui/keys'
 import { WordsAccount } from './words'
 import telegramSignIn from '@/assets/guides/telegram-sign-in.png'
 import waMenu from '@/assets/guides/whatsapp-menu.webp'
@@ -37,12 +39,9 @@ const Terms = ({ service }: { service: string }) => <p className="lk__terms"><Ic
 
 /** A guide's picture, full size; Escape or a click closes it. */
 function Enlarged({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
-  }, [onClose])
-  return <div className="wa__lightbox" role="dialog" aria-label={alt} onClick={onClose}><img src={src} alt={alt} /></div>
+  const whole = useRef<HTMLDivElement>(null)
+  useKeysHere(whole, true, (e) => { if (e.key === 'Escape') { e.preventDefault(); onClose() } })
+  return <div className="wa__lightbox" ref={whole} role="dialog" aria-label={alt} onClick={onClose}><img src={src} alt={alt} /></div>
 }
 
 /** WhatsApp shows a pairing code as it is typed on the phone: two groups of four. */
@@ -245,19 +244,20 @@ function DiscordLink({ onDone }: { onDone: () => void }) {
 
 /** The person's own account on a service: linked (its chats), or the few steps to link it. */
 export function YourAccount({ svc }: { svc: Service }) {
-  const [accounts, setAccounts] = useState<LinkedAccount[] | null>(null)
+  const { data, error, again } = useRead<LinkedAccount[]>('/linked')
+  const accounts = data?.filter((x) => x.service === svc.id)
   const [removing, setRemoving] = useState<LinkedAccount | null>(null)
-  const read = () => coreGet<LinkedAccount[]>('/linked').then((a) => setAccounts(a.filter((x) => x.service === svc.id)), () => setAccounts([]))
   useEffect(() => {
-    void read()
-    const offs = ['linked.added', 'linked.changed', 'linked.linked', 'linked.removed', 'linked.gone', 'linked.stopped'].map((k) => onCoreEvent(k, () => void read()))
+    const offs = ['linked.added', 'linked.changed', 'linked.linked', 'linked.removed', 'linked.gone', 'linked.stopped'].map((k) => onCoreEvent(k, () => void again()))
     return () => offs.forEach((o) => o())
-  }, [svc.id])
+  }, [])
   const remove = async (a: LinkedAccount) => {
     setRemoving(null)
     await coreSend('DELETE', base(a.id)).then(() => toast(`${a.name} is no longer in Demido.`, undefined, 'task-done'), (e: Error) => toast(`Not removed. ${e.message}`, undefined, 'task-failed'))
-    void read()
+    void again()
   }
+  // Not read is not "none linked": the way to link one is shown only when the core says so.
+  if (!accounts && error) return <Signal level="caution" actions={<Button size="sm" onClick={() => void again()}>Try again</Button>}>Your account was not read. {error}</Signal>
   if (!accounts) return <p className="app-empty"><Glyph name="task-running" busy /> Reading…</p>
   const linked = accounts.find((a) => a.state !== 'linking')
   const pending = accounts.find((a) => a.state === 'linking') ?? null
@@ -265,9 +265,9 @@ export function YourAccount({ svc }: { svc: Service }) {
     <>
       {linked ? <WordsAccount.Provider value={linked.id}><Chats key={linked.id} account={linked} svc={svc} onRemove={() => setRemoving(linked)} /></WordsAccount.Provider> : (
         <div className="app-page"><div className={`app-page__inner lk__page${svc.id === 'whatsapp' ? '' : ' app-page__inner--narrow'}`}>
-          {svc.id === 'whatsapp' && <WhatsAppLink pending={pending} onDone={() => void read()} />}
-          {svc.id === 'telegram' && <TelegramLink pending={pending} onDone={() => void read()} />}
-          {svc.id === 'discord' && <DiscordLink onDone={() => void read()} />}
+          {svc.id === 'whatsapp' && <WhatsAppLink pending={pending} onDone={() => void again()} />}
+          {svc.id === 'telegram' && <TelegramLink pending={pending} onDone={() => void again()} />}
+          {svc.id === 'discord' && <DiscordLink onDone={() => void again()} />}
           {pending && <div><Button size="sm" variant="ghost" onClick={() => void remove(pending)}><Icon icon={Trash2} size="sm" />Start over</Button></div>}
         </div></div>
       )}

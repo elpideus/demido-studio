@@ -14,8 +14,9 @@ import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, ClipboardPaste, C
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { toast } from '@/data/store'
 import { downloadUrl, forgetDownload, isPerson, keepUpload, liveOf, nameOf, readDownloads, readProfiles, sessionProfile, useBrowser, useProfileIn, type Download as Downloaded } from '@/data/browser'
-import { Button, ContextMenu, Glyph, Icon, MenuAt, Tip, cx, type MenuEntry } from '@/ui'
-import { useInsert } from './draft'
+import { Button, ContextMenu, Glyph, Icon, MenuAt, Tip, cx, useOwnDocument, type MenuEntry } from '@/ui'
+import { copyText } from '@/ui/clipboard'
+import { insert } from './draft'
 
 interface Meta { deviceWidth: number; deviceHeight: number; offsetTop: number; pageScaleFactor: number; scrollOffsetX: number; scrollOffsetY: number }
 interface TabFacts { id: string; address: string; title: string }
@@ -57,25 +58,6 @@ interface There { link: string | null; linkWords: string | null; picture: string
 
 const sizeOf = (n: number) => (n < 1e3 ? `${n} bytes` : n < 1e6 ? `${(n / 1e3).toFixed(1)} kB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(1)} GB`)
 const shortened = (s: string, n = 30) => (s.length > n ? `${s.slice(0, n)}…` : s)
-
-/** Puts text on the person's own clipboard. */
-async function copyOut(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    // Where the clipboard is not given to the page (a server reached over plain HTTP): as browsers did before, and
-    // the keys go back where they were.
-    const was = document.activeElement as HTMLElement | null
-    const t = document.createElement('textarea')
-    t.value = text
-    document.body.append(t)
-    t.select()
-    document.execCommand('copy')
-    t.remove()
-    was?.focus({ preventScroll: true })
-  }
-  toast('Copied.')
-}
 
 const TOOLS: { tool: Tool; icon: typeof Pencil; label: string }[] = [
   { tool: 'browse', icon: MousePointer2, label: 'Use the page' },
@@ -138,7 +120,6 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
   const touches = useRef(new Map<number, [number, number]>())
   // What the socket says that is answered with what this render knows (the newest functions, not the first).
   const heard = useRef<(said: Record<string, unknown>) => void>(() => {})
-  const put = useInsert((s) => s.put)
   // Where the model last was, to go back to when the session's browser comes up empty (it closes when idle).
   const resumeAt = useRef(resume)
   useEffect(() => { resumeAt.current = resume }, [resume])
@@ -198,14 +179,15 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, round])
 
+  const page = useOwnDocument()
   // Watching is a word too: the core lets a quiet view go after two minutes, and a view shown again comes back.
   useEffect(() => {
-    const here = setInterval(() => { if (document.visibilityState === 'visible') send({ type: 'here' }) }, 30_000)
-    const back = () => { if (document.visibilityState === 'visible' && socket.current?.readyState !== WebSocket.OPEN) setRound((r) => r + 1) }
-    document.addEventListener('visibilitychange', back)
-    return () => { clearInterval(here); document.removeEventListener('visibilitychange', back) }
+    const here = setInterval(() => { if (page.visibilityState === 'visible') send({ type: 'here' }) }, 30_000)
+    const back = () => { if (page.visibilityState === 'visible' && socket.current?.readyState !== WebSocket.OPEN) setRound((r) => r + 1) }
+    page.addEventListener('visibilitychange', back)
+    return () => { clearInterval(here); page.removeEventListener('visibilitychange', back) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [page])
 
   // The page is laid out at the size it is shown at.
   const sizeNow = () => {
@@ -339,14 +321,14 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
       const link = there.link
       items.push(
         { label: 'Open the link in a new tab', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => send({ type: 'newTab', address: link }) },
-        { label: 'Copy the link’s address', lead: <Icon icon={Link} size="sm" />, onSelect: () => void copyOut(link) },
+        { label: 'Copy the link’s address', lead: <Icon icon={Link} size="sm" />, onSelect: () => void copyText(link) },
       )
     }
     if (there.picture && /^https?:/.test(there.picture)) {
       const picture = there.picture
       items.push(
         { label: 'Open the picture in a new tab', lead: <Icon icon={ImageIcon} size="sm" />, onSelect: () => send({ type: 'newTab', address: picture }) },
-        { label: 'Copy the picture’s address', lead: <Icon icon={Link} size="sm" />, onSelect: () => void copyOut(picture) },
+        { label: 'Copy the picture’s address', lead: <Icon icon={Link} size="sm" />, onSelect: () => void copyText(picture) },
       )
     }
     if (there.chosen.trim()) {
@@ -388,7 +370,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
   heard.current = (said) => {
     if (said.type === 'turn') setTurn(said.turn as Turn)
     else if (said.type === 'files') setAsksFiles(String(said.mode ?? 'selectSingle'))
-    else if (said.type === 'copied') { if (said.text) void copyOut(String(said.text)) }
+    else if (said.type === 'copied') { if (said.text) void copyText(String(said.text)) }
     else if (said.type === 'zoomed') setZoom(Number(said.zoom) || 1)
     else if (said.type === 'found') setFinding((f) => (f ? { ...f, count: Number(said.count), at: Number(said.at) } : f))
     else if (said.type === 'history') historyMenu(said.entries as { id: number; title: string; address: string }[], Number(said.at))
@@ -458,7 +440,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
               { label: 'Reload', lead: <Icon icon={RotateCw} size="sm" />, onSelect: () => { if (t.id !== front) send({ type: 'activate', id: t.id }); send({ type: 'reload' }) } },
               { kind: 'sep' },
               ...(!blank(t.address) ? [
-                { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(t.address).then(() => toast('Copied.')) },
+                { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(t.address) },
                 { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => window.open(t.address, '_blank', 'noopener,noreferrer') },
                 { kind: 'sep' as const },
               ] : []),
@@ -603,7 +585,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
             <Tip key={t.tool} label={t.label}><button type="button" className={cx('lb__tool', tool === t.tool && 'is-on')} aria-pressed={tool === t.tool} aria-label={t.label} onClick={() => { setTool(t.tool); setHover(null); setNoting(null) }}><Icon icon={t.icon} size="sm" /></button></Tip>
           ))}
           <span className="lb__tools-sep" />
-          <Tip label="Into the message box, as words"><button type="button" className="lb__tool lb__tool--send" disabled={marks.length === 0} aria-label="Put the marks into the message box" onClick={() => { put(session, asText(marks, tab)); toast(`${marks.length} ${marks.length === 1 ? 'mark' : 'marks'} in the message box.`) }}><Icon icon={MessageSquarePlus} size="sm" /><span>{marks.length}</span></button></Tip>
+          <Tip label="Into the message box, as words"><button type="button" className="lb__tool lb__tool--send" disabled={marks.length === 0} aria-label="Put the marks into the message box" onClick={() => { insert(session, asText(marks, tab)); toast(`${marks.length} ${marks.length === 1 ? 'mark' : 'marks'} in the message box.`) }}><Icon icon={MessageSquarePlus} size="sm" /><span>{marks.length}</span></button></Tip>
           <Tip label="Clear the marks"><button type="button" className="lb__tool" disabled={marks.length === 0} aria-label="Clear the marks" onClick={() => setMarks([])}><Icon icon={Trash2} size="sm" /></button></Tip>
         </div>
       )}

@@ -6,8 +6,10 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Copy, FileCode, FileText, Image } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { keepAsFile, listArtifacts, putIntoFolder, readArtifact, readVersion, versionFileUrl, type Artifact, type ArtifactShownAs, type Version, type VersionFacts } from '@/data/artifacts'
-import { CoreProblem, useFolderTicks, type FolderEntry } from '@/data/session-files'
+import { CoreProblem } from '@/data/core'
+import { useFolderTick, type FolderEntry } from '@/data/session-files'
 import { Button, Dialog, Glyph, Icon, Segmented, Select, Signal, ContextMenu } from '@/ui'
+import { copyText } from '@/ui/clipboard'
 import { Prose } from '@/ui/prose'
 import { Chart } from '@/ui/chart'
 import { CHART } from './real'
@@ -20,7 +22,7 @@ const when = (ms: number) => new Date(ms).toLocaleString()
 
 /** A session's artifacts, read again when a tool was used in it (the model may have given another). */
 export function useArtifacts(session: string | undefined): Artifact[] | null {
-  const tick = useFolderTicks((s) => (session ? s.ticks[session] ?? 0 : 0))
+  const tick = useFolderTick(session ?? '')
   // Whose list it is: another session's is not shown while this one's is read.
   const [read, setRead] = useState<{ session: string; list: Artifact[] } | null>(null)
   useEffect(() => {
@@ -39,7 +41,7 @@ export function ArtifactList({ artifacts, open, onOpen }: { artifacts: Artifact[
         <li key={a.id}>
           <ContextMenu items={[
             { label: 'Open', lead: <Icon icon={ICON[a.shown_as]} size="sm" />, onSelect: () => onOpen(a) },
-            { label: 'Copy the name', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(a.name) },
+            { label: 'Copy the name', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(a.name) },
           ]}>
           <button type="button" className="d-row d-row--compact" aria-current={a.id === open ? 'true' : undefined} onClick={() => onOpen(a)}>
             <span className="d-row__lead"><Icon icon={ICON[a.shown_as]} /></span>
@@ -133,7 +135,7 @@ function IntoFolder({ session, artifact, n, onPut }: { session: string; artifact
 /** One artifact, at the version asked for; with none asked, its last, and the next one when the model gives it.
     In a session with a folder, it can be put there (`onPut` opens the file it became). */
 export function ArtifactView({ session, id, n: asked, folder, onPut }: { session: string; id: string; n?: number; folder: string | null; onPut: (e: FolderEntry) => void }) {
-  const tick = useFolderTicks((s) => s.ticks[session] ?? 0)
+  const tick = useFolderTick(session)
   const [facts, setFacts] = useState<{ artifact: Artifact; versions: VersionFacts[] } | null>(null)
   // `null`: the last version, whichever that is.
   const [n, setN] = useState<number | null>(asked ?? null)

@@ -7,11 +7,13 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } 
 import { useLocation, useNavigate } from 'react-router'
 import { ArrowUp, BookOpen, ChevronRight, Copy, FilePlus, Folder, FolderInput, FolderPlus, Gift, HardDrive, Home, MessageSquare, MessagesSquare, Network, PenLine, RefreshCw, Upload, Wallpaper, X } from 'lucide-react'
 import { useFilesFocus } from '@/data/artifacts'
-import { CoreProblem, isUnder, listFolder, newFile, useFolderTicks, watchFolders, type FolderEntry, type Listing } from '@/data/session-files'
+import { CoreProblem } from '@/data/core'
+import { isUnder, listFolder, newFile, useFolderTick, useFolderTicks, watchFolders, type FolderEntry, type Listing } from '@/data/session-files'
 import { addPlace, DRAGGED, forgetPlace, importVault, keepInStep, moveTo, newFolder, newVault, readPlaces, renamePlace, stepNow, upload, usePlaces, watchPlaces, whereOf, type Dragged, type Place } from '@/data/places'
 import { setSetting, toast } from '@/data/store'
 import { pictureFromPlace, readWallpapers, SETTING } from '@/data/wallpaper'
 import { Button, ContextMenu, Dialog, Glyph, Icon, Signal, Tip, Toggle, type MenuEntry } from '@/ui'
+import { copyText } from '@/ui/clipboard'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { ArtifactList, ArtifactView, useArtifacts } from './artifact'
 import { DeletedFiles, ICON, NameIt, size, useEntryMenu, Viewer } from './real'
@@ -106,7 +108,7 @@ function PlaceRow({ place, current, onGo, onChanged }: { place: Place; current: 
   const menu: MenuEntry[] = [
     { label: 'Open', onSelect: onGo },
     ...(place.kind === 'vault' ? [{ label: 'Open in the Vault', lead: <Icon icon={Network} size="sm" />, onSelect: () => navigate(`/vault/${encodeURIComponent(place.id)}`) }] : []),
-    { label: 'Copy its path', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(place.path).then(() => toast('Copied.')) },
+    { label: 'Copy its path', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(place.path) },
     ...(place.kind !== 'session' ? [{ label: 'Rename…', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => setAsking('rename') }] : []),
     ...(place.kind === 'vault' && place.own ? [{ label: place.keep_in_step ? 'Kept in step with…' : 'Keep in step with an Obsidian vault…', lead: <Icon icon={RefreshCw} size="sm" />, onSelect: () => setAsking('step') }] : []),
     ...(place.keep_in_step ? [{ label: 'Step now', onSelect: () => void stepNow(place.id).then((s) => toast(s.came.length + s.went.length + s.conflicts.length ? `${s.came.length} came, ${s.went.length} went${s.conflicts.length ? `, ${s.conflicts.length} kept as both` : ''}.` : 'They are in step.'), (e: Error) => toast(e.message, undefined, 'task-failed')) }] : []),
@@ -254,7 +256,7 @@ function EntryRow({ entry, where, selected, onSelect, onOpen, menu, onChanged }:
 }
 
 function FolderView({ place, where, path, hidden, onGo, onOpen }: { place: Place; where: string; path: string; hidden: boolean; onGo: (p: string) => void; onOpen: (e: FolderEntry) => void }) {
-  const tick = useFolderTicks((s) => s.ticks[where] ?? 0)
+  const tick = useFolderTick(where)
   const bump = useFolderTicks((s) => s.bump)
   const [listing, setListing] = useState<Listing | null>(null)
   const [problem, setProblem] = useState<string | null>(null)

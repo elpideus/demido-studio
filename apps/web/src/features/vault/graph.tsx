@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ForceGraph from 'force-graph'
 import { forceX, forceY } from 'd3-force'
-import { useFolderTicks } from '@/data/session-files'
+import { useFolderTick } from '@/data/session-files'
 import { vaultGraph, type GraphEdge, type GraphNode } from '@/data/places'
 import { Glyph, Segmented, Toggle } from '@/ui'
 
@@ -34,7 +34,7 @@ function colours(el: HTMLElement) {
 export default function GraphView({ placeId, focus, onOpen }: { placeId: string; focus: string | null; onOpen: (path: string, newWindow: boolean) => void }) {
   const holder = useRef<HTMLDivElement>(null)
   const graph = useRef<ForceGraph<Drawn, Joined> | null>(null)
-  const tick = useFolderTicks((s) => s.ticks[`place:${placeId}`] ?? 0)
+  const tick = useFolderTick(`place:${placeId}`)
   const [data, setData] = useState<{ nodes: GraphNode[]; links: GraphEdge[] } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [depth, setDepth] = useState<'1' | '2' | 'all'>(focus ? '1' : 'all')

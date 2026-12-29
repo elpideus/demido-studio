@@ -5,7 +5,7 @@
    kept and its last four characters. Read once when a core is found, and again when the core says an account,
    a choice or a cost changed. */
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { toast } from './store'
 
 export interface KeyFacts { name: string; label: string; kept_in: 'keyring' | 'file' | 'locked'; ends_with: string; added_at: number }
@@ -280,6 +280,7 @@ export function startProviders() {
   if (started) return
   started = true
   void readProviders()
+  onMissed(() => void readProviders())
   for (const kind of ['provider.account.added', 'provider.account.changed', 'provider.account.key', 'provider.account.removed', 'provider.model.chosen', 'provider.model.dropped', 'provider.used', 'provider.plan']) onCoreEvent(kind, () => void readProviders())
   onCoreEvent('setting.changed', (e) => { if (e.subject === 'providers.monthlyLimit') void readProviders() })
   for (const kind of ['program.downloaded', 'program.removed', 'program.signin']) onCoreEvent(kind, () => void readProviders())

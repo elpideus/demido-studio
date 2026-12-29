@@ -6,6 +6,7 @@ import { Copy, Link2, LogOut, Pencil, RefreshCw, Search, UserPlus } from 'lucide
 import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/store'
 import { Button, Dialog, Glyph, Icon } from '@/ui'
+import { copyText } from '@/ui/clipboard'
 
 interface Contact { id: string; name: string; phone?: string | null; username?: string | null }
 const base = (id: string) => `/linked/${encodeURIComponent(id)}`
@@ -99,7 +100,7 @@ export function GroupManage({ account, chat, name, about, members, onChanged, on
       {link && (
         <div className="grp__link">
           <span className="d-mono">{link}</span>
-          <Button size="sm" variant="ghost" iconOnly aria-label="Copy the link" onClick={() => void navigator.clipboard.writeText(link).then(() => toast('Copied.'))}><Icon icon={Copy} size="sm" /></Button>
+          <Button size="sm" variant="ghost" iconOnly aria-label="Copy the link" onClick={() => void copyText(link)}><Icon icon={Copy} size="sm" /></Button>
           <Button size="sm" variant="ghost" iconOnly aria-label="A new link (the old one stops working)" onClick={() => void getLink(true)}><Icon icon={RefreshCw} size="sm" /></Button>
         </div>
       )}

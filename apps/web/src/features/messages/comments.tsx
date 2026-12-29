@@ -4,8 +4,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { MessageCircle, Reply, SendHorizontal, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
+import { back, draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
 import { toast } from '@/data/store'
 import { Button, Icon, Tip } from '@/ui'
+import { isSend } from '@/ui/keys'
 import { Carried } from './carried'
 import { Words } from './words'
 import type { Line } from './conversation'
@@ -22,34 +24,51 @@ export function Comments({ account, post, onClose, onOpen, onCommented }: {
   const url = `/linked/${enc(account)}/chats/${enc(post.chat)}/messages/${enc(post.id)}/comments`
   const [lines, setLines] = useState<Line[] | null>(null)
   const [more, setMore] = useState(false)
-  const [text, setText] = useState('')
+  // What is typed is kept under the post it is for, and an answer is shown under the post it was asked for.
+  const place = `comment/${account}/${post.chat}/${post.id}`
+  const [text, setText] = useDraft(place, '')
+  const shown = useRef(url)
+  shown.current = url
+  const on = useRef(false)
   const [replyTo, setReplyTo] = useState<Line | null>(null)
   const [busy, setBusy] = useState(false)
   const list = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    setLines(null); setReplyTo(null)
-    void coreGet<Line[]>(url).then((l) => { setLines(l); setMore(l.length >= 50); requestAnimationFrame(() => list.current?.scrollTo({ top: list.current.scrollHeight })) }, (e: Error) => { toast(`The comments were not read. ${e.message}`, undefined, 'task-failed'); setLines([]) })
+    let alive = true
+    setLines(null); setReplyTo(null); setMore(false)
+    void coreGet<Line[]>(url).then((l) => { if (!alive) return; setLines(l); setMore(l.length >= 50); requestAnimationFrame(() => list.current?.scrollTo({ top: list.current.scrollHeight })) }, (e: Error) => { if (!alive) return; toast(`The comments were not read. ${e.message}`, undefined, 'task-failed'); setLines([]) })
+    return () => { alive = false }
   }, [url])
 
   const earlier = async () => {
     if (!lines?.length) return
     try {
       const got = await coreGet<Line[]>(`${url}?before=${enc(lines[0].id)}`)
+      if (shown.current !== url) return
       setLines((l) => [...got.filter((g) => !l?.some((x) => x.id === g.id)), ...(l ?? [])])
       setMore(got.length >= 50)
     } catch (e) { toast(`Not read. ${(e as Error).message}`, undefined, 'task-failed') }
   }
   const send = async () => {
-    if (!text.trim() || busy) return
+    const words = draftOf(place, '').trim()
+    if (!words || on.current) return
+    on.current = true
+    dropDraft(place)
     setBusy(true)
     try {
-      const l = await coreSend<Line>('POST', url, { text, quote: replyTo?.id })
-      setLines((all) => [...(all ?? []), l])
-      setText(''); setReplyTo(null)
+      const l = await coreSend<Line>('POST', url, { text: words, quote: replyTo?.id })
       onCommented()
-      requestAnimationFrame(() => list.current?.scrollTo({ top: list.current.scrollHeight, behavior: 'smooth' }))
-    } catch (e) { toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed') }
+      if (shown.current === url) {
+        setLines((all) => [...(all ?? []), l])
+        setReplyTo(null)
+        list.current?.ownerDocument.defaultView?.requestAnimationFrame(() => list.current?.scrollTo({ top: list.current.scrollHeight, behavior: 'smooth' }))
+      }
+    } catch (e) {
+      setDraft(place, '', (since) => back(words, since))
+      toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed')
+    }
+    on.current = false
     setBusy(false)
   }
   const byId = new Map((lines ?? []).map((l) => [l.id, l]))
@@ -91,7 +110,7 @@ export function Comments({ account, post, onClose, onOpen, onCommented }: {
         <form className="d-composer chat__composer" onSubmit={(e) => { e.preventDefault(); void send() }}>
           <textarea className="d-composer__input" rows={1} maxLength={4096} placeholder="Comment, as yourself" aria-label="Comment" value={text}
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } if (e.key === 'Escape') setReplyTo(null) }} />
+            onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void send() } if (e.key === 'Escape' && replyTo) { e.preventDefault(); setReplyTo(null) } }} />
           <div className="d-composer__bar">
             <span className="d-composer__spacer" />
             <Button variant="primary" size="sm" type="submit" disabled={busy || !text.trim()}><Icon icon={SendHorizontal} size="sm" />{busy ? 'Sending…' : 'Comment'}</Button>

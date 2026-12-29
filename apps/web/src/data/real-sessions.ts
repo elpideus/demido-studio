@@ -4,8 +4,14 @@
    answer's words as they arrive (`message.delta`, told several times a second), and its end. Because it
    follows the news and not its own requests, an answer started somewhere else (the command line, another
    window) appears here too, as it is written. */
+import { useEffect } from 'react'
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { announce, firstSentence } from './announce'
+import { coreGet, coreSend, isGone, onCoreEvent, onMissed } from './core'
+import { draftNames, dropDraft } from './drafts'
+import { dropDraftsOf } from './session-files'
+import { LiveText, type Writing } from './live'
+import { inOrder, outdated } from './read'
 import { toast } from './store'
 
 /** `cost_usd`: what the answer cost at a provider, with everything asked for it; absent for a model on this computer. `cost_exact`: the provider's own figure, or Demido's count from tokens and prices. */
@@ -61,8 +67,10 @@ interface Real {
   naming: Naming
   /** The sessions that were opened, with everything said in them. */
   open: Record<string, SessionDetail>
+  /** The open sessions whose last reading failed, and why. What was read before is still shown. */
+  unread: Record<string, string>
   /** The answers being written right now, by message id: the words that have arrived so far. */
-  writing: Record<string, { text: string; thought: string }>
+  writing: Record<string, Writing>
   /** What the answers being written have done so far, by message id: the tools used, the tasks and how they stand. */
   working: Record<string, { steps?: CoreStep[]; tasks?: CoreTask[] }>
   /** The sessions whose older part is being written up right now. */
@@ -72,26 +80,23 @@ interface Real {
   error: string | null
 }
 
-export const useReal = create<Real>(() => ({ list: null, groups: [], naming: { running: false, done: 0, of: 0 }, open: {}, writing: {}, working: {}, shortening: {}, describing: {}, error: null }))
+export const useReal = create<Real>(() => ({ list: null, groups: [], naming: { running: false, done: 0, of: 0 }, open: {}, unread: {}, writing: {}, working: {}, shortening: {}, describing: {}, error: null }))
 const set = useReal.setState
 const get = useReal.getState
 
-export async function readSessions() {
-  try {
-    const list = await coreGet<CoreSession[]>('/sessions')
+export function readSessions(): Promise<void> {
+  return inOrder('sessions', () => coreGet<CoreSession[]>('/sessions'), (list) => {
     // A session that is open has its name, its tags and its group from here too: a model may have given them since.
     const open = { ...get().open }
     for (const s of list) if (open[s.id]) open[s.id] = { ...open[s.id], session: { ...open[s.id].session, title: s.title, tags: s.tags, group_id: s.group_id, title_by: s.title_by } }
     set({ list, open, error: null })
-  } catch (e) {
-    set({ error: (e as Error).message })
-  }
+  }, (e) => set({ error: e.message }))
 }
 
 /** The groups, and how naming the older sessions stands. A core older than this window has neither. */
 async function readGroups() {
-  const [groups, naming] = await Promise.all([coreGet<CoreGroup[]>('/sessions/groups').catch(() => []), coreGet<Naming>('/sessions/naming').catch(() => get().naming)])
-  set({ groups, naming })
+  await inOrder('sessions/groups', () => Promise.all([coreGet<CoreGroup[]>('/sessions/groups').catch(() => get().groups), coreGet<Naming>('/sessions/naming').catch(() => get().naming)]),
+    ([groups, naming]) => set({ groups, naming }), () => {})
 }
 
 /** The sessions a search finds. `inside`: what was said is read too, which is slower. */
@@ -159,20 +164,93 @@ export async function stopNamingOlder() {
   await coreSend<Naming>('DELETE', '/sessions/naming').then((naming) => set({ naming }), (e: Error) => toast(e.message, undefined, 'task-failed'))
 }
 
-export async function readSession(id: string) {
-  try {
-    const detail = await coreGet<SessionDetail>(`/sessions/${id}`)
+/** What a session's reading and its news are kept in order under. */
+const orderOf = (id: string) => `session:${id}`
+
+/** Changes an open session here, before the core's own word of it comes. */
+function change(id: string, how: (at: SessionDetail) => SessionDetail) {
+  outdated(orderOf(id))
+  const at = get().open[id]
+  if (at) set({ open: { ...get().open, [id]: how(at) } })
+}
+
+/** The new reading, with everything that did not change left as the very same value: what is drawn from it is then left
+    alone too. A long conversation is read again at each turn of it, and nearly all of it is as it was. */
+function keepSame(was: SessionDetail | undefined, now: SessionDetail): SessionDetail {
+  if (!was) return now
+  const same = <T,>(a: T, b: T) => (JSON.stringify(a) === JSON.stringify(b) ? a : b)
+  const before = new Map(was.messages.map((m) => [m.id, m]))
+  const kept = { ...now, messages: now.messages.map((m) => { const old = before.get(m.id); return old ? same(old, m) : m }) }
+  for (const k of ['session', 'tasks', 'changes', 'summaries', 'queued', 'asking', 'plan', 'sandbox', 'context', 'thinking_choices'] as const) Object.assign(kept, { [k]: same(was[k], now[k]) })
+  return kept
+}
+
+/** The answers being written, put together from the core's news of them. Read again when a piece is missing. */
+const live = new LiveText((session) => void readSession(session))
+/** The pieces that came since the screen was last drawn. A model writes faster than a screen shows. */
+const pieces = new Map<string, Writing>()
+/** The whole of an answer is drawn for each piece of it, so a long one is drawn less often. */
+const drawEvery = (written: number) => Math.min(250, 33 + written / 200)
+let drawn = 0
+let drawing: ReturnType<typeof setTimeout> | null = null
+/** Not by the page's own frames: a session moved out into a window of its own is seen while the page it is run from
+    is hidden, and a hidden page has none. */
+function drawPieces() {
+  if (drawing) clearTimeout(drawing)
+  drawing = null
+  drawn = Date.now()
+  if (!pieces.size) return
+  set({ writing: { ...get().writing, ...Object.fromEntries(pieces) } })
+  pieces.clear()
+}
+/** After news was missed, what an answer was last seen doing is old: the stored session says it. */
+const missedWork = new Set<string>()
+
+export function readSession(id: string): Promise<void> {
+  return inOrder(orderOf(id), () => coreGet<SessionDetail>(`/sessions/${id}`), (detail) => {
     // Words that arrived for a message that is stored whole by now are no longer needed.
-    const [writing, working] = [{ ...get().writing }, { ...get().working }]
-    for (const m of detail.messages) if (m.state !== 'answering') { delete writing[m.id]; delete working[m.id] }
-    set({ open: { ...get().open, [id]: detail }, writing, working })
-  } catch (e) {
-    // It was deleted, here or somewhere else.
-    const open = { ...get().open }
-    delete open[id]
-    set({ open })
-    if (!/no session/i.test((e as Error).message)) toast((e as Error).message, undefined, 'task-failed')
-  }
+    const [writing, working, unread] = [{ ...get().writing }, { ...get().working }, { ...get().unread }]
+    for (const m of detail.messages) {
+      if (m.state !== 'answering') { live.done(m.id); pieces.delete(m.id); delete writing[m.id] }
+      if (m.state !== 'answering' || missedWork.has(id)) delete working[m.id]
+    }
+    missedWork.delete(id)
+    delete unread[id]
+    const so_far = live.read((m) => pieces.get(m) ?? writing[m], detail)
+    if (so_far) { pieces.delete(so_far.message); writing[so_far.message] = so_far.writing }
+    set({ open: { ...get().open, [id]: keepSame(get().open[id], detail) }, writing, working, unread })
+  }, (e) => {
+    if (isGone(e)) { forgetSession(id); return }
+    // It is there, and could not be read just now: what is on the screen stays, and the screen says that it may be old.
+    set({ unread: { ...get().unread, [id]: e.message } })
+  })
+}
+
+/** It was deleted, here or somewhere else. */
+function forgetSession(id: string) {
+  const [open, unread] = [{ ...get().open }, { ...get().unread }]
+  delete open[id]
+  delete unread[id]
+  set({ open, unread })
+  for (const name of [`session/${id}`, ...draftNames(`edit/${id}/`)]) dropDraft(name)
+  dropDraftsOf(id)
+}
+
+/** How many places show each session right now. */
+const shown = new Map<string, number>()
+/** A session shown on the screen: read as it opens, and again after news was missed. */
+export function useOpenSession(id: string | null): SessionDetail | undefined {
+  useEffect(() => {
+    if (!id) return
+    shown.set(id, (shown.get(id) ?? 0) + 1)
+    void readSession(id)
+    return () => {
+      const by = shown.get(id)! - 1
+      if (by) shown.set(id, by)
+      else shown.delete(id)
+    }
+  }, [id])
+  return useReal((s) => (id ? s.open[id] : undefined))
 }
 
 /** Starts a session and returns its id, or null with the reason shown. */
@@ -193,9 +271,8 @@ export async function say(id: string, content: string, plan = false, pictures: s
   try {
     // Said from the window, where the person is there to say yes to a plan.
     const turn = await coreSend<{ said: CoreMessage; answer: CoreMessage }>('POST', `/sessions/${id}/messages`, { content, plan, watched: true, pictures })
-    const at = get().open[id]
     // Shown at once, without waiting for the news to come round.
-    if (at && !at.messages.some((m) => m.id === turn.said.id)) set({ open: { ...get().open, [id]: { ...at, answering: true, messages: [...at.messages, turn.said, turn.answer] } } })
+    change(id, (at) => (at.messages.some((m) => m.id === turn.said.id) ? at : { ...at, answering: true, messages: [...at.messages, turn.said, turn.answer] }))
     return true
   } catch (e) {
     toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed')
@@ -208,8 +285,7 @@ export async function say(id: string, content: string, plan = false, pictures: s
 export async function queueMessage(id: string, content: string, plan = false, pictures: string[] = []): Promise<boolean> {
   try {
     const kept = await coreSend<CoreQueued>('POST', `/sessions/${id}/queued`, { content, plan, pictures })
-    const at = get().open[id]
-    if (at && !(at.queued ?? []).some((q) => q.id === kept.id)) set({ open: { ...get().open, [id]: { ...at, queued: [...(at.queued ?? []), kept] } } })
+    change(id, (at) => ((at.queued ?? []).some((q) => q.id === kept.id) ? at : { ...at, queued: [...(at.queued ?? []), kept] }))
     return true
   } catch (e) {
     toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed')
@@ -321,8 +397,7 @@ export async function taskAgain(id: string, task: string, said: string): Promise
 export async function pinMessage(id: string, message: string, pinned: boolean): Promise<boolean> {
   try {
     const m = await coreSend<CoreMessage>('PUT', `/sessions/${id}/messages/${message}/pin`, { pinned })
-    const at = get().open[id]
-    if (at) set({ open: { ...get().open, [id]: { ...at, messages: at.messages.map((x) => (x.id === m.id ? { ...x, pinned: m.pinned } : x)) } } })
+    change(id, (at) => ({ ...at, messages: at.messages.map((x) => (x.id === m.id ? { ...x, pinned: m.pinned } : x)) }))
     return true
   } catch (e) {
     toast(`Not ${pinned ? 'pinned' : 'let go'}. ${(e as Error).message}`, undefined, 'task-failed')
@@ -390,10 +465,21 @@ export async function setUpSandbox(id: string): Promise<Sandbox | null> {
 export async function deleteSession(id: string) {
   try {
     await coreSend('DELETE', `/sessions/${id}`)
+    forgetSession(id)
+    outdated('sessions')
     await readSessions()
   } catch (e) {
     toast(`Not deleted. ${(e as Error).message}`, undefined, 'task-failed')
   }
+}
+
+/** An answer on the screen came to its end: said to who listens to the window instead of looking at it. */
+function sayEnded(kind: string, session: string, message: string) {
+  if (!shown.has(session)) return
+  const m = get().open[session]?.messages.find((x) => x.id === message)
+  if (kind === 'message.done') announce(`Answer ready. ${firstSentence(m?.content ?? '')}`.trim())
+  else if (kind === 'message.failed') announce(`The answer failed. ${m?.problem ?? ''}`.trim())
+  else announce('The answer stopped.')
 }
 
 let started = false
@@ -412,8 +498,11 @@ export function startSessions() {
   for (const kind of ['session.created', 'session.deleted', 'session.changed', 'session.artifact_kept']) onCoreEvent(kind, () => void readSessions())
   onCoreEvent('message.delta', (e) => {
     const id = String(e.data.message)
-    const so_far = get().writing[id] ?? { text: '', thought: '' }
-    set({ writing: { ...get().writing, [id]: { text: so_far.text + String(e.data.text ?? ''), thought: so_far.thought + String(e.data.thought ?? '') } } })
+    pieces.set(id, live.add(pieces.get(id) ?? get().writing[id], id, e.subject, e.data))
+    const since = Date.now() - drawn
+    const every = drawEvery(pieces.get(id)!.text.length)
+    if (since >= every) drawPieces()
+    else drawing ??= setTimeout(drawPieces, every - since)
   })
   // What an answer is doing before it is written: the tools it uses, and its tasks as they are done.
   onCoreEvent('message.steps', (e) => {
@@ -426,13 +515,11 @@ export function startSessions() {
   })
   // A use of a tool is waiting for the person, or was answered; a change was undone.
   onCoreEvent('permission.asked', (e) => {
-    const at = e.subject ? get().open[e.subject] : undefined
-    if (e.subject && at) set({ open: { ...get().open, [e.subject]: { ...at, asking: e.data as unknown as PermissionRequest } } })
+    if (e.subject) change(e.subject, (at) => ({ ...at, asking: e.data as unknown as PermissionRequest }))
   })
   // What waits to be said changed: sent, taken back, held, or a new one.
   onCoreEvent('message.queued', (e) => {
-    const at = e.subject ? get().open[e.subject] : undefined
-    if (e.subject && at) set({ open: { ...get().open, [e.subject]: { ...at, queued: e.data.queued as CoreQueued[] } } })
+    if (e.subject) change(e.subject, (at) => ({ ...at, queued: e.data.queued as CoreQueued[] }))
   })
   onCoreEvent('message.queue_failed', (e) => toast(`A message waiting to be sent could not be sent. ${String(e.data.problem ?? '')} It waits for you.`, undefined, 'task-failed'))
   for (const kind of ['permission.answered', 'plan.proposed', 'plan.answered', 'change.undone', 'session.message']) onCoreEvent(kind, (e) => { if (e.subject && get().open[e.subject]) void readSession(e.subject) })
@@ -460,6 +547,18 @@ export function startSessions() {
   for (const kind of ['message.added', 'message.again', 'message.done', 'message.stopped', 'message.failed'])
     onCoreEvent(kind, (e) => {
       void readSessions()
-      if (e.subject && get().open[e.subject]) void readSession(e.subject)
+      if (e.subject && get().open[e.subject]) void readSession(e.subject).then(() => { if (kind !== 'message.added' && kind !== 'message.again') sayEnded(kind, e.subject!, String(e.data.message)) })
     })
+  // News was missed. The sessions on the screen are read again; of the others nothing old is kept.
+  onMissed(() => {
+    void readSessions()
+    void readGroups()
+    const open = { ...get().open }
+    for (const id of Object.keys(open)) {
+      if (!shown.has(id)) { delete open[id]; continue }
+      missedWork.add(id)
+      void readSession(id)
+    }
+    set({ open, shortening: {}, describing: {} })
+  })
 }

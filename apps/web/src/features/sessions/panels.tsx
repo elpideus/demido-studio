@@ -6,9 +6,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Copy, ExternalLink, FilePlus, FolderOpen, Gift, Maximize2, Minimize2, MoreHorizontal, Search, X } from 'lucide-react'
 import type { CoreMessage } from '@/data/real-sessions'
-import { CoreProblem, draftKey, isUnder, newFile, useDrafts, watchFolders, type FolderEntry } from '@/data/session-files'
+import { CoreProblem } from '@/data/core'
+import { draftKey, isUnder, newFile, useDrafts, watchFolders, type FolderEntry } from '@/data/session-files'
 import { toast } from '@/data/store'
 import { Button, ContextMenu, Icon, Menu, Tip, type MenuEntry } from '@/ui'
+import { copyText } from '@/ui/clipboard'
 import { Branch, DeletedFiles, NameIt, Viewer } from '@/features/files/real'
 import { ArtifactList, ArtifactView, useArtifacts } from '@/features/files/artifact'
 
@@ -38,7 +40,7 @@ export function BrowserCard({ session, shot, onOpen }: { session: string; shot: 
   const items: MenuEntry[] = [
     { label: 'Open beside the conversation', lead: <Icon icon={Maximize2} size="sm" />, onSelect: onOpen },
     { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => window.open(shot.address, '_blank', 'noopener,noreferrer') },
-    { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(shot.address).then(() => toast('Copied.')) },
+    { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(shot.address) },
   ]
   return (
     <ContextMenu items={items}>
@@ -54,7 +56,7 @@ export function BrowserCard({ session, shot, onOpen }: { session: string; shot: 
         <Button size="sm" onClick={onOpen}>Open</Button>
         <Menu align="end" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="More"><Icon icon={MoreHorizontal} size="sm" /></Button>} items={[
           { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, onSelect: () => window.open(shot.address, '_blank', 'noopener,noreferrer') },
-          { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(shot.address).then(() => toast('Copied.')) },
+          { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(shot.address) },
         ]} />
       </figcaption>
     </figure>
@@ -108,7 +110,7 @@ export function FolderPanel({ session, folder, focus, wide, onWide, onClose, emp
                 { label: 'Close', lead: <Icon icon={X} size="sm" />, onSelect: () => close(key) },
                 { label: 'Close the others', disabled: tabs.length < 2, onSelect: () => { setTabs([t]); setActive(key) } },
                 { label: 'Close all', onSelect: () => { setTabs([]); setActive(null) } },
-                ...(t.kind === 'file' ? [{ kind: 'sep' as const }, { label: 'Copy the path', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(t.entry.path).then(() => toast('Copied.')) }] : []),
+                ...(t.kind === 'file' ? [{ kind: 'sep' as const }, { label: 'Copy the path', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(t.entry.path) }] : []),
               ]}>
               <span className="panel__tab" role="tab" aria-selected={key === active} data-unsaved={unsaved.has(key) ? '' : undefined} onAuxClick={(e) => { if (e.button === 1) close(key) }}>
                 <button type="button" className="panel__tab-name" onClick={() => setActive(key)}>{t.kind === 'artifact' && <Icon icon={Gift} size="sm" />}{name}</button>

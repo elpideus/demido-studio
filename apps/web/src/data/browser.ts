@@ -1,7 +1,7 @@
 /* One browser for every session (DECISIONS Z20, Z21; research note 47), through the core: the person's sets of
    sign-ins (profiles), every group of tabs open (each session's, and the person's own), and which set a session uses. */
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 
 export interface Profile { id: string; name: string; private: boolean; size: number; created_at: number }
 export interface TabFacts { id: string; address: string; title: string }
@@ -27,12 +27,13 @@ export async function readProfiles() {
     const got = await coreGet<{ profiles: Profile[]; default: string }>('/browser/profiles')
     useBrowser.setState({ profiles: got.profiles, byDefault: got.default })
   } catch {
-    useBrowser.setState({ profiles: [] })
+    // What was read before stays: a core that is starting again has not lost them.
+    useBrowser.setState((s) => ({ profiles: s.profiles ?? [] }))
   }
 }
 
 export async function readGroups() {
-  try { useBrowser.setState({ groups: await coreGet<Group[]>('/browser/tabs') }) } catch { useBrowser.setState({ groups: [] }) }
+  try { useBrowser.setState({ groups: await coreGet<Group[]>('/browser/tabs') }) } catch { useBrowser.setState((s) => ({ groups: s.groups ?? [] })) }
 }
 
 let heard = false
@@ -47,6 +48,7 @@ export function watchBrowser() {
     later = setTimeout(() => void readGroups(), 250)
   })
   for (const kind of ['browser.profile_added', 'browser.profile_removed', 'browser.profile', 'setting.changed']) onCoreEvent(kind, () => void readProfiles())
+  onMissed(() => { void readGroups(); void readProfiles() })
 }
 
 export const addProfile = (name: string) => coreSend<Profile>('POST', '/browser/profiles', { name })

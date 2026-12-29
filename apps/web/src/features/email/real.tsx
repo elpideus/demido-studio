@@ -10,11 +10,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { AlertOctagon, Archive, ChevronDown, Copy, FileText, Folder as FolderIcon, FolderInput, Forward, Inbox, Mail, MailOpen, Mails, MessageCircleQuestion, Paperclip, PenLine, Plus, RefreshCw, Reply, ReplyAll, Search, Send, Star, Tag, Trash2, X } from 'lucide-react'
-import { coreGet, coreSend } from '@/data/core'
+import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { change as changeKept, readNow, refresh, useRead } from '@/data/read'
 import { setSetting, toast, useSetting } from '@/data/store'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, Page, Segmented, Signal, Skeleton, Switch, Tip, type MenuEntry } from '@/ui'
+import { copyText } from '@/ui/clipboard'
 import { asBase64, Compose, type Account, type Composing, type KeptDraft } from './real-write'
+import { draftsKey, keepTheRest, startWriting } from './writing'
 
 interface Summary { account: string; folder: string; uid: number; from: string; to: string; cc: string; subject: string; date: number | null; seen: boolean; size: number; flagged: boolean }
 interface Opened extends Summary { text: string; files: string[]; message_id: string | null; references: string[]; labels: string[]; reply_to?: string }
@@ -35,6 +38,13 @@ const inFolder = (folder: string) => `?folder=${encodeURIComponent(folder)}`
 const fileUrl = (m: Opened, n: number) => `/api/v1${base(m.account)}/messages/${m.uid}/files/${n}${inFolder(m.folder)}`
 const quote = (m: Opened) => `\n\nOn ${when(m.date) || 'an earlier day'}, ${m.from} wrote:\n${m.text.split('\n').map((l) => `> ${l}`).join('\n')}`
 const re = (subject: string, mark: 'Re' | 'Fwd') => (new RegExp(`^${mark}:`, 'i').test(subject.trim()) ? subject : `${mark}: ${subject}`)
+
+/** The name a folder's newest messages are kept under. */
+const listKey = (account: string, folder: string) => `email/${account}/in/${folder}`
+const INBOX_ONLY = [INBOX]
+const NO_MAIL: Summary[] = []
+const NO_KEPT: KeptDraft[] = []
+const NONE_CHOSEN: number[] = []
 
 function AddAccount({ onClose, onAdded }: { onClose: () => void; onAdded: (a: Account) => void }) {
   const [kind, setKind] = useState<'gmail' | 'other'>('gmail')
@@ -89,75 +99,90 @@ function AddAccount({ onClose, onAdded }: { onClose: () => void; onAdded: (a: Ac
 }
 
 export function RealEmail() {
-  const [accounts, setAccounts] = useState<Account[] | null>(null)
+  const { data: accounts, error: accountsError, again: readAccounts } = useRead<Account[]>('/email/accounts')
   const [current, setCurrent] = useState<string | null>(null)
-  const [folders, setFolders] = useState<Folder[]>([INBOX])
-  const [foldersProblem, setFoldersProblem] = useState<string | null>(null)
-  const [place, setPlace] = useState<string>(INBOX.name)
-  const [list, setList] = useState<Summary[]>([])
-  const [found, setFound] = useState<Summary[] | null>(null)
+  const account = accounts?.find((a) => a.id === current) ?? accounts?.[0] ?? null
+  // Everything of a mailbox is kept under its account and its folder, so an answer that comes late is never shown in
+  // another's place.
+  const { data: folders = INBOX_ONLY, error: foldersProblem } = useRead<Folder[]>(account && `email/${account.id}/folders`, () => coreGet<Folder[]>(`${base(account!.id)}/folders`).then((f) => (f.length ? f : INBOX_ONLY)))
+  const { data: kept = NO_KEPT } = useRead<KeptDraft[]>(account && draftsKey(account.id), () => coreGet<KeptDraft[]>(`${base(account!.id)}/drafts`))
+  const [went, setWent] = useState<{ account: string; place: string } | null>(null)
+  const place = went && went.account === account?.id ? went.place : INBOX.name
+  const setPlace = (to: string) => account && setWent({ account: account.id, place: to })
+  const here = account && place !== KEPT ? listKey(account.id, place) : null
+  const { data: list = NO_MAIL, error: listError } = useRead<Summary[]>(here, () => coreGet<Summary[]>(`${base(account!.id)}/messages${inFolder(place)}`))
+  const hereNow = useRef(here)
+  hereNow.current = here
+  const [search, setSearch] = useState<{ in: string; found: Summary[] } | null>(null)
+  const found = search && search.in === here ? search.found : null
   const [q, setQ] = useState('')
   const [searching, setSearching] = useState(false)
   const [unread, setUnread] = useState(false)
   const [starred, setStarred] = useState(false)
   const [open, setOpen] = useState<Opened | null>(null)
-  const [reading, setReading] = useState(false)
-  const [kept, setKept] = useState<KeptDraft[]>([])
-  const [composing, setComposing] = useState<Composing | null>(null)
+  /** Which folders are being asked of the server, and what went wrong with it. */
+  const [asking, setAsking] = useState<Record<string, boolean>>({})
+  const [askError, setAskError] = useState<{ in: string; text: string } | null>(null)
+  const reading = Boolean(here && asking[here])
+  const error = (askError && askError.in === here ? askError.text : null) ?? listError
   const [forGood, setForGood] = useState<Summary[] | null>(null)
   /** Messages chosen at once in the list (Y16), by UID, in this place. */
-  const [chosen, setChosen] = useState<number[]>([])
+  const [picks, setPicks] = useState<{ in: string; uids: number[] } | null>(null)
+  const chosen = picks && picks.in === here ? picks.uids : NONE_CHOSEN
+  const setChosen = (next: number[] | ((was: number[]) => number[])) => here && setPicks((p) => ({ in: here, uids: typeof next === 'function' ? next(p?.in === here ? p.uids : NONE_CHOSEN) : next }))
   // The one ask panel (I26), beside the open message.
   const [askOpen, setAskOpen] = useState(false)
   const [forwarding, setForwarding] = useState(false)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const readOnOpen = useSetting('email.read_on_open', false)
-  const account = accounts?.find((a) => a.id === current) ?? accounts?.[0] ?? null
-  /** Where the list is: an answer for another place, come late, is not shown. */
-  const where = useRef('')
   const folder = folders.find((f) => f.name === place) ?? (place === KEPT ? null : { name: place, role: null })
   const trash = folders.find((f) => f.role === 'trash') ?? null
   const archive = folders.find((f) => f.role === 'archive') ?? folders.find((f) => f.role === 'all') ?? null
 
-  const readAccounts = () => coreGet<Account[]>('/email/accounts').then((a) => { setAccounts(a); setError(null) }, (e: Error) => setError(e.message))
-  const readKept = (id: string) => coreGet<KeptDraft[]>(`${base(id)}/drafts`).then(setKept, () => setKept([]))
-  const readList = async (fresh: boolean) => {
-    if (!account || place === KEPT) return
-    const here = `${account.id}|${place}`
-    setReading(true)
+  /** Has the core ask the server for what is new, and then reads what it kept of it. */
+  const askServer = async () => {
+    if (!account || !here) return
+    setAsking((a) => ({ ...a, [here]: true }))
     try {
-      const got = await coreGet<Summary[]>(`${base(account.id)}/messages${inFolder(place)}${fresh ? '&fresh=true' : ''}`)
-      if (where.current === here) { setList(got); setError(null) }
+      await coreGet<Summary[]>(`${base(account.id)}/messages${inFolder(place)}&fresh=true`)
+      await readNow(here)
+      setAskError((e) => (e?.in === here ? null : e))
     } catch (e) {
-      if (where.current === here) setError((e as Error).message)
+      setAskError({ in: here, text: (e as Error).message })
     }
-    if (where.current === here) setReading(false)
+    setAsking((a) => ({ ...a, [here]: false }))
   }
-  useEffect(() => { void readAccounts() }, [])
+  /** Counts what is asked for one at a time, a message to open and a search: only the last one asked for is shown. */
+  const opening = useRef(0)
+  const looking = useRef(0)
+  const stopSearch = () => { looking.current++; setSearch(null); setSearching(false) }
   useEffect(() => {
-    setFolders([INBOX]); setPlace(INBOX.name); setFoldersProblem(null); setKept([])
-    if (!account) return
-    const id = account.id
-    void coreGet<Folder[]>(`${base(id)}/folders`).then((f) => setFolders(f.length ? f : [INBOX]), (e: Error) => setFoldersProblem(e.message))
-    void readKept(id)
-  }, [account?.id])
-  useEffect(() => {
-    where.current = `${account?.id}|${place}`
-    setOpen(null); setList([]); setFound(null); setQ(''); setReading(false); setChosen([])
+    opening.current++
+    setOpen(null); setQ(''); stopSearch(); setPicks(null)
     // What was kept first, at once; then what is new on the server.
-    if (account && place !== KEPT) void readList(false).then(() => readList(true))
-  }, [account?.id, place])
+    void askServer()
+  }, [here])
+  useEffect(keepTheRest, [])
+  useEffect(() => {
+    // Changed by a model, a schedule or another window: this one shows it too.
+    const offs = ['email.marked', 'email.moved', 'email.deleted', 'email.labelled'].map((k) => onCoreEvent(k, (e) => refresh(`email/${e.subject}/in/`)))
+    offs.push(onCoreEvent('email.sent', (e) => refresh(`email/${e.subject}/`)))
+    offs.push(...['email.account.added', 'email.account.removed'].map((k) => onCoreEvent(k, () => refresh('/email/accounts'))))
+    return () => offs.forEach((off) => off())
+  }, [])
 
   /** One message as it is now, in the list, the search and the open message. */
   const change = (m: Summary, patch: Partial<Summary> | null) => {
     const same = (x: Summary) => x.uid === m.uid && x.folder === m.folder && x.account === m.account
     const apply = (all: Summary[]) => (patch ? all.map((x) => (same(x) ? { ...x, ...patch } : x)) : all.filter((x) => !same(x)))
-    setList(apply)
-    setFound((f) => (f ? apply(f) : f))
+    changeKept<Summary[]>(listKey(m.account, m.folder), (all) => all && apply(all))
+    setSearch((f) => (f ? { ...f, found: apply(f.found) } : f))
     setOpen((o) => (o && same(o) ? (patch ? { ...o, ...patch } : null) : o))
   }
+  /** What the core has of these now, once it was asked to change them. */
+  const settle = (ms: Summary[]) => ms[0] && refresh(listKey(ms[0].account, ms[0].folder))
+  const unchoose = (ms: Summary[]) => setPicks((p) => (p && p.in === listKey(ms[0].account, ms[0].folder) ? { ...p, uids: p.uids.filter((u) => !ms.some((m) => m.uid === u)) } : p))
   const mark = async (m: Summary, flags: { seen?: boolean; flagged?: boolean }) => {
     change(m, flags)
     try {
@@ -166,14 +191,18 @@ export function RealEmail() {
       change(m, { seen: m.seen, flagged: m.flagged })
       toast(`Not changed on the server. ${(e as Error).message}`, undefined, 'task-failed')
     }
+    settle([m])
   }
   const pick = async (s: Summary) => {
+    const mine = ++opening.current
     try {
       const opened = await coreGet<Opened>(`${base(s.account)}/messages/${s.uid}${inFolder(s.folder)}`)
+      // Another was picked meanwhile, or the folder left: this one was not looked at.
+      if (opening.current !== mine) return
       setOpen(opened)
       if (readOnOpen && !s.seen) void mark(s, { seen: true })
     } catch (e) {
-      toast(`Not opened. ${(e as Error).message}`, undefined, 'task-failed')
+      if (opening.current === mine) toast(`Not opened. ${(e as Error).message}`, undefined, 'task-failed')
     }
   }
   const moveTo = async (m: Summary, to: Folder) => {
@@ -194,7 +223,7 @@ export function RealEmail() {
     try {
       const { moved_to } = await coreSend<{ moved_to: string | null }>('POST', `${base(ms[0].account)}/chosen/delete`, { folder: ms[0].folder, uids: ms.map((m) => m.uid) })
       ms.forEach((m) => change(m, null))
-      setChosen([])
+      unchoose(ms)
       const n = ms.length === 1 ? '' : `${ms.length} messages `
       toast(moved_to ? `${n}Moved to ${labelOf(folders.find((f) => f.name === moved_to) ?? { name: moved_to, role: 'trash' })}.` : `${n}Deleted for good.`, undefined, 'task-done')
     } catch (e) {
@@ -206,17 +235,18 @@ export function RealEmail() {
     ms.forEach((m) => change(m, flags))
     try {
       await coreSend('POST', `${base(ms[0].account)}/chosen/flags`, { folder: ms[0].folder, uids: ms.map((m) => m.uid), ...flags })
-      setChosen([])
+      unchoose(ms)
     } catch (e) {
       ms.forEach((m) => change(m, { seen: m.seen, flagged: m.flagged }))
       toast(`Not changed on the server. ${(e as Error).message}`, undefined, 'task-failed')
     }
+    settle(ms)
   }
   const moveMany = async (ms: Summary[], to: Folder) => {
     try {
       await coreSend('POST', `${base(ms[0].account)}/chosen/move`, { folder: ms[0].folder, uids: ms.map((m) => m.uid), to: to.name })
       ms.forEach((m) => change(m, null))
-      setChosen([])
+      unchoose(ms)
       toast(`${ms.length === 1 ? 'Moved' : `${ms.length} messages moved`} to ${labelOf(to)}.`, undefined, 'task-done')
     } catch (e) {
       toast(`Not moved. ${(e as Error).message}`, undefined, 'task-failed')
@@ -226,28 +256,30 @@ export function RealEmail() {
   const relabel = async (m: Opened, add: string[], take: string[]) => {
     try {
       const labels = await coreSend<string[]>('POST', `${base(m.account)}/chosen/labels`, { folder: m.folder, uids: [m.uid], add, remove: take })
-      setOpen((o) => (o && o.uid === m.uid && o.folder === m.folder ? { ...o, labels } : o))
+      setOpen((o) => (o && o.uid === m.uid && o.folder === m.folder && o.account === m.account ? { ...o, labels } : o))
     } catch (e) {
       toast(`Labels not changed. ${(e as Error).message}`, undefined, 'task-failed')
     }
   }
-  const search = async () => {
-    if (!account || place === KEPT) return
+  const lookFor = async () => {
+    if (!account || !here) return
     const words = q.trim()
-    if (!words) { setFound(null); return }
-    const here = where.current
+    if (!words) { stopSearch(); return }
+    const mine = ++looking.current
     setSearching(true)
     try {
       const got = await coreGet<Summary[]>(`${base(account.id)}/search${inFolder(place)}&q=${encodeURIComponent(words)}`)
-      if (where.current === here) setFound(got)
+      if (looking.current !== mine) return
+      setSearch({ in: here, found: got })
     } catch (e) {
+      if (looking.current !== mine) return
       toast(`Not searched. ${(e as Error).message}`, undefined, 'task-failed')
     }
     setSearching(false)
   }
   const write = (patch: Partial<Composing>) => {
     if (!account) return
-    setComposing({ draft: null, mode: 'new', account: account.id, to: '', cc: '', bcc: '', subject: '', text: '', in_reply_to: null, references: [], files: [], about: null, ...patch })
+    startWriting({ draft: null, mode: 'new', account: account.id, to: '', cc: '', bcc: '', subject: '', text: '', in_reply_to: null, references: [], files: [], about: null, ...patch })
   }
   const thread = (m: Opened) => ({ in_reply_to: m.message_id, references: m.message_id ? [...m.references.filter((r) => r !== m.message_id), m.message_id] : m.references })
   /** A reply goes where the message asks answers to go (Reply-To, DECISIONS Y17), else to its sender; to everyone, the
@@ -276,7 +308,7 @@ export function RealEmail() {
     }
     setForwarding(false)
   }
-  const resume = (d: KeptDraft) => account && setComposing({ draft: d.id, mode: d.in_reply_to ? 'reply' : 'new', account: account.id, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, text: d.text, in_reply_to: d.in_reply_to, references: d.references, files: [], about: null })
+  const resume = (d: KeptDraft) => account && startWriting({ draft: d.id, mode: d.in_reply_to ? 'reply' : 'new', account: account.id, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, text: d.text, in_reply_to: d.in_reply_to, references: d.references, files: [], about: null })
   const removeAccount = async () => {
     setRemoving(false)
     if (!account) return
@@ -284,9 +316,9 @@ export function RealEmail() {
     setCurrent(null)
     void readAccounts()
   }
-  const added = (a: Account) => { setAdding(false); setCurrent(a.id); void readAccounts() }
+  const added = (a: Account) => { setAdding(false); void readAccounts().then(() => setCurrent(a.id)) }
 
-  if (error && !accounts) return <Page title="Email"><Signal level="caution">The core did not say. {error}</Signal></Page>
+  if (accountsError && !accounts) return <Page title="Email"><Signal level="caution">The core did not say. {accountsError}</Signal></Page>
   if (!accounts) return <Page title="Email"><p className="app-empty"><Glyph name="task-running" busy /> Reading your accounts…</p></Page>
   if (accounts.length === 0 || !account) {
     return (
@@ -317,8 +349,8 @@ export function RealEmail() {
     ...(archive && archive.name !== m.folder ? [{ label: `Move to ${labelOf(archive)}`, lead: <Icon icon={Archive} size="sm" />, onSelect: () => void moveTo(m, archive) }] : []),
     { label: chosen.includes(m.uid) ? 'Leave out of the chosen' : 'Choose, with others', lead: <Icon icon={Mails} size="sm" />, onSelect: () => choose(m.uid, !chosen.includes(m.uid)) },
     { kind: 'sep' },
-    { label: 'Copy the sender', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(addressOf(m.from)).then(() => toast('Copied.')) },
-    { label: 'Copy the subject', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(m.subject).then(() => toast('Copied.')) },
+    { label: 'Copy the sender', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(addressOf(m.from)) },
+    { label: 'Copy the subject', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(m.subject) },
     { kind: 'sep' },
     { label: finalHere(m) ? 'Delete for good…' : 'Move to the trash', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => void remove([m]) },
   ]
@@ -355,7 +387,7 @@ export function RealEmail() {
           </ul>
           <p className="d-list__label">In Demido</p>
           <ul className="d-list">
-            <li><button type="button" className="d-row d-row--compact" aria-current={place === KEPT} onClick={() => { setPlace(KEPT); void readKept(account.id) }}>
+            <li><button type="button" className="d-row d-row--compact" aria-current={place === KEPT} onClick={() => { setPlace(KEPT); refresh(draftsKey(account.id)) }}>
               <span className="d-row__lead"><Icon icon={PenLine} /></span><span className="d-row__text"><span className="d-row__title">Drafts kept here</span></span><span className="d-row__meta">{kept.length || ''}</span>
             </button></li>
           </ul>
@@ -376,7 +408,7 @@ export function RealEmail() {
                     <ContextMenu items={[
                       { label: 'Go on writing', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => resume(d) },
                       { kind: 'sep' },
-                      { label: 'Throw it away', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => void coreSend('DELETE', `${base(account.id)}/drafts/${encodeURIComponent(d.id)}`).then(() => readKept(account.id)) },
+                      { label: 'Throw it away', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => void coreSend('DELETE', `${base(account.id)}/drafts/${encodeURIComponent(d.id)}`).then(() => refresh(draftsKey(account.id)), (e: Error) => toast(`Not deleted. ${e.message}`, undefined, 'task-failed')) },
                     ]}>
                       <button type="button" className="d-row" onClick={() => resume(d)}>
                         <span className="d-row__text"><span className="d-row__title">To: {d.to || 'nobody yet'}</span><span className="d-row__sub" style={{ color: 'var(--d-color-text-secondary)' }}>{d.subject || '(no subject)'}</span></span>
@@ -391,10 +423,10 @@ export function RealEmail() {
           </>
         ) : (
           <>
-            <form className="d-input-wrap" role="search" onSubmit={(e) => { e.preventDefault(); void search() }}>
+            <form className="d-input-wrap" role="search" onSubmit={(e) => { e.preventDefault(); void lookFor() }}>
               <Icon icon={Search} />
               <input className="d-input" type="search" placeholder={pop ? 'Search what Demido has kept' : `Search ${title.toLowerCase()} on the server`} aria-label="Search mail" value={q}
-                onChange={(e) => { setQ(e.target.value); if (!e.target.value) setFound(null) }} onKeyDown={(e) => { if (e.key === 'Escape' && q) { e.preventDefault(); setQ(''); setFound(null) } }} />
+                onChange={(e) => { setQ(e.target.value); if (!e.target.value) stopSearch() }} onKeyDown={(e) => { if (e.key === 'Escape' && q && !e.nativeEvent.isComposing) { e.preventDefault(); setQ(''); stopSearch() } }} />
             </form>
             {picked.length > 0 ? (
               <div className="email__filters email__chosen" role="toolbar" aria-label="What to do with the messages chosen">
@@ -414,12 +446,12 @@ export function RealEmail() {
                 {chip(unread, setUnread, 'Unread', Mail)}
                 {chip(starred, setStarred, 'Starred', Star)}
                 <span className="app-spacer" />
-                <Tip label={pop ? 'Ask the POP3 server for what is new' : 'Ask the server for what is new'}><Button size="sm" variant="ghost" disabled={reading} onClick={() => void readList(true)}><Icon icon={RefreshCw} size="sm" />{reading ? 'Reading…' : 'Read again'}</Button></Tip>
+                <Tip label={pop ? 'Ask the POP3 server for what is new' : 'Ask the server for what is new'}><Button size="sm" variant="ghost" disabled={reading} onClick={() => void askServer()}><Icon icon={RefreshCw} size="sm" />{reading ? 'Reading…' : 'Read again'}</Button></Tip>
               </div>
             )}
             <div className="app-side__head">
               <span className="d-type-headline">{found ? `Found in ${title}` : title}</span>
-              <span className="d-type-caption d-text-tertiary">{searching ? 'Searching…' : found ? <>{shown.length} found · <button type="button" className="app-link" onClick={() => { setQ(''); setFound(null) }}>show all</button></> : `${shown.length} newest`}</span>
+              <span className="d-type-caption d-text-tertiary">{searching ? 'Searching…' : found ? <>{shown.length} found · <button type="button" className="app-link" onClick={() => { setQ(''); stopSearch() }}>show all</button></> : `${shown.length} newest`}</span>
             </div>
             {error && <Signal level="caution">{error}</Signal>}
             <div className="app-side__scroll">
@@ -441,7 +473,7 @@ export function RealEmail() {
               </ul>
               {!shown.length && !reading && !searching && (found || unread || starred
                 ? <p className="app-empty">Nothing here matches.</p>
-                : <Empty icon={Inbox} title="Nothing read yet" action={<Button size="sm" onClick={() => void readList(true)}>Read {title.toLowerCase()}</Button>} />)}
+                : <Empty icon={Inbox} title="Nothing read yet" action={<Button size="sm" onClick={() => void askServer()}>Read {title.toLowerCase()}</Button>} />)}
               {(reading || searching) && !shown.length && <Skeleton rows={6} />}
             </div>
           </>
@@ -497,7 +529,7 @@ export function RealEmail() {
       </section>
       {askOpen && open && <AskBeside about={{ kind: 'mail', account: open.account, folder: open.folder, uid: open.uid }} title={`About “${open.subject || '(no subject)'}”`} onClose={() => setAskOpen(false)}
         suggestions={['What do they want from me, and by when?', 'Sum it up in two lines.', 'Draft a reply for me to look at. Do not send it.']} />}
-      {composing && <Compose accounts={accounts} composing={composing} onChange={setComposing} onDone={() => { setComposing(null); void readKept(account.id) }} />}
+      <Compose accounts={accounts} onSent={(id) => refresh(`email/${id}/`)} />
       {adding && <AddAccount onClose={() => setAdding(false)} onAdded={added} />}
       {forGood && <Dialog open onOpenChange={(o) => !o && setForGood(null)} title={forGood.length === 1 ? 'Delete it for good?' : `Delete ${forGood.length} messages for good?`}
         text={`${forGood.length === 1 ? `"${forGood[0].subject || '(no subject)'}" is` : 'They are'} taken off the server${trash ? ` from ${labelOf(trash)}` : pop ? ' (POP3 has no trash)' : ''}. ${forGood.length === 1 ? 'It' : 'They'} cannot be had back.`}

@@ -40,6 +40,8 @@ jobs:
           fi
       - name: Types
         run: pnpm app:typecheck
+      - name: How the window behaves
+        run: pnpm app:test
       - name: Build
         run: pnpm app:build
       - name: The release's scripts

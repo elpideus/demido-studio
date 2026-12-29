@@ -4,7 +4,7 @@
    or unloaded, the runtime started or stopped) or the window gets the focus back. Nothing is asked on a
    timer: the countdown to "unloaded for being idle" is worked out here from the last answer. */
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { toast } from './store'
 
 /** `context`: what it is loaded with room for; `own_context`: whether that is its own, or the one for every model. */
@@ -143,12 +143,16 @@ export async function deleteLocal(id: string): Promise<boolean> {
   }
 }
 
+/** The models being tried now; how far each is stays as it was told. */
+const readTrials = () => coreGet<string[]>('/models/trials').then((ids) => set({ trying: Object.fromEntries(ids.map((id) => [id, get().trying[id] ?? { done: 0, of: 1 }])) }), () => {})
+
 let started = false
 /** Called once, when a core is found: reads the list and keeps it right from the core's news. */
 export function startLocal() {
   if (started) return
   started = true
   void readLocal()
+  onMissed(() => { void readLocal(); void readTrials() })
   for (const kind of ['model.loaded', 'model.unloaded', 'model.deleted', 'model.downloaded', 'engine.started', 'engine.stopped', 'model.measured']) onCoreEvent(kind, () => void readLocal())
   onCoreEvent('model.loading', (e) => {
     const value = Number(e.data.progress)
@@ -158,7 +162,7 @@ export function startLocal() {
     if (e.data.crashed) toast(`${e.subject} stopped by itself. Its memory is free again.`, undefined, 'model-error')
   })
   // A model tried on its use of tools (L30): how far, and its result in the list once it is done.
-  void coreGet<string[]>('/models/trials').then((ids) => set({ trying: Object.fromEntries(ids.map((id) => [id, { done: 0, of: 1 }])) }), () => {})
+  void readTrials()
   onCoreEvent('model.trying', (e) => {
     if (e.subject) set({ trying: { ...get().trying, [e.subject]: { done: Number(e.data.done ?? 0), of: Number(e.data.of ?? 1) } } })
   })

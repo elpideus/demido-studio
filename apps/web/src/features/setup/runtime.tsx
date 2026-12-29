@@ -1,7 +1,7 @@
 /* The model runtime, for real: what is installed on this computer, what its publisher offers, and installing it.
    Everything here goes through the core (core/crates/demido-core/src/runtime). Nothing is scripted. */
 import { useCallback, useEffect, useState } from 'react'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import type { CoreAvailable, CoreInstalled, CoreOffer, CoreProgress, CoreRuntimeStatus } from '@/data/core'
 import { toast } from '@/data/store'
 import { Button, Glyph, Signal, Switch, Brief } from '@/ui'
@@ -125,6 +125,7 @@ export function RealRuntime() {
       onCoreEvent('runtime.install.failed', ended((message) => setProblem(message))),
       onCoreEvent('runtime.install.stopped', ended((message) => toast(message))),
       onCoreEvent('runtime.removed', ended()),
+      onMissed(() => { setTold(null); void read() }),
     ]
     return () => stops.forEach((stop) => stop())
   }, [read])

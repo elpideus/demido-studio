@@ -6,10 +6,13 @@ import { create } from 'zustand'
 import { ImagePlus, SquareDashedMousePointer, X } from 'lucide-react'
 import { pointed, untouched } from '@/app/swap'
 import { useLocal } from '@/data/local-models'
+import { dropDraft, useDraft } from '@/data/drafts'
 import { chosenModels, useProviders } from '@/data/providers'
 import { changeSession, keepPicture, newSession, queueMessage, readSessions, say, useReal } from '@/data/real-sessions'
 import { setting, toast } from '@/data/store'
 import { Button, Glyph, Icon, Select, Tip } from '@/ui'
+import { isSend } from '@/ui/keys'
+import { open } from './store'
 
 export const usePointing = create<{ on: boolean }>(() => ({ on: false }))
 export const startPointing = () => {
@@ -21,7 +24,6 @@ export const startPointing = () => {
     on its screen. */
 export async function openSession(id: string) {
   if (setting<boolean>('appearance.desktop', true)) {
-    const { open } = await import('./store')
     open(`/sessions/${encodeURIComponent(id)}`)
   } else window.location.hash = `#/sessions/${encodeURIComponent(id)}`
 }
@@ -126,9 +128,15 @@ function useSessions() {
   return (list ?? []).filter((s) => !s.schedule_id).sort((a, b) => b.updated_at - a.updated_at).slice(0, 20)
 }
 
+/** The name what is asked is kept under while it is written. */
+const WANTED = 'change-this'
+
 function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
-  const [text, setText] = useState('')
+  // Kept when the card is closed, or the page read again, until it is sent.
+  const [text, setText] = useDraft(WANTED, '')
   const [sending, setSending] = useState(false)
+  /** The session this card started already. */
+  const started = useRef<string | null>(null)
   const choices = useChoices()
   const sessions = useSessions()
   const [model, setModel] = useState(() => kept().model ?? '')
@@ -183,13 +191,16 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
     if (!said || sending || (!into && !chosen)) return
     setSending(true)
     try {
-      let id = into?.id
+      // Made for this before, when the message could not be sent: it goes there, not into another.
+      const again = started.current
+      let id = into?.id ?? again ?? undefined
       if (!id) {
         try { localStorage.setItem(KEPT, JSON.stringify({ model: chosen!.id, thinking: think })) } catch { /* no storage: asked again next time */ }
         id = (await newSession(chosen!.id)) ?? undefined
         if (!id) return
-        await changeSession(id, { title: `Change: ${said.length > 60 ? `${said.slice(0, 58)}…` : said}`, ...(think !== 'off' ? { thinking: think } : {}) })
+        started.current = id
       }
+      if (!into) await changeSession(id, { title: `Change: ${said.length > 60 ? `${said.slice(0, 58)}…` : said}`, ...(again ? { model: chosen!.id, thinking: think } : think !== 'off' ? { thinking: think } : {}) })
       // The pictures are given to the session first, then go with the message by their names.
       const kept: string[] = []
       for (const p of sendable) {
@@ -199,6 +210,7 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
       // A session that is answering takes it after its answer, as anything sent while it works (L25).
       const sent = into ? await queueMessage(id, message, false, kept) : await say(id, message, false, kept)
       if (sent) {
+        dropDraft(WANTED)
         onDone()
         // Its session, open: the person sees the model at work there, and says more if it is not right yet.
         void openSession(id)
@@ -221,7 +233,7 @@ function Card({ picked, onDone }: { picked: Picked; onDone: () => void }) {
         value={text}
         onChange={(e) => setText(e.target.value)}
         onPaste={(e) => { const files = [...e.clipboardData.files]; if (files.length) { if (!e.clipboardData.getData('text/plain').trim()) e.preventDefault(); add(files) } }}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }}
+        onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void send() } }}
       />
       <div className="chat__pictures ct__pictures" aria-label="Pictures to send">
         {drawing && <span className="chat__picture chat__picture--adding" title="Drawing a picture of it"><Glyph name="task-running" busy /></span>}

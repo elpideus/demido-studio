@@ -10,6 +10,7 @@ import { addProfile, colourOf, front, isPerson, nameOf, PERSON, readGroups, read
 import { useReal } from '@/data/real-sessions'
 import { setSetting, toast } from '@/data/store'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Select, Signal, Tip, type MenuEntry } from '@/ui'
+import { copyText } from '@/ui/clipboard'
 import { LiveBrowser } from '@/features/sessions/live-browser'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { Program } from './real'
@@ -88,7 +89,7 @@ function GroupList({ group, title, shown, onShow, onChoose }: { group: Group; ti
         <ul className="d-list bw__tabs">
           {group.tabs.map((t) => {
             const menu: MenuEntry[] = [
-              ...(!blank(t.address) ? [{ label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void navigator.clipboard.writeText(t.address).then(() => toast('Copied.')) }] : []),
+              ...(!blank(t.address) ? [{ label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(t.address) }] : []),
               { label: 'Close', lead: <Icon icon={X} size="sm" />, onSelect: () => close(t.id) },
             ]
             return (

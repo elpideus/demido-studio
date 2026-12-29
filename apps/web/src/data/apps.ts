@@ -7,7 +7,7 @@ import {
   Lightbulb, List, ListTodo, Mail, Map, MapPin, MessageSquare, Moon, Music, Newspaper, Notebook, NotebookPen, Palette, PenTool, PiggyBank, Plane, Puzzle, Receipt, Rocket, ShoppingCart,
   Sparkles, SquareCheck, Star, Sun, Table, Target, Terminal, Timer, Trophy, Users, Utensils, Wallet, type LucideIcon,
 } from 'lucide-react'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { useLocal } from './local-models'
 import { chosenModels, useProviders } from './providers'
 import { useStore } from './store'
@@ -57,6 +57,7 @@ export function watchApps() {
   if (heard) return
   heard = true
   void readApps()
+  onMissed(() => void readApps())
   for (const kind of ['app.added', 'app.changed', 'app.removed']) onCoreEvent(kind, () => void readApps())
 }
 

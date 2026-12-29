@@ -13,6 +13,8 @@ import { useNavigate } from 'react-router'
 import { addAccount, changeAccount, choose, dollars, downloadCopy, holds, latestCopy, listModels, priceOf, readAccount, removeAccount, removeCopy, removeSearchKey, replaceKey, setProviderLimit, setSearchKey, signIn, stopDownload, useProviders, vaultAct, openCodeIntegrations, openCodeKey, openCodeOAuth, openCodeOAuthState, openCodeOAuthCode, openCodeOAuthCancel, openCodeRemove, type Account, type Attempt, type Integration, type Latest, type PlanLimit, type ProviderAccount, type ProviderView, type RemoteModel, type SearchService, type Spending, type VaultView } from '@/data/providers'
 import { setSetting, toast } from '@/data/store'
 import { Button, Dialog, Facts, Glyph, Icon, Menu, NotBuilt, Page, Section, Select, Signal, Switch, Tip, Toggle, type MenuEntry, Brief } from '@/ui'
+import { isSend } from '@/ui/keys'
+import { showSettings } from '@/app/settings-at'
 
 function Meter({ label, used, limit, unit, note }: { label: string; used: number; limit: number | null; unit: string; note?: string }) {
   const pct = limit ? Math.min(100, (used / limit) * 100) : 0
@@ -53,7 +55,7 @@ function Month({ spending }: { spending: Spending }) {
             ))}
           </ul>
         )}
-        <div><Button size="sm" variant="ghost" onClick={() => { navigate('/settings'); setTimeout(() => document.getElementById('set-providers')?.scrollIntoView({ block: 'start' }), 50) }}>Change the limit</Button></div>
+        <div><Button size="sm" variant="ghost" onClick={() => showSettings(navigate, 'providers')}>Change the limit</Button></div>
       </div>
     </Section>
   )
@@ -100,7 +102,7 @@ function AccountDialog({ p, editing, where, onClose }: { p: ProviderView; editin
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready || saving} onClick={() => void save()}>{saving ? 'A moment…' : action}</Button></>}>
       {/* Two fields and no button of its own: Enter is caught here, as a form would only for one field. */}
       <form className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }} onSubmit={(e) => { e.preventDefault(); void save() }}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void save() } }}>
+        onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void save() } }}>
         {wantsLabel && (
           <label className="d-field">
             <span className="d-field__label">Name</span>

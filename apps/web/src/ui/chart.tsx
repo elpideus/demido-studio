@@ -6,6 +6,7 @@ import { Check, ChartNetwork, Code as CodeIcon, Copy, Ellipsis, ImageDown, Maxim
 import { Button, ContextMenu, Dialog, Icon, Menu, Tip, type MenuEntry } from '@/ui'
 import { drawChart, saveAsPng, saveAsSvg, useChartLook, watchChartLook, type Chart as Drawn, type ChartLook } from '@/data/charts'
 import { toast } from '@/data/store'
+import { writeClipboard } from './clipboard'
 
 const KINDS: Record<string, string> = {
   graph: 'Flowchart', flowchart: 'Flowchart', sequenceDiagram: 'Sequence diagram', classDiagram: 'Class diagram', stateDiagram: 'State diagram', 'stateDiagram-v2': 'State diagram', erDiagram: 'Entity diagram',
@@ -51,7 +52,7 @@ export function Chart({ source, code, onWrite }: { source: string; code?: ReactN
   }
   const { drawn } = chart
   const kind = kindOf(drawn.kind)
-  const copy = () => navigator.clipboard.writeText(source).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400) }, () => toast('Not copied.', undefined, 'task-failed'))
+  const copy = () => writeClipboard(source).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400) }, () => toast('Not copied.', undefined, 'task-failed'))
   const png = () => saveAsPng(drawn, chart.look).catch((e: Error) => toast(`Not saved. ${e.message}`, undefined, 'task-failed'))
   const items: MenuEntry[] = [
     ...(onWrite ? [{ label: 'Write in it', lead: <Icon icon={PenLine} size="sm" />, onSelect: onWrite }] : []),

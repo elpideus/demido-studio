@@ -69,7 +69,7 @@ export function SignInBox({ version }: { version: string }) {
   if (!here || here.this_computer) {
     return (
       <Signal level="caution" actions={<Button size="sm" onClick={done}>Look again</Button>}>
-        Demido {version} is running on this computer, but this browser is not signed in to it, so what you see is the scripted preview. Run <code>demido open</code> in a terminal to sign this browser in.
+        Demido {version} is running on this computer, but this browser is not signed in to it. Run <code>demido open</code> in a terminal to sign this browser in.
       </Signal>
     )
   }

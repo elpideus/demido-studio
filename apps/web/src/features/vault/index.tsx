@@ -7,11 +7,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { BookOpen, ChevronDown, ChevronRight, Code2, FilePlus, FolderOpen, Hash, Link2, ListTree, Network, PanelRight, Search, Trash2 } from 'lucide-react'
 import type { Feature } from '@/app/registry'
-import { useCore } from '@/data/core'
-import { CoreProblem, deleteFile, fileUrl, newFile, putBack, readText, renameFile, saveText, useFolderTicks, watchFolders } from '@/data/session-files'
+import { CoreProblem, useCore } from '@/data/core'
+import { deleteFile, draftKey, fileUrl, newFile, putBack, readText, renameFile, saveText, useDrafts, useFolderTick, watchFolders, type Draft } from '@/data/session-files'
 import { listNotes, readNote, readPlaces, resolveLink, searchNotes, usePlaces, vaultTags, watchPlaces, type Found, type NoteShown, type NoteSummary, type Place, type VaultSettings } from '@/data/places'
+import { open as openWindow } from '@/desktop/store'
 import { setting, toast } from '@/data/store'
 import { Button, ContextMenu, Empty, Glyph, Icon, Segmented, Select, Signal, Tip, type MenuEntry } from '@/ui'
+import { isSend } from '@/ui/keys'
 import { joined, Properties, split } from './properties'
 import type { NoteHooks } from './editor'
 
@@ -110,7 +112,7 @@ function Folder({ name, tree, depth, open, onOpen, folded, setFolded, prefix }: 
 }
 
 function Tags({ placeId, onTag }: { placeId: string; onTag: (tag: string) => void }) {
-  const tick = useFolderTicks((s) => s.ticks[`place:${placeId}`] ?? 0)
+  const tick = useFolderTick(`place:${placeId}`)
   const [tags, setTags] = useState<{ tag: string; notes: number }[] | null>(null)
   useEffect(() => { let alive = true; vaultTags(placeId).then((t) => { if (alive) setTags(t) }, () => {}); return () => { alive = false } }, [placeId, tick])
   if (!tags) return <p className="app-empty"><Glyph name="task-running" busy /></p>
@@ -224,10 +226,40 @@ function Beside({ shown, onOpenAt, onLinkIt }: { shown: NoteShown | null; onOpen
 
 interface Loaded { text: string; version: string | null }
 
+const noteUrl = (place: string, path: string) => `/vault/${encodeURIComponent(place)}/${enc(path)}`
+const noteName = (path: string) => path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '')
+
+/** Says that a note nobody looks at any more was not saved, and leads back to it. Its words are kept until then. */
+function notSaved(place: string, path: string, why: string) {
+  toast(`${noteName(path)} was not saved. ${why} What you wrote is kept.`, {
+    label: 'Open it',
+    run: () => { if (setting('appearance.desktop', true)) openWindow(noteUrl(place, path)); else window.location.hash = noteUrl(place, path) },
+  }, 'task-failed')
+}
+const CHANGED = 'Something else changed it meanwhile.'
+
+/** Notes written in just before the page went away are saved now: a note is saved as it is written, and the page did
+    not have the time. One that was changed since waits for the person, who is told. */
+let savedTheRest = false
+const resting = new Map<string, Promise<void>>()
+function saveTheRest() {
+  if (savedTheRest) return
+  savedTheRest = true
+  const { drafts, put } = useDrafts.getState()
+  for (const [key, d] of Object.entries(drafts)) {
+    const [where, path] = key.split('\u0000')
+    if (!d.asWritten || !where.startsWith('place:') || !path) continue
+    resting.set(key, saveText(where, path, d.text, d.version).then(
+      () => { if (useDrafts.getState().drafts[key] === d) put(key, null) },
+      (e: Error) => notSaved(where.slice(6), path, e instanceof CoreProblem && e.code === 'changed' ? CHANGED : e.message),
+    ).finally(() => resting.delete(key)))
+  }
+}
+
 function NoteView({ place, path, notes, files, settings, goTo, beside, onBeside }: { place: Place; path: string; notes: NoteSummary[]; files: string[]; settings: VaultSettings | null; goTo: { line?: number; offset?: number; anchor?: string } | null; beside: boolean; onBeside: () => void }) {
   const where = `place:${place.id}`
   const navigate = useNavigate()
-  const tick = useFolderTicks((s) => s.ticks[where] ?? 0)
+  const tick = useFolderTick(where)
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [text, setText] = useState('')
@@ -239,42 +271,60 @@ function NoteView({ place, path, notes, files, settings, goTo, beside, onBeside 
   const [editorKey, setEditorKey] = useState(0)
   const flush = useRef<(() => void) | null>(null)
   const saving = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** The save that is under way: the next one waits for it, since it is written over the version that one made. */
+  const flying = useRef<Promise<void> | null>(null)
+  const gone = useRef(false)
+  // What is written and not saved is kept with the edits of Files, under the same name: neither loses the other's.
+  const key = draftKey(where, path)
+  const keep = useCallback((d: Draft | null) => useDrafts.getState().put(key, d), [key])
   const versionRef = useRef<string | null>(null)
   const textRef = useRef('')
   const dirty = useRef(false)
-  const name = path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '')
+  const name = noteName(path)
   const resolve = useMemo(() => resolver([...notes.map((n) => n.path), ...files]), [notes, files])
 
-  const read = useCallback(async (fresh: boolean) => {
+  const read = useCallback(async () => {
     try {
+      await resting.get(key)
       const got = await readText(where, path, 0)
-      versionRef.current = got.version
-      textRef.current = got.text
-      dirty.current = false
-      setLoaded({ text: got.text, version: got.version })
-      setText(got.text)
-      setChangedOnDisk(false)
+      const mine = useDrafts.getState().drafts[key]
+      const kept = mine && mine.text !== got.text ? mine : null
+      if (mine && !kept) keep(null)
+      // Written before and not saved: shown as it was left. When the file changed since, the person chooses.
+      versionRef.current = kept?.version ?? got.version
+      textRef.current = kept?.text ?? got.text
+      dirty.current = Boolean(kept)
+      setLoaded({ text: textRef.current, version: versionRef.current })
+      setText(textRef.current)
+      setChangedOnDisk(Boolean(kept && kept.version !== got.version))
       setProblem(null)
-      if (fresh) setEditorKey((k) => k + 1)
+      setEditorKey((k) => k + 1)
+      if (kept && kept.version === got.version) saving.current = setTimeout(() => void save(), 900)
     } catch (e) {
       setProblem((e as Error).message)
     }
-  }, [where, path])
-  useEffect(() => { setLoaded(null); setTitle(name); void read(true) }, [path])
+  }, [where, path, key, keep])
+  useEffect(() => { setLoaded(null); setTitle(name); void read() }, [path])
   // What links here, read again when the vault changes.
   useEffect(() => {
     let alive = true
     const later = window.setTimeout(() => { readNote(place.id, path).then((s) => { if (alive) setShown(s) }, () => {}) }, 250)
     return () => { alive = false; window.clearTimeout(later) }
   }, [place.id, path, tick])
-  // Written on disk by something else: read again if nothing is waiting to be saved; else the person chooses.
+  // Written on disk by something else: read again if nothing is waiting to be saved; else the person chooses. (Not from
+  // what is read here: a save of this note's own may be on its way. The core says whether it is over the same version.)
   useEffect(() => {
     if (!loaded) return
     let alive = true
-    readText(where, path, 0).then((got) => {
-      if (!alive || got.version === versionRef.current) return
-      if (!dirty.current) { versionRef.current = got.version; textRef.current = got.text; setLoaded({ text: got.text, version: got.version }); setText(got.text); setEditorKey((k) => k + 1) } else setChangedOnDisk(true)
-    }, () => {})
+    void Promise.resolve(flying.current).then(async () => {
+      if (!alive) return
+      if (dirty.current) { void save(); return }
+      const had = versionRef.current
+      const got = await readText(where, path, 0).catch(() => null)
+      if (!alive || !got || got.version === had || dirty.current || flying.current || versionRef.current !== had) return
+      versionRef.current = got.version; textRef.current = got.text
+      setLoaded({ text: got.text, version: got.version }); setText(got.text); setEditorKey((k) => k + 1)
+    })
     return () => { alive = false }
   }, [tick])
   // Sent to a line, an offset or a heading once it is shown.
@@ -293,34 +343,55 @@ function NoteView({ place, path, notes, files, settings, goTo, beside, onBeside 
 
   const save = useCallback(async (over = false) => {
     if (saving.current) { clearTimeout(saving.current); saving.current = null }
+    while (flying.current) await flying.current
     if (!dirty.current || versionRef.current === null) return
     const now = textRef.current
-    try {
-      const saved = await saveText(where, path, now, over ? '*' : versionRef.current)
-      versionRef.current = saved.version
-      if (textRef.current === now) dirty.current = false
-      setChangedOnDisk(false)
-    } catch (e) {
-      if (e instanceof CoreProblem && e.code === 'changed') setChangedOnDisk(true)
-      else toast(`${name} was not saved. ${(e as Error).message}`, undefined, 'task-failed')
+    const run = async () => {
+      try {
+        const saved = await saveText(where, path, now, over ? '*' : versionRef.current!)
+        versionRef.current = saved.version
+        dirty.current = textRef.current !== now
+        keep(dirty.current ? { text: textRef.current, version: saved.version, asWritten: true } : null)
+        setChangedOnDisk(false)
+      } catch (e) {
+        const changed = e instanceof CoreProblem && e.code === 'changed'
+        if (gone.current) notSaved(place.id, path, changed ? CHANGED : (e as Error).message)
+        else if (changed) setChangedOnDisk(true)
+        else toast(`${name} was not saved. ${(e as Error).message}`, undefined, 'task-failed')
+      }
     }
-  }, [where, path, name])
+    flying.current = run().finally(() => { flying.current = null })
+    await flying.current
+  }, [where, path, name, keep, place.id])
   const changed = (next: string) => {
+    if (next === textRef.current) return
     textRef.current = next
     setText(next)
     dirty.current = true
+    if (versionRef.current !== null) keep({ text: next, version: versionRef.current, asWritten: true })
     if (saving.current) clearTimeout(saving.current)
     // Saved as it is written, a moment after the typing rests.
     saving.current = setTimeout(() => void save(), 900)
   }
-  useEffect(() => () => { flush.current?.(); if (dirty.current) void save() }, [save])
+  useEffect(() => {
+    gone.current = false
+    return () => { flush.current?.(); gone.current = true; if (dirty.current) void save() }
+  }, [save])
+  /** What is on disk, in place of what was written here; which can still be had back. */
+  const takeDisk = async () => {
+    const mine = useDrafts.getState().drafts[key]
+    keep(null)
+    dirty.current = false
+    await read()
+    if (mine) toast('This is the note as it is on disk.', { label: 'Back to mine', run: () => { keep(mine); if (gone.current) navigate(noteUrl(place.id, path)); else void read() } })
+  }
 
   const { front, body } = split(text)
   const follow = useCallback(async (target: string, anchor: string, newWindow: boolean) => {
     const to = target ? resolve(target, path) : path
     const url = (p: string) => `/vault/${encodeURIComponent(place.id)}/${enc(p)}${anchor ? `#${encodeURIComponent(anchor)}` : ''}`
     if (to && !/\.md$/i.test(to)) { navigate(`/files?place=${encodeURIComponent(place.id)}&open=${encodeURIComponent(to)}`); return }
-    if (to) { if (newWindow && setting('appearance.desktop', true)) { const { open } = await import('@/desktop/store'); open(url(to), { fresh: true }) } else navigate(url(to)); return }
+    if (to) { if (newWindow && setting('appearance.desktop', true)) openWindow(url(to), { fresh: true }); else navigate(url(to)); return }
     // Not there yet: made where Obsidian's settings say, and opened.
     try {
       const { would_be } = await resolveLink(place.id, target, path)
@@ -340,7 +411,10 @@ function NoteView({ place, path, notes, files, settings, goTo, beside, onBeside 
     notes: () => notes.map((n) => ({ title: n.title, path: n.path, aliases: n.aliases, link: linkName(n.path, path, resolve) })),
   }), [resolve, path, where, follow, notes, place.id, navigate])
 
+  /** Escape leaves the name as it was. The field is left before the old name is drawn in it, so it is said here. */
+  const nameLeft = useRef(false)
   const rename = async () => {
+    if (nameLeft.current) { nameLeft.current = false; return }
     const want = title.trim()
     if (!want || want === name) { setTitle(name); return }
     if (/[#|^:[\]\\/]/.test(want)) { toast('A note\'s name cannot hold # | ^ : [ ] / or \\: links would not work.', undefined, 'task-failed'); setTitle(name); return }
@@ -349,6 +423,12 @@ function NoteView({ place, path, notes, files, settings, goTo, beside, onBeside 
     const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : ''
     try {
       const moved = await renameFile(where, path, `${folder}${want}.md`)
+      // Typed while it was renamed: it goes on under the new name.
+      if (dirty.current && versionRef.current !== null) {
+        useDrafts.getState().put(draftKey(where, moved.path), { text: textRef.current, version: versionRef.current, asWritten: true })
+        keep(null)
+        dirty.current = false
+      }
       navigate(`/vault/${encodeURIComponent(place.id)}/${enc(moved.path)}`, { replace: true })
     } catch (e) {
       toast(`Not renamed. ${(e as Error).message}`, undefined, 'task-failed')
@@ -356,11 +436,14 @@ function NoteView({ place, path, notes, files, settings, goTo, beside, onBeside 
     }
   }
   const remove = async () => {
+    flush.current?.()
+    await save()
+    const mine = useDrafts.getState().drafts[key]
     try {
-      const gone = await deleteFile(where, path)
+      const deleted = await deleteFile(where, path)
       dirty.current = false
       navigate(`/vault/${encodeURIComponent(place.id)}`)
-      toast(`${name} deleted.`, { label: 'Put it back', run: () => void putBack(where, gone.id) }, 'task-done')
+      toast(`${name} deleted.`, { label: 'Put it back', run: () => void putBack(where, deleted.id).then(() => { if (mine) keep(mine) }, (e: Error) => toast(`Not put back. ${e.message}`, undefined, 'task-failed')) }, 'task-done')
     } catch (e) {
       toast(`Not deleted. ${(e as Error).message}`, undefined, 'task-failed')
     }
@@ -390,7 +473,7 @@ function NoteView({ place, path, notes, files, settings, goTo, beside, onBeside 
     <div className={`vault__open${beside ? ' vault__open--beside' : ''}`}>
       <section className="vault__note" aria-label={name}>
         <header className="vault__note-head">
-          <input className="vault__title" aria-label="The note's name" value={title} onChange={(e) => setTitle(e.target.value)} onBlur={() => void rename()} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setTitle(name); (e.target as HTMLInputElement).blur() } }} />
+          <input className="vault__title" aria-label="The note's name" value={title} onChange={(e) => setTitle(e.target.value)} onBlur={() => void rename()} onKeyDown={(e) => { if (isSend(e)) e.currentTarget.blur(); if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); nameLeft.current = true; setTitle(name); e.currentTarget.blur() } }} />
           <span className="d-type-caption d-text-tertiary vault__where">{path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : place.name}{settings && !settings.update_links ? ' · links not updated on rename (Obsidian\'s setting)' : ''}</span>
           <span className="app-spacer" />
           <Tip label={source ? 'Show it as it reads' : 'Show its source'}><Button size="sm" variant="ghost" iconOnly pressed={source} aria-label="Source" onClick={() => { flush.current?.(); setSource(!source) }}><Icon icon={Code2} size="sm" /></Button></Tip>
@@ -398,7 +481,7 @@ function NoteView({ place, path, notes, files, settings, goTo, beside, onBeside 
           <ContextMenu items={menu}><Button size="sm" variant="ghost">More</Button></ContextMenu>
         </header>
         {changedOnDisk && (
-          <Signal level="caution" actions={<><Button size="sm" onClick={() => void read(true)}>Take what is on disk</Button><Button size="sm" variant="ghost" onClick={() => void save(true)}>Keep mine, over it</Button></>}>
+          <Signal level="caution" actions={<><Button size="sm" onClick={() => void takeDisk()}>Take what is on disk</Button><Button size="sm" variant="ghost" onClick={() => void save(true)}>Keep mine, over it</Button></>}>
             This note was changed on disk while you were writing it (Obsidian, a model, another program). Choose which to keep.
           </Signal>
         )}
@@ -446,7 +529,7 @@ function Vault() {
   const id = params.place ?? localStorage.getItem(LAST) ?? 'vault'
   const place = vaults.find((v) => v.id === id) ?? vaults[0]
   const path = (() => { const raw = params['*'] ?? ''; try { return decodeURIComponent(raw) } catch { return raw } })()
-  const tick = useFolderTicks((s) => s.ticks[place ? `place:${place.id}` : ''] ?? 0)
+  const tick = useFolderTick(place ? `place:${place.id}` : '')
   const [listed, setListed] = useState<{ notes: NoteSummary[]; settings: VaultSettings; files: string[] } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [side, setSide] = useState<'notes' | 'tags'>('notes')
@@ -456,7 +539,7 @@ function Vault() {
   const q = new URLSearchParams(location.search).get('q') ?? ''
   const [typed, setTyped] = useState(q)
   const [found, setFound] = useState<Found[] | null>(null)
-  useEffect(() => { watchFolders(); watchPlaces(); if (!places) void readPlaces() }, [])
+  useEffect(() => { watchFolders(); watchPlaces(); if (!places) void readPlaces(); saveTheRest() }, [])
   useEffect(() => { if (place) localStorage.setItem(LAST, place.id) }, [place])
   useEffect(() => { setTyped(q) }, [q])
   useEffect(() => {

@@ -27,6 +27,8 @@
   .me-talk { display: grid; gap: var(--d-space-12); min-width: 0; overflow-wrap: anywhere; }
   .me-talk > * { min-width: 0; margin: 0; }
   .me-talk__you { justify-self: end; max-inline-size: 85%; padding: var(--d-space-6) var(--d-space-12); border-radius: var(--d-radius-xl); background: var(--d-color-fill-control); white-space: pre-wrap; }
+  .me-talk__you[data-waits] { color: var(--d-color-text-secondary); }
+  .me-talk__you small { display: block; margin-block-start: var(--d-space-2); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
   .me-talk__step { display: flex; align-items: center; gap: var(--d-space-8); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
   .me-talk .d-permission { padding-block-end: 0; }
   /* What is asked is read whole: never cut at the side of a narrow place. */

@@ -3,7 +3,7 @@
    dark and a light form; the system's and the person's pictures are served by the core. Every way of drawing one gives
    a dark and a light value, and CSS picks between them as the theme's tokens are picked (`desktop.css`, `.wp`). */
 import { create } from 'zustand'
-import { coreGet, coreSend, onCoreEvent } from './core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { setSetting, toast } from './store'
 
 export interface Blob { at: [number, number]; size: number; colour: string; strength: number }
@@ -34,6 +34,7 @@ export function watchWallpapers() {
   heard = true
   void readWallpapers()
   onCoreEvent('wallpaper.pictures', () => void readWallpapers())
+  onMissed(() => void readWallpapers())
   const again = () => { if (document.visibilityState === 'visible') void readWallpapers() }
   document.addEventListener('visibilitychange', again)
   window.addEventListener('focus', again)

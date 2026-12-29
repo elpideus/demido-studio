@@ -138,7 +138,7 @@ cargo test --manifest-path core/Cargo.toml --workspace
 ```
 
 ```bash
-pnpm app:typecheck && pnpm app:build
+pnpm app:typecheck && pnpm app:test && pnpm app:build
 ```
 
 ```bash

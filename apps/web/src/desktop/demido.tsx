@@ -4,14 +4,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { create } from 'zustand'
 import { AppWindow, AudioLines, CornerDownLeft, Mail, MessageCircle, Mic, PanelRightClose, Plus, Square, X } from 'lucide-react'
-import { ask, newTalk, stopTalk, useNow, useTalk, type Need, type Working } from '@/data/desk'
+import { ask, ASKED, newTalk, stopTalk, useNow, useTalk, type Need, type Working } from '@/data/desk'
+import { setDraft, useDraft } from '@/data/drafts'
 import { useLocal } from '@/data/local-models'
 import { chosenModels, useProviders } from '@/data/providers'
-import { stopAnswer, useReal } from '@/data/real-sessions'
+import { stopAnswer, useOpenSession, useReal } from '@/data/real-sessions'
 import { toast, useStore } from '@/data/store'
 import { Dictation } from '@/data/voice'
 import { Asking, PlanForYes, stepSaid } from '@/features/sessions/real'
 import { Button, Glyph, Icon, Tip } from '@/ui'
+import { isSend } from '@/ui/keys'
 import { Prose } from '@/ui/prose'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { open, useDesk } from './store'
@@ -71,7 +73,7 @@ function useDictation() {
     if (at.current) { at.current.stop(); at.current = null; setOn(false); return }
     setOn(true)
     at.current = new Dictation(
-      (heard) => useTalk.setState((s) => ({ text: s.text.trim() ? `${s.text.trimEnd()} ${heard.text}` : heard.text })),
+      (heard) => setDraft(ASKED, '', (was) => (was.trim() ? `${was.trimEnd()} ${heard.text}` : heard.text)),
       (state, why) => { if (state === 'closed') { at.current = null; setOn(false); if (why) toast(`Dictation stopped. ${why}`, undefined, 'task-failed') } },
     )
     void at.current.start()
@@ -80,7 +82,7 @@ function useDictation() {
 }
 
 export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boolean; place: 'dock' | 'bar' | 'panel' | 'home' }) {
-  const text = useTalk((s) => s.text)
+  const [text, setText] = useDraft(ASKED, '')
   const sending = useTalk((s) => s.sending)
   const session = useTalk((s) => s.session)
   const shown = useTalk((s) => s.open)
@@ -96,20 +98,17 @@ export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boole
     el.style.height = `${Math.min(el.scrollHeight, 5 * parseFloat(getComputedStyle(el).lineHeight || '20'))}px`
   }, [text])
   return (
-    <form className="me-askbox" data-place={place} onSubmit={(e) => { e.preventDefault(); void ask(text) }}>
+    <form className="me-askbox" data-place={place} onSubmit={(e) => { e.preventDefault(); void ask() }}>
       {lead}
       <textarea ref={box} rows={1} value={text} aria-label="Ask Demido" placeholder={session && shown ? 'Ask more' : 'Ask Demido, or give it a task'} data-askbox
-        onChange={(e) => useTalk.setState({ text: e.target.value })}
+        onChange={(e) => setText(e.target.value)}
         onFocus={() => { if (place !== 'home' && !useTalk.getState().open) useTalk.setState({ open: true }) }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask(text) }
-          if (e.key === 'Escape') { e.preventDefault(); useTalk.setState({ open: false }); e.currentTarget.blur() }
+          if (isSend(e)) { e.preventDefault(); void ask() }
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); useTalk.setState({ open: false }); e.currentTarget.blur() }
         }} />
-      {answering && shown
-        ? <Tip label="Stop"><Button variant="ghost" size="sm" iconOnly aria-label="Stop" onClick={stopTalk}><Icon icon={Square} size="sm" /></Button></Tip>
-        : text.trim()
-          ? <Tip label="Send (Enter)"><Button variant="ghost" size="sm" iconOnly type="submit" disabled={sending} aria-label="Send"><Icon icon={CornerDownLeft} size="sm" /></Button></Tip>
-          : null}
+      {answering && shown && <Tip label="Stop"><Button variant="ghost" size="sm" iconOnly aria-label="Stop" onClick={stopTalk}><Icon icon={Square} size="sm" /></Button></Tip>}
+      {text.trim() && <Tip label={answering && shown ? 'Send after this answer (Enter)' : 'Send (Enter)'}><Button variant="ghost" size="sm" iconOnly type="submit" disabled={sending} aria-label="Send"><Icon icon={CornerDownLeft} size="sm" /></Button></Tip>}
       <Tip label={heard.on ? 'Stop dictating' : 'Dictate'}><Button variant="ghost" size="sm" iconOnly pressed={heard.on} aria-label={heard.on ? 'Stop dictating' : 'Dictate'} onClick={heard.toggle}><Icon icon={Mic} size="sm" /></Button></Tip>
       <Tip label="Talk with Demido"><Button variant="ghost" size="sm" iconOnly aria-label="Talk with Demido" onClick={() => open('/voice/talk')}><Icon icon={AudioLines} size="sm" /></Button></Tip>
     </form>
@@ -121,17 +120,18 @@ export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boole
 /** The last thing said and its answer as it is written, with a question to answer if there is one. */
 export function Talk() {
   const session = useTalk((s) => s.session)
-  const at = useReal((s) => (session ? s.open[session] : undefined))
-  const writing = useReal((s) => s.writing)
-  const working = useReal((s) => s.working)
+  const at = useOpenSession(session)
   const end = useRef<HTMLDivElement>(null)
+  const question = useRef<HTMLDivElement>(null)
   const answer = at?.messages.filter((m) => m.role === 'assistant').at(-1)
-  const words = answer ? (answer.state === 'answering' ? (writing[answer.id]?.text ?? '') : answer.content) : ''
-  const steps = answer ? (working[answer.id]?.steps ?? answer.steps ?? []) : []
+  const writing = useReal((s) => (answer ? s.writing[answer.id] : undefined))
+  const working = useReal((s) => (answer ? s.working[answer.id] : undefined))
+  const words = answer ? (answer.state === 'answering' ? (writing?.text ?? '') : answer.content) : ''
+  const steps = answer ? (working?.steps ?? answer.steps ?? []) : []
   const step = [...steps].reverse().find((s) => s.state === 'running') ?? steps.at(-1)
   useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }) }, [words.length])
   // A question is read from its start; its buttons stay in sight (`me-talk .d-permission__actions`).
-  useEffect(() => { if (at?.asking || at?.plan) end.current?.previousElementSibling?.scrollIntoView({ block: 'start' }) }, [at?.asking, at?.plan])
+  useEffect(() => { question.current?.scrollIntoView({ block: 'start' }) }, [at?.asking, at?.plan])
   if (!at || !answer) return null
   const asked = at.messages.filter((m) => m.role === 'user').at(-1)
   return (
@@ -140,8 +140,8 @@ export function Talk() {
       {step && <p className="me-talk__step"><Glyph name={step.state === 'running' ? 'task-running' : step.state === 'failed' ? 'task-failed' : 'task-done'} busy={step.state === 'running'} tone={step.state === 'running' ? 'live' : undefined} />{stepSaid(step)}</p>}
       {words ? <Prose text={words} writing={answer.state === 'answering'} /> : answer.state === 'answering' && !step && <p className="me-talk__step"><Glyph name="task-running" busy tone="live" />Thinking</p>}
       {answer.state === 'failed' && <p className="me-talk__step"><Glyph name="task-failed" tone="danger" />{answer.problem ?? 'The answer stopped.'}</p>}
-      {at.asking && <Asking request={at.asking} />}
-      {at.plan && <PlanForYes proposal={at.plan} />}
+      {(at.asking || at.plan) && <div ref={question}>{at.asking && <Asking request={at.asking} />}{at.plan && <PlanForYes proposal={at.plan} />}</div>}
+      {at.queued?.map((q) => <p key={q.id} className="me-talk__you" data-waits="">{q.content}<small>{q.now ? 'Sending now…' : q.held ? 'Waiting for you, in the session' : at.answering ? 'After this answer' : 'Next'}</small></p>)}
       <div ref={end} />
     </div>
   )
@@ -221,7 +221,7 @@ export function AskWindow({ layout, box: withBox }: { layout: 'dock' | 'bar'; bo
     bar.addEventListener('lostpointercapture', up)
   }
   return (
-    <section ref={box} className="me-askwin" data-layout={layout} data-moved={at ? '' : undefined} style={at ? { left: at.x, top: at.y } : undefined} aria-label="Demido" onKeyDown={(e) => { if (e.key === 'Escape') hide() }}>
+    <section ref={box} className="me-askwin" data-layout={layout} data-moved={at ? '' : undefined} style={at ? { left: at.x, top: at.y } : undefined} aria-label="Demido" onKeyDown={(e) => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) hide() }}>
       <header className="me-askwin__head" onPointerDown={drag}><b>Demido</b><span className="app-spacer" /><TalkActs onClose={hide} /></header>
       {session && <div className="me-askwin__body"><Talk /></div>}
       {!withBox && <NoModel />}

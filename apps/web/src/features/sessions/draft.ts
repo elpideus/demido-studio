@@ -1,9 +1,18 @@
-/* Text put into a session's message box from elsewhere in the window (the browser's marks): the box takes it,
-   adds it to what is being written, and lets it go. Nothing is sent by it. */
+/* What is in a session's message box and not sent yet, and text put into it from elsewhere in the window (the browser's
+   marks, an app): added to what is being written there. Nothing is sent by it. */
 import { create } from 'zustand'
+import { setDraft, under } from '@/data/drafts'
+import type { CorePicture } from '@/data/real-sessions'
 
-export const useInsert = create<{ waiting: Record<string, string>; put: (session: string, text: string) => void; taken: (session: string) => void }>((set) => ({
-  waiting: {},
-  put: (session, text) => set((s) => ({ waiting: { ...s.waiting, [session]: s.waiting[session] ? `${s.waiting[session]}\n\n${text}` : text } })),
-  taken: (session) => set((s) => { const waiting = { ...s.waiting }; delete waiting[session]; return { waiting } }),
-}))
+export interface Said { text: string; plan: boolean; pictures: CorePicture[] }
+export const NOTHING: Said = { text: '', plan: false, pictures: [] }
+/** The name a session's words are kept under. */
+export const placeOf = (session: string) => `session/${session}`
+
+/** How often something was put into each session's box from elsewhere: a box that is shown then takes the keyboard. */
+export const useInserted = create<Record<string, number>>(() => ({}))
+
+export function insert(session: string, text: string) {
+  setDraft<Said>(placeOf(session), NOTHING, (s) => ({ ...s, text: under(s.text, text) }))
+  useInserted.setState((s) => ({ [session]: (s[session] ?? 0) + 1 }))
+}

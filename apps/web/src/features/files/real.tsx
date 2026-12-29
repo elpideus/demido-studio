@@ -9,8 +9,10 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Copy, File, FileCode, FilePlus, FileText, Film, Folder, FolderOpen, Image, Music, PenLine, Trash2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { compareText, CoreProblem, deleteFile, draftKey, fileUrl, listDeleted, listFolder, MOST_TEXT, newFile, putBack, readText, renameFile, saveText, useDrafts, useFolderTicks, type Deleted, type FolderEntry, type Listing, type Opened, type ShownAs } from '@/data/session-files'
+import { CoreProblem } from '@/data/core'
+import { compareText, deleteFile, draftKey, fileUrl, listDeleted, listFolder, MOST_TEXT, newFile, putBack, readText, renameFile, saveText, useDrafts, useFolderTick, useFolderTicks, type Deleted, type FolderEntry, type Listing, type Opened, type ShownAs } from '@/data/session-files'
 import { Button, ContextMenu, Dialog, Glyph, Icon, Segmented, Signal, Tip, type MenuEntry } from '@/ui'
+import { copyText } from '@/ui/clipboard'
 import { toast } from '@/data/store'
 import { Prose } from '@/ui/prose'
 import { Chart } from '@/ui/chart'
@@ -121,7 +123,7 @@ function Delete({ session, entry, onDeleted }: { session: string; entry: FolderE
 /** The files and folders deleted from the folder that are still kept, each to be put back. Read again when the
     folder changes. A file put back is opened; a folder is shown in the tree. */
 export function DeletedFiles({ session, onBack }: { session: string; onBack: (e: FolderEntry) => void }) {
-  const tick = useFolderTicks((s) => s.ticks[session] ?? 0)
+  const tick = useFolderTick(session)
   const [kept, setKept] = useState<Deleted[]>([])
   const [problem, setProblem] = useState<string | null>(null)
   useEffect(() => {
@@ -162,7 +164,7 @@ export function useEntryMenu(session: string, onOpen: (e: FolderEntry) => void, 
   const [naming, setNaming] = useState<{ kind: 'rename' | 'new'; entry: FolderEntry } | null>(null)
   const [tooBig, setTooBig] = useState<{ entry: FolderEntry; why: string } | null>(null)
   const bump = useFolderTicks((s) => s.bump)
-  const copyPath = (p: string) => void navigator.clipboard.writeText(p).then(() => toast('Copied.'), () => toast('Not copied.', undefined, 'task-failed'))
+  const copyPath = (p: string) => void copyText(p)
   const remove = async (e: FolderEntry) => {
     try {
       const gone = await deleteFile(session, e.path)
@@ -207,7 +209,7 @@ export function Branch({ session, path, depth, open, onOpen, filter = '', onRena
   const [unfolded, setUnfolded] = useState<Record<string, boolean>>({})
   const drafts = useDrafts((s) => s.drafts)
   // Listed again when the folder may have changed; what was listed stays until then.
-  const tick = useFolderTicks((s) => s.ticks[session] ?? 0)
+  const tick = useFolderTick(session)
   useEffect(() => {
     let alive = true
     listFolder(session, path).then((l) => { if (alive) { setListing(l); setError(null) } }, (e: Error) => { if (alive) setError(e.message) })
@@ -269,7 +271,7 @@ function TextFile({ session, entry, onRenamed, onDeleted, bare }: { session: str
   const key = draftKey(session, entry.path)
   const draft = useDrafts((s) => s.drafts[key])
   const put = useDrafts((s) => s.put)
-  const tick = useFolderTicks((s) => s.ticks[session] ?? 0)
+  const tick = useFolderTick(session)
   // The file as it was last read from disk.
   const [opened, setOpened] = useState<Opened | null>(null)
   const seen = useRef<Opened | null>(null)

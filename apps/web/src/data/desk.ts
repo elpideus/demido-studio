@@ -1,9 +1,10 @@
 /* What the desktop itself shows (DECISIONS I27, I28): what Demido is doing now, what waits for the person, what to go
    on with; and the quick talk with Demido from anywhere on the desktop, which is a session like any other. */
 import { create } from 'zustand'
-import { coreGet, onCoreEvent } from './core'
+import { coreGet, onCoreEvent, onMissed } from './core'
+import { back, draftOf, dropDraft, setDraft, under } from './drafts'
 import { firstModel } from './model-choices'
-import { newSession, readSession, say, stopAnswer, useReal, type CoreStep } from './real-sessions'
+import { newSession, queueMessage, readSession, say, stopAnswer, useReal, type CoreStep } from './real-sessions'
 import { useStore } from './store'
 
 export interface Working { session: string; title: string; model: string; waits: boolean }
@@ -37,6 +38,7 @@ export function watchNow() {
       'session.created', 'session.deleted', 'session.changed', 'message.added', 'message.again', 'message.done', 'message.stopped', 'message.failed',
       'permission.asked', 'permission.answered', 'plan.proposed', 'plan.answered', 'linked.message', 'linked.sent', 'linked.chats', 'linked.changed', 'linked.linked', 'linked.removed', 'email.marked', 'email.moved', 'email.deleted',
     ]) onCoreEvent(kind, again)
+    onMissed(again)
     onCoreEvent('message.steps', (e) => {
       const steps = (e.data.steps ?? []) as CoreStep[]
       const step = [...steps].reverse().find((s) => s.state === 'running' || s.state === 'waiting') ?? steps[steps.length - 1]
@@ -52,26 +54,37 @@ export function watchNow() {
 
 /* ───────── the quick talk ───────── */
 
-/** `session`: the session this talk is, once something was said. `open`: whether its answer is shown. `text`: what is
-    being written, the same wherever the box is (the dock's window, the bar, the panel, the home screen). */
-export const useTalk = create<{ session: string | null; open: boolean; text: string; sending: boolean }>(() => ({ session: null, open: false, text: '', sending: false }))
+/** `session`: the session this talk is, once something was said. `open`: whether its answer is shown. */
+export const useTalk = create<{ session: string | null; open: boolean; sending: boolean }>(() => ({ session: null, open: false, sending: false }))
+/** The name what is being written to Demido is kept under (drafts.ts): the same words wherever the box is (the dock's
+    window, the bar, the panel, the home screen), until they are sent. */
+export const ASKED = 'ask-demido'
 
-/** Says it to Demido: in the talk that is open, or in a new session. The words stay in the box if they were not sent. */
-export async function ask(words: string): Promise<void> {
-  const text = words.trim()
-  if (!text || useTalk.getState().sending) return
+/** Says something to Demido, in the talk that is open or in a new session: these words (the launcher's), or what is in
+    the box, which is empty from then on. What could not be sent is back in the box. */
+export async function ask(words?: string): Promise<void> {
+  const text = (words ?? draftOf(ASKED, '')).trim()
+  if (!text) return
+  if (useTalk.getState().sending) {
+    if (words !== undefined) setDraft(ASKED, '', (s) => under(s, text))
+    return
+  }
+  if (words === undefined) dropDraft(ASKED)
   useTalk.setState({ sending: true, open: true })
+  let sent = false
   try {
     let id = useTalk.getState().session
     if (id && !useReal.getState().list?.some((s) => s.id === id)) id = null
-    if (!id) {
-      id = await newSession(firstModel())
-      if (!id) return
-      useTalk.setState({ session: id })
-    }
+    id ??= await newSession(firstModel())
+    if (!id) return
+    useTalk.setState({ session: id })
     if (!useReal.getState().open[id]) await readSession(id)
-    if (await say(id, text)) useTalk.setState((s) => (s.text.trim() === text ? { text: '' } : {}))
-  } finally { useTalk.setState({ sending: false }) }
+    // While an answer is written, what is said next waits for its end.
+    sent = await (useReal.getState().open[id]?.answering ? queueMessage : say)(id, text)
+  } finally {
+    useTalk.setState({ sending: false })
+    if (!sent) setDraft(ASKED, '', (since) => back(text, since))
+  }
 }
 export const stopTalk = () => { const id = useTalk.getState().session; if (id) void stopAnswer(id) }
 /** A talk of its own from here on; the one before stays in Sessions. */

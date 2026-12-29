@@ -9,7 +9,7 @@ import { modelForApps, type AppSummary } from '@/data/apps'
 import { newSession, useReal } from '@/data/real-sessions'
 import { toast, useSetting } from '@/data/store'
 import { useLook } from '@/desktop/themes'
-import { useInsert } from '@/features/sessions/draft'
+import { insert } from '@/features/sessions/draft'
 import { firstModel } from '@/data/model-choices'
 
 /** Demido's own tokens an app is given, so that it can look as Demido does. */
@@ -84,7 +84,7 @@ export function AppFrame({ app }: { app: AppSummary }) {
             // The words wait in the new session's message box: the person sends them, or not.
             const id = await newSession(firstModel())
             if (!id) throw new Error('No session was started.')
-            if (typeof p.text === 'string' && p.text.trim()) useInsert.getState().put(id, p.text.slice(0, 20_000))
+            if (typeof p.text === 'string' && p.text.trim()) insert(id, p.text.slice(0, 20_000))
             navigate(`/sessions/${enc(id)}`)
             return reply(id)
           }

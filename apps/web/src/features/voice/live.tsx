@@ -8,6 +8,7 @@ import { ArrowLeft, CornerDownLeft, Keyboard, Mic, MicOff, ScrollText, Square } 
 import { useSetting } from '@/data/store'
 import { Conversation, type Snapshot } from '@/data/voice'
 import { Button, Glyph, Icon, Signal, Tip } from '@/ui'
+import { inFront, useKeysHere } from '@/ui/keys'
 import { BARS, EYES, HALOS, STEMS } from './talk'
 
 function stateOf(s: Snapshot): string {
@@ -86,21 +87,20 @@ export function LiveVoiceMode() {
   }, [talk])
 
   // Enter: answer now. Escape: leave.
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') leave()
-      else if (e.key === 'Enter' && !(e.target instanceof HTMLElement && e.target.closest('button, a, input, textarea'))) { e.preventDefault(); talk.answerNow() }
-    }
-    window.addEventListener('keydown', down)
-    return () => window.removeEventListener('keydown', down)
+  const screen = useRef<HTMLDivElement>(null)
+  useKeysHere(screen, true, (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); leave() }
+    else if (e.key === 'Enter' && !(e.target as Element | null)?.closest?.('button, a, input, textarea')) { e.preventDefault(); talk.answerNow() }
   })
+  // The keys above are for this screen, so the keyboard comes to it when it opens in front.
+  useEffect(() => { if (inFront(screen.current)) screen.current?.focus({ preventScroll: true }) }, [])
   useEffect(() => { if (logBox.current) logBox.current.scrollTop = logBox.current.scrollHeight }, [s.lines, log])
 
   const said = s.lines.filter((l) => l.who !== 'event')
   const lastDemido = [...said].reverse().find((l) => l.who === 'demido')
   const lastYou = [...said].reverse().find((l) => l.who === 'you')
   return (
-    <div className="talk" data-phase={s.phase === 'hearing' ? 'listening' : s.phase} data-talking={s.phase === 'hearing' ? '' : undefined} data-log={log ? '' : undefined}>
+    <div className="talk" ref={screen} tabIndex={-1} data-phase={s.phase === 'hearing' ? 'listening' : s.phase} data-talking={s.phase === 'hearing' ? '' : undefined} data-log={log ? '' : undefined}>
       <header className="talk__bar">
         <Tip label="Leave voice mode · Esc" side="bottom">
           <Button variant="ghost" iconOnly aria-label="Leave voice mode" onClick={leave}><Icon icon={ArrowLeft} /></Button>

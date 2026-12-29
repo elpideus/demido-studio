@@ -6,6 +6,7 @@ import { useMemo, useState } from 'react'
 import { isMap, isScalar, isSeq, parseDocument, type Document } from 'yaml'
 import { Plus, X } from 'lucide-react'
 import { Button, Icon, Tip } from '@/ui'
+import { isSend } from '@/ui/keys'
 
 /** A note split into its properties' YAML (none when it has none) and the rest. */
 export function split(text: string): { front: string | null; body: string } {
@@ -58,7 +59,7 @@ function ListValue({ values, tag, onChange, onFollow }: { values: string[]; tag:
         )
       })}
       <input className="vault__chip-input" value={adding} placeholder={values.length ? '' : tag ? 'Add a tag' : 'Add one'} aria-label="Add one" onChange={(e) => setAdding(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add() } else if (e.key === 'Backspace' && !adding && values.length) onChange(values.slice(0, -1)) }} onBlur={add} />
+        onKeyDown={(e) => { if (isSend(e) || (e.key === ',' && !e.nativeEvent.isComposing)) { e.preventDefault(); add() } else if (e.key === 'Backspace' && !adding && values.length) onChange(values.slice(0, -1)) }} onBlur={add} />
     </span>
   )
 }

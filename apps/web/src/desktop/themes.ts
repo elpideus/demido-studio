@@ -4,7 +4,7 @@
    own. Demido's own themes are here; those the person adds are kept by the core, checked there and again here. */
 import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
-import { coreGet, onCoreEvent } from '@/data/core'
+import { coreGet, onCoreEvent, onMissed } from '@/data/core'
 import { setting, useSetting, useStore } from '@/data/store'
 import { setGap, type Snap } from './store'
 
@@ -233,6 +233,7 @@ export function watchLook() {
     hearing = true
     onCoreEvent('theme.added', (e) => { void readInstalled(); void readAgain(String(e.data.theme ?? '')) })
     onCoreEvent('theme.removed', () => void readInstalled())
+    onMissed(() => { void readInstalled(); void readAgain(using) })
   }
   useStore.subscribe(() => { void go(); hear() })
   hear()

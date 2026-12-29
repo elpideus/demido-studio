@@ -11,8 +11,9 @@
    included. The card is the same. */
 import { useEffect, useRef, useState } from 'react'
 import { Maximize2, Mic, MicOff, Minimize2, Phone, PhoneOff, Video, VideoOff } from 'lucide-react'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { toast } from '@/data/store'
+import { openMicrophone } from '@/data/voice'
 import { Button, Icon, Tip } from '@/ui'
 import { TelegramCall, type TelegramState } from './tgcalls/telegramCall'
 
@@ -260,15 +261,17 @@ class Sound {
   private play: AudioContext | null = null
   private stream: MediaStream | null = null
   private next = 0
+  private ended = false
   muted = false
 
   async start(call: Call) {
     this.play = new AudioContext()
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+      this.stream = await openMicrophone(() => this.ended)
     } catch (e) {
       toast(`The microphone could not be opened: ${(e as Error).message}. The other side cannot hear you.`, undefined, 'task-failed')
     }
+    if (this.ended) return
     const socket = new WebSocket(socketUrl(`${base(call.account, call.id)}/voice`))
     socket.binaryType = 'arraybuffer'
     this.socket = socket
@@ -276,6 +279,7 @@ class Sound {
     if (this.stream) {
       this.capture = new AudioContext()
       await this.capture.audioWorklet.addModule('/voice-capture.js')
+      if (this.ended) return
       const worklet = new AudioWorkletNode(this.capture, 'demido-capture')
       this.capture.createMediaStreamSource(this.stream).connect(worklet)
       worklet.port.onmessage = (e: MessageEvent<{ pcm: ArrayBuffer }>) => {
@@ -302,6 +306,7 @@ class Sound {
   }
 
   stop() {
+    this.ended = true
     this.socket?.close()
     this.stream?.getTracks().forEach((t) => t.stop())
     void this.capture?.close().catch(() => {})
@@ -391,6 +396,8 @@ function TelegramVideo({ call, engine }: { call: Call; engine: TelegramCall }) {
 /** The calls, over every screen. */
 export function CallLayer() {
   const [calls, setCalls] = useState<Call[]>([])
+  const now = useRef(calls)
+  now.current = calls
   const [ended, setEnded] = useState<{ call: Call; at: number } | null>(null)
   const [, tick] = useState(0)
   const [able, setAble] = useState({ show: true, send: true })
@@ -459,10 +466,17 @@ export function CallLayer() {
     }
     wanting.add(take)
     const off = onCoreEvent('linked.call', (e) => { if (typeof e.data.id === 'string' && typeof e.data.state === 'string') take(e.data as unknown as Call) })
+    // A call's steps are told and not kept: one that ended while the news was away would stay on the screen, its
+    // microphone open.
+    const offMissed = onMissed(() => void coreGet<Call[]>('/linked/calls').then((all) => {
+      const there = new Set(all.map(keyOf))
+      for (const c of now.current) if (!there.has(keyOf(c))) take({ ...c, state: 'ended' })
+      all.forEach(take)
+    }, () => {}))
     const timer = window.setInterval(() => tick((n) => n + 1), 1000)
     const held = { sounds: sounds.current, pictures: pictures.current }
     return () => {
-      off(); wanting.delete(take); window.clearInterval(timer)
+      off(); offMissed(); wanting.delete(take); window.clearInterval(timer)
       held.sounds.forEach((s) => s.stop())
       telegramCalls.forEach((t) => t.stop())
       telegramCalls.clear()
