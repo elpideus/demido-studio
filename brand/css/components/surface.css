@@ -97,6 +97,8 @@
     gap: var(--d-space-8);
     width: 100%;
     min-height: 2.5rem;
+    /* Brought into view, it is not at the very edge: what comes under its name still fits, and the list is seen to go on. */
+    scroll-margin-block: 2rem;
     padding: var(--d-space-6) var(--d-space-8);
     border: 0;
     border-radius: var(--d-radius-md);

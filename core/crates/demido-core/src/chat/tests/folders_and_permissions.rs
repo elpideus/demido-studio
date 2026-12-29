@@ -317,6 +317,27 @@ async fn stopping_while_a_request_waits_ends_it_as_a_no() {
     w.end().await;
 }
 
+/// A decision a stop cut off is none: it was shown as a use of "?" asked for in a way that cannot be used.
+#[tokio::test]
+async fn stopping_while_it_decides_leaves_no_half_request_behind() {
+    let (w, session, folder) = with_folder("stop-deciding", &[r#"{"tool": "write_file", "args": {"path": "new.md", "content": "x"}}"#], &[]).await;
+    w.stand.word_every_ms.store(400, Ordering::Relaxed);
+    w.chat.say(&session.id, "Write a file.").unwrap();
+    for _ in 0..500 {
+        if asked(&w).iter().any(|body| body.get("response_format").is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Some of it is written by now, and not all.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(w.chat.stop(&session.id));
+    let answer = w.answered(&session.id).await;
+    assert_eq!((answer.state.as_str(), answer.steps.len()), ("stopped", 0), "{:?}", answer.steps);
+    assert!(!kinds(&w.events).iter().any(|k| k == "tool.refused") && !folder.join("new.md").exists());
+    w.end().await;
+}
+
 #[tokio::test]
 async fn new_sessions_start_at_the_level_the_person_chose() {
     let w = world("level");

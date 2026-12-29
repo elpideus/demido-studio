@@ -745,6 +745,10 @@ impl Chat {
                     (again, asked)
                 }
             };
+            // Stopped while it decided: what it had written of it is no decision, neither a wrong one nor one to carry out.
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
             match asked {
                 Ok(Asked::Nothing) => break,
                 Ok(Asked::Tool { tool, args }) if tool == tools::PLAN => {
