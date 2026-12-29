@@ -121,17 +121,104 @@
     border-inline-start: var(--d-stroke-focus) solid var(--d-color-border-default);
     color: var(--d-color-text-secondary);
   }
+  /* A callout: a quote that says what kind it is. */
+  .d-prose .d-callout {
+    --callout: var(--d-color-accent-base);
+    padding: var(--d-space-6) var(--d-space-12);
+    border-inline-start: 3px solid var(--callout);
+    background: color-mix(in oklch, var(--callout) 8%, transparent);
+    color: inherit;
+  }
+  .d-prose .d-callout[data-tone='caution'] { --callout: var(--d-color-caution-base); }
+  .d-prose .d-callout[data-tone='danger'] { --callout: var(--d-color-danger-base); }
+  .d-prose .d-callout[data-tone='good'] { --callout: var(--d-color-success-base, var(--d-color-accent-base)); }
+  .d-prose .d-callout[data-tone='quiet'] { --callout: var(--d-color-text-tertiary); }
+  .d-prose .d-callout > * + * { margin-block-start: 0.4em; }
+  .d-callout__title {
+    color: var(--callout);
+    font-weight: var(--d-font-weight-medium);
+  }
+  .d-callout__kind { margin-inline-end: 0.25em; }
+  /* A task has its box where the others have their point. */
+  .d-prose .task-list-item { list-style: none; }
+  .d-prose .task-list-item input {
+    width: 1em;
+    height: 1em;
+    margin: 0;
+    margin-inline: -1.5em 0.25em;
+    vertical-align: -0.1em;
+    accent-color: var(--d-color-accent-base);
+    cursor: auto;
+  }
   .d-prose :not(pre) > code {
     padding: 0.1em 0.35em;
     border-radius: var(--d-radius-xs);
     background: var(--d-color-fill-control);
     font-size: 0.86em;
   }
+  /* A table takes the width its words need and scrolls in its own box, not the page around it. */
   .d-prose table {
     width: 100%;
     border-collapse: collapse;
     font-size: var(--d-type-body-size);
     line-height: var(--d-type-body-leading);
+    /* A word is broken only where it is longer than its cell may be. */
+    overflow-wrap: break-word;
+  }
+  .d-prose :is(th, td) { max-width: 24em; }
+  .d-prose [data-needs='line'] { white-space: nowrap; }
+  .d-prose [data-needs='words'] { min-width: 7em; }
+  .d-prose [data-needs='sentence'] { min-width: 11em; }
+  .d-prose [data-needs='text'] { min-width: 15em; }
+  /* Fades out on the side where there is more of it. */
+  .d-prose :is(.d-table, .d-formula__box) {
+    --fade: var(--d-space-32);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+  .d-prose [data-more='after'] { mask-image: linear-gradient(to right, #000 calc(100% - var(--fade)), transparent); }
+  .d-prose [data-more='before'] { mask-image: linear-gradient(to left, #000 calc(100% - var(--fade)), transparent); }
+  .d-prose [data-more='both'] { mask-image: linear-gradient(to right, transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent); }
+  .d-prose [data-more]:focus-visible { mask-image: none; }
+
+  /* ---------- formulas ---------- */
+  .d-prose { counter-reset: tmlEqnNo; }
+  .d-formula {
+    border-radius: var(--d-radius-xs);
+    cursor: pointer;
+  }
+  .d-formula--apart {
+    position: relative;
+    display: block;
+    margin-block: 0.75em;
+    cursor: auto;
+  }
+  .d-formula--apart:first-child { margin-block-start: 0; }
+  .d-formula--apart:last-child { margin-block-end: 0; }
+  .d-formula__box {
+    display: block;
+    overflow-y: hidden;
+    padding-block: var(--d-space-4);
+  }
+  .d-prose .d-formula--apart > code {
+    display: block;
+    padding: var(--d-space-8) var(--d-space-12);
+    white-space: pre-wrap;
+  }
+  .d-formula__copy {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    opacity: 0;
+    background: var(--d-color-bg-raised);
+  }
+  .d-formula--apart:hover > .d-formula__copy,
+  .d-formula__copy:focus-visible { opacity: 1; }
+  @media (hover: hover) and (pointer: fine) {
+    .d-formula:not(.d-formula--apart):hover { background: var(--d-color-fill-control); }
+  }
+  @media (hover: none) {
+    .d-formula__copy { opacity: 1; }
   }
   .d-prose :is(th, td) {
     padding: var(--d-space-6) var(--d-space-16) var(--d-space-6) 0;

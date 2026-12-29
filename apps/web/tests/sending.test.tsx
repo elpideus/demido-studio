@@ -14,7 +14,7 @@ import { fileOf } from '@/features/messages/kept-files'
 import type { LinkedAccount } from '@/features/messages/linked'
 import { begin, FRESH_MS, moveTo, useUnsent, type Unsent } from '@/features/messages/outbox'
 import { StoryComposer, StoryViewer } from '@/features/messages/stories'
-import { BREAKS, FakeCore, FakeStream, LATER, Refusal, settle } from './fake-core'
+import { BREAKS, FakeCore, LATER, Refusal, settle } from './fake-core'
 
 let core: FakeCore
 const account = { id: 'acc', service: 'whatsapp', name: 'Me', handle: '+1', state: 'linked', step: null, running: true, problem: null, connection: { state: 'connected', since: 1, why: null, again_at: null, tries: 0 }, send_read: true, created_at: 1 } as LinkedAccount
@@ -33,7 +33,7 @@ const key = (asked: { body: unknown }) => (asked.body as { key: string }).key
 /** The bubbles in the open chat with these words, whichever kind they are. */
 const bubbles = (text: string) => [...document.querySelectorAll('.wa__thread .wa__text')].filter((x) => x.textContent === text)
 const press = async (name: string | RegExp) => { fireEvent.click(screen.getByRole('button', { name })); await settle(5) }
-const tells = async (kind: string, data: Record<string, unknown>) => { act(() => core.stream.tells(kind, 'acc', data)); await settle(60) }
+const tells = async (kind: string, data: Record<string, unknown>) => { act(() => core.news.tells(kind, 'acc', data)); await settle(60) }
 const stands = (state: string) => tells('linked.connection', { state, since: 1, why: null, again_at: null, tries: 0 })
 /** The page is read again: what is in memory is gone, and what this browser keeps is not. */
 const reload = async (left: ReturnType<typeof render>) => { left.unmount(); act(() => useUnsent.setState({}, true)); act(() => begin()); await settle() }
@@ -275,9 +275,9 @@ describe('a message of which it is not known whether it arrived', () => {
     await write('hello')
     expect(document.querySelector('.uns')!.getAttribute('data-state')).toBe('unknown')
     core.reply('POST', path('a/send$'), () => mine('a', 'n1', 'hello'))
-    act(() => FakeStream.open.at(-1)!.opens())
-    act(() => FakeStream.open.at(-1)!.breaks())
-    act(() => FakeStream.open.at(-1)!.opens())
+    act(() => core.news.opens())
+    act(() => core.news.breaks())
+    act(() => { window.dispatchEvent(new Event('online')); core.news.opens() })
     await settle(60)
     expect(sends('a').map(key)).toEqual([key(sends('a')[0]), key(sends('a')[0])])
     expect(document.querySelectorAll('.uns')).toHaveLength(0)

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import { onCoreEvent, useConnection } from '@/data/core'
 import { change, refresh, useRead } from '@/data/read'
-import { FakeCore, FakeStream, settle } from './fake-core'
+import { BREAKS, FakeCore, FakeSocket, Refusal, settle } from './fake-core'
 
 let core: FakeCore
 beforeEach(() => { core = new FakeCore() })
@@ -80,38 +80,159 @@ describe('the news', () => {
       render(<Shown name="a6" />)
       const stop = onCoreEvent('thing.changed', heard)
       await pass(100)
-      core.stream.opens()
-      core.stream.tells('thing.changed', 'a6')
+      core.news.opens()
+      core.news.tells('thing.changed', 'a6')
       expect(heard).toHaveBeenCalledTimes(1)
       expect(core.all('GET', /a6/)).toHaveLength(1)
 
       // A blink: read again, and not a word about it.
-      core.stream.breaks()
+      core.news.breaks()
       await pass(1000)
       expect(useConnection.getState().lost).toBe(false)
-      core.stream.opens()
+      core.news.opens()
       await pass(100)
       expect(core.all('GET', /a6/)).toHaveLength(2)
 
-      // Refused: the browser gives up, and the window does not.
-      const refused = core.stream
-      refused.breaks(true)
+      // Away for longer: a new one is tried, and not a word is lost of what is shown.
+      const refused = core.news
+      refused.breaks()
       await pass(3500)
       expect(useConnection.getState().lost).toBe(true)
-      expect(core.stream).not.toBe(refused)
-      core.stream.opens()
-      core.stream.tells('thing.changed', 'a6')
+      expect(core.news).not.toBe(refused)
+      core.news.opens()
+      core.news.tells('thing.changed', 'a6')
       await pass(100)
       expect(useConnection.getState().lost).toBe(false)
       expect(heard).toHaveBeenCalledTimes(2)
       expect(core.all('GET', /a6/)).toHaveLength(3)
 
       // The core says that this window fell behind.
-      core.stream.tells('events.missed', null)
+      core.news.tells('events.missed', null)
       await pass(100)
       expect(core.all('GET', /a6/)).toHaveLength(4)
       stop()
-      expect(FakeStream.open.filter((s) => s.readyState === 1)).toHaveLength(1)
+      expect(FakeSocket.made.filter((s) => s.readyState === 1)).toHaveLength(1)
     } finally { vi.useRealTimers() }
   })
+
+  /** What a minute of news is like, without waiting for it. */
+  const inTime = async (does: (pass: (ms: number) => Promise<void>) => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    const stop = onCoreEvent('thing.changed', () => {})
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    try {
+      await pass(100)
+      act(() => { window.dispatchEvent(new Event('online')); core.news.opens() })
+      await does(pass)
+    } finally {
+      stop()
+      act(() => { window.dispatchEvent(new Event('online')); core.news.opens() })
+      vi.useRealTimers()
+    }
+  }
+  const askedFrom = () => new URL(core.news.url).searchParams.get('after')
+
+  it('goes on from the last number it was given', () => inTime(async (pass) => {
+    core.news.tells('thing.changed', 'a', {}, 41)
+    // What is told and not kept has no number.
+    core.news.tells('thing.changed', 'a', {}, 0)
+    core.news.breaks()
+    await pass(1000)
+    expect(core.news.url).toMatch(/^ws:\/\/localhost\/api\/v1\/events\/socket\?/)
+    expect(askedFrom()).toBe('41')
+    // The core says where it is also when nothing was stored since.
+    core.news.opens()
+    core.news.tells('events.here', null, { upto: 57 })
+    core.news.breaks()
+    await pass(1000)
+    expect(askedFrom()).toBe('57')
+  }))
+
+  it('waits longer after each try, and tries at once when the network is back or the person looks', () => inTime(async (pass) => {
+    const tries = () => FakeSocket.made.length
+    core.reply('GET', /^\/settings\/server\.address$/, () => BREAKS)
+    core.news.breaks()
+    for (const pause of [1000, 2000, 4000]) {
+      const before = tries()
+      await pass(pause - 1)
+      expect(tries()).toBe(before)
+      await pass(1)
+      expect(tries()).toBe(before + 1)
+      core.news.breaks()
+    }
+    let before = tries()
+    act(() => { window.dispatchEvent(new Event('online')) })
+    expect(tries()).toBe(before + 1)
+    core.news.breaks()
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(tries()).toBe(before + 2)
+    // One that speaks is left alone when the person looks. After the network was away, it is not trusted.
+    core.news.opens()
+    before = tries()
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(tries()).toBe(before)
+    act(() => { window.dispatchEvent(new Event('online')) })
+    expect(tries()).toBe(before + 1)
+  }))
+
+  it('takes a connection that says nothing for dead, and one that says it is there for alive', () => inTime(async (pass) => {
+    const first = core.news
+    for (let i = 0; i < 8; i++) { await pass(15_000); first.tells('events.here', null, { upto: 1 }) }
+    expect(core.news).toBe(first)
+    await pass(46_000)
+    expect(core.news).not.toBe(first)
+    expect(first.readyState).toBe(3)
+    // Also one that is never made.
+    const second = core.news
+    await pass(48_000)
+    expect(core.news).not.toBe(second)
+  }))
+
+  it('tells a browser that was signed out from a core that is not there', () => inTime(async (pass) => {
+    core.reply('GET', /^\/settings\/server\.address$/, () => BREAKS)
+    core.news.breaks()
+    await pass(3500)
+    expect(useConnection.getState()).toMatchObject({ lost: true, signedOut: false })
+    core.reply('GET', /^\/settings\/server\.address$/, () => new Refusal(401, 'no_key', 'This needs the key.'))
+    core.news.breaks()
+    await pass(100)
+    expect(useConnection.getState()).toMatchObject({ lost: true, signedOut: true })
+    act(() => { window.dispatchEvent(new Event('online')); core.news.opens() })
+    expect(useConnection.getState()).toMatchObject({ lost: false, signedOut: false })
+  }))
+
+  it('comes as a stream where no WebSocket gets through, and as a WebSocket again once one does', () => inTime(async (pass) => {
+    const heard = vi.fn()
+    const stop = onCoreEvent('thing.changed', heard)
+    let say: ReadableStreamDefaultController<Uint8Array>
+    core.reply('GET', /^\/events\/stream$/, () => new ReadableStream<Uint8Array>({ start: (c) => { say = c } }))
+    const streams = () => core.all('GET', /^\/events\/stream$/).length
+    core.news.breaks()
+    await pass(1000)
+    core.news.breaks()
+    await pass(2000)
+    expect(streams()).toBe(0)
+    core.news.breaks()
+    const sockets = FakeSocket.made.length
+    await pass(4000)
+    expect([streams(), FakeSocket.made.length]).toEqual([1, sockets])
+    // An event in two pieces, as a network cuts it.
+    const line = `event: thing.changed\ndata: ${JSON.stringify({ seq: 9, id: '', at: 0, kind: 'thing.changed', subject: 'é', data: {} })}\nid: 9\n\n`
+    const bytes = new TextEncoder().encode(line)
+    const middle = bytes.indexOf(0xc3) + 1
+    say!.enqueue(bytes.slice(0, middle)); await pass(10)
+    say!.enqueue(bytes.slice(middle)); await pass(10)
+    expect(heard).toHaveBeenCalledTimes(1)
+    expect(heard.mock.calls[0][0]).toMatchObject({ seq: 9, subject: 'é' })
+    expect(useConnection.getState().lost).toBe(false)
+    // It breaks: the WebSocket is tried first.
+    say!.close()
+    await pass(1000)
+    expect([streams(), FakeSocket.made.length]).toEqual([1, sockets + 1])
+    expect(askedFrom()).toBe('9')
+    core.news.opens()
+    core.news.tells('thing.changed', 'a')
+    expect(heard).toHaveBeenCalledTimes(2)
+    stop()
+  }))
 })

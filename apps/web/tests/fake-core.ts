@@ -7,24 +7,21 @@ interface Asked { method: string; path: string; body: unknown; answer: (body: un
 /** Lets what was started finish: promises, and React's drawing after them. */
 export const settle = (ms = 0) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 
-export class FakeStream {
-  static open: FakeStream[] = []
-  static readonly CONNECTING = 0
-  static readonly OPEN = 1
-  static readonly CLOSED = 2
+/** The WebSocket the news comes over. */
+export class FakeSocket {
+  static made: FakeSocket[] = []
   readyState = 0
   onopen: (() => void) | null = null
-  onerror: (() => void) | null = null
-  private heard = new Map<string, ((m: { data: string }) => void)[]>()
-  constructor(readonly url: string) { FakeStream.open.push(this) }
-  addEventListener(kind: string, l: (m: { data: string }) => void) { this.heard.set(kind, [...(this.heard.get(kind) ?? []), l]) }
-  close() { this.readyState = 2 }
+  onmessage: ((m: { data: string }) => void) | null = null
+  onclose: (() => void) | null = null
+  constructor(readonly url: string) { FakeSocket.made.push(this) }
+  /** As a browser: said to be closed later, not while `close` is called. */
+  close() { if (this.readyState < 2) { this.readyState = 2; queueMicrotask(() => this.breaks()) } }
   opens() { this.readyState = 1; this.onopen?.() }
-  /** The connection breaks: `forGood`, as after a refusal, when a browser does not try again. */
-  breaks(forGood = false) { this.readyState = forGood ? 2 : 0; this.onerror?.() }
-  tells(kind: string, subject: string | null, data: Record<string, unknown> = {}) {
-    const m = { data: JSON.stringify({ seq: 0, id: '', at: 0, kind, subject, data }) }
-    this.heard.get(kind)?.forEach((l) => l(m))
+  /** The connection breaks, or was never made. A browser does not make it again by itself. */
+  breaks() { if (this.readyState !== 3) { this.readyState = 3; this.onclose?.() } }
+  tells(kind: string, subject: string | null, data: Record<string, unknown> = {}, seq = 0) {
+    if (this.readyState < 2) this.onmessage?.({ data: JSON.stringify({ seq, id: '', at: 0, kind, subject, data }) })
   }
 }
 
@@ -35,7 +32,7 @@ export class FakeCore {
 
   constructor() {
     Object.assign(globalThis, {
-      EventSource: FakeStream,
+      WebSocket: FakeSocket,
       fetch: (input: string | URL | Request, init: RequestInit = {}) => new Promise<Response>((resolve, reject) => {
         const path = String(input).replace(/^\/api\/v1/, '')
         const method = init.method ?? 'GET'
@@ -47,6 +44,7 @@ export class FakeCore {
         if (!reply) return
         const said = reply.how(body, path)
         if (said instanceof TextFile) resolve(new Response(said.text, { headers: { etag: said.version } }))
+        else if (said instanceof ReadableStream) resolve(new Response(said))
         else if (said instanceof Refusal) give({ error: { code: said.code, message: said.message } }, said.status)
         else if (said === BREAKS) reject(new TypeError('Failed to fetch'))
         else if (said !== LATER) give(said)
@@ -67,7 +65,8 @@ export class FakeCore {
     if (!found) throw new Error(`Nobody asked ${method} ${path}. Asked: ${this.asked.map((a) => `${a.method} ${a.path}`).join(', ')}`)
     return found
   }
-  get stream() { return FakeStream.open.at(-1)! }
+  /** The connection the news comes over: the newest that was made. */
+  get news() { return FakeSocket.made.at(-1)! }
 }
 /** Not answered by the rule: the test answers it. */
 export const LATER = Symbol('later')

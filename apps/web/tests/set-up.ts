@@ -9,6 +9,9 @@ Element.prototype.scrollTo ??= () => {}
 Element.prototype.scrollIntoView ??= () => {}
 Element.prototype.getAnimations ??= () => []
 CSS.supports ??= () => false
+// The parts of a formula (MathML) have a style in every browser.
+const styles = new WeakMap<Element, CSSStyleDeclaration>()
+Object.defineProperty(Element.prototype, 'style', { configurable: true, get(this: Element) { return styles.get(this) ?? styles.set(this, document.createElement('span').style).get(this) } })
 // The person is at this page: a test that is about being elsewhere says so itself.
 document.hasFocus = () => true
 

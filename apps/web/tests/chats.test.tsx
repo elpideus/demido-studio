@@ -60,7 +60,7 @@ describe('a chat', () => {
     show(); await settle(5)
     await open('Chat a')
     core.reply('GET', path('a/messages'), () => new Refusal(502, 'upstream', 'The service did not answer.'))
-    act(() => core.stream.tells('linked.message', 'acc', { chat: 'a', id: 'a2' }))
+    act(() => core.news.tells('linked.message', 'acc', { chat: 'a', id: 'a2' }))
     await settle(80)
     expect(screen.getByText('Said in a')).toBeTruthy()
     lines.a = [...lines.a, line('a', 'a2', 'Newer', 2)]
@@ -72,7 +72,7 @@ describe('a chat', () => {
 
 describe('a message that comes', () => {
   const reads = () => core.all('POST', path('a/read')).length
-  const comes = async () => { act(() => core.stream.tells('linked.message', 'acc', { chat: 'a', id: 'a2' })); await settle(5) }
+  const comes = async () => { act(() => core.news.tells('linked.message', 'acc', { chat: 'a', id: 'a2' })); await settle(5) }
   const shown = (front: boolean) => <MemoryRouter><FrontContext.Provider value={front}><Chats account={account} svc={{ id: 'whatsapp', name: 'WhatsApp', icon: MessageCircle } as never} onRemove={() => {}} /></FrontContext.Provider></MemoryRouter>
 
   it('is read at once in the window in front', async () => {

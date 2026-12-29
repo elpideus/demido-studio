@@ -90,14 +90,19 @@ export function coreSend<T>(method: 'PUT' | 'POST' | 'PATCH' | 'DELETE', path: s
   return ask<T>(method, path, body, signal)
 }
 
-/* The core's log, live. One connection for the whole page, opened when the first listener arrives and a core is found.
+/* The core's log, live. One connection for the whole page and the windows taken out of it, opened when the first listener
+   arrives and a core is found.
 
-   When it breaks, the browser reconnects by itself and tells the core the last number it saw, and the core sends
-   what was appended since. That is not everything: news that is told and not kept (an answer's words as they are
-   written, a chat message that came in) has no number and is gone, and the core sends back 1000 events at most. So
-   whoever shows something that news keeps right also says how to read it again, with `onMissed`, and that is done each
-   time the connection comes back. */
-let stream: EventSource | null = null
+   It is a WebSocket. A browser opens six HTTP connections to one address at most, for all its tabs together, and an event
+   stream keeps one for as long as it is open: with six tabs of Demido, the next request of any of them waited for ever.
+   WebSockets are counted apart, by the hundred. Where something in front of the core lets no WebSocket through, the news
+   comes as the event stream after all (`overStream`).
+
+   When it breaks, it is made again, each time after a longer pause, and the core is told the number of the last news that
+   came, and sends what was stored since. That is not everything: news that is told and not kept (an answer's words as
+   they are written, a chat message that came in) has no number and is gone, and the core sends back 1000 events at most.
+   So whoever shows something that news keeps right also says how to read it again, with `onMissed`, and that is done
+   each time the connection comes back. */
 const heard = new Map<string, Set<(e: CoreEvent) => void>>()
 const missed = new Set<() => void>()
 
@@ -107,23 +112,54 @@ export const useConnection = create<{ lost: boolean; signedOut: boolean }>(() =>
 const SAY_AFTER_MS = 3000
 const FIRST_PAUSE_MS = 1000
 const LONGEST_PAUSE_MS = 30_000
+/** What the core says every 15 seconds, when there is nothing else to say. */
+const HERE = 'events.here'
+/** Silent for longer than this, a connection is dead, whatever the browser believes: the computer slept, the network went. */
+const SILENT_MS = 40_000
+const LISTEN_EVERY_MS = 5000
+
+/** The connection, being made or made; null between two of them. */
+let line: { end: () => void; heardAt: number } | null = null
 let saying: ReturnType<typeof setTimeout> | null = null
 let again: ReturnType<typeof setTimeout> | null = null
 let pause = FIRST_PAUSE_MS
 /** Whether the news has been followed at all yet: before that, nothing shown can have missed any. */
 let everOpen = false
+/** The number of the last news that came: where the core goes on from. */
+let seen: number | null = null
+/** How many times in a row no WebSocket could be made while the core answered a request. */
+let refused = 0
 
-function attach(to: EventSource, kind: string) {
-  const listeners = heard.get(kind)!
-  to.addEventListener(kind, (message) => {
-    let event: CoreEvent
-    try {
-      event = JSON.parse((message as MessageEvent<string>).data)
-    } catch {
-      return
+/** One way the news comes: tells `opened`, each message as it `said` it, and that it `ended`, and gives how to close it. */
+type Way = (on: { opened: () => void; said: (text: string) => void; ended: () => void }) => () => void
+
+const overSocket: Way = (on) => {
+  const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/api/v1/events/socket${seen === null ? '' : `?after=${seen}`}`)
+  socket.onopen = on.opened
+  socket.onmessage = (m: MessageEvent<string>) => on.said(m.data)
+  socket.onclose = on.ended
+  return () => socket.close()
+}
+
+const overStream: Way = (on) => {
+  const stop = new AbortController()
+  void (async () => {
+    const headers: Record<string, string> = { accept: 'text/event-stream' }
+    if (seen !== null) headers['last-event-id'] = String(seen)
+    const res = await fetch('/api/v1/events/stream', { headers, signal: stop.signal })
+    if (!res.ok || !res.body) return
+    on.opened()
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+    for (let rest = ''; ; ) {
+      const { done, value } = await reader.read()
+      if (done) return
+      const lines = (rest + value).split('\n')
+      rest = lines.pop()!
+      // Any line says that the connection is alive.
+      for (const l of lines) on.said(l.startsWith('data:') ? l.slice(5) : '')
     }
-    listeners.forEach((l) => l(event))
-  })
+  })().catch(() => {}).finally(on.ended)
+  return () => stop.abort()
 }
 
 /** Everything that news keeps right is read again: some of it may have been missed. */
@@ -133,46 +169,85 @@ function readAgain() {
   }
 }
 
+function told(text: string) {
+  let event: CoreEvent
+  try {
+    event = JSON.parse(text)
+  } catch {
+    return
+  }
+  if (event.kind === HERE) {
+    if (typeof event.data.upto === 'number') seen = event.data.upto
+    return
+  }
+  if (event.seq > 0) seen = event.seq
+  // The core dropped news this window was too slow to take: the same as a connection that broke.
+  if (event.kind === MISSED) readAgain()
+  heard.get(event.kind)?.forEach((l) => l(event))
+}
+
 function connect() {
   if (again) clearTimeout(again)
   again = null
-  const mine = new EventSource('/api/v1/events/stream')
-  stream = mine
   const since = Date.now()
-  // What was said while the first connection was still being made was missed too, if that took a while.
-  let quiet = !everOpen
-  for (const kind of heard.keys()) attach(mine, kind)
-  // The core dropped news this window was too slow to take: the same as a connection that broke.
-  mine.addEventListener(MISSED, readAgain)
-  mine.onopen = () => {
-    if (saying) clearTimeout(saying)
-    saying = null
-    pause = FIRST_PAUSE_MS
-    everOpen = true
-    useConnection.setState({ lost: false, signedOut: false })
-    if (quiet && Date.now() - since < FIRST_PAUSE_MS) { quiet = false; return }
-    quiet = false
-    readAgain()
-  }
-  mine.onerror = () => {
+  let opened = false
+  const mine = { heardAt: since, end: () => {} }
+  line = mine
+  const ended = () => {
+    if (line !== mine) return
+    line = null
+    clearInterval(listening)
+    close()
     saying ??= setTimeout(() => useConnection.setState({ lost: true }), SAY_AFTER_MS)
-    // The browser tries again by itself after a break, and gives up for good after a refusal (a core that is starting,
-    // a browser signed out). Then a new connection is made from here, each time after a longer pause.
-    if (mine.readyState !== EventSource.CLOSED || stream !== mine || again) return
-    void fetch('/api/v1/settings/server.address', { headers: { accept: 'application/json' } }).then((r) => useConnection.setState({ signedOut: r.status === 401 }), () => {})
+    // A browser does not say why a WebSocket failed. A request does: the core is not there, this browser is signed out, or
+    // it is only the WebSocket that does not get through.
+    void fetch('/api/v1/settings/server.address', { headers: { accept: 'application/json' } }).then((r) => {
+      useConnection.setState({ signedOut: r.status === 401 })
+      if (r.ok && !opened) refused++
+    }, () => {})
     again = setTimeout(connect, pause)
     pause = Math.min(pause * 2, LONGEST_PAUSE_MS)
   }
+  mine.end = ended
+  const listening = setInterval(() => { if (Date.now() - mine.heardAt > SILENT_MS) ended() }, LISTEN_EVERY_MS)
+  // Twice is no accident. After the stream, the WebSocket gets one more try: what stood in its way may be gone.
+  const byStream = refused > 1
+  if (byStream) refused = 1
+  const close = (byStream ? overStream : overSocket)({
+    opened: () => {
+      if (line !== mine) return
+      opened = true
+      mine.heardAt = Date.now()
+      if (!byStream) refused = 0
+      if (saying) clearTimeout(saying)
+      saying = null
+      pause = FIRST_PAUSE_MS
+      useConnection.setState({ lost: false, signedOut: false })
+      // What was said while the first connection was still being made was missed too, if that took a while.
+      const first = !everOpen && Date.now() - since < FIRST_PAUSE_MS
+      everOpen = true
+      if (!first) readAgain()
+    },
+    said: (text) => {
+      if (line !== mine) return
+      mine.heardAt = Date.now()
+      told(text)
+    },
+    ended,
+  })
 }
-/** Tries now instead of after the pause: the network is back, or the person looks at the window again. */
+/** Tries now instead of after the pause. */
 function connectNow() {
-  if (!again) return
+  if (!line && !again) return
+  line?.end()
   pause = FIRST_PAUSE_MS
   connect()
 }
 if (typeof window !== 'undefined') {
+  // The network was away: what was connected over it is not any more, also where the browser has not noticed yet.
   window.addEventListener('online', connectNow)
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) connectNow() })
+  // The person looks at the window again. A connection that still speaks is left alone.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !(line && Date.now() - line.heardAt < SILENT_MS / 2)) connectNow() })
 }
 
 /** Calls `listener` for every event of this kind, for example "setting.changed". Returns how to stop. */
@@ -181,11 +256,10 @@ export function onCoreEvent(kind: string, listener: (e: CoreEvent) => void): () 
   if (!listeners) {
     listeners = new Set()
     heard.set(kind, listeners)
-    if (stream) attach(stream, kind)
   }
   listeners.add(listener)
   // Only once the core lets this browser in: before that it tells nothing.
-  if (!stream) void look().then((core) => { if (core.state === 'ready' && !stream) connect() })
+  if (!line && !again) void look().then((core) => { if (core.state === 'ready' && !line && !again) connect() })
   return () => { listeners.delete(listener) }
 }
 

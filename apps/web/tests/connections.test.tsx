@@ -24,7 +24,7 @@ let bots: Record<string, unknown>[] = []
 const account = (s: Stands | null, more: object = {}) => ({ id: `acc${++n}`, service: 'whatsapp', name: 'Me', handle: `+${n}`, state: 'linked', step: null, running: s?.state === 'connected', problem: s?.why ?? null, connection: s && standing(s), send_read: true, created_at: 1, ...more })
 const show = async (service = 'whatsapp') => { const page = render(<MemoryRouter initialEntries={[`/messages/${service}`]}><Routes><Route path="/messages/*" element={<feature.Page />} /></Routes></MemoryRouter>); await settle(10); return page }
 const said = () => document.querySelector('.std__text')?.textContent?.replace(/\s+/g, ' ').trim() ?? null
-const tells = async (kind: string, subject: unknown, data: Record<string, unknown>) => { act(() => core.stream.tells(kind, subject as string, data)); await settle(60) }
+const tells = async (kind: string, subject: unknown, data: Record<string, unknown>) => { act(() => core.news.tells(kind, subject as string, data)); await settle(60) }
 const press = async (name: string | RegExp) => { fireEvent.click(screen.getByRole('button', { name })); await settle(20) }
 
 beforeAll(async () => { core = new FakeCore(); onCoreEvent('nothing', () => {}); await look(); await settle() })
@@ -60,7 +60,7 @@ describe('how an account stands', () => {
     accounts = [account({ state: 'connected' })]
     await show()
     vi.useFakeTimers({ now: Date.now() })
-    act(() => core.stream.tells('linked.connection', accounts[0].id as string, standing({ state: 'waiting', since: Date.now(), why: 'The line broke.', again_at: Date.now() + 40_000, tries: 1 })))
+    act(() => core.news.tells('linked.connection', accounts[0].id as string, standing({ state: 'waiting', since: Date.now(), why: 'The line broke.', again_at: Date.now() + 40_000, tries: 1 })))
     act(() => { vi.advanceTimersByTime(3000) })
     expect(said()).toBeNull()
     act(() => { vi.advanceTimersByTime(1500) })
@@ -96,7 +96,7 @@ describe('how an account stands', () => {
     page.unmount()
     accounts = [account({ state: 'locked', why: 'No answer.', again_at: Date.now() + 60_000 })]
     await show()
-    act(() => core.stream.tells('linked.changed', accounts[0].id as string)); await settle(60)
+    act(() => core.news.tells('linked.changed', accounts[0].id as string)); await settle(60)
     expect(said()).toMatch(/keyring, which did not give it\..*looks again in (60|59) seconds/)
   })
 

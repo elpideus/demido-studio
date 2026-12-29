@@ -41,7 +41,9 @@ us more cheaply).
 3. **Events go out as Server-Sent Events**, not over a WebSocket. They only flow one way, they pass through
    proxies, and a browser reconnects by itself and says where it left off, so nothing is missed. WebSockets
    stay for what truly goes both ways (voice, the built-in browser's picture). This narrows provisional
-   decision C4.
+   decision C4. **Changed on 2026-12-29 (K4):** a browser allows six HTTP connections to one address, for all its
+   tabs together, and each window's event stream kept one of them. Demido's window follows the events over a
+   WebSocket; the event stream stays for other programs.
 4. **The event log is the memory of what happened.** Every change is appended to it and sent to listeners. It
    is how the UI stays current, how the command line follows along, and how "nothing hidden" is kept.
 5. **Settings are data, and the core owns them.** One registry holds every setting: id, kind, default,

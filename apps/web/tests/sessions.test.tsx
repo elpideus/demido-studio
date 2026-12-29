@@ -46,7 +46,7 @@ beforeEach(async () => {
   useReal.setState({ list: [session('a'), session('b')], open: {}, unread: {}, writing: {}, working: {} })
   useToasts.setState({ toasts: [] })
 })
-const news = () => core.stream
+const news = () => core.news
 
 describe('the box of a session', () => {
   it('has its own words, whatever session is open in between', async () => {

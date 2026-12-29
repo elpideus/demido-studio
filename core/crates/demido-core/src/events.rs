@@ -33,6 +33,10 @@ pub struct Event {
 /// reads anew whatever it shows. `data.missed` is how many it missed, as far as that is known.
 pub const MISSED: &str = "events.missed";
 
+/// Told, and not kept, to a listener at once and then every few seconds: the connection is alive, and it was given
+/// everything up to the number in `data.upto`.
+pub const HERE: &str = "events.here";
+
 /// How far a listener may fall behind before something is lost to it.
 const HELD_FOR_A_LISTENER: usize = 1024;
 
@@ -148,7 +152,7 @@ impl EventLog {
     }
 
     /// The number of the newest event that was ever stored, also when it is forgotten since.
-    fn newest(&self) -> Result<i64> {
+    pub fn newest(&self) -> Result<i64> {
         self.db.with(|c| c.query_row("SELECT max(coalesce((SELECT max(seq) FROM events), 0), coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0))", [], |r| r.get(0)))
     }
 

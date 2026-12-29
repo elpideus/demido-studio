@@ -9,6 +9,7 @@ import { Popover as BasePopover } from '@base-ui/react/popover'
 import { Check, ChevronRight, Info, PanelRight, PanelRightClose } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { setSetting, useSetting } from '@/data/settings'
+import { selectedSource } from './formulas'
 
 /** Where menus, tooltips, popovers and dialogs open: the body of the document their window is in. A window taken out
     of Demido is a document of its own (DECISIONS I5); everywhere else it is this one's. */
@@ -237,7 +238,7 @@ export function ContextMenu({ items, children }: { items: MenuEntry[] | null | u
 export function selectedWithin(el: Element | null): string {
   const sel = el?.ownerDocument.getSelection()
   if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) return ''
-  return el.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.toString() : ''
+  return el.contains(sel.getRangeAt(0).commonAncestorContainer) ? selectedSource(sel)?.text ?? sel.toString() : ''
 }
 
 // ───────────── dialog ─────────────

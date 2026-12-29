@@ -1,0 +1,18 @@
+/* A drawn formula: how Temml puts its parts together, in Demido's font for mathematics. */
+@import 'temml/dist/Temml-Local.css' layer(demido.components);
+
+@layer demido.app {
+  .d-prose math {
+    font-family: 'Fira Math', Temml, 'Cambria Math', 'STIX Two Math', 'Noto Sans Math', math;
+    position: relative;
+  }
+  /* Whatever a formula shifts its parts by, they stay in its own place. One on lines of its own has its box for that. */
+  .d-formula:not(.d-formula--apart) > math {
+    overflow: clip;
+    overflow-clip-margin: 0.25em;
+  }
+  .d-formula__box > math {
+    width: max-content;
+    min-width: 100%;
+  }
+}

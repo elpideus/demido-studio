@@ -8,7 +8,7 @@
 //!    is refused here (the DNS-rebinding trick).
 //! 2. API calls need the key (`Authorization: Bearer …`) or a session cookie. `health` and the API
 //!    description are open, so a client can tell that a server is there before it has the key.
-//! 3. A change made with a cookie must come from this server's own pages.
+//! 3. A change made with a cookie must come from this server's own pages, and so must a WebSocket opened with one.
 
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ use std::time::Instant;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::sse::{Event as SseEvent, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -45,6 +45,7 @@ use crate::system::{Advice, SystemInfo};
 mod apps;
 mod charts;
 mod desk;
+mod news;
 mod places;
 mod setup;
 mod wallpaper;
@@ -341,12 +342,16 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         if !by_key && !by_cookie {
             return problem(StatusCode::UNAUTHORIZED, "no_key", "This needs the key. Programs on this computer read it from Demido's data folder; a browser gets in with `demido open`.");
         }
-        // A browser sends cookies along with requests that other sites trigger. A change must come from our own pages.
+        // A browser sends cookies along with requests that other sites trigger. A change must come from our own pages. So
+        // must a WebSocket: it is asked for with a GET, and any page may open one here and read all that comes. A page
+        // of another program on this computer brings our cookie too: to a browser, another port is the same site.
         let changes = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-        if by_cookie && changes {
+        let socket = headers.contains_key(header::UPGRADE);
+        if by_cookie && (changes || socket) {
             let own = text(header::ORIGIN).and_then(|o| o.split("://").nth(1)).is_some_and(|o| o.eq_ignore_ascii_case(host));
             if !own {
-                return problem(StatusCode::FORBIDDEN, "wrong_origin", "This change did not come from Demido's own pages, so it was refused.");
+                let what = if changes { "change" } else { "connection" };
+                return problem(StatusCode::FORBIDDEN, "wrong_origin", format!("This {what} did not come from Demido's own pages, so it was refused."));
             }
         }
     }
@@ -1954,13 +1959,8 @@ fn place_owner(app: &App, owner: &str) -> Result<()> {
 }
 
 /// The window's view of a place of Demido's browser, as a session's (`/sessions/{id}/browser/live`): the person's
-/// own tabs (`person:` and a profile) or a session's. Refused unless it comes from Demido's own page.
-async fn browser_place_live(State(app): State<App>, Path(owner): Path<String>, headers: HeaderMap, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
-    let ours = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).is_none_or(|o| o.split("://").nth(1).is_some_and(|o| o.eq_ignore_ascii_case(host)));
-    if !ours {
-        return problem(StatusCode::FORBIDDEN, "wrong_origin", "The browser is driven only from Demido's own pages.");
-    }
+/// own tabs (`person:` and a profile) or a session's.
+async fn browser_place_live(State(app): State<App>, Path(owner): Path<String>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     if let Err(e) = place_owner(&app, &owner) {
         return e.into_response();
     }
@@ -4498,16 +4498,16 @@ async fn events_list(State(app): State<App>, Query(q): Query<EventsQuery>) -> Re
 /// The log, live, as Server-Sent Events. A client that reconnects sends `Last-Event-ID` and is given what was stored
 /// since. What is only told (progress, and the words of an answer as they are written) is not stored; a client that did
 /// not hear some of it, or was away for more than 1,000 events, is sent `events.missed`, and reads anew what it shows.
+/// `events.here` comes at once and every 15 seconds: the connection is alive. The same news over a WebSocket, which a
+/// browser does not count among its six connections to one address: `/events/socket`.
 #[utoipa::path(get, path = "/api/v1/events/stream", tag = "events", responses((status = 200, description = "A stream of events. Each one's id is its number in the log. `events.missed` (no id) says that some were not sent.", content_type = "text/event-stream")))]
 async fn events_stream(State(app): State<App>, headers: HeaderMap) -> Sse<impl Stream<Item = std::result::Result<SseEvent, Infallible>>> {
     let seen = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
-    // The stream ends when the server says it is stopping. A stream left open would keep the server from stopping at all.
-    let stream = app.events.follow(seen).take_while(|e| e.kind != STOPPING).map(|e| {
+    Sse::new(news::news(&app.events, seen, news::BEAT).map(|e| {
         let line = SseEvent::default().event(e.kind.clone()).data(serde_json::to_string(&e).unwrap_or_default());
         // Number 0 is news that is told and not kept. It has no place in the log, so it carries no id.
         Ok(if e.seq > 0 { line.id(e.seq.to_string()) } else { line })
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    }))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -5021,14 +5021,8 @@ async fn voice_read(State(app): State<App>, Query(mut opened): Query<crate::voic
 }
 
 /// A session's browser in the window, over a WebSocket (DECISIONS Z12): the tab in front as it is drawn, and the
-/// person's mouse, keys, addresses and tabs. Only from Demido's own pages: a page elsewhere that opened this
-/// socket with the person's cookie would be driving their browser.
-async fn session_browser_live(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
-    let ours = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).is_none_or(|o| o.split("://").nth(1).is_some_and(|o| o.eq_ignore_ascii_case(host)));
-    if !ours {
-        return problem(StatusCode::FORBIDDEN, "wrong_origin", "The browser is driven only from Demido's own pages.");
-    }
+/// person's mouse, keys, addresses and tabs.
+async fn session_browser_live(State(app): State<App>, Path(id): Path<String>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     if let Err(e) = app.sessions.get(&id) {
         return e.into_response();
     }
@@ -5166,7 +5160,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, desk::desk_now, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, link_new),
+    paths(health, desk::desk_now, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, news::events_socket, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -5528,6 +5522,7 @@ pub fn router(app: App) -> Router {
         .route("/settings/{id}", get(setting_get).put(setting_set).delete(setting_reset))
         .route("/events", get(events_list))
         .route("/events/stream", get(events_stream))
+        .route("/events/socket", get(news::events_socket))
         .route("/session/link", post(link_new));
     Router::new()
         .nest("/api/v1", api)
@@ -5848,7 +5843,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         providers.end().await; // OpenCode's server, if it was started to sign it in (U46)
         runtimes.stop(); // a download under way keeps what it has, and says so in the log
         engine.shutdown().await; // loaded models are unloaded and the model runtime ends
-        events.tell(STOPPING, None, json!({})); // ends every open event stream
+        events.tell(STOPPING, None, json!({})); // ends every open event stream and socket
         let _ = stopping.send(true);
     };
     // Beyond this computer, over HTTPS: the same API and pages, ended with the rest.
@@ -6472,6 +6467,97 @@ mod tests {
         assert_eq!(send(&r, foreign).await.0, StatusCode::FORBIDDEN);
         let own = request("DELETE", "/api/v1/settings/events.keepDays").header("cookie", &cookie).header("origin", "http://127.0.0.1:7341").body(Body::empty()).unwrap();
         assert_eq!(send(&r, own).await.0, StatusCode::OK);
+    }
+
+    /// Every WebSocket of the API: what answers it, and its address.
+    const SOCKETS: [(&str, &str); 9] = [
+        ("browser_place_live", "/browser/places/{owner}/live"),
+        ("events_socket", "/events/socket"),
+        ("linked_call_pictures", "/linked/{id}/calls/{call}/video"),
+        ("linked_call_signaling", "/linked/{id}/calls/{call}/signaling"),
+        ("linked_call_voice", "/linked/{id}/calls/{call}/voice"),
+        ("session_browser_live", "/sessions/{id}/browser/live"),
+        ("voice_dictate", "/voice/dictate"),
+        ("voice_read", "/voice/read"),
+        ("voice_talk", "/voice/talk"),
+    ];
+
+    #[tokio::test]
+    async fn a_page_of_another_program_opens_no_socket_with_the_persons_cookie() {
+        let (r, auth) = app();
+        let cookie = format!("{COOKIE}={}", auth.redeem(&auth.new_link(), "").unwrap());
+        let asked = |at: &str| {
+            let at = at.replace(['{', '}'], "");
+            request("GET", &format!("/api/v1{at}"))
+                .header("connection", "Upgrade")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        };
+        for (_, at) in SOCKETS {
+            let with_cookie = || asked(at).header("cookie", &cookie);
+            // Another site, a page at another port of this computer (whose requests bring the cookie), and one that does not say.
+            for origin in [Some("https://evil.example"), Some("http://127.0.0.1:5173"), Some("http://localhost:7341"), Some("null"), None] {
+                let req = origin.map_or_else(with_cookie, |o| with_cookie().header("origin", o)).body(Body::empty()).unwrap();
+                let (status, said) = send(&r, req).await;
+                assert_eq!((status, &said["error"]["code"]), (StatusCode::FORBIDDEN, &json!("wrong_origin")), "{at} from {origin:?}");
+            }
+            // Our own page, and a program with the key, get to the socket itself: only the connection under it is missing here.
+            let own = with_cookie().header("origin", "http://127.0.0.1:7341").body(Body::empty()).unwrap();
+            assert_eq!(send(&r, own).await.0, StatusCode::UPGRADE_REQUIRED, "{at}");
+            let program = asked(at).header("authorization", format!("Bearer {KEY}")).body(Body::empty()).unwrap();
+            assert_eq!(send(&r, program).await.0, StatusCode::UPGRADE_REQUIRED, "{at}");
+            assert_eq!(send(&r, asked(at).body(Body::empty()).unwrap()).await.0, StatusCode::UNAUTHORIZED, "{at}");
+        }
+    }
+
+    /// The list above holds every one there is: read from the source, so that a new one is not forgotten.
+    #[test]
+    fn every_socket_of_the_api_is_in_the_list() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.join("api.rs")];
+        files.extend(std::fs::read_dir(src.join("api")).unwrap().flatten().map(|e| e.path()));
+        let code: String = files.iter().map(|f| std::fs::read_to_string(f).unwrap().split("#[cfg(test)]").next().unwrap().to_string()).collect();
+        let mut found: Vec<(&str, &str)> = Vec::new();
+        for handler in code.split("async fn ").skip(1) {
+            let (name, rest) = handler.split_once('(').unwrap();
+            if !rest.split(" {\n").next().unwrap().contains("WebSocketUpgrade") {
+                continue;
+            }
+            let routed = code.lines().find(|l| l.contains(&format!("get({name})")) || l.contains(&format!("::{name})"))).unwrap_or_else(|| panic!("{name} has no address"));
+            found.push((name, routed.split('"').nth(1).unwrap()));
+        }
+        found.sort();
+        assert_eq!(found, SOCKETS);
+        // None is made another way than by a handler of its own.
+        assert_eq!(code.matches(".on_upgrade(").count(), SOCKETS.len());
+    }
+
+    /// The window's way to the news, through the guard and over a real connection.
+    #[tokio::test]
+    async fn a_window_with_the_cookie_follows_the_news_over_a_socket() {
+        use tokio_tungstenite::tungstenite::{Message as Heard, client::IntoClientRequest};
+        let (r, auth, events) = app_and_log();
+        let cookie = format!("{COOKIE}={}", auth.redeem(&auth.new_link(), "").unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, r).await });
+        let open = async |origin: &'static str| {
+            let mut ask = "ws://127.0.0.1:7341/api/v1/events/socket".into_client_request().unwrap();
+            ask.headers_mut().insert("cookie", cookie.parse().unwrap());
+            ask.headers_mut().insert("origin", origin.parse().unwrap());
+            tokio_tungstenite::client_async(ask, tokio::net::TcpStream::connect(at).await.unwrap()).await
+        };
+        assert!(open("http://127.0.0.1:5173").await.is_err());
+        let (mut window, _) = open("http://127.0.0.1:7341").await.unwrap();
+        let mut next = async || match window.next().await {
+            Some(Ok(Heard::Text(text))) => Some(serde_json::from_str::<Event>(&text).unwrap()),
+            _ => None,
+        };
+        while next().await.is_none_or(|e| e.kind != crate::events::HERE) {}
+        events.append("setting.changed", Some("look.theme"), json!({ "to": "dark" })).unwrap();
+        let e = next().await.unwrap();
+        assert_eq!((e.kind.as_str(), e.seq, &e.data["to"]), ("setting.changed", 1, &json!("dark")));
     }
 
     #[tokio::test]

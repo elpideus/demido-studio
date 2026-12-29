@@ -14,7 +14,7 @@ Draft 0.1, for the owner's review. The rules and parts every Demido screen is bu
 | `tokens/src/*.json` | Every value: colour, type, space, shape, motion. The single source of truth. |
 | `tokens/dist/` | Generated: `tokens.css` (custom properties), `tokens.json` (with hex), `tokens.ts`, `glyphs.css`. |
 | `css/` | Base styles and the reference components (`.d-*`). Conventions in `css/README.md`. |
-| `fonts/` | Geologica and JetBrains Mono (SIL OFL 1.1), per-script subsets, with their licences. |
+| `fonts/` | Geologica and JetBrains Mono, per-script subsets, and Fira Math for formulas (all SIL OFL 1.1), with their licences. |
 | `icons/state/` | The state glyphs: circles for work, eyes for models. |
 | `icons/ui/` | The Lucide icons in use (ISC), with their licence. |
 | `voice.md` | How Demido writes: Manual, Caveman, Reference. Vocabulary. |
