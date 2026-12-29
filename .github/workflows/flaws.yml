@@ -1,0 +1,33 @@
+# Whether a part Demido is built from has a known flaw (scripts/check-flaws.mjs, DECISIONS R12): on every change, and
+# once a week, as a flaw becomes known without anything here changing.
+#
+# Apart from the other checks: a flaw published today is no fault of today's change, and says so under its own name.
+name: Known flaws
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flaws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flaws:
+    name: Known flaws
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: No part has a known flaw
+        run: node scripts/check-flaws.mjs

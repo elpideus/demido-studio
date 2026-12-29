@@ -15,6 +15,7 @@
     "app:test": "pnpm --filter @demido/web test",
     "core:test": "cargo test --manifest-path core/Cargo.toml",
     "licences": "node scripts/check-licences.mjs",
+    "flaws": "node scripts/check-flaws.mjs",
     "core:build": "cargo build --release --manifest-path core/Cargo.toml",
     "core:dev": "node core/dev/scratch-core.mjs",
     "core:serve": "pnpm app:build && cargo run --manifest-path core/Cargo.toml -- serve --ui-dir apps/web/dist"
