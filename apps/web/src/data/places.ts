@@ -43,6 +43,14 @@ export async function readPlaces() {
   }
 }
 
+/** Why a vault is held, in the few words a notice or a narrow list has room for. */
+export const HELD_SAID: Record<string, string> = {
+  missing: 'one of its two folders is not there. It goes on by itself once it is back.',
+  unreadable: 'one of its two folders cannot be read. It goes on by itself once it can.',
+  empty: 'one of its two folders is suddenly empty. Nothing was deleted in the other.',
+  many: 'many files are gone from one side. Nothing was deleted on the other.',
+}
+
 let heard = false
 /** Hears what changes the places, and what changes in the folders Files is looking at. Once. */
 export function watchPlaces() {
@@ -59,8 +67,8 @@ export function watchPlaces() {
   })
   onCoreEvent('vault.step', () => void readPlaces())
   onCoreEvent('vault.held', (e) => {
-    const { vault, message } = e.data as { vault?: string; message?: string }
-    toast(`${vault ?? 'A vault'} is not kept in step now. ${message ?? ''}`.trim(), { label: 'Look at it', run: () => { window.location.hash = `#/vault/${encodeURIComponent(e.subject ?? 'vault')}` } }, 'task-failed')
+    const { vault, why } = e.data as { vault?: string; why?: string }
+    toast(`${vault ?? 'A vault'} is not kept in step now: ${HELD_SAID[why ?? ''] ?? 'something is wrong with one of its folders.'}`, { label: 'Look at it', run: () => { window.location.hash = `#/vault/${encodeURIComponent(e.subject ?? 'vault')}` } }, 'task-failed')
   })
   onCoreEvent('vault.conflict', (e) => {
     const kept = (e.data.kept as string[] | undefined) ?? []

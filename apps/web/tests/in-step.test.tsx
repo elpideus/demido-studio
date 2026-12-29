@@ -35,8 +35,20 @@ describe('a vault that is not kept in step', () => {
     render(<InStep place={vault(held({}))} />)
     fireEvent.click(screen.getByRole('button', { name: 'Go on…' })); await settle(20)
     fireEvent.click(screen.getByRole('button', { name: 'Delete 30 files' })); await settle(20)
-    expect(useStore.getState().toasts.map((t) => t.text)).toEqual(['Nothing was deleted. 31 files are gone.'])
+    expect(useStore.getState().toasts.map((t) => t.text)).toEqual(['Nothing was deleted: more changed meanwhile. Look at it again.'])
     expect(screen.queryByText('a.md')).toBeNull()
+  })
+
+  it('is one line in a narrow list, that opens the rest', async () => {
+    const { rerender } = render(<InStep brief place={vault(held({}))} />)
+    expect(screen.queryByRole('button', { name: 'Go on…' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Not kept in step now/ })); await settle(20)
+    fireEvent.click(screen.getByRole('button', { name: 'Go on…' })); await settle(20)
+    expect(screen.getByText('a.md')).toBeTruthy()
+    // Right again by itself meanwhile, and held another time: nothing opens unasked.
+    rerender(<InStep brief place={{ ...vault(held({})), in_step: { held: null, left: [], left_in_all: 0, at: 1 } }} />)
+    rerender(<InStep brief place={vault(held({}))} />); await settle(20)
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('offers no yes for a folder that is away', () => {

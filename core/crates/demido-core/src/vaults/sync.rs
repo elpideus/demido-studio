@@ -312,6 +312,28 @@ pub fn identity(folder: &Path) -> io::Result<Identity> {
     Ok((meta.created().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64), 0))
 }
 
+/// Which attaching of a disk a folder is seen through, where the system tells. A disk taken out and put back, or a folder
+/// on the network that came back by itself, can have the very [`Identity`] it had: what watched it before hears nothing.
+#[cfg(target_os = "linux")]
+pub fn attached(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut at = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: `path` ends with a zero and `at` is as large as the call writes; all zeros is a valid `statx`.
+    let at = unsafe {
+        if libc::statx(libc::AT_FDCWD, path.as_ptr(), 0, libc::STATX_MNT_ID | libc::STATX_MNT_ID_UNIQUE, at.as_mut_ptr()) != 0 {
+            return None;
+        }
+        at.assume_init()
+    };
+    // The number given once and never again since Linux 6.8; before it, one that may come again.
+    (at.stx_mask & (libc::STATX_MNT_ID | libc::STATX_MNT_ID_UNIQUE) != 0).then_some(at.stx_mnt_id)
+}
+#[cfg(not(target_os = "linux"))]
+pub fn attached(_: &Path) -> Option<u64> {
+    None
+}
+
 /// Whether there is nothing at all in a folder, hidden or not.
 pub fn is_bare(folder: &Path) -> io::Result<bool> {
     Ok(std::fs::read_dir(folder)?.next().transpose()?.is_none())

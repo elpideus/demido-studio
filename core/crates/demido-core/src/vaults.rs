@@ -37,6 +37,9 @@ const GATHERED_FOR: Duration = Duration::from_millis(400);
 
 type Watcher = Debouncer<RecommendedWatcher, RecommendedCache>;
 
+/// A folder as it was when it was last watched: which it is, and through which attaching of its disk it is seen.
+type Seat = (sync::Identity, Option<u64>);
+
 /// What a watcher saw: whose (`place:` or `step:` and a place's id, or `look:` and a folder), and the paths.
 type Seen = (String, Vec<PathBuf>);
 
@@ -56,7 +59,7 @@ pub struct Vaults {
     stands: Mutex<HashMap<String, sync::InStep>>,
     /// The two folders of each vault kept in step as they were when they were last watched: another in the place of
     /// one (its disk came back) is not the one watched.
-    watched: Mutex<HashMap<String, [Option<sync::Identity>; 2]>>,
+    watched: Mutex<HashMap<String, [Option<Seat>; 2]>>,
     seen: mpsc::UnboundedSender<Seen>,
     heard: Mutex<Option<mpsc::UnboundedReceiver<Seen>>>,
 }
@@ -129,11 +132,13 @@ impl Vaults {
     }
 
     /// Watches a vault kept in step anew when one of its folders is another than the one watched: its disk was taken out,
-    /// or is back. A watcher stays with the folder it was given.
+    /// or is back. A watcher stays with the folder it was given. Not every system tells a disk that is back from the one
+    /// that was there: while a pass is held for a folder that is away, its watchers are made anew each time.
     fn watch_anew(&self, place: &Place) -> bool {
         let now = folders_of(place);
         let moved = self.watched.lock().unwrap_or_else(|e| e.into_inner()).get(&place.id).is_some_and(|then| *then != now);
-        if moved {
+        let away = self.stands.lock().unwrap_or_else(|e| e.into_inner()).get(&place.id).and_then(|s| s.held.as_ref()).is_some_and(|h| h.why != "many");
+        if moved || away {
             self.watch(place);
         }
         moved
@@ -424,8 +429,11 @@ impl Vaults {
 }
 
 /// The two folders of a vault kept in step, as they are now: none for one that is not there.
-fn folders_of(place: &Place) -> [Option<sync::Identity>; 2] {
-    [Some(place.path.as_str()), place.keep_in_step.as_deref()].map(|folder| folder.and_then(|f| sync::identity(Path::new(f)).ok()))
+fn folders_of(place: &Place) -> [Option<Seat>; 2] {
+    [Some(place.path.as_str()), place.keep_in_step.as_deref()].map(|folder| {
+        let folder = Path::new(folder?);
+        Some((sync::identity(folder).ok()?, sync::attached(folder)))
+    })
 }
 
 /// What a rename did.

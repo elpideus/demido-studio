@@ -583,7 +583,7 @@ function Vault() {
           <Icon icon={Search} />
           <input className="d-input" type="search" placeholder="Search: words, &quot;a phrase&quot;, tag:a, path:a" aria-label="Search the notes" value={typed} onChange={(e) => setTyped(e.target.value)} />
         </label>
-        <InStep place={place} />
+        <InStep brief place={place} />
         {!typed.trim() && <Segmented label="Show" small fill value={side} onChange={setSide} options={[{ value: 'notes', label: 'Notes' }, { value: 'tags', label: 'Tags' }]} />}
         <div className="app-side__scroll">
           {problem ? <Signal level="caution">{problem}</Signal>
