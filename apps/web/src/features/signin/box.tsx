@@ -1,12 +1,14 @@
 /* Signing in (DECISIONS F24, F25): what a browser that is not let in sees, over the whole window. At a name over HTTPS a
    passkey comes first; the password goes with the code of an authenticator app, and is never told apart from it when one
-   of them is wrong. On the computer Demido runs on, `demido open` lets a browser in. */
+   of them is wrong. On the computer Demido runs on, `demido open` lets a browser in; the desktop app lets itself in when
+   it starts. */
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { KeyRound } from 'lucide-react'
 import { Command } from '@/app/command'
 import { Gate } from '@/app/gate'
 import { reloadWindow } from '@/app/reload'
 import { coreGet, coreSend, CoreProblem } from '@/data/core'
+import { inTheDesktopApp } from '@/data/schedules'
 import { Button, cx, Icon, Signal, Skeleton } from '@/ui'
 import { clock } from '@/ui/format'
 import { PasswordField } from './password'
@@ -47,10 +49,15 @@ export function SignInBox({ version }: { version: string }) {
 
 function OnThisComputer({ version, letIn }: { version: string; letIn: () => Promise<boolean> }) {
   const [not, setNot] = useState(false)
+  const app = inTheDesktopApp()
   return (
-    <Gate title="Open Demido in this browser" sub={`Demido ${version} runs on this computer`}>
-      <p className="gate__text">This browser is not signed in to it yet. Run this in a terminal, and Demido opens here:</p>
-      <Command>demido open</Command>
+    <Gate title={app ? 'This window is not signed in' : 'Open Demido in this browser'} sub={`Demido ${version} runs on this computer`}>
+      {app
+        ? <p className="gate__text">Close the app from its icon in the system's tray, and open it again: it signs itself in. Closing this window alone is not enough.</p>
+        : <>
+            <p className="gate__text">This browser is not signed in to it yet. Run this in a terminal, and Demido opens here:</p>
+            <Command>demido open</Command>
+          </>}
       <p className="gate__text" role="status">{not ? 'Not signed in yet.' : ''}</p>
       <Button size="lg" className="gate__wide" data-first="" onClick={() => { setNot(false); void letIn().then((ok) => setNot(!ok)) }}>Look again</Button>
     </Gate>

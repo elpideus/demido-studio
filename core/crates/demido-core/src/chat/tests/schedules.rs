@@ -488,9 +488,147 @@ async fn a_schedule_whose_model_is_gone_says_so_and_one_cut_off_is_said_when_dem
     assert!(w.sessions.messages(&made.session_id).unwrap().is_empty(), "nothing was asked of it");
     // Demido stopped in the middle of a run: at its next start that is said, as any failed run is.
     s.schedules().start_run(&made.id, crate::now_ms(), false, false).unwrap();
+    w.sessions.add(&made.session_id, "user", "Summarise", "done", None).unwrap();
     let before = ran(&w).len();
     assert_eq!(s.close_unfinished().unwrap(), 1);
     let told = ran(&w);
     assert_eq!((told.len(), told[before]["why"].as_str(), told[before]["state"].as_str()), (before + 1, Some("stopped"), Some("failed")));
+    w.end().await;
+}
+
+/// J8: the person's limit holds for a monitor too, whose model reads the price of a page that gives none of its own.
+#[tokio::test]
+async fn a_monitor_asks_its_model_nothing_past_its_limit() {
+    let mut w = world("schedule-monitor-limit");
+    let net = site::world().await;
+    let web = crate::web::Web::with(Some(net.kept_in.to_path_buf()), net.web.sources.clone(), vec![net.base.trim_start_matches("http://").to_string()]);
+    let (base, _seen) = crate::providers::tests::stand_ins().await;
+    let providers = Arc::new(crate::providers::Providers::new(w.db.clone(), w.vault.clone(), w.settings.clone(), w.events.clone()).at(&base));
+    providers.add_account("openrouter", None, Some(crate::providers::tests::OPENROUTER_KEY)).unwrap();
+    providers.choose("openrouter", "google/gemini-3.5-flash", true).await.unwrap();
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_web(Arc::new(web)).with_providers(providers));
+    let s = scheduler(&w);
+    let watch = |path: &str| Some(Watch { url: net.at(path), price: Price::Below { below: 80.0 } });
+    let monitor = New {
+        what: "Tell me when the sweater goes under 80".into(),
+        when: When::Every { minutes: 360 },
+        watch: watch("/article"),
+        model: Some("openrouter/google/gemini-3.5-flash".into()),
+        limit_month_usd: Some(0.5),
+        ..New::default()
+    };
+    let made = s.make(&monitor).await.unwrap();
+    w.db.with(|c| {
+        c.execute(
+            "INSERT INTO usage (at, provider, model, session_id, message_id, input, cached, cache_written, output, cost_usd, exact) VALUES (?1, 'openrouter', 'x', ?2, 'a1', 0, 0, 0, 0, 0.5, 1)",
+            rusqlite::params![crate::now_ms(), made.session_id],
+        )
+    })
+    .unwrap();
+    let run = s.run(&made.id, true).await.unwrap();
+    assert_eq!((run.state.as_str(), json!(run.why)), ("skipped", json!("limit")), "{}", run.note);
+    assert!(run.note.ends_with("It runs again next month, or when the limit is raised."), "{}", run.note);
+    // A page that gives its price itself needs no model, and is read all the same.
+    s.schedules().change(&made.id, &Change { watch: watch("/shop"), ..Change::default() }).unwrap();
+    let read = s.run(&made.id, true).await.unwrap();
+    assert_eq!(read.state, "told", "{}", read.note);
+    // One that runs only once does not come again next month.
+    let once = s.make(&New { watch: None, when: When::Once { at_ms: crate::now_ms() + 3_600_000 }, limit_month_usd: Some(0.0), ..monitor }).await.unwrap();
+    let run = s.run(&once.id, false).await.unwrap();
+    assert!(json!(run.why) == json!("limit") && !run.note.contains("next month"), "{}", run.note);
+    drop(net);
+    w.end().await;
+}
+
+/// J9: an update waits for what is being answered, not for a run that waits itself. One that had said nothing yet when
+/// Demido stopped did not fail: it is still due, and runs when Demido is back.
+#[tokio::test]
+async fn a_run_that_had_said_nothing_when_demido_stopped_is_still_due() {
+    let w = world("schedule-stopped");
+    let s = scheduler(&w);
+    let made = s.make(&task("Summarise", When::Every { minutes: 60 })).await.unwrap();
+    let next = made.next_at.unwrap();
+    let still_due = |when: &str| {
+        let now = s.schedules().get(&made.id).unwrap();
+        assert_eq!((now.state.as_str(), now.next_at, now.failures, now.last_run), ("on", Some(next), 0, None), "{when}");
+        assert!(ran(&w).is_empty(), "{when}: nothing is said to have failed");
+    };
+    // It waits for another session's answer.
+    w.stand.word_every_ms.store(5_000, Ordering::Relaxed);
+    let other = w.chat.start(None, Some("small")).await.unwrap();
+    w.chat.say(&other.id, "Write a long story.").unwrap();
+    let stops = async {
+        while !s.is_running(&made.id) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        w.chat.close(Duration::from_secs(5)).await;
+    };
+    tokio::join!(s.look(next), stops);
+    still_due("stopped while it waited");
+    s.look(next).await;
+    still_due("none is begun while Demido stops");
+    // The same where Demido had no time to say so: it reads what is new, say, when it ends.
+    s.schedules().start_run(&made.id, next, false, false).unwrap();
+    assert_eq!(s.close_unfinished().unwrap(), 0);
+    still_due("found at the next start");
+
+    w.stand.word_every_ms.store(0, Ordering::Relaxed);
+    w.stand.replies.lock().unwrap().push_back("All is well.".into());
+    w.chat.open_again();
+    s.look(next).await;
+    let runs = s.schedules().runs(&made.id, 5).unwrap();
+    assert_eq!(runs.iter().map(|r| (r.state.as_str(), r.note.as_str())).collect::<Vec<_>>(), [("done", "All is well.")]);
+    // One that was late already has failed: it may be what brings Demido down, and is not begun at every start.
+    s.schedules().start_run(&made.id, next, true, false).unwrap();
+    assert_eq!(s.close_unfinished().unwrap(), 1);
+    w.end().await;
+}
+
+/// J18: a computer that slept hears of the night's messages a little after it wakes, which may be after the run it owed.
+/// They are given to the next one, though they were written before.
+#[tokio::test]
+async fn a_message_that_came_late_is_given_to_the_next_run() {
+    let mut w = world("schedule-late-messages");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let hour = 3_600_000;
+    let wrote = |chat: &str, id: i64, at: i64, text: &str| {
+        w.db.with(|c| {
+            c.execute(
+                "INSERT INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at) VALUES ('a1', ?1, ?2, ?1, '', 0, ?3, ?4)",
+                rusqlite::params![chat, id.to_string(), text, at],
+            )?;
+            c.execute("UPDATE linked_chats SET last_at = max(coalesce(last_at, 0), ?2) WHERE id = ?1", rusqlite::params![chat, at])
+        })
+        .unwrap();
+    };
+    w.db.with(|c| {
+        c.execute("INSERT INTO linked_accounts (id, service, name, handle, me, state, created_at, send_read) VALUES ('a1', 'telegram', 'Me', '@me', '1', 'linked', 1, 1)", [])?;
+        c.execute("INSERT INTO linked_chats (account, id, name, kind, last_text) VALUES ('a1', '5', 'Ana', 'direct', ''), ('a1', '6', 'Ben', 'direct', '')", [])
+    })
+    .unwrap();
+    let linked = Arc::new(crate::linked::Linked::new(w.db.clone(), w.vault.clone(), w.events.clone(), w.home.to_path_buf()));
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_linked(linked));
+    let s = scheduler(&w);
+    let made = s.make(&New { gives: vec![Source::Chats { chat: None }], only_new: true, ..task("Tell me what is new", When::Daily { at: "07:00".into() }) }).await.unwrap();
+    let run = async |n: u32| {
+        w.stand.decisions.lock().unwrap().extend([format!(r#"{{"tool": "read_shown", "args": {{"number": {n}}}}}"#), r#"{"tool": "none", "args": {}}"#.to_string()]);
+        let run = s.run(&made.id, false).await.unwrap();
+        let read = w.sessions.messages(&made.session_id).unwrap().pop().unwrap().steps.first().map(|step| step.result.clone()).unwrap_or_default();
+        w.stand.decisions.lock().unwrap().clear();
+        (run.state, read)
+    };
+    let now = crate::now_ms();
+    wrote("5", 1, now - 8 * hour, "Good night.");
+    let (state, read) = run(1).await;
+    assert!(state == "done" && read.contains("Good night."), "{state}: {read}");
+    assert_eq!(run(2).await.0, "quiet");
+    // One chat after another is caught up with: the run finds the later message there, and the earlier one not yet.
+    wrote("6", 2, now - hour, "Are you up?");
+    let (state, read) = run(2).await;
+    assert!(state == "done" && read.contains("Are you up?"), "{state}: {read}");
+    wrote("5", 3, now - 2 * hour, "The train is at nine.");
+    let (state, read) = run(3).await;
+    assert!(state == "done" && read.contains("The train is at nine.") && !read.contains("Good night.") && !read.contains("Are you up?"), "{state}: {read}");
+    assert_eq!(run(4).await.0, "quiet", "and once");
     w.end().await;
 }

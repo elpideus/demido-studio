@@ -79,6 +79,8 @@ struct Link {
     by: By,
     /// When the browser that made it last proved who is at it; now, for one made with the key.
     proved: i64,
+    /// The sessions of the browser that made it; none, for one made with the key.
+    maker: Vec<String>,
 }
 
 /// A browser that comes in: the address it is at (`signed_in_at`), what it calls itself (its `User-Agent`), and the
@@ -245,19 +247,19 @@ impl Auth {
 
     /// Makes a link that works once, for a minute, for who has the key.
     pub fn new_link(&self, by: By) -> String {
-        self.link(by, now_ms())
+        self.link(by, now_ms(), Vec::new())
     }
 
     /// The same, for a browser signed in, by the `Cookie` header it brings. `None`: it brings no session.
     pub fn new_link_from(&self, cookies: Option<&str>) -> Option<String> {
-        self.proved(cookies).map(|proved| self.link(By::Browser, proved))
+        self.proved(cookies).map(|proved| self.link(By::Browser, proved, self.prints(cookies)))
     }
 
-    fn link(&self, by: By, proved: i64) -> String {
+    fn link(&self, by: By, proved: i64, maker: Vec<String>) -> String {
         let code = random();
         let mut links = self.links.lock().unwrap_or_else(|e| e.into_inner());
         links.retain(|_, link| link.made.elapsed() < LINK_LIFETIME);
-        links.insert(code.clone(), Link { made: Instant::now(), by, proved });
+        links.insert(code.clone(), Link { made: Instant::now(), by, proved, maker });
         code
     }
 
@@ -389,6 +391,11 @@ impl Auth {
         all
     }
 
+    /// The links a browser made go with it: one would let it back in, for thirty days.
+    fn forget_links(&self) {
+        self.links.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, link| link.maker.is_empty() || self.any_in(&link.maker));
+    }
+
     /// Signs one browser out, by its id. `None`: it is not signed in.
     pub fn sign_out(&self, id: &str) -> Option<Browser> {
         let mut sessions = self.sessions();
@@ -396,6 +403,7 @@ impl Auth {
         let signed = sessions.remove(&print)?;
         self.keep(&sessions);
         drop(sessions);
+        self.forget_links();
         self.changed();
         Some(seen(&print, &signed, false))
     }
@@ -409,6 +417,7 @@ impl Auth {
         let gone = before - sessions.len();
         self.keep(&sessions);
         drop(sessions);
+        self.forget_links();
         self.changed();
         gone
     }

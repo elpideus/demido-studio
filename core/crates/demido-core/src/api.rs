@@ -5034,7 +5034,7 @@ pub struct PairingCode {
 #[utoipa::path(post, path = "/api/v1/security/pairing", tag = "server", responses((status = 200, body = PairingCode), (status = 422, body = Problem)))]
 async fn pairing_code(State(app): State<App>, headers: HeaderMap) -> Result<Json<PairingCode>> {
     fresh_enough(&app, &headers)?;
-    Ok(Json(PairingCode { code: app.signin.pairing_code(), expires_in_s: 600 }))
+    Ok(Json(PairingCode { code: app.signin.pairing_code(app.auth.prints(cookies_of(&headers))), expires_in_s: 600 }))
 }
 
 /// Takes a paired device's token back.
@@ -5050,6 +5050,7 @@ async fn device_forget(State(app): State<App>, Path(id): Path<String>) -> Result
 #[utoipa::path(delete, path = "/api/v1/security/browsers/{id}", tag = "server", params(("id" = String, Path, description = "The browser's id")), responses((status = 200, body = bool)))]
 async fn browser_sign_out(State(app): State<App>, Path(id): Path<String>) -> Json<bool> {
     let gone = app.auth.sign_out(&id);
+    app.signin.forget_codes(|maker| app.auth.any_in(maker));
     if let Some(browser) = &gone {
         let _ = app.events.append("signin.browser_signed_out", None, json!({ "id": browser.id, "name": browser.name, "at": browser.at }));
     }
@@ -5060,6 +5061,7 @@ async fn browser_sign_out(State(app): State<App>, Path(id): Path<String>) -> Jso
 #[utoipa::path(post, path = "/api/v1/security/browsers/sign-out", tag = "server", responses((status = 200, body = usize)))]
 async fn browsers_sign_out(State(app): State<App>, headers: HeaderMap) -> Json<usize> {
     let signed_out = app.auth.sign_out_others(cookies_of(&headers));
+    app.signin.forget_codes(|maker| app.auth.any_in(maker));
     let _ = app.events.append("signin.browsers_signed_out", None, json!({ "count": signed_out }));
     Json(signed_out)
 }
@@ -7068,6 +7070,32 @@ mod tests {
         let device = format!("Bearer {}", paired["token"].as_str().unwrap());
         let (status, said) = send(&r, request("POST", "/api/v1/session/link").header("authorization", &device).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "or a lost laptop would let itself in as a browser, for thirty days: {said}");
+    }
+
+    /// F40: a browser that was signed out is out. What it made to let another in, a link or a code to pair with, would let
+    /// it back in.
+    #[tokio::test]
+    async fn what_a_browser_made_to_let_another_in_goes_when_it_is_signed_out() {
+        let (r, auth, _) = app_and_log();
+        let own = |cookie: &str, path: &str| request("POST", path).header("cookie", cookie).header("origin", "http://127.0.0.1:7341").body(Body::empty()).unwrap();
+        let by_key = |method: &str, path: &str| request(method, path).header("authorization", format!("Bearer {KEY}")).body(Body::empty()).unwrap();
+        let pair = |made: &Value| {
+            let body = json!({ "code": made["code"], "name": "The laptop" }).to_string();
+            request("POST", "/api/v1/pair").header("content-type", "application/json").body(Body::from(body)).unwrap()
+        };
+        for all_of_them in [false, true] {
+            let cookie = format!("{COOKIE}={}", auth.a_session());
+            let (_, link) = send(&r, own(&cookie, "/api/v1/session/link")).await;
+            let (_, code) = send(&r, own(&cookie, "/api/v1/security/pairing")).await;
+            let (_, of_the_key) = send(&r, by_key("POST", "/api/v1/security/pairing")).await;
+            let id = auth.browsers(Some(&cookie))[0].id.clone();
+            let signs_out = if all_of_them { by_key("POST", "/api/v1/security/browsers/sign-out") } else { by_key("DELETE", &format!("/api/v1/security/browsers/{id}")) };
+            assert_eq!(send(&r, signs_out).await.0, StatusCode::OK);
+            let entered = r.clone().oneshot(request("GET", link["path"].as_str().unwrap()).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(entered.status(), StatusCode::FORBIDDEN);
+            assert_eq!(send(&r, pair(&code)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(send(&r, pair(&of_the_key)).await.0, StatusCode::OK, "what the key made stays");
+        }
     }
 
     #[tokio::test]

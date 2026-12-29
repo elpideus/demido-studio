@@ -42,6 +42,13 @@ describe('a browser that is not let in', () => {
     await settle(20)
     expect(screen.getByText('Not signed in yet.')).toBeTruthy()
   })
+  it('in the desktop app is not sent to a terminal, whose link opens in another browser', async () => {
+    vi.stubGlobal('__DEMIDO_DESKTOP__', { notices: true })
+    await box(here({ this_computer: true, password: false }))
+    vi.unstubAllGlobals()
+    expect(screen.queryByText('demido open')).toBeNull()
+    expect(screen.getByText(/Close the app .* and open it again/)).toBeTruthy()
+  })
   it('is told how the first way in is made where none is', async () => {
     await box(here({ password: false }))
     expect(screen.getByText('demido open --remote')).toBeTruthy()

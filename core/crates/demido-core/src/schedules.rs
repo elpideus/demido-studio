@@ -843,8 +843,17 @@ impl Schedules {
     }
 
     /// A run left `running` when Demido stopped never finished: it is said to have failed, so that it does
-    /// not count as running for ever. Its schedule is due again by its rule. Gives those runs.
+    /// not count as running for ever. Its schedule is due again by its rule. Gives those runs. One that had said nothing in
+    /// its session yet is taken back: nothing was done, and its schedule is still due, late, as if Demido had not run (J9). Not
+    /// one that was late already, so that a run that brings Demido down is not begun at every start.
     pub fn close_unfinished(&self) -> Result<Vec<Run>> {
+        self.db.with(|c| {
+            c.execute(
+                "DELETE FROM schedule_runs WHERE state = 'running' AND by_hand = 0 AND late = 0 AND NOT EXISTS
+                 (SELECT 1 FROM schedules s JOIN messages m ON m.session_id = s.session_id WHERE s.id = schedule_runs.schedule_id AND m.created_at >= schedule_runs.started_at)",
+                [],
+            )
+        })?;
         let ids: Vec<String> = self.db.with(|c| {
             let mut q = c.prepare("SELECT id FROM schedule_runs WHERE state = 'running'")?;
             q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()
@@ -935,8 +944,9 @@ mod tests {
         let run = s.start_run(&once.id, once.next_at.unwrap(), false, false).unwrap();
         let after = s.end_run(&run.id, "done", None, "Done.", None, &Also::default()).unwrap();
         assert_eq!((after.state.as_str(), after.next_at), ("done", None));
-        // A run left running when Demido stopped is closed as failed.
+        // A run left running when Demido stopped is closed as failed, once something was said in it.
         let run = s.start_run(&made.id, now_ms(), false, false).unwrap();
+        sessions.add(&session.id, "user", "Give me my report", "done", None).unwrap();
         let closed = s.close_unfinished().unwrap();
         assert_eq!((closed.len(), closed[0].why), (1, Some(Why::Stopped)));
         assert_eq!(s.run(&run.id).unwrap().state, "failed");

@@ -290,25 +290,37 @@ fn counted(n: usize, what: &str) -> String {
 
 async fn chats(chat: &Chat, named: Option<&str>, mark: Option<&Value>, now: i64) -> std::result::Result<Fresh, NotRead> {
     let linked = chat.linked().ok_or_else(|| "Models may not read your chats, or no chat account is linked (Settings, Messages)".to_string())?;
-    let since = mark.and_then(|m| m["at"].as_i64()).unwrap_or(now - DAY) - LATE_BY;
-    let given: HashSet<&str> = mark.map_or(&Value::Null, |m| &m["ids"]).as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    // How far each chat was known at the last run, by its own newest message and not by that run's time: a computer that
+    // slept hears of the night's messages after it wakes, one chat after another, and perhaps after the run it owed.
+    let first = mark.and_then(|m| m["first"].as_i64()).unwrap_or(now - DAY);
+    let mut known = mark.and_then(|m| m["chats"].as_object()).cloned().unwrap_or_default();
+    let key = |account: &str, chat: &str| format!("{account}/{chat}");
+    let until = |known: &serde_json::Map<String, Value>, key: &str| known.get(key).and_then(|k| k["at"].as_i64()).unwrap_or(first);
     let mut some = Vec::new();
     match named {
         Some(named) => some.push(linked.find_chat(named)?),
         None => {
             for account in linked.all()?.into_iter().filter(|a| a.state == "linked") {
-                let of_it = linked.chats(&account.id)?.into_iter().filter(|c| {
+                for c in linked.chats(&account.id)? {
+                    let key = key(&account.id, &c.id);
+                    let Some(at) = c.last_at.filter(|at| *at > until(&known, &key)) else { continue };
                     let muted = c.muted_until < 0 || c.muted_until > now;
                     // A secret chat stays with the person (G45).
-                    c.kind != "secret" && !c.archived && !muted && c.last_at.is_some_and(|at| at > since)
-                });
-                some.extend(of_it.map(|c| (account.clone(), c)));
+                    if c.kind != "secret" && !c.archived && !muted {
+                        some.push((account.clone(), c));
+                    } else {
+                        known.insert(key, json!({ "at": at, "ids": [] }));
+                    }
+                }
             }
             some.sort_by_key(|(_, c)| std::cmp::Reverse(c.last_at));
         }
     }
-    let (mut items, mut ids, mut count) = (Vec::new(), Vec::new(), 0);
+    let (mut items, mut count) = (Vec::new(), 0);
     let left_out = some.len().saturating_sub(CHATS);
+    for (account, c) in some.iter().skip(CHATS) {
+        known.insert(key(&account.id, &c.id), json!({ "at": c.last_at, "ids": [] }));
+    }
     for (account, c) in some.into_iter().take(CHATS) {
         // One chat that is named is asked of its service; for all of them, what Demido keeps is enough.
         let lines = match named.is_some() {
@@ -318,9 +330,13 @@ async fn chats(chat: &Chat, named: Option<&str>, mark: Option<&Value>, now: i64)
             },
             false => linked.lines(&account.id, &c.id, false).await?,
         };
-        let id = |l: &crate::linked::Line| format!("{}/{}/{}", account.id, c.id, l.id);
-        let fresh: Vec<_> = lines.iter().filter(|l| l.at > since && !l.deleted && !given.contains(id(l).as_str())).collect();
-        ids.extend(lines.iter().filter(|l| l.at > now - LATE_BY).map(id));
+        let key = key(&account.id, &c.id);
+        let had = until(&known, &key);
+        let given: HashSet<&str> = known.get(&key).map_or(&Value::Null, |k| &k["ids"]).as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let fresh: Vec<_> = lines.iter().filter(|l| l.at > had - LATE_BY && !l.deleted && !given.contains(l.id.as_str())).collect();
+        let newest = lines.iter().map(|l| l.at).max().unwrap_or(had).max(had);
+        let ids: Vec<&str> = lines.iter().filter(|l| l.at > newest - LATE_BY).map(|l| l.id.as_str()).collect();
+        known.insert(key, json!({ "at": newest, "ids": ids }));
         let theirs = fresh.iter().filter(|l| !l.mine).count();
         if theirs == 0 {
             continue;
@@ -337,7 +353,7 @@ async fn chats(chat: &Chat, named: Option<&str>, mark: Option<&Value>, now: i64)
     }
     let more = if left_out > 0 { format!(" {left_out} chats more have something new: list_chats shows them.") } else { String::new() };
     let opening = format!("{} new, by chat, each from the oldest to the newest.{more}", counted(count, "message"));
-    Ok(Fresh { count, kind: "new messages", title: format!("New in the chats, {}", when(now)), address: None, text: fitted(&opening, &items, end_of), mark: json!({ "at": now, "ids": ids }) })
+    Ok(Fresh { count, kind: "new messages", title: format!("New in the chats, {}", when(now)), address: None, text: fitted(&opening, &items, end_of), mark: json!({ "first": first, "chats": known }) })
 }
 
 // ───────── a folder ─────────

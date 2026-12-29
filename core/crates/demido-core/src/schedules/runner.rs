@@ -277,7 +277,7 @@ impl Scheduler {
 
     /// Runs one that is due, unless it must wait.
     async fn run_due(&self, schedule: Schedule) {
-        if self.is_running(&schedule.id) {
+        if self.is_running(&schedule.id) || self.chat.stopping() {
             return;
         }
         // A run that needs a provider's key waits while the vault is locked, still due, and so runs once, late,
@@ -379,6 +379,11 @@ impl Scheduler {
         if let Some(model) = model.filter(|_| !was_loaded) {
             self.chat.unload_after_a_run(&model).await;
         }
+        // Demido stops, and nothing was said in it yet: nothing was done, and it is still due when Demido is back (J9).
+        if !by_hand && self.chat.stopping() && outcome.message.is_none() && matches!(outcome.state, "failed" | "skipped") {
+            self.schedules.take_back(&run.id)?;
+            return Ok(Run { state: outcome.state.into(), note: outcome.note, why: outcome.also.why, ..run });
+        }
         if let Some(why) = outcome.waits_for.filter(|_| !by_hand) {
             if may_wait(&schedule) {
                 self.schedules.take_back(&run.id)?;
@@ -434,17 +439,8 @@ impl Scheduler {
         if let Err(e) = refuse_a_program(&session.model) {
             return Outcome::skipped(Why::Model, e.to_string());
         }
-        // A paid provider: only up to the schedule's own limit for the month (J8). The limit for everything
-        // is the provider's own, and holds as for any session.
-        if let (Some(limit), Some(_)) = (schedule.limit_month_usd, crate::providers::split(&session.model).filter(|(d, _)| d.id != crate::providers::own::OWN)) {
-            let (from, _) = crate::providers::this_month();
-            match self.schedules.spent(&session.id, from) {
-                Ok(spent) if spent >= limit => {
-                    return Outcome::skipped(Why::Limit, format!("Its limit for this month is spent: ${spent:.2} of ${limit:.2}. It runs again next month, or when the limit is raised."));
-                }
-                Ok(_) => {}
-                Err(e) => return Outcome::failed(Why::Fault, format!("What it spent this month could not be read: {e}")),
-            }
+        if let Some(cannot) = self.past_its_limit(schedule, &session) {
+            return cannot;
         }
         if let Some(cannot) = self.cannot_be_asked(&session.model).await {
             return cannot;
@@ -556,6 +552,22 @@ impl Scheduler {
         Ok(said)
     }
 
+    /// A paid provider: only up to the schedule's own limit for the month (J8). The limit for everything is the
+    /// provider's own, and holds as for any session.
+    fn past_its_limit(&self, schedule: &Schedule, session: &Session) -> Option<Outcome> {
+        let limit = schedule.limit_month_usd?;
+        crate::providers::split(&session.model).filter(|(d, _)| d.id != crate::providers::own::OWN)?;
+        let (from, _) = crate::providers::this_month();
+        match self.schedules.spent(&session.id, from) {
+            Ok(spent) if spent >= limit => {
+                let then = if matches!(schedule.when, When::Once { .. }) { "Raise the limit and run it by hand." } else { "It runs again next month, or when the limit is raised." };
+                Some(Outcome::skipped(Why::Limit, format!("Its limit for this month is spent: ${spent:.2} of ${limit:.2}. {then}")))
+            }
+            Ok(_) => None,
+            Err(e) => Some(Outcome::failed(Why::Fault, format!("What it spent this month could not be read: {e}"))),
+        }
+    }
+
     /// What keeps its model from being asked at all, before anything is begun.
     async fn cannot_be_asked(&self, model: &str) -> Option<Outcome> {
         match self.chat.cannot_be_asked(model).await? {
@@ -617,6 +629,9 @@ impl Scheduler {
             None => {
                 match self.sessions.get(&schedule.session_id) {
                     Ok(session) => {
+                        if let Some(cannot) = self.past_its_limit(schedule, &session) {
+                            return cannot;
+                        }
                         if let Some(cannot) = self.cannot_be_asked(&session.model).await {
                             return cannot;
                         }

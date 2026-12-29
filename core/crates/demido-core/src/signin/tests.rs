@@ -174,7 +174,7 @@ fn an_address_is_counted_with_its_network_and_forgotten_after_a_day() {
 #[test]
 fn a_device_pairs_once_with_a_code_and_is_taken_back() {
     let s = signin();
-    let code = s.pairing_code();
+    let code = s.pairing_code(Vec::new());
     assert_eq!(code.len(), 14);
     let (device, token) = s.pair(&code.to_lowercase(), "The laptop", "a").unwrap();
     assert!(token.starts_with(DEVICE_TOKEN) && token.len() > 60);

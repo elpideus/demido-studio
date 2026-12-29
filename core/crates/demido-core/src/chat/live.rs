@@ -446,6 +446,11 @@ impl Chat {
         turns.is_empty()
     }
 
+    /// Whether no answer may begin, because Demido stops.
+    pub(crate) fn stopping(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
     /// The server goes on after all: answers may begin again.
     pub fn open_again(&self) {
         self.closing.store(false, Ordering::SeqCst);

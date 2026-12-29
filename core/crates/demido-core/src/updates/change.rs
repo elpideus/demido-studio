@@ -300,6 +300,14 @@ impl Place {
         if !note.back {
             note.why.get_or_insert_with(|| "It was started twice and ended each time before it answered.".into());
         }
+        if !crate::db::can_put_back(&self.database, note.database)? {
+            // With its files back it could not start either: neither would.
+            let why = note.why.map(|why| format!(" {why}")).unwrap_or_default();
+            let problem = format!("Version {} could not come back: there is no whole copy of the database that it can read. Version {} goes on.{why}", note.from, note.to);
+            self.forget();
+            self.keep_last(Some(&Last { version: note.to, problem: Some(problem), kept: None, at: now_ms(), went_back: false, told: false }));
+            return Ok(AtStart::Usual);
+        }
         self.go_back(&note)?;
         Ok(AtStart::WentBack)
     }
@@ -406,6 +414,29 @@ mod tests {
         assert_eq!(place.at_start("2").unwrap(), AtStart::WentBack);
         assert_eq!(there(&place), one());
         assert!(place.last().unwrap().problem.unwrap().contains("started twice"));
+    }
+
+    /// The new version changed the database, and the copy made before is gone or damaged: with the old files back, neither
+    /// version could ever start.
+    #[test]
+    fn with_no_database_for_the_version_before_this_one_goes_on() {
+        for damaged in [false, true] {
+            let (_dir, place, new) = installed("demido-change-no-copy");
+            drop(Db::open(&place.database).unwrap());
+            place.put(&new, "1", "2", 90).unwrap();
+            assert_eq!(place.at_start("2").unwrap(), AtStart::OnTrial(90));
+            rusqlite::Connection::open(&place.database).unwrap().execute_batch(&format!("PRAGMA user_version = {};", db::known() + 1)).unwrap();
+            if damaged {
+                std::fs::write(place.database.with_file_name(format!("demido.db.v{}", db::known())), "not a database").unwrap();
+            }
+            place.failed("Could not listen on 127.0.0.1:7341.");
+            assert_eq!(place.at_start("2").unwrap(), AtStart::Usual);
+            assert_eq!(there(&place), two());
+            let last = place.last().unwrap();
+            let problem = last.problem.unwrap();
+            assert!(!last.went_back && problem.contains("Version 1 could not come back") && problem.contains("Could not listen"), "{problem}");
+            assert_eq!(place.at_start("2").unwrap(), AtStart::Usual);
+        }
     }
 
     /// The power goes after each move there is, forward and back: what starts next has all its files, of one version.

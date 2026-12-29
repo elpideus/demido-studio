@@ -128,7 +128,8 @@ struct Pending {
     registrations: HashMap<String, (Instant, String, String, PasskeyRegistration)>,
     authentications: HashMap<String, (Instant, String, PasskeyAuthentication)>,
     code: Option<(Instant, Vec<u8>)>,
-    pairing: HashMap<String, Instant>,
+    /// When each code was made, and by which browser's sessions; by none, when it was made with the key.
+    pairing: HashMap<String, (Instant, Vec<String>)>,
 }
 
 /// The tries of one address. Those not known to be right, which one being looked at is not yet.
@@ -201,7 +202,7 @@ impl SignIn {
         let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         p.registrations.retain(|_, (made, ..)| made.elapsed() < CEREMONY);
         p.authentications.retain(|_, (made, ..)| made.elapsed() < CEREMONY);
-        p.pairing.retain(|_, made| made.elapsed() < PAIRING);
+        p.pairing.retain(|_, (made, _)| made.elapsed() < PAIRING);
         if p.code.as_ref().is_some_and(|(made, _)| made.elapsed() >= CEREMONY) {
             p.code = None;
         }
@@ -510,14 +511,19 @@ impl SignIn {
     // ───────── paired devices (F26) ─────────
 
     /// A code a device pairs with, good once for ten minutes: three groups of four letters and digits.
-    pub fn pairing_code(&self) -> String {
+    pub fn pairing_code(&self, maker: Vec<String>) -> String {
         const LETTERS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
         let mut b = [0u8; 12];
         getrandom::fill(&mut b).expect("the system gives random bytes");
         let raw: String = b.iter().map(|x| LETTERS[*x as usize % LETTERS.len()] as char).collect();
         let code = format!("{}-{}-{}", &raw[..4], &raw[4..8], &raw[8..]);
-        self.pending().pairing.insert(code.clone(), Instant::now());
+        self.pending().pairing.insert(code.clone(), (Instant::now(), maker));
         code
+    }
+
+    /// The codes made by a browser that is not signed in any more go: a device paired with one would be a way back in.
+    pub fn forget_codes(&self, signed_in: impl Fn(&[String]) -> bool) {
+        self.pending().pairing.retain(|_, (_, maker)| maker.is_empty() || signed_in(maker));
     }
 
     /// Pairs a device with a code: its token, which is kept only as a fingerprint here.

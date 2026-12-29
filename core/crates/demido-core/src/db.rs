@@ -897,10 +897,20 @@ fn copy_before(path: &Path, from: i64) -> Result<()> {
         }
         return Err(Error::Other(format!("This version of Demido changes the database, and copies it first. The copy could not be made: {e} Nothing was changed.")));
     }
-    for (_, old) in copies(path).into_iter().skip(COPIES_KEPT) {
+    // Never the one just made, whatever lies beside it.
+    for (_, old) in copies(path).into_iter().filter(|(n, _)| *n != from).skip(COPIES_KEPT - 1) {
         let _ = std::fs::remove_file(old);
     }
     Ok(())
+}
+
+/// Whether `put_back` has something to give: the database as it is, or a whole copy.
+pub fn can_put_back(path: &Path, knows: i64) -> Result<bool> {
+    if version_of(path)?.is_none_or(|now| now <= knows) {
+        return Ok(true);
+    }
+    let whole = |copy: &Path| version_of(copy).and_then(|v| sound(copy, v.unwrap_or_default())).is_ok();
+    Ok(copy_for(path, knows).is_some_and(|(copy, _)| whole(&copy)))
 }
 
 /// Gives a Demido that knows `knows` changes a database it can read. When the one that is there has had more, the copy
@@ -924,7 +934,11 @@ pub fn put_back(path: &Path, knows: i64) -> Result<Option<PathBuf>> {
     // The same file by a second name where the disk can, which takes no room and no time; else a copy of it.
     std::fs::hard_link(path, &kept).or_else(|_| files::copy(path, &kept).map(|_| ()))?;
     files::settle(&kept);
-    files::copy(&copy, path)?;
+    if let Err(e) = files::copy(&copy, path) {
+        // The newer one is still in its place, and this is tried again at each start: another copy of it would stay each time.
+        let _ = std::fs::remove_file(&kept);
+        return Err(e.into());
+    }
     Ok(Some(kept))
 }
 
@@ -1068,6 +1082,19 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_just_made_stays_whatever_copies_lie_there() {
+        let dir = crate::testing::TempDir::new("demido-db-copy");
+        let path = dir.join("demido.db");
+        // An older database was put here by hand, beside the copies of newer ones.
+        for newer in [known(), known() + 1] {
+            std::fs::write(dir.join(format!("demido.db.v{newer}")), "a copy of a newer one").unwrap();
+        }
+        drop(earlier(&path, 1));
+        drop(Db::open(&path).unwrap());
+        assert_eq!(copies(&path).into_iter().map(|(n, _)| n).collect::<Vec<_>>(), [known() + 1, known() - 1]);
+    }
+
+    #[test]
     fn a_copy_is_tried_on_without_another_copy_of_it() {
         let dir = crate::testing::TempDir::new("demido-db-try");
         let path = dir.join("trial.db");
@@ -1143,6 +1170,26 @@ mod tests {
         }
         assert!(put_back(&path, known() - 1).unwrap_err().to_string().contains("There is no copy"));
         assert_eq!(version_of(&path).unwrap(), Some(known()));
+    }
+
+    #[test]
+    fn a_way_back_that_fails_leaves_nothing_however_often_it_is_tried() {
+        let dir = crate::testing::TempDir::new("demido-db-back-fails");
+        let path = dir.join("demido.db");
+        drop(earlier(&path, 1));
+        drop(Db::open(&path).unwrap());
+        Connection::open(&path).unwrap().query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(())).unwrap();
+        let before = names(&dir);
+        // A file marked read-only is not written over; a full disk ends the same way.
+        let may_write = std::fs::metadata(&path).unwrap().permissions();
+        let mut only_read = may_write.clone();
+        only_read.set_readonly(true);
+        std::fs::set_permissions(&path, only_read).unwrap();
+        for _ in 0..2 {
+            assert!(put_back(&path, known() - 1).is_err());
+        }
+        std::fs::set_permissions(&path, may_write).unwrap();
+        assert_eq!((names(&dir), version_of(&path).unwrap()), (before, Some(known())));
     }
 
     #[test]
