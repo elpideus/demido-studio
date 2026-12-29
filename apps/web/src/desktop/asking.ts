@@ -5,6 +5,7 @@ import { createContext } from 'react'
 import { create } from 'zustand'
 import { useTalk } from '@/data/desk'
 import { close, focus, isTalk, open, outside, useDesk } from './store'
+import { isSlim } from './themes'
 
 /** `apart`: in the panel layout, the talk is in a window of its own. `inside`: the window out of Demido that has the place to
     ask in it. `voice`: the next box to be shown starts listening. */
@@ -14,13 +15,14 @@ export const useAsking = create<{ apart: boolean; inside: string | null; voice: 
 export const GoContext = createContext<(path: string) => void>((path) => void open(path))
 
 const talkWin = () => useDesk.getState().wins.find(isTalk)
-/** Shows the talk, and brings its window to the front where it has one. */
+/** Shows the talk on the desktop, and brings its window to the front where it has one. It is in one place: no longer in a
+    window out of Demido. */
 export function showTalk() {
   if (!useTalk.getState().open) useTalk.setState({ open: true })
+  if (useAsking.getState().inside) useAsking.setState({ inside: null })
   const w = talkWin()
   if (!w) return
   focus(w.id)
-  outside.get(w.id)?.focus()
 }
 export const hideTalk = () => { useTalk.setState({ open: false }); useAsking.setState({ inside: null }) }
 /** Demido's mark: shows the talk; pressed while it is in front, puts it away. */
@@ -47,6 +49,14 @@ export function askFromAnywhere(at: Where, showPanel: (on: boolean) => void, voi
     return go(() => document.querySelector<HTMLElement>(BOX.classic))
   }
   if (at === 'panel' && !useAsking.getState().apart) {
+    const there = document.querySelector<HTMLElement>(BOX.panel)
+    if (there && document.activeElement === there && !stays) {
+      // As Escape in it does: beside the windows the panel itself stays, over them it goes.
+      there.blur()
+      hideTalk()
+      if (isSlim()) showPanel(false)
+      return
+    }
     showPanel(true)
     return go(() => document.querySelector<HTMLElement>(BOX.panel))
   }

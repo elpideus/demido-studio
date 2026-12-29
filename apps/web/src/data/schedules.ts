@@ -2,7 +2,7 @@
    its own, with every tool, and asks nobody anything. A monitor reads a shop's own price, by code, and says
    something only when what it watches for becomes true. What a run gave is a notice (notices.ts), and a
    message in its session (J6). */
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { clock, daysAgo, plural, shortTime, weekday } from '@/ui/format'
 
@@ -116,8 +116,12 @@ export async function setDesktopNotices(on: boolean): Promise<'on' | 'off' | 'bl
   if (now === 'none' || now === 'shell') return now
   if (on && Notification.permission !== 'granted') await Notification.requestPermission()
   try { localStorage.setItem(DESKTOP_KEY, on && Notification.permission === 'granted' ? '1' : '0') } catch {}
+  follow.forEach((f) => f())
   return desktopNotices()
 }
+const follow = new Set<() => void>()
+/** How it stands, followed: it is chosen in two places, in Schedules and at the bell. */
+export const useDesktopNotices = () => useSyncExternalStore((f) => { follow.add(f); return () => void follow.delete(f) }, desktopNotices)
 
 /** A time to come, as people say it, by a clock of 24 hours in every browser: "in 20 minutes", "today at 07:00", "tomorrow at
     07:00", "Tue 29 Dec at 07:00", with the year where it is another one. */

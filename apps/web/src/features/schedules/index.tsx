@@ -9,7 +9,7 @@ import type { Feature } from '@/app/registry'
 import { answers } from '@/data/find'
 import { useCalled } from '@/data/model-names'
 import { useReal } from '@/data/real-sessions'
-import { changeSchedule, deleteSchedule, desktopNotices, restoreSchedule, runSchedule, setDesktopNotices, skipNext, unskip, useSchedules, type Schedule } from '@/data/schedules'
+import { changeSchedule, deleteSchedule, desktopNotices, restoreSchedule, runSchedule, setDesktopNotices, skipNext, unskip, useDesktopNotices, useSchedules, type Schedule } from '@/data/schedules'
 import { toast } from '@/data/toasts'
 import { FromTop, Inside, OnlyNarrow, StayInList } from '@/features/tools/part'
 import { Button, Empty, Glyph, Icon, Signal, Skeleton, Tip } from '@/ui'
@@ -34,18 +34,18 @@ const PLACES: { id: Which; name: string; icon: LucideIcon; label: string; none: 
 ]
 
 const NOTICES: Record<ReturnType<typeof desktopNotices>, string> = {
-  on: 'Notices on the desktop: on. You are told of each run that has something to say, also while Demido is behind other windows.',
-  off: 'Notices on the desktop: off. A run that has something to say is only told in this window.',
+  on: 'Notices on the desktop: on. What a run has to say, and all else Demido tells you, is said there too while Demido is behind other windows.',
+  off: 'Notices on the desktop: off. What a run has to say, and all else Demido tells you, is only told in this window.',
   blocked: 'Notices are blocked for this page in the browser’s own settings.',
   none: 'This browser cannot show notices on the desktop from this address.',
   shell: 'The desktop app shows a notice for each run that has something to say, while its window is not in front.',
 }
 /** Notices on the desktop, turned on and off; where they cannot be, a press says why. */
 function Notices() {
-  const [now, setNow] = useState(desktopNotices)
+  const now = useDesktopNotices()
   const on = now === 'on' || now === 'shell'
   const press = () => {
-    if (now === 'on' || now === 'off') void setDesktopNotices(now === 'off').then((then) => { setNow(then); if (then === 'blocked') toast(NOTICES.blocked) })
+    if (now === 'on' || now === 'off') void setDesktopNotices(now === 'off').then((then) => { if (then === 'blocked') toast(NOTICES.blocked) })
     else toast(NOTICES[now])
   }
   return <Tip label={NOTICES[now]} side="bottom"><Button variant="ghost" size="sm" iconOnly aria-label="Notices on the desktop" pressed={on} onClick={press}><Icon icon={on ? BellRing : BellOff} /></Button></Tip>

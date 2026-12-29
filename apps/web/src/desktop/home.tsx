@@ -124,7 +124,7 @@ export function Home({ box, works }: { box: boolean; works: boolean }) {
       <h1 className="me-home__day" data-tone={tone ?? undefined}>{today}</h1>
       {box && <AskOrFind />}
       <div className="me-home__cards">
-        {needs.length > 0 && <Card title="Needs you" count={now!.needs_in_all > FEW ? now!.needs_in_all : undefined} all={needs.length}>{(most) => <Needs of={needs} most={most} />}</Card>}
+        {needs.length > 0 && <Card title="Needs you" count={now!.needs_in_all > FEW ? now!.needs_in_all : undefined} all={needs.length}>{(most) => <Needs of={needs} most={most} inAll={most >= needs.length ? now!.needs_in_all : 0} />}</Card>}
         {recent && recent.length > 0 && (
           <Card title="Go on with" all={recent.length}>{(most) => recent.slice(0, most).map((r) => r.now ? <DoingRow key={r.key} w={r.now} /> : (
             <button key={r.key} type="button" className="me-need" onClick={() => open(r.path)}>

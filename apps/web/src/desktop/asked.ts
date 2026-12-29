@@ -14,7 +14,7 @@ import { setSetting, setting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { entries, entryOf, featureOf, titleOf } from './entries'
 import { meant, numberOf } from './names'
-import { bringBack, close, focus, isTalk, minimize, open, outside, putAt, putDownNow, raised, sameApp, setPutDown, showDesktop, sideBySide, useDesk, useViews, type Snap, type ViewKind, type Win } from './store'
+import { bringBack, close, focus, isTalk, MANY, minimize, onThis, open, outside, putAt, putDownNow, raised, sameApp, setPutDown, showDesktop, sideBySide, useDesk, useViews, type Snap, type ViewKind, type Win } from './store'
 import { demidoAt, LAYOUT, useLook } from './themes'
 
 export type Place = 'left' | 'right' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'whole' | 'front' | 'down' | 'close'
@@ -58,26 +58,28 @@ function answer(classic: Classic | undefined, came: Came[] = [], changed = false
 
 /* ───────── as it was before ───────── */
 
-interface Was { wins: Win[]; after: Win[]; putDown: string[]; settings: { key: string; before: unknown; after: unknown }[]; undone: boolean; /** The classic view, which went elsewhere. */ back?: () => void }
+interface Was { wins: Win[]; after: Win[]; /** The desktop's size then. */ area: { w: number; h: number }; putDown: string[]; settings: { key: string; before: unknown; after: unknown }[]; undone: boolean; /** The classic view, which went elsewhere. */ back?: () => void }
 /** What each one did, by what the core calls it. The last few: what was long ago is undone by hand. */
 const done = new Map<string, Was>()
 const KEPT = 40
 
-const place = (w: Win) => JSON.stringify([w.x, w.y, w.w, w.h, w.snap, w.minimized])
+/** Where a window is, as it was put there: a desktop of another size (the panel comes, Demido's own window grows) moves it
+    without anyone having done so. */
+const place = (w: Win) => { const at = w.want ?? w; return JSON.stringify([w.snap ?? [at.x, at.y, at.w, at.h], w.minimized]) }
 /** The windows as they were, but for what the person did with them since. */
 function putBack(was: Was) {
   if (was.back) return was.back()
-  const now = useDesk.getState().wins
+  const now = useDesk.getState().wins, then = was.wins.map((w) => onThis(w, was.area))
   const wins = now.flatMap((w) => {
-    const before = was.wins.find((x) => x.id === w.id), after = was.after.find((x) => x.id === w.id)
+    const before = then.find((x) => x.id === w.id), after = was.after.find((x) => x.id === w.id)
     // Opened by it: closed again, unless something is in it by now.
     if (!before) return after && !heldBy(w.id) ? [] : [w]
     if (!after) return [w]
     const { x, y, w: width, h, snap, restore, want, minimized, z } = before
     return [{ ...w, ...(place(w) === place(after) ? { x, y, w: width, h, snap, restore, want, minimized } : {}), ...(w.z === after.z ? { z } : {}), ...(w.path === after.path && !heldBy(w.id) ? { path: before.path } : {}) }]
   })
-  // Closed by it: open again, where they were and at what they showed.
-  const again = was.wins.filter((b) => !was.after.some((a) => a.id === b.id) && !now.some((w) => w.id === b.id) && (!b.view || useViews.getState()[b.id]))
+  // Closed by it: open again, where they were and at what they showed, unless the person opened the app again since.
+  const again = then.filter((b) => !was.after.some((a) => a.id === b.id) && !now.some((w) => w.id === b.id) && (b.view ? useViews.getState()[b.id] : MANY.has(b.app) || !now.some((w) => !w.view && sameApp(w.path, b.path))))
   useDesk.setState({ wins: [...wins, ...again] })
   setPutDown(was.putDown)
   for (const s of was.settings) if (setting(s.key, undefined) === s.after) setSetting(s.key, s.before)
@@ -110,8 +112,11 @@ function put(name: string, to: Place, taken: Set<string>): Came {
     const id = open(what.path, { fresh: kept })
     if (!id) return came('not_found')
     taken.add(id)
+    // The window it had may be one that is held where it is.
+    const w = useDesk.getState().wins.find((x) => x.id === id)!, app = appName(w)
+    if (SNAP[to] && (w.out || w.pinned)) return came('stays', app, w.out ? 'out' : 'pinned')
     if (SNAP[to]) putAt(id, SNAP[to])
-    return came('done', appName(useDesk.getState().wins.find((w) => w.id === id)!))
+    return came('done', app)
   }
   const w = what.win, app = appName(w)
   taken.add(w.id)
@@ -156,7 +161,7 @@ function inClassic(id: string, what: Do, classic: Classic): Answer {
     const path = (to.at as { path: string }).path
     const from = classic.at()
     classic.go(path)
-    done.set(id, { wins: [], after: [], putDown: [], settings: [], undone: false, back: () => classic.go(from) })
+    done.set(id, { wins: [], after: [], area: useDesk.getState().area, putDown: [], settings: [], undone: false, back: () => classic.go(from) })
     const one: Came = { ...to.w, app: entries().find((e) => e.path === path)?.title ?? null, outcome: 'done', why: null }
     return answer(classic, what.windows.length > 1 || to.w.place !== 'front' ? [one, none] : [one], true)
   }
@@ -169,7 +174,7 @@ export const CLASSIC = 'classic'
 export function doIt(id: string, what: Do, classic?: Classic): Answer {
   if (what.kind === 'see') return answer(classic)
   if (what.kind === 'undo') return answer(classic, [], undo(what.what))
-  const before = { wins: useDesk.getState().wins, putDown: putDownNow() }
+  const before = { wins: useDesk.getState().wins, area: useDesk.getState().area, putDown: putDownNow() }
   const settings: Was['settings'] = []
   const set = (key: string, none: unknown, after: unknown) => {
     const was = setting<unknown>(key, none)

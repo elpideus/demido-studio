@@ -10,7 +10,7 @@ import { create } from 'zustand'
 import { HoldContext } from '@/data/holds'
 import { Button, Dialog } from '@/ui'
 import { entries, entryOf } from './entries'
-import { close, openView, useDesk, useViews, type View } from './store'
+import { close, openView, outside, useDesk, useViews, type View } from './store'
 import './views.css'
 
 export type { View, ViewKind } from './store'
@@ -43,6 +43,8 @@ export function show(view: View, key: string, from: string | null, of?: string):
   const w = useDesk.getState().wins.find((x) => x.id === from)
   const id = openView(view.kind, key, of ?? w?.view?.of ?? (w && entryOf(w, entries())?.key) ?? '', view.at)
   keep(id, view)
+  // It opens on the desktop, which may be behind the window it was asked from.
+  if (w?.out && !outside.has(id)) window.focus()
   return id
 }
 /** The same, from the window this is drawn in. */

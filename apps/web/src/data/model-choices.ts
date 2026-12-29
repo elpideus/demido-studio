@@ -34,6 +34,11 @@ export function firstChosen(): string | undefined {
   const chosen = setting<string>(FIRST_MODEL, '')
   return chosen && (useLocal.getState().list?.models.some((m) => m.id === chosen) || chosenModels(useProviders.getState().providers).some((m) => m.id === chosen)) ? chosen : undefined
 }
+/** Nobody could answer: no model on this computer, and none chosen elsewhere. False while that is not known yet. */
+export function nobodyAnswers(): boolean {
+  const here = useLocal.getState().list, { providers } = useProviders.getState()
+  return here !== null && here.models.length === 0 && providers !== null && chosenModels(providers).length === 0
+}
 export const FIRST_MODEL = 'sessions.model'
 /** The same, drawn again when it changes. */
 export function useFirstChosen(): string | undefined {

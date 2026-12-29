@@ -79,6 +79,10 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+  .sty__wait { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; justify-items: center; gap: var(--d-space-12); margin: 0; color: #fff; pointer-events: none; }
+  p.sty__wait { grid-auto-flow: column; gap: var(--d-space-8); }
+  .sty__wait > p { margin: 0; }
+  .sty__wait > .d-button { pointer-events: auto; }
   .sty__caption {
     position: absolute;
     inset: auto var(--d-space-12) 4.5rem;

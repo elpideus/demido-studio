@@ -82,14 +82,23 @@ export function StoryList({ people, find, posting, picture, onOpen, onNew, servi
 
 /** One person's stories after another, the whole window. */
 export function StoryViewer({ account, service, people, start, onClose, onChanged }: { account: string; service: string; people: Poster[]; start: string; onClose: () => void; onChanged: () => void }) {
-  const [pi, setPi] = useState(Math.max(0, people.findIndex((p) => p.who === start)))
-  const p = people[pi]
+  // One after another in the order they were in when this was opened: each one looked at moves down the list, and by its
+  // place there the next person's would be shown in its stead, and be told that it was seen.
+  const [order] = useState(() => people.map((p) => p.who))
+  const all = order.flatMap((of) => people.find((p) => p.who === of) ?? [])
+  const [who, setWho] = useState(start)
+  const pi = all.findIndex((p) => p.who === who)
+  const p = all[pi]
   const [si, setSi] = useState(() => { const i = p?.stories.findIndex((s) => !s.seen) ?? 0; return i < 0 ? 0 : i })
   const [held, setPaused] = useState(false)
   const [progress, setProgress] = useState(0)
   const [views, setViews] = useState<{ count: number; views: View[] } | null | 'open'>(null)
   const video = useRef<HTMLVideoElement>(null)
   const s = p?.stories[si]
+  /** What became of the picture or video, by the story it is in: until it is there, nothing of the story was seen. */
+  const [came, setCame] = useState<{ of: string; as: 'there' | 'failed'; } | null>(null)
+  const [tries, setTries] = useState(0)
+  const media = !s?.media || (came?.of === s.id && came.as === 'there') ? 'there' : came?.of === s.id ? 'failed' : 'coming'
   const now = useRef(s?.id)
   now.current = s?.id
   // An answer is typed to one person's one story, and kept under it.
@@ -100,33 +109,40 @@ export function StoryViewer({ account, service, people, start, onClose, onChange
   const sending = answering?.place === place && answering.problem === null
   const problem = answering?.place === place ? answering.problem : null
   // The next story does not come while the person is at this one.
-  const paused = held || sending || problem !== null
+  const paused = held || sending || problem !== null || media !== 'there'
   const next = () => {
     if (!p) return
     if (si + 1 < p.stories.length) setSi(si + 1)
-    else if (pi + 1 < people.length) { setPi(pi + 1); setSi(0) }
+    else if (pi + 1 < all.length) { setWho(all[pi + 1]!.who); setSi(0) }
     else onClose()
   }
   const back = () => {
     if (si > 0) setSi(si - 1)
-    else if (pi > 0) { setPi(pi - 1); setSi(Math.max(0, people[pi - 1].stories.length - 1)) }
+    else if (pi > 0) { setWho(all[pi - 1]!.who); setSi(Math.max(0, all[pi - 1]!.stories.length - 1)) }
   }
   // Seen once shown; a photo or words for five seconds, a video its own length.
   useEffect(() => {
     if (!s) return
     setProgress(0)
     setViews(null)
-    if (!s.seen && !s.mine) void coreSend('POST', `${base(account)}/stories/${encodeURIComponent(s.who)}/${encodeURIComponent(s.id)}/seen`).then(onChanged, () => {})
   }, [s?.who, s?.id])
+  useEffect(() => {
+    if (s && media === 'there' && !s.seen && !s.mine) void coreSend('POST', `${base(account)}/stories/${encodeURIComponent(s.who)}/${encodeURIComponent(s.id)}/seen`).then(onChanged, () => {})
+  }, [s?.who, s?.id, media])
   useEffect(() => {
     if (!s || paused || s.media?.kind === 'video') return
     const t = window.setInterval(() => setProgress((v) => { if (v >= 1) { window.clearInterval(t); next(); return 1 } return v + 0.02 }), 100)
     return () => window.clearInterval(t)
-  }, [s?.id, paused, pi])
+  }, [s?.id, paused, who])
+  // Gone while it was looked at (taken away on the phone, or its day over): nothing is left to show.
+  const gone = !s
+  useEffect(() => { if (gone) onClose() }, [gone])
   const whole = useRef<HTMLDivElement>(null)
   useKeysHere(whole, Boolean(p && s), (e) => {
     if (inField(e)) return
     if (e.key === 'Escape') { e.preventDefault(); if (views) { setViews(null); setPaused(false) } else onClose() }
+    // With Ctrl and Alt the arrows are the desktop's: they put this window somewhere.
+    else if (e.ctrlKey || e.metaKey || e.altKey) return
     else if (e.key === 'ArrowRight') next()
     else if (e.key === 'ArrowLeft') back()
     else if (e.key === ' ') { e.preventDefault(); setPaused((v) => !v) }
@@ -167,26 +183,29 @@ export function StoryViewer({ account, service, people, start, onClose, onChange
   }
   const seenCount = s.extra?.views ?? s.extra?.viewers?.length ?? 0
   const remove = async () => {
-    try { await coreSend('DELETE', `${base(account)}/stories/${encodeURIComponent(s.id)}`); onChanged(); if (p.stories.length === 1) onClose(); else next() } catch (e) { toast(`Not taken away. ${(e as Error).message}`, undefined, 'task-failed') }
+    try { await coreSend('DELETE', `${base(account)}/stories/${encodeURIComponent(s.id)}`); onChanged(); if (p.stories.length === 1) onClose(); else if (si + 1 === p.stories.length) next() } catch (e) { toast(`Not taken away. ${(e as Error).message}`, undefined, 'task-failed') }
   }
   const font = FONTS[s.extra?.font ?? 0] ?? FONTS[0]
+  const arrives = { onLoad: () => setCame({ of: s.id, as: 'there' }), onError: () => setCame({ of: s.id, as: 'failed' }) }
   return (
     <div className="sty__view" ref={whole} role="dialog" aria-label={`${p.name}'s ${s.media ? 'story' : 'status'}`}>
       <div className="sty__stage" onPointerDown={() => setPaused(true)} onPointerUp={() => setPaused(false)}>
         <div className="sty__bars">{p.stories.map((x, i) => <span key={x.id}><span style={{ width: `${i < si ? 100 : i === si ? Math.min(100, progress * 100) : 0}%` }} /></span>)}</div>
         <div className="sty__head" onPointerDown={(e) => e.stopPropagation()}>
           <span className="sty__head-who"><strong>{p.name}</strong><span>{ago(s.at)}</span></span>
-          <Button size="sm" variant="ghost" iconOnly aria-label={paused ? 'Play' : 'Pause'} onClick={() => setPaused(!paused)}><Icon icon={paused ? Play : Pause} /></Button>
+          <Button size="sm" variant="ghost" iconOnly aria-label={held ? 'Play' : 'Pause'} onClick={() => setPaused(!held)}><Icon icon={held ? Play : Pause} /></Button>
           {s.mine && <Button size="sm" variant="ghost" iconOnly aria-label="Take it away" onClick={() => void remove()}><Icon icon={Trash2} /></Button>}
           <Button size="sm" variant="ghost" iconOnly aria-label="Close" onClick={onClose}><Icon icon={X} /></Button>
         </div>
         {s.media?.kind === 'video' ? (
-          <video ref={video} key={s.id} className="sty__media" src={storyFile(account, s)} autoPlay playsInline onEnded={next} onTimeUpdate={(e) => setProgress(e.currentTarget.currentTime / (e.currentTarget.duration || 1))} />
+          <video ref={video} key={`${s.id} ${tries}`} className="sty__media" src={storyFile(account, s)} autoPlay playsInline {...arrives} onLoadedData={arrives.onLoad} onEnded={next} onTimeUpdate={(e) => setProgress(e.currentTarget.currentTime / (e.currentTarget.duration || 1))} />
         ) : s.media ? (
-          <img key={s.id} className="sty__media" src={storyFile(account, s)} alt="" />
+          <img key={`${s.id} ${tries}`} className="sty__media" src={storyFile(account, s)} alt="" {...arrives} />
         ) : (
           <div className="sty__text" style={{ background: colour(s.extra?.background), fontFamily: font.family, fontWeight: font.weight }}><span>{s.text}</span></div>
         )}
+        {media === 'coming' && <p className="sty__wait"><Glyph name="task-running" busy /> Fetching it…</p>}
+        {media === 'failed' && <div className="sty__wait" role="alert" onPointerDown={(e) => e.stopPropagation()}><p>The {s.media!.kind === 'video' ? 'video' : 'picture'} could not be fetched.</p><Button size="sm" onClick={() => { setCame(null); setTries((n) => n + 1) }}>Try again</Button></div>}
         {s.media && s.text && <p className="sty__caption"><Words text={s.text} entities={s.extra?.entities} service={s.extra?.entities ? 'telegram' : 'whatsapp'} /></p>}
         <button type="button" className="sty__nav sty__nav--back" aria-label="Back" onPointerDown={(e) => e.stopPropagation()} onClick={back}><Icon icon={ChevronLeft} /></button>
         <button type="button" className="sty__nav sty__nav--next" aria-label="Next" onPointerDown={(e) => e.stopPropagation()} onClick={next}><Icon icon={ChevronRight} /></button>

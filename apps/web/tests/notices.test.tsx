@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { look } from '@/data/core'
-import { newTalk, useNow, useTalk, type Need, type Recent } from '@/data/desk'
+import { newTalk, useNow, useTalk, type Need, type Recent, type Working } from '@/data/desk'
 import { untilMorning, startNotices, useNotices, type Notice, type NoticesChange, type NoticesNow } from '@/data/notices'
 import { usePlaces } from '@/data/places'
 import { useReal } from '@/data/real-sessions'
@@ -26,7 +26,7 @@ const comes = async (n: Notice, quiet = false) => { await act(async () => core.n
 /** The window has the keys, or another program has. */
 const inFront = (yes: boolean) => { vi.spyOn(document, 'hasFocus').mockReturnValue(yes) }
 const setting = (id: string, value: unknown) => ({ [id]: { def: { id, section: 'x', label: id, desc: '', details: null, kind: { type: 'text' }, default: '', built: true }, value, changed: false } })
-const has = (more: Partial<{ needs: Need[]; needs_in_all: number; recent: Recent[] }>) => act(() => useNow.setState({ now: { working: [], needs: [], needs_in_all: more.needs?.length ?? 0, unread: {}, recent: [], ...more } }))
+const has = (more: Partial<{ working: Working[]; needs: Need[]; needs_in_all: number; recent: Recent[] }>) => act(() => useNow.setState({ now: { working: [], needs: [], needs_in_all: more.needs?.length ?? 0, unread: {}, recent: [], ...more } }))
 
 async function desktop(more: object = {}, size = { w: 1600, h: 900 }) {
   Object.defineProperties(HTMLElement.prototype, { clientWidth: { configurable: true, get: () => size.w }, clientHeight: { configurable: true, get: () => size.h } })
@@ -202,13 +202,24 @@ describe('the home screen', () => {
     expect(screen.queryByRole('region', { name: 'What Demido is doing' })).toBeNull()
   })
 
+  it('draws a session that waits for the person as waiting, not as at work', async () => {
+    await desktop()
+    const recent = ['a', 'b'].map((session, i) => ({ session, title: `Trip ${session}`, at: 200 - i, answering: true }))
+    has({ recent, working: [{ session: 'a', title: 'Trip a', model: 'small', waits: true }, { session: 'b', title: 'Trip b', model: 'small', waits: false }] })
+    await settle(900)
+    const card = document.querySelector<HTMLElement>('.me-home__card[aria-label="Go on with"]')!
+    expect([...card.querySelectorAll('.d-glyph')].map((g) => g.getAttribute('data-glyph'))).toEqual(['task-needs-input', 'task-running'])
+  })
+
   it('shows a few of many, and the rest when asked', async () => {
     await desktop()
     has({ needs: Array.from({ length: 12 }, (_, i) => need(i)), needs_in_all: 40 })
     const card = document.querySelector<HTMLElement>('.me-home__card[aria-label="Needs you"]')!
     expect([card.querySelectorAll('.me-need').length, card.querySelector('h2 span')!.textContent]).toEqual([4, '40'])
+    expect(card.textContent).not.toContain('28 more in')
     fireEvent.click(within(card).getByText('Show 8 more'))
     expect(card.querySelectorAll('.me-need').length).toBe(12)
+    expect(card.textContent).toContain('28 more in your chats, your mail and your sessions')
     fireEvent.click(within(card).getByText('Subject 7'))
     expect(front().path).toBe('/email/home/INBOX?m=home%2FINBOX%2F7')
   })
@@ -245,7 +256,8 @@ describe('the dock under a finger', () => {
     const dock = screen.getByRole('navigation', { name: 'Demido Studio' })
     const page = () => within(dock).getByRole('group', { name: /^Page/ }).getAttribute('aria-label')
     const first = page()
-    expect(first).toMatch(/^Page 1 of/)
+    // It begins with the page of the app in front.
+    const n = Number(/^Page (\d+) of/.exec(first!)![1])
     const swipe = (to: { x: number; y: number }[], pointerType = 'touch') => {
       fireEvent.pointerDown(dock, { pointerType, clientX: 20, clientY: 300, isPrimary: true })
       for (const p of to) fireEvent.pointerMove(dock, { pointerType, clientX: p.x, clientY: p.y })
@@ -256,9 +268,29 @@ describe('the dock under a finger', () => {
     swipe([{ x: 22, y: 200 }], 'mouse')
     expect(page()).toBe(first)
     swipe([{ x: 22, y: 250 }, { x: 22, y: 150 }, { x: 22, y: 50 }])
-    expect(page()).toMatch(/^Page 2 of/)
+    expect(page()).toBe(first!.replace(`Page ${n}`, `Page ${n + 1}`))
     swipe([{ x: 22, y: 380 }])
     expect(page()).toBe(first)
+  })
+
+  it('turns with the small steps of a touchpad as with one of a wheel', async () => {
+    Object.defineProperties(HTMLElement.prototype, { offsetHeight: { configurable: true, get: () => 200 }, offsetWidth: { configurable: true, get: () => 200 } })
+    await desktop({}, { w: 1600, h: 720 })
+    const dock = screen.getByRole('navigation', { name: 'Demido Studio' })
+    const n = () => Number(/^Page (\d+) of/.exec(within(dock).getByRole('group', { name: /^Page/ }).getAttribute('aria-label')!)![1])
+    const first = n()
+    await settle(170)
+    for (let i = 0; i < 5; i++) fireEvent.wheel(dock, { deltaY: 9 })
+    expect(n()).toBe(first + 1)
+    await settle(170)
+    fireEvent.wheel(dock, { deltaY: -100 })
+    expect(n()).toBe(first)
+    // Begun and left: it does not count towards the next.
+    await settle(420)
+    fireEvent.wheel(dock, { deltaY: 30 })
+    await settle(420)
+    fireEvent.wheel(dock, { deltaY: 30 })
+    expect(n()).toBe(first)
   })
 })
 

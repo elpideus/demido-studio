@@ -5,7 +5,7 @@ import { phaseOf, type PhaseNow } from './phase'
 import { create } from 'zustand'
 import { coreGet, onCoreEvent, onMissed } from './core'
 import { back, draftOf, dropDraft, setDraft, under } from './drafts'
-import { firstModel } from './model-choices'
+import { firstModel, nobodyAnswers } from './model-choices'
 import { newSession, queueMessage, readSession, say, stopAnswer, useReal, type CoreStep } from './real-sessions'
 import { useSettings } from './settings'
 import { toast } from './toasts'
@@ -69,12 +69,18 @@ export const useTalk = create<{ session: string | null; model: string | null; op
 export const ASKED = 'ask-demido'
 
 /** Says something to Demido, in the talk that is open or in a new session: these words (the launcher's), or what is in
-    the box, which is empty from then on. What could not be sent is back in the box. */
+    the box, which is empty from then on. What could not be sent is back in the box; with no model to answer it is not sent,
+    and the talk says what to do first. */
 export async function ask(words?: string): Promise<void> {
   const text = (words ?? draftOf(ASKED, '')).trim()
   if (!text) return
   if (useTalk.getState().sending) {
     if (words !== undefined) setDraft(ASKED, '', (s) => under(s, text))
+    return
+  }
+  if (nobodyAnswers()) {
+    if (words !== undefined) setDraft(ASKED, '', (s) => under(s, text))
+    useTalk.setState({ open: true })
     return
   }
   if (words === undefined) dropDraft(ASKED)

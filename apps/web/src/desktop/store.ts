@@ -191,6 +191,7 @@ function opened(path: string, opts: Opts): string | null {
   if (last) { focus(last.id); return last.id }
   if (reuse) {
     set({ wins: wins.map((w) => (w.id === reuse.id ? { ...w, path, minimized: false, z: top() + 1 } : w)) })
+    outside.get(reuse.id)?.focus()
     return reuse.id
   }
   const win = made({ app: app.id, path }, opts)
@@ -202,11 +203,7 @@ function opened(path: string, opts: Opts): string | null {
 export function openView(kind: ViewKind, key: string, of: string, at?: At): string {
   const path = `/view/${kind}/${encodeURIComponent(key)}`
   const there = get().wins.find((w) => w.view && w.path === path)
-  if (there) {
-    focus(there.id)
-    outside.get(there.id)?.focus()
-    return there.id
-  }
+  if (there) { focus(there.id); return there.id }
   const win = made({ app: 'view', path, view: { kind, of } }, { at })
   set({ wins: [...get().wins, win] })
   return win.id
@@ -221,9 +218,11 @@ export const useRaised = create<{ wins: string[] }>(() => ({ wins: [] }))
 export const raised = (wins: string[]) => useRaised.setState({ wins })
 const touched = (winId: string) => { if (useRaised.getState().wins.includes(winId)) useRaised.setState((s) => ({ wins: s.wins.filter((w) => w !== winId) })) }
 
-/** Brings a window to the front (a pinned one stays above the rest by its own layer). */
+/** Brings a window to the front (a pinned one stays above the rest by its own layer); one out of Demido, to the front of
+    the screen. */
 export function focus(winId: string) {
   touched(winId)
+  outside.get(winId)?.focus()
   const w = get().wins.find((x) => x.id === winId)
   if (!w || (w.z === top() && !w.minimized)) return
   change(winId, { z: top() + 1, minimized: false })
@@ -386,6 +385,12 @@ function fitted(win: Win, was: { w: number; h: number }, { w, h }: { w: number; 
   return { ...win, x: clamp(win.x, -win.w + 120, Math.max(0, w - 120)), y: clamp(win.y, 0, Math.max(0, h - 40)), w: Math.min(win.w, Math.max(MIN.w, w)), h: Math.min(win.h, Math.max(MIN.h, h)) }
 }
 
+/** A window as it was on a desktop of that size, on this one. */
+export function onThis(win: Win, was: { w: number; h: number }): Win {
+  const { area } = get()
+  return was.w === area.w && was.h === area.h ? win : fitted(win, was, area)
+}
+
 /** The desktop's own size changed: a smaller screen, a smaller window of Demido, a dock on another side. */
 export function setArea(w: number, h: number) {
   const was = get().area
@@ -424,7 +429,11 @@ export async function load(): Promise<void> {
   // On this desktop as it is now: its size, the theme's gap.
   const wins = (kept?.version === 1 ? kept.wins : []).filter((w) => feature(w.app) && typeof w.x === 'number').map((w) => fitted(w, kept?.area ?? get().area, get().area))
   const kinds = Object.fromEntries(Object.entries(kept?.kinds ?? {}).filter(([, k]) => [k?.x, k?.y, k?.w, k?.h].every(Number.isFinite)))
-  set({ wins, kinds, ready: true })
+  // What was opened while they were read (the talk, by its key) stays, in front of them. What is only shown is never kept,
+  // and stays too when the desktop is drawn again.
+  const above = Math.max(0, ...wins.map((w) => w.z))
+  const since = get().wins.filter((w) => w.view || !get().ready).map((w) => ({ ...w, z: w.z + above }))
+  set({ wins: [...wins, ...since], kinds, ready: true })
 }
 
 let saving: ReturnType<typeof setTimeout> | null = null

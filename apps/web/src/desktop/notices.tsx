@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Bell as BellIcon, BellOff, BellRing, Clock, Settings2, Trash2, X } from 'lucide-react'
 import { changeNotices, goTo, kindOf, untilMorning, useNotices, type Notice } from '@/data/notices'
-import { desktopNotices, setDesktopNotices } from '@/data/schedules'
+import { setDesktopNotices, useDesktopNotices } from '@/data/schedules'
 import { Button, Glyph, Icon, Menu, RailSide, Tip, type MenuEntry } from '@/ui'
 import { clock, dayOf, moment, shortTime } from '@/ui/format'
 import { List, Row } from '@/ui/list'
@@ -47,7 +47,7 @@ export function Bell({ className = 'dock__item', name }: { className?: string; /
 
 function Shown({ list, seen, newest, quietUntil, onGone }: { list: Notice[]; seen: number; newest: number; quietUntil: number; onGone: () => void }) {
   const problem = useNotices((s) => s.problem)
-  const [outside, setOutside] = useState(desktopNotices)
+  const outside = useDesktopNotices()
   const box = useRef<HTMLDivElement>(null)
   // The row that had the keyboard may be gone: it stays in the list, not at the start of the page.
   useEffect(() => { const el = box.current; if (el && el.ownerDocument.activeElement === el.ownerDocument.body) el.focus() }, [list.length])
@@ -58,7 +58,7 @@ function Shown({ list, seen, newest, quietUntil, onGone }: { list: Notice[]; see
       : { kind: 'more', label: 'Silence', lead: <Icon icon={BellOff} size="sm" />, items: [
         { label: 'For an hour', onSelect: silence(60) }, { label: 'Until the morning', hint: '8:00', onSelect: () => silence(untilMorning())() }, { label: 'For a week', onSelect: silence(7 * 24 * 60) },
       ] },
-    ...(outside === 'on' || outside === 'off' ? [{ label: 'Also while Demido is behind other windows', checked: outside === 'on', stays: true, onSelect: () => void setDesktopNotices(outside === 'off').then(setOutside) }] : []),
+    ...(outside === 'on' || outside === 'off' ? [{ label: 'Also while Demido is behind other windows', checked: outside === 'on', stays: true, onSelect: () => void setDesktopNotices(outside === 'off') }] : []),
     { kind: 'sep' },
     { label: 'Clear the list', lead: <Icon icon={Trash2} size="sm" />, disabled: !list.length, onSelect: () => void changeNotices({ clear: newest }) },
   ]

@@ -29,13 +29,22 @@ const KINDS: Record<string, Kind> = {
 export const kindOf = (n: Notice): Kind => KINDS[n.kind] ?? { glyph: 'task-done', open: 'Open' }
 
 /** Opens the very thing: a window of the desktop, or the one screen of the classic view. Only a place in Demido. */
-export const goTo = (path: string) => { if (path.startsWith('/')) window.location.hash = `#${path}` }
+export function goTo(path: string) {
+  if (!path.startsWith('/')) return
+  // The address is that place already while a picture or the talk lies over it: it is gone to all the same.
+  if (window.location.hash === `#${path}`) window.dispatchEvent(new HashChangeEvent('hashchange'))
+  else window.location.hash = `#${path}`
+}
+
+/** What is only shown is in front (`desktop/views.tsx`), and has no address: that of what is behind it stays. The talk is
+    beside what it is about, not over it. */
+const covered = () => document.querySelector('.win[data-front] .view:not([data-kind="demido"]), [role="dialog"] .view') !== null
 
 /** Whether the person is looking at the place itself: there it is shown already. */
 function looksAt(path: string): boolean {
   if (document.hidden || !document.hasFocus()) return false
   const talk = useTalk.getState()
-  return window.location.hash === `#${path}` || (talk.open && path === `/sessions/${talk.session}`)
+  return (window.location.hash === `#${path}` && !covered()) || (talk.open && path === `/sessions/${talk.session}`)
 }
 
 /** Shows one as it comes: here, and on the computer's desktop while this window is behind others and the person wants it

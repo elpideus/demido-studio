@@ -51,7 +51,7 @@ export function Dock() {
   const launching = useLauncher((s) => s.shown)
   const unread = useNow((s) => s.now?.unread)
   const all = entries()
-  const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
+  const front = [...wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
   // A picture that was put down comes after the app's own windows, so that a press on the app gets to these.
   const mineOf = (e: Entry) => wins.filter((w) => entryOf(w, all)?.key === e.key).sort((a, b) => Number(Boolean(a.view && a.minimized)) - Number(Boolean(b.view && b.minimized)) || b.z - a.z)
   const press = (e: Entry) => {
@@ -89,16 +89,18 @@ export function Dock() {
   const page = Math.min(chosen, pages.length - 1)
   const turn = (by: number) => { const to = Math.min(pages.length - 1, Math.max(0, page + by)); if (to !== page) { setWay(by > 0 ? 'on' : 'back'); setChosen(to) } }
   const pageOf = (key: string | undefined) => pages.findIndex((p) => p.flat().some((e) => e.key === key))
-  // The app that comes to the front is shown, on whichever page it is.
+  // The app that comes to the front is shown, on whichever page it is, and also when the pages are others by the room there is.
   const frontKey = front && entryOf(front, all)?.key
-  useEffect(() => { const to = pageOf(frontKey); if (to >= 0 && to !== page) { setWay(to > page ? 'on' : 'back'); setChosen(to) } }, [frontKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  const wheel = useRef({ sum: 0, at: 0 })
+  useEffect(() => { const to = pageOf(frontKey); if (to >= 0 && to !== page) { setWay(to > page ? 'on' : 'back'); setChosen(to) } }, [frontKey, boxes]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** `at`: when it last turned the page; `last`: when it last moved. A touchpad sends many small steps, a wheel a few large ones. */
+  const wheel = useRef({ sum: 0, at: 0, last: 0 })
   const onWheel = (e: ReactWheelEvent) => {
     // The box to ask in keeps the wheel only while it has lines of its own to scroll.
     const box = (e.target as Element).closest('textarea')
     if (pages.length < 2 || (box && box.scrollHeight > box.clientHeight + 2)) return
     const w = wheel.current, now = performance.now()
-    if (now - w.at > 400) w.sum = 0
+    if (now - w.last > 400) w.sum = 0
+    w.last = now
     w.sum += Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX
     if (Math.abs(w.sum) >= 40 && now - w.at > 160) { turn(w.sum > 0 ? 1 : -1); w.sum = 0; w.at = now }
   }
@@ -244,8 +246,11 @@ function useRoom(nav: React.RefObject<HTMLElement | null>, kind: 'bar' | 'middle
     const box = [...el.querySelectorAll<HTMLElement>('.dock__items')]
     const pager = el.querySelector('.dock__pager') ? PAGER * k : 0
     let boxes: number[]
-    if (kind === 'whole') boxes = [(across ? box[0].offsetWidth : box[0].offsetHeight) + pager]
-    else if (kind === 'middle') boxes = [area.w - (el.offsetWidth - box[0].offsetWidth) + pager]
+    // Exact as well: rounded, what is beside the apps differs by a pixel from page to page, and where that pixel decides
+    // how many fit the dock never came to rest and took the whole window with it.
+    const wide = (e: HTMLElement) => e.getBoundingClientRect().width
+    if (kind === 'whole') boxes = [(across ? wide(box[0]) : box[0].getBoundingClientRect().height) + pager]
+    else if (kind === 'middle') boxes = [area.w - (wide(el) - wide(box[0])) + pager]
     else {
       const s = getComputedStyle(el), gap = parseFloat(s.columnGap) || 0, desk = parseFloat(getComputedStyle(el.parentElement!).columnGap) || 0
       const half = (area.w - 2 * (CORNER * k + desk) - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) - 2 * gap - (el.querySelector<HTMLElement>('.me-askbox')?.offsetWidth ?? 400)) / 2

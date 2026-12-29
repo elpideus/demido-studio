@@ -34,6 +34,8 @@ export function Gallery({ start, all, saves = true }: { start: Seen; all: Seen[]
     tools: <>{all.length > 1 && at >= 0 && <span className="viewpic__n">{at + 1} of {all.length}</span>}{save && <Tip label="Save it on this computer"><a className="d-button d-button--ghost d-button--sm d-button--icon" href={saveAt(now.src)} download aria-label="Save it on this computer"><Icon icon={Download} size="sm" /></a></Tip>}</>,
   })
   useKeysHere(box, true, (e) => {
+    // With Ctrl and Alt they are the desktop's: they put this window somewhere.
+    if (e.ctrlKey || e.metaKey || e.altKey) return
     const to = e.key === 'ArrowLeft' ? before : e.key === 'ArrowRight' ? after : undefined
     // In a video that has the keys, the arrows move through the video.
     if (to && !((e.target as Element | null)?.tagName === 'VIDEO')) { e.preventDefault(); setNow(to) }

@@ -12,7 +12,8 @@ import { HoldContext } from '@/data/holds'
 import { ownWords } from '@/data/own-words'
 import { useLocal } from '@/data/local-models'
 import { holdsUp, phaseSaid } from '@/data/phase'
-import { modelName, useChosenModels, useProviders } from '@/data/providers'
+import { nobodyAnswers } from '@/data/model-choices'
+import { modelName, useProviders } from '@/data/providers'
 import { stopAnswer, useOpenSession, useReal } from '@/data/real-sessions'
 import { useSetting, useSettings } from '@/data/settings'
 import { toast } from '@/data/toasts'
@@ -72,10 +73,9 @@ export function Orb({ size = '2.25rem' }: { size?: string }) {
 
 /** With no model here and none chosen elsewhere there is nobody to answer: said before the person writes, with the way on. */
 export function useNoModel() {
-  const none = useLocal((s) => s.list !== null && s.list.models.length === 0)
-  const read = useProviders((s) => s.providers !== null)
-  const elsewhere = useChosenModels().length > 0
-  return none && read && !elsewhere
+  useLocal((s) => s.list)
+  useProviders((s) => s.providers)
+  return nobodyAnswers()
 }
 export function NoModel() {
   const go = useContext(GoContext)
@@ -139,6 +139,7 @@ export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boole
   const go = useContext(GoContext)
   const inWindow = useContext(HoldContext) !== null
   const closeHere = useCloseHere()
+  const empty = useDeskEmpty()
   const box = useRef<HTMLTextAreaElement>(null)
   // In use: the bar and the panel are always there, and offer what is in front only then.
   const [here, setHere] = useState(false)
@@ -153,12 +154,15 @@ export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boole
     if (!heard.on) heard.toggle()
   }, [voice]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (focus) box.current?.focus() }, [focus])
-  // One line until there are more words, as many as five.
+  // One line until there are more words, as many as five. Measured as high as its words it is not scrolled any more: what
+  // was in sight, the line being typed, is again afterwards.
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
+    const at = el.scrollTop
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, 5 * parseFloat(getComputedStyle(el).lineHeight || '20'))}px`
+    el.scrollTop = at
   }, [text])
   const form = (
     <form className="me-askbox" data-place={place} onSubmit={(e) => { e.preventDefault(); void ask() }}>
@@ -176,12 +180,12 @@ export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boole
       <Tip label="Talk with Demido"><Button variant="ghost" size="sm" iconOnly aria-label="Talk with Demido" onClick={() => go('/voice/talk')}><Icon icon={AudioLines} size="sm" /></Button></Tip>
     </form>
   )
-  if (place === 'home') return form
   return (
-    <div className="me-asking" onFocus={() => setHere(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setHere(false) }}>
+    <div className="me-asking" data-place={place} onFocus={() => setHere(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setHere(false) }}>
       <div className="me-with">
-        <Along quiet={place !== 'dock' && !inUse} onDone={() => box.current?.focus()} />
-        {(place === 'dock' || inUse) && <Who box={box} onOpenChange={setPicking} />}
+        {/* On the home screen, with no window over it, nothing is offered; what was taken before is said there too. */}
+        {(place !== 'home' || empty) && <Along quiet={place === 'home' || (place !== 'dock' && !inUse)} onDone={() => box.current?.focus()} />}
+        {(place === 'dock' || (place !== 'home' && inUse)) && <Who box={box} onOpenChange={setPicking} />}
       </div>
       {form}
     </div>
@@ -314,13 +318,15 @@ export function NowCard({ home }: { home: boolean }) {
 }
 /** What waits for the person, the first few. Two that would read the same say which account each is in, or which app where
     the accounts are called the same. */
-export function Needs({ of, most }: { of: Need[]; most: number }) {
+export function Needs({ of, most, inAll = 0 }: { of: Need[]; most: number; /** How many there are, where the rest is to be told. */ inAll?: number }) {
   const said = (n: Need) => `${n.kind}\n${n.title}\n${n.text}`
-  return of.slice(0, most).map((n) => {
+  const rest = inAll - Math.min(most, of.length)
+  const rows = of.slice(0, most).map((n) => {
     const same = of.filter((x) => said(x) === said(n)), app = SERVICES.find((s) => s.id === n.service)?.name
     const among = same.length < 2 ? null : same.filter((x) => x.account === n.account).length > 1 && app ? app : n.account
     return <NeedRow key={`${n.kind}${n.of}${n.chat ?? ''}`} n={n} among={among} />
   })
+  return <>{rows}{rest > 0 && <p className="me-rest">{rest} more in your chats, your mail and your sessions</p>}</>
 }
 function NeedRow({ n, among }: { n: Need; among?: string | null }) {
   const lead = n.kind === 'mail' ? <Icon icon={Mail} size="sm" /> : n.kind === 'chat' ? <Icon icon={SERVICES.find((s) => s.id === n.service)?.icon ?? MessageCircle} size="sm" /> : <Glyph name="task-needs-input" tone="caution" />
@@ -363,7 +369,7 @@ export function Panel({ home }: { home: boolean }) {
       <header className="me-panel__head" data-small={talking ? '' : undefined}><Orb size={talking ? '2.25rem' : '4.5rem'} /><b>{MOOD[mood]}</b><span className="me-panel__acts"><TalkActs />{!apart && <Tip label="The talk in a window of its own"><Button variant="ghost" size="sm" iconOnly aria-label="The talk in a window of its own" onClick={() => useAsking.setState({ apart: true })}><Icon icon={PictureInPicture2} size="sm" /></Button></Tip>}<Tip label="Hide the panel"><Button variant="ghost" size="sm" iconOnly aria-label="Hide the panel" onClick={() => showPanel(false)}><Icon icon={PanelRightClose} size="sm" /></Button></Tip></span></header>
       <div className="me-panel__body">
         {Boolean(now?.working.length) && <Doing />}
-        {needs.length > 0 && <section><h2 className="desk-label">Needs you<span>{now!.needs_in_all}</span></h2><Needs of={needs} most={talking ? 2 : 6} /></section>}
+        {needs.length > 0 && <section><h2 className="desk-label">Needs you<span>{now!.needs_in_all}</span></h2><Needs of={needs} most={talking ? 2 : 6} inAll={now!.needs_in_all} /></section>}
         {talking && <Talk />}
         <NoModel />
       </div>

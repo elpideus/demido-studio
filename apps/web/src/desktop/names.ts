@@ -91,12 +91,13 @@ export function meant(name: string, taken: ReadonlySet<string> = new Set()): Mea
   const part = words.filter((w) => w !== 'setting')
   const known = useSettings.getState().sections
   const category = part.length ? GROUPS.flatMap((g) => g.categories).find((c) => same(bare(c.id), part) || same(bare(c.title ?? known.find((s) => s.id === c.id)?.title ?? c.id), part)) : undefined
-  if (category && part.length < words.length) return { path: `/settings/${category.id}` }
+  const inIt = (path: string): Meant => { const win = wins.find((w) => !taken.has(w.id) && (w.path === path || w.path.startsWith(`${path}/`))); return win ? { win } : { path } }
+  if (category && part.length < words.length) return inIt(`/settings/${category.id}`)
 
   // What else people call an app: "mail", "chart", "notes".
   const other = all.filter((e) => { const has = new Set([...bare(e.title), ...(ALSO[e.key] ?? '').split(' ').map(one)]); return words.every((w) => has.has(w)) })
   if (other.length) return at(only(other, isOpen))
-  if (category) return { path: `/settings/${category.id}` }
+  if (category) return inIt(`/settings/${category.id}`)
 
   return words.join('').length < 3 ? null : session(sessions.filter((s) => answers(name, s.title)))
 }

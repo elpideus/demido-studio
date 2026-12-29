@@ -109,6 +109,7 @@ const phone = window.matchMedia('(max-width: 40rem)')
 const slim = window.matchMedia('(max-width: 64rem)')
 const useMedia = (m: MediaQueryList) => useSyncExternalStore((f) => { m.addEventListener('change', f); return () => m.removeEventListener('change', f) }, () => m.matches)
 export const useSlim = () => useMedia(slim)
+export const isSlim = () => slim.matches
 export const dockSide = (t: Theme, at: DemidoAt) => (at === 'dock' && !phone.matches ? (t.layout?.dock?.side ?? 'left') : 'bottom')
 export function useLayout(): { at: DemidoAt; side: 'left' | 'right' | 'bottom' | 'top' } {
   const theme = useLook((s) => s.theme)
