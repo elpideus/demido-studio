@@ -4,7 +4,7 @@
    permission level and the folder under the message box; the browser and the folder open beside the
    conversation (panels.tsx), from the header and from the card of each page the model opened. Each message has
    its own actions under it: copy, and for the person's own, edit and send again. */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Prose } from '@/ui/prose'
 import { Tags, ScrollText, AppWindow, FilePen, FolderCog, Image as ImageIcon, ImageOff, KeyRound, Mail, MousePointerClick, NotebookPen, Palette, PanelsTopLeft, Pin, PinOff, ArrowDown, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Pencil, Plus, RotateCcw, ShieldCheck, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon, Sparkles } from 'lucide-react'
 import type { Feature } from '@/app/registry'
@@ -17,7 +17,7 @@ import { changeSession, answerNow, answerPermission, madeBy, undoMade, type Made
 import { Button, Dialog, Glyph, Icon, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin } from '@/ui'
 import { count, plural, shortSize } from '@/ui/format'
 import { Face } from '@/ui/list'
-import { Main, Screen } from '@/ui/screen'
+import { FrameContext, Main, Screen } from '@/ui/screen'
 import { inField, isSend, useKeysHere } from '@/ui/keys'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
 import { onCoreEvent } from '@/data/core'
@@ -737,7 +737,9 @@ function Chat({ id, beside }: { id: string; beside: Beside }) {
     if (away !== left) setAway(left)
   }
   const toLatest = () => { const el = thread.current; if (el) { stuck.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }) } }
-  useEffect(() => { const t = detail?.session.title; if (t) document.title = `${t} · Demido Studio` }, [detail?.session.title])
+  // On the desktop the page is named after the window in front, which may be another one.
+  const inWindow = Boolean(useContext(FrameContext))
+  useEffect(() => { const t = detail?.session.title; if (t && !inWindow) document.title = `${t} · Demido Studio` }, [detail?.session.title, inWindow])
   // A panel leaves the way it came: it stays a moment, sliding out, before the conversation takes its place.
   const [shownPanel, panelLeaving] = useLeaving(panel, 180)
   // Escape closes the panel beside the conversation, when nothing else (a menu, a dialog, a field) wants it.

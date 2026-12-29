@@ -563,6 +563,9 @@ function BridgeWatch() {
 
 /* ───────── the desktop ───────── */
 
+/** The place an address names: nothing for the desktop itself. */
+const asked = () => { const path = window.location.hash.replace(/^#/, ''); return path === '/' ? '' : path }
+
 /** The address shows the window in front, so a reload or a link brings it back; an address typed or followed opens its window. */
 function useAddress() {
   const wins = useDesk((s) => s.wins)
@@ -574,7 +577,8 @@ function useAddress() {
     if (window.location.hash !== want) history.replaceState(null, '', want)
   }, [ready, front?.path, front?.id, front])
   useEffect(() => {
-    const go = () => { const path = window.location.hash.replace(/^#/, ''); if (path && path !== '/') open(path) }
+    // Until the kept windows are read, the desktop itself remembers what is asked for: they would take its place.
+    const go = () => { const path = asked(); if (path && useDesk.getState().ready) open(path) }
     window.addEventListener('hashchange', go)
     return () => window.removeEventListener('hashchange', go)
   }, [])
@@ -676,11 +680,15 @@ export function Desktop() {
   const core = useCore()
   useEffect(() => {
     keepLayout()
+    // Read before the kept windows are: from then on the address is that of the window in front.
+    let path = asked()
+    const other = () => { path = asked() }
+    window.addEventListener('hashchange', other)
     void Promise.all([load(), looked()]).then(() => {
+      window.removeEventListener('hashchange', other)
       // An address followed into Demido opens its window; a desktop with nothing open opens the windows the theme names,
       // or Sessions.
-      const path = window.location.hash.replace(/^#/, '')
-      if (path && path !== '/') open(path)
+      if (path) open(path)
       else if (!useDesk.getState().wins.length) {
         arrange(useLook.getState().theme.layout?.arrangement ?? [])
         if (!useDesk.getState().wins.length) open('/sessions', { maximized: true })
