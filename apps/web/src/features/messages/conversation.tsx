@@ -934,7 +934,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
       ) : <Side icon={svc.icon} title={svc.name} label={`${svc.name} chats`} actions={newMenu || undefined} find={find} foot={foot}>{list}</Side>}
 
       {page ? <Main title={page.title} actions={page.actions}>{page.content}</Main> : !chat ? (
-        <Main flush><div className="wa__none"><Empty icon={MessagesSquare} title="No chat open" text={full ? 'Pick one at the left, or start a new one.' : 'Pick one at the left.'} action={full ? <Button onClick={() => setStarting(true)}><Icon icon={SquarePen} />New chat</Button> : undefined} /></div></Main>
+        <Main flush><div className="scr__none"><Empty icon={MessagesSquare} title="No chat open" text={full ? 'Pick one at the left, or start a new one.' : 'Pick one at the left.'} action={full ? <Button onClick={() => setStarting(true)}><Icon icon={SquarePen} />New chat</Button> : undefined} /></div></Main>
       ) : (
         <Main tall flush title={nameOf(chat).replace(/^#(?=\S)/, '')} menu={chatMenu}
           sub={sub ? <span data-typing={nowTyping ? '' : undefined} data-online={online ? '' : undefined}>{sub}</span> : undefined}

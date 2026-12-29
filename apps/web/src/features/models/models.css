@@ -6,7 +6,6 @@
   .mdl-more { justify-self: start; margin-block-start: var(--d-space-4); }
   .mdl-sort { padding: 0 var(--d-space-4); border: 0; border-radius: var(--d-radius-sm); background: none; color: inherit; font: inherit; cursor: pointer; }
   @media (hover: hover) and (pointer: fine) { .mdl-sort:hover { background: var(--d-color-fill-hover); color: var(--d-color-text-secondary); } }
-  .mdl-blank { display: grid; align-content: center; min-height: 100%; padding: var(--d-space-24); }
 
   /* ───────── a model's page ───────── */
   .mdl-page { max-width: 46rem; }

@@ -85,6 +85,25 @@ it('knows a bright wallpaper from a dark one', () => {
   expect(luminance(0, 255, 0)).toBeGreaterThan(luminance(0, 0, 255))
 })
 
+describe('one window for each app', () => {
+  const paths = () => useDesk.getState().wins.map((w) => w.path)
+  it('also where one screen holds several: each chat service has its own', () => {
+    useDesk.setState({ wins: [] })
+    const whatsapp = open('/messages/whatsapp')
+    const telegram = open('/messages/telegram?account=b&chat=1')
+    expect(telegram).not.toBe(whatsapp)
+    expect([open('/messages/whatsapp?q=herons'), open('/messages/telegram')]).toEqual([whatsapp, telegram])
+    expect(paths()).toEqual(['/messages/whatsapp?q=herons', '/messages/telegram'])
+    // An address that names none of them is of whichever is there.
+    expect([whatsapp, telegram]).toContain(open('/messages'))
+  })
+  it('and asking for another page of it goes there in the same one', () => {
+    useDesk.setState({ wins: [] })
+    expect(open('/settings/updates')).toBe(open('/settings'))
+    expect(paths()).toEqual(['/settings'])
+  })
+})
+
 describe('a desktop that gets another size', () => {
   const at = (id: string) => { const w = useDesk.getState().wins.find((x) => x.id === id)!; return [w.x, w.y, w.w, w.h] }
   const start = (r: { x: number; y: number; w: number; h: number }) => {

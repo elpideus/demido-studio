@@ -101,12 +101,12 @@ export function Reading({ box, answers }: { box: Mailbox; answers: Answers }) {
   if (!box.openId) {
     return (
       <Main>
-        <div className="mail__none">{box.drafts ? <Empty icon={PenLine} title="Drafts" text="Press one in the list to go on writing it." /> : <Empty icon={MailOpen} title="No message open" text="Press one in the list to read it. Hold Ctrl or Shift as you press to choose several." />}</div>
+        <div className="scr__none">{box.drafts ? <Empty icon={PenLine} title="Drafts" text="Press one in the list to go on writing it." /> : <Empty icon={MailOpen} title="No message open" text="Press one in the list to read it. Hold Ctrl or Shift as you press to choose several." />}</div>
       </Main>
     )
   }
   if (box.openError && !opened) {
-    return <Main title={m?.subject || 'Message'}><div className="mail__none"><Signal level="caution" actions={<><Button size="sm" onClick={() => void box.openAgain()}>Try again</Button><Button size="sm" variant="ghost" onClick={box.close}>Close it</Button></>}>This message could not be opened. {box.openError}</Signal></div></Main>
+    return <Main title={m?.subject || 'Message'}><div className="scr__none"><Signal level="caution" actions={<><Button size="sm" onClick={() => void box.openAgain()}>Try again</Button><Button size="sm" variant="ghost" onClick={box.close}>Close it</Button></>}>This message could not be opened. {box.openError}</Signal></div></Main>
   }
   if (!m) return <Main title="Message"><div className="mail__open"><Skeleton rows={6} /></div></Main>
 

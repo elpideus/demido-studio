@@ -1,6 +1,5 @@
 /* Providers (index.tsx): accounts, the models chosen, what each cost, and the keys. */
 @layer demido.app {
-  .prov-blank { padding: var(--d-space-24); }
   .app-cols .app-section__head { min-height: 1.5rem; }
   /* As tall as the answer will be: two lines of words, or the figures of one that gives them. */
   .prov-note--asked { min-height: 2lh; }

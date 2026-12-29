@@ -21,7 +21,7 @@ import { Button, ContextMenu, FrontContext, Glyph, Icon, LayerContext, Tip, Tool
 import { FrameContext, type Frame } from '@/ui/screen'
 import { usedNow } from '@/ui/clipboard'
 import { pageOpened } from '@/ui/pages'
-import { appOf, arrange, close, focus, fresh, keepLayout, load, MANY, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, useTold, type Rect, type Snap, type Win } from './store'
+import { appOf, sameApp, arrange, close, focus, fresh, keepLayout, load, MANY, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, useTold, type Rect, type Snap, type Win } from './store'
 import { looked, themeInto, useLayout, useLook } from './themes'
 import { entries, entryOf, featureOf, titleOf } from './entries'
 import { Dock, TopBar, WIDE } from './Dock'
@@ -341,7 +341,7 @@ function InWindow({ win, feature }: { win: Win; feature: Feature }) {
     const path = `${loc.pathname}${loc.search}`
     if (path === own.current) return
     const app = appOf(path)
-    if (app?.id === feature.id) {
+    if (sameApp(path, own.current)) {
       own.current = path
       setPath(win.id, path)
       return

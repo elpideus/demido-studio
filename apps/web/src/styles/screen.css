@@ -103,6 +103,8 @@
   .scr__list { padding: 0 0 var(--d-space-8) var(--d-space-8); }
   .scr__foot { display: grid; flex: none; gap: 1px; padding: var(--d-space-6) var(--d-space-8) var(--d-space-8); }
   .scr__flush { position: relative; display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; }
+  /* A main part with nothing in it: what to do now, at the same height in every app. */
+  .scr__none { padding: var(--d-space-48) var(--d-space-24) var(--d-space-24); }
   .scr__details-in { padding: 0 0 var(--d-space-16) var(--d-space-8); }
 
   /* What fills them and scrolls by itself: a conversation, with its box under it. */

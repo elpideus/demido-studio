@@ -75,7 +75,7 @@ function Providers() {
         : s && vault ? <SearchMain key={s.id} s={s} where={vault.where_words} />
           : at === 'spending' && spending ? <SpendingMain s={spending} />
             : at === 'keys' && vault ? <KeysMain vault={vault} />
-              : <Main title={asked && providers ? asked : undefined}><div className="prov-blank">
+              : <Main title={asked && providers ? asked : undefined}><div className="scr__none">
                 {error ? <Signal level="caution" actions={<Button size="sm" onClick={() => void readProviders()}>Try again</Button>}>The providers could not be read. {error}</Signal>
                   : !providers || !vault ? <Skeleton rows={5} />
                     : <Signal level="note" actions={<Button size="sm" onClick={() => open(firstPlace(providers, locked))}>See what there is</Button>}>There is no provider by that name.</Signal>}

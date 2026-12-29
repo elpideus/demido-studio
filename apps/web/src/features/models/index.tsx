@@ -165,9 +165,9 @@ function ModelsScreen() {
       </Side>
       {view === 'downloads' ? <DownloadsMain onOpen={(m) => open('here', m)} onHub={(r) => open('all', r)} onFind={() => open('fits')} />
         : view === 'runtime' ? <RuntimeMain onFolders={() => setFolders(true)} />
-          : elsewhere ? (repo ? <HubMain key={repo} repo={repo} hub={hub} onOpen={(m) => open('here', m)} /> : <Main><div className="mdl-blank">{found.models && !found.models.length && <Empty icon={Search} title="Nothing found" text={caps.length || q ? 'Other words, or fewer filters, may find it.' : undefined} action={caps.length ? <Button onClick={() => setCaps([])}>Take the filters away</Button> : undefined} />}</div></Main>)
+          : elsewhere ? (repo ? <HubMain key={repo} repo={repo} hub={hub} onOpen={(m) => open('here', m)} /> : <Main><div className="scr__none">{found.models && !found.models.length && <Empty icon={Search} title="Nothing found" text={caps.length || q ? 'Other words, or fewer filters, may find it.' : undefined} action={caps.length ? <Button onClick={() => setCaps([])}>Take the filters away</Button> : undefined} />}</div></Main>)
             : chosen && list ? <LocalMain key={chosen.id} m={chosen} list={list} sight={sight} menu={menuOf(chosen)} asked={ask} ask={setAsk} onRuntime={() => open('runtime')} />
-              : <Main title={id ?? undefined}><div className="mdl-blank">
+              : <Main title={id ?? undefined}><div className="scr__none">
                 {error && !list ? <Signal level="caution" actions={<Button size="sm" onClick={() => void readLocal()}>Try again</Button>}>The models on this computer could not be read. {error}</Signal>
                   : !list ? <Skeleton rows={5} />
                     : id ? <Empty icon={Box} title="It is not here now" text="It was deleted, renamed, or its folder is not there." action={<Button onClick={() => open('here')}>See what is here</Button>} />

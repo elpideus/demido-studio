@@ -60,6 +60,14 @@ export function appOf(path: string): Feature | undefined {
   const first = path.replace(/^\/+/, '').split(/[/?]/)[0]
   return allFeatures().find((f) => f.path === first)
 }
+/** Which app of a feature a route is in, where one has several (WhatsApp, Telegram and Discord are each an app of Messages):
+    each has a window of its own. */
+const partOf = (path: string) => appOf(path)?.nav?.find((n) => path === `/${n.path}` || path.startsWith(`/${n.path}/`) || path.startsWith(`/${n.path}?`))?.path
+/** Whether two routes are of the same app: one that names none of a feature's apps is of any. */
+export function sameApp(a: string, b: string): boolean {
+  const one = partOf(a), other = partOf(b)
+  return appOf(a)?.id === appOf(b)?.id && (!one || !other || one === other)
+}
 /** Apps that open in one window only; asking for one again brings that window to the front. Sessions may have many. */
 export const MANY = new Set(['sessions', 'apps'])
 
@@ -108,7 +116,7 @@ function opened(path: string, opts: { fresh?: boolean; maximized?: boolean }): s
   const app = appOf(path)
   if (!app) return null
   const wins = get().wins
-  const same = wins.filter((w) => w.app === app.id)
+  const same = wins.filter((w) => sameApp(w.path, path))
   // What an address asks for once is gone from it by now (`ui/searched.ts`): the window that was asked is at the plain one.
   const there = same.find((w) => w.path === path) ?? same.find((w) => w.path === path.split('?')[0])
   const reuse = !opts.fresh && (!MANY.has(app.id) || there) ? (there ?? same.sort((a, b) => b.z - a.z)[0]) : undefined
@@ -205,7 +213,7 @@ export function arrange(list: { path: string; snap?: Snap | null; share?: { x: n
   for (const a of list) {
     const app = appOf(a.path)
     if (!app) continue
-    const same = get().wins.filter((w) => w.app === app.id)
+    const same = get().wins.filter((w) => sameApp(w.path, a.path))
     const have = same.filter((w) => !w.out && !w.pinned && !used.has(w.id)).sort((x, y) => y.z - x.z)[0]
     if (!have && same.length && !MANY.has(app.id)) continue
     const winId = have?.id ?? open(a.path, { fresh: true })

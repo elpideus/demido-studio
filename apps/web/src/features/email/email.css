@@ -61,7 +61,6 @@
   @keyframes mail-turn { to { rotate: 360deg; } }
 
   /* ───────── a message ───────── */
-  .mail__none { padding: var(--d-space-48) var(--d-space-24) var(--d-space-24); }
   .mail__open { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-24); padding: var(--d-space-8) var(--d-space-20) var(--d-space-48); outline: 0; }
   .mail__main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--d-space-4); max-width: 54rem; }
   .mail__beside { display: none; }

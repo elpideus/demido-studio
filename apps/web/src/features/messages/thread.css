@@ -21,7 +21,6 @@
   .wa__view { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; }
   .wa__thread { contain: strict; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; overflow-anchor: none; }
   .wa__col { display: grid; grid-template-columns: minmax(0, 1fr); align-content: end; gap: var(--d-space-2); width: 100%; max-width: var(--chat-wide); min-height: 100%; margin-inline: auto; padding: var(--d-space-12) var(--chat-gut) var(--d-space-8); }
-  .wa__none { padding-block-start: 12vh; }
   .wa__lead { display: grid; flex: none; padding: 0; border: 0; border-radius: var(--d-radius-full); background: none; color: inherit; cursor: pointer; transition: opacity var(--d-duration-fast) var(--d-ease-standard); }
   .wa__lead .chats__hash { width: 2rem; height: 2rem; }
   .msg .scr__sub [data-typing] { color: var(--chat-tone); }

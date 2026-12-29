@@ -319,9 +319,9 @@ export function Files() {
   useKeysHere(root, true, (e) => {
     const mod = e.ctrlKey || e.metaKey
     if (inField(e) || (e.target as Element | null)?.closest?.('.cm-editor, [role="menu"], [role="dialog"]')) return
-    if (e.altKey && e.key === 'ArrowLeft') back()
-    else if (e.altKey && e.key === 'ArrowRight') forward()
-    else if (page === 'place' && ((e.altKey && e.key === 'ArrowUp') || (e.key === 'Backspace' && !mod))) { if (open) close(); else if (path) goIn(parentOf(path)); else return }
+    if (e.altKey && !mod && e.key === 'ArrowLeft') back()
+    else if (e.altKey && !mod && e.key === 'ArrowRight') forward()
+    else if (page === 'place' && ((e.altKey && !mod && e.key === 'ArrowUp') || (e.key === 'Backspace' && !mod))) { if (open) close(); else if (path) goIn(parentOf(path)); else return }
     else if (e.key === 'Escape' && open) close()
     else if (e.key === 'Escape' && page === 'place' && picked.length) chosen.only(null)
     else if (page === 'place' && place && mod && e.shiftKey && e.key.toLowerCase() === 'n') setMaking('folder')
