@@ -102,7 +102,7 @@ export function KeysMain({ vault }: { vault: VaultView }) {
         <Dialog open onOpenChange={(o) => !o && done()} title={doing === 'set' ? 'Lock the keys with a passphrase' : doing === 'change' ? 'Change the passphrase' : 'Take the lock away?'}
           text={doing === 'remove' ? 'The keys go back to the plain file only your user can read.' : 'Keep it somewhere safe: Demido cannot tell it to you, and without it the keys are lost.'}
           actions={<><Button onClick={done}>Cancel</Button><Button variant={doing === 'remove' ? 'danger' : 'primary'} disabled={busy || !ready} onClick={() => void run[doing]()}>{busy ? 'A moment…' : doing === 'set' ? 'Lock the keys' : doing === 'change' ? 'Change it' : 'Take the lock away'}</Button></>}>
-          <form className="prov-form" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void run[doing]() }}>
+          <form onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void run[doing]() }}>
             {doing === 'change' && <Field label="The passphrase now" value={now} set={setNow} />}
             <Field label={doing === 'change' ? 'The new passphrase' : 'The passphrase'} value={passphrase} set={setPassphrase} fresh={doing !== 'remove'} help={doing === 'remove' ? undefined : `${least} characters or more; a few words are easiest.`} />
             {doing !== 'remove' && <Field label="Once more" value={again} set={setAgain} fresh help={unlike} />}

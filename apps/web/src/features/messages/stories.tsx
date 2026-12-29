@@ -10,6 +10,7 @@ import { coreGet, coreSend } from '@/data/core'
 import { draftOf, dropDraft, useDraft } from '@/data/drafts'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon, Segmented, Select } from '@/ui'
+import { ago } from '@/ui/format'
 import { inField, useKeysHere } from '@/ui/keys'
 import { Group, Row } from '@/ui/list'
 import { facts, keyFor, keyUsed } from './box'
@@ -41,10 +42,6 @@ const AUDIENCES: Record<string, string> = { everyone: 'Everyone', contacts: 'My 
 const audienceSaid = (a?: { kind: string; people: number }) =>
   !a ? null : a.kind === 'only' ? `Only ${a.people} ${a.people === 1 ? 'person' : 'people'}` : a.kind === 'except' ? `My contacts except ${a.people}` : AUDIENCES[a.kind]
 interface View { who: string; name?: string | null; at: number; reaction?: string | null }
-const ago = (ms: number) => {
-  const m = Math.max(1, Math.round((Date.now() - ms) / 60_000))
-  return m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`
-}
 
 /** Stories grouped by who posted them: the person's own first, then those not yet seen, the newest first. */
 export function posters(stories: Story[]): Poster[] {
@@ -271,11 +268,9 @@ export function StoryComposer({ account, service, again, onClose }: { account: s
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={whatsapp ? 'New status' : 'New story'} text={forWhom}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready} onClick={post}>Post</Button></>}>
-      <div className="pk">
       <div className="sty__compose-who">
         {whatsapp && <Segmented small value={kind} onChange={setKind} label="What it is" options={[{ value: 'text', label: 'Words' }, { value: 'media', label: 'Photo or video' }]} />}
         <Select value={audience} onChange={(a) => { setAudience(a); setPeople([]) }} label="Who sees it" options={choices.map((c) => ({ value: c, label: AUDIENCES[c] }))} />
-      </div>
       {some && (
         <div className="sty__people">
           <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" type="search" placeholder={audience === 'only' ? 'Find who sees it' : 'Find who does not'} aria-label="Find people" value={q} onChange={(e) => setQ(e.target.value)} /></label>

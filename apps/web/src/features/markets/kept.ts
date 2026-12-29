@@ -1,5 +1,6 @@
 /* What Markets reads from the core and keeps in this browser, and how it is written in few letters. */
 import { coreGet } from '@/data/core'
+import { count, fullDay } from '@/ui/format'
 import type { Drawn } from './drawings'
 
 /* ───────── what the core gives ───────── */
@@ -60,16 +61,14 @@ export const DAY = 86_400_000
 export const fmt = (v: number) => {
   const a = Math.abs(v)
   if (a > 0 && a < 0.01) return v.toFixed(Math.min(12, 3 - Math.floor(Math.log10(a))))
-  return a < 10 ? v.toFixed(4) : a < 1000 ? v.toFixed(2) : v.toLocaleString(undefined, { maximumFractionDigits: 0 })
+  return a < 10 ? v.toFixed(4) : a < 1000 ? v.toFixed(2) : count(v, 0, 0)
 }
 /** How far something moved: "+1.20%". The sign says it, not the colour alone. */
-export const percent = (v: number | null | undefined, digits = 2) => (v == null || !Number.isFinite(v) ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`)
+export const percent = (v: number | null | undefined, digits = 2) => (v == null || !Number.isFinite(v) ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${count(Math.abs(v), digits, digits)}%`)
 /** How much was traded: "1.2M". */
 export const volume = (v: number) => { const a = Math.abs(v); return a >= 1e9 ? `${(v / 1e9).toFixed(2)}B` : a >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : a >= 1e4 ? `${(v / 1e3).toFixed(1)}K` : fmt(v) }
 export const change = (c: { c: number }[]) => (c.length > 1 ? ((c[c.length - 1]!.c - c[c.length - 2]!.c) / c[c.length - 2]!.c) * 100 : 0)
-export const day = (t: number | null) => (t == null ? '–' : new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }))
-/** When a candle began, for a table: its time of day only where candles are shorter than a day. */
-export const moment = (t: number, minutes: number) => (minutes >= 1440 ? day(t) : `${day(t)}, ${new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`)
+export const day = (t: number | null) => (t == null ? '–' : fullDay(t))
 /** The currency a symbol's prices are in: what follows the slash, and dollars for a stock. */
 export const currencyOf = (symbol: string) => (symbol.includes('/') ? symbol.split('/')[1]! : 'USD')
 

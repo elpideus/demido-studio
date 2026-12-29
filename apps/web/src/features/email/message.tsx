@@ -5,7 +5,7 @@ import { Archive, ChevronDown, ChevronRight, ChevronUp, Copy, Download, Forward,
 import { useRead } from '@/data/read'
 import { About, Button, Empty, Icon, Signal, Skeleton, Tip, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { daysAgo, longTime, plural, shortSize, shortTime } from '@/ui/format'
+import { longTime, plural, shortSize, shortTime, stamp } from '@/ui/format'
 import { Face, Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Main, useScreen } from '@/ui/screen'
 import type { Answers } from './answer'
@@ -83,7 +83,7 @@ export function Reading({ box, answers }: { box: Mailbox; answers: Answers }) {
   useEffect(() => setWhole(false), [box.openId])
   useEffect(() => {
     const at = page.current?.ownerDocument.activeElement
-    if (box.openId && (!at || at === at.ownerDocument.body || at.closest('.mail__row'))) page.current?.focus({ preventScroll: true })
+    if (box.openId && (!at || at === at.ownerDocument.body || at.closest('.d-item[data-id]'))) page.current?.focus({ preventScroll: true })
   }, [box.openId, list])
   const mine = useMemo(() => new Set(box.accounts.map((a) => a.address.toLowerCase())), [box.accounts])
   // Its conversation may be in what was sent and what was put away, too.
@@ -163,7 +163,7 @@ export function Reading({ box, answers }: { box: Mailbox; answers: Answers }) {
                 <p><b dir="auto">{nameOf(m.from) || '(no sender)'}</b>{nameOf(m.from) !== addressOf(m.from) && <span className="mail__address">{addressOf(m.from)}</span>}</p>
                 <button type="button" className="mail__to" aria-expanded={whole} onClick={() => setWhole(!whole)}><span dir="auto">to {said(m.to, mine)}{m.cc.trim() && `, cc ${said(m.cc, mine, 1)}`}</span><Icon icon={ChevronDown} size="sm" /></button>
               </div>
-              {m.date && <time title={longTime(m.date)}>{daysAgo(m.date) === 0 ? shortTime(m.date) : `${shortTime(m.date)}, ${longTime(m.date).split(' at ')[1]}`}</time>}
+              {m.date && <time title={longTime(m.date)}>{stamp(m.date)}</time>}
               <Tip label={m.flagged ? 'Remove the star' : 'Star'} side="bottom"><Button variant="ghost" size="sm" iconOnly pressed={m.flagged} className="mail__star" aria-label={m.flagged ? 'Remove the star' : 'Star'} onClick={() => void box.mark([m], { flagged: !m.flagged })}><Icon icon={Star} size="sm" /></Button></Tip>
             </header>
             <div className="mail__body">

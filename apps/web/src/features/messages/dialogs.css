@@ -16,7 +16,6 @@
   .acc__privacy .d-list__label { padding-inline: 0; }
   .acc__row .d-select { width: 11rem; }
 
-  .pk { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
   .pk__who { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--d-space-8); }
   .pk__soon { display: flex; flex-wrap: wrap; gap: var(--d-space-6); }
   .pk__note { margin: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }

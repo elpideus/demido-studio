@@ -103,7 +103,6 @@
   .mdl-into { display: flex; align-items: center; justify-content: space-between; gap: var(--d-space-16); }
   .mdl-into > .d-select { min-width: 0; max-width: 60%; }
   .mdl-knobs { display: grid; grid-template-columns: minmax(0, 1fr) 6.5rem 6.5rem; align-items: center; gap: var(--d-space-8) var(--d-space-12); }
-  .mdl-knobs + .d-signal { margin-block-start: var(--d-space-12); }
   .mdl-knobs > div { display: contents; }
   .mdl-knobs > div > span { display: grid; min-width: 0; }
   .mdl-knobs b { font-weight: var(--d-font-weight-medium); }

@@ -12,7 +12,7 @@ import { toast } from '@/data/toasts'
 import { open as openWindow } from '@/desktop/store'
 import { Button, Icon, Signal, Skeleton, Tip, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { plural, shortSize } from '@/ui/format'
+import { count, plural, shortSize } from '@/ui/format'
 import { isSend, useKeysHere } from '@/ui/keys'
 import { Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Main } from '@/ui/screen'
@@ -362,8 +362,8 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
         </Fold>
         <Fold id="vault.about" title="About it">
           <FactList>
-            <Fact name="Words">{words.toLocaleString('en-GB')}</Fact>
-            <Fact name="Letters">{[...body].length.toLocaleString('en-GB')}</Fact>
+            <Fact name="Words">{count(words)}</Fact>
+            <Fact name="Letters">{count([...body].length)}</Fact>
             <Fact name="Size">{shortSize(new TextEncoder().encode(text).length)}</Fact>
             <When name="Changed" at={summary?.modified} />
             <Fact name="In" title={path}>{folder.split('/').at(-1) || place.name}</Fact>

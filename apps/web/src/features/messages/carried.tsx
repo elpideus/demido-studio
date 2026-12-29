@@ -7,6 +7,7 @@ import { Check, ChevronLeft, ChevronRight, Copy, Download, FileText, ImageIcon, 
 import { toast } from '@/data/toasts'
 import { Button, Icon } from '@/ui'
 import { copyText } from '@/ui/clipboard'
+import { length, shortSize } from '@/ui/format'
 import { useKeysHere } from '@/ui/keys'
 import './carried.css'
 
@@ -31,8 +32,6 @@ export const thumbUrl = (account: string, chat: string, msg: string) => {
 }
 export const stickerUrl = (account: string, doc: string) => api(`${base(account)}/stickers/${enc(doc)}/file`)
 export const tinyUrl = (b64?: string | null) => (b64 ? `data:image/jpeg;base64,${b64}` : undefined)
-export const size = (n?: number | null) => (!n ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`)
-export const length = (s?: number | null) => (s == null ? '' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`)
 const bytesOf = (b64?: string | null) => (b64 ? Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)) : null)
 
 /** Whether an element is on screen, or near it. */
@@ -342,7 +341,7 @@ export function Carried({ line, account, service, local, onOpen, onVote }: { lin
       return (
         <a className="wa__doc" href={local === undefined ? fileUrl(account, line.chat, line.id, true) : local || undefined} download={m.name ?? undefined}>
           {shown || tiny ? <img className="wa__doc-thumb" src={shown ?? tiny} alt="" /> : <span className="wa__doc-icon"><Icon icon={FileText} /></span>}
-          <span className="wa__doc-text"><strong>{m.name ?? 'Document'}</strong><span className="d-type-caption d-text-tertiary">{[m.pages ? `${m.pages} pages` : '', size(m.size), (m.mime ?? '').split('/').pop()?.toUpperCase()].filter(Boolean).join(' · ')}</span></span>
+          <span className="wa__doc-text"><strong>{m.name ?? 'Document'}</strong><span className="d-type-caption d-text-tertiary">{[m.pages ? `${m.pages} pages` : '', m.size ? shortSize(m.size) : '', (m.mime ?? '').split('/').pop()?.toUpperCase()].filter(Boolean).join(' · ')}</span></span>
           <Icon icon={Download} size="sm" />
         </a>
       )

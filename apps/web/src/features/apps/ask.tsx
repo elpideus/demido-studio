@@ -31,14 +31,12 @@ export function Asking({ app, onClose }: { app?: AppSummary; onClose: () => void
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={app ? `What should be different in ${app.name}?` : 'What should the app do?'}
       text={app ? 'A model changes it in a session of its own, where you can go on talking about it. The version before is kept.' : 'A model makes it in a session of its own, where you can go on talking about it. You are asked before it may use anything of yours.'}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !words.trim() || !choices.length} onClick={() => void send()}>{busy ? 'Asking…' : 'Ask a model'}</Button></>}>
-      <div className="apps__adding">
-        <textarea className="d-input" rows={4} dir="auto" aria-label={app ? 'What should be different' : 'What it should do'} value={words} onChange={(e) => setWords(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void send() } }}
-          placeholder={app ? 'Bigger buttons, and a way to start over' : 'Keeps a list of plants and says which to water today'} />
-        {choices.length
-          ? <label className="d-field"><span className="d-field__label">The model</span><Select label="The model" value={model} onChange={setModel} options={[{ value: '', label: 'The one new sessions start with' }, ...choices.map((c) => ({ value: c.id, label: c.label }))]} /></label>
-          : <Signal level="note" actions={<Button size="sm" onClick={() => { onClose(); navigate('/models') }}>Models</Button>}>There is no model to ask yet. Get one in Models, or choose one at a provider.</Signal>}
-      </div>
+      <textarea className="d-input" rows={4} dir="auto" aria-label={app ? 'What should be different' : 'What it should do'} value={words} onChange={(e) => setWords(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void send() } }}
+        placeholder={app ? 'Bigger buttons, and a way to start over' : 'Keeps a list of plants and says which to water today'} />
+      {choices.length
+        ? <label className="d-field"><span className="d-field__label">The model</span><Select label="The model" value={model} onChange={setModel} options={[{ value: '', label: 'The one new sessions start with' }, ...choices.map((c) => ({ value: c.id, label: c.label }))]} /></label>
+        : <Signal level="note" actions={<Button size="sm" onClick={() => { onClose(); navigate('/models') }}>Models</Button>}>No model to ask: get one in Models, or in Providers choose one or add a server of your own.</Signal>}
     </Dialog>
   )
 }

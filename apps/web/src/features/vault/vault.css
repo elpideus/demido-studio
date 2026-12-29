@@ -119,7 +119,7 @@
   .vault__canvas .float-tooltip-kap { padding: var(--d-space-4) var(--d-space-8); border-radius: var(--d-radius-md); background: var(--d-color-bg-overlay); box-shadow: var(--d-shadow-2); color: var(--d-color-text-primary); font-family: var(--d-font-family-sans); font-size: var(--d-type-caption-size); }
 
   /* ───────── going to a note ───────── */
-  .vault__go { display: grid; gap: var(--d-space-8); margin-block-start: var(--d-space-12); }
+  .vault__go { display: grid; gap: var(--d-space-8); }
   .vault__go > p { margin: 0; }
   .vault__go-list { height: 20rem; max-height: 50vh; overflow-y: auto; }
   .vault__go-row { display: flex; align-items: center; gap: var(--d-space-8); height: 2rem; padding-inline: var(--d-space-8); border-radius: var(--d-radius-md); cursor: pointer; }

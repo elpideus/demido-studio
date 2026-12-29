@@ -6,13 +6,12 @@ import { coreGet } from '@/data/core'
 import { useRead } from '@/data/read'
 import { Button, Icon, Tip } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { plural, shortTime } from '@/ui/format'
+import { longTime, plural, shortTime } from '@/ui/format'
 import { Fact, FactList, Find, Fold, List, Row, Some } from '@/ui/list'
 import { Carried, fileUrl, thumbUrl, tinyUrl } from './carried'
 import { base, isFollowed, isOwn, memberName, nameOf, type Chat, type Info, type Line, type Show } from './chat'
 import { GroupManage, memberMenu } from './groups'
 import { ChatFace, Picture } from './picture'
-import { whole } from './when'
 import { Words } from './words'
 import './about.css'
 
@@ -82,7 +81,7 @@ export function AboutChat({ account, service, serviceName, chat, lines, version,
         {media.length ? <div className="about__grid"><Some of={media} first={30}>{(l) => {
           const m = l.media!
           const pic = (service === 'telegram' || service === 'discord') && m.preview ? thumbUrl(account, l.chat, l.id) : m.kind === 'image' ? fileUrl(account, l.chat, l.id) : tinyUrl(m.thumb)
-          return <button key={l.id} type="button" title={whole(l.at)} aria-label={`${m.kind === 'image' ? 'Photo' : 'Video'}, ${whole(l.at)}`} onClick={() => onShow(fileUrl(account, l.chat, l.id), m.kind === 'image' ? 'image' : 'video')}><Tile src={pic} />{m.kind !== 'image' && <span className="about__plays"><Icon icon={Play} size="sm" /></span>}</button>
+          return <button key={l.id} type="button" title={longTime(l.at)} aria-label={`${m.kind === 'image' ? 'Photo' : 'Video'}, ${longTime(l.at)}`} onClick={() => onShow(fileUrl(account, l.chat, l.id), m.kind === 'image' ? 'image' : 'video')}><Tile src={pic} />{m.kind !== 'image' && <span className="about__plays"><Icon icon={Play} size="sm" /></span>}</button>
         }}</Some></div> : <p className="about__none">None among the messages shown here.</p>}
       </Fold>
       <Fold id="chat.docs" title="Documents" icon={FileText} end={docs.length || undefined} shut>

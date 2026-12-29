@@ -4,6 +4,7 @@ import type { LucideIcon } from 'lucide-react'
 import { useCard } from '@/data/card'
 import { useLocal, type LocalModel } from '@/data/local-models'
 import { Icon } from '@/ui'
+import { memory } from '@/ui/format'
 import { Fact, FactList, Fold } from '@/ui/list'
 import { gb, notWhole } from './words'
 
@@ -42,8 +43,8 @@ export function CardMemory({ m }: { m: LocalModel }) {
   const rest = Math.max(0, card.used - mine - others)
   const part = (n: number) => ({ '--d-part': `${Math.min(100, (n / card.total) * 100)}%` }) as React.CSSProperties
   return (
-    <Fold id="models.memory" title="Graphics card" end={`${card.used.toFixed(1)} of ${card.total.toFixed(1)} GB`}>
-      <div className="d-budget"><div className="d-budget__bar" role="img" aria-label={`Graphics memory: ${card.used.toFixed(1)} of ${card.total.toFixed(1)} GB in use`}>
+    <Fold id="models.memory" title="Graphics card" end={`${card.used.toFixed(1)} of ${memory(card.total)}`}>
+      <div className="d-budget"><div className="d-budget__bar" role="img" aria-label={`Graphics memory: ${card.used.toFixed(1)} of ${memory(card.total)} in use`}>
         {mine > 0 && <span data-part="model" style={part(mine)} />}
         {others > 0 && <span data-part="agent" style={part(others)} />}
         {rest > 0 && <span data-part="aux" style={part(rest)} />}
@@ -51,8 +52,8 @@ export function CardMemory({ m }: { m: LocalModel }) {
       <FactList>
         <Fact name="Fits">{fitsHere(m, card.total, margin).words}</Fact>
         <Fact name={mine > 0 ? 'This model' : 'It needs'}>{m.needs_mb !== null ? gb(m.needs_mb) : 'not measured yet'}</Fact>
-        {others > 0 && <Fact name="Other models">{`${others.toFixed(1)} GB`}</Fact>}
-        {rest >= 0.05 && <Fact name="Everything else">{`${rest.toFixed(1)} GB`}</Fact>}
+        {others > 0 && <Fact name="Other models">{memory(others)}</Fact>}
+        {rest >= 0.05 && <Fact name="Everything else">{memory(rest)}</Fact>}
         <Fact name="Kept free">{gb(margin)}</Fact>
       </FactList>
     </Fold>

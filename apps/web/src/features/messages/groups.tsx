@@ -49,10 +49,8 @@ export function NewGroupDialog({ account, onMade, onClose }: { account: string; 
   }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="New group" actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !name.trim() || !members.length} onClick={() => void make()}>{busy ? 'Making it…' : members.length ? `Make it with ${members.length}` : 'Make it'}</Button></>}>
-      <div className="pk">
-        <label className="d-field"><span className="d-field__label">Its name</span><input className="d-input" autoFocus value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="Weekend walks" /></label>
-        <People account={account} picked={members} onPick={setMembers} />
-      </div>
+      <label className="d-field"><span className="d-field__label">Its name</span><input className="d-input" autoFocus value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="Weekend walks" /></label>
+      <People account={account} picked={members} onPick={setMembers} />
     </Dialog>
   )
 }
@@ -105,7 +103,7 @@ export function GroupManage({ account, chat, name, about, members, onChanged, on
       <div><Button size="sm" variant="ghost" className="grp__leave" onClick={() => setLeaving(true)}><Icon icon={LogOut} size="sm" />Leave the group</Button></div>
       {adding && (
         <Dialog open onOpenChange={(o) => !o && setAdding(false)} title={`Add to ${name}`} actions={<><Button onClick={() => setAdding(false)}>Cancel</Button><Button variant="primary" disabled={busy || !added.length} onClick={() => void change({ add: added }, added.length === 1 ? 'Added.' : `${added.length} added.`).then((ok) => ok && setAdding(false))}>Add</Button></>}>
-          <div className="pk"><People first account={account} picked={added} onPick={setAdded} except={members.map((m) => m.id)} /></div>
+          <People first account={account} picked={added} onPick={setAdded} except={members.map((m) => m.id)} />
         </Dialog>
       )}
       {leaving && <Dialog open onOpenChange={(o) => !o && setLeaving(false)} title={`Leave ${name}?`} text="You no longer get its messages; the others are told you left."

@@ -70,7 +70,7 @@ export function AppFrame({ app }: { app: AppSummary }) {
           case 'models.ask': {
             need('models')
             const model = modelForApps()
-            if (!model) throw new Error('There is no model to ask: load one on the Models screen, or choose one at a provider.')
+            if (!model) throw new Error('There is no model to ask: get one in Models, or in Providers choose one or add a server of your own.')
             return reply(await coreSend('POST', `/apps/${enc(a.id)}/ask`, { prompt: String(p.prompt ?? ''), system: typeof p.system === 'string' ? p.system : undefined, model }))
           }
           case 'sessions.list':

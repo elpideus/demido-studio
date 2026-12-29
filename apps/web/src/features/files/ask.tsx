@@ -26,7 +26,7 @@ export function NameIt({ title, text, initial, action, done, onClose, label = 'W
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={title} text={text}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!name.trim() || busy} onClick={() => void go()}>{action}</Button></>}>
-      <form className="app-stack files__ask" onSubmit={(e) => { e.preventDefault(); void go() }}>
+      <form onSubmit={(e) => { e.preventDefault(); void go() }}>
         <label className="d-field"><span className="d-field__label">{label}</span><input ref={box} className="d-input" spellCheck={false} autoComplete="off" autoFocus value={name} onChange={(e) => { setName(e.target.value); setProblem(null) }} /></label>
         {problem && <Signal level="caution">{problem}</Signal>}
       </form>

@@ -6,12 +6,13 @@
      wide     everything, the details beside
      medium   the places as icons where there is a list too; the details over the page, when asked for
      narrow   one column at a time: the list, or what was opened from it, with a way back. */
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { ArrowLeft, ChevronDown, PanelRight, PanelRightClose } from 'lucide-react'
 import { setSetting, useSetting } from '@/data/settings'
 import { Button, ContextMenu, cx, Icon, Menu, type MenuEntry, Tip } from '@/ui'
 import { useKeysHere } from '@/ui/keys'
+import { Edge, remOf } from '@/ui/room'
 
 /** What the window around a screen gives it. `null` where there is none (the classic view). */
 export interface Frame {
@@ -27,13 +28,20 @@ const NARROW = 44, MEDIUM = 68
 /** The size a width counts as, in the letters' own measure: larger letters make a window narrower. */
 export const sizeOf = (width: number, rem: number): Size => (width < NARROW * rem ? 'narrow' : width < MEDIUM * rem ? 'medium' : 'wide')
 
+/** The details, for what is not in the screen but around it. */
+export interface Beside {
+  open: boolean
+  /** They stand over the page: the window has no room for them beside it. */
+  over: boolean
+  show: (on: boolean) => void
+}
 interface Shape {
   name: string
   size: Size
   /** Narrow: the list is shown, and not what is open. */
   list: boolean
   showList: (on: boolean) => void
-  details: { open: boolean; toggle: () => void; title: string } | null
+  details: (Beside & { toggle: () => void; title: string; /** The head of what is open has their button. */ inHead: boolean }) | null
   /** There is a list to go back to. */
   hasList: boolean
 }
@@ -43,23 +51,32 @@ export function useScreen(): Shape {
   return useContext(ShapeContext) ?? { name: '', size: 'wide', list: false, showList: () => {}, details: null, hasList: false }
 }
 
+const InDetails = createContext(false)
+/** Whether this is drawn in a screen's details: they have a name, and a way to shut them, already. */
+export const useInDetails = () => useContext(InDetails)
+
 /** A head: on the desktop a press on it moves the window (`data-moves`), and a right click offers what can be done with it. */
 function Bar({ className, children }: { className?: string; children: ReactNode }) {
   const frame = useContext(FrameContext)
   return <ContextMenu items={frame?.menu}><header className={cx('scr__head', className)} data-moves="">{children}</header></ContextMenu>
 }
 
-const remOf = (el: Element) => parseFloat(getComputedStyle(el.ownerDocument.documentElement).fontSize) || 16
-
 /** `name`: what its columns' widths are remembered under. `place`: what is open; when it changes, a narrow window shows it
-    instead of the list, and the list again once nothing is open (it was deleted) where that is what it shows first. `start`: what a narrow window shows first. `list`: false where nothing is chosen from a list. */
-export function Screen({ name, place, start = 'main', list: hasList = true, details, detailsTitle = 'Details', className, children }: {
+    instead of the list, and the list again once nothing is open (it was deleted) where that is what it shows first. `start`: what a narrow window shows first. `list`: false where nothing is chosen from a list.
+    The details are beside the page until the person shuts them. `detailsShut`: they come when they are asked for.
+    `detailsBy="screen"`: a button of the screen's own opens them (`useScreen().details`), and the head draws none.
+    `detailsRef`: for what is around the screen to show them; `onDetails` tells it when they come and go. */
+export function Screen({ name, place, start = 'main', list: hasList = true, details, detailsTitle = 'Details', detailsShut = false, detailsBy = 'head', detailsRef, onDetails, className, children }: {
   name: string
   place?: string
   start?: 'list' | 'main'
   list?: boolean
   details?: ReactNode
   detailsTitle?: string
+  detailsShut?: boolean
+  detailsBy?: 'head' | 'screen'
+  detailsRef?: Ref<Beside>
+  onDetails?: (open: boolean) => void
   className?: string
   children: ReactNode
 }) {
@@ -85,14 +102,25 @@ export function Screen({ name, place, start = 'main', list: hasList = true, deta
   }, [place, start])
 
   // Beside the page they stay as the person left them; over it they come when asked for, and go again.
-  const beside = useSetting(`ui.inspector.${name}`, true)
+  const beside = useSetting(`ui.inspector.${name}`, !detailsShut)
   const [over, setOver] = useState(false)
   const docked = size === 'wide'
   useEffect(() => { if (docked) setOver(false) }, [docked])
   const has = Boolean(details)
   const open = has && (docked ? beside : over)
-  const toggle = useCallback(() => (docked ? setSetting(`ui.inspector.${name}`, !beside) : setOver((o) => !o)), [docked, beside, name])
-  const shape = useMemo<Shape>(() => ({ name, size, list, showList, hasList, details: has ? { open, toggle, title: detailsTitle } : null }), [name, size, list, hasList, has, open, toggle, detailsTitle])
+  const show = useCallback((on: boolean) => (docked ? setSetting(`ui.inspector.${name}`, on) : setOver(on)), [docked, name])
+  const shape = useMemo<Shape>(() => ({ name, size, list, showList, hasList, details: has ? { open, over: !docked, show, toggle: () => show(!open), title: detailsTitle, inHead: detailsBy === 'head' } : null }), [name, size, list, hasList, has, open, docked, show, detailsTitle, detailsBy])
+  useImperativeHandle(detailsRef, () => ({ open, over: !docked, show }), [open, docked, show])
+  const told = useRef(open), from = useRef<Element | null>(null)
+  useEffect(() => {
+    if (told.current === open) return
+    told.current = open
+    // Shut from inside, the keyboard would be nowhere: it goes back to what opened them.
+    const doc = root.current!.ownerDocument
+    if (open) from.current = doc.activeElement
+    else if (doc.activeElement === doc.body) (from.current as HTMLElement | null)?.focus({ preventScroll: true })
+    onDetails?.(open)
+  })
 
   // F6 goes from one column to the next, as in every program with several.
   useKeysHere(root, true, (e) => {
@@ -112,13 +140,13 @@ export function Screen({ name, place, start = 'main', list: hasList = true, deta
       <div ref={root} className={cx('scr', className)} data-size={size} data-list={size === 'narrow' && hasList && list ? '' : undefined} data-details={open ? (docked ? 'beside' : 'over') : undefined}>
         {children}
         {open && (
-          <aside className="scr__col scr__details" aria-label={detailsTitle} tabIndex={-1} onKeyDown={(e) => { if (e.key === 'Escape' && !docked && !e.defaultPrevented) { e.preventDefault(); setOver(false) } }}>
-            <Edge column="details" least={14} most={28} usual={17.5} from="right" />
+          <aside className="scr__col scr__details" aria-label={detailsTitle} tabIndex={-1} onKeyDown={(e) => { if (e.key === 'Escape' && !docked && !e.defaultPrevented) { e.preventDefault(); show(false) } }}>
+            <ColumnEdge column="details" side="start" least={14} most={28} usual={17.5} />
             <Bar>
               <h2 className="scr__title scr__title--quiet">{detailsTitle}</h2>
-              {!docked && <Button variant="ghost" size="sm" iconOnly aria-label={`Hide ${detailsTitle.toLowerCase()}`} onClick={() => setOver(false)}><Icon icon={PanelRightClose} /></Button>}
+              {!docked && <Button variant="ghost" size="sm" iconOnly aria-label={`Hide ${detailsTitle.toLowerCase()}`} onClick={() => show(false)}><Icon icon={PanelRightClose} /></Button>}
             </Bar>
-            <div className="scr__scroll scr__details-in">{details}</div>
+            <div className="scr__scroll scr__details-in"><InDetails value={true}>{details}</InDetails></div>
           </aside>
         )}
       </div>
@@ -137,7 +165,7 @@ export function Side({ icon, title, actions, find, foot, rail, children, label }
       {find && <div className="scr__find">{find}</div>}
       <div className="scr__scroll scr__list">{children}</div>
       {foot && <div className="scr__foot">{foot}</div>}
-      <Edge column="side" least={12} most={26} usual={rail ? 13 : 16.5} />
+      <ColumnEdge column="side" least={12} most={26} usual={rail ? 13 : 16.5} />
     </nav>
   )
 }
@@ -153,7 +181,7 @@ export function Mid({ find, title, actions, children, label, foot }: { find?: Re
       </Bar>
       <div className="scr__scroll scr__list">{children}</div>
       {foot && <div className="scr__foot">{foot}</div>}
-      <Edge column="mid" least={15} most={34} usual={21} />
+      <ColumnEdge column="mid" least={15} most={34} usual={21} />
     </section>
   )
 }
@@ -174,6 +202,7 @@ export function Main({ app, title, menu, sub, lead, actions, flush, children, ta
 
 function Head({ app, title, menu, sub, lead, actions, tall, main }: { app?: { icon: LucideIcon; title: string }; title?: ReactNode; menu?: MenuEntry[]; sub?: ReactNode; lead?: ReactNode; actions?: ReactNode; tall?: boolean; main?: boolean }) {
   const { size, details, hasList, showList } = useScreen()
+  const more = main && details?.inHead ? details : null
   return (
     <Bar className={cx(main && 'scr__head--main', tall && 'scr__head--tall')}>
       {main && size === 'narrow' && hasList && (
@@ -183,12 +212,12 @@ function Head({ app, title, menu, sub, lead, actions, tall, main }: { app?: { ic
       {lead}
       {title && <div className="scr__titles"><span className="scr__named"><h1 className="scr__title" dir="auto">{title}</h1>{menu && menu.length > 0 && <Menu trigger={<Button variant="ghost" size="sm" iconOnly className="scr__menu" aria-label={typeof title === 'string' ? `What to do with “${title}”` : 'What to do with this'}><Icon icon={ChevronDown} size="sm" /></Button>} items={menu} />}</span>{sub && <span className="scr__sub">{sub}</span>}</div>}
       <span className="scr__gap" />
-      {(actions || (main && details)) && (
+      {(actions || more) && (
         <div className="scr__acts">
           {actions}
-          {main && details && (
-            <Tip label={details.open ? `Hide ${details.title.toLowerCase()}` : `Show ${details.title.toLowerCase()}`} side="bottom">
-              <Button variant="ghost" size="sm" iconOnly pressed={details.open} aria-expanded={details.open} aria-label={details.title} onClick={details.toggle}><Icon icon={details.open ? PanelRightClose : PanelRight} /></Button>
+          {more && (
+            <Tip label={`${more.open ? 'Hide' : 'Show'} ${more.title.toLowerCase()}`} side="bottom">
+              <Button variant="ghost" size="sm" iconOnly pressed={more.open} aria-expanded={more.open} aria-label={more.title} onClick={more.toggle}><Icon icon={more.open ? PanelRightClose : PanelRight} /></Button>
             </Tip>
           )}
         </div>
@@ -206,52 +235,8 @@ function AppName({ icon, title, level }: { icon: LucideIcon; title: string; leve
   return <Menu trigger={<button type="button" className="scr__app" aria-label={`${title}: what to do with this window`}>{name}<Icon icon={ChevronDown} size="sm" /></button>} items={frame.menu} />
 }
 
-/* ───────── the edge between two columns ───────── */
-
-/** Drawn along a column's edge: dragged, or moved with the arrows, it makes the column wider or narrower. A double press puts
-    it back. Kept for each screen. In `rem`, so larger letters keep their room. */
-function Edge({ column, least, most, usual, from = 'left' }: { column: string; least: number; most: number; usual: number; from?: 'left' | 'right' }) {
+/** The edge of a column. Its width is kept for each screen. */
+function ColumnEdge({ column, side = 'end', ...size }: { column: string; side?: 'start' | 'end'; least: number; most: number; usual: number }) {
   const { name } = useScreen()
-  const key = `ui.width.${name}.${column}`
-  const kept = useSetting<number>(key, usual)
-  const width = Math.min(most, Math.max(least, Number(kept) || usual))
-  const edge = useRef<HTMLDivElement>(null)
-  const way = from === 'left' ? 1 : -1
-  const put = (rem: number) => edge.current?.closest<HTMLElement>('.scr')?.style.setProperty(`--scr-${column}`, `${rem}rem`)
-  useLayoutEffect(() => { put(width) }, [width, column])
-  const keep = (rem: number) => { const w = Math.round(Math.min(most, Math.max(least, rem)) * 4) / 4; put(w); setSetting(key, w === usual ? undefined : w) }
-
-  const grab = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    e.stopPropagation()
-    const el = e.currentTarget, rem = remOf(el), from = e.clientX
-    const rtl = getComputedStyle(el).direction === 'rtl' ? -1 : 1
-    let now = width
-    el.setPointerCapture(e.pointerId)
-    el.setAttribute('data-held', '')
-    const move = (ev: globalThis.PointerEvent) => { now = Math.min(most, Math.max(least, width + ((ev.clientX - from) / rem) * way * rtl)); put(now) }
-    const end = () => {
-      el.removeEventListener('pointermove', move)
-      el.removeEventListener('lostpointercapture', end)
-      el.removeAttribute('data-held')
-      if (now !== width) keep(now)
-    }
-    el.addEventListener('pointermove', move)
-    // However the pointer goes, the drag ends with it.
-    el.addEventListener('lostpointercapture', end)
-  }
-  const press = (e: KeyboardEvent) => {
-    const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
-    if (by) { e.preventDefault(); keep(width + by * way) }
-    else if (e.key === 'Home') { e.preventDefault(); keep(least) }
-    else if (e.key === 'End') { e.preventDefault(); keep(most) }
-  }
-  return (
-    <div ref={edge} className="scr__edge" data-from={from} role="separator" aria-orientation="vertical" aria-label="Width of this column" tabIndex={0}
-      aria-valuenow={Math.round(width)} aria-valuemin={least} aria-valuemax={most} onPointerDown={grab} onKeyDown={press} onDoubleClick={() => keep(usual)} />
-  )
+  return <Edge side={side} saved={`ui.width.${name}.${column}`} sets={`--scr-${column}`} on=".scr" label="Width of this column" {...size} />
 }
-
-/** Moves a column's widths into place before it is drawn the first time (used where a screen is only being loaded). */
-export const widthStyle = (side: number): CSSProperties => ({ '--scr-side': `${side}rem` }) as CSSProperties

@@ -6,8 +6,10 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { isMap, isScalar, isSeq, parseDocument, type Document } from 'yaml'
 import { AlignLeft, Braces, Calendar, CalendarClock, Hash, List, Plus, SquareCheck, Tags, X, type LucideIcon } from 'lucide-react'
 import { Button, Icon, Menu, Signal } from '@/ui'
+import { DateField } from '@/ui/date'
 import { isSend } from '@/ui/keys'
 import { plural } from '@/ui/format'
+import { dayWritten } from './daily'
 
 /** A note split into its properties' YAML (none when it has none) and the rest. */
 export function split(text: string): { front: string | null; body: string } {
@@ -26,6 +28,8 @@ export function joined(front: string | null, body: string): string {
 
 type Kind = 'text' | 'list' | 'number' | 'checkbox' | 'date' | 'datetime' | 'nested'
 const DATE = /^\d{4}-\d{2}-\d{2}$/
+/** How a day with its time is written, for `dayWritten`. */
+const WHEN = 'YYYY-MM-DD[T]HH:mm[:00]'
 const DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/
 
 function kindOf(key: string, value: unknown): Kind {
@@ -43,12 +47,12 @@ const KINDS: [Kind, string][] = [['text', 'Text'], ['list', 'List'], ['number', 
 /** What a value becomes when it is to be of another kind, as near to what it was as that kind can say. */
 export function turned(value: unknown, to: Kind, now = new Date()): unknown {
   const words = Array.isArray(value) ? value.join(', ') : value === null || value === undefined ? '' : String(value)
-  const two = (n: number) => String(n).padStart(2, '0'), day = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(words)?.[0] ?? dayWritten('YYYY-MM-DD', now)
   if (to === 'list') return Array.isArray(value) ? value : words ? words.split(/,\s*/) : []
   if (to === 'number') return Number.isFinite(parseFloat(words)) ? parseFloat(words) : 0
   if (to === 'checkbox') return /^(true|yes|1|x)$/i.test(words)
-  if (to === 'date') return /^\d{4}-\d{2}-\d{2}/.exec(words)?.[0] ?? day
-  if (to === 'datetime') return DATETIME.test(words) ? words : `${/^\d{4}-\d{2}-\d{2}/.exec(words)?.[0] ?? day}T${two(now.getHours())}:${two(now.getMinutes())}:00`
+  if (to === 'date') return day
+  if (to === 'datetime') return DATETIME.test(words) ? words : `${day}${dayWritten(WHEN.slice(10), now)}`
   return words
 }
 
@@ -130,8 +134,8 @@ export function Properties({ front, readOnly, onChange, onFollow, onTag }: { fro
               {kind === 'list' ? <ListValue values={(Array.isArray(value) ? value : value === null || value === undefined ? [] : String(value).split(/[,\s]+/).filter(Boolean)).map(String)} tag={key === 'tags'} name={key} onChange={(v) => set(key, v)} onFollow={onFollow} onTag={onTag} />
                 : kind === 'checkbox' ? <input id={id} type="checkbox" checked={Boolean(value)} disabled={readOnly} onChange={(e) => set(key, e.target.checked)} />
                 : kind === 'number' ? <input id={id} className="vault__prop-input" type="number" value={String(value)} disabled={readOnly} onChange={(e) => set(key, e.target.value === '' ? null : Number(e.target.value))} />
-                : kind === 'date' ? <input id={id} className="vault__prop-input" type="date" value={String(value)} disabled={readOnly} onChange={(e) => set(key, e.target.value)} />
-                : kind === 'datetime' ? <input id={id} className="vault__prop-input" type="datetime-local" value={String(value).slice(0, 16)} disabled={readOnly} onChange={(e) => set(key, e.target.value.length === 16 ? `${e.target.value}:00` : e.target.value)} />
+                : kind === 'date' ? <DateField id={id} className="vault__prop-input" at={Date.parse(`${value}T00:00`)} disabled={readOnly} onChange={(at) => { if (at !== null) set(key, dayWritten('YYYY-MM-DD', new Date(at))) }} />
+                : kind === 'datetime' ? <DateField time id={id} className="vault__prop-input" at={Date.parse(String(value))} disabled={readOnly} onChange={(at) => { if (at !== null) set(key, dayWritten(WHEN, new Date(at))) }} />
                 : kind === 'nested' ? <code className="vault__prop-nested">{JSON.stringify(value)}</code>
                 : (() => {
                     const link = typeof value === 'string' ? LINK.exec(value) : null

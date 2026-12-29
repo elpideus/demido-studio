@@ -1,8 +1,8 @@
 /* A chat, a message and what they hold, as the core gives them, and the few words that are said about them. */
 import type { MenuEntry } from '@/ui'
+import { clock, daysAgo, moment, shortTime } from '@/ui/format'
 import type { Link, Media } from './carried'
 import type { Entity } from './words'
-import { lastSeen } from './when'
 
 export type { Media } from './carried'
 
@@ -43,6 +43,8 @@ export const linePath = (account: string, l: { chat: string; id: string }) => `$
 export const nameOf = (c: { id: string; name: string }) => (c.id.endsWith('@lid') && c.name === c.id.split('@')[0] ? 'Not in your contacts' : c.name)
 /** Somebody of a group: their name, or their number. */
 export const memberName = (m: Member) => m.name ?? (m.id.endsWith('@s.whatsapp.net') ? `+${m.id.split('@')[0]}` : 'Not in your contacts')
+/** When somebody was last there: "last seen today at 14:02", "last seen Fri at 14:02". */
+const lastSeen = (at: number) => `last seen ${daysAgo(at) < 2 ? moment(at, true) : `${shortTime(at)} at ${clock(at)}`}`
 export const seenAt = (p: Presence | null) => (!p ? null : p.online ? 'online' : p.last_seen ? lastSeen(p.last_seen) : null)
 
 /** A secret chat's timer, as a person says it; and the timers offered, as Telegram's apps offer them. */

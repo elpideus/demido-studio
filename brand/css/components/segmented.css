@@ -5,9 +5,15 @@
      ...
    </div>
    Up to six options, equal widths. Add .d-segmented--sm for dense toolbars. Changing it from the keyboard moves
-   the thumb without animation; a click slides it. */
+   the thumb without animation; a click slides it.
+   Where its words may have no room: in <span class="d-segmented-room">, with a button that opens the same options as a
+   menu after it. [data-menu] on the span shows the button in its place. */
 
 @layer demido.components {
+  .d-segmented-room { display: inline-flex; flex: none; max-width: 100%; vertical-align: middle; }
+  .d-segmented-room:has(> .d-segmented--fill) { width: 100%; }
+  .d-segmented-room[data-menu] > .d-segmented, .d-segmented-room:not([data-menu]) > .d-button { display: none; }
+  .d-segmented-room > .d-button { max-width: 100%; > .d-button__words { overflow: hidden; text-overflow: ellipsis; } }
   .d-segmented {
     --_n: 2;
     --_i: 0;

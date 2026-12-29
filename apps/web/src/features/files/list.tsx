@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEven
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import type { Place } from '@/data/places'
 import { draftKey, fileUrl, useDrafts, type FolderEntry } from '@/data/session-files'
-import { cx, Icon, MenuAt } from '@/ui'
+import { cx, Icon, MenuAt, type MenuPlace } from '@/ui'
 import { longTime, shortSize, shortTime } from '@/ui/format'
 import { inField } from '@/ui/keys'
 import { useScreen } from '@/ui/screen'
@@ -125,7 +125,7 @@ function Tiles({ rows, chosen, label, where, name, cut, unsaved, menu, onOpen, o
 }) {
   const box = useRef<HTMLDivElement>(null)
   const [over, setOver] = useState<string | null>(null)
-  const [asked, setAsked] = useState<{ x: number; y: number; key: string } | null>(null)
+  const [asked, setAsked] = useState<(MenuPlace & { key: string }) | null>(null)
   const at = rows.findIndex((r) => r.key === chosen.at)
   const tile = (key: string) => box.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
   useEffect(() => { if (chosen.at) tile(chosen.at)?.scrollIntoView?.({ block: 'nearest' }) }, [chosen.at])
@@ -142,7 +142,7 @@ function Tiles({ rows, chosen, label, where, name, cut, unsaved, menu, onOpen, o
       if (row) chosen.go(row.key, e, false)
     } else if (e.key === 'Enter' && rows[at]) { e.preventDefault(); onOpen(rows[at]!) }
     else if (e.key === ' ' && rows[at]) { e.preventDefault(); chosen.go(rows[at]!.key, { shiftKey: false, ctrlKey: true, metaKey: false }, true) }
-    else if ((e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) && rows[at]) { e.preventDefault(); const r = tile(rows[at]!.key)?.getBoundingClientRect(); if (r) setAsked({ x: r.left + 24, y: r.top + 24, key: rows[at]!.key }) }
+    else if ((e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) && rows[at]) { e.preventDefault(); const r = tile(rows[at]!.key)?.getBoundingClientRect(); if (r) setAsked({ x: r.left + 24, y: r.top + 24, keyed: true, key: rows[at]!.key }) }
     else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const next = [...rows.slice(at + 1), ...rows.slice(0, at + 1)].find((r) => r.name.toLocaleLowerCase().startsWith(e.key.toLocaleLowerCase()))
       if (next) { e.preventDefault(); chosen.go(next.key, e, false) }

@@ -12,7 +12,7 @@ import { newSession } from '@/data/real-sessions'
 import { toast } from '@/data/toasts'
 import { Button, ContextMenu, Dialog, Empty, Icon, Section, Segmented, Signal, Skeleton, Switch, Tip, Toggle, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { longTime, plural, shortTime } from '@/ui/format'
+import { count, longTime, plural, shortTime } from '@/ui/format'
 import { isSend } from '@/ui/keys'
 import { Face, Fact, FactList, Find, Fold, Group, Row, Some } from '@/ui/list'
 import { Main } from '@/ui/screen'
@@ -288,7 +288,7 @@ function ServerDialog({ s, onClose }: { s?: OwnServer; onClose: () => void }) {
     <Dialog open onOpenChange={(o) => !o && onClose()} title={s ? `Change ${s.name}` : 'Add a model server'}
       text={s ? undefined : 'LM Studio, Ollama, llama.cpp’s server, vLLM, or another that is asked the way OpenAI’s API is. It must be running: Demido asks it for its models.'}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready || asking} onClick={() => void save()}>{asking ? 'Asking it…' : s ? 'Save' : 'Add it'}</Button></>}>
-      <form className="own-form" onSubmit={(e) => { e.preventDefault(); void save() }} onKeyDown={(e) => { if (isSend(e) && (e.target as Element).matches('.d-input')) { e.preventDefault(); void save() } }}>
+      <form onSubmit={(e) => { e.preventDefault(); void save() }} onKeyDown={(e) => { if (isSend(e) && (e.target as Element).matches('.d-input')) { e.preventDefault(); void save() } }}>
         <div className="d-field">
           <label className="d-field__label" htmlFor={`${field}-address`}>Address</label>
           <input id={`${field}-address`} className="d-input d-input--mono" autoFocus autoComplete="off" spellCheck={false} inputMode="url" placeholder="127.0.0.1:1234" aria-describedby={`${field}-leads`} value={address} onChange={(e) => setAddress(e.target.value)} />
@@ -364,12 +364,12 @@ function ModelDialog({ s, m, onClose }: { s: OwnServer; m: OwnModel; onClose: ()
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={m.facts.name} text="What the server does not say of this model, you can. Demido goes by what is here."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save}>Save</Button></>}>
-      <form className="own-form" onSubmit={(e) => { e.preventDefault(); save() }}>
+      <form onSubmit={(e) => { e.preventDefault(); save() }}>
         <div className="d-field">
           <label className="d-field__label" htmlFor={field}>How many tokens a conversation may hold</label>
           <input id={field} aria-describedby={`${field}-help`} className="d-input" type="number" min={1024} max={m.most_context ?? undefined} step={1024} inputMode="numeric" autoFocus value={context} onChange={(e) => setContext(e.target.value)}
-            placeholder={m.said.context_length ? 'As the server says' : m.facts.context_length ? `${m.facts.context_length.toLocaleString('en-GB')}, as the server says` : 'Not known: 4,096 is taken'} />
-          <span id={`${field}-help`} className="d-field__help">What the server really gives it{m.most_context ? `, at most ${m.most_context.toLocaleString('en-GB')}` : ''}. Said too high, the server may cut off the beginning without a word.</span>
+            placeholder={m.said.context_length ? 'As the server says' : m.facts.context_length ? `${count(m.facts.context_length)}, as the server says` : 'Not known: 4,096 is taken'} />
+          <span id={`${field}-help`} className="d-field__help">What the server really gives it{m.most_context ? `, at most ${count(m.most_context)}` : ''}. Said too high, the server may cut off the beginning without a word.</span>
         </div>
         <div className="d-field"><span className="d-field__label">Takes pictures</span><Segmented small label="Takes pictures" value={images} onChange={setImages} options={choice} />{says('images', m.said.images, m.facts.takes.includes('images'))}</div>
         <div className="d-field"><span className="d-field__label">Thinks before it answers</span><Segmented small label="Thinks before it answers" value={thinks} onChange={setThinks} options={choice} />{says('thinking', m.said.thinks, m.facts.thinking.length > 0)}</div>

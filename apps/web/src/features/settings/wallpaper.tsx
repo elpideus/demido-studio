@@ -9,10 +9,10 @@ import { toast } from '@/data/toasts'
 import { addPicture, drawn, readWallpapers, removePicture, SETTING, useWallpapers, wallpaperStyle, watchWallpapers, type Drawn } from '@/data/wallpaper'
 import { useLook } from '@/desktop/themes'
 import { Button, ContextMenu, Glyph, Icon, Segmented, Signal, type MenuEntry } from '@/ui'
+import { shortSize } from '@/ui/format'
 
 type Tab = 'own' | 'gradients' | 'colours' | 'pictures' | 'system'
 const tabOf = (v: string): Tab => (v.startsWith('gradient:') ? 'gradients' : v.startsWith('color:') ? 'colours' : v.startsWith('picture:') ? 'pictures' : v === 'system' ? 'system' : 'own')
-const mb = (n: number) => (n < 1_000_000 ? `${Math.max(1, Math.round(n / 1000))} kB` : `${(n / 1_000_000).toFixed(1)} MB`)
 /** Whether this window is on the computer the core runs on: the system's wallpaper is that computer's. */
 const here = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(location.hostname)
 const SOURCES: Record<string, string> = { plasma: 'KDE Plasma', gnome: 'GNOME', cinnamon: 'Cinnamon', mate: 'MATE', macos: 'macOS', windows: 'Windows' }
@@ -150,7 +150,7 @@ export function WallpaperPicker() {
           {all.pictures.length ? (
             <div className="wpk__grid" role="radiogroup" aria-label="Your pictures">
               {all.pictures.map((p) => (
-                <Card key={p.id} picture d={drawn(`picture:${p.id}`, all, fit)} name={p.name} sub={`${mb(p.size)} · ${p.from}`} on={value === `picture:${p.id}`} onPick={() => use(`picture:${p.id}`)}
+                <Card key={p.id} picture d={drawn(`picture:${p.id}`, all, fit)} name={p.name} sub={`${shortSize(p.size)} · ${p.from}`} on={value === `picture:${p.id}`} onPick={() => use(`picture:${p.id}`)}
                   menu={[{ label: 'Use it', disabled: value === `picture:${p.id}`, onSelect: () => use(`picture:${p.id}`) }, { kind: 'sep' }, { label: 'Delete', danger: true, lead: <Icon icon={Trash2} size="sm" />, onSelect: () => void remove(p.id, p.name) }]} />
               ))}
             </div>

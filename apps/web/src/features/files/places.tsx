@@ -90,7 +90,7 @@ function KeepInStep({ place, onClose, onDone }: { place: Place; onClose: () => v
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="primary" disabled={busy || !path.trim()} onClick={() => void go(false)}>{busy ? 'Stepping…' : 'Keep in step'}</Button>
       </>}>
-      <form className="app-stack files__ask" onSubmit={(e) => { e.preventDefault(); if (!busy && path.trim()) void go(false) }}><label className="d-field"><span className="d-field__label">The Obsidian vault's folder</span><input className="d-input d-input--mono" autoFocus value={path} placeholder="/home/you/Documents/My vault" onChange={(e) => { setPath(e.target.value); setProblem(null) }} /></label></form>
+      <form onSubmit={(e) => { e.preventDefault(); if (!busy && path.trim()) void go(false) }}><label className="d-field"><span className="d-field__label">The Obsidian vault's folder</span><input className="d-input d-input--mono" autoFocus value={path} placeholder="/home/you/Documents/My vault" onChange={(e) => { setPath(e.target.value); setProblem(null) }} /></label></form>
       {problem && <Signal level="caution">{problem}</Signal>}
     </Dialog>
   )
@@ -130,7 +130,7 @@ export function AddPlace({ how, home, onClose, onAdded }: { how: 'place' | 'vaul
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={title} text={text}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !ready} onClick={() => void go()}>{busy ? (how === 'import' ? 'Copying…' : 'Adding…') : how === 'vault' ? 'Make it' : how === 'import' ? 'Import it' : 'Add it'}</Button></>}>
-      <form className="app-stack files__ask" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void go() }}>
+      <form onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void go() }}>
         {how !== 'vault' && <label className="d-field"><span className="d-field__label">{how === 'import' ? "The Obsidian vault's folder" : "The folder's whole path"}</span><input className="d-input d-input--mono" autoFocus value={path} placeholder={home ?? '/home/you'} onChange={(e) => { setPath(e.target.value); setProblem(null) }} /></label>}
         <label className="d-field"><span className="d-field__label">{how === 'vault' ? "The vault's name" : 'What Files calls it (optional)'}</span><input className="d-input" autoFocus={how === 'vault'} value={name} onChange={(e) => setName(e.target.value)} /></label>
         {how === 'place' && <Toggle label="An Obsidian vault: read its notes, links and tags" checked={obsidian} onChange={setObsidian} />}

@@ -15,7 +15,7 @@ import { holdsUp, phaseSaid } from '@/data/phase'
 import { dollars, modelName, useChosenModels } from '@/data/providers'
 import { changeSession, answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, useOpenSession, answerPlan, pictureUrl, changeDiff, deleteSession, newSession, readSession, sayAgain, undoChange, useReal, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type PermissionRequest, type PlanProposal, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin } from '@/ui'
-import { plural } from '@/ui/format'
+import { count, plural, shortSize } from '@/ui/format'
 import { Face } from '@/ui/list'
 import { Main, Screen } from '@/ui/screen'
 import { inField, isSend, useKeysHere } from '@/ui/keys'
@@ -81,7 +81,7 @@ function glance(step: CoreStep): string {
   if (about && said.replace(/\.$/, '') === `${words} ${about}`) return ''
   if (!said.includes('\n') && said.length <= 48) return said
   const lines = said.split('\n').length
-  return lines > 1 ? `${lines.toLocaleString()} lines` : flat(said, 40)
+  return lines > 1 ? `${count(lines)} lines` : flat(said, 40)
 }
 
 /** The steps of an answer. A long run of them is one line that opens: what was done, how many, how long. What changed a file
@@ -147,7 +147,7 @@ function AppAsked({ args }: { args: Record<string, unknown> }) {
     <div className="apps__asked">
       <div className="apps__who"><span className="apps__icon"><Own /></span><strong>{String(args.app_name ?? args.name ?? 'An app')}</strong></div>
       {asks.length ? <><p className="d-permission__why">Saying yes lets it:</p><ul className="apps__needs">{asks.map((a) => <li key={a}>{a}</li>)}</ul></> : <p className="d-permission__why">It asks for nothing more of Demido's.</p>}
-      {typeof args.page === 'string' && <details className="d-disclosure"><summary>Its page ({Math.max(1, Math.round(args.page.length / 1024))} kB)</summary><div className="d-disclosure__body"><pre className="d-code apps__page"><code>{args.page}</code></pre></div></details>}
+      {typeof args.page === 'string' && <details className="d-disclosure"><summary>Its page ({shortSize(args.page.length)})</summary><div className="d-disclosure__body"><pre className="d-code apps__page"><code>{args.page}</code></pre></div></details>}
       {typeof args.audit === 'object' && args.audit !== null && <AuditShown audit={args.audit as Audit} of="app" />}
     </div>
   )
@@ -354,7 +354,7 @@ function KeepAsFile({ m }: { m: CoreMessage }) {
         <Dialog open onOpenChange={(o) => !o && setOpen(false)} title="Keep as a file"
           text={proposed.text === m.content ? 'The whole answer. The same name again keeps a new version.' : 'Its block of code. The same name again keeps a new version.'}
           actions={<><Button onClick={() => setOpen(false)}>Cancel</Button><Button variant="primary" disabled={!name.trim()} onClick={() => void keep()}>Keep</Button></>}>
-          <form className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }} onSubmit={(e) => { e.preventDefault(); void keep() }}>
+          <form onSubmit={(e) => { e.preventDefault(); void keep() }}>
             <input className="d-input d-input--mono" aria-label="Its name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
             {problem && <Signal level="caution">{problem}</Signal>}
           </form>
@@ -627,7 +627,7 @@ function RunMade({ m, changes }: { m: CoreMessage; changes: CoreChange[] }) {
 function Cut({ account }: { account: { content: string; why: string; tokens_before: number } }) {
   return (
     <details className="chat__cut">
-      <summary>Made shorter here{account.why === 'auto' ? ` at ${account.tokens_before.toLocaleString()} tokens` : account.why === 'overflow' ? ': the conversation no longer fitted the model' : ''}</summary>
+      <summary>Made shorter here{account.why === 'auto' ? ` at ${count(account.tokens_before)} tokens` : account.why === 'overflow' ? ': the conversation no longer fitted the model' : ''}</summary>
       <p className="d-type-small d-text-secondary" style={{ whiteSpace: 'pre-wrap' }}>{account.content}</p>
     </details>
   )
@@ -687,14 +687,8 @@ function Told({ detail, onClose }: { detail: NonNullable<ReturnType<typeof useRe
   const program = byProgram(detail.session.model)
   return (
     <Dialog wide open onOpenChange={(o) => !o && onClose()} title="What the model is told" actions={<Button onClick={onClose}>Close</Button>}>
-      <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-12)' }}>
-        <p className="d-list__label">{program ? `Added to ${elsewhere(detail.session.model)}'s own instructions` : 'Before the conversation'}</p>
-        <pre className="d-code" style={{ whiteSpace: 'pre-wrap' }}><code>{program ? detail.instructions.split('\n\n').slice(1).join('\n\n') : detail.instructions}</code></pre>
-        {!program && detail.tools_told && <>
-          <p className="d-list__label">Before each answer, to choose a tool</p>
-          <pre className="d-code" style={{ whiteSpace: 'pre-wrap' }}><code>{detail.tools_told}</code></pre>
-        </>}
-      </div>
+      <div className="d-field"><p className="d-field__label">{program ? `Added to ${elsewhere(detail.session.model)}'s own instructions` : 'Before the conversation'}</p><pre className="d-code" style={{ whiteSpace: 'pre-wrap' }}><code>{program ? detail.instructions.split('\n\n').slice(1).join('\n\n') : detail.instructions}</code></pre></div>
+      {!program && detail.tools_told && <div className="d-field"><p className="d-field__label">Before each answer, to choose a tool</p><pre className="d-code" style={{ whiteSpace: 'pre-wrap' }}><code>{detail.tools_told}</code></pre></div>}
     </Dialog>
   )
 }

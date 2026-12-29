@@ -9,6 +9,7 @@ import { CoreProblem, coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { change as changeKept, inOrder, readNow, refresh, useRead } from '@/data/read'
 import { setSetting, useSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
+import { count } from '@/ui/format'
 import type { ChartHandle, Compared, Mark, Shown } from './chart'
 import { COMPARE_COLOURS, useCandleColours } from './colours'
 import { byTime, onCandles, type Drawn } from './drawings'
@@ -234,7 +235,7 @@ export function useMarket() {
     for (const t of test.trades) {
       const dir = t.long ? 'long' : 'short'
       const e = index.get(t.entry.time)
-      if (e !== undefined) out.push({ i: e, long: t.long, exit: false, label: cut(t.entry.signal), title: `Entry ${dir} #${t.n}: ${t.entry.signal}, ${t.qty.toLocaleString(undefined, { maximumFractionDigits: 8 })} at ${fmt(t.entry.price)}` })
+      if (e !== undefined) out.push({ i: e, long: t.long, exit: false, label: cut(t.entry.signal), title: `Entry ${dir} #${t.n}: ${t.entry.signal}, ${count(t.qty, 0, 8)} at ${fmt(t.entry.price)}` })
       const x = t.exit ? index.get(t.exit.time) : undefined
       if (t.exit && x !== undefined) out.push({ i: x, long: t.long, exit: true, label: cut(t.exit.signal), title: `Exit ${dir} #${t.n}: ${t.exit.signal}, at ${fmt(t.exit.price)}, ${percent(t.profit_pct)}` })
     }

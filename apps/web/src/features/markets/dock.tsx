@@ -1,12 +1,12 @@
 /* Under the chart: how much of it is shown and how its prices are spaced; and the place the Pine editor and the strategy
    tester share, whose height is dragged. */
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { CalendarSearch, ChevronDown, Code, FlaskConical } from 'lucide-react'
-import { setSetting, useSetting } from '@/data/settings'
 import { Button, Dialog, Icon, Menu, Tip } from '@/ui'
+import { DateField } from '@/ui/date'
+import { Edge, useRoom } from '@/ui/room'
 import { day, DAY } from './kept'
 import { SPANS, type Dock, type Market } from './market'
-import { useRoom } from './room'
 
 export function Foot({ m, follows, onHistory }: { m: Market; follows: boolean; onHistory: () => void }) {
   const [bar, { w }] = useRoom<HTMLDivElement>()
@@ -34,56 +34,28 @@ export function Foot({ m, follows, onHistory }: { m: Market; follows: boolean; o
 
 function GoTo({ m, onClose, onHistory }: { m: Market; onClose: () => void; onHistory: () => void }) {
   const first = m.times[0] ?? 0
-  const text = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
-  const [at, setAt] = useState(text(m.times[Math.floor(m.times.length / 2)] ?? Date.now()))
-  const [y, mo, d] = at.split('-').map(Number)
-  const time = y && mo && d ? new Date(y, mo - 1, d).getTime() : NaN
-  const early = time < first - DAY
-  const go = () => { if (!Number.isNaN(time) && !early) { m.setSpan(null); m.chart.current?.goTo(Math.max(first, time)); onClose() } }
+  const [at, setAt] = useState<number | null>(new Date(m.times[Math.floor(m.times.length / 2)] ?? Date.now()).setHours(0, 0, 0, 0))
+  const early = at !== null && at < first - DAY
+  const id = useId()
+  const go = () => { if (at !== null && !early) { m.setSpan(null); m.chart.current?.goTo(Math.max(first, at)); onClose() } }
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title="Go to a date" actions={<><Button onClick={onClose}>Cancel</Button>{early ? <Button variant="primary" onClick={() => { onClose(); onHistory() }}>Open History</Button> : <Button variant="primary" disabled={Number.isNaN(time)} onClick={go}>Go</Button>}</>}>
-      <form className="mkr__form" onSubmit={(e) => { e.preventDefault(); go() }}>
-        <label className="d-field">
-          <span className="d-field__label">Date</span>
-          <input className="d-input" type="date" autoFocus max={text(Date.now())} value={at} onChange={(e) => setAt(e.target.value)} />
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Go to a date" actions={<><Button onClick={onClose}>Cancel</Button>{early ? <Button variant="primary" onClick={() => { onClose(); onHistory() }}>Open History</Button> : <Button variant="primary" disabled={at === null} onClick={go}>Go</Button>}</>}>
+      <form onSubmit={(e) => { e.preventDefault(); go() }}>
+        <div className="d-field">
+          <label className="d-field__label" htmlFor={id}>Date</label>
+          <DateField id={id} autoFocus max={Date.now()} at={at} onChange={setAt} />
           <span className="d-field__help">{early ? `The chart begins on ${day(first)}. Download more in History, then show what is kept.` : `The chart begins on ${day(first)}.`}</span>
-        </label>
+        </div>
       </form>
     </Dialog>
   )
 }
 
-const LEAST = 9, MOST = 48, USUAL = 20
-
 /** Holds the editor and the tester. Both stay: the one behind keeps running. */
 export function DockPlace({ open, children }: { open: boolean; children: ReactNode }) {
-  const kept = useSetting<number>('ui.height.markets', USUAL)
-  const height = Math.min(MOST, Math.max(LEAST, Number(kept) || USUAL))
-  const edge = useRef<HTMLDivElement>(null)
-  const put = (rem: number) => edge.current?.closest<HTMLElement>('.mkr__body')?.style.setProperty('--mkr-dock', `${rem}rem`)
-  useLayoutEffect(() => { put(height) }, [height])
-  const keep = (rem: number) => { const to = Math.round(Math.min(MOST, Math.max(LEAST, rem)) * 4) / 4; put(to); setSetting('ui.height.markets', to === USUAL ? undefined : to) }
-  const grab = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    const el = e.currentTarget, from = e.clientY, rem = parseFloat(getComputedStyle(el.ownerDocument.documentElement).fontSize) || 16
-    // As high as it is now: a low window may give it less than was asked for.
-    const was = (el.parentElement?.clientHeight ?? 0) / rem || height
-    let now = was
-    el.setPointerCapture(e.pointerId)
-    el.setAttribute('data-held', '')
-    const move = (ev: globalThis.PointerEvent) => { now = Math.min(MOST, Math.max(LEAST, was - (ev.clientY - from) / rem)); put(now) }
-    const end = () => { el.removeEventListener('pointermove', move); el.removeEventListener('lostpointercapture', end); el.removeAttribute('data-held'); if (now !== was) keep(now) }
-    el.addEventListener('pointermove', move)
-    el.addEventListener('lostpointercapture', end)
-  }
-  const press = (e: KeyboardEvent) => {
-    const to = ({ ArrowUp: height + 1, ArrowDown: height - 1, Home: MOST, End: LEAST } as Record<string, number>)[e.key]
-    if (to !== undefined) { e.preventDefault(); keep(to) }
-  }
   return (
     <div className="mkr__dock" hidden={!open}>
-      <div ref={edge} className="mkr__edge" role="separator" aria-orientation="horizontal" aria-label="Height of what is under the chart" tabIndex={0} aria-valuenow={Math.round(height)} aria-valuemin={LEAST} aria-valuemax={MOST} onPointerDown={grab} onKeyDown={press} onDoubleClick={() => keep(USUAL)} />
+      <Edge side="top" saved="ui.height.markets" sets="--mkr-dock" on=".mkr__body" least={9} most={48} usual={20} label="Height of what is under the chart" />
       {children}
     </div>
   )

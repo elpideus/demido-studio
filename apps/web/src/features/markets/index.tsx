@@ -82,7 +82,7 @@ export function Markets() {
   return (
     <Screen name="markets" className="mkr" list={false} detailsTitle={asking ? 'Ask about this chart' : 'Prices and alerts'} details={
       <div className="mkr__panel" style={m.colours.vars}>
-        {asking && last ? <AskBeside about={{ kind: 'chart', symbol, interval: m.interval }} title={`About ${symbol}, ${m.tf.label}`} onClose={() => setAsking(false)} suggestions={['What did it do over this range?', 'When were its highest and lowest, and what came before each?', 'Describe the last few candles.']} /> : <Watching m={m} onAlert={setAlert} />}
+        {asking && last ? <AskBeside about={{ kind: 'chart', symbol, interval: m.interval }} title={`About ${symbol}, ${m.tf.label}`} suggestions={['What did it do over this range?', 'When were its highest and lowest, and what came before each?', 'Describe the last few candles.']} /> : <Watching m={m} onAlert={setAlert} />}
       </div>}>
       <Main app={APP} flush title={<span className="mkr__name">{symbol}</span>} menu={ofSymbol} sub={<Price m={m} />} actions={<Acts m={m} asking={asking} onAsk={setAsking} />}
         below={<Toolbar m={m} box={find} typed={typed} onStocks={() => setOpen('stocks')} onHistory={() => setOpen('history')} onCompare={() => setOpen('compare')} onPicture={() => void picture()} onKeys={() => setOpen('keys')} onColours={() => showSettings(go, 'markets.candles')} />}>
@@ -140,9 +140,9 @@ function Acts({ m, asking, onAsk }: { m: Market; asking: boolean; onAsk: (on: bo
   /** The panel was closed before it was asked in: it closes again after. */
   const opened = useRef(false)
   const press = () => {
-    if (on) { onAsk(false); if (opened.current) details?.toggle(); opened.current = false; return }
+    if (on) { onAsk(false); if (opened.current) details?.show(false); opened.current = false; return }
     onAsk(true)
-    if (!details?.open) { opened.current = true; details?.toggle() }
+    if (!details?.open) { opened.current = true; details?.show(true) }
   }
   return (
     <>

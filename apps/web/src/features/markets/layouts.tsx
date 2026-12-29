@@ -143,7 +143,7 @@ function NameDialog({ title, value, taken, onClose, onDone }: { title: string; v
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={title}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ok} onClick={() => void done()}>Save</Button></>}>
-      <form className="mkr__form" onSubmit={(e) => { e.preventDefault(); void done() }}>
+      <form onSubmit={(e) => { e.preventDefault(); void done() }}>
         <label className="d-field"><span className="d-field__label">Name</span><input className="d-input" autoFocus maxLength={80} value={name} onFocus={(e) => e.currentTarget.select()} aria-invalid={is} onChange={(e) => setName(e.target.value)} />{is && <span className="d-field__help">Another layout has this name.</span>}</label>
       </form>
     </Dialog>

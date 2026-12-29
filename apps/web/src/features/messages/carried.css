@@ -29,7 +29,7 @@
   .wa__wave > span { flex: 1; min-width: 1px; min-height: 3px; border-radius: var(--d-radius-full); background: var(--d-color-text-tertiary); opacity: 0.55; }
   .wa__wave > span[data-played] { background: var(--d-color-text-primary); opacity: 1; }
   .wa__voice-time { font-variant-numeric: tabular-nums; text-align: end; }
-  .wa__rate { min-width: 2.25rem; background: none; color: inherit; justify-content: center; padding-inline: var(--d-space-6); border: 0; font-size: var(--d-type-micro-size); font-variant-numeric: tabular-nums; cursor: pointer; }
+  .wa__rate { min-width: 2.25rem; justify-content: center; padding-inline: var(--d-space-6); color: inherit; font-size: var(--d-type-micro-size); font-variant-numeric: tabular-nums; }
   .wa__song { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--d-space-8); max-width: 100%; }
   .wa__song:not([data-picture]) { grid-template-columns: minmax(0, 1fr); }
   .wa__song > img { width: 3.5rem; height: 3.5rem; border-radius: var(--d-radius-sm); object-fit: cover; }

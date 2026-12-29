@@ -7,12 +7,11 @@
    window asks first. "Ask Demido" asks in a session of its own, whose model reads the message as someone else's words.
 
    mailbox.ts is what it knows and does; places, list, message and compose are its columns, from left to right. */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Mail, Plus } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { coreSend, onCoreEvent } from '@/data/core'
 import { refresh, useRead } from '@/data/read'
-import { setSetting, setting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { Button, Dialog, Empty, Icon, Signal, Skeleton } from '@/ui'
@@ -39,8 +38,6 @@ export function Email() {
     const offs = ['email.account.added', 'email.account.removed'].map((k) => onCoreEvent(k, () => refresh('/email/accounts')))
     return () => offs.forEach((off) => off())
   }, [])
-  // The panel for asking opens by its button, not by itself.
-  useLayoutEffect(() => { if (setting<boolean | undefined>('ui.inspector.email', undefined) === undefined) setSetting('ui.inspector.email', false) }, [])
 
   if (accounts?.length) return <Mailboxes accounts={accounts} readAccounts={again} />
   return (
@@ -124,8 +121,8 @@ function Mailboxes({ accounts, readAccounts }: { accounts: Account[]; readAccoun
   const about = m && { kind: 'mail' as const, account: m.account, folder: m.folder, uid: m.uid }
 
   return (
-    <Screen name="email" className="mail" start="list" place={box.openId ?? undefined} detailsTitle="Ask Demido"
-      details={about && <AskBeside about={about} title="Ask Demido" onClose={() => {}} suggestions={['What do they want from me, and by when?', 'Sum it up in two lines.', 'Draft a reply for me to look at. Do not send it.']} />}>
+    <Screen name="email" className="mail" start="list" place={box.openId ?? undefined} detailsTitle="Ask Demido" detailsShut detailsBy="screen"
+      details={about && <AskBeside about={about} title="Ask Demido" suggestions={['What do they want from me, and by when?', 'Sum it up in two lines.', 'Draft a reply for me to look at. Do not send it.']} />}>
       <Places box={box} onWrite={() => answers.write({})} onAdd={() => setAdding(true)} onRemove={setRemoving} />
       {box.drafts ? <Drafts box={box} answers={answers} /> : <Messages box={box} answers={answers} />}
       <Reading box={box} answers={answers} />

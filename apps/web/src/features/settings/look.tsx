@@ -113,7 +113,7 @@ function Card({ theme, on, light, by, onPick, ...rest }: { theme: Theme; on: boo
 }
 
 /** The warning before a theme's CSS is used: what it can do, what Demido's code finds in it at once, and, on a press,
-    what one of the person's models makes of it (on this computer, or at a provider). */
+    what one of the person's models makes of it: on this computer, on a server of their own, or at a provider. */
 function CssWarning({ asking, onClose, onAdd }: { asking: Read | null; onClose: () => void; onAdd: (theme: Theme, allowCss: boolean) => void }) {
   const choices = useModelChoices()
   const [model, setModel] = useState('')
@@ -166,7 +166,7 @@ function CssWarning({ asking, onClose, onAdd }: { asking: Read | null; onClose: 
             )}
           </>
         ) : (
-          <span className="audit__none">No model to ask: load one on the Models screen, or choose one at a provider.</span>
+          <span className="audit__none">No model to ask: get one in Models, or in Providers choose one or add a server of your own.</span>
         )}
       </div>
       {problem && <p className="audit__problem">{problem}</p>}

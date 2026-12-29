@@ -17,8 +17,8 @@ const idOf = (path: string) => /^\/email\/accounts\/([^/]+)/.exec(path)![1]!
 const folderOf = (path: string) => decodeURIComponent(/folder=([^&]+)/.exec(path)![1]!)
 const show = async (at = '/email') => { const r = render(<MemoryRouter initialEntries={[at]}><Email /></MemoryRouter>); await settle(10); return r }
 const press = async (name: string | RegExp, how: MouseEventInit = {}) => { fireEvent.click(screen.getAllByRole('button', { name })[0]!, how); await settle(5) }
-const listed = () => [...document.querySelectorAll('.mail__row .d-row__sub')].map((e) => e.textContent)
-const chosen = () => document.querySelectorAll('.mail__row[data-chosen]').length
+const listed = () => [...document.querySelectorAll('[data-id] .d-row__sub')].map((e) => e.textContent)
+const chosen = () => document.querySelectorAll('.d-item[data-chosen]').length
 
 beforeEach(() => {
   core = new FakeCore()
@@ -79,7 +79,7 @@ describe('messages chosen together', () => {
   })
   it('by the keyboard: Space, Shift with an arrow, Ctrl+A, and Escape lets go', async () => {
     await show()
-    const row = () => document.querySelectorAll<HTMLElement>('.mail__row .d-row')
+    const row = () => document.querySelectorAll<HTMLElement>('[data-id] > .d-row')
     row()[0]!.focus()
     fireEvent.keyDown(row()[0]!, { key: ' ' }); expect(chosen()).toBe(1)
     fireEvent.keyDown(row()[0]!, { key: 'ArrowDown', shiftKey: true }); expect(chosen()).toBe(2)

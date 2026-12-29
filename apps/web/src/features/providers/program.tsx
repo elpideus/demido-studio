@@ -85,52 +85,50 @@ function OpenCodeSignIns({ onClose }: { onClose: () => void }) {
     <Dialog open onOpenChange={(o) => !o && close()} title={picked ? `OpenCode and ${picked.name}` : 'Providers in OpenCode'}
       text={picked ? undefined : <>OpenCode signs in to providers of its own and keeps the sign-in in its own profile. A key goes to OpenCode once; Demido keeps nothing of it. Their models then show under Choose models.</>}
       actions={<Button onClick={close}>Done</Button>}>
-      <div className="prov-form">
-        {error && <Signal level="caution">OpenCode did not say. {error}</Signal>}
-        {!list && !error && <Skeleton rows={2} />}
-        {list && connected.length === 0 && !picked && <p className="prov-note">It is signed in to none yet: it has its own free models.</p>}
-        {connected.length > 0 && !picked && (
-          <ul className="prov-lines">
-            {connected.flatMap((i) => i.connections.map((c) => (
-              <li key={c.id}><span>{i.name}</span><small>{c.label || (c.method === 'key' ? 'API key' : c.method === 'environment' ? 'from a variable' : c.method)}</small>
-                {c.method !== 'environment' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => { setList(await openCodeRemove(i.id, c.id)); toast(`OpenCode is signed out of ${i.name}.`, undefined, 'task-done') })}>Sign out</Button>}</li>
-            )))}
-          </ul>
-        )}
-        {list && !picked && (
-          <>
-            <Find main={false} value={find} onChange={setFind} label="Find a provider" placeholder="OpenRouter, OpenAI, GitHub Copilot…" />
-            {matches.length > 0 && <ul className="prov-lines">{matches.map((i) => <li key={i.id}><span>{i.name}</span>{i.connections.length > 0 && <small>signed in</small>}<Button size="sm" onClick={() => { setPicked(i); setFind('') }}>Sign in…</Button></li>)}</ul>}
-            {words && matches.length === 0 && <p className="prov-note">OpenCode knows no provider by that name that it can sign in to here.</p>}
-          </>
-        )}
-        {picked && !attempt && (
-          <>
-            {keyWay && (
-              <form className="prov-form" onSubmit={(e) => { e.preventDefault(); void act(async () => { setList(await openCodeKey(picked.id, key, label || undefined)); toast(`OpenCode is signed in to ${picked.name}.`, undefined, 'task-done'); setPicked(null); setKey(''); setLabel('') }) }}>
-                <input className="d-input d-input--mono" type="password" autoComplete="off" spellCheck={false} placeholder={`Your ${picked.name} API key`} aria-label="API key" value={key} onChange={(e) => setKey(e.target.value)} />
-                <input className="d-input" placeholder="Your own name for it, if you like" aria-label="Its name" value={label} onChange={(e) => setLabel(e.target.value)} />
-                <div><Button type="submit" variant="primary" disabled={busy || !key.trim()}>{busy ? 'A moment…' : 'Sign in with the key'}</Button></div>
-              </form>
-            )}
-            {oauthWays.map((m) => <div key={m.id}><Button disabled={busy} onClick={() => void act(async () => setAttempt(await openCodeOAuth(picked.id, m.id!)))}><Icon icon={ExternalLink} size="sm" />{m.label ?? 'Sign in in the browser'}</Button></div>)}
-            <div><Button variant="ghost" onClick={() => setPicked(null)}>Back</Button></div>
-          </>
-        )}
-        {picked && attempt && (
-          <>
-            <p>{attempt.instructions}</p>
-            <div><a className="d-button d-button--sm" href={attempt.url} target="_blank" rel="noreferrer noopener"><Icon icon={ExternalLink} size="sm" />Open {picked.name}’s page</a></div>
-            {attempt.code || attempt.paste ? (
-              <form className="prov-line" onSubmit={(e) => { e.preventDefault(); void act(async () => { await openCodeOAuthCode(picked.id, attempt.attempt, code); setAttempt(null); setPicked(null); setCode(''); toast(`OpenCode is signed in to ${picked.name}.`, undefined, 'task-done'); setList(await openCodeIntegrations()) }) }}>
-                <input className="d-input" placeholder={attempt.code ? 'The code the page shows' : 'Or the address the browser ended at'} aria-label="The code" value={code} onChange={(e) => setCode(e.target.value)} />
-                <Button type="submit" variant="primary" disabled={busy || !code.trim()}>Done</Button>
-              </form>
-            ) : <p className="prov-note"><Glyph name="task-running" busy /> Waiting for the sign-in to end…</p>}
-            <div><Button variant="ghost" onClick={() => { void openCodeOAuthCancel(picked.id, attempt.attempt).catch(() => {}); setAttempt(null) }}>Cancel</Button></div>
-          </>
-        )}
-      </div>
+      {error && <Signal level="caution">OpenCode did not say. {error}</Signal>}
+      {!list && !error && <Skeleton rows={2} />}
+      {list && connected.length === 0 && !picked && <p className="prov-note">It is signed in to none yet: it has its own free models.</p>}
+      {connected.length > 0 && !picked && (
+        <ul className="prov-lines">
+          {connected.flatMap((i) => i.connections.map((c) => (
+            <li key={c.id}><span>{i.name}</span><small>{c.label || (c.method === 'key' ? 'API key' : c.method === 'environment' ? 'from a variable' : c.method)}</small>
+              {c.method !== 'environment' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => { setList(await openCodeRemove(i.id, c.id)); toast(`OpenCode is signed out of ${i.name}.`, undefined, 'task-done') })}>Sign out</Button>}</li>
+          )))}
+        </ul>
+      )}
+      {list && !picked && (
+        <>
+          <Find main={false} value={find} onChange={setFind} label="Find a provider" placeholder="OpenRouter, OpenAI, GitHub Copilot…" />
+          {matches.length > 0 && <ul className="prov-lines">{matches.map((i) => <li key={i.id}><span>{i.name}</span>{i.connections.length > 0 && <small>signed in</small>}<Button size="sm" onClick={() => { setPicked(i); setFind('') }}>Sign in…</Button></li>)}</ul>}
+          {words && matches.length === 0 && <p className="prov-note">OpenCode knows no provider by that name that it can sign in to here.</p>}
+        </>
+      )}
+      {picked && !attempt && (
+        <>
+          {keyWay && (
+            <form className="prov-form" onSubmit={(e) => { e.preventDefault(); void act(async () => { setList(await openCodeKey(picked.id, key, label || undefined)); toast(`OpenCode is signed in to ${picked.name}.`, undefined, 'task-done'); setPicked(null); setKey(''); setLabel('') }) }}>
+              <input className="d-input d-input--mono" type="password" autoComplete="off" spellCheck={false} placeholder={`Your ${picked.name} API key`} aria-label="API key" value={key} onChange={(e) => setKey(e.target.value)} />
+              <input className="d-input" placeholder="Your own name for it, if you like" aria-label="Its name" value={label} onChange={(e) => setLabel(e.target.value)} />
+              <div><Button type="submit" variant="primary" disabled={busy || !key.trim()}>{busy ? 'A moment…' : 'Sign in with the key'}</Button></div>
+            </form>
+          )}
+          {oauthWays.map((m) => <div key={m.id}><Button disabled={busy} onClick={() => void act(async () => setAttempt(await openCodeOAuth(picked.id, m.id!)))}><Icon icon={ExternalLink} size="sm" />{m.label ?? 'Sign in in the browser'}</Button></div>)}
+          <div><Button variant="ghost" onClick={() => setPicked(null)}>Back</Button></div>
+        </>
+      )}
+      {picked && attempt && (
+        <>
+          <p>{attempt.instructions}</p>
+          <div><a className="d-button d-button--sm" href={attempt.url} target="_blank" rel="noreferrer noopener"><Icon icon={ExternalLink} size="sm" />Open {picked.name}’s page</a></div>
+          {attempt.code || attempt.paste ? (
+            <form className="prov-line" onSubmit={(e) => { e.preventDefault(); void act(async () => { await openCodeOAuthCode(picked.id, attempt.attempt, code); setAttempt(null); setPicked(null); setCode(''); toast(`OpenCode is signed in to ${picked.name}.`, undefined, 'task-done'); setList(await openCodeIntegrations()) }) }}>
+              <input className="d-input" placeholder={attempt.code ? 'The code the page shows' : 'Or the address the browser ended at'} aria-label="The code" value={code} onChange={(e) => setCode(e.target.value)} />
+              <Button type="submit" variant="primary" disabled={busy || !code.trim()}>Done</Button>
+            </form>
+          ) : <p className="prov-note"><Glyph name="task-running" busy /> Waiting for the sign-in to end…</p>}
+          <div><Button variant="ghost" onClick={() => { void openCodeOAuthCancel(picked.id, attempt.attempt).catch(() => {}); setAttempt(null) }}>Cancel</Button></div>
+        </>
+      )}
     </Dialog>
   )
 }

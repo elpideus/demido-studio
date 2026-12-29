@@ -4,6 +4,7 @@ import { ExternalLink, KeyRound, ListPlus, Plus } from 'lucide-react'
 import { dollars, useProviders, type ProviderView, type Spending, type VaultView } from '@/data/providers'
 import { openOutside } from '@/data/outside'
 import { Brief, Button, Empty, Icon, Section, Signal, type MenuEntry } from '@/ui'
+import { count } from '@/ui/format'
 import { Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Main } from '@/ui/screen'
 import { AccountDialog, Accounts, type Editing } from './accounts'
@@ -67,9 +68,9 @@ export function ProviderDetails({ p, spending }: { p: ProviderView; spending: Sp
         <FactList>
           <Fact name={p.spent_exact || !p.spent_usd ? 'Spent' : 'Spent, about'}>{dollars(p.spent_usd)}</Fact>
           {limit && <Fact name="Its own limit">{dollars(limit.usd)}</Fact>}
-          <Fact name="Requests">{sum('requests').toLocaleString('en-GB')}</Fact>
-          <Fact name="Tokens read">{sum('input').toLocaleString('en-GB')}</Fact>
-          <Fact name="Tokens written">{sum('output').toLocaleString('en-GB')}</Fact>
+          <Fact name="Requests">{count(sum('requests'))}</Fact>
+          <Fact name="Tokens read">{count(sum('input'))}</Fact>
+          <Fact name="Tokens written">{count(sum('output'))}</Fact>
         </FactList>
       </Fold>
       <Fold id="providers.about" title="About it">

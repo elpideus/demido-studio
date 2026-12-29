@@ -15,7 +15,7 @@ export function Picture({ account, who, name, group, channel, size = 'md', versi
   const key = `${account}/${who}/${version}`
   const [none, setNone] = useState(missing.has(key))
   useEffect(() => setNone(missing.has(key)), [key])
-  if (none) return <Face name={name} seed={seedOf(who)} size={size} icon={channel ? Megaphone : group ? UsersRound : undefined} />
+  if (none) return <Face name={name} seed={who} size={size} icon={channel ? Megaphone : group ? UsersRound : undefined} />
   return (
     <span className="d-face" data-size={size} aria-hidden="true">
       <img src={api(`${base(account)}/pictures/${encodeURIComponent(who)}${version ? `?v=${version}` : ''}`)} alt="" loading="lazy" draggable={false} onError={() => { missing.add(key); setNone(true) }} />
@@ -27,12 +27,6 @@ export function Picture({ account, who, name, group, channel, size = 'md', versi
 export const ChatFace = ({ account, chat: c, size, version }: { account: string; chat: Chat; size?: Size; version?: number }) => (
   <Picture account={account} who={c.extra?.secret?.peer ?? c.id} name={nameOf(c)} group={c.kind !== 'direct' && c.kind !== 'secret'} channel={c.kind === 'channel'} size={size} version={version} />
 )
-
-/** The colour a person's name has in a group, always the same one. */
-export const hueOf = (who: string) => ([...who].reduce((n, c) => (n * 31 + c.codePointAt(0)!) % 360, 7) * 137) % 360
-/** For their face the same colour: the shared `Face` takes the hue from its seed, and ids that count up are all but one
-    colour there. */
-const seedOf = (who: string) => String.fromCodePoint(((hueOf(who) + 143) % 360) + 360)
 
 export function Ticks({ state }: { state: string | null }) {
   if (!state) return null

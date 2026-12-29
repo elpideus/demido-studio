@@ -208,7 +208,6 @@
   .files__gone { display: grid; margin: 0; padding: 0 var(--d-space-4) 0 var(--d-space-8); list-style: none; }
   .files__gone > li { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; min-height: 1.875rem; padding-inline-start: var(--d-space-4); color: var(--d-color-text-secondary); }
   .files__gone > li > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
-  .files__ask { margin-block-start: var(--d-space-16); }
 
   /* ───────── a vault that is not kept in step now, or files of it that could not be ───────── */
   .in-step { display: grid; gap: var(--d-space-8); min-width: 0; padding: var(--d-space-8) var(--d-space-12); overflow-wrap: anywhere; }
@@ -221,7 +220,6 @@
   .in-step__brief small::first-letter { text-transform: uppercase; }
   .in-step__files { display: grid; gap: var(--d-space-4); max-block-size: 12rem; margin: 0; padding-inline-start: 0; overflow-y: auto; overflow-wrap: anywhere; list-style: none; font-size: var(--d-type-caption-size); }
   .in-step__files li { display: flex; flex-wrap: wrap; column-gap: var(--d-space-8); }
-  .in-step__files--asked { margin-block-start: var(--d-space-12); }
 
   /* What stands at the very top of a Markdown file, over its text. */
   .files__top { display: grid; gap: var(--d-space-2); margin: 0 0 var(--d-space-16); padding-block-end: var(--d-space-12); border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-subtle); font-size: var(--d-type-caption-size); }

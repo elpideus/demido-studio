@@ -96,7 +96,7 @@ describe('the library of apps', () => {
     // Without a model there is nobody to ask, and it says so.
     await settle(5)
     expect(ask().disabled).toBe(true)
-    expect(screen.getByText(/There is no model to ask yet/)).toBeTruthy()
+    expect(screen.getByText(/No model to ask/)).toBeTruthy()
     const { useLocal } = await import('@/data/local-models')
     act(() => { useLocal.setState({ list: { models: [{ id: 'small' }] } } as never) })
     await press(ask())

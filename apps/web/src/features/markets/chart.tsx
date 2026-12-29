@@ -5,10 +5,12 @@
    Places are positions in the whole kept history (`all`), so drawings stay put when one zooms or moves. */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { Eye, EyeOff, Plus, X as Cross } from 'lucide-react'
-import { Icon, MenuAt, cx, type MenuEntry } from '@/ui'
+import { Icon, MenuAt, cx, type MenuEntry, type MenuPlace } from '@/ui'
+import { byKey } from '@/ui/keys'
+import { candleTime, weekday } from '@/ui/format'
 import { fmt, percent, volume, type ChartType } from './kept'
 import { heikin, type Candle, type Line, type Timeframe } from './plot'
-import { AFTER, holdView, pricesOf, rangeOf, TIME, timeWhole, type Range, type Scale, type View } from './scale'
+import { AFTER, holdView, pricesOf, rangeOf, TIME, type Range, type Scale, type View } from './scale'
 import { Scene, Tag, type Compared, type Mark, type Plotted, type Shown, type Space } from './scene'
 import { DrawingShape, moved, ONCE, type Drawing, type Point, type Shape, type Tool } from './shapes'
 
@@ -126,7 +128,7 @@ export function Chart({ all, tf, type, hollow, log, shown, tool, onTool, drawing
   const [picked, setPicked] = useState<number | null>(null)
   const [dragged, setDragged] = useState<Drawing | null>(null)
   const [alertAt, setAlertAt] = useState<{ id: string; price: number } | null>(null)
-  const [asked, setAsked] = useState<{ x: number; y: number; price: number } | null>(null)
+  const [asked, setAsked] = useState<(MenuPlace & { price: number }) | null>(null)
   const held = useRef<Held | null>(null)
   const [holding, setHolding] = useState(false)
   const data = useMemo(() => (type === 'heikin' ? heikin(all) : all), [all, type])
@@ -267,7 +269,7 @@ export function Chart({ all, tf, type, hollow, log, shown, tool, onTool, drawing
     e.preventDefault(); e.stopPropagation()
     const { y } = local(e)
     setPicked(drawings.find((d) => String(d.id) === (e.target as Element).closest<HTMLElement>('[data-drawing]')?.dataset.drawing)?.id ?? null)
-    setAsked({ x: e.clientX, y: e.clientY, price: P(Math.max(0, Math.min(mainH, y))) })
+    setAsked({ x: e.clientX, y: e.clientY, keyed: byKey(e), price: P(Math.max(0, Math.min(mainH, y))) })
   }
   const keys = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget || e.altKey) return
@@ -291,7 +293,7 @@ export function Chart({ all, tf, type, hollow, log, shown, tool, onTool, drawing
   const cur = data[at] ?? newest
   const m = draft?.type === 'measure' ? draft : measure
   const drawn = dragged ? drawings.map((d) => (held.current?.kind === 'drawing' && d.id === held.current.was.id ? dragged : d)) : drawings
-  const when = times[at] === undefined ? '' : timeWhole(times[at]!, tf.minutes), wide = when.length * 6.7 + 14
+  const when = times[at] === undefined ? '' : `${weekday(times[at]!)} ${candleTime(times[at]!, tf.minutes)}`, wide = when.length * 6.7 + 14
   const moves = ((cur.c - cur.o) / cur.o) * 100
   const canAlert = inside && inside.y <= mainH && tool === 'cursor' && !holding && onAlert
   const items: MenuEntry[] = asked ? [...(picked !== null ? [{ label: 'Remove this drawing', lead: <Icon icon={Cross} size="sm" />, danger: true, onSelect: () => { onDrawings(drawings.filter((d) => d.id !== picked)); setPicked(null) } } as MenuEntry, { kind: 'sep' } as MenuEntry] : []), ...(menu?.(asked.price) ?? [])] : []

@@ -3,7 +3,7 @@
    (note.tsx), the notes as they were changed, or the graph; at the right what is known of what is open. */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
-import { AppWindow, ArrowDownUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, ChevronsUpDown, Clock, CornerDownLeft, FilePlus, FileStack, FileText, FolderInput, FolderOpen, FolderPlus, Hash, ListChevronsDownUp, ListChevronsUpDown, Network, SlidersHorizontal, Star, StarOff, Tags as TagsSign } from 'lucide-react'
+import { AppWindow, ArrowDownUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, ChevronsUpDown, Clock, CornerDownLeft, FilePlus, FileStack, FileText, FolderInput, FolderOpen, FolderPlus, Hash, ListChevronsDownUp, ListChevronsUpDown, Network, SlidersHorizontal, Star, StarOff } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { useCore } from '@/data/core'
 import { listNotes, newFolder, readPlaces, searchNotes, usePlaces, watchPlaces, type Found, type NoteSummary, type Place, type VaultSettings } from '@/data/places'
@@ -12,7 +12,7 @@ import { setSetting, setting, useSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { open as openWindow } from '@/desktop/store'
 import { Button, Empty, Glyph, Icon, Menu, Segmented, Signal, Skeleton, Tip, type MenuEntry } from '@/ui'
-import { plural, shortSize } from '@/ui/format'
+import { count, plural, shortSize } from '@/ui/format'
 import { useKeysHere } from '@/ui/keys'
 import { Fact, FactList, Find, Fold, Group, List, Place as PlaceLine } from '@/ui/list'
 import { Main, Screen, Side, useScreen } from '@/ui/screen'
@@ -300,11 +300,11 @@ function AboutVault({ place, listed }: { place: Place; listed: Listed }) {
   return (
     <Fold id="vault.this" title="This vault">
       <FactList>
-        <Fact name="Notes">{notes.length.toLocaleString('en-GB')}</Fact>
-        <Fact name="Words">{sum((n) => n.words).toLocaleString('en-GB')}</Fact>
-        <Fact name="Links">{sum((n) => n.links_out).toLocaleString('en-GB')}</Fact>
+        <Fact name="Notes">{count(notes.length)}</Fact>
+        <Fact name="Words">{count(sum((n) => n.words))}</Fact>
+        <Fact name="Links">{count(sum((n) => n.links_out))}</Fact>
         <Fact name="Tags">{new Set(notes.flatMap((n) => n.tags.map((t) => t.toLowerCase()))).size}</Fact>
-        <Fact name="Other files">{files.length.toLocaleString('en-GB')}</Fact>
+        <Fact name="Other files">{count(files.length)}</Fact>
         <Fact name="Size of its notes">{shortSize(sum((n) => n.size))}</Fact>
         <Fact name="On the disk" title={place.path}>{place.path.split('/').filter(Boolean).at(-1) ?? place.path}</Fact>
         {place.keep_in_step ? <Fact name="In step with" title={held ? `Not now. ${held.message}` : place.keep_in_step}>{held && <Glyph name="task-needs-input" tone="caution" label="Not now" />} {place.keep_in_step.split('/').filter(Boolean).at(-1)}</Fact> : place.obsidian ? <Fact name="Kind">Obsidian's, where it is</Fact> : null}

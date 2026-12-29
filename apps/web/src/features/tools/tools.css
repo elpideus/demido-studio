@@ -15,14 +15,12 @@
   .tools__link:hover { color: var(--d-color-text-primary); }
   .tools__notes { display: grid; gap: var(--d-space-6); margin: 0; padding-inline-start: var(--d-space-20); list-style: disc; color: var(--d-color-text-secondary); }
   .tools__notes ::marker { color: var(--d-color-text-tertiary); }
-  .tools__level { width: 9rem; }
   .tools__ends { display: flex; align-items: center; gap: var(--d-space-8); }
   .tools__told { gap: var(--d-space-12); padding: var(--d-space-16); }
   .tools__told > * { margin: 0; overflow-wrap: anywhere; }
   .tools__told > code { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
   .tools :is(.tools__told > pre, .tools__text, .tools__command) { max-height: 24rem; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   .tools__none { margin: var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
-  .tools__form { margin-block-start: var(--d-space-16); }
   .tools__small { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-wrap: pretty; }
   .tools .scr__mid .d-signal { margin: 0 var(--d-space-8) var(--d-space-8) 0; }
 }

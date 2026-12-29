@@ -6,12 +6,12 @@ import { hubModel, readToken, removeToken, saveToken, searchHub, startDownload, 
 import { openOutside } from '@/data/outside'
 import { About, Button, Dialog, Icon, Section, Signal, Skeleton, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { plural, shortCount, shortSize } from '@/ui/format'
+import { count, dayMonth, plural, shortCount, shortSize } from '@/ui/format'
 import { Face, Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Prose } from '@/ui/prose'
 import { Main } from '@/ui/screen'
 import { Bar, CanDo } from './parts'
-import { day, FIT, fitOf, fitWhy, gb, nameOf, numbers, numbersShort, repoName, tokens } from './words'
+import { FIT, fitOf, fitWhy, gb, nameOf, numbers, numbersShort, repoName, tokens } from './words'
 
 /* ───────── searching ───────── */
 
@@ -214,9 +214,9 @@ export function HubDetails({ detail }: { detail: HubDetail }) {
           {m.params !== null && <Fact name="Parameters">{numbers(m.params)}</Fact>}
           {m.context_length !== null && <Fact name="Can hold">{tokens(m.context_length)}</Fact>}
           <Fact name="Licence">{m.licence ?? 'not given'}</Fact>
-          {m.updated && <Fact name="Updated">{day(m.updated)}</Fact>}
-          <Fact name="Downloads">{m.downloads.toLocaleString('en-GB')}</Fact>
-          <Fact name="Likes">{m.likes.toLocaleString('en-GB')}</Fact>
+          {m.updated && <Fact name="Updated">{dayMonth(Date.parse(m.updated))}</Fact>}
+          <Fact name="Downloads">{count(m.downloads)}</Fact>
+          <Fact name="Likes">{count(m.likes)}</Fact>
           {m.architecture && <Fact name="Kind">{m.architecture}</Fact>}
           <Fact name="Version" title={detail.revision}>{detail.revision.slice(0, 10)}</Fact>
         </FactList>

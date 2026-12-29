@@ -1,0 +1,39 @@
+/* Edge: the line between two parts that the person drags; one of them grows, the other gives way. It is drawn inside the part
+   that grows (position: relative), on the side where the other is.
+   <div class="d-edge" data-side="end" role="separator" aria-orientation="vertical" aria-label="Width of this column"
+        aria-valuenow="21" aria-valuemin="15" aria-valuemax="34" tabindex="0"></div>
+   data-side: start · end (parts beside one another) · top · bottom (one above the other). data-held: while it is dragged.
+   Not seen until the pointer or the keyboard is on it. */
+
+@layer demido.components {
+  .d-edge {
+    position: absolute;
+    z-index: 3;
+    inset-block: 0;
+    width: var(--d-space-8);
+    cursor: col-resize;
+    touch-action: none;
+    outline: 0;
+  }
+  .d-edge::after {
+    content: "";
+    position: absolute;
+    inset: 0 calc(50% - 1px);
+    background: transparent;
+    transition: background-color var(--d-duration-fast) var(--d-ease-standard) 80ms;
+  }
+  .d-edge[data-side="start"] { inset-inline-start: calc(-1 * var(--d-space-4)); }
+  .d-edge[data-side="end"] { inset-inline-end: calc(-1 * var(--d-space-4)); }
+  .d-edge:is([data-side="top"], [data-side="bottom"]) { inset-block: auto; inset-inline: 0; width: auto; height: var(--d-space-8); cursor: row-resize; }
+  .d-edge:is([data-side="top"], [data-side="bottom"])::after { inset: calc(50% - 1px) 0; }
+  .d-edge[data-side="top"] { inset-block-start: calc(-1 * var(--d-space-4)); }
+  .d-edge[data-side="bottom"] { inset-block-end: calc(-1 * var(--d-space-4)); }
+  @media (hover: hover) and (pointer: fine) {
+    .d-edge:hover::after { background: var(--d-color-border-strong); }
+  }
+  .d-edge[data-held]::after { background: var(--d-color-border-strong); }
+  .d-edge:focus-visible::after { background: var(--d-color-focus); }
+  @media (prefers-reduced-motion: reduce) {
+    .d-edge::after { transition: none; }
+  }
+}

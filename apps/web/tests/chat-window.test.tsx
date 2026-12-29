@@ -13,9 +13,8 @@ import { Lightbox, type Seen } from '@/features/messages/carried'
 import { brief, hasPicture, wayOf } from '@/features/messages/chat'
 import type { Chat, Line } from '@/features/messages/conversation'
 import { useUnsent } from '@/features/messages/outbox'
-import { hueOf } from '@/features/messages/picture'
 import { NewChatDialog, ScheduleDialog } from '@/features/messages/pickers'
-import { clock, dayOf, moment, whole } from '@/features/messages/when'
+import { moment } from '@/ui/format'
 import { plainWords, Words } from '@/features/messages/words'
 import { FakeCore, Refusal, settle } from './fake-core'
 
@@ -54,23 +53,6 @@ beforeEach(() => {
   core.reply('POST', /(read|typing)$/, () => true)
 })
 
-describe('when something was said', () => {
-  const now = new Date(2026, 11, 29, 12).getTime()
-  it('is a day in our words and a time of 24 hours, never American', () => {
-    expect(clock(new Date(2026, 11, 26, 3, 29).getTime())).toBe('03:29')
-    expect(clock(new Date(2026, 11, 26, 23, 5).getTime())).toBe('23:05')
-    expect(dayOf(now, now)).toBe('Today')
-    expect(dayOf(now - 86_400_000, now)).toBe('Yesterday')
-    expect(dayOf(new Date(2026, 11, 26, 3, 29).getTime(), now)).toBe('Saturday 26 December')
-    expect(dayOf(new Date(2025, 0, 3, 9).getTime(), now)).toBe('Friday 3 January 2025')
-    expect(whole(new Date(2026, 11, 26, 3, 29).getTime())).toBe('Saturday 26 December 2026 at 03:29')
-  })
-  it('says the same for the same day of another month', () => {
-    expect(dayOf(new Date(2026, 9, 26, 9).getTime(), now)).toBe('Monday 26 October')
-    expect(dayOf(new Date(2026, 10, 26, 9).getTime(), now)).toBe('Thursday 26 November')
-  })
-})
-
 describe('the words of a message', () => {
   it('run from the right where their first letter does', () => {
     expect(wayOf('مجموعة المتطوعين')).toBe('rtl')
@@ -101,12 +83,6 @@ describe('the words of a message', () => {
     expect(hasPicture({ media: { kind: 'video', round: true } })).toBe(false)
     expect(hasPicture({ media: { kind: 'voice' } })).toBe(false)
   })
-})
-
-it('people whose ids count up have colours well apart', () => {
-  const far = (a: number, b: number) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b))
-  expect(far(hueOf('user-1'), hueOf('user-2'))).toBeGreaterThan(40)
-  expect(hueOf('user-1')).toBe(hueOf('user-1'))
 })
 
 describe('the list', () => {

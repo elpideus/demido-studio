@@ -8,8 +8,9 @@ import { back, draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
 import { ownWords } from '@/data/own-words'
 import { useNavigate } from 'react-router'
 import { MessageSquareText, SendHorizontal, Square, X } from 'lucide-react'
-import { Button, Glyph, Icon, Select, Signal, Tip } from '@/ui'
+import { Button, cx, Glyph, Icon, Select, Signal, Tip } from '@/ui'
 import { Prose } from '@/ui/prose'
+import { useInDetails } from '@/ui/screen'
 import { coreSend } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { readSession, say, stopAnswer, useOpenSession, useReal, type CoreMessage } from '@/data/real-sessions'
@@ -59,7 +60,10 @@ function Answer({ m }: { m: CoreMessage }) {
   )
 }
 
-export function AskBeside({ about, title, suggestions, onClose }: { about: About; title: string; suggestions: string[]; onClose: () => void }) {
+/** A small conversation about a thing. In a screen's `details` it fills them, and has no head of its own: they have a name and
+    a way to shut them. Anywhere else it is a column with its own, and `onClose` shuts it. */
+export function AskBeside({ about, title, suggestions, onClose }: { about: About; title: string; suggestions: string[]; onClose?: () => void }) {
+  const inDetails = useInDetails()
   const key = JSON.stringify(about)
   // Read by the thing in front each time it is drawn: what was asked about one is never shown beside another.
   const session = asked.get(key) ?? null
@@ -99,17 +103,19 @@ export function AskBeside({ about, title, suggestions, onClose }: { about: About
     }
   }
 
+  const Part = inDetails ? 'section' : 'aside'
   return (
-    <aside className="app-ask app-ask--beside" aria-label={title}>
-      <header className="app-ask__head">
-        <Icon icon={MessageSquareText} size="sm" />
-        <span className="app-ask__title">{title}</span>
-        {session && <Tip label="Open as a session, with everything it did" side="bottom"><Button size="sm" variant="ghost" onClick={() => navigate(`/sessions/${encodeURIComponent(session)}`)}>Open</Button></Tip>}
-        <Tip label="Close" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Close" onClick={onClose}><Icon icon={X} size="sm" /></Button></Tip>
-      </header>
+    <Part className={cx('app-ask', inDetails ? 'app-ask--in scr__fill' : 'app-ask--beside')} aria-label={title}>
+      {(!inDetails || session) && (
+        <header className="app-ask__head">
+          {!inDetails && <><Icon icon={MessageSquareText} size="sm" /><span className="app-ask__title">{title}</span></>}
+          {session && <Tip label="Open as a session, with everything it did" side="bottom"><Button size="sm" variant="ghost" onClick={() => navigate(`/sessions/${encodeURIComponent(session)}`)}>Open</Button></Tip>}
+          {!inDetails && onClose && <Tip label="Close" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Close" onClick={onClose}><Icon icon={X} size="sm" /></Button></Tip>}
+        </header>
+      )}
       <div className="app-ask__thread" ref={box}>
         {messages.length === 0 && !sending && (models.length === 0 ? (
-          <Signal level="note">No model to ask: download one in Models, or choose one in Providers. Claude Code and OpenCode work with their own tools, not these.</Signal>
+          <Signal level="note">No model to ask: get one in Models, or in Providers choose one or add a server of your own. Claude Code and OpenCode work with their own tools, not these.</Signal>
         ) : (
           <div className="app-stack">
             <p className="d-text-secondary">Ask about it here: the model answers beside it, in a session of its own.</p>
@@ -134,6 +140,6 @@ export function AskBeside({ about, title, suggestions, onClose }: { about: About
           ? <Button iconOnly aria-label="Stop" type="button" onClick={() => void stopAnswer(session)}><Icon icon={Square} /></Button>
           : <Button variant="primary" iconOnly aria-label="Ask" type="submit" disabled={!q.trim() || busy}><Icon icon={SendHorizontal} /></Button>}
       </form>
-    </aside>
+    </Part>
   )
 }

@@ -12,7 +12,7 @@ import { compareText, deleteFile, draftKey, fileUrl, MOST_TEXT, readText, rename
 import { Button, Dialog, Empty, Glyph, Icon, Menu, Signal, type MenuEntry } from '@/ui'
 import { Chart } from '@/ui/chart'
 import { copyText } from '@/ui/clipboard'
-import { longTime, plural, shortSize, shortTime } from '@/ui/format'
+import { count, length, longTime, plural, shortSize, shortTime } from '@/ui/format'
 import { download } from './acts'
 import { ForGood, NameIt } from './ask'
 import { CHART, entryAt, joined, kindOf, parentOf, PROSE, TABLE } from './kinds'
@@ -151,7 +151,7 @@ function TextFile({ session, entry, onOpen, frame }: { session: string; entry: F
   const previewable = kind === 'markdown' || kind === 'html' || chart || table
   const panes: View = previewable ? view : 'source'
   const bytes = useMemo(() => (opened && !partial ? new TextEncoder().encode(opened.text).length : entry.size), [opened, partial, entry.size])
-  const count = useMemo(() => ({ lines: shown ? shown.split('\n').length - (shown.endsWith('\n') ? 1 : 0) : 0, words: shown.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu)?.length ?? 0 }), [shown])
+  const has = useMemo(() => ({ lines: shown ? shown.split('\n').length - (shown.endsWith('\n') ? 1 : 0) : 0, words: shown.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu)?.length ?? 0 }), [shown])
 
   const changed = (text: string) => {
     const now = seen.current
@@ -227,7 +227,7 @@ function TextFile({ session, entry, onOpen, frame }: { session: string; entry: F
     size: bytes,
     modified: opened?.modified ?? entry.modified,
     facts: opened === null ? [] : [
-      ...(table ? [] : [[partial ? 'Lines shown' : 'Lines', count.lines.toLocaleString('en-GB')], ...(kind === 'markdown' || PROSE.test(entry.name) ? [[partial ? 'Words shown' : 'Words', count.words.toLocaleString('en-GB')]] : [])] as [string, string][]),
+      ...(table ? [] : [[partial ? 'Lines shown' : 'Lines', count(has.lines)], ...(kind === 'markdown' || PROSE.test(entry.name) ? [[partial ? 'Words shown' : 'Words', count(has.words)]] : [])] as [string, string][]),
       ...(at && panes !== 'preview' ? [at[2] ? ['Chosen', plural(at[2], 'letter')] : ['Writing at', `Line ${at[0]}, column ${at[1]}`]] as [string, string][] : []),
     ],
     notice,
@@ -251,8 +251,7 @@ function ShownFile({ session, entry, folder, onStep, frame }: { session: string;
   const [bad, setBad] = useState(false)
   // Read again when the file is written: the address stays the same, so it is told apart by when it changed.
   const url = `${fileUrl(session, entry.path)}${entry.modified ? `&at=${entry.modified}` : ''}`
-  const long = (s: number) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '')
-  const heard = (e: { currentTarget: HTMLMediaElement }) => { const m = e.currentTarget, v = m as HTMLVideoElement; setFacts([...(long(m.duration) ? [['Length', long(m.duration)] as [string, string]] : []), ...(v.videoWidth ? [['Width and height', `${v.videoWidth} × ${v.videoHeight}`] as [string, string]] : [])]) }
+  const heard = (e: { currentTarget: HTMLMediaElement }) => { const m = e.currentTarget, v = m as HTMLVideoElement; setFacts([...(length(m.duration) ? [['Length', length(m.duration)] as [string, string]] : []), ...(v.videoWidth ? [['Width and height', `${v.videoWidth} × ${v.videoHeight}`] as [string, string]] : [])]) }
   const broken = <div className="files__preview"><Signal level="caution">{entry.name} could not be played: it is damaged, or in a form this window does not know.</Signal></div>
   return frame({
     state: '', views: null, save: null, saving: false, editable: false, menu: [], size: entry.size, modified: entry.modified, facts, notice: null,

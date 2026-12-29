@@ -1,7 +1,5 @@
 /* Model servers of the person's own (own-server.tsx). */
 @layer demido.app {
-  .own-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); }
-  .own-form .d-segmented { justify-self: start; max-width: 100%; }
   .own-usual { display: flex; flex-wrap: wrap; gap: var(--d-space-6); margin-block-start: var(--d-space-4); }
   .own-even { margin-block-start: var(--d-space-8); }
 

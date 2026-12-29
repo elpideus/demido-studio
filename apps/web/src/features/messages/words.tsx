@@ -7,9 +7,8 @@
    else, and in the words' colour where Telegram says so; until one comes, and if it cannot, its emoji shows. */
 import { createContext, Fragment, useContext, useEffect, useState, type ReactNode } from 'react'
 import { coreGet } from '@/data/core'
-import { longTime } from '@/ui/format'
+import { longTime, moment } from '@/ui/format'
 import { Sticker, stickerUrl } from './carried'
-import { moment } from './when'
 import './words.css'
 
 /** The account whose words are shown: Telegram's custom emoji are fetched through it. */

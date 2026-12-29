@@ -11,6 +11,7 @@
    Toast:    <div class="d-toast" role="status"><span>Model unloaded after 5 min idle.</span><button class="d-button d-button--sm">Reload</button></div>
              Stack them in .d-toasts (top centre, under a window's title row: at the bottom are the boxes a person writes in). They leave the way they came.
    Dialog:   <dialog class="d-dialog"><h2 class="d-dialog__title">Delete 3 sessions?</h2><p class="d-dialog__text">This cannot be undone.</p>
+             <div class="d-dialog__body">...what is asked for, if anything: things in it stand one gap apart, a form's too...</div>
              <div class="d-dialog__actions"><button class="d-button">Cancel</button><button class="d-button d-button--danger">Delete 3 sessions</button></div></dialog>
              State the consequence; the button repeats the verb. Never "Are you sure?". Opens from the centre. */
 
@@ -199,10 +200,12 @@
     margin-block-start: var(--d-space-6);
     color: var(--d-color-text-secondary);
   }
-  /* What is asked for stands clear of what is said above it. */
-  :where(.d-dialog) > :where(.d-dialog__title, .d-dialog__text) + :where(:not(.d-dialog__text, .d-dialog__actions)) {
-    margin-block-start: var(--d-space-12);
-  }
+  /* What is asked for: one gap above it and between its things, and none of them brings a margin of its own. */
+  .d-dialog__body { margin-block-start: var(--d-space-16); }
+  .d-dialog__body:empty { display: none; }
+  .d-dialog__body, :where(.d-dialog__body > form) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); }
+  .d-dialog__body > * { margin-block: 0 !important; }
+  :where(.d-dialog__body, .d-dialog__body > form) > :where(.d-button, .d-segmented-room, .d-chip) { justify-self: start; }
   /* The buttons stay in view however long what is above them is. */
   .d-dialog__actions {
     position: sticky;

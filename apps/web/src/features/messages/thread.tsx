@@ -1,10 +1,10 @@
 /* A conversation's messages, the oldest first: days, what is new, who wrote, photos sent together as one, where some are
    missing, and at the end what is on its way. It holds how it looks; what is read, and what a press does, is
    conversation.tsx's. */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type UIEvent } from 'react'
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type UIEvent } from 'react'
 import { ArrowDown, FileUp } from 'lucide-react'
-import { Glyph, Icon, MenuAt, selectedWithin, type MenuEntry } from '@/ui'
-import { shortCount } from '@/ui/format'
+import { Glyph, Icon, MenuAt, selectedWithin, type MenuEntry, type MenuPlace } from '@/ui'
+import { dayOf, shortCount } from '@/ui/format'
 import { carries, visual, type Line, type Show } from './chat'
 import { Gap, type GapState } from './gaps'
 import { Message, type Does } from './message'
@@ -12,7 +12,6 @@ import { waitsFor, type Unsent } from './outbox'
 import type { Service } from './services'
 import type { Standing } from './standing'
 import { UnsentRow } from './unsent'
-import { dayOf } from './when'
 import { plainWords } from './words'
 
 /** The same functions at every drawing, each doing what the newest of its kind does: what is given to a message does not
@@ -80,17 +79,11 @@ export function Thread(p: ThreadProps) {
   const { account, svc, lines, does, nameFor, picked } = p
   const discord = svc.id === 'discord', telegram = svc.id === 'telegram'
   const byId = useMemo(() => new Map(lines.map((l) => [l.id, l])), [lines])
-  const [menu, setMenu] = useState<{ at: { x: number; y: number } | null; items: MenuEntry[]; row: HTMLElement; keyed: boolean } | null>(null)
+  const [menu, setMenu] = useState<{ at: MenuPlace | null; items: MenuEntry[]; row: HTMLElement } | null>(null)
   const all = useSteady<Does>({
     ...does,
-    menu: (l, at, row, keyed = false) => { const items = p.menuOf(l, selectedWithin(row)); if (items.length) setMenu({ at, items, row, keyed }) },
+    menu: (l, at, row) => { const items = p.menuOf(l, selectedWithin(row)); if (items.length) setMenu({ at, items, row }) },
   })
-  // Opened with a key, the menu has its first entry ready, as one opened from a button has.
-  useEffect(() => {
-    if (!menu?.at || !menu.keyed) return
-    const soon = window.setTimeout(() => menu.row.ownerDocument.querySelector<HTMLElement>('.d-menu [role="menuitem"]')?.focus(), 40)
-    return () => window.clearTimeout(soon)
-  }, [menu])
 
   const rows: ReactNode[] = []
   const place = new Map(lines.map((l, i) => [l.id, i]))

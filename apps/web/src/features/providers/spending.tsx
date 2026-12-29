@@ -6,14 +6,13 @@ import { dollars, modelName, useProviders, type Spending } from '@/data/provider
 import { useSettings } from '@/data/settings'
 import { CoreRow } from '@/features/settings/rows'
 import { Button, Empty, NotBuilt, Section, Signal, Tip } from '@/ui'
-import { plural } from '@/ui/format'
+import { count, dayMonth, month, plural } from '@/ui/format'
 import { Fact, FactList, Fold, Some } from '@/ui/list'
 import { Main } from '@/ui/screen'
 import { monthEnd, nearLimit, OwnLimitRow } from './parts'
 
 /** The day the prices were read, from the core's `2026-11-21`, as a person writes it. */
-const readOn = (day: string) => { const at = Date.parse(day); return Number.isNaN(at) ? day : new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' }) }
-const month = (at: number) => new Date(at).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
+const readOn = (day: string) => dayMonth(Date.parse(`${day}T00:00`)) || day
 
 export function SpendingMain({ s }: { s: Spending }) {
   const go = useNavigate()
@@ -50,7 +49,7 @@ export function SpendingMain({ s }: { s: Spending }) {
               <Some of={rows}>{(r) => (
                 <li key={`${r.provider}/${r.model}`} style={{ '--_part': most > 0 ? r.cost_usd / most : 0 } as React.CSSProperties}>
                   <span className="prov-model__text"><span><b title={`${r.provider}/${r.model}`}>{modelName(`${r.provider}/${r.model}`, providers)}</b></span>
-                    <small>{named(r.provider)} · {plural(r.requests, 'request')}{r.input + r.output > 0 ? ` · ${r.input.toLocaleString('en-GB')} tokens read, ${r.output.toLocaleString('en-GB')} written` : ''}</small></span>
+                    <small>{named(r.provider)} · {plural(r.requests, 'request')}{r.input + r.output > 0 ? ` · ${count(r.input)} tokens read, ${count(r.output)} written` : ''}</small></span>
                   <Tip label={r.counted ? (r.exact ? 'The provider’s own figure.' : 'Counted by Demido from the tokens the provider reported.') : 'What the program said this cost. Your own plan with its maker holds it, not the limit here.'}><span className="prov-spent__cost">{dollars(r.cost_usd)}<small>{r.counted ? (r.exact ? '' : 'estimated') : 'its plan'}</small></span></Tip>
                 </li>
               )}</Some>
@@ -66,7 +65,7 @@ export function SpendingMain({ s }: { s: Spending }) {
 }
 
 export function SpendingDetails({ s }: { s: Spending }) {
-  const sum = (of: 'requests' | 'input' | 'output') => s.by_model.reduce((n, r) => n + r[of], 0).toLocaleString('en-GB')
+  const sum = (of: 'requests' | 'input' | 'output') => count(s.by_model.reduce((n, r) => n + r[of], 0))
   const plan = s.by_model.filter((r) => !r.counted).reduce((n, r) => n + r.cost_usd, 0)
   return (
     <Fold id="providers.sum" title="This month">

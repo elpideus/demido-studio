@@ -1,5 +1,5 @@
 /* The keyboard's rules, in one place: which press sends, and which window a press is for. */
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useRef, type MouseEvent, type RefObject } from 'react'
 
 /** Whether this key press sends what is typed: Enter, without Shift, and not the Enter that ends a word being composed
     (Japanese, Chinese and Korean are typed so, and that Enter belongs to the word). Safari says the word has ended just
@@ -7,6 +7,10 @@ import { useEffect, useRef, type RefObject } from 'react'
 export function isSend(e: { key: string; shiftKey: boolean; nativeEvent?: { isComposing?: boolean }; isComposing?: boolean; keyCode?: number }): boolean {
   return e.key === 'Enter' && !e.shiftKey && !(e.nativeEvent?.isComposing ?? e.isComposing) && e.keyCode !== 229
 }
+
+/** Whether a press or a right click was made with the keyboard: Enter or Space on a button, the menu key, Shift+F10. A
+    browser gives such a right click a place too, so its place does not tell. */
+export const byKey = (e: MouseEvent) => (e.type === 'contextmenu' ? e.button !== 2 && !(e.nativeEvent as PointerEvent).pointerType : e.detail === 0)
 
 /** The window of the desktop this is drawn in; `null` in the classic layout, and in a window taken out of Demido. */
 const windowOf = (el: Element | null) => el?.closest('.win') ?? null

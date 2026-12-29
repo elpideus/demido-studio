@@ -5,12 +5,12 @@
    away takes nothing with it. */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { ChevronRight, Ellipsis } from 'lucide-react'
-import { Button, cx, Icon, MenuAt, type MenuEntry } from '@/ui'
-import { inField } from '@/ui/keys'
+import { Button, cx, Icon, MenuAt, type MenuEntry, type MenuPlace } from '@/ui'
+import { byKey, inField } from '@/ui/keys'
+import { remOf } from '@/ui/room'
 
 export interface TreeRow { key: string; name: string; depth: number; folder: boolean; open?: boolean }
 
-const remOf = (el: Element) => parseFloat(el.ownerDocument.defaultView!.getComputedStyle(el.ownerDocument.documentElement).fontSize) || 16
 /** What scrolls the list: the nearest thing around it that does. */
 function scrollerOf(el: Element): HTMLElement | null {
   for (let at = el.parentElement; at; at = at.parentElement) {
@@ -135,7 +135,7 @@ export function Rows<R extends TreeRow>({ rows, label, chosen, several, current,
   const place = useMemo(() => new Map(rows.map((r, i) => [r.key, i])), [rows])
   const at = chosen.at === null ? -1 : (place.get(chosen.at) ?? -1)
   const [over, setOver] = useState<string | null>(null)
-  const [asked, setAsked] = useState<{ x: number; y: number; key: string } | null>(null)
+  const [asked, setAsked] = useState<(MenuPlace & { key: string }) | null>(null)
   const typed = useRef({ text: '', when: 0 })
   const holds = useRef<{ key: string; timer: number } | null>(null)
 
@@ -161,7 +161,7 @@ export function Rows<R extends TreeRow>({ rows, label, chosen, several, current,
   }
   const askAt = (i: number) => {
     const el = box.current?.querySelector<HTMLElement>(`[data-row="${i}"]`), r = el?.getBoundingClientRect()
-    if (r) setAsked({ x: r.left + 24, y: r.bottom, key: rows[i]!.key })
+    if (r) setAsked({ x: r.left + 24, y: r.bottom, keyed: true, key: rows[i]!.key })
   }
   const keys = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || inField(e) || (e.target as Element).closest('button')) return
@@ -237,7 +237,7 @@ export function Rows<R extends TreeRow>({ rows, label, chosen, several, current,
             {menu && (
               <span className="rows__more">
                 <Button variant="ghost" size="sm" iconOnly tabIndex={-1} aria-label={`More for ${row.name}`} data-popup-open={asked?.key === row.key ? '' : undefined}
-                  onClick={(e) => { e.stopPropagation(); if (!on) chosen.only(row.key); const r = e.currentTarget.getBoundingClientRect(); setAsked({ x: r.left, y: r.bottom, key: row.key }) }} onDoubleClick={(e) => e.stopPropagation()}><Icon icon={Ellipsis} size="sm" /></Button>
+                  onClick={(e) => { e.stopPropagation(); if (!on) chosen.only(row.key); const r = e.currentTarget.getBoundingClientRect(); setAsked({ x: r.left, y: r.bottom, keyed: byKey(e), key: row.key }) }} onDoubleClick={(e) => e.stopPropagation()}><Icon icon={Ellipsis} size="sm" /></Button>
               </span>
             )}
           </div>

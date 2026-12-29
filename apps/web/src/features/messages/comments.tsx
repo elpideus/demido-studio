@@ -8,6 +8,7 @@ import { draftOf, dropDraft, useDraft } from '@/data/drafts'
 import { change, known, useRead } from '@/data/read'
 import { toast } from '@/data/toasts'
 import { Button, Icon, Signal, Skeleton, Tip } from '@/ui'
+import { longTime, stamp } from '@/ui/format'
 import { isSend } from '@/ui/keys'
 import { linesKey, replyOf, wordsOf, type Place } from './box'
 import { Carried } from './carried'
@@ -17,7 +18,6 @@ import { apart, putBack, sendOut, useUnsent, waitsFor } from './outbox'
 import type { Standing } from './standing'
 import { Picture } from './picture'
 import { OnItsWay, UnsentNote } from './unsent'
-import { stamp, whole } from './when'
 import { Words } from './words'
 
 const enc = encodeURIComponent
@@ -79,7 +79,7 @@ export function Comments({ account, post, name, standing, onClose, onOpen }: {
   const byId = new Map((lines ?? []).map((l) => [l.id, l]))
 
   return (
-    <div className="wa__comments">
+    <div className="wa__comments scr__fill">
       <div className="wa__comments-all scr__scroll" ref={list}>
         <blockquote className="wa__comments-post"><Words text={post.text || (post.media ? carries(post.media) : '')} entities={post.extra?.entities} service="telegram" /></blockquote>
         {error && <Signal level="caution" actions={<Button size="sm" onClick={() => void again()}>Try again</Button>}>The comments were not read. {error}</Signal>}
@@ -97,7 +97,7 @@ export function Comments({ account, post, name, standing, onClose, onOpen }: {
                 {l.media && <Carried line={l} account={account} service="telegram" onOpen={onOpen} />}
                 {l.text && <p className="wa__text" dir="auto"><Words text={l.text} entities={l.extra?.entities} service="telegram" /></p>}
                 <span className="wa__comment-meta">
-                  <time className="d-text-tertiary" title={whole(l.at)}>{stamp(l.at)}</time>
+                  <time className="d-text-tertiary" title={longTime(l.at)}>{stamp(l.at)}</time>
                   <Tip label="Answer this comment"><button type="button" className="wa__action" aria-label="Answer this comment" onClick={() => setReplyTo(l)}><Icon icon={Reply} size="sm" /></button></Tip>
                 </span>
               </li>

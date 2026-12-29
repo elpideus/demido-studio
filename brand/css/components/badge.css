@@ -6,6 +6,7 @@
 
    Capability chip (models browser):
      <span class="d-chip"><span class="d-icon">…</span>Vision</span>      data-off = the model lacks it
+     To press: <button type="button" class="d-chip" aria-pressed="true">Shorter</button>      filled; aria-pressed only where it stays chosen
 
    Tool status, from the brief:  <span class="d-badge d-badge--dashed">Deprecated</span>   <span class="d-badge d-badge--outline">External</span>
 
@@ -70,6 +71,22 @@
     box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline);
     color: var(--d-color-text-disabled);
     text-decoration: line-through;
+  }
+  button.d-chip {
+    border: 0;
+    background: var(--d-color-fill-control);
+    color: var(--d-color-text-primary);
+    font-family: inherit;
+    cursor: pointer;
+    transition:
+      background-color var(--d-duration-fast) var(--d-ease-standard),
+      transform var(--d-duration-instant) var(--d-ease-out);
+  }
+  button.d-chip[aria-pressed="true"] { background: var(--d-color-fill-selected); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-strong); }
+  button.d-chip:active { background: var(--d-color-border-default); transform: scale(0.97); }
+  button.d-chip:disabled { opacity: var(--d-opacity-disabled); pointer-events: none; }
+  @media (hover: hover) and (pointer: fine) {
+    button.d-chip:not(:active, [aria-pressed="true"]):hover { background: var(--d-color-fill-pressed); }
   }
 
   .d-kbd {

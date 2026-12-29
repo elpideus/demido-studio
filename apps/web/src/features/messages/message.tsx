@@ -3,20 +3,21 @@
    conversation stays quick while the person types or somebody else is typing. */
 import { memo, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { Check, ChevronDown, Eye, Forward, MessageCircle, Pin, Reply, Smile, Star, Timer } from 'lucide-react'
-import { cx, Icon, Tip } from '@/ui'
+import { cx, Icon, Tip, type MenuPlace } from '@/ui'
 import { ReactionButton } from '@/ui/emoji'
-import { shortCount } from '@/ui/format'
+import { clock, longTime, shortCount } from '@/ui/format'
+import { byKey } from '@/ui/keys'
+import { hueOf } from '@/ui/list'
 import { Album, Carried, fileUrl, LinkCard, thumbUrl, type Carrier } from './carried'
 import { hasPicture, wayOf, type BotButton, type Line, type Show } from './chat'
 import { ownFile } from './outbox'
-import { hueOf, Picture, Ticks } from './picture'
-import { clock, whole } from './when'
+import { Picture, Ticks } from './picture'
 import { ReactionFace, Words } from './words'
 
 /** What a message can ask for. The same functions at every drawing (`useSteady`). */
 export interface Does {
   /** Everything that can be done with it, at a point of the window. */
-  menu: (l: Line, at: { x: number; y: number }, row: HTMLElement, keyed?: boolean) => void
+  menu: (l: Line, at: MenuPlace, row: HTMLElement) => void
   react: (l: Line, emoji: string) => void
   reply: (l: Line) => void
   jump: (id: string) => void
@@ -78,16 +79,15 @@ export const Message = memo(function Message({ line: l, album, account, service,
     e.preventDefault()
     const row = e.currentTarget.closest<HTMLElement>('.wa__row')!
     // From the keyboard the press has no place of its own: the message's is taken.
-    const box = (e.type === 'contextmenu' ? row.querySelector('.wa__bubble')! : e.currentTarget).getBoundingClientRect()
-    const there = e.type === 'contextmenu' && (e.clientX || e.clientY)
-    does.menu(l, there ? { x: e.clientX, y: e.clientY } : { x: box.left, y: box.bottom + 4 }, row, !there && (e.type === 'contextmenu' || !e.detail))
+    const keyed = byKey(e), box = (e.type === 'contextmenu' ? row.querySelector('.wa__bubble')! : e.currentTarget).getBoundingClientRect()
+    does.menu(l, e.type === 'contextmenu' && !keyed ? { x: e.clientX, y: e.clientY } : { x: box.left, y: box.bottom + 4, keyed }, row)
   }
   const press = (e: KeyboardEvent<HTMLElement>) => {
     if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
     e.preventDefault()
     if (picking) { does.pick(l, e.shiftKey); return }
     const box = e.currentTarget.querySelector('.wa__bubble')!.getBoundingClientRect()
-    does.menu(l, { x: box.left, y: box.bottom + 4 }, e.currentTarget, true)
+    does.menu(l, { x: box.left, y: box.bottom + 4, keyed: true }, e.currentTarget)
   }
   // The time stands after the last words where it fits there, as in the services' own apps: the words leave it room.
   const said = l.deleted || (!wasFile && Boolean(caption?.text) && !extra.link && !topic && !extra.author)
@@ -95,7 +95,7 @@ export const Message = memo(function Message({ line: l, album, account, service,
   const ticks = last.mine && !l.deleted && service !== 'discord' && last.state
   const room = 2.5 + (ticks ? 1 : 0) + (last.edited ? 2.6 : 0) + (last.pinned ? 1.1 : 0) + (last.starred ? 1.1 : 0) + (extra.views != null ? 3 : 0) + (extra.ttl ? 2.4 : 0)
   const meta = (
-    <span className="wa__meta" title={whole(last.at)} data-plain={last.pinned || last.starred || extra.views != null || extra.author || topic || extra.ttl || (last.edited && !last.deleted) || ticks ? undefined : ''}>
+    <span className="wa__meta" title={longTime(last.at)} data-plain={last.pinned || last.starred || extra.views != null || extra.author || topic || extra.ttl || (last.edited && !last.deleted) || ticks ? undefined : ''}>
       {last.pinned && <Icon icon={Pin} size="sm" label="Pinned" />}
       {last.starred && <Icon icon={Star} size="sm" label="Starred" />}
       {extra.views != null && <span className="wa__views"><Icon icon={Eye} size="sm" label="Seen by" />{shortCount(extra.views)}</span>}

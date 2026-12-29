@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Ellipsis, KeyRound, LogIn, PenLine, Star, Trash2 } from 'lucide-react'
 import { addAccount, changeAccount, dollars, readAccount, removeAccount, replaceKey, signIn, type Account, type PlanLimit, type ProviderAccount, type ProviderView } from '@/data/providers'
 import { Button, ContextMenu, Dialog, Icon, Menu, Signal, type MenuEntry } from '@/ui'
+import { clock, weekday } from '@/ui/format'
 import { isSend } from '@/ui/keys'
 import { Meter, plainAddress } from './parts'
 
@@ -47,7 +48,7 @@ export function AccountDialog({ p, editing, where, onClose }: { p: ProviderView;
     <Dialog open onOpenChange={(o) => !o && onClose()} title={title} text={text}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready || saving} onClick={() => void save()}>{saving ? 'A moment…' : action}</Button></>}>
       {/* Two fields and no button of its own: Enter is caught here, as a form would only for one field. */}
-      <form className="prov-form" onSubmit={(e) => { e.preventDefault(); void save() }} onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void save() } }}>
+      <form onSubmit={(e) => { e.preventDefault(); void save() }} onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void save() } }}>
         {wantsKey && (
           <label className="d-field">
             <span className="d-field__label">API key</span>
@@ -99,13 +100,12 @@ function AccountLines({ p, a, withNote }: { p: ProviderView; a: ProviderAccount;
 
 /** A program's plan limit, as it said it: how much is used, and when it starts again. */
 function Plan({ plan }: { plan: PlanLimit }) {
-  const at = (when: number, day = false) => new Date(when).toLocaleString('en-GB', { weekday: day ? 'short' : undefined, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-  const resets = plan.resets_at ? at(plan.resets_at, true) : null
+  const resets = plan.resets_at ? `${weekday(plan.resets_at)} ${clock(plan.resets_at)}` : null
   return (
     <>
       {plan.used !== null
-        ? <Meter label={`Its plan’s limit, as Claude Code said at ${at(plan.said_at)}`} used={Math.round(plan.used * 100)} limit={100} unit="%" note={resets ? `starts again ${resets}` : undefined} />
-        : <p className="prov-note">Claude Code said at {at(plan.said_at)} that this plan’s limit is {plan.status === 'rejected' ? 'reached' : plan.status === 'allowed_warning' ? 'nearly reached' : 'not reached'}{resets ? `; it starts again ${resets}` : ''}.</p>}
+        ? <Meter label={`Its plan’s limit, as Claude Code said at ${clock(plan.said_at)}`} used={Math.round(plan.used * 100)} limit={100} unit="%" note={resets ? `starts again ${resets}` : undefined} />
+        : <p className="prov-note">Claude Code said at {clock(plan.said_at)} that this plan’s limit is {plan.status === 'rejected' ? 'reached' : plan.status === 'allowed_warning' ? 'nearly reached' : 'not reached'}{resets ? `; it starts again ${resets}` : ''}.</p>}
       {plan.status === 'rejected' && <Signal level="caution">This plan’s limit is reached. Claude Code answers again when it starts again, with usage credits if you turned those on with Anthropic, or with another of your accounts.</Signal>}
     </>
   )

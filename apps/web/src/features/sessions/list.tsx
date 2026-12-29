@@ -70,7 +70,7 @@ export function TagsDialog({ session, onClose }: { session: CoreSession; onClose
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="Tags" text="A word or two each. Once you change them, a model does not."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={() => void save()}>Save</Button></>}>
-      <form className="sess__tagging" onSubmit={(e) => { e.preventDefault(); if (typed.trim()) add(typed); else void save() }}>
+      <form onSubmit={(e) => { e.preventDefault(); if (typed.trim()) add(typed); else void save() }}>
         {tags.length > 0 && <div className="sess__tag-set">
           {tags.map((t) => <span key={t} className="d-badge">{t}<button type="button" className="sess__untag" aria-label={`Take “${t}” away`} onClick={() => setTags(tags.filter((x) => x !== t))}><Icon icon={X} size="sm" /></button></span>)}
         </div>}

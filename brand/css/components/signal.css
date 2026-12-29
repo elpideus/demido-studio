@@ -1,9 +1,11 @@
 /* Signal: the three words of the manual register, plus error. See brand/voice.md.
    <div class="d-signal" data-level="caution" role="note">
      <span class="d-signal__label">CAUTION</span>
-     <div class="d-signal__body">Option 2 leaves no room for an agent or a voice model.</div>
-     <div class="d-signal__actions">…buttons…</div>      (optional)
+     <div class="d-signal__body">Option 2 leaves no room for an agent or a voice model.
+       <div class="d-signal__actions">…buttons…</div>      (optional)
+     </div>
    </div>
+   Where there is no room for the word beside the text, it stands above it.
    data-level: note · caution · warning · error.   role="note" (use role="alert" only for errors that just happened).
    Three cues, always together: the glyph, the word, the colour. NOTE has no colour: it is not an alarm.
      NOTE     worth knowing; nothing breaks if skipped
@@ -15,8 +17,8 @@
   .d-signal {
     --_tone: var(--d-color-text-secondary);
     --_tint: var(--d-color-fill-control);
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     gap: var(--d-space-4) var(--d-space-10);
     padding: var(--d-space-10) var(--d-space-12);
@@ -47,11 +49,11 @@
     mask: var(--_glyph) center / contain no-repeat;
   }
   .d-signal__body {
+    flex: 1 1 14rem;
     min-width: 0;
     overflow-wrap: anywhere; /* what went wrong may name a file, which may be one long word */
   }
   .d-signal__actions {
-    grid-column: 2;
     display: flex;
     flex-wrap: wrap;
     gap: var(--d-space-6);
@@ -79,9 +81,10 @@
 
   .d-signal--inline {
     display: inline-flex;
-    align-items: baseline;
+    flex-wrap: nowrap;
     gap: var(--d-space-8);
     padding: 0;
     background: none;
+    > .d-signal__body { flex-basis: auto; }
   }
 }

@@ -6,7 +6,7 @@ import { FolderOpen, SearchX, Undo2 } from 'lucide-react'
 import { listDeleted, putBack, useFolderTick, useFolderTicks, type Deleted, type FolderEntry } from '@/data/session-files'
 import { toast } from '@/data/toasts'
 import { Button, Empty, Icon, Skeleton, Tip } from '@/ui'
-import { longTime } from '@/ui/format'
+import { count, longTime } from '@/ui/format'
 import { FileList } from './list'
 import { signOf, nameOf } from './kinds'
 import { useFolder, useSearch } from './listing'
@@ -31,7 +31,7 @@ export function Branch({ session, path, open, onOpen, filter = '', onRenamed, on
     <div className="files__beside">
       <FileList where={session} path={path} into="the folder" label="The folder's files" rows={rows} chosen={chosen} current={open} quick words={found.words} onOpen={onOpen} onFold={folder.fold} onRenamed={onRenamed} onDeleted={onDeleted}
         empty={found.rows ? (found.busy ? <Skeleton rows={3} lead /> : <Empty icon={SearchX} title="Nothing by that name" />) : <Empty icon={FolderOpen} title="The folder is empty" text="What is made in this session's folder shows here." />} />
-      {!found.rows && folder.listing && folder.listing.more > 0 && <p className="app-empty">{folder.listing.more.toLocaleString('en-GB')} more are not listed.</p>}
+      {!found.rows && folder.listing && folder.listing.more > 0 && <p className="app-empty">{count(folder.listing.more)} more are not listed.</p>}
     </div>
   )
 }

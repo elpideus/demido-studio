@@ -57,7 +57,7 @@ export function AddAccount({ onClose, onAdded }: { onClose: () => void; onAdded:
   return (
     <Dialog open wide onOpenChange={(o) => !o && !busy && onClose()} title="Add a mail account" text="Demido signs in first, and keeps the account only if that works. The password stays on this computer and is never shown again."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !ready} onClick={() => void add()}>{busy ? 'Signing in…' : 'Check and add'}</Button></>}>
-      <form className="mail__add" onSubmit={(e) => { e.preventDefault(); void add() }}>
+      <form onSubmit={(e) => { e.preventDefault(); void add() }}>
         <div className="mail__add-two">
           <label className="d-field"><span className="d-field__label">Address</span><input className="d-input" type="email" autoFocus placeholder="you@example.com" value={address} onChange={(e) => setAddress(e.target.value)} /></label>
           <div className="d-field"><span className="d-field__label">Who runs it</span><Select label="Who runs it" value={kind} onChange={setPicked} options={Object.entries(KNOWN).map(([value, w]) => ({ value, label: value === 'other' ? 'Another (IMAP or POP3)' : w.label }))} /></div>

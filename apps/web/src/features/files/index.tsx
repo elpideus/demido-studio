@@ -13,11 +13,11 @@ import { useFilesFocus, type Artifact } from '@/data/artifacts'
 import { CoreProblem } from '@/data/core'
 import { addPlace, newFolder, placeIdOf, readPlaces, usePlaces, watchPlaces, whereOf, type Place } from '@/data/places'
 import type { CoreSession } from '@/data/real-sessions'
-import { draftKey, isUnder, listDeleted, newFile, useDrafts, useFolderTicks, watchFolders, type Deleted, type FolderEntry } from '@/data/session-files'
+import { isUnder, listDeleted, newFile, useDrafts, useFolderTicks, watchFolders, type Deleted, type FolderEntry } from '@/data/session-files'
 import { setSetting, useSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { Button, Empty, Icon, Menu, Segmented, Signal, Skeleton, Tip, type MenuEntry } from '@/ui'
-import { longTime, plural, shortSize, shortTime } from '@/ui/format'
+import { count, longTime, plural, shortSize, shortTime } from '@/ui/format'
 import { inField, useKeysHere } from '@/ui/keys'
 import { Fact, FactList, Find, Fold, Group, List, Place as PlaceLine, Row, Some } from '@/ui/list'
 import { Main, Mid, Screen, Side, useScreen } from '@/ui/screen'
@@ -37,7 +37,7 @@ import { AddPlace, HomeOffer, PlaceItem, usePlaceActs } from './places'
 import { emptyRecent, takeOff, useRecent, wasOpened } from './recent'
 import { useChosen } from './rows'
 import { DetailsSlot, InDetails } from './slot'
-import { Viewer, ViewMenu, type Parts } from './viewer'
+import { Viewer, type Parts } from './viewer'
 import './files.css'
 
 type Page = 'place' | 'recent' | 'made' | 'gone'
@@ -114,12 +114,6 @@ function Places({ beside, actions, children }: { beside: boolean; actions: React
 
 /* ───────── a file, open ───────── */
 
-/** The ways to see what is open: side by side where there is room, else behind the one that is chosen. */
-function Views({ tight, ...v }: NonNullable<Parts['views']> & { tight?: boolean }) {
-  const { size } = useScreen()
-  return size === 'wide' && !tight ? <Segmented small label="View" {...v} /> : <ViewMenu {...v} />
-}
-
 function OpenFile({ place, where, entry, now, lead, onOpen, onGo, onClose, onRenamed, onStep, asking, onAsk }: {
   place: Place; where: string; entry: FolderEntry; /** The same file as its folder lists it now. */ now: FolderEntry; lead: ReactNode
   onOpen: (e: FolderEntry) => void; onGo: (p: string) => void; onClose: () => void; onRenamed: (from: string, to: FolderEntry) => void; onStep: (way: 1 | -1) => void; asking: boolean; onAsk: () => void
@@ -134,7 +128,7 @@ function OpenFile({ place, where, entry, now, lead, onOpen, onGo, onClose, onRen
           <Main flush lead={lead} sub={p.state || undefined} title={acts.naming ? <Naming where={where} entry={entry} onDone={(to) => acts.renamed(entry.path, to)} /> : entry.name}
             menu={[...p.menu, ...(p.menu.length ? [{ kind: 'sep' as const }] : []), ...acts.menu([entry]).slice(1), { kind: 'sep' }, { label: 'Close it', hint: 'Esc', lead: <Icon icon={X} size="sm" />, onSelect: onClose }]}
             actions={<>
-              {p.views && <Views {...p.views} tight={asking} />}
+              {p.views && <Segmented small label="View" {...p.views} />}
               {askable && <Tip label="Ask Demido about this file" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={asking} aria-label="Ask Demido about this file" onClick={onAsk}><Icon icon={MessagesSquare} /></Button></Tip>}
               {p.editable && (p.save || p.saving) && <Button size="sm" variant="primary" disabled={!p.save} onClick={() => p.save?.()} title="Save (Ctrl+S, or ⌘S on a Mac)">Save</Button>}
             </>}>
@@ -161,7 +155,7 @@ function OpenArtifact({ session, id, n, place, title, lead, onPut }: { session: 
           <Main flush lead={lead} title={p.artifact?.name ?? 'A file a model made'} sub={p.state || (p.artifact && p.n !== last ? `Version ${p.n}, not the latest` : undefined)}
             menu={[{ label: 'Open its session', lead: <Icon icon={MessageSquareText} size="sm" />, onSelect: toSession }, ...p.menu]}
             actions={<>
-              {p.views && <Views {...p.views} tight={p.editing} />}
+              {p.views && <Segmented small label="View" {...p.views} />}
               {p.editing && <><Button size="sm" variant="ghost" onClick={p.onCancel}>Cancel</Button><Button size="sm" variant="primary" disabled={!p.save} onClick={() => p.save?.()} title="Save as a new version (Ctrl+S, or ⌘S on a Mac). The one you edited stays.">Save as a new version</Button></>}
             </>}>
             <div className="files__open" data-notice={p.notice ? '' : undefined}>{p.notice}{p.body}</div>
@@ -170,7 +164,7 @@ function OpenArtifact({ session, id, n, place, title, lead, onPut }: { session: 
             <Fold id="files.about" title="About it">
               <FactList>
                 <Fact name="Kind">{kindOf({ name: p.artifact.name, kind: 'file', shown_as: p.artifact.shown_as })}</Fact>
-                {made && <Fact name="Size" title={`${made.size.toLocaleString('en-GB')} bytes`}>{shortSize(made.size)}</Fact>}
+                {made && <Fact name="Size" title={`${count(made.size)} bytes`}>{shortSize(made.size)}</Fact>}
                 <When name="Made" at={made?.made_at} />
               </FactList>
               <Button size="sm" onClick={toSession}><Icon icon={MessageSquareText} size="sm" /><span className="files__name">{title}</span></Button>
@@ -366,7 +360,7 @@ export function Files() {
           onRenamed={(from, to) => { if (open && isUnder(open.entry.path, from)) setAt((a) => ({ ...a, open: { kind: 'file', entry: open.entry.path === from ? to : { ...open.entry, path: to.path + open.entry.path.slice(from.length) } } })) }}
           onDeleted={(p) => { if (open && isUnder(open.entry.path, p)) close() }} />
         {found.rows && rows.length > 0 && found.more && <p className="app-empty">Only the first 400 folders were looked through.</p>}
-        {!found.rows && folder.listing && folder.listing.more > 0 && <p className="app-empty">{folder.listing.more.toLocaleString('en-GB')} more are not listed.</p>}
+        {!found.rows && folder.listing && folder.listing.more > 0 && <p className="app-empty">{count(folder.listing.more)} more are not listed.</p>}
       </>
 
   const steps = (up: (() => void) | null, way?: ReactNode) => <Steps back={past.back.length ? back : null} on={past.on.length ? forward : null} up={up}>{way}</Steps>

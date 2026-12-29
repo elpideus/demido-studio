@@ -18,7 +18,7 @@ import { Button, Choices, Empty, Glyph, Icon, NotBuilt, Segmented, Select, Setti
 import { copyText } from '@/ui/clipboard'
 import { longTime, plural, shortTime } from '@/ui/format'
 import { Fact, FactList } from '@/ui/list'
-import { Main, useScreen } from '@/ui/screen'
+import { Main } from '@/ui/screen'
 import { asked, type Asked, type Own, type OwnGroup } from './built-in'
 import { begin, May } from './dialogs'
 import { asksFor, at, called, INSTALLED, LISTS, lookForUpdate, lookForUpdates, newerOf, readLists, reachOf, SERVERS, SKILLS, useLatest, why, type Asks, type Installed, type Listed, type McpServer, type Skill, type ToolList } from './kept'
@@ -73,12 +73,10 @@ function useLevel() {
   const usual = useSetting<Level>('permissions.level', 'balanced')
   const [seen, setSeen] = useState<Level | null>(null)
   const navigate = useNavigate()
-  const { size } = useScreen()
   const level = seen ?? usual
-  const how = { label: 'Show it for sessions at', value: level, options: (Object.keys(LEVELS) as Level[]).map((l) => ({ value: l, label: LEVELS[l].label })) }
   return {
     level,
-    choose: size === 'wide' ? <Segmented small {...how} onChange={setSeen} /> : <span className="tools__level"><Select {...how} onChange={(l) => setSeen(l as Level)} /></span>,
+    choose: <Segmented small label="Show it for sessions at" value={level} onChange={setSeen} options={(Object.keys(LEVELS) as Level[]).map((l) => ({ value: l, label: LEVELS[l].label }))} />,
     note: <>In a session at {LEVELS[level].label}{level === usual ? ', where new sessions start. ' : `. New sessions start at ${LEVELS[usual].label}. `}<button type="button" className="tools__link" onClick={() => showSettings(navigate, 'permissions.level')}>Change where they start</button></>,
   }
 }

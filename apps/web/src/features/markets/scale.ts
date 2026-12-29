@@ -1,4 +1,5 @@
 /* Where everything is on the chart: which candles are shown, how high a price stands, and what is written on the axes. */
+import { clock, shortMonth } from '@/ui/format'
 import type { Candle } from './plot'
 
 /** What is shown: up to which place among the candles, and how many places. There may be none at either end. */
@@ -71,20 +72,14 @@ export function rangeOf(data: Candle[], first: number, last: number, others: (nu
 }
 
 /* ───────── time ───────── */
-/** A candle's time, in the person's own time zone, whole. */
-export function timeWhole(t: number, minutes: number): string {
-  const d = new Date(t)
-  const date = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).replace(',', '')
-  return minutes >= 1440 ? date : `${date} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`
-}
 /** How much a candle begins: a year, a month, a day, a round hour. The more it does, the sooner its label has room. */
 function weight(t: number, before: number | undefined): { rank: number; text: string } {
   const d = new Date(t), b = before === undefined ? null : new Date(before)
   if (b && d.getFullYear() !== b.getFullYear()) return { rank: 9, text: String(d.getFullYear()) }
-  if (b && d.getMonth() !== b.getMonth()) return { rank: 8, text: d.toLocaleDateString('en-GB', { month: 'short' }) }
+  if (b && d.getMonth() !== b.getMonth()) return { rank: 8, text: shortMonth(t) }
   if (!b || d.getDate() !== b.getDate()) return { rank: 7, text: String(d.getDate()) }
   const h = d.getHours(), m = d.getMinutes()
-  return { rank: m === 0 ? (h % 12 === 0 ? 6 : h % 6 === 0 ? 5 : h % 3 === 0 ? 4 : 3) : m % 30 === 0 ? 2 : m % 15 === 0 ? 1 : 0, text: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) }
+  return { rank: m === 0 ? (h % 12 === 0 ? 6 : h % 6 === 0 ? 5 : h % 3 === 0 ? 4 : 3) : m % 30 === 0 ? 2 : m % 15 === 0 ? 1 : 0, text: clock(t) }
 }
 export interface TimeTick { i: number; text: string; strong: boolean }
 /** What is written under the candles from `first` to `last`, no two nearer than `gap` pixels. */

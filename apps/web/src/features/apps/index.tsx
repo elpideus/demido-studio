@@ -80,23 +80,21 @@ function Adding({ checked, onClose, onAdded }: { checked: Checked; onClose: () =
     <Dialog wide open onOpenChange={(o) => !o && onClose()} title={`Add the app “${app.name}”?`}
       text="It runs shut in, in a window of its own, and reaches nothing by itself. It may use only what you allow here, and you can take any of it back later."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy === 'adding'} onClick={() => void add()}>Add it</Button></>}>
-      <div className="apps__adding">
-        <div className="apps__about"><Tile icon={app.icon} size="md" /><p dir="auto"><strong>{app.name}</strong>{app.description && <span>{app.description}</span>}</p></div>
-        {checked.taken && <Signal level="caution">An app like this one is here already. This one is added beside it, and the other stays as it is.</Signal>}
-        {checked.needs.length ? (
-          <fieldset className="apps__grants"><legend>It asks to</legend>
-            {checked.needs.map((n) => <Toggle key={n.need} checked={grant.includes(n.need)} label={n.said} onChange={(on) => setGrant(on ? [...grant, n.need] : grant.filter((g) => g !== n.need))} />)}
-          </fieldset>
-        ) : <p className="apps__small">{NOTHING}</p>}
-        <AuditShown audit={review} of="app" />
-        <div className="apps__more">
-          {!review.model && (model
-            ? <Button size="sm" disabled={busy !== null} onClick={() => void ask()}>{busy === 'asking' ? <Glyph name="task-running" busy /> : <Icon icon={ShieldCheck} size="sm" />}{busy === 'asking' ? 'A model is reading it…' : 'Ask a model to look at it'}</Button>
-            : <span className="apps__small">No model can look at it: load one in Models, or choose one at a provider.</span>)}
-          <details className="d-disclosure"><summary>What it is made of ({shortSize(app.page.length)})</summary><div className="d-disclosure__body"><pre className="d-code apps__page" tabIndex={0}><code>{app.page}</code></pre></div></details>
-        </div>
-        {problem && <Signal level="caution">{problem}</Signal>}
+      <div className="apps__about"><Tile icon={app.icon} size="md" /><p dir="auto"><strong>{app.name}</strong>{app.description && <span>{app.description}</span>}</p></div>
+      {checked.taken && <Signal level="caution">An app like this one is here already. This one is added beside it, and the other stays as it is.</Signal>}
+      {checked.needs.length ? (
+        <fieldset className="apps__grants"><legend>It asks to</legend>
+          {checked.needs.map((n) => <Toggle key={n.need} checked={grant.includes(n.need)} label={n.said} onChange={(on) => setGrant(on ? [...grant, n.need] : grant.filter((g) => g !== n.need))} />)}
+        </fieldset>
+      ) : <p className="apps__small">{NOTHING}</p>}
+      <AuditShown audit={review} of="app" />
+      <div className="apps__more">
+        {!review.model && (model
+          ? <Button size="sm" disabled={busy !== null} onClick={() => void ask()}>{busy === 'asking' ? <Glyph name="task-running" busy /> : <Icon icon={ShieldCheck} size="sm" />}{busy === 'asking' ? 'A model is reading it…' : 'Ask a model to look at it'}</Button>
+          : <span className="apps__small">No model can look at it: get one in Models, or in Providers choose one or add a server of your own.</span>)}
+        <details className="d-disclosure"><summary>What it is made of ({shortSize(app.page.length)})</summary><div className="d-disclosure__body"><pre className="d-code apps__page" tabIndex={0}><code>{app.page}</code></pre></div></details>
       </div>
+      {problem && <Signal level="caution">{problem}</Signal>}
     </Dialog>
   )
 }
@@ -114,7 +112,7 @@ function Sure({ title, text, yes, act, onClose }: { title: string; text: string;
   }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={title} text={text} actions={<><Button onClick={onClose}>Cancel</Button><Button variant="danger" disabled={busy} onClick={() => void go()}>{yes}</Button></>}>
-      {problem && <div className="apps__adding"><Signal level="error">{problem}</Signal></div>}
+      {problem && <Signal level="error">{problem}</Signal>}
     </Dialog>
   )
 }

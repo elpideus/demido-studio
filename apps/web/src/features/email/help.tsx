@@ -19,8 +19,8 @@ export function ownPart(text: string): [string, string] {
   return at < 0 ? [text, ''] : [text.slice(0, at), text.slice(at)]
 }
 
-/** The models that help with mail: the person's own, on this computer or at a provider. Not Claude Code or OpenCode, which
-    have no tools for mail. */
+/** The models that help with mail: on this computer, on a server of the person's own, or at a provider. Not Claude Code or
+    OpenCode, which have no tools for mail. */
 function useMailModel(): [Choice[], Choice | undefined, (id: string) => void] {
   const choices = useChoices().filter((m) => !m.id.startsWith('claude-code/') && !m.id.startsWith('opencode/'))
   const [model, setModel] = useState(() => { try { return localStorage.getItem(HELPER) ?? '' } catch { return '' } })
@@ -57,7 +57,7 @@ export function Helper({ c, onWritten, onClose }: { c: Written; onWritten: (give
     }
     if (here.current) setBusy(false)
   }
-  if (choices.length === 0) return <div className="mail__help"><Signal level="note" actions={<Button size="sm" onClick={onClose}>Close</Button>}>No model to write with: download one in Models, or choose one in Providers.</Signal></div>
+  if (choices.length === 0) return <div className="mail__help"><Signal level="note" actions={<Button size="sm" onClick={onClose}>Close</Button>}>No model to write with: get one in Models, or in Providers choose one or add a server of your own.</Signal></div>
   return (
     <div className="mail__help" role="group" aria-label="Help me write" data-busy={busy ? '' : undefined}>
       <div className="mail__help-ask">

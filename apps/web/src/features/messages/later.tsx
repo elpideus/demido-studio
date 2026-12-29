@@ -5,7 +5,7 @@ import { CalendarClock, CalendarX2, SendHorizontal, Trash2 } from 'lucide-react'
 import { coreGet, onCoreEvent, type CoreEvent } from '@/data/core'
 import { refresh, useRead } from '@/data/read'
 import { Button, Icon } from '@/ui'
-import { moment } from './when'
+import { moment } from '@/ui/format'
 import './delivery.css'
 
 export interface Scheduled { chat: string; id: string; at: number; text: string; carries: string | null; state: 'waiting' | 'sending' | 'sent' | 'failed' | 'late' | 'unknown'; problem: string | null }

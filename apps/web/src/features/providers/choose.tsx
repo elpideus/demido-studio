@@ -46,35 +46,33 @@ export function ModelsDialog({ p, onClose }: { p: ProviderView; onClose: () => v
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={`Models of ${p.name}`}
       text={p.kind === 'program' ? `Those turned on can be used in sessions. ${p.name} runs them with its own tools.` : 'Those turned on can be used in sessions, and nothing is sent to the others. Prices are for a million tokens.'}
       actions={<Button variant="primary" onClick={onClose}>Done</Button>}>
-      <div className="prov-choose">
-        <div className="prov-choose__find">
-          <Find main={false} value={find} onChange={setFind} label={`Search the models of ${p.name}`} placeholder="Search" filters={filters} onClear={() => setWants([])} />
-          <Tip label={`Ask ${p.name} again`}><Button size="sm" variant="ghost" iconOnly aria-label="Ask again" onClick={() => setTurn((n) => n + 1)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
-        </div>
-        {!list && !error && <Skeleton rows={5} />}
-        {error && <Signal level="caution" actions={<Button size="sm" onClick={() => setTurn((n) => n + 1)}>Try again</Button>}>{p.name} did not say which models it has. {error}</Signal>}
-        {list && (
-          <ul className="prov-models">
-            <Some of={shown} first={60}>{(m) => {
-              const on = chosen.some((c) => c.id === m.id)
-              return (
-                <li key={m.id}>
-                  <label>
-                    <span className="prov-model__text">
-                      <span><b title={m.id}>{m.name}</b>{m.free && <span className="d-badge">Free</span>}</span>
-                      <small>{[price(m), m.context_length ? `holds ${holds(m.context_length)}` : null, thinks(m)].filter(Boolean).join(' · ')}</small>
-                      {m.price_from === 'highest' && <small>Its price is not known here: it is counted at the highest of {p.name}.</small>}
-                      {m.note && <small>{m.note}</small>}
-                    </span>
-                    <Switch label={m.name} checked={on} onChange={(v) => void choose(p.id, m.id, v)} />
-                  </label>
-                </li>
-              )
-            }}</Some>
-            {!shown.length && <li className="prov-note">None that match.</li>}
-          </ul>
-        )}
+      <div className="prov-choose__find">
+        <Find main={false} value={find} onChange={setFind} label={`Search the models of ${p.name}`} placeholder="Search" filters={filters} onClear={() => setWants([])} />
+        <Tip label={`Ask ${p.name} again`}><Button size="sm" variant="ghost" iconOnly aria-label="Ask again" onClick={() => setTurn((n) => n + 1)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
       </div>
+      {!list && !error && <Skeleton rows={5} />}
+      {error && <Signal level="caution" actions={<Button size="sm" onClick={() => setTurn((n) => n + 1)}>Try again</Button>}>{p.name} did not say which models it has. {error}</Signal>}
+      {list && (
+        <ul className="prov-models">
+          <Some of={shown} first={60}>{(m) => {
+            const on = chosen.some((c) => c.id === m.id)
+            return (
+              <li key={m.id}>
+                <label>
+                  <span className="prov-model__text">
+                    <span><b title={m.id}>{m.name}</b>{m.free && <span className="d-badge">Free</span>}</span>
+                    <small>{[price(m), m.context_length ? `holds ${holds(m.context_length)}` : null, thinks(m)].filter(Boolean).join(' · ')}</small>
+                    {m.price_from === 'highest' && <small>Its price is not known here: it is counted at the highest of {p.name}.</small>}
+                    {m.note && <small>{m.note}</small>}
+                  </span>
+                  <Switch label={m.name} checked={on} onChange={(v) => void choose(p.id, m.id, v)} />
+                </label>
+              </li>
+            )
+          }}</Some>
+          {!shown.length && <li className="prov-note">None that match.</li>}
+        </ul>
+      )}
     </Dialog>
   )
 }

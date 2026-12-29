@@ -9,7 +9,8 @@
        <span class="d-row__end"><span class="d-row__meta">11:04</span><span class="d-unread">2</span></span>
      </a><span class="d-item__more">button</span></div>
    </div>
-   Chosen: aria-current. Not read: data-strong on .d-item. Muted or off: data-quiet. What can be done with a thing shows when the
+   Open: aria-current. Chosen, with others: data-chosen on .d-item, and <input type="checkbox" class="d-checkbox d-item__pick"> after
+   the row, where its picture is. Not read: data-strong on .d-item. Muted or off: data-quiet. What can be done with a thing shows when the
    pointer or the keyboard is on it, in the place of its time. */
 
 @layer demido.components {
@@ -142,6 +143,12 @@
   .d-item[data-strong] .d-row__title { font-weight: var(--d-font-weight-semibold); }
   .d-item[data-strong] .d-row__sub { color: var(--d-color-text-secondary); }
   .d-item[data-quiet] .d-row__title { color: var(--d-color-text-secondary); }
+  .d-item[data-chosen] { background: var(--d-color-fill-hover); }
+  .d-item[data-chosen] + .d-item[data-chosen] { border-start-start-radius: 0; border-start-end-radius: 0; }
+  /* The box to choose with stands where the picture is, once the pointer is there or something in the list is chosen. */
+  .d-item__pick { position: absolute; inset-block-start: 50%; inset-inline-start: calc(var(--d-space-8) + 1.125rem); margin: 0; translate: -50% -50%; opacity: 0; }
+  .d-item__pick:focus-visible, .d-items:has(.d-item[data-chosen]) .d-item__pick { opacity: 1; }
+  .d-item:has(> .d-item__pick:focus-visible) .d-row__lead, .d-items:has(.d-item[data-chosen]) .d-item:has(> .d-item__pick) .d-row__lead { opacity: 0; }
   .d-item__more { position: absolute; inset-block-start: 50%; inset-inline-end: var(--d-space-6); display: flex; translate: 0 -50%; opacity: 0; }
   .d-item:focus-within .d-item__more, .d-item__more:has([data-popup-open]) { opacity: 1; }
   .d-item[data-acts]:has(:focus-visible) .d-row__end, .d-item:has([data-popup-open]) .d-row__end { visibility: hidden; }
@@ -153,6 +160,8 @@
     .d-place[aria-current="page"]:hover { background: var(--d-color-fill-selected); }
     .d-group__fold:hover { color: var(--d-color-text-secondary); }
     .d-item:hover .d-item__more { opacity: 1; }
+    .d-item:has(.d-row__lead:hover) > .d-item__pick, .d-item__pick:hover { opacity: 1; }
+    .d-item:has(> .d-item__pick):has(.d-row__lead:hover, > .d-item__pick:hover) .d-row__lead { opacity: 0; }
     .d-item[data-acts]:hover .d-row__end { visibility: hidden; }
     .d-item[data-acts]:hover .d-row__line { padding-inline-end: var(--d-space-32); }
     .d-item[data-acts]:hover .d-row__line > .d-row__meta { display: none; }
@@ -166,9 +175,9 @@
   }
 
   /* ───────── a face, a number not read ───────── */
+  /* --_hue: 0 to 360, the thing's own. The letters stand out at 5:1 or more at every hue, whatever is behind the face. */
   .d-face {
     --_s: 2.25rem;
-    --_l: 0.5;
     display: grid;
     flex: none;
     place-items: center;
@@ -176,14 +185,13 @@
     width: var(--_s);
     height: var(--_s);
     border-radius: var(--d-radius-full);
-    background: oklch(var(--_l) 0.07 var(--_hue) / 0.2);
-    color: oklch(var(--_l) 0.09 var(--_hue));
+    background: light-dark(oklch(0.89 0.07 var(--_hue)), oklch(0.4 0.08 var(--_hue)));
+    color: light-dark(oklch(0.42 0.11 var(--_hue)), oklch(0.88 0.08 var(--_hue)));
     font-size: calc(var(--_s) * 0.34);
     font-weight: var(--d-font-weight-semibold);
     line-height: 1;
     user-select: none;
   }
-  :root[data-theme="dark"] .d-face { --_l: 0.78; }
   .d-face > img { width: 100%; height: 100%; object-fit: cover; }
   .d-face[data-size="sm"] { --_s: 1.5rem; }
   .d-face[data-size="lg"] { --_s: 3rem; }

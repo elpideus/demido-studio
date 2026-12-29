@@ -1,15 +1,16 @@
 /* The small dialogs of a chat app (DECISIONS G30): forwarding a message to other chats, making a poll, and
    starting a chat with a number or a username, as the services' own apps offer them. */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { Plus, Search, Trash2 } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { lost } from './outbox'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon, Signal, Switch } from '@/ui'
+import { DateField } from '@/ui/date'
+import { moment } from '@/ui/format'
 import { Some } from '@/ui/list'
 import { nameOf, type Chat } from './chat'
 import { ChatFace, Picture } from './picture'
-import { moment } from './when'
 import './dialogs.css'
 
 export interface Contact { id: string; name: string; phone?: string | null; username?: string | null }
@@ -45,17 +46,15 @@ export function ForwardDialog({ account, chats, onForward, onClose }: { account:
   const shown = useMemo(() => chats.filter((c) => !q.trim() || nameOf(c).toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())), [chats, q])
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="Forward to" actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!to.length} onClick={() => { onForward(to); onClose() }}>{to.length > 1 ? `Forward to ${to.length} chats` : 'Forward'}</Button></>}>
-      <div className="pk">
-        <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus type="search" placeholder="Search chats" value={q} onChange={(e) => setQ(e.target.value)} /></label>
-        <ul className="d-list pk__list scr__scroll">
-          <Some of={shown} first={40}>{(c) => {
-            const on = to.includes(c.id)
-            return <PickRow key={c.id} face={<ChatFace account={account} chat={c} />} name={nameOf(c)} sub={c.place || (c.kind === 'group' ? 'Group' : c.kind === 'channel' ? 'Channel' : 'Chat')} on={on} disabled={!on && to.length >= 5} onPick={() => setTo((t) => (on ? t.filter((x) => x !== c.id) : [...t, c.id]))} />
-          }}</Some>
-          {!shown.length && <li className="app-empty">No chat is called that.</li>}
-        </ul>
-        {to.length >= 5 && <p className="pk__note">Five chats at once at most.</p>}
-      </div>
+      <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus type="search" placeholder="Search chats" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+      <ul className="d-list pk__list scr__scroll">
+        <Some of={shown} first={40}>{(c) => {
+          const on = to.includes(c.id)
+          return <PickRow key={c.id} face={<ChatFace account={account} chat={c} />} name={nameOf(c)} sub={c.place || (c.kind === 'group' ? 'Group' : c.kind === 'channel' ? 'Channel' : 'Chat')} on={on} disabled={!on && to.length >= 5} onPick={() => setTo((t) => (on ? t.filter((x) => x !== c.id) : [...t, c.id]))} />
+        }}</Some>
+        {!shown.length && <li className="app-empty">No chat is called that.</li>}
+      </ul>
+      {to.length >= 5 && <p className="pk__note">Five chats at once at most.</p>}
     </Dialog>
   )
 }
@@ -68,7 +67,6 @@ export function PollDialog({ onSend, onClose }: { onSend: (poll: { question: str
   const filled = options.map((o) => o.trim()).filter(Boolean)
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="Make a poll" actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!question.trim() || filled.length < 2} onClick={() => { onSend({ question: question.trim(), options: filled, multiple }); onClose() }}>Send</Button></>}>
-      <div className="pk">
       <label className="d-field"><span className="d-field__label">Question</span><input className="d-input" autoFocus value={question} maxLength={255} onChange={(e) => setQuestion(e.target.value)} placeholder="Ask something" /></label>
       <div className="app-stack" style={{ gap: 'var(--d-space-8)' }}>
         <span className="d-field__label">Answers</span>
@@ -79,7 +77,6 @@ export function PollDialog({ onSend, onClose }: { onSend: (poll: { question: str
           </div>
         ))}
         {options.length < 12 && <div><Button size="sm" variant="ghost" onClick={() => setOptions((all) => [...all, ''])}><Icon icon={Plus} size="sm" />Add an answer</Button></div>}
-      </div>
       <label className="app-row" style={{ gap: 'var(--d-space-8)' }}><Switch label="Let people pick several answers" checked={multiple} onChange={setMultiple} />Let people pick several answers</label>
       </div>
     </Dialog>
@@ -104,50 +101,44 @@ export function NewChatDialog({ account, service, known, onStarted, onClose }: {
   const asName = service === 'telegram' && /^@?[a-zA-Z][\w]{3,}$/.test(q.trim())
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="New chat" actions={<Button onClick={onClose}>Close</Button>}>
-      <div className="pk">
-        <form className="pk__who" onSubmit={(e) => { e.preventDefault(); if (asNumber || asName) void start(q.trim()) }}>
-          <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={service === 'telegram' ? 'A name, @username or +number' : 'A name, or a +number'} aria-label="Who" /></label>
-          <Button variant="primary" type="submit" disabled={busy || !(asNumber || asName)}>{busy ? 'Looking…' : 'Start'}</Button>
-        </form>
-        <ul className="d-list pk__list scr__scroll">
-          {shown === null && <li className="app-empty"><Glyph name="task-running" busy /> Reading your contacts…</li>}
-          <Some of={shown ?? []} first={40}>{(c) => <PickRow key={c.id} face={<Picture account={account} who={c.id} name={c.name} />} name={c.name} sub={contactSub(c)} disabled={busy}
-            onPick={() => { const by = c.phone ?? c.username; if (known(c.id) || !by) { onStarted(c.id); onClose() } else void start(by) }} />}</Some>
-          {shown?.length === 0 && <li className="app-empty">{asNumber || asName ? 'Not among your contacts. Press Start to write to them.' : q ? 'No contact is called that.' : 'No contacts yet. Write a number to start a chat.'}</li>}
-        </ul>
-      </div>
+      <form className="pk__who" onSubmit={(e) => { e.preventDefault(); if (asNumber || asName) void start(q.trim()) }}>
+        <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={service === 'telegram' ? 'A name, @username or +number' : 'A name, or a +number'} aria-label="Who" /></label>
+        <Button variant="primary" type="submit" disabled={busy || !(asNumber || asName)}>{busy ? 'Looking…' : 'Start'}</Button>
+      </form>
+      <ul className="d-list pk__list scr__scroll">
+        {shown === null && <li className="app-empty"><Glyph name="task-running" busy /> Reading your contacts…</li>}
+        <Some of={shown ?? []} first={40}>{(c) => <PickRow key={c.id} face={<Picture account={account} who={c.id} name={c.name} />} name={c.name} sub={contactSub(c)} disabled={busy}
+          onPick={() => { const by = c.phone ?? c.username; if (known(c.id) || !by) { onStarted(c.id); onClose() } else void start(by) }} />}</Some>
+        {shown?.length === 0 && <li className="app-empty">{asNumber || asName ? 'Not among your contacts. Press Start to write to them.' : q ? 'No contact is called that.' : 'No contacts yet. Write a number to start a chat.'}</li>}
+      </ul>
     </Dialog>
   )
 }
 
 /** When to send a message: a day and a time, an hour from now at first. */
 export function ScheduleDialog({ service, text, onSchedule, onClose }: { service: string; text: string; onSchedule: (at: number) => Promise<void>; onClose: () => void }) {
-  const local = (ms: number) => { const d = new Date(ms); d.setSeconds(0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16) }
-  const [when, setWhen] = useState(local(Date.now() + 3_600_000))
+  const [at, setAt] = useState<number | null>(() => new Date(Date.now() + 3_600_000).setSeconds(0, 0))
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const at = new Date(when).getTime()
+  const id = useId(), ready = at !== null && at > Date.now() + 30_000
   // Times people pick most, those that are still to come.
   const on = (days: number, hour: number) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(hour, 0, 0, 0); return d.getTime() }
-  const soon = [{ label: 'In an hour', at: Date.now() + 3_600_000 }, { label: 'This evening', at: on(0, 19) }, { label: 'Tomorrow morning', at: on(1, 9) }].filter((x) => x.at > Date.now() + 60_000)
+  const soon = [{ label: 'In an hour', at: new Date(Date.now() + 3_600_000).setSeconds(0, 0) }, { label: 'This evening', at: on(0, 19) }, { label: 'Tomorrow morning', at: on(1, 9) }].filter((x) => x.at > Date.now() + 60_000)
   const go = async () => {
     setBusy(true)
     setProblem(null)
-    try { await onSchedule(at); onClose() } catch (e) { setProblem(lost(e) ? 'It is not known whether it was scheduled. Schedule it again: Demido looks first, and it is scheduled once.' : `Not scheduled. ${(e as Error).message}`) }
+    try { await onSchedule(at!); onClose() } catch (e) { setProblem(lost(e) ? 'It is not known whether it was scheduled. Schedule it again: Demido looks first, and it is scheduled once.' : `Not scheduled. ${(e as Error).message}`) }
     setBusy(false)
   }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="Send it later"
       text={service === 'telegram' ? 'Telegram keeps it and sends it at that time, even with Demido closed.' : 'WhatsApp cannot schedule a message: Demido sends it at that time, if it is running then.'}
-      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !(at > Date.now() + 30_000)} onClick={() => void go()}>{busy ? 'Scheduling…' : 'Schedule'}</Button></>}>
-      <div className="pk">
-        <div className="pk__soon">{soon.map((x) => <Button key={x.label} size="sm" onClick={() => setWhen(local(x.at))}>{x.label}</Button>)}</div>
-        <label className="d-field"><span className="d-field__label">When</span><input className="d-input" type="datetime-local" value={when} min={local(Date.now())} onChange={(e) => setWhen(e.target.value)} />
-          {/* The box writes the date the way the browser does; this says it the way the rest of Demido does. */}
-          <span className="pk__note">{!Number.isFinite(at) ? 'Pick a day and a time.' : at > Date.now() + 30_000 ? `${moment(at)}.` : 'That time has gone by.'}</span></label>
-        <p className="d-text-secondary pk__preview" dir="auto">{text || 'The file waiting, with no words.'}</p>
-        {problem && <Signal level="caution">{problem}</Signal>}
-      </div>
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !ready} onClick={() => void go()}>{busy ? 'Scheduling…' : 'Schedule'}</Button></>}>
+      <div className="pk__soon">{soon.map((x) => <Button key={x.label} size="sm" onClick={() => setAt(x.at)}>{x.label}</Button>)}</div>
+      <div className="d-field"><label className="d-field__label" htmlFor={id}>When</label><DateField time id={id} min={Date.now()} at={at} onChange={setAt} />
+        <span className="pk__note">{at === null ? 'Pick a day and a time.' : ready ? `${moment(at)}.` : 'That time has gone by.'}</span></div>
+      <p className="d-text-secondary pk__preview" dir="auto">{text || 'The file waiting, with no words.'}</p>
+      {problem && <Signal level="caution">{problem}</Signal>}
     </Dialog>
   )
 }

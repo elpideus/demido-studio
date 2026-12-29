@@ -60,7 +60,7 @@ export function AlertDialog({ ask: { symbol, price, alert }, onClose, onDone }: 
     <Dialog open onOpenChange={(o) => !o && onClose()} title={alert ? `Alert on ${symbol}` : `New alert on ${symbol}`}
       text="Demido checks it while it runs, also with this window closed, and tells you here and on the desktop. Nothing is traded."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !ok} onClick={() => void save()}>{alert ? 'Save' : 'Set the alert'}</Button></>}>
-      <form className="mkr__form" onSubmit={(e) => { e.preventDefault(); void save() }}>
+      <form onSubmit={(e) => { e.preventDefault(); void save() }}>
         <div className="mkr__pair">
           <div className="d-field"><span className="d-field__label">When the price is</span><Select label="When the price is" value={direction} onChange={setDirection} options={(['cross', 'up', 'down'] as const).map((d) => ({ value: d, label: WAY[d] }))} /></div>
           <label className="d-field"><span className="d-field__label">Price</span><input className="d-input d-input--mono" inputMode="decimal" autoFocus value={level} onChange={(e) => setLevel(e.target.value)} aria-invalid={!ok} /></label>

@@ -33,10 +33,9 @@
   .prov-account__more:not(:empty) { margin-block-start: var(--d-space-10); }
 
   /* ───────── models ───────── */
-  .prov-choose { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
   .prov-choose__find { display: flex; align-items: center; gap: var(--d-space-8); }
   .prov-choose__find > .d-find { flex: 1; }
-  .prov-choose .prov-models { max-height: min(28rem, 50dvh); overflow-y: auto; overscroll-behavior: contain; }
+  .d-dialog__body > .prov-models { max-height: min(28rem, 50dvh); overflow-y: auto; overscroll-behavior: contain; }
   .prov-models > li, .prov-models label { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; }
   .prov-models label { flex: 1; gap: var(--d-space-16); padding: var(--d-space-8); border-radius: var(--d-radius-md); cursor: pointer; }
   .prov-models label > .d-switch { flex: none; }

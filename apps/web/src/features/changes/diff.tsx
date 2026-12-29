@@ -1,6 +1,8 @@
 /* A change as it was written (a unified diff), read into its files and drawn. Which line is which follows from the counts
    in each part's own head, never from how a line begins: a line taken away that itself starts with two dashes (every
    colour and size of Demido's look does) is not the head of a file. */
+import { count } from '@/ui/format'
+
 export interface Line { kind: 'add' | 'take' | 'same' | 'note'; text: string; was?: number; now?: number }
 export interface Piece { path: string; made: boolean; parts: Line[][] }
 
@@ -60,7 +62,7 @@ export function Lines({ piece }: { piece: Piece }) {
             </div>
           )
         })}
-        {cut > 0 && <p className="chg__cut">{cut.toLocaleString('en-GB')} more lines are not shown.</p>}
+        {cut > 0 && <p className="chg__cut">{count(cut)} more lines are not shown.</p>}
       </div>
     </div>
   )

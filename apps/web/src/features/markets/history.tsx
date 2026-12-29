@@ -5,7 +5,7 @@ import { ChartCandlestick, Download, Ellipsis, History as HistoryIcon, RefreshCw
 import { coreSend } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Empty, Glyph, Icon, Menu, Segmented, Select, Signal } from '@/ui'
-import { shortTime } from '@/ui/format'
+import { count, shortTime } from '@/ui/format'
 import { csvHref, day, DAY, labelOf, longOf, type History } from './kept'
 import type { Market } from './market'
 
@@ -32,7 +32,7 @@ export function HistoryDialog({ m, onClose }: { m: Market; onClose: () => void }
       const h = await coreSend<History>('POST', '/markets/history', { symbol: of.symbol, interval: of.interval, since: since ?? undefined })
       setLast(h)
       m.readHistories()
-      toast(`Kept ${h.count.toLocaleString()} candles of ${h.symbol}, ${longOf(h.interval)}: ${day(h.first)} to ${day(h.last)}.`, undefined, 'task-done')
+      toast(`Kept ${count(h.count)} candles of ${h.symbol}, ${longOf(h.interval)}: ${day(h.first)} to ${day(h.last)}.`, undefined, 'task-done')
     } catch (e) { toast(`Not downloaded. ${(e as Error).message}`, undefined, 'task-failed') }
     setBusy(false)
   }
@@ -51,7 +51,7 @@ export function HistoryDialog({ m, onClose }: { m: Market; onClose: () => void }
         </div>
         <p className="mkr__said">
           {busy ? `Asking ${source}. A long history can take half a minute.`
-            : kind === 'crypto' ? `About ${pages.toLocaleString()} ${pages === 1 ? 'request' : 'requests'} to Coinbase${pages > MOST ? `. It stops after ${MOST}, and the next download goes on from there` : ''}. No account and no key.`
+            : kind === 'crypto' ? `About ${count(pages)} ${pages === 1 ? 'request' : 'requests'} to Coinbase${pages > MOST ? `. It stops after ${MOST}, and the next download goes on from there` : ''}. No account and no key.`
               : kind === 'currency' ? 'One request for the European Central Bank’s daily rates (through Frankfurter), from 1999 on.'
                 : `One of your 50 requests an hour, for prices adjusted for splits and dividends, from ${every >= 1440 ? 'the first day Tiingo has' : 'Tiingo’s newest couple of thousand candles'}.`}
         </p>
@@ -65,7 +65,7 @@ export function HistoryDialog({ m, onClose }: { m: Market; onClose: () => void }
             <tbody>
               {histories.map((h) => (
                 <tr key={`${h.symbol}@${h.interval}`} aria-current={h === kept ? 'true' : undefined}>
-                  <th scope="row">{h.symbol}</th><td>{longOf(h.interval)}</td><td data-num>{h.count.toLocaleString()}</td><td>{day(h.first)}</td><td>{day(h.last)}</td><td data-wide title={h.source}>{h.source.replace('the European Central Bank', 'ECB')}</td><td data-widest>{shortTime(h.updated_at)}</td>
+                  <th scope="row">{h.symbol}</th><td>{longOf(h.interval)}</td><td data-num>{count(h.count)}</td><td>{day(h.first)}</td><td>{day(h.last)}</td><td data-wide title={h.source}>{h.source.replace('the European Central Bank', 'ECB')}</td><td data-widest>{shortTime(h.updated_at)}</td>
                   <td>
                     <span className="mkh__acts">
                       <Button size="sm" variant="ghost" onClick={() => show(h)}>Show</Button>
@@ -85,7 +85,7 @@ export function HistoryDialog({ m, onClose }: { m: Market; onClose: () => void }
         )}
       </div>
       {forgetting && (
-        <Dialog open onOpenChange={(o) => !o && setForgetting(null)} title={`Forget ${forgetting.symbol}, ${longOf(forgetting.interval)}?`} text={`${forgetting.count.toLocaleString()} candles are deleted from this computer. They can be downloaded again.`}
+        <Dialog open onOpenChange={(o) => !o && setForgetting(null)} title={`Forget ${forgetting.symbol}, ${longOf(forgetting.interval)}?`} text={`${count(forgetting.count)} candles are deleted from this computer. They can be downloaded again.`}
           actions={<><Button onClick={() => setForgetting(null)}>Keep them</Button><Button variant="danger" onClick={() => void forget(forgetting)}>Forget</Button></>} />
       )}
     </Dialog>

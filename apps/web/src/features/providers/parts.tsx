@@ -2,15 +2,16 @@
 import { Coins } from 'lucide-react'
 import { dollars, setProviderLimit, useProviders, type ProviderView, type SearchService, type Spending } from '@/data/providers'
 import { Select, SettingRow } from '@/ui'
+import { count, dayMonth } from '@/ui/format'
 
 export const plainAddress = (url: string) => url.replace(/^https?:\/\//, '').replace(/\/$/, '')
-export const monthEnd = (s: Spending) => new Date(s.until).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })
+export const monthEnd = (s: Spending) => dayMonth(s.until)
 export const nearLimit = (used: number, limit: number | null) => limit !== null && limit > 0 && used >= limit * 0.8
 
 /** What was used of something, in words, and as a bar where there is an end to it. */
 export function Meter({ label, used, limit, unit, note }: { label: string; used: number; limit: number | null; unit: string; note?: string }) {
   const part = limit ? Math.min(100, (used / limit) * 100) : 0
-  const show = (n: number) => (unit === '$' ? dollars(n) : `${n.toLocaleString('en-GB')}${unit}`)
+  const show = (n: number) => (unit === '$' ? dollars(n) : `${count(n)}${unit}`)
   return (
     <div className="prov-meter">
       <span>{label}</span>

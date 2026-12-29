@@ -7,9 +7,8 @@ import { useDownloads } from '@/data/hub'
 import type { LocalModel } from '@/data/local-models'
 import { declineSight, lendSight, readSeers, readSight, takeSightAway, trySight, useSight, type Seers, type SightState } from '@/data/sight'
 import { Button, Dialog, Glyph, Section, SettingRow, Signal, Skeleton } from '@/ui'
-import { shortSize } from '@/ui/format'
+import { dayMonth, shortSize } from '@/ui/format'
 import { Bar } from './parts'
-import { day } from './words'
 
 /** The pictures of the sight trial, by the name the core gives each. */
 const PICTURES: Record<string, string> = { receipt: 'a receipt', bars: 'a bar chart', error: 'an error message', sign: 'a street sign', table: 'a table', code: 'some code' }
@@ -64,7 +63,7 @@ export function SightPart({ m, sight, canLoad }: { m: LocalModel; sight: Sight; 
     <Section title="Pictures">
       <div className="d-settings">
         <SettingRow icon={Eye} label={score ? `Described ${score[0]} of ${score[1]} test pictures rightly` : trying ? 'Being tried now' : 'It sees, and is not tried yet'}
-          desc={st.lent ? <>With the vision part of {shortRepo(st.lent.base)}, which Demido lent it{st.lent.lent_at ? ` on ${day(st.lent.lent_at)}` : ''}.</> : 'It came with a vision part, so it reads the pictures given to it.'}
+          desc={st.lent ? <>With the vision part of {shortRepo(st.lent.base)}, which Demido lent it{st.lent.lent_at ? ` on ${dayMonth(st.lent.lent_at)}` : ''}.</> : 'It came with a vision part, so it reads the pictures given to it.'}
           details={<>
             <p>Demido has it describe {Object.values(PICTURES).join(', ')}, and checks each description for the facts in it: a few seconds. The best at it describes pictures for models that cannot see.</p>
             {l?.state === 'done' && l.trial && <p>Right the last time: {l.trial.seen.map((x) => PICTURES[x] ?? x).join(', ') || 'none'}.</p>}

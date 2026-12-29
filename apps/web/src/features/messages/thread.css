@@ -182,8 +182,7 @@
   .wa__find-list { position: absolute; inset-block-start: 100%; inset-inline: var(--d-space-12); z-index: 6; max-height: min(20rem, 50vh); padding: var(--d-space-6) 0 var(--d-space-6) var(--d-space-6); border-radius: var(--d-radius-lg); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 1px var(--d-color-border-default), var(--d-shadow-2); }
   .wa__find-none { margin: var(--d-space-8) 0 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
 
-  /* ───────── comments of a post, and the ask panel, in the column beside the chat ───────── */
-  .scr__details-in:has(> :is(.wa__comments, .wa__asks)) { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); padding: 0; overflow: hidden; }
+  /* ───────── comments of a post, in the column beside the chat ───────── */
   .wa__comments { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
   .wa__comments-all { display: grid; align-content: start; gap: var(--d-space-12); padding: 0 var(--d-space-4) var(--d-space-12) var(--d-space-12); }
   .wa__comments-post { display: -webkit-box; margin: 0; padding: var(--d-space-4) var(--d-space-10); overflow: hidden; border-inline-start: 2px solid var(--d-color-text-tertiary); border-radius: var(--d-radius-xs); background: var(--d-color-fill-hover); color: var(--d-color-text-secondary); -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
@@ -195,11 +194,6 @@
   .wa__comment-quote { padding-inline-start: var(--d-space-8); overflow: hidden; border-inline-start: 2px solid var(--d-color-border-strong); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
   .wa__comment-meta { display: flex; align-items: center; gap: var(--d-space-8); min-height: var(--d-size-hit); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
   .wa__comments .wa__compose { padding: 0 var(--d-space-12) var(--d-space-12); }
-  .wa__asks { display: grid; min-height: 0; }
-  /* The column has its own name and its own way to shut. */
-  .wa__asks > .app-ask--beside { inline-size: auto; max-inline-size: none; padding-block-start: 0; border: 0; background: none; }
-  .wa__asks .app-ask__head > :is(.d-icon, .app-ask__title, :last-child) { display: none; }
-  .wa__asks .app-ask__head { justify-content: flex-end; min-block-size: 0; }
 
   @media (hover: hover) and (pointer: fine) {
     .wa__row:hover .wa__actions, .wa__thread[data-look="plain"] .wa__row:hover .wa__face > .wa__when { opacity: 1; }

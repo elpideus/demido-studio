@@ -11,10 +11,10 @@ import { About, Button, Dialog, Glyph, Icon, Menu, Signal, Tip } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { shortTime } from '@/ui/format'
 import { isSend } from '@/ui/keys'
+import { useRoom } from '@/ui/room'
 import { percent, type Script } from './kept'
 import type { Market } from './market'
 import { FIRST_SCRIPT, type PineError, type PineRan, type Ran, type Written } from './pine-run'
-import { useRoom } from './room'
 
 const PineCode = lazy(() => import('./pine-code'))
 const NO_SCRIPTS: Script[] = []

@@ -11,14 +11,13 @@ import { watchFolders } from '@/data/session-files'
 import { useArtifacts } from '@/features/files/artifact'
 import { Button, Glyph, Icon, Menu, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { longTime, plural, shortSize, shortTime } from '@/ui/format'
+import { count, longTime, memory, plural, shortSize, shortTime } from '@/ui/format'
 import { Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { useControls } from './controls'
 import { shotsOf, type Shot } from './panels'
 import { shownPath } from './said'
 
 const STATE = { loaded: 'Loaded', loading: 'Loading', unloaded: 'Not loaded' }
-const gb = (n: number) => `${n.toFixed(1)} GB`
 
 /** A value with a menu to change it, as wide as the details. */
 function Pick({ lead, label, end, items, name }: { lead?: React.ReactNode; label: string; end?: string; items: MenuEntry[]; name: string }) {
@@ -95,19 +94,19 @@ function Inside({ detail, onFiles, onFolder, onPage, onTold }: { detail: Session
       </Fold>
 
       {local && card && (
-        <Fold id="session.memory" title="Memory" end={`${card.used.toFixed(1)} of ${gb(card.total)}`}>
+        <Fold id="session.memory" title="Memory" end={`${card.used.toFixed(1)} of ${memory(card.total)}`}>
           <div className="d-budget">
-            <div className="d-budget__bar" role="img" aria-label={`Graphics memory: ${card.used.toFixed(1)} of ${gb(card.total)} in use`}>
+            <div className="d-budget__bar" role="img" aria-label={`Graphics memory: ${card.used.toFixed(1)} of ${memory(card.total)} in use`}>
               {mine > 0 && <span data-part="model" style={part(mine)} />}
               {others > 0 && <span data-part="agent" style={part(others)} />}
               {rest > 0 && <span data-part="aux" style={part(rest)} />}
             </div>
           </div>
           <FactList>
-            <Fact name="This model">{mine > 0 ? gb(mine) : local.needs_mb ? `needs ${gb(local.needs_mb / 1024)}` : 'not measured yet'}</Fact>
-            {others > 0 && <Fact name="Other models">{gb(others)}</Fact>}
-            {rest >= 0.05 && <Fact name="Everything else">{gb(rest)}</Fact>}
-            {engine && <Fact name="Kept free">{gb(engine.margin_mb / 1024)}</Fact>}
+            <Fact name="This model">{mine > 0 ? memory(mine) : local.needs_mb ? `needs ${memory(local.needs_mb / 1024)}` : 'not measured yet'}</Fact>
+            {others > 0 && <Fact name="Other models">{memory(others)}</Fact>}
+            {rest >= 0.05 && <Fact name="Everything else">{memory(rest)}</Fact>}
+            {engine && <Fact name="Kept free">{memory(engine.margin_mb / 1024)}</Fact>}
           </FactList>
         </Fold>
       )}
@@ -115,7 +114,7 @@ function Inside({ detail, onFiles, onFolder, onPage, onTold }: { detail: Session
       {!at.program && (
         <Fold id="session.room" title="Conversation" end={`${full}%`}>
           <div className="d-meter" data-tone={full > 80 ? 'caution' : undefined} role="meter" aria-valuenow={full} aria-valuemin={0} aria-valuemax={100} aria-label="How full the conversation is"><span style={{ '--d-meter': `${full}%` } as React.CSSProperties} /></div>
-          <p className="sess-note">{context.used.toLocaleString('en-GB')} of {context.limit.toLocaleString('en-GB')} tokens. {context.auto ? 'Demido makes it shorter by itself when it gets long.' : 'It is not made shorter by itself: that is off in Settings.'}</p>
+          <p className="sess-note">{count(context.used)} of {count(context.limit)} tokens. {context.auto ? 'Demido makes it shorter by itself when it gets long.' : 'It is not made shorter by itself: that is off in Settings.'}</p>
           <div><Button size="sm" disabled={answering || shortening || messages.filter((m) => m.seq > covered).length < 4} onClick={() => void makeShorter(session.id)}>{shortening ? 'Making it shorter…' : 'Make shorter now'}</Button></div>
         </Fold>
       )}
@@ -161,7 +160,7 @@ function Inside({ detail, onFiles, onFolder, onPage, onTold }: { detail: Session
         {at.character && <div className="sess-field"><span>Character</span><Pick name="Character" label={at.character.label} items={at.character.items} /></div>}
         {at.agents && <div className="sess-field"><span>Tasks done apart</span><Pick name="Tasks done apart" label={at.agents.label} items={at.agents.items} /></div>}
         <List><Row lead={<Icon icon={ScrollText} />} title="What the model is told" opens={false} onSelect={onTold} /></List>
-        <FactList><Fact name="Started" title={longTime(session.created_at)}>{shortTime(session.created_at)}</Fact><Fact name="Messages">{messages.length.toLocaleString('en-GB')}</Fact></FactList>
+        <FactList><Fact name="Started" title={longTime(session.created_at)}>{shortTime(session.created_at)}</Fact><Fact name="Messages">{count(messages.length)}</Fact></FactList>
       </Fold>
     </>
   )

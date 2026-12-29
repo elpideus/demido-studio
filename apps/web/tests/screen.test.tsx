@@ -1,6 +1,6 @@
 /* A screen's frame and its lists: which columns show, the way back in a narrow window, the edges between columns, the one
    search box, and what can be done with a thing in a list. */
-import { useState } from 'react'
+import { createRef, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
@@ -8,7 +8,8 @@ import { Box, HardDrive } from 'lucide-react'
 import { useSettings } from '@/data/settings'
 import { TooltipProvider } from '@/ui'
 import { Face, Fact, FactList, Find, Fold, Group, List, Place, Row, Unread } from '@/ui/list'
-import { FrameContext, Main, Mid, Screen, Side, sizeOf } from '@/ui/screen'
+import { FrameContext, Main, Mid, Screen, Side, sizeOf, useScreen, type Beside } from '@/ui/screen'
+import { AskBeside } from '@/features/sessions/ask-beside'
 import { FakeCore } from './fake-core'
 
 let width = 1300
@@ -208,6 +209,88 @@ describe('the search box', () => {
     expect(screen.getByRole('menuitemcheckbox', { name: 'See pictures' }).getAttribute('aria-checked')).toBe('true')
     await press(screen.getByRole('menuitem', { name: 'Show everything' }))
     expect(await screen.findByRole('button', { name: 'Filters' })).toBeTruthy()
+  })
+})
+
+describe('the details of a screen', () => {
+  const beside = createRef<Beside>(), came = vi.fn()
+  function Chat(more: Partial<React.ComponentProps<typeof Screen>>) {
+    return <Screen name="chat" details={<p>About them</p>} detailsRef={beside} onDetails={came} {...more}><Main title="Anna" actions={<Own />}><p>Hello</p></Main></Screen>
+  }
+  const Own = () => { const { details } = useScreen(); return <button type="button" onClick={details?.toggle}>Ask</button> }
+  const shown = () => screen.queryByRole('complementary', { name: 'Details' })
+  beforeEach(() => came.mockClear())
+
+  it('may begin shut, and are kept as the person leaves them', async () => {
+    const { unmount } = show(<Chat detailsShut />)
+    expect(shown()).toBeNull()
+    await press(screen.getByRole('button', { name: 'Details' }))
+    expect(shown()).toBeTruthy()
+    unmount(); show(<Chat detailsShut />)
+    expect(shown()).toBeTruthy()
+  })
+  it('are shown and shut by what is around the screen, which is told', () => {
+    show(<Chat detailsShut />)
+    act(() => beside.current!.show(true))
+    expect([Boolean(shown()), beside.current!.open, beside.current!.over]).toEqual([true, true, false])
+    act(() => beside.current!.show(false))
+    expect(shown()).toBeNull()
+    expect(came.mock.calls).toEqual([[true], [false]])
+  })
+  it('have no button in the head where the screen has its own', async () => {
+    show(<Chat detailsShut detailsBy="screen" />)
+    expect(screen.queryByRole('button', { name: 'Details' })).toBeNull()
+    await press(screen.getByRole('button', { name: 'Ask' }))
+    expect(shown()).toBeTruthy()
+  })
+  it('give the keyboard back to what opened them, where they stand over the page', async () => {
+    width = 800
+    show(<Chat />)
+    expect(shown()).toBeNull()
+    screen.getByText('Ask').focus()
+    await press(screen.getByText('Ask'))
+    screen.getByRole('button', { name: 'Hide details' }).focus()
+    await press(screen.getByRole('button', { name: 'Hide details' }))
+    expect(shown()).toBeNull()
+    expect(document.activeElement).toBe(screen.getByText('Ask'))
+  })
+  it('have the only heading over a small conversation in them; beside them it has its own', async () => {
+    const ask = <AskBeside about={{ kind: 'chat', named: 'telegram:1', title: 'Anna' }} title="About Anna" suggestions={[]} onClose={() => {}} />
+    const { unmount } = show(<Chat details={ask} detailsTitle="Ask" />)
+    expect(screen.getByRole('region', { name: 'About Anna' })).toBeTruthy()
+    expect(screen.queryByText('About Anna')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+    unmount(); show(ask)
+    expect(screen.getByText('About Anna')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+  })
+})
+
+describe('a row', () => {
+  it('gives its press on, and a narrow window stays at the list where the press opened nothing', () => {
+    width = 500
+    const seen: boolean[] = []
+    show(<Screen name="r" start="list"><Side icon={Box} title="R"><List label="R"><Row title="One" onSelect={(e) => { seen.push(e.ctrlKey); if (e.ctrlKey) e.preventDefault() }} /></List></Side><Main title="One"><p>It</p></Main></Screen>)
+    const one = screen.getByRole('button', { name: 'One' })
+    fireEvent.click(one, { ctrlKey: true })
+    expect(scr().hasAttribute('data-list')).toBe(true)
+    fireEvent.click(one)
+    expect(scr().hasAttribute('data-list')).toBe(false)
+    expect(seen).toEqual([true, false])
+  })
+  it('is chosen with others by Ctrl, Shift, Space and its box, and opened by a plain press', () => {
+    const open = vi.fn(), choose = vi.fn(), middle = vi.fn()
+    show(<List label="R"><Row title="One" sub="First" onSelect={open} onChoose={choose} chosen onAuxClick={middle} /><Row title="Two" onSelect={open} /></List>)
+    const one = screen.getByRole('button', { name: /^One/ }), box = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Choose One, First' })
+    fireEvent.click(one, { ctrlKey: true }); fireEvent.click(one, { shiftKey: true }); fireEvent.keyDown(one, { key: ' ' }); fireEvent.click(box, { shiftKey: true })
+    expect(choose.mock.calls).toEqual([[false], [true], [false], [true]])
+    expect([box.checked, one.closest('.d-item')?.hasAttribute('data-chosen')]).toEqual([true, true])
+    expect(open).not.toHaveBeenCalled()
+    fireEvent.click(one)
+    expect(open).toHaveBeenCalledTimes(1)
+    fireEvent(one, new MouseEvent('auxclick', { button: 1, bubbles: true }))
+    expect(middle).toHaveBeenCalledTimes(1)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1)
   })
 })
 

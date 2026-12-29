@@ -15,6 +15,7 @@ import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { openMicrophone } from '@/data/voice'
 import { Button, Icon, Tip } from '@/ui'
+import { length } from '@/ui/format'
 import { TelegramCall, type TelegramState } from './tgcalls/telegramCall'
 import { Picture } from './picture'
 import './calls.css'
@@ -346,8 +347,6 @@ function useRing(on: boolean) {
   }, [on])
 }
 
-const clock = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
-
 /** A video call's pictures: the other side's, large, and the person's own in a corner, mirrored as in a mirror. */
 function VideoPanel({ call, pictures, canShow }: { call: Call; pictures: Pictures; canShow: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -491,7 +490,7 @@ export function CallLayer() {
     if (!ended) return null
     const e = ended.call
     return (
-      <div className="call" role="status"><Picture account={e.account} who={e.chat} name={e.name} /><span className="call__who"><strong>{e.name}</strong><span>{e.why === 'missed' ? 'Missed call' : e.connected_at ? `Call ended · ${clock(ended.at - e.connected_at)}` : e.why === 'declined' ? 'Declined' : 'Call ended'}</span></span></div>
+      <div className="call" role="status"><Picture account={e.account} who={e.chat} name={e.name} /><span className="call__who"><strong>{e.name}</strong><span>{e.why === 'missed' ? 'Missed call' : e.connected_at ? `Call ended · ${length((ended.at - e.connected_at) / 1000)}` : e.why === 'declined' ? 'Declined' : 'Call ended'}</span></span></div>
     )
   }
   const key = keyOf(c)
@@ -550,7 +549,7 @@ export function CallLayer() {
     }
   }
   const kind = c.video ? 'video call' : 'voice call'
-  const said = c.state === 'ringing' ? `${c.service === 'telegram' ? 'Telegram' : 'WhatsApp'} ${kind}` : c.state === 'calling' ? 'Calling…' : c.connected_at ? clock(Date.now() - c.connected_at) : 'Connecting…'
+  const said = c.state === 'ringing' ? `${c.service === 'telegram' ? 'Telegram' : 'WhatsApp'} ${kind}` : c.state === 'calling' ? 'Calling…' : c.connected_at ? length((Date.now() - c.connected_at) / 1000) : 'Connecting…'
   const asking = here && c.state === 'connected' && c.their_camera === 'asked' && !c.camera && notNow !== key
   const p = pictures.current.get(key)
   const going = c.state === 'connected' || c.state === 'calling' || c.state === 'connecting'

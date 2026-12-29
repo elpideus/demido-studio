@@ -1,6 +1,6 @@
 /* What stands in a list, the same in every screen: places of an app (its tabs, at the left), things (a chat, a session, a
    model), what they are grouped under, and the box that searches them. Look: brand/css/components/list.css. */
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { Link } from 'react-router'
 import type { LucideIcon } from 'lucide-react'
 import { ChevronDown, Ellipsis, ListFilter, Search, User, X } from 'lucide-react'
@@ -75,8 +75,11 @@ const isIcon = (i: LucideIcon | ReactNode): i is LucideIcon => typeof i === 'fun
 /* ───────── a thing ───────── */
 
 /** One thing in a list: what it is, a line about it, when. What can be done with it is behind "…", which comes when the
-    pointer or the keyboard is on it, and behind a right click. */
-export function Row({ lead, title, sub, end, badge, to, onSelect, current, strong, quiet, menu, menuLabel, opens = true, name, children, onDoubleClick }: {
+    pointer or the keyboard is on it, and behind a right click.
+    `onSelect` is given the press: one it calls `preventDefault` on opened nothing, and a narrow window stays at its list.
+    `onChoose`, where several can be chosen at once: a press with Ctrl, Space, or the box in the place of its picture chooses
+    this one or leaves it out; with Shift (`far`), all from the last one to this. A plain press still opens it. */
+export function Row({ lead, title, sub, end, badge, to, onSelect, onChoose, chosen, current, strong, quiet, menu, menuLabel, opens = true, name, id, children, onDoubleClick, onAuxClick }: {
   lead?: ReactNode
   title: ReactNode
   sub?: ReactNode
@@ -84,7 +87,9 @@ export function Row({ lead, title, sub, end, badge, to, onSelect, current, stron
   end?: ReactNode
   badge?: ReactNode
   to?: string
-  onSelect?: () => void
+  onSelect?: (e: MouseEvent<HTMLElement>) => void
+  onChoose?: (far: boolean) => void
+  chosen?: boolean
   current?: boolean
   /** Not read yet. */
   strong?: boolean
@@ -95,8 +100,12 @@ export function Row({ lead, title, sub, end, badge, to, onSelect, current, stron
   opens?: boolean
   /** Its name in letters, where `title` is more than letters. */
   name?: string
+  /** Its `data-id`, for a list that looks for the row of a thing. */
+  id?: string
   children?: ReactNode
   onDoubleClick?: () => void
+  /** The middle button. */
+  onAuxClick?: (e: MouseEvent<HTMLElement>) => void
 }) {
   const { showList } = useScreen()
   const word = name ?? (typeof title === 'string' ? title : undefined)
@@ -116,10 +125,20 @@ export function Row({ lead, title, sub, end, badge, to, onSelect, current, stron
     </span>
     {!two && (end !== undefined || badge) && <span className="d-row__end">{end !== undefined && <span className="d-row__meta">{end}</span>}{badge}</span>}
   </>
-  const how = { className: 'd-row', 'data-item': word ?? '', 'aria-current': current ? ('true' as const) : undefined, onDoubleClick, onClick: () => { onSelect?.(); if (opens) showList(false) } }
+  const press = (e: MouseEvent<HTMLElement>) => {
+    if (onChoose && (e.shiftKey || e.ctrlKey || e.metaKey)) { e.preventDefault(); onChoose(e.shiftKey); return }
+    onSelect?.(e)
+    // A link pressed with one of these opens in another tab, and nothing here.
+    if (opens && !e.defaultPrevented && !(to !== undefined && (e.shiftKey || e.ctrlKey || e.metaKey))) showList(false)
+  }
+  const how = {
+    className: 'd-row', 'data-item': word ?? '', 'aria-current': current ? ('true' as const) : undefined, onClick: press, onDoubleClick, onAuxClick,
+    onKeyDown: onChoose && ((e: KeyboardEvent) => { if (e.key === ' ' && !e.ctrlKey && !e.altKey) { e.preventDefault(); onChoose(e.shiftKey) } }),
+  }
   const row = (
-    <div ref={box} className="d-item" data-strong={strong ? '' : undefined} data-quiet={quiet ? '' : undefined} data-acts={menu?.length ? '' : undefined}>
+    <div ref={box} className="d-item" data-id={id} data-chosen={chosen ? '' : undefined} data-strong={strong ? '' : undefined} data-quiet={quiet ? '' : undefined} data-acts={menu?.length ? '' : undefined}>
       {to !== undefined ? <Link to={to} {...how}>{inside}</Link> : <button type="button" {...how}>{inside}</button>}
+      {onChoose && <input type="checkbox" className="d-checkbox d-item__pick" tabIndex={-1} aria-label={`Choose ${word ?? 'this'}${typeof sub === 'string' ? `, ${sub}` : ''}`} checked={Boolean(chosen)} onChange={() => {}} onClick={(e) => onChoose(e.shiftKey)} />}
       {menu && menu.length > 0 && (
         <span className="d-item__more">
           <Menu align="end" items={menu} trigger={<Button variant="ghost" size="sm" iconOnly aria-label={menuLabel ?? `More for ${word ?? 'this'}`}><Icon icon={Ellipsis} size="sm" /></Button>} />
@@ -236,15 +255,23 @@ export function Find({ value, onChange, label, placeholder, filters, onClear, on
 
 /* ───────── a face, a number not read ───────── */
 
+/** The colour of a name or an id, as a place on the wheel: always the same one, spread evenly over all there are, and far
+    apart for those that are all but alike (ids that count up). */
+export function hueOf(of: string): number {
+  let n = 0x811c9dc5
+  for (let i = 0; i < of.length; i++) n = Math.imul(n ^ of.charCodeAt(i), 0x01000193)
+  n = Math.imul(n ^ (n >>> 15), 0x2c1b3c6d)
+  return ((n ^ (n >>> 13)) >>> 0) % 360
+}
+
 /** Who it is: their picture, or their letters on a colour that is always theirs. */
 export function Face({ name, picture, icon, size = 'md', seed }: { name: string; picture?: string | null; icon?: LucideIcon; size?: 'sm' | 'md' | 'lg' | 'xl'; seed?: string }) {
   const [bad, setBad] = useState<string | null>(null)
-  const hue = [...(seed ?? name)].reduce((n, c) => (n * 31 + c.codePointAt(0)!) % 360, 7)
   const words = name.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w))
   const first = (w?: string) => (w ? ([...w].find((c) => /[\p{L}\p{N}]/u.test(c)) ?? '') : '')
   const letters = words.length > 1 ? first(words[0]) + first(words[words.length - 1]) : [...(words[0] ?? '')].slice(0, 2).join('')
   return (
-    <span className="d-face" data-size={size} style={{ '--_hue': hue } as React.CSSProperties} aria-hidden="true">
+    <span className="d-face" data-size={size} style={{ '--_hue': hueOf(seed ?? name) } as React.CSSProperties} aria-hidden="true">
       {picture && picture !== bad ? <img src={picture} alt="" loading="lazy" draggable={false} onError={() => setBad(picture)} /> : icon || !letters ? <Icon icon={icon ?? User} /> : letters.toLocaleUpperCase()}
     </span>
   )

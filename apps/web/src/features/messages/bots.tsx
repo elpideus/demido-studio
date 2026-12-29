@@ -9,10 +9,9 @@ import { coreSend, onCoreEvent } from '@/data/core'
 import { useRead } from '@/data/read'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Empty, Glyph, Icon, Signal, Skeleton } from '@/ui'
-import { longTime } from '@/ui/format'
+import { longTime, stamp } from '@/ui/format'
 import type { Service } from './services'
 import { StandingLine, useAway, type Standing } from './standing'
-import { stamp } from './when'
 import './link.css'
 
 interface KeyFacts { ends_with: string; kept_in: 'keyring' | 'file' }
@@ -51,11 +50,9 @@ function AddBot({ svc, onClose }: { svc: Service; onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={`Add a ${svc.name} bot`} text={made.how}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !token.trim()} onClick={() => void add()}>{busy ? 'Asking ' + svc.name + '…' : 'Check and add'}</Button></>}>
-      <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
-        <label className="d-field"><span className="d-field__label">Bot token</span><input className="d-input d-input--mono" type="password" autoComplete="off" autoFocus value={token} onChange={(e) => setToken(e.target.value)} />
-          <span className="d-field__help">Made at <a href={made.link} target="_blank" rel="noreferrer noopener">{made.where}</a>. Kept in the vault, never shown again. It is the bot's, not your account's.</span></label>
-        {problem && <Signal level="caution">{problem}</Signal>}
-      </div>
+      <label className="d-field"><span className="d-field__label">Bot token</span><input className="d-input d-input--mono" type="password" autoComplete="off" autoFocus value={token} onChange={(e) => setToken(e.target.value)} />
+        <span className="d-field__help">Made at <a href={made.link} target="_blank" rel="noreferrer noopener">{made.where}</a>. Kept in the vault, never shown again. It is the bot's, not your account's.</span></label>
+      {problem && <Signal level="caution">{problem}</Signal>}
     </Dialog>
   )
 }

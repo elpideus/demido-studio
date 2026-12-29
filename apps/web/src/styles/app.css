@@ -388,6 +388,7 @@
     max-width: none;
     height: calc(100dvh - 2 * var(--d-space-16));
     max-height: none;
+    > .d-dialog__body { grid-template-rows: minmax(0, 1fr); min-height: 0; }
   }
   .app-dialog[data-starting-style],
   .app-dialog[data-ending-style] {
@@ -495,13 +496,15 @@
   }
   /* asking the model about the open chat */
   .app-ask {
-    display: grid;
-    grid-template-rows: minmax(0, 1fr) auto;
+    display: flex;
+    flex-direction: column;
     gap: var(--d-space-10);
+    min-width: 0;
     min-height: 0;
   }
   .app-ask__thread {
     display: grid;
+    flex: 1;
     align-content: start;
     gap: var(--d-space-10);
     min-height: 0;
@@ -547,17 +550,19 @@
   }
   /* the one ask panel, beside a chat, a mail, a file, a page or a chart (DECISIONS I26) */
   .app-ask--beside {
-    grid-template-rows: auto minmax(0, 1fr) auto;
     inline-size: 22rem;
     max-inline-size: 40vw;
-    min-block-size: 0;
     padding: var(--d-space-8) var(--d-space-12) var(--d-space-12);
     border-inline-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
     background: var(--d-color-bg-surface);
   }
+  .app-ask--in {
+    padding: 0 var(--d-space-12) var(--d-space-12);
+  }
   .app-ask__head {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: var(--d-space-6);
     min-block-size: var(--d-size-control-md);
   }
@@ -713,11 +718,6 @@
   /* The tag the list is narrowed to, under the search box: pressed, it is gone. */
   .sess__only { display: flex; align-items: center; gap: var(--d-space-6); margin: 0; padding: 0 var(--d-space-8) var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
   .sess__only > .d-badge { max-width: 11rem; border: 0; font: inherit; font-size: var(--d-type-caption-size); cursor: pointer; }
-  .sess__tagging {
-    display: grid;
-    gap: var(--d-space-12);
-    margin-block-start: var(--d-space-16);
-  }
   .sess__tag-set { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-4); }
   .sess__tag-set > button.d-badge { border: 0; font: inherit; font-size: var(--d-type-caption-size); cursor: pointer; }
   .sess__untag {
@@ -844,7 +844,6 @@
   }
   .chart__large {
     display: grid;
-    margin-block-start: var(--d-space-12);
     border-radius: var(--d-radius-md);
     background: var(--d-color-bg-surface);
     box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline);
@@ -1484,7 +1483,7 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
   .audit__list code { overflow-wrap: anywhere; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
   .audit__said { margin: 0; color: var(--d-color-text-primary); font-style: italic; }
   .audit__none { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
-  .audit__ask { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); margin-block-start: var(--d-space-8); }
+  .audit__ask { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); }
   .audit__waiting { display: inline-flex; align-items: center; gap: var(--d-space-6); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
   .audit__problem { margin: 0; color: var(--d-color-danger-base); font-size: var(--d-type-caption-size); }
   .audit__css { max-block-size: 12rem; overflow: auto; }

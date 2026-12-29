@@ -1,5 +1,5 @@
 /* The middle of Email: the messages of what is open at the left, or the drafts kept in Demido. */
-import { useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react'
+import { useMemo, useRef, type KeyboardEvent } from 'react'
 import { Archive, ArrowDownWideNarrow, CheckCheck, Copy, Ellipsis, FolderInput, Forward, Globe, Inbox, Mail, MailOpen, Mails, PenLine, RefreshCw, Reply, ReplyAll, SearchX, Star, Trash2, User, X } from 'lucide-react'
 import { Button, cx, Empty, Icon, Menu, Signal, Skeleton, Tip, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
@@ -58,13 +58,11 @@ function Message({ box, answers, m }: { box: Mailbox; answers: Answers; m: Summa
   // Which mailbox or folder it is of, where several are shown as one.
   const of = box.found?.everywhere ? labelOf(folder ?? { name: m.folder, role: null }) : box.one ? null : box.accountOf(m.account)?.label
   return (
-    <div className="mail__row" data-id={id} data-chosen={on ? '' : undefined}>
-      <Row name={who} title={who} sub={titleOf(m.subject)} end={m.date ? <time dateTime={new Date(m.date).toISOString()} title={longTime(m.date)}>{shortTime(m.date)}</time> : ''} strong={!m.seen} current={box.openId === id}
-        lead={<Face name={mine ? nameOf(m.to) : nameOf(m.from)} seed={addressOf(mine ? m.to : m.from)} />}
-        badge={(of || m.flagged || !m.seen) && <span className="mail__signs">{of && <span className="mail__of" title={of}>{of}</span>}{m.flagged && <Icon icon={Star} size="sm" label="Starred" />}{!m.seen && <i className="mail__new" role="img" aria-label="Not read" />}</span>}
-        onSelect={() => box.open(m)} menu={messageMenu(box, answers, on && box.picked.length > 1 ? box.picked : [m])} menuLabel={`More for ${who}, ${titleOf(m.subject)}`} />
-      <input type="checkbox" className="d-checkbox mail__pick" tabIndex={-1} aria-label={`Choose “${titleOf(m.subject)}”`} checked={on} onChange={() => {}} onClick={(e) => (e.shiftKey ? box.chooseTo(m) : box.choose(m))} />
-    </div>
+    <Row id={id} name={who} title={who} sub={titleOf(m.subject)} end={m.date ? <time dateTime={new Date(m.date).toISOString()} title={longTime(m.date)}>{shortTime(m.date)}</time> : ''} strong={!m.seen} current={box.openId === id}
+      lead={<Face name={mine ? nameOf(m.to) : nameOf(m.from)} seed={addressOf(mine ? m.to : m.from)} />}
+      badge={(of || m.flagged || !m.seen) && <span className="mail__signs">{of && <span className="mail__of" title={of}>{of}</span>}{m.flagged && <Icon icon={Star} size="sm" label="Starred" />}{!m.seen && <i className="mail__new" role="img" aria-label="Not read" />}</span>}
+      onSelect={() => box.open(m)} chosen={on} onChoose={(far) => (far ? box.chooseTo(m) : box.choose(m))}
+      menu={messageMenu(box, answers, on && box.picked.length > 1 ? box.picked : [m])} menuLabel={`More for ${who}, ${titleOf(m.subject)}`} />
   )
 }
 
@@ -112,25 +110,16 @@ export function Messages({ box, answers }: { box: Mailbox; answers: Answers }) {
     return byDay && (i === 0 || dayGroup(visible[i - 1]!.date ?? 0) !== day) ? [{ head: day }, { m }] : [{ m }]
   }), [visible, byDay])
   const holder = useRef<HTMLDivElement>(null)
-  const messageAt = (el: EventTarget | null) => { const id = (el as Element | null)?.closest<HTMLElement>('.mail__row')?.dataset.id; return id ? box.visible.find((m) => idOf(m) === id) : undefined }
-  const rowOf = (m: Summary | undefined) => (m ? holder.current?.querySelector<HTMLElement>(`.mail__row[data-id="${CSS.escape(idOf(m))}"] .d-row`) : null)
+  const messageAt = (el: EventTarget | null) => { const id = (el as Element | null)?.closest<HTMLElement>('[data-id]')?.dataset.id; return id ? box.visible.find((m) => idOf(m) === id) : undefined }
+  const rowOf = (m: Summary | undefined) => (m ? holder.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(idOf(m))}"] > .d-row`) : null)
 
-  // Ctrl and Shift choose, as in every list; a plain press opens.
-  const press = (e: MouseEvent) => {
-    if (!(e.shiftKey || e.ctrlKey || e.metaKey) || !(e.target as Element).closest('.d-row')) return
-    const m = messageAt(e.target)
-    if (!m) return
-    e.preventDefault(); e.stopPropagation()
-    if (e.shiftKey) box.chooseTo(m); else box.choose(m)
-  }
   const keys = (e: KeyboardEvent) => {
     if (!(e.target as Element).matches('.d-row')) return
     const m = messageAt(e.target)
     if (!m || e.altKey) return
     const used = () => { e.preventDefault(); e.stopPropagation() }
     const i = visible.indexOf(m)
-    if (e.key === ' ' && !e.ctrlKey) { used(); if (e.shiftKey) box.chooseTo(m); else box.choose(m) }
-    else if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       const next = visible[i + (e.key === 'ArrowDown' ? 1 : -1)]
       used()
       if (next) { box.setChosen([...box.chosen, idOf(m), idOf(next)]); rowOf(next)?.focus() }
@@ -172,7 +161,7 @@ export function Messages({ box, answers }: { box: Mailbox; answers: Answers }) {
       </>}>
       <Said box={box} />
       {box.error && <div className="mail__note"><Signal level="caution" actions={<Button size="sm" disabled={reading} onClick={() => void box.askServer()}>Try again</Button>}>New mail could not be read. {box.error}</Signal></div>}
-      <div ref={holder} onClickCapture={press} onKeyDownCapture={keys} data-choosing={box.picked.length ? '' : undefined} className="mail__list">
+      <div ref={holder} onKeyDownCapture={keys}>
         <List label="Messages">
           <Some of={lines} first={80}>{(l) => ('head' in l ? <Group key={`day-${l.head}`} label={l.head} /> : <Message key={idOf(l.m)} box={box} answers={answers} m={l.m} />)}</Some>
         </List>

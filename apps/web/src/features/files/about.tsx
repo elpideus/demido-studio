@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import type { Place } from '@/data/places'
 import { fileUrl, readText, type FolderEntry, type Listing } from '@/data/session-files'
 import { Glyph, Icon } from '@/ui'
-import { longTime, plural, shortSize, shortTime } from '@/ui/format'
+import { count, longTime, plural, shortSize, shortTime } from '@/ui/format'
 import { Fact, FactList, Fold } from '@/ui/list'
 import { joined, kindOf, parentOf, signOf } from './kinds'
 import { PLACE_KIND } from './places'
@@ -50,7 +50,7 @@ export function AboutEntry({ where, place, entry, facts = [], look }: { where: s
       {look && entry.kind === 'file' && <Look where={where} entry={entry} />}
       <FactList>
         <Fact name="Kind">{kindOf(entry)}</Fact>
-        {entry.kind === 'file' && <Fact name="Size" title={`${entry.size.toLocaleString('en-GB')} bytes`}>{shortSize(entry.size)}</Fact>}
+        {entry.kind === 'file' && <Fact name="Size" title={`${count(entry.size)} bytes`}>{shortSize(entry.size)}</Fact>}
         {facts.map(([name, value]) => <Fact key={name} name={name}>{value}</Fact>)}
         <When name="Changed" at={entry.modified} />
         <Where place={place} path={entry.path} />

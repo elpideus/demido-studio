@@ -10,7 +10,7 @@ import { setSetting } from '@/data/settings'
 import { Button, Dialog, Empty, Icon, Section, SettingRow, Switch, type MenuEntry } from '@/ui'
 import { Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Main } from '@/ui/screen'
-import { longTime, shortTime } from '@/ui/format'
+import { count, longTime, shortTime } from '@/ui/format'
 import { OwnLimitRow, plainAddress, searchStanding } from './parts'
 
 function KeyDialog({ s, where, onClose }: { s: SearchService; where: string; onClose: () => void }) {
@@ -27,7 +27,7 @@ function KeyDialog({ s, where, onClose }: { s: SearchService; where: string; onC
     <Dialog open onOpenChange={(o) => !o && onClose()} title={s.key ? `Replace the ${s.name} key` : `Add your ${s.name} key`}
       text={<>{where} It is never shown again: only its last four characters. It is sent only to {s.name}, with the words of a search.</>}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!value.trim() || saving} onClick={() => void save()}>{saving ? 'A moment…' : 'Keep the key'}</Button></>}>
-      <form className="prov-form" onSubmit={(e) => { e.preventDefault(); void save() }}>
+      <form onSubmit={(e) => { e.preventDefault(); void save() }}>
         <label className="d-field">
           <span className="d-field__label">API key</span>
           <input className="d-input d-input--mono" type="password" autoComplete="off" spellCheck={false} autoFocus placeholder="Paste the key" value={value} onChange={(e) => setValue(e.target.value)} />
@@ -78,7 +78,7 @@ export function SearchDetails({ s }: { s: SearchService }) {
       <Fold id="providers.month" title="This month">
         <FactList>
           <Fact name="Spent">{dollars(s.spent_usd)}</Fact>
-          <Fact name="Searches">{s.searches.toLocaleString('en-GB')}</Fact>
+          <Fact name="Searches">{count(s.searches)}</Fact>
         </FactList>
       </Fold>
       <Fold id="providers.about" title="About it">

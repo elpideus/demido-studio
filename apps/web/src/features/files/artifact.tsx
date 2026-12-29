@@ -120,7 +120,7 @@ function IntoFolder({ session, artifact, n, onPut, onClose }: { session: string;
       actions={<><Button onClick={onClose}>Cancel</Button>{there
         ? <Button variant="danger" onClick={() => void put(true)}>Replace the file</Button>
         : <Button variant="primary" disabled={!path.trim()} onClick={() => void put(false)}>Put it there</Button>}</>}>
-      <form className="app-stack files__ask" onSubmit={(e) => { e.preventDefault(); void put(false) }}>
+      <form onSubmit={(e) => { e.preventDefault(); void put(false) }}>
         <label className="d-field"><span className="d-field__label">Where, in the folder</span><input className="d-input d-input--mono" autoFocus value={path} onChange={(e) => { setPath(e.target.value); setThere(false) }} /></label>
         {there && <Signal level="caution">There is a file {path.trim()} in the folder already. Replacing it loses what it holds now; or give another name.</Signal>}
         {problem && <Signal level="caution">{problem}</Signal>}

@@ -57,7 +57,6 @@ function useSending() {
   }
   return { busy, send, problem: problem && <Signal level="caution">{problem}</Signal> }
 }
-const Form = ({ children }: { children: ReactNode }) => <div className="app-stack tools__form">{children}</div>
 const Field = ({ label, help, children }: { label: string; help?: ReactNode; children: ReactNode }) => <label className="d-field"><span className="d-field__label">{label}</span>{children}{help && <span className="d-field__help">{help}</span>}</label>
 
 /* ───────── a package, before it is installed ───────── */
@@ -144,15 +143,13 @@ function FromFiles({ onClose, onDone }: { onClose: () => void; onDone: (name: st
       actions={m
         ? <><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy} onClick={() => void install()}>{busy ? 'Installing…' : installWords(given!.looked)}</Button></>
         : <><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !pkg || !sig} onClick={() => void check()}>{busy ? 'Looking at it…' : 'Check it'}</Button></>}>
-      <Form>
-        {given ? <Package looked={given.looked} /> : (
-          <>
-            <Field label="The tool" help="Its name ends in .demido-tool"><input className="d-input" type="file" accept=".demido-tool,.tar.gz,application/gzip" onChange={(e) => setPkg(e.target.files?.[0] ?? null)} /></Field>
-            <Field label="Its signature" help="Its name ends in .minisig"><input className="d-input" type="file" accept=".minisig" onChange={(e) => setSig(e.target.files?.[0] ?? null)} /></Field>
-          </>
-        )}
-        {problem}
-      </Form>
+      {given ? <Package looked={given.looked} /> : (
+        <>
+          <Field label="The tool" help="Its name ends in .demido-tool"><input className="d-input" type="file" accept=".demido-tool,.tar.gz,application/gzip" onChange={(e) => setPkg(e.target.files?.[0] ?? null)} /></Field>
+          <Field label="Its signature" help="Its name ends in .minisig"><input className="d-input" type="file" accept=".minisig" onChange={(e) => setSig(e.target.files?.[0] ?? null)} /></Field>
+        </>
+      )}
+      {problem}
     </Dialog>
   )
 }
@@ -170,10 +167,8 @@ function Fetched({ title, waiting, look, install, words, onClose }: { title: str
   return (
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={title} text={looked ? undefined : waiting}
       actions={<><Button onClick={onClose}>Cancel</Button>{!looked && problem ? <Button variant="primary" onClick={() => setRound((n) => n + 1)}>Try again</Button> : <Button variant="primary" disabled={busy || !looked} onClick={() => void send(install, () => {})}>{busy && looked ? 'Installing…' : words(looked)}</Button>}</>}>
-      <Form>
-        {looked ? <Package looked={looked} /> : !problem && <Skeleton rows={3} />}
-        {problem}
-      </Form>
+      {looked ? <Package looked={looked} /> : !problem && <Skeleton rows={3} />}
+      {problem}
     </Dialog>
   )
 }
@@ -215,11 +210,9 @@ function Words({ tool, onClose, onDone }: { tool: Installed; onClose: () => void
   return (
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={`What a model is told about ${called(name)}`}
       actions={<>{tool.edited && <Button variant="ghost" disabled={busy} onClick={() => void save(true)}>Back to its publisher’s words</Button>}<Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || (does === tool.does && guidance === tool.guidance)} onClick={() => void save()}>Keep</Button></>}>
-      <Form>
-        <Field label="When to use it" help="One or two short sentences: what a model cannot do without it. A model chooses by this line."><input className="d-input" value={does} maxLength={400} dir="auto" onChange={(e) => setDoes(e.target.value)} /></Field>
-        <Field label="How to use it" help="Read once a model has chosen the tool."><textarea className="d-input d-input--mono" rows={10} value={guidance} dir="auto" onChange={(e) => setGuidance(e.target.value)} /></Field>
-        {problem}
-      </Form>
+      <Field label="When to use it" help="One or two short sentences: what a model cannot do without it. A model chooses by this line."><input className="d-input" value={does} maxLength={400} dir="auto" onChange={(e) => setDoes(e.target.value)} /></Field>
+      <Field label="How to use it" help="Read once a model has chosen the tool."><textarea className="d-input d-input--mono" rows={10} value={guidance} dir="auto" onChange={(e) => setGuidance(e.target.value)} /></Field>
+      {problem}
     </Dialog>
   )
 }
@@ -239,11 +232,9 @@ function AddServer({ server, onClose, onDone }: { server?: McpServer; onClose: (
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={server ? `How ${called(server.name)} is started` : 'Add a server'}
       text="A server is a program that offers tools (an MCP server). Demido starts it shut in, without the internet and with nothing of yours but the session’s folder, and asks it once which tools it has. It cannot change them later unless you read them again."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || name.trim().length < 2 || !command.trim() || (server && command.trim() === server.command)} onClick={() => void add()}>{busy ? 'Starting it…' : server ? 'Change' : 'Add'}</Button></>}>
-      <Form>
-        {!server && <Field label="Its name" help="Small letters, digits and _"><input className="d-input" value={name} maxLength={40} placeholder="notes" autoCapitalize="off" spellCheck={false} onChange={(e) => setName(e.target.value)} /></Field>}
-        <Field label="The command that starts it" help="A server that would fetch itself first (npx, uvx) cannot: install it on this computer, then start it from there."><input className="d-input d-input--mono" value={command} placeholder="python3 server.py" autoCapitalize="off" spellCheck={false} onChange={(e) => setCommand(e.target.value)} /></Field>
-        {problem}
-      </Form>
+      {!server && <Field label="Its name" help="Small letters, digits and _"><input className="d-input" value={name} maxLength={40} placeholder="notes" autoCapitalize="off" spellCheck={false} onChange={(e) => setName(e.target.value)} /></Field>}
+      <Field label="The command that starts it" help="A server that would fetch itself first (npx, uvx) cannot: install it on this computer, then start it from there."><input className="d-input d-input--mono" value={command} placeholder="python3 server.py" autoCapitalize="off" spellCheck={false} onChange={(e) => setCommand(e.target.value)} /></Field>
+      {problem}
     </Dialog>
   )
 }
@@ -265,11 +256,9 @@ function AddSkill({ skill, onClose, onDone }: { skill?: Skill; onClose: () => vo
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={skill ? `Change ${skill.name}` : 'Add a skill'}
       text={skill ? undefined : 'A skill is a text file (SKILL.md): a name and a description at its top, then instructions. A model chooses it by its description and is then given its text, as someone else’s words. Nothing in it is run.'}
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !text.trim() || text === before} onClick={() => void add()}>{busy ? 'Keeping it…' : skill ? 'Keep' : 'Add'}</Button></>}>
-      <Form>
-        {!skill && <Field label="Its file"><input className="d-input" type="file" accept=".md,text/markdown,text/plain" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setText) }} /></Field>}
-        <Field label={skill ? 'Its text' : 'Or its text'}><textarea className="d-input d-input--mono" rows={skill ? 16 : 10} value={text} dir="auto" placeholder={'---\nname: release-notes\ndescription: Write release notes from a changelog.\n---\n\nRead CHANGELOG.md first…'} onChange={(e) => setText(e.target.value)} /></Field>
-        {problem}
-      </Form>
+      {!skill && <Field label="Its file"><input className="d-input" type="file" accept=".md,text/markdown,text/plain" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setText) }} /></Field>}
+      <Field label={skill ? 'Its text' : 'Or its text'}><textarea className="d-input d-input--mono" rows={skill ? 16 : 10} value={text} dir="auto" placeholder={'---\nname: release-notes\ndescription: Write release notes from a changelog.\n---\n\nRead CHANGELOG.md first…'} onChange={(e) => setText(e.target.value)} /></Field>
+      {problem}
     </Dialog>
   )
 }
@@ -286,11 +275,9 @@ function AddList({ onClose, onDone }: { onClose: () => void; onDone: (name: stri
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title="Add a list of tools"
       text="A list is a file someone keeps on the internet, signed with their key. Demido reads it only while that key signed it, so take the key from the page of whoever keeps the list."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !url.trim() || !key.trim()} onClick={() => void add()}>{busy ? 'Reading it…' : 'Add'}</Button></>}>
-      <Form>
-        <Field label="Its address"><input className="d-input d-input--mono" type="url" value={url} placeholder="https://example.org/demido-tools.json" onChange={(e) => setUrl(e.target.value)} /></Field>
-        <Field label="The key it is signed with"><input className="d-input d-input--mono" value={key} placeholder="RWQ…" spellCheck={false} onChange={(e) => setKey(e.target.value)} /></Field>
-        {problem}
-      </Form>
+      <Field label="Its address"><input className="d-input d-input--mono" type="url" value={url} placeholder="https://example.org/demido-tools.json" onChange={(e) => setUrl(e.target.value)} /></Field>
+      <Field label="The key it is signed with"><input className="d-input d-input--mono" value={key} placeholder="RWQ…" spellCheck={false} onChange={(e) => setKey(e.target.value)} /></Field>
+      {problem}
     </Dialog>
   )
 }
@@ -300,7 +287,7 @@ function Remove({ name, text, path, onClose }: { name: string; text: string; pat
   const go = () => send(() => coreSend('DELETE', path), () => { toast(`${name} is removed.`, undefined, 'task-done'); refresh('/tools/'); onClose() })
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={`Remove ${name}?`} text={text} actions={<><Button onClick={onClose}>Cancel</Button><Button variant="danger" disabled={busy} onClick={() => void go()}>Remove</Button></>}>
-      {problem && <Form>{problem}</Form>}
+      {problem}
     </Dialog>
   )
 }

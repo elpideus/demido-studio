@@ -1,15 +1,15 @@
 /* Thin React wrappers around the brand components (brand/css/components). They add no styles of their own:
    the look lives in the brand kit, so the kit page and the app cannot drift apart. */
-import { createContext, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { Children, createContext, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu'
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
 import { Popover as BasePopover } from '@base-ui/react/popover'
-import { Check, ChevronRight, Info, PanelRight, PanelRightClose } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Info } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { setSetting, useSetting } from '@/data/settings'
 import { selectedSource } from './formulas'
+import { rowsAround, tooWide } from './room'
 
 /** Where menus, tooltips, popovers and dialogs open: the body of the document their window is in. A window taken out
     of Demido is a document of its own (DECISIONS I5); everywhere else it is this one's. */
@@ -188,11 +188,53 @@ export function Menu({ trigger, items, align = 'start', side = 'bottom' }: { tri
     <BaseMenu.Root>
       <BaseMenu.Trigger render={trigger} />
       <BaseMenu.Portal container={layer}>
-        <BaseMenu.Positioner align={align} side={side} sideOffset={6} className="app-layer">
-          <BaseMenu.Popup className="d-menu app-pop">
-            <MenuItems items={items} />
-          </BaseMenu.Popup>
-        </BaseMenu.Positioner>
+        <BaseMenu.Positioner align={align} side={side} sideOffset={6} className="app-layer"><MenuPopup items={items} /></BaseMenu.Positioner>
+      </BaseMenu.Portal>
+    </BaseMenu.Root>
+  )
+}
+
+/** What had the keyboard when a menu or a dialog opened. A dialog opened from an entry of a menu outlives that menu: when
+    it closes, the keyboard goes to what the menu itself was opened from. */
+const openedFrom = new WeakMap<Element, Element>()
+function stillThere(at: Element | null | undefined): HTMLElement | null {
+  while (at && !at.isConnected) at = openedFrom.get(at.closest('.d-menu, .d-dialog') ?? at)
+  return (at as HTMLElement | undefined) ?? null
+}
+/** What has the keyboard as this opens, which it does whenever `opens` changes, but not to false. It is looked up as an
+    insertion effect: by the time of the others, a box in it with `autoFocus` has the keyboard already. */
+function useOpener(opens: unknown) {
+  const doc = useOwnDocument()
+  const from = useRef<Element | null>(null)
+  useInsertionEffect(() => { if (opens !== false) from.current = doc.activeElement === doc.body ? null : doc.activeElement }, [opens, doc])
+  return from
+}
+
+/** The menu itself. `at`: opened by code, and again each time this changes; with `keyed`, its first entry is ready. */
+function MenuPopup({ items, at }: { items: MenuEntry[]; at?: MenuPlace | null }) {
+  const box = useRef<HTMLDivElement>(null)
+  const from = useOpener(at)
+  useLayoutEffect(() => { if (from.current && !box.current!.contains(from.current)) openedFrom.set(box.current!, from.current) }, [at, from])
+  useEffect(() => {
+    const page = box.current!.ownerDocument.defaultView
+    if (!at?.keyed || !page) return
+    // The menu takes the keyboard itself, in the next picture; its first entry then has it from there.
+    const next = page.requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"])')?.focus({ preventScroll: true }))
+    return () => page.cancelAnimationFrame(next)
+  }, [at])
+  return <BaseMenu.Popup ref={box} className="d-menu app-pop"><MenuItems items={items} /></BaseMenu.Popup>
+}
+
+/** Where on the screen a menu opens. `keyed`: it was asked for by the keyboard (`byKey` in ui/keys.ts tells). */
+export interface MenuPlace { x: number; y: number; keyed?: boolean }
+/** A menu opened by code at a point on the screen, as a right-click's: closed by choosing, Escape or a press elsewhere. */
+export function MenuAt({ at, items, onClose }: { at: MenuPlace | null; items: MenuEntry[]; onClose: () => void }) {
+  const layer = useLayer()
+  const anchor = at ? { getBoundingClientRect: () => DOMRect.fromRect({ x: at.x, y: at.y, width: 0, height: 0 }) } : undefined
+  return (
+    <BaseMenu.Root open={Boolean(at) && items.length > 0} onOpenChange={(open) => { if (!open) onClose() }}>
+      <BaseMenu.Portal container={layer}>
+        <BaseMenu.Positioner anchor={anchor} align="start" side="bottom" sideOffset={2} className="app-layer"><MenuPopup items={items} at={at} /></BaseMenu.Positioner>
       </BaseMenu.Portal>
     </BaseMenu.Root>
   )
@@ -200,23 +242,6 @@ export function Menu({ trigger, items, align = 'start', side = 'bottom' }: { tri
 
 /** What a right click on `children` offers: a menu at the pointer, with the same entries and look as `Menu`.
     With no entries, the right click does what it would do anyway. */
-/** A menu opened by code at a point on the screen, as a right-click's: closed by choosing, Escape or a press elsewhere. */
-export function MenuAt({ at, items, onClose }: { at: { x: number; y: number } | null; items: MenuEntry[]; onClose: () => void }) {
-  const layer = useLayer()
-  const anchor = at ? { getBoundingClientRect: () => DOMRect.fromRect({ x: at.x, y: at.y, width: 0, height: 0 }) } : undefined
-  return (
-    <BaseMenu.Root open={Boolean(at) && items.length > 0} onOpenChange={(open) => { if (!open) onClose() }}>
-      <BaseMenu.Portal container={layer}>
-        <BaseMenu.Positioner anchor={anchor} align="start" side="bottom" sideOffset={2} className="app-layer">
-          <BaseMenu.Popup className="d-menu app-pop">
-            <MenuItems items={items} />
-          </BaseMenu.Popup>
-        </BaseMenu.Positioner>
-      </BaseMenu.Portal>
-    </BaseMenu.Root>
-  )
-}
-
 export function ContextMenu({ items, children }: { items: MenuEntry[] | null | undefined; children: React.ReactElement }) {
   const layer = useLayer()
   if (!items || items.length === 0) return children
@@ -224,11 +249,7 @@ export function ContextMenu({ items, children }: { items: MenuEntry[] | null | u
     <BaseContextMenu.Root>
       <BaseContextMenu.Trigger render={children} />
       <BaseContextMenu.Portal container={layer}>
-        <BaseContextMenu.Positioner className="app-layer">
-          <BaseContextMenu.Popup className="d-menu app-pop">
-            <MenuItems items={items} />
-          </BaseContextMenu.Popup>
-        </BaseContextMenu.Positioner>
+        <BaseContextMenu.Positioner className="app-layer"><MenuPopup items={items} /></BaseContextMenu.Positioner>
       </BaseContextMenu.Portal>
     </BaseContextMenu.Root>
   )
@@ -242,16 +263,25 @@ export function selectedWithin(el: Element | null): string {
 }
 
 // ───────────── dialog ─────────────
+/** A question or a form over the window. What stands in it is the same gap apart, a `form`'s own things too: nothing in it
+    needs a margin. Closed, it gives the keyboard back to what opened it. */
 export function Dialog({ open, onOpenChange, title, text, children, actions, wide, full }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; text?: ReactNode; children?: ReactNode; actions?: ReactNode; wide?: boolean; full?: boolean }) {
   const layer = useLayer()
+  const from = useOpener(open)
+  const box = useRef<HTMLElement | null>(null)
+  const back = () => {
+    const now = box.current?.ownerDocument.activeElement
+    // Closing it put the keyboard somewhere on purpose, or opened another dialog: it stays there.
+    return now && now !== now.ownerDocument.body && !box.current!.contains(now) ? false : stillThere(from.current) ?? true
+  }
   return (
     <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
       <BaseDialog.Portal container={layer}>
         <BaseDialog.Backdrop className="app-scrim" />
-        <BaseDialog.Popup className={cx('d-dialog app-dialog', wide && 'app-dialog--wide', full && 'app-dialog--full')}>
+        <BaseDialog.Popup ref={(el: HTMLDivElement | null) => { if (!el) return; box.current = el; if (from.current) openedFrom.set(el, from.current) }} finalFocus={back} className={cx('d-dialog app-dialog', wide && 'app-dialog--wide', full && 'app-dialog--full')}>
           <BaseDialog.Title className="d-dialog__title">{title}</BaseDialog.Title>
           {text && <BaseDialog.Description className="d-dialog__text">{text}</BaseDialog.Description>}
-          {children}
+          {Children.toArray(children).length > 0 && <div className="d-dialog__body">{children}</div>}
           {actions && <div className="d-dialog__actions">{actions}</div>}
         </BaseDialog.Popup>
       </BaseDialog.Portal>
@@ -344,17 +374,40 @@ export function NotBuilt({ children, block, label = 'Not built yet' }: { childre
 }
 
 // ───────────── form controls ─────────────
+/** One of a few, side by side. Where their words have no room, the same choice is a menu behind the one that is chosen. */
 export function Segmented<T extends string>({ value, onChange, options, label, small, fill }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode }[]; label: string; small?: boolean; fill?: boolean }) {
   const name = useId()
+  const box = useRef<HTMLSpanElement>(null)
+  const [menu, setMenu] = useState(false)
+  // It is tried side by side each time, and put back before anything is painted: only so can it be known that there is room again.
+  const look = () => {
+    const el = box.current
+    if (!el) return
+    const was = el.hasAttribute('data-menu')
+    el.removeAttribute('data-menu')
+    const now = tooWide(el)
+    el.toggleAttribute('data-menu', was)
+    setMenu(now)
+  }
+  useLayoutEffect(look)
+  useLayoutEffect(() => {
+    const seen = new ResizeObserver(look)
+    for (const el of [box.current!, ...rowsAround(box.current!).map(([row]) => row)]) seen.observe(el)
+    return () => seen.disconnect()
+  }, [])
   return (
-    <div className={cx('d-segmented', small && 'd-segmented--sm', fill && 'd-segmented--fill')} role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <label key={o.value}>
-          <input type="radio" name={name} checked={value === o.value} onChange={() => onChange(o.value)} />
-          <span>{o.label}</span>
-        </label>
-      ))}
-    </div>
+    <span ref={box} className="d-segmented-room" data-menu={menu ? '' : undefined}>
+      <div className={cx('d-segmented', small && 'd-segmented--sm', fill && 'd-segmented--fill')} role="radiogroup" aria-label={label}>
+        {options.map((o) => (
+          <label key={o.value}>
+            <input type="radio" name={name} checked={value === o.value} onChange={() => onChange(o.value)} />
+            <span>{o.label}</span>
+          </label>
+        ))}
+      </div>
+      {menu && <Menu items={options.map((o) => ({ label: o.label, checked: o.value === value, onSelect: () => onChange(o.value) }))}
+        trigger={<Button size={small ? 'sm' : undefined}><span className="d-visually-hidden">{label}:</span>{' '}<span className="d-button__words">{options.find((o) => o.value === value)?.label ?? label}</span><Icon icon={ChevronDown} size="sm" /></Button>} />}
+    </span>
   )
 }
 export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
@@ -392,21 +445,6 @@ export function Slider({ value, onChange, min, max, step, label, format, mark }:
 }
 
 // ───────────── page scaffolding ─────────────
-/** Whether a screen's right-hand panel is open. Remembered per screen. */
-export function useInspector(screen: string) {
-  const open = useSetting(`ui.inspector.${screen}`, true)
-  return [open, () => setSetting(`ui.inspector.${screen}`, !open)] as const
-}
-export function InspectorToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  return (
-    <Tip label={open ? 'Hide the side panel' : 'Show the side panel'} side="bottom">
-      <Button variant="ghost" iconOnly aria-label={open ? 'Hide the side panel' : 'Show the side panel'} aria-expanded={open} onClick={onToggle}>
-        <Icon icon={open ? PanelRightClose : PanelRight} />
-      </Button>
-    </Tip>
-  )
-}
-
 /** More about something, one press away: an ⓘ that opens a short read. Keeps screens to a line each. */
 export function About({ children, label = 'About this', side = 'bottom' }: { children: ReactNode; label?: string; side?: 'top' | 'bottom' | 'right' | 'left' }) {
   const layer = useLayer()

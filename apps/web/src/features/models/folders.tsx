@@ -27,7 +27,7 @@ export function FoldersDialog({ onClose }: { onClose: () => void }) {
       text="Demido also finds models in folders of yours: on another disk, or shared with other programs. It only reads there, and never deletes a model of yours."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={saving || !now} onClick={() => void save()}>{saving ? 'Keeping…' : 'Keep'}</Button></>}>
       {problem ? <Signal level="caution">The folders could not be read. {problem}</Signal> : !now ? <Skeleton rows={2} lead /> : (
-        <div className="app-stack">
+        <>
           <ul className="mdl-folders">
             <li><Icon icon={HardDrive} /><span title={now.own}>{now.own}</span><small>Demido’s own</small></li>
             {folders.map((f) => (
@@ -43,7 +43,7 @@ export function FoldersDialog({ onClose }: { onClose: () => void }) {
           </form>
           <label className="mdl-into"><span>Download models into</span>
             <Select label="Download models into" value={downloadTo} onChange={setDownloadTo} options={[{ value: '', label: 'Demido’s own folder' }, ...folders.map((f) => ({ value: f, label: f }))]} /></label>
-        </div>
+        </>
       )}
     </Dialog>
   )

@@ -8,7 +8,7 @@
    This file holds what is read and what is done: opening and reading a chat, its older and missing messages, sending,
    answering, reacting, forwarding, pinning, deleting, scheduling. What others write is shown as data, and links in it open
    in the person's own browser. */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Archive, ArchiveRestore, AtSign, ArrowLeft, Ban, BellOff, BellRing, Bot, Check, CheckCheck, ChevronsUpDown, CircleDashed, Clock, Copy, Download, Folder as FolderIcon, Forward, Hash, Info as InfoIcon, Link2, ListChecks, Lock,
   Megaphone, MessageCircle, MessagesSquare, Pencil, Phone, Pin, PinOff, RefreshCw, Reply, Search, SquarePen, Star, StarOff, Timer, Trash2, UserCog, UserMinus, UserRound, UsersRound, Video, Volume2,
@@ -16,14 +16,13 @@ import {
 import { coreGet, coreSend, CoreProblem, onCoreEvent } from '@/data/core'
 import { draftOf, dropDraft, setDraft } from '@/data/drafts'
 import { change, known, readNow, refresh, useRead } from '@/data/read'
-import { setSetting, setting } from '@/data/settings'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { toast } from '@/data/toasts'
 import { Button, cx, Dialog, Empty, Icon, Menu, Skeleton, Tip, useAttended, useOwnDocument, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { shortCount } from '@/ui/format'
+import { clock, moment, shortCount } from '@/ui/format'
 import { Face, Find, Group, List, Place as PlaceRow, Some } from '@/ui/list'
-import { Main, Mid, Screen, Side, useScreen } from '@/ui/screen'
+import { type Beside, Main, Mid, Screen, Side, useScreen } from '@/ui/screen'
 import { AboutChat, type Ask } from './about-chat'
 import { ProfileDialog } from './account'
 import { changeWaiting, editOf, facts, inChat as inChatOf, keyFor, keyUsed, linesKey as linesKeyOf, listKey as listKeyOf, NO_FILES, replyOf, storiesKey as storiesKeyOf, takeOut, upload, useWaiting, wordsOf, type Place } from './box'
@@ -51,7 +50,6 @@ import { posters, StoryComposer, StoryList, StoryViewer, type Story } from './st
 import { Chosen, Pinned, Shut, Topics } from './strips'
 import { Note, Thread, useKept, useSteady } from './thread'
 import { UnsentStory } from './unsent'
-import { clock, moment } from './when'
 import { plainWords } from './words'
 import './thread.css'
 
@@ -65,9 +63,6 @@ const NO_TOPICS: Topic[] = []
 const NO_STORIES: Story[] = []
 const NO_SCHEDULED: Scheduled[] = []
 const NO_UNSENT: Unsent[] = []
-
-// A chat's details come when they are asked for; a server's members are there, as in Discord (G48).
-for (const id of ['whatsapp', 'telegram']) if (setting<boolean | undefined>(`ui.inspector.${id}`, undefined) === undefined) setSetting(`ui.inspector.${id}`, false)
 
 /** Older than this, a message can no longer be changed, as each service has it. */
 const EDITABLE: Record<Service['id'], number> = { whatsapp: 15 * 60_000, telegram: 48 * 3600_000, discord: Infinity }
@@ -165,7 +160,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   const [viewing, setViewing] = useState<{ src: string; kind: 'image' | 'video' } | null>(null)
   // What stands beside the chat: its details, a server's members, a post's comments (G39), or the ask panel (I26).
   const [asked, setPanel] = useState<Panel | null>(null)
-  const beside = useRef<ReturnType<typeof useScreen> | null>(null)
+  const beside = useRef<Beside>(null)
   const [commentsOn, setCommentsOn] = useState<Line | null>(null)
   const commentsNow = useRef<string | undefined>(undefined)
   commentsNow.current = commentsOn?.id
@@ -541,7 +536,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
     keyUsed(name)
     laterFiles.current.delete(key)
     takeOut(place)
-    toast(`It goes ${moment(at)}.`.replace(/^It goes (Today|Tomorrow)/, (_, d: string) => `It goes ${d.toLowerCase()}`))
+    toast(`It goes ${moment(at, true)}.`)
     readScheduled(open)
   }
   const scheduledNow = (x: Scheduled) => {
@@ -638,17 +633,17 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   useEffect(() => { if (page) setOpen(null) }, [page?.name])
   /** What stands beside the chat, or that it goes, when it was there already. */
   const showPanel = (p: Panel) => {
-    const at = beside.current?.details
-    if (at?.open && panel === p) { at.toggle(); return }
+    if (beside.current?.open && panel === p) { beside.current.show(false); return }
     setCommentsOn(null)
     setPanel(p)
-    if (at && !at.open) at.toggle()
+    beside.current?.show(true)
   }
   const showComments = (l: Line) => {
     setCommentsOn(l)
-    const at = beside.current?.details
-    if (at && !at.open) at.toggle()
+    beside.current?.show(true)
   }
+  // Over the page, it is about the chat it was opened for.
+  useEffect(() => { if (beside.current?.over) beside.current.show(false) }, [open])
 
   /* ───────── names ───────── */
   const me = lines.find((l) => l.mine)?.from_id
@@ -910,18 +905,18 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
 
   /* ───────── beside the chat ───────── */
   const details = chat && !page ? (
-    panel === 'comments' && commentsOn ? <Comments key={commentsOn.id} account={account.id} post={commentsOn} name={nameOf(chat)} standing={standing} onClose={() => beside.current?.details?.toggle()} onOpen={does.show} />
+    panel === 'comments' && commentsOn ? <Comments key={commentsOn.id} account={account.id} post={commentsOn} name={nameOf(chat)} standing={standing} onClose={() => beside.current?.show(false)} onOpen={does.show} />
     : panel === 'ask' && !secretChat ? (
-      <div className="wa__asks"><AskBeside about={{ kind: 'chat', named: `${svc.id}:${chat.id}`, title: nameOf(chat) }} title={`About ${nameOf(chat)}`} onClose={() => showPanel('ask')}
-        suggestions={['What in this chat needs my answer?', 'Sum up this chat: what was said, and what is open.', 'Draft a reply to the newest messages, for me to look at. Do not send it.', 'Answer the newest messages in this chat for me, as I would, and mark the chat read.']} /></div>
+      <AskBeside about={{ kind: 'chat', named: `${svc.id}:${chat.id}`, title: nameOf(chat) }} title={`About ${nameOf(chat)}`}
+        suggestions={['What in this chat needs my answer?', 'Sum up this chat: what was said, and what is open.', 'Draft a reply to the newest messages, for me to look at. Do not send it.', 'Answer the newest messages in this chat for me, as I would, and mark the chat read.']} />
     ) : panel === 'members' && discord ? <MemberList account={account.id} chat={chat.id} version={pictures} onOpened={(id) => { setServer('home'); void readChats().then(() => openChat(id)) }} />
     : <AboutChat key={chat.id} account={account.id} service={svc.id} serviceName={svc.name} chat={chat} lines={lines} version={pictures} presence={seenAt(presence)} onShow={does.show} onJump={(l) => void jumpTo(l.id, l.at)} onSet={(c) => setChat(chat, c)} onAsk={setAsking} onLeft={() => { setOpen(null); void readChats() }}
         onPerson={(id) => { const c = chats.find((x) => x.id === id); if (c) openChat(id); else void coreSend<{ id: string }>('POST', `${base(account.id)}/chats`, { q: id.endsWith('@s.whatsapp.net') ? `+${id.split('@')[0]}` : id }).then((made) => readChats().then(() => openChat(made.id)), failed('Not opened.')) }} />
   ) : undefined
 
   return (
-    <Screen name={svc.id} place={page ? page.name : open ?? ''} start="list" className={cx('msg', `msg--${svc.id}`)} details={details} detailsTitle={PANELS[panel === 'ask' && secretChat ? 'about' : panel]}>
-      <Beside at={beside} place={open} onShut={() => { setPanel(null); setCommentsOn(null) }} />
+    <Screen name={svc.id} place={page ? page.name : open ?? ''} start="list" className={cx('msg', `msg--${svc.id}`)} details={details} detailsTitle={PANELS[panel === 'ask' && secretChat ? 'about' : panel]}
+      detailsShut={!discord} detailsRef={beside} onDetails={(shown) => { if (!shown) { setPanel(null); setCommentsOn(null) } }}>
       {rail ? (
         <>
           <Side rail icon={svc.icon} title={svc.name} label={`${svc.name} places`} foot={foot}>{railPlaces}</Side>
@@ -1033,21 +1028,6 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
 const initials = (name: string) => {
   const words = name.split(/\s+/).map((w) => [...w].find((c) => /[\p{L}\p{N}]/u.test(c))).filter(Boolean)
   return (words.length > 1 ? words.slice(0, 2).join('') : [...name].slice(0, 2).join('')).toLocaleUpperCase()
-}
-
-/** Lets what is around the screen open and shut what is beside the chat, and tells when it was shut. */
-function Beside({ at, place, onShut }: { at: RefObject<ReturnType<typeof useScreen> | null>; place: string | null; onShut: () => void }) {
-  const now = useScreen()
-  at.current = now
-  const open = Boolean(now.details?.open)
-  const was = useRef(open)
-  useEffect(() => {
-    if (was.current && !open) onShut()
-    was.current = open
-  }, [open])
-  // Over the page, it is about the chat it was opened for.
-  useEffect(() => { if (at.current?.size !== 'wide' && at.current?.details?.open) at.current.details.toggle() }, [place])
-  return null
 }
 
 function AskButton({ on, onSelect }: { on: boolean; onSelect: () => void }) {

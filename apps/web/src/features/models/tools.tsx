@@ -3,8 +3,9 @@ import { ArrowRightLeft, ListChecks, Wrench } from 'lucide-react'
 import { stopTrying, tryModel, useLocal, type LocalModel } from '@/data/local-models'
 import { toast } from '@/data/toasts'
 import { Button, Section, SettingRow } from '@/ui'
+import { dayMonth } from '@/ui/format'
 import { Bar } from './parts'
-import { day, measuredOf } from './words'
+import { measuredOf } from './words'
 
 /** The two questions of a turn with tools, in each of the words a model can be asked in. */
 const ASK: Record<string, string> = {
@@ -42,7 +43,7 @@ export function ToolsPart({ m, canLoad }: { m: LocalModel; canLoad: boolean }) {
       <div className="d-settings">
         <SettingRow icon={Wrench} label={right ? `Right in ${right.right} of ${right.of} requests` : trying ? 'Being tried now' : 'Not tried yet'}
           desc={trying ? <>{trying.of > 1 ? `${trying.done} of ${trying.of} short requests.` : 'Starting.'} A minute or two; it stops if you ask it anything.</>
-            : t ? `Tried on ${day(t.tried_at)}, in ${Math.max(1, Math.round(t.took_ms / 1000))} s. It is asked in the words it did best in.`
+            : t ? `Tried on ${dayMonth(t.tried_at)}, in ${Math.max(1, Math.round(t.took_ms / 1000))} s. It is asked in the words it did best in.`
               : 'A minute or two, on 26 short requests with a clock and a calculator. Nothing is searched or sent.'}
           details={t ? <><Wordings title="Asked before a tool:" words={ASK} used={t.ask} did={t.asks} /><Wordings title="Asked after a result, whether another is needed:" words={NEXT} used={t.ask_next} did={t.asks_next} /></>
             : <p>Demido tries it to ask it in the words it uses tools best in. It also happens by itself once a model is downloaded, or after its first answer.</p>}>

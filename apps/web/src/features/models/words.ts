@@ -2,17 +2,17 @@
    it was tried here. Nothing here draws, so it is tested as it is. */
 import type { HubQuant, Machine } from '@/data/hub'
 import type { LocalModel } from '@/data/local-models'
+import { count, memory } from '@/ui/format'
 
 /** Memory, which the core counts in MiB. */
-export const gb = (mib: number) => `${(mib / 1024).toFixed(1)} GB`
-export const tokens = (n: number) => `${n.toLocaleString('en-GB')} tokens`
+export const gb = (mib: number) => memory(mib / 1024)
+export const tokens = (n: number) => `${count(n)} tokens`
 /** How many numbers a model is made of: "7.2 billion", "270 million". */
 export const numbers = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} billion` : `${Math.round(n / 1e6)} million`)
 /** The same, for the end of a line: "7.2B", "270M". */
 export const numbersShort = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B` : `${Math.round(n / 1e6)}M`)
 /** A wait in words, rounded up: "5 min", "40 s". */
 export const wait = (seconds: number) => (seconds > 90 ? `${Math.ceil(seconds / 60)} min` : `${Math.round(seconds)} s`)
-export const day = (at: number | string) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: new Date(at).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })
 
 const QUANT = /^(.+?)[-._ ]((?:UD[-_])?(?:I?Q\d(?:_[A-Z0-9]+)*|TQ\d_\d|BF16|F16|F32|MXFP4(?:_[A-Z]+)?))$/i
 /** A model's name without the size its file is packed to, and that size: two things, though a file's name says them in one. */

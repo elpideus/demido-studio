@@ -104,20 +104,16 @@
   .scr__flush { position: relative; display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; }
   .scr__details-in { padding: 0 0 var(--d-space-16) var(--d-space-8); }
 
-  /* ───────── the edge between two columns ───────── */
-  .scr__edge { position: absolute; inset-block: 0; inset-inline-end: -4px; z-index: 3; width: 8px; cursor: col-resize; touch-action: none; outline: 0; }
-  .scr__edge[data-from="right"] { inset-inline: -4px auto; }
-  .scr__edge::after { content: ""; position: absolute; inset-block: 0; inset-inline-start: 3px; width: 2px; background: transparent; transition: background-color var(--d-duration-fast) var(--d-ease-standard) 80ms; }
-  .scr__edge:is(:hover, [data-held])::after { background: var(--d-color-border-strong); }
-  .scr__edge:focus-visible::after { background: var(--d-color-focus); }
-  .scr:has(> * > .scr__edge[data-held]) { cursor: col-resize; user-select: none; }
+  /* What fills them and scrolls by itself: a conversation, with its box under it. */
+  .scr__details-in:has(.scr__fill) { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); padding: 0; overflow: hidden; }
+  .scr:has(.d-edge[data-held]) { user-select: none; }
 
   /* ───────── a window that is not wide ───────── */
   /* Its places beside a list: their icons only. */
   .scr:not([data-size="wide"]) > .scr__side[data-rail] {
     width: 3.25rem;
     > .scr__head { padding-inline: var(--d-space-8); > .scr__acts, .scr__title, .scr__app > .d-icon--sm { display: none; } > .scr__app { padding-inline: var(--d-space-10); } > .scr__gap { display: none; } }
-    > .scr__find, > .scr__edge { display: none; }
+    > .scr__find, > .d-edge { display: none; }
     > .scr__list { padding-inline-end: var(--d-space-8); &::-webkit-scrollbar { display: none; } }
     .d-place { justify-content: center; position: relative; padding-inline: 0; min-height: 2.25rem; }
     .d-place__name, .d-group > * { display: none; }
@@ -141,7 +137,7 @@
   .scr[data-size="narrow"] {
     &:has(> .scr__side) { grid-template-columns: minmax(0, 1fr); }
     > .scr__side:not([data-rail]), > .scr__mid { width: 100%; }
-    > .scr__side:not([data-rail]) > .scr__edge, > .scr__mid > .scr__edge { display: none; }
+    > .scr__side:not([data-rail]) > .d-edge, > .scr__mid > .d-edge { display: none; }
     &[data-list]:has(> .scr__side[data-rail]) { grid-template-columns: auto minmax(0, 1fr); }
     &:not([data-list]) > :is(.scr__side, .scr__mid) { display: none; }
     &[data-list] > :is(.scr__main, .scr__details) { display: none; }

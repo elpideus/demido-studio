@@ -1,6 +1,7 @@
 /* The panel at the right: the watchlist, the open symbol in figures, and the alerts, each in a fold. */
 import { ArrowDown, ArrowUp, ArrowUpDown, Bell, ChartCandlestick, CirclePlus, Plus, Star, StarOff } from 'lucide-react'
 import { Button, Empty, Icon, Menu, Signal, Tip, type MenuEntry } from '@/ui'
+import { count } from '@/ui/format'
 import { Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Alerts } from './alerts'
 import { COMPARE_COLOURS } from './colours'
@@ -82,7 +83,7 @@ function Figures({ m }: { m: Market }) {
         {past.map(([name, by]) => by != null && <Fact key={name} name={name}><Moved by={by} /></Fact>)}
         {sym && <Fact name="Kind">{KIND[sym.kind] ?? sym.kind}</Fact>}
         {data?.from && <Fact name="From" title={from}>{data.from.replace(/ \(.*\)$/, '')}</Fact>}
-        {kept && <Fact name="Kept here" title={`${kept.count.toLocaleString()} candles, from ${day(kept.first)} to ${day(kept.last)}`}>{`${kept.count.toLocaleString()} candles`}</Fact>}
+        {kept && <Fact name="Kept here" title={`${count(kept.count)} candles, from ${day(kept.first)} to ${day(kept.last)}`}>{`${count(kept.count)} candles`}</Fact>}
       </FactList>
       {sym?.kind === 'stock' && data && data.age_ms > 30 * 60_000 && !overHistory && <Signal level="note">These prices are {Math.round(data.age_ms / 60_000)} minutes old: this hour’s requests to Tiingo are almost used.</Signal>}
       <p className="mkr__said">Demido charts and tests. It places no trades and gives no investment advice.</p>

@@ -6,8 +6,8 @@ import { CoreProblem } from '@/data/core'
 import { HELD_SAID, keepInStep, readPlaces, stepNow, type Place } from '@/data/places'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Signal } from '@/ui'
+import { count, plural } from '@/ui/format'
 
-const files = (n: number) => (n === 1 ? '1 file' : `${n.toLocaleString()} files`)
 
 export function InStep({ place, brief = false }: { place: Place; brief?: boolean }) {
   const [open, setOpen] = useState(false)
@@ -47,10 +47,10 @@ export function InStep({ place, brief = false }: { place: Place; brief?: boolean
   const left = now.left.length > 0 && (
     <ul className="d-disclosure__body in-step__files">
       {now.left.map((l) => <li key={l.path}><span className="d-mono">{l.path}</span><span className="d-text-secondary">{l.why}</span></li>)}
-      {now.left_in_all > now.left.length && <li className="d-text-tertiary">and {(now.left_in_all - now.left.length).toLocaleString()} more</li>}
+      {now.left_in_all > now.left.length && <li className="d-text-tertiary">and {count(now.left_in_all - now.left.length)} more</li>}
     </ul>
   )
-  const leftSaid = `${files(now.left_in_all)} could not be kept in step`
+  const leftSaid = `${plural(now.left_in_all, 'file')} could not be kept in step`
   return (
     <div className="in-step" data-brief={brief ? '' : undefined}>
       {brief ? (
@@ -71,16 +71,16 @@ export function InStep({ place, brief = false }: { place: Place; brief?: boolean
         </Dialog>
       )}
       {asking && held?.go_on && (
-        <Dialog open onOpenChange={(o) => !o && setAsking(false)} title={`Delete ${files(deletes)}?`}
+        <Dialog open onOpenChange={(o) => !o && setAsking(false)} title={`Delete ${plural(deletes, 'file')}?`}
           text={[
-            held.deletes_here ? `${files(held.deletes_here)} in Demido's vault, kept for 30 days to be put back.` : '',
-            held.deletes_there ? `${files(held.deletes_there)} in ${place.keep_in_step}, moved to its .trash folder.` : '',
+            held.deletes_here ? `${plural(held.deletes_here, 'file')} in Demido's vault, kept for 30 days to be put back.` : '',
+            held.deletes_there ? `${plural(held.deletes_there, 'file')} in ${place.keep_in_step}, moved to its .trash folder.` : '',
             'Only go on if you deleted them on the other side yourself.',
           ].filter(Boolean).join(' ')}
-          actions={<><Button onClick={() => setAsking(false)}>Cancel</Button><Button variant="danger" disabled={busy} onClick={() => void go(held.go_on!)}>{busy ? 'Deleting…' : `Delete ${files(deletes)}`}</Button></>}>
-          <ul className="in-step__files in-step__files--asked">
+          actions={<><Button onClick={() => setAsking(false)}>Cancel</Button><Button variant="danger" disabled={busy} onClick={() => void go(held.go_on!)}>{busy ? 'Deleting…' : `Delete ${plural(deletes, 'file')}`}</Button></>}>
+          <ul className="in-step__files">
             {held.some.map((p) => <li key={p}><span className="d-mono">{p}</span></li>)}
-            {deletes > held.some.length && <li className="d-text-tertiary">and {(deletes - held.some.length).toLocaleString()} more</li>}
+            {deletes > held.some.length && <li className="d-text-tertiary">and {count(deletes - held.some.length)} more</li>}
           </ul>
         </Dialog>
       )}

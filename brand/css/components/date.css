@@ -1,0 +1,54 @@
+/* A day and a time to choose, and the small month a day is picked from.
+   <span class="d-date">
+     <span class="d-input-wrap d-date__day"><input class="d-input" value="26 Dec 2026"><button class="d-button d-button--ghost d-button--sm d-button--icon" aria-label="Choose the day">…</button></span>
+     <span class="d-date__time"><input class="d-input" aria-label="Time" value="14:05"></span>      (optional)
+   </span>
+   <div class="d-menu d-month" role="dialog" aria-label="Choose the day">
+     <div class="d-month__head">…buttons… <span class="d-month__name">December 2026</span> …buttons…</div>
+     <table role="grid"><thead><tr><th scope="col">Mon</th>…</tr></thead>
+       <tbody><tr><td role="gridcell" aria-selected="true"><button tabindex="0" aria-current="date">26</button></td>…</tr></tbody></table>
+     <div class="d-month__quick">…buttons…</div>
+   </div>
+   Today: aria-current="date". Chosen: aria-selected on its cell. Not to be chosen: aria-disabled. Of the month before or after:
+   data-beside. */
+
+@layer demido.components {
+  .d-date { display: flex; flex-wrap: wrap; gap: var(--d-space-6); min-width: 0; }
+  .d-date__day { flex: 1 1 9.5rem; }
+  .d-date__time { flex: 0 1 5rem; min-width: 4rem; }
+  .d-date input { font-variant-numeric: tabular-nums; }
+
+  .d-month {
+    width: 17.5rem;
+    max-width: calc(100vw - 2 * var(--d-space-8));
+    padding: var(--d-space-8);
+    font-variant-numeric: tabular-nums;
+    > table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th { padding: 0; height: 1.75rem; color: var(--d-color-text-tertiary); font-size: var(--d-type-micro-size); font-weight: var(--d-font-weight-medium); text-align: center; }
+    td { padding: 1px; }
+    td > button {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      height: 2rem;
+      padding: 0;
+      border: 0;
+      border-radius: var(--d-radius-sm);
+      background: none;
+      color: var(--d-color-text-primary);
+      font: inherit;
+      cursor: pointer;
+    }
+    td > button[data-beside] { color: var(--d-color-text-tertiary); }
+    td > button[aria-current="date"] { box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-strong); font-weight: var(--d-font-weight-semibold); }
+    td > button:active { background: var(--d-color-fill-pressed); }
+    td[aria-selected="true"] > button { background: var(--d-color-bg-inverse); color: var(--d-color-text-inverse); font-weight: var(--d-font-weight-semibold); }
+    td > button[aria-disabled="true"] { color: var(--d-color-text-disabled); text-decoration: line-through; cursor: default; }
+  }
+  .d-month__head { display: flex; align-items: center; }
+  .d-month__name { flex: 1; min-width: 0; font-weight: var(--d-font-weight-medium); text-align: center; }
+  .d-month__quick { display: flex; flex-wrap: wrap; gap: var(--d-space-4); margin-block-start: var(--d-space-6); padding-block-start: var(--d-space-6); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  @media (hover: hover) and (pointer: fine) {
+    .d-month td:not([aria-selected="true"]) > button:not([aria-disabled="true"], :active):hover { background: var(--d-color-fill-hover); }
+  }
+}

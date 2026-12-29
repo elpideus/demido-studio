@@ -3,10 +3,11 @@
 import type { RefObject } from 'react'
 import { ArrowDownToLine, Camera, CandlestickChart, ChartCandlestick, ChartSpline, ChevronDown, CirclePlus, Code, Ellipsis, History, Keyboard, LineChart, RefreshCw, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { Button, Icon, Menu, Segmented, Tip, type MenuEntry } from '@/ui'
+import { count } from '@/ui/format'
+import { useRoom } from '@/ui/room'
 import { FindSymbol, type Typed } from './find'
 import { csvHref, day, labelOf, longOf, TYPES, type ChartType } from './kept'
 import type { Market } from './market'
-import { useRoom } from './room'
 
 /** The ones at hand; the others are in the menu after them, as TradingView keeps favourites. */
 const QUICK = [5, 15, 60, 240, 1440, 10080]
@@ -22,7 +23,7 @@ export function Toolbar({ m, box, typed, onStocks, onHistory, onCompare, onPictu
   const frames: MenuEntry[] = [{ kind: 'label', label: 'Each candle is' }, ...intervals.map((i) => ({ label: longOf(i), hint: labelOf(i), checked: i === interval, onSelect: () => m.setTimeframe(i) }))]
   const past: MenuEntry[] = [
     { label: 'The feed’s newest candles', checked: !overHistory, onSelect: () => m.setWhole(false) },
-    { label: kept ? `All ${kept.count.toLocaleString()} kept, from ${day(kept.first)}` : 'Kept history: none at this timeframe', checked: overHistory, disabled: !kept, onSelect: () => m.setWhole(true) },
+    { label: kept ? `All ${count(kept.count)} kept, from ${day(kept.first)}` : 'Kept history: none at this timeframe', checked: overHistory, disabled: !kept, onSelect: () => m.setWhole(true) },
     { kind: 'sep' },
     { label: 'Download and manage…', lead: <Icon icon={History} size="sm" />, onSelect: onHistory },
     ...(kept ? [{ label: 'Save as a CSV file', lead: <Icon icon={ArrowDownToLine} size="sm" />, onSelect: () => { location.assign(csvHref(m.symbol, interval)) } } as MenuEntry] : []),

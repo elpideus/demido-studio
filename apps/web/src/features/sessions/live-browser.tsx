@@ -14,10 +14,12 @@ import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, ClipboardPaste, C
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { downloadUrl, forgetDownload, isPerson, keepUpload, liveOf, nameOf, readDownloads, readProfiles, sessionProfile, useBrowser, useProfileIn, type Download as Downloaded } from '@/data/browser'
-import { Button, ContextMenu, Glyph, Icon, MenuAt, Tip, cx, useOwnDocument, type MenuEntry } from '@/ui'
+import { Button, ContextMenu, Glyph, Icon, MenuAt, Tip, cx, useOwnDocument, type MenuEntry, type MenuPlace } from '@/ui'
+import { byKey } from '@/ui/keys'
 import { copyText } from '@/ui/clipboard'
 import { insert } from './draft'
 import { openOutside } from '@/data/outside'
+import { shortSize } from '@/ui/format'
 
 interface Meta { deviceWidth: number; deviceHeight: number; offsetTop: number; pageScaleFactor: number; scrollOffsetX: number; scrollOffsetY: number }
 interface TabFacts { id: string; address: string; title: string }
@@ -57,7 +59,6 @@ interface Turn { held: boolean; acting: string | null; waiting: boolean }
 /** What a right-click lands on, as the page says (DECISIONS Z23). */
 interface There { link: string | null; linkWords: string | null; picture: string | null; chosen: string; editable: boolean }
 
-const sizeOf = (n: number) => (n < 1e3 ? `${n} bytes` : n < 1e6 ? `${(n / 1e3).toFixed(1)} kB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(1)} GB`)
 const shortened = (s: string, n = 30) => (s.length > n ? `${s.slice(0, n)}…` : s)
 
 const TOOLS: { tool: Tool; icon: typeof Pencil; label: string }[] = [
@@ -117,7 +118,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
   const [finding, setFinding] = useState<{ text: string; count: number; at: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const lastRight = useRef({ x: 0, y: 0 })
-  const historyAt = useRef({ x: 0, y: 0 })
+  const historyAt = useRef<MenuPlace>({ x: 0, y: 0 })
   const keys = useRef<HTMLTextAreaElement>(null)
   const filePick = useRef<HTMLInputElement>(null)
   const touches = useRef(new Map<number, [number, number]>())
@@ -369,7 +370,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
       .reverse()
     setMenu({ ...historyAt.current, items })
   }
-  const askHistory = (e: React.MouseEvent) => { e.preventDefault(); historyAt.current = { x: e.clientX, y: e.clientY }; send({ type: 'history' }) }
+  const askHistory = (e: React.MouseEvent) => { e.preventDefault(); historyAt.current = { x: e.clientX, y: e.clientY, keyed: byKey(e) }; send({ type: 'history' }) }
   const closeFind = () => { send({ type: 'find', text: '' }); setFinding(null); keys.current?.focus({ preventScroll: true }) }
   heard.current = (said) => {
     if (said.type === 'turn') setTurn(said.turn as Turn)
@@ -581,7 +582,7 @@ export function LiveBrowser({ session, wide, onWide, onClose, leaving, resume, b
               <li key={d.id} className="lb__download">
                 <Icon icon={Download} size="sm" />
                 <span className="lb__download-name" title={d.address}>{d.name}</span>
-                <span className="lb__download-state">{d.state === 'done' ? sizeOf(d.received) : d.state === 'stopped' ? (d.why ?? 'Stopped') : d.total ? `${Math.floor((d.received / d.total) * 100)}%` : sizeOf(d.received)}</span>
+                <span className="lb__download-state">{d.state === 'done' ? shortSize(d.received) : d.state === 'stopped' ? (d.why ?? 'Stopped') : d.total ? `${Math.floor((d.received / d.total) * 100)}%` : shortSize(d.received)}</span>
                 {d.state === 'done' && <a className="d-button d-button--sm d-button--ghost" href={downloadUrl(d.id)} download={d.name}>Save</a>}
                 <Tip label={d.state === 'downloading' ? 'Stop it' : 'Forget it'}><button type="button" className="lb__tab-close" aria-label={d.state === 'downloading' ? `Stop ${d.name}` : `Forget ${d.name}`}
                   onClick={() => void forgetDownload(d.id).then(() => setDownloads((all) => all.filter((x) => x.id !== d.id)))}><Icon icon={X} size="sm" /></button></Tip>

@@ -5,15 +5,16 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Download, FlaskConical, History } from 'lucide-react'
 import { About, Button, Empty, Icon, Segmented, Signal, Tip } from '@/ui'
+import { candleTime, count } from '@/ui/format'
 import { Fact, FactList } from '@/ui/list'
+import { useRoom } from '@/ui/room'
 import { Equity } from './equity'
-import { currencyOf, day, fmt, labelOf, moment, percent } from './kept'
+import { currencyOf, day, fmt, labelOf, percent } from './kept'
 import type { Market } from './market'
 import { save } from './picture'
 import { EXAMPLE_STRATEGY, type Trade } from './pine-run'
-import { useRoom } from './room'
 
-const two = (v: number) => v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const two = (v: number) => count(v, 2, 2)
 const share = (v: number | null | undefined) => (v == null ? '–' : `${two(v)}%`)
 const ratio = (v: number | null | undefined, figures = 2) => (v == null ? '–' : v.toFixed(figures))
 const sign = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : undefined)
@@ -69,7 +70,7 @@ export function Tester({ m, hidden, acts, onHistory }: { m: Market; hidden: bool
     <section className="mkr__pine mkt" aria-label="Strategy tester" hidden={hidden}>
       <div className="mkr__dock-bar" ref={bar}>
         {test && <Segmented small label="Show" value={tab} onChange={setTab} options={[{ value: 'overview', label: 'Overview' }, { value: 'performance', label: 'Figures' }, { value: 'trades', label: 'Trades' }, { value: 'properties', label: 'Properties' }]} />}
-        <span className="mkt__name">{editor?.ran.strategy ? editor.name : ''}{words && times.length > 0 && test && <span>{times.length.toLocaleString()} candles, {day(times[0]!)} to {day(times[times.length - 1]!)}</span>}</span>
+        <span className="mkt__name">{editor?.ran.strategy ? editor.name : ''}{words && times.length > 0 && test && <span>{count(times.length)} candles, {day(times[0]!)} to {day(times[times.length - 1]!)}</span>}</span>
         <Tip label={whole ? 'Tested over the history kept on this computer. Press for the chart’s own candles.' : kept ? 'Press to test over the history kept on this computer' : 'Download a longer history to test over'}>
           <Button size="sm" variant="ghost" iconOnly={!words} pressed={whole} aria-label={over} onClick={() => (kept ? m.setWhole(!whole) : onHistory())}><Icon icon={History} size="sm" />{words && over}</Button>
         </Tip>
@@ -182,9 +183,9 @@ function Trades({ m, money }: { m: Market; money: (v: number | null | undefined)
                 <td rowSpan={2}><button type="button" className="mkt__sort" aria-label={`Show trade ${t.n} on the chart`}>{t.n}</button></td>
                 <td>{t.exit ? `Exit ${way}` : 'Still open'}</td>
                 <td className="mkt__signal">{t.exit?.signal ?? '–'}</td>
-                <td>{t.exit ? moment(t.exit.time, m.interval) : '–'}</td>
+                <td>{t.exit ? candleTime(t.exit.time, m.interval) : '–'}</td>
                 <td data-num>{t.exit ? fmt(t.exit.price) : '–'}</td>
-                <td rowSpan={2} data-num data-wide>{t.qty.toLocaleString(undefined, { maximumFractionDigits: 8 })}</td>
+                <td rowSpan={2} data-num data-wide>{count(t.qty, 0, 8)}</td>
                 <td rowSpan={2} data-num data-sign={sign(t.profit)}>{money(t.profit)}<small>{percent(t.profit_pct)}</small></td>
                 <td rowSpan={2} data-num data-wide data-sign={sign(t.cumulative)}>{t.exit ? money(t.cumulative) : '–'}</td>
                 <td rowSpan={2} data-num data-wide>{money(t.runup)}<small>{share((t.runup / value) * 100)}</small></td>
@@ -193,14 +194,14 @@ function Trades({ m, money }: { m: Market; money: (v: number | null | undefined)
               <tr>
                 <td>Entry {way}</td>
                 <td className="mkt__signal">{t.entry.signal}</td>
-                <td>{moment(t.entry.time, m.interval)}</td>
+                <td>{candleTime(t.entry.time, m.interval)}</td>
                 <td data-num>{fmt(t.entry.price)}</td>
               </tr>
             </tbody>
           )
         })}
       </table>
-      {n < all.length && <Button size="sm" onClick={() => setN(n + PAGE)}>Show {Math.min(PAGE, all.length - n)} more of {all.length.toLocaleString()}</Button>}
+      {n < all.length && <Button size="sm" onClick={() => setN(n + PAGE)}>Show {Math.min(PAGE, all.length - n)} more of {count(all.length)}</Button>}
     </div>
   )
 }
