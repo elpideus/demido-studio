@@ -55,5 +55,5 @@ review". Not yet checked on Windows or macOS. The lockups are files with outline
 
 - Fonts: SIL Open Font License 1.1 (`fonts/OFL-*.txt`).
 - UI icons: Lucide, ISC (`icons/ui/LICENSE.md`).
-- The Demido name and logo: the owner's, not covered by the GPL. A usage policy is drafted in
-  `NAME-AND-LOGO.md` and waits for the owner's yes; until then, do not assume the GPL covers them.
+- The Demido name and logo: the owner's, not covered by the GPL. How others may use
+  them is in `NAME-AND-LOGO.md`.

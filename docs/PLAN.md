@@ -291,7 +291,7 @@ Windows (T26), agents (O13, O14), and Smart (T6).
   code or a picture shown on your phone, and Discord by a bot of your own. They are plan item 9, with their
   research still owed; I did not use your phone or its PIN.
 - Signing the Windows and macOS builds. It costs money every year (DECISIONS R7).
-- A usage policy for the name and logo, to replace the holding notice (DECISIONS A13).
+- ~~A usage policy for the name and logo, to replace the holding notice.~~ In force since 2026-12-29 (DECISIONS A13).
 - Whether to rerun the research sweep or let it be done directly (the earlier run stalled and has ended).
 - The eight items in the kit's "For your review" section.
 - What a voice interruption does to a running task (IDEAS 42).

@@ -11,7 +11,7 @@ Marked **(needs you)**: skipped, and left for the owner.
 
 ## What a first release needs from you (written 2026-12-21)
 
-Everything else for 0.1.0 is built and checked on every change. These five are yours, in this order:
+Everything else for 0.1.0 is built and checked on every change. These four are yours, in this order:
 
 1. **The key updates are signed with** (F11, F21): you make it (`pnpm tauri signer generate`), keep its private half
    as the release workflow's secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and its
@@ -19,9 +19,8 @@ Everything else for 0.1.0 is built and checked on every change. These five are y
    have nothing to trust. A minisign key of the project's (C7) also signs Demido's own list of tools (C19).
 2. **Signing the Windows and macOS builds** (R7): it costs money every year; without it Windows warns and macOS needs
    a right-click to open. You said "not now" on 2026-12-04; a first release can go out without it, with a line saying so.
-3. **The name-and-logo policy** (A13): `brand/NAME-AND-LOGO.md` waits for your yes.
-4. **A last look on your own desktop**: the desktop app on your computer, and a first run there (Getting started, F31).
-5. **The version tag**: `git tag v0.1.0` and pushing it starts the release workflow, which publishes the release.
+3. **A last look on your own desktop**: the desktop app on your computer, and a first run there (Getting started, F31).
+4. **The version tag**: `git tag v0.1.0` and pushing it starts the release workflow, which publishes the release.
    Nothing does this but you.
 
 ## How to work (the owner's standing rules)
@@ -124,7 +123,7 @@ Markets:
 - [x] **(needs you)** Search: the two things left out on purpose (a browser's name in place of Demido's; Brave's and Bing's pages, N7). *(2026-12-04: add them, confirmed after being told what it changes: DECISIONS N21.)*
 - [x] **(needs you)** Claude Code inside Demido: whether the project accepts Anthropic's Commercial Terms, and whether to ask them to confirm the design in writing (U15). *(Answered 2026-12-04: accepted, not asked in writing: DECISIONS U39.)*
 - [ ] **(needs you)** A first real request to a provider, with your own key. *(2026-12-04: will do.)*
-- [ ] **(needs you)** A usage policy for the name and logo (A13). *(2026-12-04: drafted at your request, `brand/NAME-AND-LOGO.md`; it waits for your yes.)*
+- [x] A usage policy for the name and logo (A13). *(2026-12-04: drafted at your request, `brand/NAME-AND-LOGO.md`; 2026-12-29: you approved it, and it is in force.)*
 - [x] **(needs you)** Whether to run the research sweep again, or go on researching directly. *(Answered 2026-12-04: research as we go; no sweep.)*
 - [x] **(needs you)** The eight items in the brand kit's "For your review". *(Answered 2026-12-04: DECISIONS A20.)*
 - [x] **(needs you)** Sixteen places in the navigation, or services shown only once connected (IDEAS 58). *(Answered 2026-12-04: keep every place.)*

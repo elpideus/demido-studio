@@ -22,7 +22,7 @@ Status: **Done** (built), **Proposed** (built as a proposal or waiting for a yes
 | 13 | **Memory budget as one labelled bar** (model, agents, embedding, kept free, free). Makes brief 4.17's juggling visible: you can see why a second agent does or does not fit. | Done in the kit |
 | 14 | **The brand CSS as a contract for model-made elements.** If small models are told "use class `d-card`, `d-badge`, `data-state`", their on-the-spot elements look native with very few tokens of instruction. Worth testing when 4.5 is built. | Raised |
 | 15 | **User-selectable accent**, like macOS. "Everything tweakable" suggests it. | Done: you asked for it. Built as a setting (Automatic, Demido green, Custom) with any colour allowed; a collision with a signal colour is covered by glyph and word, and noted in the kit. |
-| 16 | **Name and logo need their own licence line.** GPL on a logo lets anyone alter and reuse it. Decide before the repo is public. | Drafted, 2026-12-04: `brand/NAME-AND-LOGO.md` (DECISIONS A13) |
+| 16 | **Name and logo need their own licence line.** GPL on a logo lets anyone alter and reuse it. Decide before the repo is public. | Decided, 2026-12-29: `brand/NAME-AND-LOGO.md` is in force (DECISIONS A13) |
 | 17 | **Honest note on the mark:** below about 24 px it can read as a yin-yang symbol. The small cut helps. Worth knowing before it becomes a favicon everywhere. | Raised |
 | 18 | **Geologica's weights are non-standard** (250 = regular). A remapped build of the font (so 400 means regular) would remove a class of mistakes in third-party components. | Raised |
 | 19 | **Font subsetting build.** The bundled subsets lack arrows and the check mark. The app build should subset the upstream fonts itself and keep them. | Raised |

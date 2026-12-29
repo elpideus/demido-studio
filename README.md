@@ -167,5 +167,5 @@ builds are not signed for Windows or macOS, and the key that signs updates is no
 
 GPL-3.0-or-later. See `LICENSE`. Bundled fonts and icons keep their own licences (`brand/fonts`, `brand/icons/ui`).
 
-The Demido name and logo are the owner's, and the GPL does not cover them. A usage policy is drafted in
-`brand/NAME-AND-LOGO.md` and waits for the owner's yes; until then, do not assume the GPL covers them.
+The Demido name and logo are the owner's, and the GPL does not cover them. How others may use them is in
+`brand/NAME-AND-LOGO.md`.

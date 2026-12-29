@@ -1,6 +1,6 @@
 # The Demido name and logo
 
-**Draft, written on 2026-12-04 at the owner's request. It is not in force until the owner says yes.**
+**In force since 2026-12-29.**
 
 Demido Studio's code is free software under the GPL (`LICENSE`): anyone may use it, change it and share it
 on the GPL's terms. The names "Demido" and "Demido Studio" and the Demido logo (the files in `brand/logo/`)
