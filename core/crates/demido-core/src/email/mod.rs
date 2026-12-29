@@ -41,6 +41,15 @@ pub const MOST_LISTED: usize = 50;
 const MOST_TEXT: usize = 200_000;
 const TAKES_AT_MOST: Duration = Duration::from_secs(30);
 
+/// The mail not read yet in one account's inbox: the newest one's sender and subject, and how many there are.
+pub struct Unseen {
+    pub account: String,
+    pub from: String,
+    pub subject: String,
+    pub at: i64,
+    pub count: i64,
+}
+
 /// An email account, as the person and the window see it. Never its password.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Account {
@@ -462,6 +471,18 @@ impl Mail {
             smtp_port: r.get::<_, i64>(7)? as u16,
             username: r.get(8)?,
             created_at: r.get(9)?,
+        })
+    }
+
+    /// The mail not read yet in each account's inbox, of what Demido has kept: how many, and the newest of them.
+    pub fn unseen(&self) -> Result<Vec<Unseen>> {
+        self.db.with(|c| {
+            c.prepare(
+                "SELECT account, from_who, subject, max(coalesce(date, kept_at)), count(*) FROM email_messages
+                 WHERE seen = 0 AND upper(folder) = 'INBOX' GROUP BY account",
+            )?
+            .query_map([], |r| Ok(Unseen { account: r.get(0)?, from: r.get(1)?, subject: r.get(2)?, at: r.get(3)?, count: r.get(4)? }))?
+            .collect()
         })
     }
 

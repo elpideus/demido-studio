@@ -146,6 +146,9 @@ fn layout(v: &Value) -> Result<Value> {
         let buttons = word(bar, "buttons", &["left", "right"])?;
         out.insert("bar".into(), json!({ "height": height, "buttons": buttons }));
     }
+    if let Some(demido) = word(l, "demido", &["dock", "bar", "panel"])? {
+        out.insert("demido".into(), json!(demido));
+    }
     if let Some(shadow) = word(l, "shadow", &["none", "soft", "deep"])? {
         out.insert("shadow".into(), json!(shadow));
     }
@@ -290,7 +293,7 @@ mod tests {
         json!({
             "format": "demido-theme/1", "id": "harbour", "name": "Harbour", "author": "Ada",
             "tokens": { "any": { "--d-radius-lg": "1rem" }, "dark": { "--d-color-bg-canvas": "oklch(0.2 0.02 240)" }, "light": { "--d-color-bg-canvas": "#f4f6f8" } },
-            "layout": { "dock": { "side": "bottom", "size": 64 }, "gap": 12, "radius": 16, "bar": { "height": 40, "buttons": "left" }, "shadow": "deep",
+            "layout": { "demido": "bar", "dock": { "side": "bottom", "size": 64 }, "gap": 12, "radius": 16, "bar": { "height": 40, "buttons": "left" }, "shadow": "deep",
                 "arrangement": [{ "path": "/sessions", "snap": "left" }, { "path": "/schedules", "share": { "x": 0.5, "y": 0, "w": 0.5, "h": 1 } }] },
             "extra": "left out",
         })
@@ -300,6 +303,7 @@ mod tests {
     fn a_theme_is_checked_and_kept_in_what_demido_reads() {
         let kept = check(&theme()).unwrap();
         assert_eq!(kept["layout"]["dock"], json!({ "side": "bottom", "size": 64.0 }));
+        assert_eq!(kept["layout"]["demido"], "bar");
         assert_eq!(kept["layout"]["arrangement"][1]["share"]["w"], 0.5);
         assert_eq!(kept["tokens"]["dark"]["--d-color-bg-canvas"], "oklch(0.2 0.02 240)");
         assert!(kept.get("extra").is_none(), "what Demido does not read is not kept");
@@ -318,6 +322,7 @@ mod tests {
         }
         assert!(refused(|t| t["layout"]["gap"] = json!(400)));
         assert!(refused(|t| t["layout"]["dock"]["side"] = json!("middle")));
+        assert!(refused(|t| t["layout"]["demido"] = json!("ceiling")));
         assert!(refused(|t| t["layout"]["arrangement"] = json!([{ "path": "sessions" }])));
         assert!(refused(|t| t["css"] = json!("@import url(https://example.org/a.css);")));
         assert!(refused(|t| t["css"] = json!(".x { background: url(https://example.org/a.png) }")));

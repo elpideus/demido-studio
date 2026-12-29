@@ -153,6 +153,37 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "appearance.layout",
+            "Layout",
+            "Where Demido is on the desktop: at the top of the dock, in the middle of a bar along the bottom, or in a panel at the side.",
+            Some(
+                "Default As the theme says (the dock, for Demido's own themes). Dock: Demido's mark at the top of the dock opens a small window to ask in. Bar: the place to ask is always in the middle of the bar along the bottom, with the apps at its sides. Side panel: a panel at the right says what Demido is doing and what waits for you, with a bar on top and the dock below; it can be hidden. Any theme's colours go with any layout, and the windows stay as they are.",
+            ),
+            choices(&[("theme", "As the theme says"), ("dock", "Dock"), ("bar", "Bar"), ("panel", "Side panel")]),
+            json!("theme"),
+            true,
+        ),
+        def(
+            "appearance.dock",
+            "Apps on the dock",
+            "Which apps are on the dock, and in what order. Every app is in the launcher, on the dock or not.",
+            Some(
+                "Empty: as Demido has it. Otherwise the apps' addresses in order, with commas between them, such as sessions,files,browser,email,messages/whatsapp,settings. In the window: right-click an app to pin it, and drag it to where it should be. More than there is room for are in pages.",
+            ),
+            Kind::Text { secret: false, code: false },
+            json!(""),
+            true,
+        ),
+        def(
+            "appearance.home",
+            "Home screen",
+            "On the desktop, over the wallpaper and under every window: the date, a place to search or ask, what waits for you, and what to go on with.",
+            Some("Default on. Off: only the wallpaper. Ctrl+Alt+D puts every window down to show it, and brings them back."),
+            Kind::Switch,
+            json!(true),
+            true,
+        ),
+        def(
             "appearance.accent",
             "Accent colour",
             "Uses your system's accent colour when it has one. Otherwise Demido green.",
