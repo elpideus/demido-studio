@@ -68,12 +68,10 @@ pub(super) fn model_from(m: &Value) -> Option<RemoteModel> {
         price_in: Some(price.input),
         price_out: Some(price.output),
         price_from: if in_table { "table" } else { "highest" }.into(),
-        free: false,
         always_thinks: always_thinks(name),
         thinking,
         takes: if supported(&caps["image_input"]) { vec!["images".into()] } else { Vec::new() },
-        chosen: false,
-        note: None,
+        ..RemoteModel::default()
     })
 }
 

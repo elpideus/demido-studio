@@ -11,6 +11,7 @@ use std::time::Duration;
 
 mod characters;
 mod exposing;
+mod own_servers;
 mod voice;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -255,6 +256,12 @@ enum Command {
     Keys {
         #[command(subcommand)]
         command: Option<KeysCommand>,
+    },
+    /// Model servers of your own: LM Studio, Ollama, llama.cpp's server, vLLM, on this computer or another. Their models
+    /// are used in sessions like any other, and cost nothing.
+    OwnServers {
+        #[command(subcommand)]
+        command: Option<own_servers::OwnServersCommand>,
     },
     /// The tools you installed (DECISIONS C6): packages of a WebAssembly component, checked against their
     /// publisher's signature.
@@ -1004,6 +1011,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Settings { command } => settings(&paths, command)?,
         Command::Keys { command } => keys(&paths, command.unwrap_or(KeysCommand::List)).await?,
+        Command::OwnServers { command } => own_servers::run(&paths, command.unwrap_or(own_servers::OwnServersCommand::List { json: false })).await?,
         Command::Usage { json } => usage(&paths, json)?,
         #[cfg(debug_assertions)]
         Command::MailStandIn => {

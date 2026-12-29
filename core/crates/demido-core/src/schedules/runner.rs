@@ -162,7 +162,7 @@ impl Scheduler {
     async fn run_due(&self, schedule: Schedule) {
         // A run that needs a provider's key waits while the vault is locked, still due, and so runs once, late,
         // when the vault is unlocked (U43, as a missed run does).
-        let needs_a_key = schedule.watch.is_none() && self.sessions.get(&schedule.session_id).is_ok_and(|s| crate::providers::split(&s.model).is_some());
+        let needs_a_key = schedule.watch.is_none() && self.sessions.get(&schedule.session_id).is_ok_and(|s| self.chat.needs_a_key(&s.model));
         if needs_a_key && self.chat.vault_locked() {
             if self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(schedule.id.clone()) {
                 let _ = self.events.append("schedule.waiting", Some(&schedule.id), json!({ "for": "the vault" }));
@@ -234,7 +234,7 @@ impl Scheduler {
         }
         // A paid provider: only up to the schedule's own limit for the month (J8). The limit for everything
         // is the provider's own, and holds as for any session.
-        if let (Some(limit), Some(_)) = (schedule.limit_month_usd, crate::providers::split(&session.model)) {
+        if let (Some(limit), Some(_)) = (schedule.limit_month_usd, crate::providers::split(&session.model).filter(|(d, _)| d.id != crate::providers::own::OWN)) {
             let (from, _) = crate::providers::this_month();
             match self.schedules.spent(&session.id, from) {
                 Ok(spent) if spent >= limit => {
@@ -252,6 +252,9 @@ impl Scheduler {
         }
         if let Some(gave_up) = self.waits_its_turn(&session).await {
             return gave_up;
+        }
+        if let Err(why) = self.chat.its_server_answers(&session.model).await {
+            return Outcome::skipped(server_is_off(&why));
         }
         let turn = match self.chat.say(&session.id, &schedule.what) {
             Ok(turn) => turn,
@@ -325,6 +328,9 @@ impl Scheduler {
                         if let Some(gave_up) = self.waits_its_turn(&session).await {
                             return gave_up;
                         }
+                        if let Err(why) = self.chat.its_server_answers(&session.model).await {
+                            return Outcome::skipped(server_is_off(&why));
+                        }
                     }
                     Err(e) => return Outcome::failed(format!("Its session could not be opened: {e}")),
                 }
@@ -376,6 +382,12 @@ impl Scheduler {
         };
         Outcome { state: "quiet", message: None, note, watched: Some(watched) }
     }
+}
+
+/// Why a run was left out whose model is on a server of the person's own that is not there now. A computer that is off
+/// at night is nothing wrong with the schedule, so it is not counted as a failure and does not pause it.
+fn server_is_off(why: &str) -> String {
+    format!("The server its model is on did not answer, so this run was left out. {why}")
 }
 
 /// The currency a monitor saw before, for a price read from a page's text, which says no currency.

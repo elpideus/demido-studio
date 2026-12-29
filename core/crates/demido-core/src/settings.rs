@@ -299,7 +299,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Pictures for models that cannot see are described by",
             "A model's name: when a picture is given to a model that cannot see, this model looks at it and writes what it sees, and the other model is given its words. Empty: the best model on this computer that sees and fits beside, a loaded one first.",
             Some(
-                "Default empty. \"Best\" is measured: each model that sees is tried on six drawn pictures whose facts are known (a receipt, a chart, an error, a sign, a table, some code), after it first describes one, and the one whose descriptions held the most facts is chosen. A model elsewhere is used only when you name it here: it costs money. The description is kept with the message, so it is made once.",
+                "Default empty. \"Best\" is measured: each model that sees is tried on six drawn pictures whose facts are known (a receipt, a chart, an error, a sign, a table, some code), after it first describes one, and the one whose descriptions held the most facts is chosen. A model elsewhere is used only when you name it here: at a provider it costs money. The description is kept with the message, so it is made once.",
             ),
             Kind::Text { secret: false, code: true },
             json!(""),
@@ -321,7 +321,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Name and tag sessions by themselves",
             "After its first answer, a model gives a session a title and one to three tags, to find it by.",
             Some(&format!(
-                "Default By a model on this computer: the session's own, or one that is loaded; with none loaded, the session keeps the first line you wrote as its title. It takes a fraction of a second on a graphics card, is free, and stops as soon as you write anything. \"Also by a model elsewhere\" lets a session's own model at a provider do it, which costs a few hundred tokens for each session. A title or tags you give are never changed. The model is shown how the conversation began and told: \"{}\"",
+                "Default By a model on this computer: the session's own (also on a server of your own at home), or one that is loaded; with none loaded, the session keeps the first line you wrote as its title. It takes a fraction of a second on a graphics card, is free, and stops as soon as you write anything. \"Also by a model elsewhere\" lets a session's own model at a provider do it, which costs a few hundred tokens for each session. A title or tags you give are never changed. The model is shown how the conversation began and told: \"{}\"",
                 crate::chat::naming::QUESTION
             )),
             choices(&[("local", "By a model on this computer"), ("any", "Also by a model elsewhere"), ("never", "Never")]),
@@ -475,7 +475,9 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "agents.models",
             "Models agents may use",
             "Their names, separated by commas. Empty: every model on this computer.",
-            Some("A model never widens its own list. Models elsewhere are added by provider, below, and only with a limit for the month."),
+            Some(
+                "A model never widens its own list. A model on a server of your own is used once you name it here (own/server/model). Models elsewhere are added by provider, below, and only with a limit for the month.",
+            ),
             Kind::Text { secret: false, code: true },
             json!(""),
             true,
@@ -483,8 +485,10 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
         def(
             "agents.providers",
             "Providers agents may use",
-            "Providers whose chosen models agents may use too: anthropic, gemini, openrouter, separated by commas. Empty: none.",
-            Some("Work given to a model elsewhere leaves this computer and costs money: only with a limit for the month below, counted on its own, besides the providers' own."),
+            "Providers whose chosen models agents may use too: anthropic, gemini, openrouter, separated by commas, and own for your own servers. Empty: none.",
+            Some(
+                "Work given to a model elsewhere leaves this computer and costs money: only with a limit for the month below, counted on its own, besides the providers' own. Your own servers cost nothing and need no limit.",
+            ),
             Kind::Text { secret: false, code: true },
             json!(""),
             true,

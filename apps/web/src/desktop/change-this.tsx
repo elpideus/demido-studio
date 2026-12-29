@@ -7,7 +7,7 @@ import { ImagePlus, SquareDashedMousePointer, X } from 'lucide-react'
 import { pointed, untouched } from '@/app/swap'
 import { useLocal } from '@/data/local-models'
 import { dropDraft, useDraft } from '@/data/drafts'
-import { chosenModels, useProviders } from '@/data/providers'
+import { chosenModels, runsOn, useChosenModels, useProviders } from '@/data/providers'
 import { changeSession, keepPicture, newSession, queueMessage, readSessions, say, useReal } from '@/data/real-sessions'
 import { setting } from '@/data/settings'
 import { toast } from '@/data/toasts'
@@ -98,16 +98,16 @@ const given = (blob: Blob, ofThePart = false): Given => ({ blob, url: URL.create
     known, a model on this computer never loaded, or OpenCode's). */
 export interface Choice { id: string; label: string; thinking: string[]; off: string; pictures: boolean | null }
 
-/** The person's models: on this computer, and those they chose elsewhere (as a session's own choice lists them). */
+/** The person's models: on this computer, on servers of their own, and those they chose elsewhere (as a session's own choice lists them). */
 export function useChoices(): Choice[] {
   const local = useLocal((s) => s.list?.models) ?? []
-  const providers = useProviders((s) => s.providers)
+  const others = useChosenModels()
   const program = (id: string) => id.startsWith('claude-code/') || id.startsWith('opencode/')
   return [
     ...local.map((m) => ({ id: m.id, label: m.id, thinking: m.thinking ?? [], off: 'Off', pictures: m.takes ? m.takes.includes('images') : null })),
-    ...chosenModels(providers).map((r) => ({
-      id: r.id, label: `${r.name} · ${r.id.split('/')[0]}`, thinking: r.thinking, off: program(r.id) ? 'Default' : r.always_thinks ? 'Least' : 'Off',
-      pictures: r.takes.includes('images') ? true : r.id.startsWith('opencode/') ? null : false,
+    ...others.map((r) => ({
+      id: r.id, label: `${r.name} · ${r.server ? runsOn(r) : r.id.split('/')[0]}`, thinking: r.thinking, off: program(r.id) ? 'Default' : r.always_thinks ? 'Least' : 'Off',
+      pictures: r.takes.includes('images') ? true : r.id.startsWith('opencode/') || r.unknown?.includes('images') ? null : false,
     })),
   ]
 }

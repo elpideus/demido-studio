@@ -9,7 +9,7 @@ import {
 } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { useLocal } from './local-models'
-import { chosenModels, useProviders } from './providers'
+import { firstElsewhere } from './model-choices'
 import { useSettings } from './settings'
 import type { Audit } from '@/desktop/audit'
 
@@ -65,7 +65,7 @@ export function watchApps() {
 export function modelForApps(): string | undefined {
   const chosen = String(useSettings.getState().core['apps.model']?.value ?? '').trim()
   if (chosen) return chosen
-  return useLocal.getState().list?.models[0]?.id ?? chosenModels(useProviders.getState().providers)[0]?.id
+  return useLocal.getState().list?.models[0]?.id ?? firstElsewhere()
 }
 
 export const checkApp = (app: unknown) => coreSend<Checked>('POST', '/apps/check', { app })

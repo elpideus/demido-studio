@@ -228,6 +228,15 @@ impl Live {
         look(&inside.thought.all)
     }
 
+    /// All that was written so far was the thought: the model only now closed it.
+    pub(super) fn was_thought(&self) {
+        self.does(Phase::Thinking, None);
+        let mut inside = self.inside();
+        let text = std::mem::take(&mut inside.text);
+        inside.thought.all.push_str(&text.all);
+        inside.thought.shown = inside.thought.all.len();
+    }
+
     /// What was held back is shown after all, as this: the whole of the answer.
     pub(super) fn shows(&self, whole: &str) {
         let mut inside = self.inside();

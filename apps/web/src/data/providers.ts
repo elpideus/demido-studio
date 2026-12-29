@@ -4,21 +4,29 @@
    A key goes to the core once and never comes back: what this page can know of one is its name, where it is
    kept and its last four characters. Read once when a core is found, and again when the core says an account,
    a choice or a cost changed. */
+import { useMemo } from 'react'
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
+import { ownModels, ownParts, serverOf, useOwnServers, type OwnServer, type RunsAt } from './own-servers'
 import { toast } from './toasts'
 
 export interface KeyFacts { name: string; label: string; kept_in: 'keyring' | 'file' | 'locked'; ends_with: string; added_at: number }
 /** The file's lock (DECISIONS U41, U42): a passphrase, and systemd when the server starts. */
 export interface LockFacts { set_up: boolean; by: ('passphrase' | 'systemd')[]; unlocked: boolean; systemd_possible: boolean; credential: string }
 export interface VaultView { new_keys_go_to: 'keyring' | 'file' | 'locked'; where_words: string; lock: LockFacts; keys: KeyFacts[]; known: { name: string; label: string }[] }
-/** `price_from`: `provider` (it says so), `table` (Demido's table, read on a stated day), `highest` (not in the table: the provider's highest is counted), `unknown`. Prices in dollars per million tokens. */
+/** `price_from`: `provider` (it says so), `table` (Demido's table, read on a stated day), `highest` (not in the table: the provider's highest is counted), `own` (a server of the person's own: nothing), `unknown`. Prices in dollars per million tokens. */
 export interface RemoteModel {
   id: string; provider: string; name: string; context_length: number | null; most_written: number | null
-  price_in: number | null; price_out: number | null; price_from: 'provider' | 'table' | 'highest' | 'plan' | 'program' | 'unknown'; free: boolean
+  price_in: number | null; price_out: number | null; price_from: 'provider' | 'table' | 'highest' | 'plan' | 'program' | 'own' | 'unknown'; free: boolean
   thinking: string[]; always_thinks: boolean; takes: string[]; chosen: boolean
   /** What to know first: what a free model does with what is sent to it. */
   note?: string | null
+  /** Where what is sent to it goes. */
+  place?: RunsAt
+  /** The person's name for the server it is on, for one of their own. */
+  server?: string | null
+  /** What neither its server nor the person said of it: `context`, `images`, `thinking`. */
+  unknown?: string[]
 }
 /** A program on this computer (Claude Code, OpenCode): where it is, its version, how it is signed in (never the login itself).
     `contained`: for Claude Code, whether it said it keeps to the profile Demido gave it; false, and it is not run. */
@@ -249,12 +257,30 @@ export function readAccount(provider: string, account: string): Promise<Account>
 
 /** A model by the name a person knows it by: a provider's own name for it, a file's name for one on this computer. */
 export function modelName(id: string, providers = useProviders.getState().providers): string {
-  return chosenModels(providers).find((m) => m.id === id)?.name ?? id.slice(id.indexOf('/') + 1)
+  return chosenModels(providers).find((m) => m.id === id)?.name ?? ownParts(id)?.name ?? id.slice(id.indexOf('/') + 1)
 }
 
-/** The models chosen at every provider: the ones a session may use. */
-export function chosenModels(providers: ProviderView[] | null): RemoteModel[] {
-  return providers?.flatMap((p) => p.chosen) ?? []
+/** The models a session may use besides those Demido runs itself: those on the person's own servers, and those chosen at
+    every provider. */
+export function chosenModels(providers: ProviderView[] | null, servers: OwnServer[] | null = useOwnServers.getState().servers): RemoteModel[] {
+  return [...ownModels(servers), ...(providers?.flatMap((p) => p.chosen) ?? [])]
+}
+/** The same, drawn again when one of them changes. */
+export function useChosenModels(): RemoteModel[] {
+  const providers = useProviders((s) => s.providers)
+  const servers = useOwnServers((s) => s.servers)
+  return useMemo(() => chosenModels(providers, servers), [providers, servers])
+}
+
+/** Whether asking a model costs money: one at a provider. Not one Demido runs, nor one on a server of the person's own. */
+export const costsMoney = (model: string) => model.includes('/') && !ownParts(model)
+/** Where a model runs, by name, for the end of a line: the person's name for the server, or the provider's. */
+export const runsOn = (m: RemoteModel) => m.server ?? useProviders.getState().providers?.find((p) => p.id === m.provider)?.name ?? m.provider
+/** Whether what is said to a model leaves this computer and the home network. */
+export function leavesHome(model: string): boolean {
+  if (!model.includes('/')) return false
+  if (!ownParts(model)) return true
+  return (chosenModels(null).find((m) => m.id === model)?.place ?? serverOf(model)?.place ?? 'elsewhere') === 'elsewhere'
 }
 
 /** Dollars, with as many places as an amount that small needs: $0.00, $0.0148, $3.40. */
@@ -271,6 +297,7 @@ export function holds(tokens: number): string {
 
 /** A price per million tokens, in and out. */
 export function priceOf(m: RemoteModel): string {
+  if (m.price_from === 'own') return 'costs nothing'
   if (m.free) return 'free'
   if (m.price_from === 'plan') return 'billed by your Claude plan'
   if (m.price_from === 'program') return 'billed through the provider you set up in OpenCode'

@@ -31,6 +31,7 @@ use utoipa::ToSchema;
 use crate::engine::Engine;
 use crate::events::EventLog;
 use crate::hub::{FoundPart, Hub, Machine};
+use crate::stopping::unless_stopped;
 use crate::{Error, Result, now_ms};
 
 /// What a model that sees is asked of a picture (note 64): in general, for someone who cannot see it, every text
@@ -108,7 +109,7 @@ pub async fn try_on(engine: &Engine, model: &str, stop: &AtomicBool) -> Result<T
     if engine.sees(model) != Some(true) {
         return Err(Error::Invalid(format!("{model} does not see: it has no vision part.")));
     }
-    engine.load(model).await?;
+    unless_stopped(stop, engine.load(model)).await.unwrap_or_else(|| Err(Error::Stopped("The trial was stopped.".into())))?;
     let started = std::time::Instant::now();
     let mut trial = Trial { of: PICTURES.len() as u32, ..Trial::default() };
     for (name, bytes, _) in PICTURES {
@@ -342,6 +343,11 @@ impl Sight {
                 lending.state = "done".into();
                 lending.trial = Some(t.clone());
                 let _ = self.events.append("model.sight.lent", Some(model), json!({ "from": part.repo, "right": t.right, "of": t.of }));
+            }
+            // The model was unloaded, or Demido stopped, before it was known: nothing is held against the part.
+            Err(e @ Error::Stopped(_)) => {
+                lending.state = "failed".into();
+                lending.problem = Some(format!("{model} has the vision part, but was not tried with it: {e} Try its sight on its page."));
             }
             other => {
                 let why = match &other {

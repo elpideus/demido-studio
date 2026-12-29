@@ -9,7 +9,7 @@ import { readPlaces, usePlaces } from '@/data/places'
 import { readProfiles, useBrowser, watchBrowser } from '@/data/browser'
 import { readLocal, useLocal } from '@/data/local-models'
 import type { Level } from '@/data/real-sessions'
-import { chosenModels, useProviders } from '@/data/providers'
+import { costsMoney, useChosenModels } from '@/data/providers'
 import { readSeers, useSight, type Seers } from '@/data/sight'
 import { DockApps, LayoutPicker, ThemePicker } from './look'
 import { SIGNS } from './plan'
@@ -67,29 +67,29 @@ function NotesVault() {
 function AppsModel() {
   const chosen = useSetting<string>('apps.model', '')
   const local = useLocal((s) => s.list)
-  const providers = useProviders((s) => s.providers)
+  const others = useChosenModels()
   useEffect(() => { if (!local) void readLocal() }, [local])
   const options = [
     { value: '', label: 'The one new sessions start with' },
     ...(local?.models ?? []).map((m) => ({ value: m.id, label: `${m.id} · on this computer` })),
-    ...chosenModels(providers).map((m) => ({ value: m.id, label: `${m.name} · ${m.provider}` })),
+    ...others.map((m) => ({ value: m.id, label: `${m.name} · ${m.server ?? m.provider}` })),
   ]
   if (chosen && !options.some((o) => o.value === chosen)) options.push({ value: chosen, label: `${chosen} (not here now)` })
   return <Select label="The model apps ask" value={chosen} onChange={(v) => setSetting('apps.model', v || undefined)} options={options} />
 }
 /** The model that describes pictures for models that cannot see (DECISIONS L37): one that sees here, the best measured
-    first, or one elsewhere that reads pictures, which costs money; or Demido's choice. */
+    first, one on a server of the person's own, or one elsewhere that reads pictures, which costs money; or Demido's choice. */
 function DescribedBy() {
   const chosen = useSetting<string>('models.describedBy', '')
   const changed = useSight((s) => s.changed)
   const local = useLocal((s) => s.list)
-  const providers = useProviders((s) => s.providers)
+  const others = useChosenModels()
   const [seers, setSeers] = useState<Seers | null>(null)
   useEffect(() => { readSeers().then(setSeers, () => setSeers(null)) }, [changed, local])
   const options = [
     { value: '', label: seers?.seers.length ? `The best here that sees (now ${seers.seers[0].id})` : 'The best here that sees (none now)' },
     ...(seers?.seers ?? []).map((m) => ({ value: m.id, label: `${m.id} · ${m.sight ? `${m.sight[0]} of ${m.sight[1]} right` : 'not tried yet'}` })),
-    ...chosenModels(providers).filter((m) => m.takes.includes('images')).map((m) => ({ value: m.id, label: `${m.name} · ${m.provider}, costs money` })),
+    ...others.filter((m) => m.takes.includes('images')).map((m) => ({ value: m.id, label: costsMoney(m.id) ? `${m.name} · ${m.provider}, costs money` : `${m.name} · ${m.server}` })),
   ]
   if (chosen && !options.some((o) => o.value === chosen)) options.push({ value: chosen, label: seers ? `${chosen} (not here now, or it cannot see)` : chosen })
   return <Select label="Pictures for models that cannot see are described by" value={chosen} onChange={(v) => setSetting('models.describedBy', v)} options={options} />

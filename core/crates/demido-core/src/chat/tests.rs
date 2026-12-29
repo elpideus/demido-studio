@@ -21,6 +21,7 @@ mod markets;
 mod naming;
 mod notes;
 mod obeyed;
+mod own_servers;
 mod packages;
 mod program_tools;
 mod running;

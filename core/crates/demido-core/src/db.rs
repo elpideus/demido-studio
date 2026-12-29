@@ -718,6 +718,27 @@ const MIGRATIONS: &[&str] = &[
             WINDOW oldest AS (PARTITION BY t.account, t.chat, t.topic ORDER BY t.at, length(t.id), t.id),
                    newest AS (PARTITION BY t.account, t.chat, t.topic ORDER BY t.at DESC, length(t.id) DESC, t.id DESC)
         ) WHERE o_id != n_id;",
+    // 43: model servers of the person's own (DECISIONS U), and their models as they were last seen. A model that is not
+    // in a server's list now stays, with what the person said of it: a server may list only what is loaded.
+    "CREATE TABLE own_servers (
+        id             TEXT PRIMARY KEY,
+        name           TEXT NOT NULL,
+        address        TEXT NOT NULL,       -- where it is asked, /v1 included
+        kind           TEXT NOT NULL,
+        place          TEXT NOT NULL,       -- here, home or elsewhere, by the address
+        unencrypted_ok INTEGER NOT NULL DEFAULT 0,  -- its key may go over the internet in the clear
+        looked_at      INTEGER,
+        created_at     INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE own_models (
+        server TEXT NOT NULL REFERENCES own_servers(id) ON DELETE CASCADE,
+        name   TEXT NOT NULL,
+        seen   TEXT NOT NULL,               -- JSON: what the server says of it
+        said   TEXT NOT NULL,               -- JSON: what the person says of it
+        chosen INTEGER NOT NULL,
+        there  INTEGER NOT NULL,            -- in the last list
+        PRIMARY KEY (server, name)
+     ) STRICT, WITHOUT ROWID;",
 ];
 
 pub struct Db {

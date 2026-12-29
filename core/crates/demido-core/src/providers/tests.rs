@@ -235,17 +235,13 @@ fn facts(id: &str, thinking: &[&str], always: bool) -> RemoteModel {
         id: id.into(),
         provider: provider.into(),
         name: id.into(),
-        context_length: None,
-        most_written: None,
         price_in: Some(1.0),
         price_out: Some(2.0),
         price_from: "table".into(),
-        free: false,
         thinking: thinking.iter().map(|t| t.to_string()).collect(),
         always_thinks: always,
-        takes: vec![],
         chosen: true,
-        note: None,
+        ..RemoteModel::default()
     }
 }
 
@@ -395,7 +391,7 @@ async fn a_chosen_model_answers_and_what_it_cost_is_counted() {
             &mut |piece| match piece {
                 Piece::Text(t) => pieces.0.push_str(t),
                 Piece::Thought(t) => pieces.1.push_str(t),
-                Piece::Started(_) | Piece::Begun | Piece::Busy(_) => {}
+                Piece::Started(_) | Piece::Begun | Piece::Busy(_) | Piece::WasThought => {}
             },
             For { session: Some("s1"), message: Some("m1"), account: None },
         )

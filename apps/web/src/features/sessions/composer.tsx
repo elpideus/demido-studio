@@ -3,13 +3,13 @@
    session runs. */
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { ArrowUp, AudioLines, Brain, FolderOpen, Globe, Image as ImageIcon, ImagePlus, ListChecks, Loader, Mic, MicOff, Network, Plus, RotateCcw, ShieldCheck, ShieldOff, Square, TriangleAlert, UserRound, X } from 'lucide-react'
+import { ArrowUp, AudioLines, Brain, FolderOpen, Image as ImageIcon, ImagePlus, ListChecks, Loader, Mic, MicOff, Network, Plus, RotateCcw, ShieldCheck, ShieldOff, Square, TriangleAlert, UserRound, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { back, draftOf, dropDraft, setDraft, under, useDraft } from '@/data/drafts'
 import { useDownloads } from '@/data/hub'
 import { useLocal } from '@/data/local-models'
 import { DRAGGED, moveTo, type Dragged } from '@/data/places'
-import { useProviders } from '@/data/providers'
+import { modelName, useProviders } from '@/data/providers'
 import { changeSession, keepPicture, makeShorter, pictureUrl, queueMessage, say, sendNow, setUpSandbox, stopAnswer, takeBack, useReal, type CorePicture, type Sandbox, type SessionDetail } from '@/data/real-sessions'
 import { fileUrl } from '@/data/session-files'
 import { getSeer, lendSight, readSeers, readSight, seerName, seesOf, size, useSight, type Seers, type SightState } from '@/data/sight'
@@ -229,7 +229,7 @@ export function Composer({ detail, answering, canShorten, onFolder }: { detail: 
           ]} />
           <input ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => { void addPictures([...(e.target.files ?? [])]); e.target.value = '' }} />
           <span className="chat__chips">
-            <Chip keep glyph={at.model.gone ? <span className="sess-gone"><Icon icon={TriangleAlert} size="sm" /></span> : at.model.at ? <Icon icon={Globe} size="sm" /> : <Glyph name={at.model.sign} busy={at.model.state === 'loading'} tone={at.model.state === 'loaded' ? 'live' : undefined} />} title={at.model.gone ?? (at.model.at ? `The model, at ${at.model.at}` : 'The model')} label={at.model.label} items={at.model.items} />
+            <Chip keep glyph={at.model.gone ? <span className="sess-gone"><Icon icon={TriangleAlert} size="sm" /></span> : at.model.icon ? <Icon icon={at.model.icon} size="sm" /> : <Glyph name={at.model.sign} busy={at.model.state === 'loading'} tone={at.model.state === 'loaded' ? 'live' : undefined} />} title={at.model.gone ?? (at.model.at ? `The model. ${at.model.goes}` : 'The model')} label={at.model.label} items={at.model.items} />
             {at.level && <Chip icon={at.level.icon} title="When it asks you" label={at.level.label} tone={`level-${at.level.value}`} items={at.level.items} />}
             {at.thinking && <Chip icon={Brain} title="Thinking" label={at.thinking.said} items={at.thinking.items} />}
             {plan && tools && !program && <button type="button" className="chat__chip" data-tone="set" aria-label="Plan first: on. Turn it off" title="Plan first: the steps, then one at a time" onClick={() => setPlan(false)}><Icon icon={ListChecks} size="sm" /><span className="chat__chip-label">Plan first</span><Icon icon={X} size="sm" /></button>}
@@ -275,7 +275,7 @@ function SightNotice({ model, count }: { model: string; count: number }) {
     return () => { alive = false }
   }, [model, sees, changed, providers])
   if (sees !== false || !seers) return null
-  const name = useProviders.getState().providers?.flatMap((p) => p.chosen).find((m) => m.id === model)?.name ?? model
+  const name = modelName(model)
   const seer = seers.chosen ?? seers.seers[0]?.id
   const part = offer?.offer && offer.found?.part
   const getting = seers.offer && downloads.find((d) => d.repo === seers.offer![0] && (d.state === 'waiting' || d.state === 'downloading'))

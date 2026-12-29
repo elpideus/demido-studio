@@ -13,20 +13,23 @@
 //! - **Who may talk to it.** Only Demido: the router listens on this computer only, on a port picked for
 //!   the run, with a key made for the run. Its web UI and its own tools are off.
 //!
-//! The router is started the first time a model is needed, not when Demido starts.
+//! The router is started the first time a model is needed, not when Demido starts. How a model is loaded without holding
+//! up the rest is in `loading.rs`.
 //! What is said to a loaded model is in `chat.rs`. Tried by hand only on Linux with an NVIDIA card.
 
 pub(crate) mod gguf;
 mod known;
 pub use known::{Chooses, Tried};
+mod loading;
 mod router;
 pub mod sampling;
 mod setups;
 pub use setups::Way;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +37,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
+pub(crate) use router::abilities_in;
 pub use router::{Answer, Launch, Launcher, Piece, ProcessLauncher, Running, ThoughtEnded};
 
 use crate::events::EventLog;
@@ -66,7 +70,8 @@ pub struct LocalModel {
     pub file: String,
     /// Bytes on disk.
     pub size: u64,
-    /// `unloaded`, `loading` or `loaded`.
+    /// `unloaded`, `loading` (also while it waits for another to load first) or `loaded`. Unloading one that is loading
+    /// ends that at once.
     pub state: String,
     /// The most the model itself can hold in mind, in tokens. Known once the runtime has looked at it.
     pub context_length: Option<u64>,
@@ -139,8 +144,14 @@ pub struct SetupState {
 
 /// What the running runtime was given for each model when it started, or since (`write_presets`): its context,
 /// worked out, and for a model run with its experts in the computer's memory, the card's memory for their cache.
+/// Written again for one model as it loads, with all the rest as it was: the runtime unloads a model whose settings it
+/// reads anew and finds changed, whatever that model is doing (llama.cpp b12977, `server_models::load_models`).
 #[derive(Clone, Debug, Default)]
 struct Given {
+    /// The context for every model.
+    every: u64,
+    /// The contexts the person set for a model.
+    own: HashMap<String, u64>,
     contexts: HashMap<String, u64>,
     experts: HashMap<String, u64>,
     /// A dense model run with feed-forward weights in the computer's memory (K41): how many layers', from the first.
@@ -241,8 +252,23 @@ struct Live {
     used: HashMap<String, Instant>,
     /// Since when nothing has been loaded.
     empty_since: Option<Instant>,
+    /// The models it was asked to unload and has not yet: how their processes end is no crash.
+    ending: Arc<std::sync::Mutex<HashSet<String>>>,
     /// Reads the router's news and passes it on. Ends with the router.
     news: tokio::task::JoinHandle<()>,
+}
+
+impl Live {
+    async fn unload(&mut self, id: &str) -> Result<()> {
+        // Said before it is asked: the news of it may come first.
+        self.ending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+        let asked = self.router.unload(id).await;
+        if asked.is_err() {
+            self.ending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        }
+        self.used.remove(id);
+        asked
+    }
 }
 
 pub struct Engine {
@@ -261,7 +287,16 @@ pub struct Engine {
     /// What each layer's feed-forward weights take, by model, read from its file's table of tensors when first wanted
     /// (K41), and again only when the file changes.
     ffns: std::sync::Mutex<HashMap<String, (known::Identity, Option<FfnLayers>)>>,
-    live: Mutex<Option<Live>>,
+    /// The running runtime. Held only while something is asked of it, never while a model loads (`loading.rs`).
+    live: Arc<Mutex<Option<Live>>>,
+    /// Held while the runtime is being started, so that it is started once.
+    starting: Arc<Mutex<()>>,
+    /// The turn to load a model.
+    loads: Arc<Mutex<()>>,
+    /// The models someone waits for to load.
+    wanted: loading::Wanted,
+    /// Demido is being stopped: nothing is started or loaded any more.
+    closing: Arc<AtomicBool>,
     /// How many answers each model is writing right now. A model that is writing is never unloaded for being idle.
     answering: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     /// What each model was given when the running runtime started (`None` while none runs): what it holds until it
@@ -274,7 +309,7 @@ pub struct Engine {
     computer_once: std::sync::OnceLock<crate::system::ForModels>,
     /// Whether the runtime reads its presets again when asked to look again (llama.cpp b12977 does): until one is
     /// seen not to, after which it is started again to read them.
-    rereads_presets: std::sync::atomic::AtomicBool,
+    rereads_presets: AtomicBool,
     /// How long a router with nothing loaded is kept. Shortened in tests.
     router_idles_for: Duration,
     /// Tests only: stands in for the "Idle unload" setting, whose shortest choice is a minute.
@@ -298,12 +333,16 @@ impl Engine {
             yours,
             headers: std::sync::Mutex::default(),
             ffns: std::sync::Mutex::default(),
-            live: Mutex::new(None),
+            live: Arc::default(),
+            starting: Arc::default(),
+            loads: Arc::default(),
+            wanted: Arc::default(),
+            closing: Arc::default(),
             answering: Arc::default(),
             given: std::sync::Mutex::default(),
             computer: crate::system::for_models,
             computer_once: std::sync::OnceLock::new(),
-            rereads_presets: std::sync::atomic::AtomicBool::new(true),
+            rereads_presets: AtomicBool::new(true),
             router_idles_for: ROUTER_IDLES_FOR,
             idle_for_tests: None,
         }
@@ -513,7 +552,7 @@ impl Engine {
             return Err(Error::Invalid(format!("{id} has a vision part already.")));
         }
         let before = self.identity(&m);
-        self.unload_and_wait(id).await;
+        self.unload_and_wait(id, "its vision part changes").await;
         let path = self.path_of(&m);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.models_dir.clone());
         let name = part.file_name().ok_or_else(|| Error::Invalid("The vision part has no name.".into()))?;
@@ -545,7 +584,7 @@ impl Engine {
             return Err(Error::Invalid(format!("{id} has no vision part that Demido lent it.")));
         };
         let before = self.identity(&m);
-        self.unload_and_wait(id).await;
+        self.unload_and_wait(id, "its vision part changes").await;
         std::fs::remove_file(path.join(&file))?;
         let rest: Vec<PathBuf> = std::fs::read_dir(&path)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.models_dir.clone());
@@ -569,19 +608,10 @@ impl Engine {
         Ok(after)
     }
 
-    /// Unloads a model, if it is loaded, and waits until it is.
-    async fn unload_and_wait(&self, id: &str) {
-        if self.unload(id, "its vision part changes").await.is_ok() {
-            for _ in 0..100 {
-                let gone = match &*self.live.lock().await {
-                    Some(l) => l.router.models(false).await.map(|all| all.iter().all(|x| x.id != id || x.state == "unloaded")).unwrap_or(true),
-                    None => true,
-                };
-                if gone {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+    /// Unloads a model, if it is loaded or loading, and waits until it is.
+    async fn unload_and_wait(&self, id: &str, why: &str) {
+        if self.unload(id, why).await.is_ok() {
+            loading::until_unloaded(&self.live, id).await;
         }
     }
 
@@ -608,10 +638,8 @@ impl Engine {
     /// Whether a model would fit on the graphics card beside those loaded now, without unloading any (O23): from what
     /// the runtime measured it needs and what the card has free. `None`: not known yet (never loaded).
     pub async fn fits_beside(&self, id: &str) -> Result<Option<bool>> {
-        let mut live = self.live.lock().await;
-        self.ensure(&mut live).await?;
-        let seen = live.as_ref().expect("just made sure").router.models(true).await?.into_iter().find(|m| m.id == id);
-        Ok(seen.and_then(|s| if s.state == "loaded" { Some(true) } else { s.needs_mb.zip(s.free_mb).map(|(needs, free)| needs + self.margin_mb() <= free) }))
+        self.ensure().await?;
+        Ok(self.seen(id, true).await?.and_then(|s| if s.state == "loaded" { Some(true) } else { s.needs_mb.zip(s.free_mb).map(|(needs, free)| needs + self.margin_mb() <= free) }))
     }
 
     /// How a model on this computer did at choosing a model for a piece of work (O19). `None`: not tried.
@@ -641,7 +669,7 @@ impl Engine {
     /// An answer from a llama.cpp server another program runs on this computer, at `base` (debug builds: for a trial
     /// of a model Demido does not run itself, `core/dev/wording-trial.py`).
     #[cfg(debug_assertions)]
-    pub async fn answer_at(&self, base: &str, body: Value, stop: &std::sync::atomic::AtomicBool) -> Result<Answer> {
+    pub async fn answer_at(&self, base: &str, body: Value, stop: &AtomicBool) -> Result<Answer> {
         router::stream_answer(base, "", body, stop, &mut |_| {}).await
     }
 
@@ -882,18 +910,17 @@ impl Engine {
     /// The runtime's presets: the context for every model, and each model's own (`--models-preset`). The
     /// runtime reads them when it starts, not after (tried: research note 19), so a change starts it again.
     fn write_presets(&self) -> Result<PathBuf> {
-        let own = self.yours.contexts();
         let all_yours = self.yours.all();
         let models = self.on_disk();
-        let mut given = Given::default();
+        let mut given = Given { every: self.context(), own: self.yours.contexts().into_iter().collect(), ..Given::default() };
         // Run with its experts in the computer's memory: their cache from what is free on the card now.
         let mut free = None;
         for m in &models {
             let yours = all_yours.get(&m.id).cloned().unwrap_or_default();
             let how = self.how(m, &yours).0;
             // Automatic: each model measured gets its own, worked out now and held while this runtime runs.
-            let context = match own.iter().find(|(id, _)| *id == m.id) {
-                Some((_, c)) => *c,
+            let context = match given.own.get(&m.id) {
+                Some(c) => *c,
                 None if self.automatic() => {
                     let c = self.worked_out(m, how);
                     given.contexts.insert(m.id.clone(), c);
@@ -918,14 +945,19 @@ impl Engine {
         Ok(path)
     }
 
+    /// What the running runtime was given, to be changed for one model.
+    fn given_now(&self) -> Given {
+        self.given.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| Given { every: self.context(), ..Given::default() })
+    }
+
     /// Writes the presets for what each model is given: the context for every model, each model's own or worked out,
     /// and the settings of a model run with its experts in the computer's memory (K37).
     fn write_given(&self, given: &mut Given) -> Result<PathBuf> {
         std::fs::create_dir_all(&self.work)?;
-        let mut ini = format!("version = 1\n\n[*]\nc = {}\n", self.context());
+        let mut ini = format!("version = 1\n\n[*]\nc = {}\n", given.every);
         let mut sections: std::collections::BTreeMap<String, Vec<(&str, String)>> = Default::default();
-        for (model, context) in self.yours.contexts().into_iter().chain(given.contexts.iter().filter(|(_, c)| **c != AUTO_UNMEASURED).map(|(id, c)| (id.clone(), *c))) {
-            sections.entry(model).or_default().push(("c", context.to_string()));
+        for (model, context) in given.own.iter().chain(given.contexts.iter().filter(|(_, c)| **c != AUTO_UNMEASURED)) {
+            sections.entry(model.clone()).or_default().push(("c", context.to_string()));
         }
         let computer = self.computer();
         for (model, cache) in &given.experts {
@@ -966,8 +998,8 @@ impl Engine {
     }
 
     /// Gives a model its own context, or (`None`) the one for every model again. The runtime is started again
-    /// for it when nothing is being answered (loaded models are then unloaded, and load again when used);
-    /// while an answer is being written, the change waits for the runtime's next start.
+    /// for it when nothing is being answered and no model is loading (loaded models are then unloaded, and load again
+    /// when used); else the change waits until the model loads again.
     pub async fn set_context(&self, id: &str, context: Option<u64>) -> Result<LocalModel> {
         let m = self.on_disk_named(id)?;
         if let Some(c) = context {
@@ -978,7 +1010,7 @@ impl Engine {
         }
         self.yours.set_context(id, context)?;
         let mut live = self.live.lock().await;
-        let restarted = live.is_some() && self.nothing_is_written();
+        let restarted = live.is_some() && self.nothing_is_written() && self.nothing_is_loaded_now();
         if restarted && let Some(stopping) = self.gone(&mut live, false) {
             let _ = stopping.await;
         }
@@ -1011,12 +1043,12 @@ impl Engine {
         }
         self.yours.set_setup(id, setup, cache_mib)?;
         {
-            let live = self.live.lock().await;
-            if let Some(l) = &*live
+            let mut live = self.live.lock().await;
+            if let Some(l) = live.as_mut()
                 && self.writing(id) == 0
                 && l.router.models(false).await.is_ok_and(|all| all.iter().any(|x| x.id == id && x.state == "loaded"))
             {
-                let _ = l.router.unload(id).await;
+                let _ = l.unload(id).await;
             }
         }
         self.events.append("model.setup.changed", Some(id), json!({ "setup": setup, "cache_mib": cache_mib }))?;
@@ -1083,10 +1115,10 @@ impl Engine {
     }
 
     /// The person's other folders of models were changed (K38): the runtime is started again when it is answering
-    /// nothing, so that it reads them (else at its next start). Whether it was.
+    /// and loading nothing, so that it reads them (else at its next start, or as a model in them loads). Whether it was.
     pub async fn folders_changed(&self) -> bool {
         let mut live = self.live.lock().await;
-        let restarted = live.is_some() && self.nothing_is_written();
+        let restarted = live.is_some() && self.nothing_is_written() && self.nothing_is_loaded_now();
         if restarted && let Some(stopping) = self.gone(&mut live, false) {
             let _ = stopping.await;
         }
@@ -1190,6 +1222,8 @@ impl Engine {
                 }
             }
         }
+        let running = live.is_some();
+        drop(live);
         let runtime = self.runtime_id();
         let all_yours = self.yours.all();
         let memory_mb = self.computer().memory_mb;
@@ -1253,17 +1287,26 @@ impl Engine {
                 m.copies = facts.copies;
                 m.sight = facts.sight;
             }
+            // It waits for its turn, or is being fitted: the runtime knows nothing of that.
+            if m.state == "unloaded" && self.is_wanted(&m.id) {
+                m.state = "loading".into();
+            }
         }
-        Ok(ModelList { folder: self.models_dir.display().to_string(), models, engine: self.status_with(live.is_some()) })
+        Ok(ModelList { folder: self.models_dir.display().to_string(), models, engine: self.status_with(running) })
     }
 
-    /// Starts the runtime if it is not running. Called with the lock held.
-    async fn ensure(&self, live: &mut Option<Live>) -> Result<()> {
-        if let Some(l) = live {
-            if l.router.alive() {
-                return Ok(());
+    /// Starts the runtime if it is not running. Whether it was started now.
+    async fn ensure(&self) -> Result<bool> {
+        let one = self.starting.clone().lock_owned().await;
+        {
+            let mut live = self.live.lock().await;
+            if live.as_mut().is_some_and(|l| l.router.alive()) {
+                return Ok(false);
             }
-            self.gone(live, true);
+            self.gone(&mut live, true);
+        }
+        if self.closing.load(Ordering::Relaxed) {
+            return Err(router::ended_with_demido());
         }
         let Some(runtime) = self.runtimes.installed().into_iter().find(|r| r.version.is_some()) else {
             return Err(Error::Invalid(if self.runtimes.installed().is_empty() {
@@ -1276,11 +1319,18 @@ impl Engine {
         let root = self.runtimes.folder().join(&runtime.id);
         let (context, margin) = (self.context(), self.margin_mb());
         let presets = self.write_presets()?;
-        let router = router::Router::start(&*self.launcher, &self.work, &root, &runtime, &self.models_dir, &presets, margin).await?;
-        self.events.append("engine.started", Some(&runtime.id), json!({ "runtime": format!("{} ({})", runtime.name, runtime.build), "context": context, "margin_mb": margin }))?;
-        let news = tokio::spawn(router::pass_on_news(router.address(), router.key(), self.events.clone()));
-        *live = Some(Live { router, used: HashMap::new(), empty_since: Some(Instant::now()), news });
-        Ok(())
+        let (launcher, work, models_dir, events, live, closing) = (self.launcher.clone(), self.work.clone(), self.models_dir.clone(), self.events.clone(), self.live.clone(), self.closing.clone());
+        // In a task of its own: whoever asked may leave, and what was started would be ended half way for it.
+        let started = tokio::spawn(async move {
+            let _one = one;
+            let router = router::Router::start(&*launcher, &work, &root, &runtime, &models_dir, &presets, margin, &closing).await?;
+            events.append("engine.started", Some(&runtime.id), json!({ "runtime": format!("{} ({})", runtime.name, runtime.build), "context": context, "margin_mb": margin }))?;
+            let ending = Arc::default();
+            let news = tokio::spawn(router::pass_on_news(router.address(), router.key(), events, Arc::clone(&ending)));
+            *live.lock().await = Some(Live { router, used: HashMap::new(), empty_since: Some(Instant::now()), ending, news });
+            Ok(true)
+        });
+        started.await.map_err(|e| Error::Other(format!("The model runtime could not be started: {e}")))?
     }
 
     /// Lets go of the runtime: stops it if it is still there, and says so in the log. `unexpected` is true
@@ -1293,83 +1343,6 @@ impl Engine {
         let _ = self.events.append("engine.stopped", None, json!({ "unexpected": unexpected }));
         let router = l.router;
         Some(tokio::task::spawn_blocking(move || router.stop()))
-    }
-
-    /// Loads a model and waits until it is ready. Starts the runtime if needed.
-    pub async fn load(&self, id: &str) -> Result<LocalModel> {
-        let Some(on_disk) = self.on_disk().into_iter().find(|m| m.id == id) else {
-            return Err(Error::NotFound(format!("There is no model called \"{id}\" in {}. `demido models` lists what is there.", self.models_dir.display())));
-        };
-        let mut live = self.live.lock().await;
-        self.ensure(&mut live).await?;
-        let seen = live.as_ref().expect("just made sure").router.models(true).await?.into_iter().find(|m| m.id == id);
-        let Some(seen) = seen else {
-            return Err(Error::Other(format!("The runtime does not list \"{id}\", though the file is there. It may not be a model it can read.")));
-        };
-        let seen = if seen.state == "unloaded" { self.fit_setup(&mut live, &on_disk, seen).await? } else { seen };
-        if seen.state != "loaded" {
-            // The runtime loads a model that cannot fit anyway, and it then fails or crawls. Say no first.
-            // With its experts in the computer's memory, less what a load showed the runtime's measure to overstate (K39).
-            let spare = if seen.cpu_moe { self.known.about(id, self.identity(&on_disk)).and_then(|f| f.experts_spare_mb).unwrap_or(0) } else { 0 };
-            if let (Some(needs), Some(total)) = (seen.needs_mb.map(|n| n.saturating_sub(spare)), seen.device_total_mb)
-                && needs + self.margin_mb() > total
-            {
-                // A model made of experts that is run all on the card could run with them in the computer's memory.
-                // A dense one, with the feed-forward weights of its first layers there (K41).
-                let instead = if !seen.cpu_moe && self.header(&on_disk).and_then(|h| h.experts).is_some() {
-                    " It is made of experts: kept in the computer's memory, the rest fits (its page in Models, How it runs)."
-                } else if seen.cpu_ffn.is_none() && self.ffn_of(&on_disk).is_some() {
-                    " With part of each of its first layers in the computer's memory, the rest fits (its page in Models, How it runs: Part in memory)."
-                } else {
-                    ""
-                };
-                return Err(Error::Invalid(format!(
-                    "\"{id}\" needs {needs} MiB on the graphics card at a context of {}. The card has {total} MiB, and {} MiB are kept free. It cannot fit. A smaller context, a smaller version of the model, or less memory kept free would make room.{instead}",
-                    self.context_of(id),
-                    self.margin_mb()
-                )));
-            }
-            // What the card had free before, to see what the load really took (K39).
-            let free_before = (self.computer)().card_free_mb;
-            live.as_ref().expect("still there").router.load(id).await?;
-            let started = Instant::now();
-            loop {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                let l = live.as_mut().expect("still there");
-                if !l.router.alive() {
-                    self.gone(&mut live, true);
-                    return Err(Error::Other(format!("The runtime stopped while loading \"{id}\". `demido events` shows what it said.")));
-                }
-                match l.router.models(false).await?.into_iter().find(|m| m.id == id).map(|m| m.state) {
-                    Some(state) if state == "loaded" => break,
-                    Some(state) if state == "loading" && started.elapsed() < LOAD_MAY_TAKE => {}
-                    Some(state) if state == "loading" => {
-                        return Err(Error::Other(format!("\"{id}\" was still loading after {} minutes. It was left alone; unload it to stop it.", LOAD_MAY_TAKE.as_secs() / 60)));
-                    }
-                    // Loading, then not loaded: its process ended.
-                    _ if started.elapsed() > Duration::from_millis(600) => {
-                        return Err(Error::Other(format!("\"{id}\" did not load: its process ended. The usual reasons are too little memory, or a file the runtime cannot read.")));
-                    }
-                    _ => {}
-                }
-            }
-            // How long it took is worth knowing the next time someone weighs loading it.
-            self.known.learn(id, self.identity(&on_disk), None, None, Some(started.elapsed().as_millis() as u64));
-            self.fit_spare(id, &on_disk, free_before);
-        }
-        let l = live.as_mut().expect("still there");
-        l.used.insert(id.to_string(), Instant::now());
-        l.empty_since = None;
-        // What the model can do (think, take pictures, use tools) is asked of the runtime once, and kept.
-        let file = self.identity(&on_disk);
-        if self.known.about(id, file).is_none_or(|facts| facts.thinking.is_none())
-            && let Ok(props) = l.router.props(id).await
-        {
-            let can = router::abilities_in(&props);
-            self.known.learn_abilities(id, file, can.thinking, can.takes, can.tools);
-        }
-        drop(live);
-        self.list().await?.models.into_iter().find(|m| m.id == id).ok_or_else(|| Error::Other(format!("\"{id}\" was loaded and then could not be found.")))
     }
 
     /// After a model with its experts in the computer's memory has loaded (K39): what the card still has free beyond
@@ -1426,119 +1399,13 @@ impl Engine {
         }
     }
 
-    /// Before a model loads, makes its presets match how it should run now (K37): with its experts in the computer's
-    /// memory or not (as the person chose since the runtime started, or as what was measured since says), and their
-    /// cache fitted to what is free on the card now, which is only known as it loads. The runtime reads its presets
-    /// again when it is asked to look again (llama.cpp b12977, seen 2026-12-09); one that does not is started again
-    /// for it when nothing else is loaded. Called with the lock held, for a model that is not loaded.
-    async fn fit_setup(&self, live: &mut Option<Live>, m: &LocalModel, mut seen: router::Seen) -> Result<router::Seen> {
-        let id = m.id.as_str();
-        let yours = self.yours.of(id);
-        // Turned to the other way, fitted, then fitted again at the context worked out for that way.
-        for _ in 0..4 {
-            // Just started, the runtime is still measuring it, or measuring the others first: what is free and what it
-            // takes are known in a moment. A model it cannot measure ends "failed", which is not waited for.
-            let started = Instant::now();
-            while (seen.measuring || seen.unmeasured) && started.elapsed() < Duration::from_secs(30) {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                let Some(l) = live.as_ref() else { break };
-                match l.router.models(false).await?.into_iter().find(|x| x.id == id) {
-                    Some(s) => seen = s,
-                    None => break,
-                }
-            }
-            self.learn_seen(m, &seen);
-            let (how, _) = self.how(m, &yours);
-            let experts = how == How::Experts;
-            let cache = match (experts, yours.expert_cache_mib) {
-                (false, _) => None,
-                (true, Some(own)) => Some(own),
-                // Measured that way: what is free now, less what the rest of it takes (its cache is counted in its context).
-                (true, None) if seen.cpu_moe && seen.measured && seen.needs_mb.is_some() && seen.free_mb.is_some() => {
-                    // Less what a load showed the measure to overstate (K39).
-                    let spare = self.known.about(id, self.identity(m)).and_then(|f| f.experts_spare_mb).unwrap_or(0);
-                    let rest = seen.needs_mb.unwrap_or(0).saturating_sub(seen.expert_cache_mib.unwrap_or(0)).saturating_sub(spare);
-                    Some(setups::cache_for(seen.free_mb.unwrap_or(0), self.margin_mb(), rest, seen.host_mb))
-                }
-                (true, None) => Some(self.cache_worked_out(m, self.context_of(id), seen.free_mb)),
-            };
-            // A dense model with feed-forward weights in the computer's memory (K41): measured that way, from what is free
-            // now and what the rest takes with all of them there; else worked out from what was kept.
-            let ffn = (how == How::Ffn).then(|| match seen.cpu_ffn {
-                Some(first) if seen.measured && seen.needs_mb.is_some() && seen.free_mb.is_some() => {
-                    let rest = seen.needs_mb.unwrap_or(0).saturating_sub(self.ffn_on_card_mb(m, first));
-                    self.ffn_of(m).map_or(0, |layers| setups::ffn_layers_for(seen.free_mb.unwrap_or(0), self.margin_mb(), rest, &layers))
-                }
-                _ => self.ffn_worked_out(m, self.context_of(id), seen.free_mb),
-            });
-            let has = seen.cpu_moe.then(|| seen.expert_cache_mib.unwrap_or(0));
-            let close = match (has, cache) {
-                (Some(a), Some(b)) => a.abs_diff(b) < setups::CACHE_STEP,
-                (None, None) => true,
-                _ => false,
-            } && seen.cpu_ffn == ffn;
-            if close {
-                break;
-            }
-            let mut given = self.given.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
-            match cache {
-                Some(c) => given.experts.insert(id.to_string(), c),
-                None => given.experts.remove(id),
-            };
-            match ffn {
-                Some(layers) => given.ffn.insert(id.to_string(), layers),
-                None => given.ffn.remove(id),
-            };
-            // Its context, worked out for the way it now runs: it is not loaded, so nothing else changes.
-            if self.automatic() && yours.context.is_none() {
-                given.contexts.insert(id.to_string(), self.worked_out(m, how));
-            }
-            self.write_given(&mut given)?;
-            *self.given.lock().unwrap_or_else(|e| e.into_inner()) = Some(given);
-            let Some(l) = live.as_ref() else { break };
-            let mut fresh = None;
-            if self.rereads_presets.load(std::sync::atomic::Ordering::Relaxed) {
-                l.router.models(true).await?;
-                // Its command line changes at once when it reads them again; measuring it takes a moment more.
-                let started = Instant::now();
-                let mut taken = false;
-                while started.elapsed() < Duration::from_secs(if taken { 30 } else { 3 }) {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    let Some(s) = l.router.models(false).await?.into_iter().find(|x| x.id == id) else { continue };
-                    taken = s.cpu_moe.then(|| s.expert_cache_mib.unwrap_or(0)) == cache && s.cpu_ffn == ffn;
-                    if taken && s.measured && s.needs_mb.is_some() {
-                        fresh = Some(s);
-                        break;
-                    }
-                }
-                if !taken {
-                    self.rereads_presets.store(false, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-            match fresh {
-                Some(s) => seen = s,
-                // A runtime that reads its presets only when it starts: started again, if that unloads nothing.
-                None if l.router.models(false).await?.iter().all(|x| x.state == "unloaded") && self.nothing_is_written() => {
-                    if let Some(stopping) = self.gone(live, false) {
-                        let _ = stopping.await;
-                    }
-                    self.ensure(live).await?;
-                    let l = live.as_ref().expect("just started");
-                    let Some(s) = l.router.models(true).await?.into_iter().find(|x| x.id == id) else { break };
-                    seen = s;
-                }
-                None => {
-                    tracing::warn!("The runtime did not take the new settings of {id}; it loads as it is set.");
-                    break;
-                }
-            }
-            let _ = self.events.append("model.setup.fitted", Some(id), json!({ "experts_in_memory": seen.cpu_moe, "cache_mib": seen.expert_cache_mib, "ffn_layers": seen.cpu_ffn }));
-        }
-        Ok(seen)
-    }
-
-    /// Unloads a model: its process ends and its memory is free again. `why` goes into the log.
+    /// Unloads a model: its process ends and its memory is free again. `why` goes into the log. One that is loading, or
+    /// waits for its turn to, is ended there, and whoever waited for it is told so at once.
     pub async fn unload(&self, id: &str, why: &str) -> Result<()> {
+        if self.end_load(id).await? {
+            self.events.tell("model.unloading", Some(id), json!({ "why": why }));
+            return Ok(());
+        }
         let mut live = self.live.lock().await;
         let Some(l) = live.as_mut() else {
             return Err(Error::Invalid(format!("\"{id}\" is not loaded: nothing is.")));
@@ -1546,8 +1413,7 @@ impl Engine {
         if !l.router.models(false).await?.iter().any(|m| m.id == id && m.state != "unloaded") {
             return Err(Error::Invalid(format!("\"{id}\" is not loaded.")));
         }
-        l.router.unload(id).await?;
-        l.used.remove(id);
+        l.unload(id).await?;
         self.events.tell("model.unloading", Some(id), json!({ "why": why }));
         Ok(())
     }
@@ -1566,18 +1432,7 @@ impl Engine {
             return Err(Error::Busy(format!("{id} is writing an answer. Stop it first, then delete it.")));
         }
         // Unloaded first, and waited for: a file a program has open cannot be deleted on Windows.
-        if self.unload(id, "it is being deleted").await.is_ok() {
-            for _ in 0..100 {
-                let gone = match &*self.live.lock().await {
-                    Some(l) => l.router.models(false).await.map(|all| all.iter().all(|x| x.id != id || x.state == "unloaded")).unwrap_or(true),
-                    None => true,
-                };
-                if gone {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }
+        self.unload_and_wait(id, "it is being deleted").await;
         let path = self.models_dir.join(&m.file);
         // Only ever something directly in the models folder: what `on_disk` found there.
         if path.parent() != Some(self.models_dir.as_path()) {
@@ -1631,8 +1486,8 @@ impl Engine {
     /// `body` is the request as the runtime takes it (`model`, `messages` and the rest). The model must be
     /// loaded already: this never loads one, so that nothing loads unless someone asked for it by name.
     /// Setting `stop` ends the answer early; what was written until then is returned.
-    pub async fn answer(&self, model: &str, body: Value, stop: &std::sync::atomic::AtomicBool, heard: &mut (dyn FnMut(Piece) + Send)) -> Result<Answer> {
-        // Another model that is loading holds this, for as long as it takes.
+    pub async fn answer(&self, model: &str, body: Value, stop: &AtomicBool, heard: &mut (dyn FnMut(Piece) + Send)) -> Result<Answer> {
+        // Whoever asks the runtime something holds this for a moment, or for longer when it does not answer.
         let Some(mut live) = unless_stopped(stop, self.live.lock()).await else {
             return Ok(Answer { stopped: true, ..Answer::default() });
         };
@@ -1643,12 +1498,12 @@ impl Engine {
         l.used.insert(model.to_string(), Instant::now());
         l.empty_since = None;
         let (address, key) = (l.router.address(), l.router.key());
-        // The lock is not held while the model writes: looking at the list, or loading another model, must not wait for it.
+        // The lock is not held while the model writes: looking at the list must not wait for it.
         drop(live);
         let outcome = router::stream_answer(&address, &key, body, stop, heard).await;
         drop(writing);
-        // Not waited for: another model that is loading would hold up the end of this answer. That it was used while it
-        // wrote is noticed every few seconds all the same (`look_after`).
+        // Not waited for, should the runtime not answer someone just now. That it was used while it wrote is noticed every
+        // few seconds all the same (`look_after`).
         if let Ok(mut live) = self.live.try_lock()
             && let Some(l) = live.as_mut()
         {
@@ -1694,29 +1549,33 @@ impl Engine {
         let idle = self.idle_unload();
         let mut busy = 0;
         for m in models.iter().filter(|m| m.state != "unloaded") {
-            if self.writing(&m.id) > 0 {
-                // Writing an answer is use, however long the answer takes.
+            if self.writing(&m.id) > 0 || m.state == "loading" || self.is_wanted(&m.id) {
+                // Writing an answer is use, however long the answer takes; and so is loading, or a model that took longer
+                // than unused ones stay would be unloaded the moment it is there.
                 l.used.insert(m.id.clone(), Instant::now());
             }
             let since = l.used.entry(m.id.clone()).or_insert_with(Instant::now).elapsed();
             if m.state == "loaded" && idle.is_some_and(|limit| since >= limit) {
-                if l.router.unload(&m.id).await.is_ok() {
-                    l.used.remove(&m.id);
+                if l.unload(&m.id).await.is_ok() {
                     self.events.tell("model.unloading", Some(&m.id), json!({ "why": "idle" }));
                 }
             } else {
                 busy += 1;
             }
         }
-        if busy > 0 {
+        if busy > 0 || !self.nothing_is_loaded_now() {
             l.empty_since = None;
         } else if l.empty_since.get_or_insert_with(Instant::now).elapsed() >= self.router_idles_for {
             self.gone(&mut live, false);
         }
     }
 
-    /// Stops everything. Called when the server stops.
+    /// Stops everything, for good. Called when the server stops. Waits for no load: a model that is loading is ended, and
+    /// whoever waited for it is told.
     pub async fn shutdown(&self) {
+        self.end_all_loads();
+        // A runtime that is just being started hears that too, and is ended before this goes on.
+        let _none_starts = self.starting.lock().await;
         let mut live = self.live.lock().await;
         if let Some(l) = live.as_mut() {
             // From here on the log is written here, not from the router's news: it is about to go quiet.
@@ -1725,7 +1584,7 @@ impl Engine {
             // with the children of a program that is stopped.
             if let Ok(models) = l.router.models(false).await {
                 for m in models.iter().filter(|m| m.state != "unloaded") {
-                    if l.router.unload(&m.id).await.is_ok() {
+                    if l.unload(&m.id).await.is_ok() {
                         let _ = self.events.append("model.unloaded", Some(&m.id), json!({ "crashed": false, "why": "the server stopped" }));
                     }
                 }
@@ -1764,8 +1623,9 @@ impl Drop for Writing {
 }
 
 /// What the router said about a change to one model, turned into Demido's own news.
-/// Loading progress is told and not kept; "loaded" and "unloaded" are kept in the log.
-pub(crate) fn news_from(events: &EventLog, said: &Value) {
+/// Loading progress is told and not kept; "loaded" and "unloaded" are kept in the log. `ending`: the models it was asked
+/// to unload.
+fn news_from(events: &EventLog, ending: &std::sync::Mutex<HashSet<String>>, said: &Value) {
     let (Some(model), Some(kind)) = (said["model"].as_str(), said["event"].as_str()) else { return };
     let data = &said["data"];
     match (kind, data["status"].as_str()) {
@@ -1774,8 +1634,10 @@ pub(crate) fn news_from(events: &EventLog, said: &Value) {
             let _ = events.append("model.loaded", Some(model), json!({ "at": now_ms() }));
         }
         ("status_change", Some("unloaded")) => {
-            // The runtime ends a model's process with code 0 when it was asked to. Anything else is the process dying.
-            let crashed = data["exit_code"].as_i64().is_some_and(|code| code != 0);
+            // The runtime ends a model's process with code 0 when it was asked to, but kills one that is still loading.
+            // Anything else is the process dying.
+            let asked = ending.lock().unwrap_or_else(|e| e.into_inner()).remove(model);
+            let crashed = !asked && data["exit_code"].as_i64().is_some_and(|code| code != 0);
             let _ = events.append("model.unloaded", Some(model), json!({ "crashed": crashed, "exit_code": data["exit_code"] }));
         }
         ("model_memory", Some("measured")) => events.tell("model.measured", Some(model), json!({})),

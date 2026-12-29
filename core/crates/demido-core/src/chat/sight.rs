@@ -157,13 +157,16 @@ impl Chat {
         Ok(())
     }
 
-    /// A description of one picture, by a model on this computer that sees, or by a model elsewhere the person named.
+    /// A description of one picture, by a model on this computer that sees, or by another the person named.
     async fn describe_with(&self, seer: &str, mime: &str, bytes: &[u8], stop: &AtomicBool) -> Result<String> {
         if crate::providers::split(seer).is_none() {
             return crate::sight::describe(&self.engine, seer, mime, bytes, stop).await;
         }
         let mut body: Value = crate::sight::asking(seer, mime, bytes, crate::sight::DESCRIBE);
-        body.as_object_mut().map(|b| b.remove("chat_template_kwargs"));
+        // A provider's model is left to its own way; one on the person's own server is asked not to think, as one here is.
+        if crate::providers::own::parts(seer).is_none() {
+            body.as_object_mut().map(|b| b.remove("chat_template_kwargs"));
+        }
         let asking = crate::providers::For { session: None, message: None, account: None };
         let answer = self.providers()?.answer(seer, body, stop, &mut |_| {}, asking).await?;
         Ok(answer.content.trim().to_string())

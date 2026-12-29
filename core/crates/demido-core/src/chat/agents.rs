@@ -14,8 +14,9 @@
 //!
 //! The model chosen is a wish: Demido loads it beside the session's when it fits, swaps the two when both loads are
 //! quick enough, and otherwise gives the task to the session's model, and says so on the task (O23). Agents use only
-//! the models the person allows, and models elsewhere only with a limit for the month (O24). Every task says which
-//! model did it, who chose it, and whether it was fresh.
+//! the models the person allows, and models elsewhere only with a limit for the month (O24). A model on a server of the
+//! person's own costs nothing and has no limit: agents may use it once the person names it, or `own` for all of them.
+//! Every task says which model did it, who chose it, and whether it was fresh.
 
 use std::sync::atomic::AtomicBool;
 
@@ -25,7 +26,9 @@ use utoipa::ToSchema;
 
 use super::Chat;
 use crate::engine::Chooses;
+use crate::providers::own;
 use crate::sessions::{Session, Task};
+use crate::stopping::unless_stopped;
 use crate::{Error, Result, now_ms};
 
 /// A model agents may use, as the roster tells it (O18).
@@ -36,7 +39,7 @@ pub struct Member {
     pub label: String,
     pub takes_images: bool,
     pub loaded: bool,
-    /// It runs elsewhere, at a provider: it costs money.
+    /// Demido's own runtime does not run it: it is at a provider, and costs money, or on a server of the person's own.
     pub elsewhere: bool,
     /// Its trial at choosing (O19), when it was tried.
     pub chooses: Option<Chooses>,
@@ -154,6 +157,11 @@ pub(super) fn as_agent(session: &Session, model: &str) -> Session {
     Session { model: model.to_string(), account: if same_provider { session.account.clone() } else { None }, ..session.clone() }
 }
 
+/// Whether a model is at a provider, where asking it costs money. One on a server of the person's own is not.
+fn costs(model: &str) -> bool {
+    crate::providers::split(model).is_some_and(|(d, _)| d.id != own::OWN)
+}
+
 fn names(text: &str) -> Vec<String> {
     text.split([',', ' ']).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).collect()
 }
@@ -175,7 +183,8 @@ impl Chat {
     /// The models agents may use (O24), with their labels (O18): the person's list (every model on this computer when
     /// it is empty), and the chosen models of the providers allowed, while their month's limit holds.
     pub async fn roster(&self) -> Result<Vec<Member>> {
-        let allowed = names(&self.settings.value::<String>("agents.models").unwrap_or_default());
+        let listed = self.settings.value::<String>("agents.models").unwrap_or_default();
+        let allowed = names(&listed);
         let mut local: Vec<crate::engine::LocalModel> = self.engine.list().await?.models.into_iter().filter(|m| allowed.is_empty() || allowed.contains(&m.id)).collect();
         // Quickest first: by its measured speed where every one has one, else by its size.
         if local.iter().all(|m| m.tokens_per_second.is_some()) {
@@ -203,8 +212,14 @@ impl Chat {
             .collect();
         if let Some(providers) = self.providers.as_ref() {
             let allowed: Vec<String> = names(&self.settings.value::<String>("agents.providers").unwrap_or_default());
-            if !allowed.is_empty() && self.agents_may_spend()? {
-                for m in providers.chosen()?.into_iter().filter(|m| allowed.contains(&m.provider)) {
+            // By its name in the list of models, where a name may hold a space, or with all of the person's servers.
+            for m in providers.own().chosen()?.into_iter().filter(|m| allowed.iter().any(|p| p == own::OWN) || listed.split(',').any(|n| n.trim() == m.id)) {
+                let takes_images = m.takes.iter().any(|t| t == "images");
+                let label = format!("on a server of the person's own, and costs nothing. For ordinary work.{}", if takes_images { " It reads images too." } else { "" });
+                out.push(Member { id: m.id, label, takes_images, loaded: true, elsewhere: true, chooses: None, copies: None });
+            }
+            if allowed.iter().any(|p| p != own::OWN) && self.agents_may_spend()? {
+                for m in providers.chosen()?.into_iter().filter(|m| m.provider != own::OWN && allowed.contains(&m.provider)) {
                     let takes_images = m.takes.iter().any(|t| t == "images");
                     let label = format!("runs elsewhere, at {}: careful, and costs money. For work that needs the best.{}", m.provider, if takes_images { " It reads images too." } else { "" });
                     out.push(Member { id: m.id, label, takes_images, loaded: true, elsewhere: true, chooses: None, copies: None });
@@ -232,14 +247,15 @@ impl Chat {
         Ok(spent < limit)
     }
 
-    /// Whether the session's model may choose a model for a piece of work (O19): models elsewhere may; one on this
-    /// computer once it passed its trial, which is run the first time.
+    /// Whether the session's model may choose a model for a piece of work (O19): models at a provider may; one on this
+    /// computer once it passed its trial, which is run the first time. One on a server of the person's own may be as
+    /// small as any and is not tried, as nothing is kept of it that such a trial could be kept with: it does not choose.
     async fn may_choose(&self, session: &Session, stop: &AtomicBool) -> bool {
         if self.settings.value::<String>("agents.choose").is_ok_and(|v| v == "never") {
             return false;
         }
         if crate::providers::split(&session.model).is_some() {
-            return true;
+            return costs(&session.model);
         }
         let tried = match self.engine.chooses(&session.model) {
             Some(tried) => tried,
@@ -255,9 +271,9 @@ impl Chat {
     /// what is known of the model.
     pub async fn try_choosing(&self, model: &str, stop: &AtomicBool) -> Result<Chooses> {
         if crate::providers::split(model).is_some() {
-            return Err(Error::Invalid("Models elsewhere are let choose without the trial: it would cost money each time.".into()));
+            return Err(Error::Invalid("Only a model on this computer is tried.".into()));
         }
-        let session = self.trial_session(model).await?;
+        let session = self.trial_session(model, stop).await?;
         let listed = [(FAST, FAST_LABEL), (CAREFUL, CAREFUL_LABEL), (EYES, EYES_LABEL)];
         let mut scores = [0u32; 2];
         for (way, order) in [[0usize, 1, 2], [2, 1, 0]].iter().enumerate() {
@@ -279,7 +295,7 @@ impl Chat {
     /// Note 21's trial of a model at copying work: ten tasks with known answers, each on a fresh context. Kept with
     /// what is known of the model.
     pub async fn try_copying(&self, model: &str, stop: &AtomicBool) -> Result<(u32, u32)> {
-        let session = self.trial_session(model).await?;
+        let session = self.trial_session(model, stop).await?;
         let mut right = 0;
         for (task, check) in &COPYING {
             let reply = self.quietly(&session, vec![json!({ "role": "user", "content": task })], None, 200, stop).await?;
@@ -294,23 +310,23 @@ impl Chat {
     }
 
     /// A model made ready for a trial, asked as no session.
-    async fn trial_session(&self, model: &str) -> Result<Session> {
+    async fn trial_session(&self, model: &str, stop: &AtomicBool) -> Result<Session> {
         let session = Session { id: format!("trial-{model}"), model: model.to_string(), thinking: "off".into(), ..Session::default() };
-        self.ready(&session).await?;
+        unless_stopped(stop, self.ready(&session)).await.unwrap_or_else(|| Err(super::stopped_while_loading()))?;
         Ok(session)
     }
 
     /// Whether copying work may go to `other` rather than `main` (O22): always, never, or when `other` got at least
     /// as many of note 21's copying tasks right as `main`, each tried the first time. `Err` says why not.
-    async fn copies_as_well(&self, other: &str, main: &str, stop: &AtomicBool) -> std::result::Result<(), String> {
+    pub(super) async fn copies_as_well(&self, other: &str, main: &str, stop: &AtomicBool) -> std::result::Result<(), String> {
         match self.settings.value::<String>("agents.fastForCopying").unwrap_or_default().as_str() {
             "on" => return Ok(()),
             "off" => return Err("copying work stays with the session's model (Settings, Agents)".into()),
             _ => {}
         }
         if crate::providers::split(other).is_some() || crate::providers::split(main).is_some() {
-            // Models elsewhere are not tried: it would cost money each time.
-            return if crate::providers::split(other).is_some() { Ok(()) } else { Err(format!("{main} runs elsewhere and is not tried")) };
+            // Only models on this computer are tried. At a provider it would cost money each time.
+            return if costs(other) { Ok(()) } else { Err(format!("{} is not on this computer and is not tried", if crate::providers::split(other).is_some() { other } else { main })) };
         }
         let mut tried = false;
         let mut score = async |m: &str| match self.engine.copies(m) {
@@ -323,7 +339,7 @@ impl Chat {
         let (other_score, main_score) = (score(other).await, score(main).await);
         if tried {
             // The session's model is made ready again after a trial.
-            let _ = self.engine.load(main).await;
+            let _ = self.load_unless_stopped(main, stop).await;
         }
         match (other_score, main_score) {
             (Some((o, _)), Some((m, _))) if o >= m => Ok(()),
@@ -368,7 +384,8 @@ impl Chat {
         }
         // 2. A picture goes only to a model that can see it.
         if pictures {
-            let session_sees = reads_images(session_model) || crate::providers::split(session_model).is_some();
+            // One at a provider is taken to see.
+            let session_sees = reads_images(session_model) || costs(session_model) || self.reads_pictures(session) == Some(true);
             if session_sees {
                 return Agent { model: None, chosen_by: "pictures", fresh: false, note: None };
             }
@@ -424,7 +441,7 @@ impl Chat {
         if crate::providers::split(&model).is_some() {
             let ready = self.providers.as_ref().map(|p| p.ready(&model, None).map(|_| ()));
             match ready {
-                Some(Ok(())) if agent.chosen_by == "person" || self.agents_may_spend().unwrap_or(false) => {}
+                Some(Ok(())) if agent.chosen_by == "person" || !costs(&model) || self.agents_may_spend().unwrap_or(false) => {}
                 Some(Ok(())) => give_back(&mut agent, format!("{model} runs elsewhere, and agents' limit for the month is spent: {} did it.", session.model)),
                 Some(Err(e)) => give_back(&mut agent, format!("{model} cannot be asked ({e}): {} did it.", session.model)),
                 None => give_back(&mut agent, format!("{model} runs elsewhere, and no provider is set up: {} did it.", session.model)),

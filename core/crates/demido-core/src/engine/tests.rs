@@ -7,12 +7,22 @@ use super::*;
 use crate::db::Db;
 use crate::runtime::Source;
 
+mod loading;
+
 struct World {
-    engine: Engine,
+    engine: Arc<Engine>,
     stand: Arc<Stand>,
     events: Arc<EventLog>,
     settings: Arc<Settings>,
     home: PathBuf,
+}
+
+impl World {
+    /// Demido is stopped, and started again with what it knew.
+    async fn stopped_and_started(&self) {
+        self.engine.shutdown().await;
+        self.engine.closing.store(false, Ordering::Relaxed);
+    }
 }
 
 /// The same data folder, opened as a Demido that was started again would open it.
@@ -23,7 +33,7 @@ fn world_at(home: &Path) -> World {
     let runtimes = Arc::new(Runtimes::new(home, events.clone(), Source::default()).unwrap());
     let stand = Stand::new(home.join("models"));
     let engine = Engine::new(home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone()))).stop_empty_router_after(Duration::from_millis(40)).on_computer(test_computer);
-    World { engine, stand, events, settings, home: home.to_path_buf() }
+    World { engine: Arc::new(engine), stand, events, settings, home: home.to_path_buf() }
 }
 
 /// A data folder with three models (one of them a folder of two files) and, unless `bare`, an installed runtime.
@@ -49,7 +59,7 @@ fn world(name: &str, bare: bool) -> World {
     let runtimes = Arc::new(Runtimes::new(&home, events.clone(), Source::default()).unwrap());
     let stand = Stand::new(models);
     let engine = Engine::new(&home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone()))).stop_empty_router_after(Duration::from_millis(40)).on_computer(test_computer);
-    World { engine, stand, events, settings, home }
+    World { engine: Arc::new(engine), stand, events, settings, home }
 }
 
 /// The computer the tests run on, as Demido sees it: a card of 12,000 MiB with 11,000 free, 8 cores of 16 threads.
@@ -203,7 +213,7 @@ async fn each_models_context_is_worked_out_from_what_it_takes_and_held_while_the
     // Started again, it is given its own: half of what is left of 12,000 MiB after 922 kept free and its
     // 2,400, at 144 KiB a token, down to a step of 4096.
     w.engine.unload("small", "asked").await.unwrap();
-    w.engine.shutdown().await;
+    w.stopped_and_started().await;
     let worked = ((12_000 - 922 - 2_400) / 2) * 1024 * 1024 / 147_456 / 4096 * 4096;
     assert_eq!(worked, 28_672);
     assert_eq!(w.engine.context_of("small"), worked, "as the next start will give it");
@@ -213,7 +223,7 @@ async fn each_models_context_is_worked_out_from_what_it_takes_and_held_while_the
     // Never past 32k, nor past what the model can hold; one size for all when the person chooses one.
     *w.stand.kv_per_token.lock().unwrap() = 1_024;
     w.engine.list().await.unwrap();
-    w.engine.shutdown().await;
+    w.stopped_and_started().await;
     assert_eq!(w.engine.context_of("small"), 32_768);
     w.settings.set("models.context", json!("16384")).unwrap();
     assert_eq!(w.engine.context_of("small"), 16_384);
@@ -266,7 +276,7 @@ async fn a_model_is_loaded_and_unloaded_and_the_runtime_is_started_once() {
 async fn a_model_nobody_uses_is_unloaded_and_an_empty_runtime_is_stopped() {
     let mut w = world("idle", false);
     // The waits leave wide gaps on both sides, so a slow, busy build machine does not change the outcome.
-    w.engine.idle_for_tests = Some(Duration::from_millis(600));
+    Arc::get_mut(&mut w.engine).unwrap().idle_for_tests = Some(Duration::from_millis(600));
     w.engine.load("small").await.unwrap();
     w.engine.look_after().await;
     assert_eq!(w.engine.list().await.unwrap().models[1].state, "loaded", "it was used a moment ago");
@@ -373,7 +383,7 @@ async fn a_model_of_experts_too_big_for_the_card_keeps_them_in_memory_and_their_
     assert!(kinds(&w.events).iter().any(|k| k == "model.setup.fitted"));
     // The other models run as before, on the card.
     assert_eq!(section(&w.home, "small"), "");
-    w.engine.shutdown().await;
+    w.stopped_and_started().await;
 
     // Started again, it starts with what was learned: the experts' cache from what is free now (11,000 here), less
     // the rest at the context worked out for it (32k at 1 KiB a token: 3,032), then fitted again as it loads.
@@ -417,13 +427,13 @@ async fn a_dense_model_too_big_for_the_card_keeps_its_first_layers_feed_forward_
     let facts = w.engine.known.about("Dense", file).unwrap();
     assert_eq!((facts.ffn_fixed_mb, facts.ffn_kv_per_token), (Some(3_000), Some(1_024.0)), "learned with all of them in memory, whatever K was");
     assert!(kinds(&w.events).iter().any(|k| k == "model.setup.fitted"));
-    w.engine.shutdown().await;
+    w.stopped_and_started().await;
     // Started again it starts from what was learned: what is free now (11,000 here), less the rest at its context worked
     // out (32k at 1 KiB a token: 3,032), leaves 6 layers' on the card; fitted again as it loads, to what the runtime sees.
     w.engine.write_presets().unwrap();
     assert!(section(&w.home, "Dense").contains("n-cpu-ffn = 4"), "{}", section(&w.home, "Dense"));
     assert_eq!(w.engine.load("Dense").await.unwrap().setup.ffn_layers, Some(3), "fitted again as it loaded");
-    w.engine.shutdown().await;
+    w.stopped_and_started().await;
     // All on the card, chosen: no such settings; a model of experts cannot be run this way, nor this one with experts.
     w.engine.set_setup("Dense", Way::Card, None).await.unwrap();
     w.engine.write_presets().unwrap();
@@ -523,15 +533,22 @@ async fn without_a_runtime_or_without_the_model_it_says_what_is_missing() {
 fn the_routers_news_becomes_demidos() {
     let events = EventLog::new(Arc::new(Db::memory().unwrap()));
     let mut ear = events.listen();
-    news_from(&events, &json!({ "model": "m", "event": "status_change", "data": { "status": "loading", "progress": { "current": "text_model", "value": 0.5 } } }));
-    news_from(&events, &json!({ "model": "m", "event": "status_change", "data": { "status": "loaded", "info": {} } }));
-    news_from(&events, &json!({ "model": "m", "event": "status_change", "data": { "status": "unloaded", "exit_code": 0 } }));
-    news_from(&events, &json!({ "model": "m", "event": "status_change", "data": { "status": "unloaded", "exit_code": 137 } }));
-    news_from(&events, &json!({ "event": "status_change" }));
+    let none = std::sync::Mutex::default();
+    news_from(&events, &none, &json!({ "model": "m", "event": "status_change", "data": { "status": "loading", "progress": { "current": "text_model", "value": 0.5 } } }));
+    news_from(&events, &none, &json!({ "model": "m", "event": "status_change", "data": { "status": "loaded", "info": {} } }));
+    news_from(&events, &none, &json!({ "model": "m", "event": "status_change", "data": { "status": "unloaded", "exit_code": 0 } }));
+    news_from(&events, &none, &json!({ "model": "m", "event": "status_change", "data": { "status": "unloaded", "exit_code": 137 } }));
+    news_from(&events, &none, &json!({ "event": "status_change" }));
     let told = ear.try_recv().unwrap();
     assert_eq!((told.kind.as_str(), told.seq, told.data["progress"].as_f64()), ("model.loading", 0, Some(0.5)), "progress is told, not kept");
     let kept = events.after(0, 10).unwrap();
     assert_eq!(kept.iter().map(|e| (e.kind.as_str(), e.data["crashed"].as_bool())).collect::<Vec<_>>(), [("model.loaded", None), ("model.unloaded", Some(false)), ("model.unloaded", Some(true))]);
+    // One that was still loading is killed when it is asked to unload: that is no crash, once.
+    let asked = std::sync::Mutex::new(HashSet::from(["m".to_string()]));
+    for _ in 0..2 {
+        news_from(&events, &asked, &json!({ "model": "m", "event": "status_change", "data": { "status": "unloaded", "exit_code": 1 } }));
+    }
+    assert_eq!(events.after(3, 10).unwrap().iter().map(|e| e.data["crashed"].as_bool()).collect::<Vec<_>>(), [Some(false), Some(true)]);
 }
 
 /// A vision part lent to a model made without it (L37): the model of one file becomes a folder of its name holding it

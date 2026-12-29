@@ -124,7 +124,7 @@ export function seesOf(model: string, local: LocalModel[] | undefined): boolean 
     if (provider === 'claude-code') return true
     if (provider === 'opencode') return null
     const m = chosenModels(useProviders.getState().providers).find((x) => x.id === model)
-    return m ? m.takes.includes('images') : null
+    return m && !m.unknown?.includes('images') ? m.takes.includes('images') : null
   }
   const m = local?.find((x) => x.id === model)
   if (!m) return null

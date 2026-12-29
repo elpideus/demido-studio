@@ -41,6 +41,7 @@ use utoipa::ToSchema;
 use crate::engine::{Answer, Engine, Piece, ThoughtEnded};
 use crate::events::EventLog;
 use crate::permissions::{self, Level, Said};
+use crate::providers::own;
 use crate::sessions::{Change, Message, Session, Sessions, Summary, title_from};
 use crate::settings::Settings;
 use crate::stopping::unless_stopped;
@@ -101,6 +102,10 @@ pub struct ContextUse {
     pub compact_at: u64,
     /// Whether that happens by itself.
     pub auto: bool,
+}
+
+fn stopped_while_loading() -> Error {
+    Error::Stopped("Stopped while its model was being loaded.".into())
 }
 
 /// About how many tokens a text is, when nothing has counted it. On the generous side.
@@ -442,6 +447,23 @@ impl Chat {
         self.providers.as_ref().ok_or_else(|| Error::Invalid("This Demido cannot ask models elsewhere.".into()))
     }
 
+    /// Whether a model is asked with a key from the vault.
+    pub(crate) fn needs_a_key(&self, model: &str) -> bool {
+        match own::parts(model) {
+            Some((server, _)) => self.providers.as_ref().is_some_and(|p| p.own().has_a_key(server)),
+            None => crate::providers::split(model).is_some(),
+        }
+    }
+
+    /// Whether the server of the person's own that a model is on answers now, for work that can as well be done later.
+    /// `Err`: why not. Any other model has none to ask.
+    pub(crate) async fn its_server_answers(&self, model: &str) -> std::result::Result<(), String> {
+        match &self.providers {
+            Some(p) => p.own().answers(model).await,
+            None => Ok(()),
+        }
+    }
+
     /// The text with every key Demido keeps taken out.
     pub(crate) fn hide(&self, text: &str) -> String {
         match &self.providers {
@@ -481,23 +503,22 @@ impl Chat {
     }
 
     /// Loads a model on this computer for a session. While the session is being answered, the windows are told when that
-    /// takes a moment, and a stop ends the waiting at once. It does not end the loading: the runtime loads on, and the
-    /// model is there for the next question, or is unloaded when nobody uses it.
+    /// takes a moment, and a stop ends it at once: the load too, unless someone else waits for the same model.
     async fn load_for(&self, session_id: &str, model: &str) -> Result<()> {
         let Some(live) = self.running_in(session_id) else { return self.engine.load(model).await.map(|_| ()) };
         live.asks(model);
-        let (engine, named) = (self.engine.clone(), model.to_string());
-        let mut loading = tokio::spawn(async move { engine.load(&named).await });
-        let ended = |done: std::result::Result<Result<crate::engine::LocalModel>, tokio::task::JoinError>| done.map_err(|e| Error::Other(format!("The model could not be loaded: {e}")))?.map(|_| ());
+        let mut loading = std::pin::pin!(self.engine.load(model));
         // One that is loaded is ready in a few milliseconds, and nothing is told of that.
         tokio::select! {
-            done = &mut loading => return ended(done),
+            done = &mut loading => return done.map(|_| ()),
             _ = tokio::time::sleep(Duration::from_millis(150)) => live.does(Phase::Loading, None),
         }
-        match unless_stopped(&live.stop, loading).await {
-            Some(done) => ended(done),
-            None => Err(Error::Stopped("Stopped while its model was being loaded.".into())),
-        }
+        unless_stopped(&live.stop, loading).await.unwrap_or_else(|| Err(stopped_while_loading())).map(|_| ())
+    }
+
+    /// Loads a model on this computer for work that `stop` ends.
+    async fn load_unless_stopped(&self, model: &str, stop: &AtomicBool) -> Result<()> {
+        unless_stopped(stop, self.engine.load(model)).await.unwrap_or_else(|| Err(stopped_while_loading())).map(|_| ())
     }
 
     /// Asks a session's model, wherever it runs. A provider's cost is counted against the answer being written.
@@ -526,7 +547,8 @@ impl Chat {
             match unless_stopped(stop, self.engine.is_loaded(&session.model)).await {
                 Some(true) => {}
                 Some(false) => match self.load_for(&session.id, &session.model).await {
-                    Err(Error::Stopped(_)) => return stopped(),
+                    // Not when it was the model that was unloaded: the person is told why there is no answer.
+                    Err(Error::Stopped(_)) if stop.load(Ordering::Relaxed) => return stopped(),
                     loaded => loaded?,
                 },
                 None => return stopped(),
@@ -585,10 +607,10 @@ impl Chat {
     }
 
     /// What thinking can be set to for a model, besides off: as its runtime or its provider says. `None`
-    /// until a model on this computer has been loaded once.
+    /// until a model on this computer has been loaded once, and for one whose server does not say.
     pub async fn thinking_choices(&self, model: &str) -> Result<Option<Vec<String>>> {
         if crate::providers::split(model).is_some() {
-            return Ok(self.providers()?.chosen_one(model)?.map(|m| m.thinking));
+            return Ok(self.providers()?.chosen_one(model)?.filter(|m| !m.unknown.iter().any(|u| u == "thinking")).map(|m| m.thinking));
         }
         Ok(self.engine.list().await?.models.into_iter().find(|m| m.id == model).and_then(|m| m.thinking))
     }
@@ -648,7 +670,7 @@ impl Chat {
     }
 
     /// Whether a session's model reads pictures: `Some(false)` when it is known not to, `None` when it is not
-    /// known yet (a model on this computer never loaded).
+    /// known yet (a model on this computer never loaded, or one whose server does not say).
     fn reads_pictures(&self, session: &Session) -> Option<bool> {
         if let Some((d, _)) = crate::providers::split(&session.model) {
             // Claude Code's models all read pictures; OpenCode's depend on the model chosen in it, which Demido
@@ -657,7 +679,7 @@ impl Chat {
                 return (d.id == "claude-code").then_some(true);
             }
             let model = self.providers.as_ref().and_then(|p| p.chosen_one(&session.model).ok().flatten())?;
-            return Some(model.takes.iter().any(|t| t == "images"));
+            return (!model.unknown.iter().any(|u| u == "images")).then(|| model.takes.iter().any(|t| t == "images"));
         }
         self.engine.sees(&session.model)
     }
@@ -1038,6 +1060,9 @@ impl Chat {
     fn limits(&self, model: &str) -> (u64, u64) {
         let remote = crate::providers::split(model).and(self.providers.as_ref()).and_then(|p| p.chosen_one(model).ok().flatten());
         let limit = match remote {
+            // On a server of the person's own a long conversation costs nothing, and one longer than the model holds is
+            // cut without a word by some: not known is taken to be little.
+            Some(m) if m.provider == own::OWN => m.context_length.unwrap_or(own::HOLDS_AT_LEAST),
             Some(m) => m.context_length.unwrap_or(REMOTE_MOST_IN_VIEW).min(REMOTE_MOST_IN_VIEW),
             // A model on this computer: what it is loaded with room for, its own or the one for every model.
             None => self.engine.context_of(model),
@@ -1330,9 +1355,7 @@ impl Chat {
     /// A model elsewhere is taken only when it is named, and only once it is chosen.
     pub async fn start(&self, title: Option<&str>, model: Option<&str>) -> Result<Session> {
         if let Some(named) = model.filter(|m| crate::providers::split(m).is_some()) {
-            if self.providers()?.chosen_one(named)?.is_none() {
-                return Err(Error::Invalid(format!("{named} is not chosen. Choose it on the Providers screen first: nothing is sent to a model you did not choose.")));
-            }
+            self.providers()?.usable(named)?;
             return self.started(title, named);
         }
         let on_disk = self.engine.list().await?;
@@ -1747,9 +1770,7 @@ impl Chat {
         let before = self.sessions.get(session_id)?;
         if let Some(named) = model {
             if crate::providers::split(named).is_some() {
-                if self.providers()?.chosen_one(named)?.is_none() {
-                    return Err(Error::Invalid(format!("{named} is not chosen. Choose it on the Providers screen first: nothing is sent to a model you did not choose.")));
-                }
+                self.providers()?.usable(named)?;
             } else if !self.engine.list().await?.models.iter().any(|m| m.id == named) {
                 return Err(Error::NotFound(format!("There is no model called \"{named}\" on this computer.")));
             }
@@ -1761,6 +1782,9 @@ impl Chat {
             match choices {
                 Some(can) if can.is_empty() => return Err(Error::Invalid(format!("{} does not think before it answers, so there is nothing to turn on.", model.unwrap_or(&before.model)))),
                 Some(can) if !can.iter().any(|c| c == wanted) => return Err(Error::Invalid(format!("Thinking can be: off, {}. \"{wanted}\" is not one of them.", can.join(", ")))),
+                None if wanted != "on" && own::parts(model.unwrap_or(&before.model)).is_some() => {
+                    return Err(Error::Invalid("The server does not say how this model thinks, so thinking can only be off or on.".into()));
+                }
                 None if wanted != "on" => return Err(Error::Invalid("Until this model has been loaded once, thinking can only be off or on.".into())),
                 _ => {}
             }
@@ -1779,8 +1803,8 @@ impl Chat {
     pub fn set_account(&self, session_id: &str, account: Option<&str>) -> Result<Session> {
         let session = self.sessions.get(session_id)?;
         if let Some(account) = account {
-            let Some((def, _)) = crate::providers::split(&session.model) else {
-                return Err(Error::Invalid("This session's model is on this computer: it has no account.".into()));
+            let Some((def, _)) = crate::providers::split(&session.model).filter(|(d, _)| d.id != own::OWN) else {
+                return Err(Error::Invalid("This session's model is not at a provider: it has no account.".into()));
             };
             if !self.providers()?.account_rows(Some(def.id))?.iter().any(|a| a.id == account) {
                 return Err(Error::NotFound(format!("{} has no account \"{account}\" in Demido.", def.name)));
@@ -1955,7 +1979,8 @@ impl Chat {
                             Piece::Thought(text) => live.think(text, |_| ()),
                             Piece::Begun => live.does(Phase::Working, None),
                             Piece::Busy(why) => live.does(Phase::Retrying, Some(why)),
-                            Piece::Started(_) => {}
+                            // A program says itself which of its words are its thought.
+                            Piece::Started(_) | Piece::WasThought => {}
                         }
                         tell();
                     };
@@ -1966,7 +1991,9 @@ impl Chat {
                 if room.auto && room.used > room.compact_at {
                     match self.account_of(&session, "auto", Some(&answer_id), &live.stop).await {
                         Ok(_) | Err(Error::Invalid(_)) => {}
-                        Err(Error::Stopped(_)) => return Ok(Answer { stopped: true, ..Answer::default() }),
+                        Err(Error::Stopped(_)) if live.stopped() => return Ok(Answer { stopped: true, ..Answer::default() }),
+                        // Its model was unloaded while it was being loaded: it is not loaded again for the answer.
+                        Err(why @ Error::Stopped(_)) => return Err(why),
                         // If the account cannot be written, the answer is still tried: the runtime says no if it truly does not fit.
                         Err(e) => tracing::warn!("A session could not be made shorter: {e}"),
                     }
@@ -2065,6 +2092,10 @@ impl Chat {
                                     _ => {}
                                 }
                             }
+                        }
+                        Piece::WasThought => {
+                            live.was_thought();
+                            (answer_looked, ends_at) = (Looked::default(), None);
                         }
                         // What the model is doing before it writes is told by whoever asks it (`Chat::ask`).
                         Piece::Begun | Piece::Busy(_) => {}

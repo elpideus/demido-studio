@@ -54,6 +54,10 @@ pub(crate) struct Stand {
     pub(crate) ends_thoughts: AtomicBool,
     /// How long a model takes to load, in milliseconds.
     pub(crate) load_ms: AtomicUsize,
+    /// How long it makes room before it begins to load, in milliseconds: it answers only then.
+    pub(crate) room_ms: AtomicUsize,
+    /// Which load of each model is under way. One that was unloaded while it loaded never ends.
+    loading: StdMutex<HashMap<String, usize>>,
     pub(crate) models_dir: PathBuf,
     pub(crate) states: StdMutex<HashMap<String, String>>,
     pub(crate) news: tokio::sync::broadcast::Sender<Value>,
@@ -130,6 +134,8 @@ impl Stand {
             a_byte_at_a_time: AtomicBool::new(false),
             ends_thoughts: AtomicBool::new(true),
             load_ms: AtomicUsize::new(60),
+            room_ms: AtomicUsize::new(0),
+            loading: StdMutex::default(),
             models_dir,
             states: StdMutex::default(),
             news: tokio::sync::broadcast::channel(64).0,
@@ -161,11 +167,19 @@ impl Stand {
         })
     }
 
-    /// Reads its presets file, as named on its command line.
+    /// Reads its presets file, as named on its command line. A model that is loaded or loading and finds its settings
+    /// changed is unloaded, as the real router does (llama.cpp b12977).
     fn read_presets(&self) {
         let args = self.args.lock().unwrap().clone();
         let path = args.iter().position(|a| a == "--models-preset").and_then(|i| args.get(i + 1)).cloned();
+        let running: Vec<String> = self.states.lock().unwrap().iter().filter(|(_, s)| *s != "unloaded").map(|(id, _)| id.clone()).collect();
+        let had: Vec<_> = running.iter().map(|id| (self.section("*"), self.section(id))).collect();
         *self.presets.lock().unwrap() = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        for (id, had) in running.iter().zip(had) {
+            if had != (self.section("*"), self.section(id)) {
+                self.set(id, "unloaded", json!({ "exit_code": 0 }));
+            }
+        }
         *self.read_at.lock().unwrap() = Some(std::time::Instant::now());
     }
 
@@ -182,6 +196,10 @@ impl Stand {
             }
         }
         keys
+    }
+
+    pub(crate) fn state(&self, id: &str) -> String {
+        self.states.lock().unwrap().get(id).cloned().unwrap_or("unloaded".into())
     }
 
     fn set(&self, id: &str, state: &str, extra: Value) {
@@ -283,19 +301,40 @@ async fn load(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
     if !keyed(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    stand.loads_asked.fetch_add(1, Ordering::Relaxed);
+    let this = stand.loads_asked.fetch_add(1, Ordering::Relaxed);
     let id = body["model"].as_str().unwrap_or_default().to_string();
-    stand.set(&id, "loading", json!({ "progress": { "current": "text_model", "value": 0.0 } }));
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(stand.load_ms.load(Ordering::Relaxed) as u64)).await;
-        stand.set(&id, "loaded", json!({}));
+    if stand.state(&id) != "unloaded" {
+        return refused("model is already running");
+    }
+    // It loads whatever became of whoever asked.
+    let began = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(stand.room_ms.load(Ordering::Relaxed) as u64)).await;
+        stand.loading.lock().unwrap().insert(id.clone(), this);
+        stand.set(&id, "loading", json!({ "progress": { "current": "text_model", "value": 0.0 } }));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(stand.load_ms.load(Ordering::Relaxed) as u64)).await;
+            if stand.state(&id) == "loading" && stand.loading.lock().unwrap().get(&id) == Some(&this) {
+                stand.set(&id, "loaded", json!({}));
+            }
+        });
     });
+    let _ = began.await;
     Json(json!({ "success": true })).into_response()
 }
 
-async fn unload(State(stand): State<Arc<Stand>>, Json(body): Json<Value>) -> Json<Value> {
-    stand.set(body["model"].as_str().unwrap_or_default(), "unloaded", json!({ "exit_code": 0 }));
-    Json(json!({ "success": true }))
+async fn unload(State(stand): State<Arc<Stand>>, Json(body): Json<Value>) -> Response {
+    let id = body["model"].as_str().unwrap_or_default();
+    match stand.state(id).as_str() {
+        "unloaded" => return refused("model is not running"),
+        // Killed, not asked.
+        "loading" => stand.set(id, "unloaded", json!({ "exit_code": 1 })),
+        _ => stand.set(id, "unloaded", json!({ "exit_code": 0 })),
+    }
+    Json(json!({ "success": true })).into_response()
+}
+
+fn refused(why: &str) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": 400, "message": why, "type": "invalid_request_error" } }))).into_response()
 }
 
 /// Answers the way the real runtime was seen to (research note 13): a line per piece, then a line with
@@ -443,8 +482,8 @@ impl Launcher for StandLauncher {
         let stand = self.0.clone();
         stand.launches.fetch_add(1, Ordering::Relaxed);
         *stand.args.lock().unwrap() = plan.args.clone();
-        stand.read_presets();
         stand.states.lock().unwrap().clear();
+        stand.read_presets();
         let listener = std::net::TcpListener::bind(("127.0.0.1", plan.port))?;
         listener.set_nonblocking(true)?;
         let (end, ended) = tokio::sync::oneshot::channel::<()>();

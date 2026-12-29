@@ -12,7 +12,7 @@ import { ReadAloud, getReadyToRead } from '@/data/voice'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { holdsUp, phaseSaid } from '@/data/phase'
-import { chosenModels, dollars, modelName, useProviders } from '@/data/providers'
+import { dollars, modelName, useChosenModels } from '@/data/providers'
 import { changeSession, answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, useOpenSession, answerPlan, pictureUrl, changeDiff, deleteSession, newSession, readSession, sayAgain, undoChange, useReal, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type PermissionRequest, type PlanProposal, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin } from '@/ui'
 import { plural } from '@/ui/format'
@@ -29,7 +29,7 @@ import { runSchedule, scheduleRuns, whenFromNow, type Schedule } from '@/data/sc
 import { BrowserCard, FolderPanel, shotsOf, type Shot } from './panels'
 import { List, RenameSession, TagsDialog, copy } from './list'
 import { Composer, FolderForm } from './composer'
-import { byProgram, elsewhere } from './controls'
+import { byProgram, elsewhere, goesTo, useElsewhere } from './controls'
 import { SessionDetails } from './details'
 import { parted } from '@/data/own-words'
 import { flat, shownPath, stepsSaid, told } from './said'
@@ -505,7 +505,7 @@ const MessageView = memo(function MessageView({ m, tasks, changes, asking, propo
   const live = useReal((s) => s.writing[m.id])
   const doing = useReal((s) => s.working[m.id])
   const loading = useLocal((s) => s.list?.models.find((x) => x.id === m.model)?.state === 'loading')
-  const at = useProviders(() => elsewhere(m.model))
+  const at = useElsewhere(m.model)
   const phase = doing?.phase
   const [again, setAgain] = useState(false)
   const article = useRef<HTMLElement>(null)
@@ -855,7 +855,7 @@ function Chat({ id, beside }: { id: string; beside: Beside }) {
   const shut = () => ask(null)
 
   const modelState = (m: string) => models.find((x) => x.id === m)?.state
-  const modelLabel = useProviders.getState().providers?.flatMap((p) => p.chosen).find((r) => r.id === session.model)?.name ?? session.model
+  const modelLabel = modelName(session.model)
   const canShorten = messages.filter((m) => m.seq > covered).length >= 4
 
   return (
@@ -886,7 +886,7 @@ function Chat({ id, beside }: { id: string; beside: Beside }) {
                 <span dangerouslySetInnerHTML={{ __html: logo }} />
                 <h2 className="d-type-title-2">What do you want to know?</h2>
                 <div className="chat__facts">
-                  <Tip label={at ? `Runs at ${at}: what you write is sent there` : 'Runs on this computer'}><span className="chat__fact"><Glyph name={modelState(session.model) === 'loaded' ? 'model-loaded' : 'model-unloaded'} tone={modelState(session.model) === 'loaded' ? 'live' : undefined} /> {modelLabel}{at ? ` · ${at}` : ''}</span></Tip>
+                  <Tip label={goesTo(session.model)}><span className="chat__fact"><Glyph name={modelState(session.model) === 'loaded' ? 'model-loaded' : 'model-unloaded'} tone={modelState(session.model) === 'loaded' ? 'live' : undefined} /> {modelLabel}{at ? ` · ${at}` : ''}</span></Tip>
                   <span className="chat__fact" data-off={session.folder ? undefined : ''}><Icon icon={session.folder ? FolderOpen : Folder} size="sm" /> {session.folder ? folderName(session.folder) : 'No folder'}</span>
                   {!program && <span className="chat__fact" data-off={internet ? undefined : ''}><Icon icon={internet ? Wifi : WifiOff} size="sm" /> {internet ? 'Internet' : 'No internet'}</span>}
                   {session.folder && <span className="chat__fact" data-off={detail.sandbox && detail.sandbox.kind !== 'none' ? undefined : ''}><Icon icon={detail.sandbox && detail.sandbox.kind !== 'none' ? ShieldCheck : ShieldOff} size="sm" /> {detail.sandbox && detail.sandbox.kind !== 'none' ? 'Sandbox' : 'No sandbox'}</span>}
@@ -929,7 +929,7 @@ function NoSession() {
   const list = useReal((s) => s.list)
   const navigate = useNavigate()
   const { plan, error, again } = useSetupPlan()
-  const elsewhere = chosenModels(useProviders((s) => s.providers)).length > 0
+  const elsewhere = useChosenModels().length > 0
   // The first is opened by itself: a narrow window still shows the list (`FIRST`).
   if (list?.length) return <Navigate to={`/sessions/${list[0].id}`} replace state={FIRST} />
   // Until the plan is read (it asks Hugging Face for the first model's sizes), a quiet line, not "No session yet"

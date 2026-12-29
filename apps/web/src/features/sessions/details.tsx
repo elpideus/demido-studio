@@ -83,10 +83,10 @@ function Inside({ detail, onFiles, onFolder, onPage, onTold }: { detail: Session
   return (
     <>
       <Fold id="session.model" title="Model">
-        <Pick name="Model" lead={at.model.gone ? <span className="sess-gone"><Icon icon={TriangleAlert} size="sm" /></span> : at.model.at ? <Icon icon={Globe} size="sm" /> : <Glyph name={at.model.sign} busy={local?.state === 'loading'} tone={local?.state === 'loaded' ? 'live' : undefined} />} label={at.model.label} end={local ? STATE[local.state] : undefined} items={at.model.items} />
+        <Pick name="Model" lead={at.model.gone ? <span className="sess-gone"><Icon icon={TriangleAlert} size="sm" /></span> : at.model.icon ? <Icon icon={at.model.icon} size="sm" /> : <Glyph name={at.model.sign} busy={local?.state === 'loading'} tone={local?.state === 'loaded' ? 'live' : undefined} />} label={at.model.label} end={local ? STATE[local.state] : undefined} items={at.model.items} />
         {at.model.gone && <p className="sess-note">{at.model.gone}</p>}
         <FactList>
-          {at.model.at && <Fact name="Runs at">{at.model.at}</Fact>}
+          {at.model.at && <Fact name="Runs at" title={at.model.goes}>{at.model.at}</Fact>}
           {local && <Fact name="Size">{shortSize(local.size)}</Fact>}
           {local?.tokens_per_second ? <Fact name="Speed">{`${local.tokens_per_second < 10 ? local.tokens_per_second.toFixed(1) : Math.round(local.tokens_per_second)} tokens/s`}</Fact> : null}
         </FactList>

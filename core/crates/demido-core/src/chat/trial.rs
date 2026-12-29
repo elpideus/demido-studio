@@ -18,6 +18,7 @@ use super::Chat;
 use super::turn::{Ask, AskNext, End, Wording, Words, request_messages};
 use crate::engine::Tried;
 use crate::now_ms;
+use crate::stopping::unless_stopped;
 use crate::tools::{self, Asked, Step, Tool};
 
 /// A request of the trial, and the tools it needs in order: none, one, or two in a row.
@@ -185,7 +186,10 @@ impl Chat {
             return Err(Stopped::Failed("Only a model on this computer is tried: a provider's model is asked as every model is.".into()));
         }
         if at.is_none() {
-            self.engine.load(model).await.map_err(|e| Stopped::Failed(e.to_string()))?;
+            match unless_stopped(stop, self.engine.load(model)).await {
+                Some(loaded) => loaded.map_err(|e| Stopped::Failed(e.to_string()))?,
+                None => return Err(Stopped::GaveWay),
+            };
         }
         let started = Instant::now();
         let offered = Self::trial_tools();

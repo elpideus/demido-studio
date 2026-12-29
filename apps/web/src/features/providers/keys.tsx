@@ -2,6 +2,7 @@
    (DECISIONS U41) that systemd can give when it starts the server (U42). And which keys there are, never what they are. */
 import { useState } from 'react'
 import { KeyRound, LockKeyhole, LockKeyholeOpen, ServerCog } from 'lucide-react'
+import { useOwnServers, type OwnServer } from '@/data/own-servers'
 import { useProviders, vaultAct, type KeyFacts, type ProviderView, type SearchService, type VaultView } from '@/data/providers'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Empty, Icon, Section, SettingRow, Signal, Switch } from '@/ui'
@@ -26,15 +27,17 @@ export const lockOffered = (v: VaultView) => v.new_keys_go_to !== 'keyring' || v
 
 /** What a key is called: the account it is of, where it is one of several. And its last four characters, only for a key that
     was given as one: of a password or a sign-in they would say nothing, and are nobody's to read. */
-export function calledKey(k: KeyFacts, providers: ProviderView[] | null, search: SearchService[] | null): { label: string; end: string | null } {
+export function calledKey(k: KeyFacts, providers: ProviderView[] | null, search: SearchService[] | null, servers: OwnServer[] | null = null): { label: string; end: string | null } {
   for (const p of providers ?? []) for (const a of p.accounts) if (a.key?.name === k.name) return { label: `${p.name} · ${a.label}`, end: a.key.ends_with }
   const s = search?.find((x) => x.key?.name === k.name)
-  return s ? { label: s.name, end: k.ends_with } : { label: k.label, end: null }
+  if (s) return { label: s.name, end: k.ends_with }
+  const own = servers?.find((x) => x.key?.name === k.name)
+  return own ? { label: `${own.name} · your own server`, end: k.ends_with } : { label: k.label, end: null }
 }
 
 export function KeysMain({ vault }: { vault: VaultView }) {
   const lock = vault.lock, locked = vaultLocked(vault)
-  const providers = useProviders((s) => s.providers), search = useProviders((s) => s.search)
+  const providers = useProviders((s) => s.providers), search = useProviders((s) => s.search), servers = useOwnServers((s) => s.servers)
   const [passphrase, setPassphrase] = useState('')
   const [again, setAgain] = useState('')
   const [now, setNow] = useState('')
@@ -88,7 +91,7 @@ export function KeysMain({ vault }: { vault: VaultView }) {
           <Section title="What is kept" about={<p>What each is for, and the last four characters of a provider’s key: none is ever shown again. Each is changed or deleted where it is used.</p>}>
             <ul className="d-settings prov-keys">
               <Some of={vault.keys}>{(k) => {
-                const { label, end } = calledKey(k, providers, search)
+                const { label, end } = calledKey(k, providers, search, servers)
                 return <li key={k.name}><Icon icon={KeyRound} /><span dir="auto" title={label}>{label}</span>{k.kept_in === 'locked' ? <small>locked</small> : end && <code>…{end}</code>}<small title={longTime(k.added_at)}>{shortTime(k.added_at)}</small></li>
               }}</Some>
             </ul>

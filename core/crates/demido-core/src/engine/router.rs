@@ -3,9 +3,11 @@
 //! What it answers was read from llama.cpp's server documentation and then seen on the real program
 //! (research note 12; `core/dev/router-trial.py` shows it again).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -19,6 +21,8 @@ use crate::{Error, Result, now_ms};
 /// The note that says a router is running, so that a later Demido can end one that was left behind.
 const NOTE: &str = "router.json";
 pub(super) const MIB: u64 = 1024 * 1024;
+/// How long the router may take to make room for a model before it begins to load it.
+const MAKES_ROOM_WITHIN: Duration = Duration::from_secs(120);
 
 /// Everything needed to start the runtime's serving program.
 pub struct Launch {
@@ -208,6 +212,22 @@ fn seen_in(listing: &Value) -> Vec<Seen> {
         .collect()
 }
 
+/// Sends a request to the router and reads what it says.
+async fn said(request: reqwest::RequestBuilder) -> Result<Value> {
+    let res = request.send().await.map_err(|e| Error::Other(format!("The model runtime did not answer: {e}")))?;
+    let status = res.status();
+    let answer: Value = res.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(Error::Other(format!("The model runtime refused ({status}): {}", answer["error"]["message"].as_str().unwrap_or("it did not say why"))));
+    }
+    Ok(answer)
+}
+
+/// Nothing is started any more, or what was being started is ended.
+pub(super) fn ended_with_demido() -> Error {
+    Error::Stopped("Demido is being stopped, so the model runtime is not started.".into())
+}
+
 pub(super) struct Router {
     running: Box<dyn Running>,
     base: String,
@@ -217,8 +237,9 @@ pub(super) struct Router {
 }
 
 impl Router {
-    /// Starts the router and waits until it answers.
-    pub async fn start(launcher: &dyn Launcher, work: &Path, root: &Path, runtime: &Installed, models_dir: &Path, presets: &Path, margin_mb: u64) -> Result<Self> {
+    /// Starts the router and waits until it answers. When Demido is being stopped meanwhile (`closing`), it is ended.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start(launcher: &dyn Launcher, work: &Path, root: &Path, runtime: &Installed, models_dir: &Path, presets: &Path, margin_mb: u64, closing: &AtomicBool) -> Result<Self> {
         let Some(server) = runtime.server.clone() else {
             return Err(Error::Other(format!("{} holds no serving program.", runtime.name)));
         };
@@ -256,8 +277,14 @@ impl Router {
                 std::fs::remove_file(&note).ok();
                 return Err(Error::Other(format!("The model runtime ended as soon as it was started. What it said is in {}.", log.display())));
             }
-            if http.get(format!("{base}/health")).send().await.is_ok_and(|r| r.status().is_success()) {
-                break;
+            match unless_stopped(closing, http.get(format!("{base}/health")).send()).await {
+                Some(Ok(r)) if r.status().is_success() => break,
+                Some(_) => {}
+                None => {
+                    let _ = tokio::task::spawn_blocking(move || running.stop()).await;
+                    std::fs::remove_file(&note).ok();
+                    return Err(ended_with_demido());
+                }
             }
             if started.elapsed() > Duration::from_secs(30) {
                 running.stop();
@@ -286,13 +313,7 @@ impl Router {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let res = request.send().await.map_err(|e| Error::Other(format!("The model runtime did not answer: {e}")))?;
-        let status = res.status();
-        let answer: Value = res.json().await.unwrap_or(Value::Null);
-        if !status.is_success() {
-            return Err(Error::Other(format!("The model runtime refused ({status}): {}", answer["error"]["message"].as_str().unwrap_or("it did not say why"))));
-        }
-        Ok(answer)
+        said(request).await
     }
 
     /// The models the router knows. `look_again` makes it look at the folder again, so new files are seen.
@@ -300,8 +321,11 @@ impl Router {
         Ok(seen_in(&self.ask(reqwest::Method::GET, if look_again { "/models?reload=1" } else { "/models" }, None).await?))
     }
 
-    pub async fn load(&self, id: &str) -> Result<()> {
-        self.ask(reqwest::Method::POST, "/models/load", Some(json!({ "model": id }))).await.map(|_| ())
+    /// Asks for a model to be loaded. Answered once it begins: before that the runtime measures it and unloads others to
+    /// make room, which can take many seconds. So what this gives stands by itself, and nobody holds the router for it.
+    pub fn load(&self, id: &str) -> impl Future<Output = Result<()>> + Send + use<> {
+        let request = self.http.post(format!("{}/models/load", self.base)).bearer_auth(&self.key).timeout(MAKES_ROOM_WITHIN).json(&json!({ "model": id }));
+        async move { said(request).await.map(|_| ()) }
     }
 
     pub async fn unload(&self, id: &str) -> Result<()> {
@@ -327,7 +351,7 @@ impl Router {
 
 /// What a model can do, as the runtime reports it for a loaded model (research note 13).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Abilities {
+pub(crate) struct Abilities {
     /// What thinking can be set to, besides off. Empty: the model does not think. `["on"]`: on or off.
     /// Otherwise the levels the model's template knows.
     pub thinking: Vec<String>,
@@ -337,7 +361,7 @@ pub(super) struct Abilities {
     pub tools: bool,
 }
 
-pub(super) fn abilities_in(props: &Value) -> Abilities {
+pub(crate) fn abilities_in(props: &Value) -> Abilities {
     let caps = &props["chat_template_caps"];
     let levels: Vec<String> = caps["reasoning_effort_levels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).filter(|l| !l.eq_ignore_ascii_case("none")).map(str::to_string).collect();
     // A template that can be told to think or not names the switch. One with levels lists them.
@@ -380,6 +404,8 @@ pub enum Piece<'a> {
     Text(&'a str),
     /// Part of what the model thinks first, when it thinks.
     Thought(&'a str),
+    /// All the text so far was the thought: the model only now closed one that was never opened.
+    WasThought,
 }
 
 /// What the runtime sent back for one question.
@@ -526,7 +552,7 @@ fn refusal(did: &str, error: &Value) -> Error {
 }
 
 /// Reads the router's own news (`/models/sse`) for as long as it runs, and passes it on as Demido's.
-pub(super) async fn pass_on_news(base: String, key: String, events: Arc<EventLog>) {
+pub(super) async fn pass_on_news(base: String, key: String, events: Arc<EventLog>, ending: Arc<std::sync::Mutex<HashSet<String>>>) {
     let Ok(http) = reqwest::Client::builder().no_proxy().build() else { return };
     let Ok(mut res) = http.get(format!("{base}/models/sse")).bearer_auth(key).send().await else { return };
     let mut lines = Lines::default();
@@ -535,7 +561,7 @@ pub(super) async fn pass_on_news(base: String, key: String, events: Arc<EventLog
         // One piece of news per line that starts with "data:".
         while let Some(line) = lines.next_line() {
             if let Some(said) = data_in(&line).and_then(|text| serde_json::from_str::<Value>(text).ok()) {
-                super::news_from(&events, &said);
+                super::news_from(&events, &ending, &said);
             }
         }
     }

@@ -3,6 +3,7 @@
 import { look } from './core'
 import { startHub } from './hub'
 import { startLocal } from './local-models'
+import { startOwnServers } from './own-servers'
 import { startProviders } from './providers'
 import { startSessions } from './real-sessions'
 import { startAlerts, startSchedules } from './schedules'
@@ -20,6 +21,7 @@ export function startCore(): Promise<void> {
     startSight()
     startHub()
     startProviders()
+    startOwnServers()
     startSessions()
     startSchedules()
     startAlerts()

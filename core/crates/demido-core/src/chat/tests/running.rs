@@ -230,6 +230,8 @@ async fn a_stop_is_heard_while_the_model_loads_and_while_the_question_waits() {
     let answer = stopped_at_once(&w, &session.id).await;
     assert_eq!((answer.state.as_str(), answer.content.as_str(), answer.problem), ("stopped", "", None));
     assert!(w.stand.asked.lock().unwrap().is_empty(), "the model was asked nothing");
+    // Nor does it load on for nobody: the card is free again.
+    until("the model is unloaded", || w.stand.state("small") == "unloaded").await;
 
     // The question waits behind another: the runtime has not begun, and says nothing.
     w.stand.load_ms.store(10, Ordering::Relaxed);
@@ -241,6 +243,38 @@ async fn a_stop_is_heard_while_the_model_loads_and_while_the_question_waits() {
     assert_eq!(stopped_at_once(&w, &other.id).await.state, "stopped");
     // What is said next is answered as ever.
     assert_eq!(turn(&w, &other.id, "Name them now.").await.state, "done");
+    w.end().await;
+}
+
+/// Someone else waits for the same model: a stop in one session is no stop in the other. Unloaded on the Models screen,
+/// it is ended for both, and each says why there is no answer.
+#[tokio::test]
+async fn two_sessions_wait_for_one_model_and_each_is_told_what_became_of_it() {
+    let w = world("two-wait");
+    w.stand.load_ms.store(1_500, Ordering::Relaxed);
+    let (one, two) = (w.chat.start(None, Some("small")).await.unwrap(), w.chat.start(None, Some("small")).await.unwrap());
+    for session in [&one, &two] {
+        w.chat.say(&session.id, "Name three primary colours.").unwrap();
+        until("the model is loading", || phase(&w, &session.id) == Some(Phase::Loading)).await;
+    }
+    assert_eq!(stopped_at_once(&w, &one.id).await.state, "stopped");
+    assert_eq!(w.stand.state("small"), "loading");
+    let answer = w.answered(&two.id).await;
+    assert_eq!((answer.state.as_str(), answer.content.as_str()), ("done", ANSWER));
+    assert_eq!(w.stand.loads_asked.load(Ordering::Relaxed), 1);
+
+    w.engine.unload("small", "asked").await.unwrap();
+    for session in [&one, &two] {
+        w.chat.say(&session.id, "And three more?").unwrap();
+        until("the model is loading", || phase(&w, &session.id) == Some(Phase::Loading)).await;
+    }
+    w.engine.unload("small", "asked").await.unwrap();
+    for session in [&one, &two] {
+        let answer = w.answered(&session.id).await;
+        assert_eq!((answer.state.as_str(), answer.content.as_str()), ("failed", ""));
+        assert!(answer.problem.as_deref().is_some_and(|why| why.contains("was unloaded while it was being loaded")), "{:?}", answer.problem);
+    }
+    assert_eq!((w.stand.state("small").as_str(), w.stand.loads_asked.load(Ordering::Relaxed)), ("unloaded", 2), "and it is not loaded again by itself");
     w.end().await;
 }
 

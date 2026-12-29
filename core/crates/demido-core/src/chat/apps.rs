@@ -55,7 +55,7 @@ impl Chat {
         if elsewhere {
             self.providers()?.ready(model, account)?;
         } else {
-            self.engine.load(model).await?;
+            self.load_unless_stopped(model, stop).await?;
         }
         let mut body = json!({
             "model": model,

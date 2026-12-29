@@ -1,4 +1,5 @@
 //! Models that run somewhere else, with the person's own key: Anthropic, Gemini (Google AI) and OpenRouter.
+//! And those on a server of the person's own, which may be this computer (`own`).
 //!
 //! A model elsewhere is named `provider/model` in a session (`anthropic/claude-opus-5-5`,
 //! `openrouter/meta-llama/llama-3.3-70b-instruct:free`). A model on this computer is named by its file, which
@@ -30,6 +31,7 @@
 
 mod anthropic;
 mod openai;
+pub mod own;
 pub mod prices;
 
 use std::collections::HashMap;
@@ -49,6 +51,7 @@ use crate::settings::Settings;
 use crate::stopping::unless_stopped;
 use crate::vault::{KeyFacts, Vault};
 use crate::{Error, Result, VERSION, now_ms};
+use own::{Own, RunsAt};
 
 /// A provider Demido can send to.
 pub struct Def {
@@ -133,18 +136,11 @@ fn claude_code_model(name: &str, label: &str) -> RemoteModel {
         id: format!("claude-code/{name}"),
         provider: "claude-code".into(),
         name: label.into(),
-        context_length: None,
-        most_written: None,
-        price_in: None,
-        price_out: None,
         price_from: "plan".into(),
-        free: false,
         thinking: ["low", "medium", "high", "xhigh", "max"].iter().map(|l| l.to_string()).collect(),
-        always_thinks: false,
         // Claude's models all read pictures, and Claude Code passes them on (DECISIONS L31).
         takes: vec!["images".into()],
-        chosen: false,
-        note: None,
+        ..RemoteModel::default()
     }
 }
 
@@ -161,31 +157,30 @@ fn opencode_model(value: &str, name: &str, thinking: &[String]) -> RemoteModel {
         provider: "opencode".into(),
         // "opencode/Big Pickle", "opencode/Beam Free": the provider and "Free" are said elsewhere.
         name: name.strip_prefix("opencode/").unwrap_or(name).trim_end_matches(" Free").to_string(),
-        context_length: None,
-        most_written: None,
         price_in: if free { Some(0.0) } else { None },
         price_out: if free { Some(0.0) } else { None },
         price_from: if free { "provider".into() } else { "program".into() },
         free,
         // Its own levels (its effort, DECISIONS U45); Demido's "off" is OpenCode's default for the model.
         thinking: thinking.to_vec(),
-        always_thinks: false,
-        takes: vec![],
-        chosen: false,
         note,
+        ..RemoteModel::default()
     }
 }
 
-/// The provider of a model elsewhere, and the model's name there. `None` for a model on this computer.
+/// The provider of a model elsewhere, and the model's name there. `None` for one that Demido's own runtime runs.
 pub fn split(model: &str) -> Option<(&'static Def, &str)> {
+    if let Some((_, name)) = own::parts(model) {
+        return Some((&own::DEF, name));
+    }
     let (provider, name) = model.split_once('/')?;
     ALL.iter().find(|d| d.id == provider).map(|d| (d, name)).filter(|(_, name)| !name.is_empty())
 }
 
-/// A model at a provider.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+/// A model at a provider, or on a server of the person's own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct RemoteModel {
-    /// The name a session uses: `provider/model`.
+    /// The name a session uses: `provider/model`, or `own/server/model`.
     pub id: String,
     pub provider: String,
     /// The provider's own name for it, for a person.
@@ -199,8 +194,8 @@ pub struct RemoteModel {
     pub price_out: Option<f64>,
     /// Where the prices come from: `provider` (it says so), `table` (Demido's table, read on a stated
     /// day), `highest` (not in the table: the provider's highest is counted), `plan` (billed by the
-    /// person's plan with the program's maker), `program` (billed through the program's own providers), or
-    /// `unknown`.
+    /// person's plan with the program's maker), `program` (billed through the program's own providers), `own` (it
+    /// runs on the person's own server, and has none), or `unknown`.
     pub price_from: String,
     /// It costs nothing.
     pub free: bool,
@@ -215,6 +210,15 @@ pub struct RemoteModel {
     /// What to know before using it: what a free model does with what is sent to it.
     #[serde(default)]
     pub note: Option<String>,
+    /// Where it runs: what is sent to one `elsewhere` leaves the person's home.
+    #[serde(default)]
+    pub place: RunsAt,
+    /// For a model on a server of the person's own: their name for that server.
+    #[serde(default)]
+    pub server: Option<String>,
+    /// What neither its server nor the person says of it: `context`, `images`, `thinking`.
+    #[serde(default)]
+    pub unknown: Vec<String>,
 }
 
 /// A provider as the person sees it.
@@ -612,6 +616,8 @@ pub struct Providers {
     opencode_server: Arc<tokio::sync::Mutex<Option<crate::programs::opencode_server::OpenCodeServer>>>,
     /// How long is waited before each new try at a provider that is too busy. Shorter in a test.
     tries_again_after: [Duration; 3],
+    /// The servers of the person's own.
+    own: Arc<Own>,
 }
 
 /// A program is looked at again after this long.
@@ -648,6 +654,7 @@ impl Providers {
             }
         }
         let copies = Arc::new(crate::programs::copies::Copies::new(&std::env::temp_dir().join("demido-copies"), events.clone()));
+        let own = Arc::new(Own::new(db.clone(), vault.clone(), events.clone()));
         Self {
             db,
             vault,
@@ -665,7 +672,13 @@ impl Providers {
             signing: Mutex::default(),
             opencode_server: Arc::default(),
             tries_again_after: TRIES_AGAIN_AFTER,
+            own,
         }
+    }
+
+    /// The servers of the person's own, and their models.
+    pub fn own(&self) -> &Arc<Own> {
+        &self.own
     }
 
     // ───────── OpenCode signed in to its providers (U46) ─────────
@@ -1362,22 +1375,26 @@ impl Providers {
         Ok(list)
     }
 
-    /// The models the person chose, as they were when chosen.
+    /// The models the person chose, as they were when chosen: at the providers, and on servers of their own.
     pub fn chosen(&self) -> Result<Vec<RemoteModel>> {
         let rows: Vec<String> = self.db.with(|c| c.prepare("SELECT facts FROM remote_models ORDER BY id")?.query_map([], |r| r.get(0))?.collect())?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|facts| serde_json::from_str::<RemoteModel>(&facts).ok())
-            .map(|mut m| {
-                m.chosen = true;
-                m
-            })
-            .collect())
+        Ok(rows.into_iter().filter_map(|facts| serde_json::from_str::<RemoteModel>(&facts).ok()).map(|m| RemoteModel { chosen: true, ..m }).chain(self.own.chosen()?).collect())
     }
 
     /// One chosen model, by the name a session uses.
     pub fn chosen_one(&self, id: &str) -> Result<Option<RemoteModel>> {
+        if own::parts(id).is_some() {
+            return self.own.chosen_one(id);
+        }
         Ok(self.chosen()?.into_iter().find(|m| m.id == id))
+    }
+
+    /// The same, or why it is not one that a session may use.
+    pub fn usable(&self, model: &str) -> Result<RemoteModel> {
+        if own::parts(model).is_some() {
+            return self.own.ready(model);
+        }
+        self.chosen_one(model)?.ok_or_else(|| Error::Invalid(format!("{model} is not chosen. Choose it on the Providers screen first: nothing is sent to a model you did not choose.")))
     }
 
     /// Chooses a model of a provider, so that sessions may use it; or lets it go (`chosen` false).
@@ -1628,14 +1645,16 @@ impl Providers {
 
     /// Whether a model elsewhere may be asked now: chosen, an account to ask it through (the one named, or
     /// the default) with its key kept, and the month's limit not reached. With the account it goes through;
-    /// OpenCode has none.
+    /// OpenCode and a server of the person's own have none.
     pub(crate) fn ready(&self, model: &str, account: Option<&str>) -> Result<(RemoteModel, Option<AccountRow>)> {
         let Some((def, _)) = split(model) else {
             return Err(Error::NotFound(format!("\"{model}\" is not a model of a provider.")));
         };
-        let Some(facts) = self.chosen_one(model)? else {
-            return Err(Error::Invalid(format!("{model} is not chosen. Choose it on the Providers screen first: nothing is sent to a model you did not choose.")));
-        };
+        let facts = self.usable(model)?;
+        // A server of the person's own has no accounts and costs nothing.
+        if def.id == own::OWN {
+            return Ok((facts, None));
+        }
         // A program has no key in Demido (its login is its own) and is held by its own plan, not by the limit.
         if def.program {
             self.program(def.id)?;
@@ -1680,6 +1699,9 @@ impl Providers {
     /// (`Piece::Busy`) and can stop it. Whatever comes of an answer that was begun, what it cost is written down: one
     /// that was stopped or broke off is paid for like any other.
     pub async fn answer(&self, model: &str, body: Value, stop: &AtomicBool, heard: &mut (dyn FnMut(Piece) + Send), asking: For<'_>) -> Result<Answer> {
+        if own::parts(model).is_some() {
+            return self.own.answer(model, body, stop, heard).await;
+        }
         let (facts, account) = self.ready(model, asking.account)?;
         let account = account.expect("an API's request always has an account");
         let (def, name) = split(model).expect("ready checked it");

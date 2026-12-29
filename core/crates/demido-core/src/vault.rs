@@ -51,6 +51,7 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("email", "Email password, or a Gmail app password"),
     ("bot", "A Telegram or Discord bot's token"),
     ("linked", "The sign-in of your own WhatsApp, Telegram or Discord account: a token or a session"),
+    ("own", "The key of a model server of your own"),
 ];
 
 /// What a kept value is replaced with, wherever it would otherwise be shown.

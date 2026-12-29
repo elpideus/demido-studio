@@ -8,7 +8,7 @@ import { ask, ASKED, newTalk, stopTalk, useNow, useTalk, type Need, type Working
 import { setDraft, useDraft } from '@/data/drafts'
 import { useLocal } from '@/data/local-models'
 import { holdsUp, phaseSaid } from '@/data/phase'
-import { chosenModels, modelName, useProviders } from '@/data/providers'
+import { modelName, useChosenModels, useProviders } from '@/data/providers'
 import { stopAnswer, useOpenSession, useReal } from '@/data/real-sessions'
 import { useSettings } from '@/data/settings'
 import { toast } from '@/data/toasts'
@@ -58,8 +58,9 @@ export function Orb({ size = '2.25rem' }: { size?: string }) {
 /** With no model here and none chosen elsewhere there is nobody to answer: said before the person writes, with the way on. */
 function useNoModel() {
   const none = useLocal((s) => s.list !== null && s.list.models.length === 0)
-  const elsewhere = useProviders((s) => s.providers === null || chosenModels(s.providers).length > 0)
-  return none && !elsewhere
+  const read = useProviders((s) => s.providers !== null)
+  const elsewhere = useChosenModels().length > 0
+  return none && read && !elsewhere
 }
 function NoModel() {
   if (!useNoModel()) return null

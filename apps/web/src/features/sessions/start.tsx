@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react'
 import { Button, Signal, Tasks, useOwnDocument, type Task } from '@/ui'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
-import { useProviders, chosenModels } from '@/data/providers'
+import { useChosenModels } from '@/data/providers'
 import { open } from '@/desktop/store'
 
 interface Progress { name: string; step: string; done: number; total: number }
@@ -57,7 +57,7 @@ export function useSetupPlan(): { plan: SetupPlan | null; error: string | null; 
 export function GettingStarted({ plan, again, inSetup }: { plan: SetupPlan; again: () => void; inSetup?: boolean }) {
   const [starting, setStarting] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const elsewhere = chosenModels(useProviders((s) => s.providers)).length > 0
+  const elsewhere = useChosenModels().length > 0
   const r = plan.runtime
   const d = plan.downloading
   const m = plan.first_model

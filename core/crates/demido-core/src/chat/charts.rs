@@ -346,9 +346,9 @@ impl Chat {
 
     /// The charts of an answer that cannot be drawn, even mended, written again by the model that wrote them: once,
     /// told what is wrong and the form. The answer with them in place, or `None` when all is well or nothing better
-    /// came. Only a model on this computer: elsewhere it would cost money, and it is rare there.
+    /// came. Not a model at a provider: it would cost money, and it is rare there.
     pub(super) async fn charts_again(&self, session: &Session, answer: &str, stop: &AtomicBool) -> Option<String> {
-        if crate::providers::split(&session.model).is_some() || !answer.contains("```mermaid") {
+        if crate::providers::split(&session.model).is_some_and(|(d, _)| d.id != crate::providers::own::OWN) || !answer.contains("```mermaid") {
             return None;
         }
         let look = charts::Look::default();

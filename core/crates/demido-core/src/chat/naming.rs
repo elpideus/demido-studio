@@ -103,12 +103,12 @@ impl Chat {
         }
     }
 
-    /// The model that names a session: its own when it is on this computer, else one that is loaded here; with `any`
-    /// its own elsewhere, when no program runs it. `None`: there is none to ask now.
+    /// The model that names a session: its own when it is on this computer or on a server at home, else one that is
+    /// loaded here; with `any` its own elsewhere, when no program runs it. `None`: there is none to ask now.
     async fn namer(&self, session: &Session, any: bool) -> Option<Session> {
         let at = crate::providers::split(&session.model);
         let here = self.engine.list().await.ok()?.models;
-        if at.is_none() && here.iter().any(|m| m.id == session.model) {
+        if (at.is_none() && here.iter().any(|m| m.id == session.model)) || self.providers.as_ref().is_some_and(|p| p.own().is_near(&session.model)) {
             return Some(session.clone());
         }
         if let Some(loaded) = here.iter().find(|m| m.state == "loaded") {

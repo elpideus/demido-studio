@@ -6,6 +6,7 @@ import { MoreHorizontal, CalendarClock, BellOff, BellRing, Trash2, MessageSquare
 import type { Feature } from '@/app/registry'
 import { useLocal } from '@/data/local-models'
 import { useModelChoices } from '@/data/model-choices'
+import { costsMoney } from '@/data/providers'
 import { changeSchedule, deleteSchedule, desktopNotices, makeSchedule, runSchedule, scheduleRuns, setDesktopNotices, understand, useSchedules, whenFromNow, type Run, type Schedule, type Understood, type When } from '@/data/schedules'
 import { Button, Dialog, Facts, Glyph, Icon, Page, Section, Segmented, Select, Signal, Tip, ContextMenu, Empty, Menu } from '@/ui'
 
@@ -55,7 +56,6 @@ function WhenEditor({ value, onChange }: { value: When; onChange: (w: When) => v
   )
 }
 
-const paid = (model: string) => model.includes('/')
 /** The most a paid model may cost a schedule in a month, as typed: a number of dollars, or nothing. */
 function LimitField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   return (
@@ -91,7 +91,7 @@ function NewSchedule({ onClose, onMade }: { onClose: () => void; onMade: () => v
     if (!read || !chosen) return
     setMaking(true)
     try {
-      await makeSchedule({ said: text.trim(), what: what.trim(), when: chosen, watch: read.watch, model: model || null, folder: folder.trim() || null, limit_month_usd: paid(model) ? asLimit(limit) : null })
+      await makeSchedule({ said: text.trim(), what: what.trim(), when: chosen, watch: read.watch, model: model || null, folder: folder.trim() || null, limit_month_usd: costsMoney(model) ? asLimit(limit) : null })
       onMade()
       onClose()
     } catch (e) {
@@ -114,7 +114,7 @@ function NewSchedule({ onClose, onMade }: { onClose: () => void; onMade: () => v
               : <label className="d-field"><span className="d-field__label">What to do, in your words</span><input className="d-input" value={what} onChange={(e) => setWhat(e.target.value)} /></label>}
             <div className="d-field"><span className="d-field__label">When</span><WhenEditor value={chosen} onChange={setChosen} /></div>
             {choices.length > 0 && <div className="d-field"><span className="d-field__label">{monitor ? 'The model, for a page that gives no price of its own' : 'The model its runs use'}</span><Select label="Model" value={model} onChange={setModel} options={choices} /></div>}
-            {paid(model) && <LimitField value={limit} onChange={setLimit} />}
+            {costsMoney(model) && <LimitField value={limit} onChange={setLimit} />}
             {!monitor && <label className="d-field"><span className="d-field__label">A folder its tools may read and change, by its full path (empty: none)</span><input className="d-input d-input--mono" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="/home/you/Reports" /></label>}
             {read.notes.map((n) => <Signal key={n} level="note">{n}</Signal>)}
           </div></div>
@@ -159,7 +159,7 @@ function EditSchedule({ schedule, onClose, onChanged }: { schedule: Schedule; on
   const [limit, setLimit] = useState(schedule.limit_month_usd?.toString() ?? '')
   const [problem, setProblem] = useState<string | null>(null)
   const monitor = Boolean(schedule.watch)
-  const save = () => changeSchedule(schedule.id, { what: monitor ? undefined : what.trim(), when, limit_month_usd: paid(schedule.model) ? asLimit(limit) : undefined })
+  const save = () => changeSchedule(schedule.id, { what: monitor ? undefined : what.trim(), when, limit_month_usd: costsMoney(schedule.model) ? asLimit(limit) : undefined })
     .then(() => { onChanged(); onClose() }, (e: Error) => setProblem(e.message))
   return (
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={monitor ? 'Change the monitor' : 'Change the schedule'} text={`Made from: "${schedule.said}"`}
@@ -167,7 +167,7 @@ function EditSchedule({ schedule, onClose, onChanged }: { schedule: Schedule; on
       <div className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }}>
         {monitor ? <Facts rows={[['Watches for', schedule.watch_said ?? '']]} /> : <label className="d-field"><span className="d-field__label">What to do, in your words</span><input className="d-input" value={what} onChange={(e) => setWhat(e.target.value)} /></label>}
         <div className="d-field"><span className="d-field__label">When</span><WhenEditor value={when} onChange={setWhen} /></div>
-        {paid(schedule.model) && <LimitField value={limit} onChange={setLimit} />}
+        {costsMoney(schedule.model) && <LimitField value={limit} onChange={setLimit} />}
         <p className="d-type-caption d-text-tertiary">Its model is its session's: {schedule.model}. It can be changed in the session.</p>
         {problem && <Signal level="caution">{problem}</Signal>}
       </div>

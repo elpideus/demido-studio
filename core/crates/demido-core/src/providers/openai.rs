@@ -55,17 +55,13 @@ pub(super) fn gemini_model(m: &Value) -> Option<RemoteModel> {
         id: format!("gemini/{name}"),
         provider: "gemini".into(),
         name: m["display_name"].as_str().unwrap_or(name).to_string(),
-        context_length: None,
-        most_written: None,
         price_in: Some(price.input),
         price_out: Some(price.output),
         price_from: if in_table { "table" } else { "highest" }.into(),
-        free: false,
         always_thinks: !gemini_may_not_think(name),
         thinking,
         takes: vec!["images".into()],
-        chosen: false,
-        note: None,
+        ..RemoteModel::default()
     })
 }
 
@@ -108,8 +104,7 @@ pub(super) fn openrouter_model(m: &Value) -> Option<RemoteModel> {
         always_thinks: m["reasoning"]["mandatory"] == true,
         thinking,
         takes: if arch["input_modalities"].as_array().is_some_and(|i| i.iter().any(|x| x == "image")) { vec!["images".into()] } else { Vec::new() },
-        chosen: false,
-        note: None,
+        ..RemoteModel::default()
     })
 }
 
@@ -162,6 +157,17 @@ pub(super) fn request(provider: &str, ask: &Ask) -> Value {
     req
 }
 
+/// The tokens of a request, as an answer says them at its end (`usage`).
+pub(super) fn tokens_in(usage: &Value) -> Option<prices::Tokens> {
+    usage.is_object().then(|| {
+        let count = |at: &str| usage[at].as_u64().unwrap_or(0);
+        let prompt = count("prompt_tokens");
+        let cached = usage["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0).min(prompt);
+        // Whether thinking is counted in `completion_tokens` differs; the total always holds it.
+        prices::Tokens { input: prompt - cached, cached, cache_written: 0, output: count("completion_tokens").max(count("total_tokens").saturating_sub(prompt)) }
+    })
+}
+
 /// Asks, and passes the answer on as it is written. What was heard of it is in `out`, however it ends.
 pub(super) async fn ask(provider: &str, ask: &Ask<'_>, stop: &std::sync::atomic::AtomicBool, heard: &mut (dyn FnMut(Piece) + Send), out: &mut Heard) -> std::result::Result<(), Failed> {
     let req = request(provider, ask);
@@ -192,15 +198,9 @@ pub(super) async fn ask(provider: &str, ask: &Ask<'_>, stop: &std::sync::atomic:
         if let Some(reason) = choice["finish_reason"].as_str() {
             out.ended = Some(reason.to_string());
         }
-        let u = &said["usage"];
-        if u.is_object() {
-            let prompt = u["prompt_tokens"].as_u64().unwrap_or(0);
-            let cached = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0).min(prompt);
-            let written = u["completion_tokens"].as_u64().unwrap_or(0);
-            // Whether thinking is counted in `completion_tokens` differs; the total always holds it.
-            let total = u["total_tokens"].as_u64().unwrap_or(0);
-            out.tokens = prices::Tokens { input: prompt - cached, cached, cache_written: 0, output: written.max(total.saturating_sub(prompt)) };
-            if let Some(cost) = u["cost"].as_f64() {
+        if let Some(tokens) = tokens_in(&said["usage"]) {
+            out.tokens = tokens;
+            if let Some(cost) = said["usage"]["cost"].as_f64() {
                 out.cost = Some(cost);
             }
         }
