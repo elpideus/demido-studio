@@ -6,7 +6,7 @@
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::{Account, MOST_LISTED, Mail, Stream, Summary, TAKES_AT_MOST, Wire, connect, start_tls, summary_of, upgrade};
+use super::{Account, LISTED_AGAIN, MOST_LISTED, Mail, Stream, Summary, TAKES_AT_MOST, Wire, connect, start_tls, summary_of, upgrade};
 use crate::{Error, Result};
 
 /// A signed-in POP3 connection.
@@ -123,11 +123,16 @@ impl Mail {
 
     /// Asks the POP3 server what it holds: the newest are listed, those not kept yet read by their headers only
     /// (`TOP n 0`), and what is no longer there forgotten.
-    pub(super) async fn pop_refresh(&self, account: &Account) -> Result<Vec<Summary>> {
+    pub(super) async fn pop_refresh(&self, account: &Account, many: usize) -> Result<Vec<Summary>> {
         let password = self.password(account)?;
         let mut pop = self.pop(account, &password).await?;
+        // POP3 numbers the oldest first.
         let on_server = pop.uidl().await?;
         let mut ids = self.pop_ids(&account.id)?;
+        // A number is never given twice, also not when the message that had it is gone: a window that still shows that one
+        // would open or delete another.
+        let next: i64 = self.db.with(|c| c.query_row("SELECT pop_next FROM email_accounts WHERE id = ?1", [&account.id], |r| r.get(0)))?;
+        let mut next = (next as u32).max(ids.values().copied().max().unwrap_or(0) + 1);
         // Gone from the server: forgotten here.
         let there: std::collections::HashSet<&str> = on_server.iter().map(|(_, u)| u.as_str()).collect();
         let gone: Vec<(String, u32)> = ids.iter().filter(|(u, _)| !there.contains(u.as_str())).map(|(u, n)| (u.clone(), *n)).collect();
@@ -138,21 +143,27 @@ impl Mail {
             })?;
             ids.remove(uidl);
         }
-        // The newest: POP3 numbers the oldest first.
-        let mut next = ids.values().copied().max().unwrap_or(0) + 1;
-        for (n, uidl) in on_server.iter().rev().take(MOST_LISTED) {
-            if ids.contains_key(uidl) {
-                continue;
+        let (listed, known) = self.known(&account.id, "INBOX")?;
+        let depth = many.max(listed.min(LISTED_AGAIN)).min(on_server.len());
+        let mut now = Vec::with_capacity(depth);
+        for (n, uidl) in &on_server[on_server.len() - depth..] {
+            let uid = ids.get(uidl).copied().unwrap_or(next);
+            if !known.contains(&uid) {
+                let header = pop.headers(*n).await?;
+                let (summary, heard) = summary_of(&account.id, "INBOX", uid, false, false, header.len() as u32, None, &header);
+                self.db.with(|c| {
+                    c.execute("INSERT OR IGNORE INTO email_pop_ids (account, uidl, uid) VALUES (?1, ?2, ?3)", rusqlite::params![account.id, uidl, uid as i64])?;
+                    c.execute("UPDATE email_accounts SET pop_next = max(pop_next, ?2) WHERE id = ?1", rusqlite::params![account.id, uid as i64 + 1])
+                })?;
+                self.keep(&summary, 0, &heard, false)?;
+                ids.insert(uidl.clone(), uid);
+                next = next.max(uid + 1);
             }
-            let header = pop.headers(*n).await?;
-            let (summary, heard) = summary_of(&account.id, "INBOX", next, false, false, header.len() as u32, &header);
-            self.db.with(|c| c.execute("INSERT INTO email_pop_ids (account, uidl, uid) VALUES (?1, ?2, ?3)", rusqlite::params![account.id, uidl, next as i64]))?;
-            self.keep(&summary, 0, &heard)?;
-            ids.insert(uidl.clone(), next);
-            next += 1;
+            now.push((uid, None));
         }
         pop.quit().await;
-        self.kept(&account.id, "INBOX")
+        self.list_is(&account.id, "INBOX", &now, &[], depth == on_server.len())?;
+        self.kept_back(&account.id, "INBOX", many)
     }
 
     /// A POP3 message, whole, by the number Demido gave it (`RETR`, which takes nothing off the server).

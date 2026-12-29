@@ -2001,6 +2001,8 @@ pub struct MailboxQuery {
     pub folder: Option<String>,
     /// `true` asks the server for what is new; otherwise what was kept is given.
     pub fresh: Option<bool>,
+    /// How many of the newest are listed: 50 when left out. More, to go further back.
+    pub many: Option<usize>,
 }
 
 /// The newest messages of a mailbox, the newest first: what was kept, or with `fresh=true` what the server has
@@ -2008,7 +2010,8 @@ pub struct MailboxQuery {
 #[utoipa::path(get, path = "/api/v1/email/accounts/{id}/messages", tag = "email", params(("id" = String, Path, description = "The account's id"), MailboxQuery), responses((status = 200, body = Vec<crate::email::Summary>), (status = 502, body = Problem)))]
 async fn email_messages(State(app): State<App>, Path(id): Path<String>, Query(q): Query<MailboxQuery>) -> Result<Json<Vec<crate::email::Summary>>> {
     let folder = q.folder.unwrap_or_else(|| "INBOX".into());
-    Ok(Json(if q.fresh.unwrap_or(false) { app.mail.refresh(&id, &folder).await? } else { app.mail.kept(&id, &folder)? }))
+    let many = q.many.unwrap_or(crate::email::MOST_LISTED);
+    Ok(Json(if q.fresh.unwrap_or(false) { app.mail.refresh_back(&id, &folder, many).await? } else { app.mail.kept_back(&id, &folder, many)? }))
 }
 
 /// One message, opened: its text as text (its pictures never loaded) and the names of its files. Fetched once

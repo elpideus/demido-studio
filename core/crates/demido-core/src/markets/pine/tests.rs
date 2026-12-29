@@ -198,7 +198,7 @@ fn a_strategys_mistakes_are_said_in_words_a_model_can_act_on() {
     let t = run_with(
         "strategy(\"x\", default_qty_type=strategy.cash, default_qty_value=10)\nif bar_index == 0\n    strategy.entry(\"L\", strategy.long)",
         &bars(&[3.0, 3.0]),
-        Context { whole_units: true },
+        Context { whole_units: true, ..Context::default() },
     )
     .unwrap()
     .strategy
@@ -214,4 +214,102 @@ fn time_and_dates_read_in_utc() {
     assert_eq!(ran.plots[1].values[0], Some(2.0), "2024-01-01 was a Monday: Pine's 2");
     assert_eq!(ran.plots[2].values, [Some(0.0), Some(1.0)]);
     assert_eq!(ran.plots[3].values[0], Some(1_704_153_600_000.0));
+}
+
+/// One trade over some candles, with ticks of a hundredth: entered as asked on the first, with this exit. Its entry's
+/// price, and its exit's bar and price.
+fn left_at(entry: &str, exit: &str, rows: &[(f64, f64, f64, f64)]) -> (f64, Option<(usize, f64)>) {
+    let mut all = vec![(100.0, 100.01, 99.99, 100.0)];
+    all.extend_from_slice(rows);
+    let script = format!("//@version=6\nstrategy(\"x\")\nif bar_index == 0\n    strategy.entry(\"E\", {entry})\n    strategy.exit(\"X\", \"E\", {exit})");
+    let t = run(&script, &ohlc(&all)).unwrap().strategy.unwrap();
+    assert_eq!(t.properties.mintick, 0.01);
+    (t.trades[0].entry.price, t.trades[0].exit.as_ref().map(|e| (e.bar, (e.price * 1e6).round() / 1e6)))
+}
+
+/// A trailing stop along a bar's path, as TradingView's broker emulator goes through it: it starts, follows and fills in
+/// the same bar.
+#[test]
+fn a_trailing_stop_follows_the_price_inside_the_bar() {
+    let trail = "trail_points=100, trail_offset=50";
+    // Up first: it starts at 101, is at 101.50 when the price turns at 102, and is met on the way down to 97.
+    assert_eq!(left_at("strategy.long", trail, &[(100.0, 102.0, 97.0, 99.0)]), (100.0, Some((1, 101.5))));
+    // Down first: 97 is before it started. Then up to 103, and back to the close through 102.50.
+    assert_eq!(left_at("strategy.long", trail, &[(100.0, 103.0, 98.0, 101.0)]), (100.0, Some((1, 102.5))));
+    // The same, closing over the stop: it holds, and the next bar goes down to it.
+    assert_eq!(left_at("strategy.long", trail, &[(100.0, 103.0, 98.0, 102.8), (102.8, 102.9, 102.0, 102.2)]), (100.0, Some((2, 102.5))));
+    // It does not go back with the price, and starts only where it was told to.
+    assert_eq!(left_at("strategy.long", trail, &[(100.0, 100.9, 98.0, 99.0), (99.0, 100.99, 98.0, 98.5)]).1, None);
+    assert_eq!(left_at("strategy.long", trail, &[(100.0, 103.0, 99.0, 102.6), (102.6, 102.7, 102.55, 102.6), (102.6, 102.6, 102.4, 102.6)]).1, Some((3, 102.5)));
+    // A gap past it: at the open. A gap up starts it there.
+    assert_eq!(left_at("strategy.long", trail, &[(100.0, 103.0, 99.0, 102.8), (101.0, 101.5, 100.5, 101.2)]).1, Some((2, 101.0)));
+    assert_eq!(left_at("strategy.long", trail, &[(100.0, 100.5, 99.5, 100.2), (104.0, 104.1, 103.0, 103.2)]).1, Some((2, 103.6)));
+    // Short, the other way round.
+    assert_eq!(left_at("strategy.short", trail, &[(100.0, 103.0, 98.0, 101.0)]), (100.0, Some((1, 98.5))));
+    assert_eq!(left_at("strategy.short", trail, &[(100.0, 102.0, 97.0, 99.0)]), (100.0, Some((1, 97.5))));
+    // From a price; and with both, from the one reached first.
+    assert_eq!(left_at("strategy.long", "trail_price=101.5, trail_offset=50", &[(100.0, 101.4, 98.9, 99.0), (99.0, 101.6, 98.5, 100.0)]).1, Some((2, 101.1)));
+    assert_eq!(left_at("strategy.long", "trail_price=105, trail_points=100, trail_offset=50", &[(100.0, 102.0, 97.0, 99.0)]).1, Some((1, 101.5)));
+    // Nothing behind the price: it fills where it starts, not at the top of the bar.
+    assert_eq!(left_at("strategy.long", "trail_points=100, trail_offset=0", &[(100.0, 102.0, 97.0, 99.0)]).1, Some((1, 101.0)));
+}
+
+/// Several ways out of one trade: along the bar's path the first reached fills, and the others go with it.
+#[test]
+fn the_first_exit_reached_in_a_bar_is_the_one() {
+    let all = "limit=102.5, stop=99, trail_points=100, trail_offset=50";
+    // Up to 102 and back: the trailing stop. Up to 103: the limit. Down first: the stop.
+    assert_eq!(left_at("strategy.long", all, &[(100.0, 102.0, 97.0, 99.0)]).1, Some((1, 101.5)));
+    assert_eq!(left_at("strategy.long", all, &[(100.0, 103.0, 96.0, 99.0)]).1, Some((1, 102.5)));
+    assert_eq!(left_at("strategy.long", all, &[(100.0, 103.0, 98.5, 101.0)]).1, Some((1, 99.0)));
+    // A stop closer than the trailing one is the one that counts.
+    assert_eq!(left_at("strategy.long", "stop=101.8, trail_points=200, trail_offset=250", &[(102.0, 104.0, 99.0, 100.0)]), (102.0, Some((1, 101.8))));
+    // As a price and in ticks: the one reached first (v6), either way round.
+    assert_eq!(left_at("strategy.long", "limit=104, profit=100, stop=95, loss=200", &[(100.0, 103.0, 96.0, 99.0)]).1, Some((1, 101.0)));
+    assert_eq!(left_at("strategy.long", "limit=104, profit=100, stop=95, loss=200", &[(100.0, 100.5, 94.0, 99.0)]).1, Some((1, 98.0)));
+    // Entered inside the bar: what came before the entry counts for nothing. Entered at 101 on the way up, after the low.
+    assert_eq!(left_at("strategy.long, stop=101", "stop=99", &[(100.0, 103.0, 98.0, 102.0)]), (101.0, None));
+    // A buy at 101 or better once 101 is reached, up to 101.50: it is had at 101.
+    assert_eq!(left_at("strategy.long, stop=101, limit=101.5", "stop=90", &[(100.0, 103.0, 98.0, 102.0)]).0, 101.0);
+    // Before v6 the price went before the ticks.
+    let old = "//@version=5\nstrategy(\"x\")\nif bar_index == 0\n    strategy.entry(\"E\", strategy.long)\n    strategy.exit(\"X\", \"E\", limit=102, profit=100)";
+    let t = run(old, &ohlc(&[(100.0, 100.01, 99.99, 100.0), (100.0, 103.0, 96.0, 99.0)])).unwrap().strategy.unwrap();
+    assert_eq!(t.trades[0].exit.as_ref().unwrap().price, 102.0);
+}
+
+/// Half of one share cannot be sold: nothing is, and no trade of nothing is told of.
+#[test]
+fn an_exit_of_less_than_a_share_closes_nothing() {
+    let script = "strategy(\"x\")\nif bar_index == 0\n    strategy.entry(\"E\", strategy.long)\n    strategy.exit(\"X\", \"E\", qty_percent=50, limit=101)";
+    let t = run_with(script, &ohlc(&[(100.0, 100.0, 100.0, 100.0), (100.0, 102.0, 99.0, 101.0)]), Context { whole_units: true, ..Context::default() }).unwrap().strategy.unwrap();
+    assert_eq!((t.trades.len(), t.trades[0].exit.is_none(), t.trades[0].qty), (1, true, 1.0));
+}
+
+/// The most a trade stood in profit and in loss is from its entry to its exit, along the path between them.
+#[test]
+fn a_trades_best_and_worst_are_of_the_time_it_was_open() {
+    let b = ohlc(&[(100.0, 100.01, 99.99, 100.0), (100.0, 103.0, 98.0, 102.0)]);
+    let t = run("strategy(\"x\")\nif bar_index == 0\n    strategy.entry(\"E\", strategy.long, stop=101)", &b).unwrap().strategy.unwrap();
+    assert_eq!((t.trades[0].runup, t.trades[0].drawdown), (2.0, 0.0), "the low of 98 was before it was entered at 101");
+    assert_eq!(t.figures.max_drawdown, 1.0, "from 103 back to the close at 102");
+    let b = ohlc(&[(100.0, 100.01, 99.99, 100.0), (100.0, 103.0, 96.0, 99.0)]);
+    let t = run("strategy(\"x\")\nif bar_index == 0\n    strategy.entry(\"E\", strategy.long)\n    strategy.exit(\"X\", \"E\", limit=102)", &b).unwrap().strategy.unwrap();
+    assert_eq!((t.trades[0].profit, t.trades[0].runup, t.trades[0].drawdown), (2.0, 2.0, 0.0), "gone at 102, before the low of 96");
+}
+
+/// A trailing stop that could never act is said to be one.
+#[test]
+fn half_a_trailing_stop_is_a_mistake() {
+    for half in ["trail_offset=50", "trail_points=100", "trail_price=101"] {
+        let e = run(&format!("strategy(\"x\")\nstrategy.entry(\"E\", strategy.long)\nstrategy.exit(\"X\", \"E\", {half})"), &bars(&[1.0, 2.0, 3.0])).unwrap_err();
+        assert!(e.message.contains("trail_offset with trail_price or trail_points"), "{e}");
+    }
+}
+
+/// The step read from candles whose instrument is not known is not made coarser by a high price.
+#[test]
+fn a_high_price_does_not_hide_its_hundredths() {
+    assert_eq!(backtest::mintick(&bars(&[87_000.01, 87_123.45])), 0.01);
+    assert_eq!(backtest::mintick(&bars(&[0.0712345, 0.07])), 0.0000001);
+    assert_eq!(backtest::mintick(&bars(&[3.0, 4.0])), 1.0);
 }

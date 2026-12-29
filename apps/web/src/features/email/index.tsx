@@ -43,6 +43,13 @@ const re = (subject: string, mark: 'Re' | 'Fwd') => (new RegExp(`^${mark}:`, 'i'
 
 /** The name a folder's newest messages are kept under. */
 const listKey = (account: string, folder: string) => `email/${account}/in/${folder}`
+/** How many of a folder's newest messages are read at a time, and how many each is shown by now: more, once older mail
+    was asked for. Not in the list's key: it is the same list, further back. */
+const PAGE = 50
+const howFar = new Map<string, number>()
+const many = (key: string) => howFar.get(key) ?? PAGE
+/** Whether the server has older messages than those listed, as it last said. */
+const goesOn = new Map<string, boolean>()
 const INBOX_ONLY = [INBOX]
 const NO_MAIL: Summary[] = []
 const NO_KEPT: KeptDraft[] = []
@@ -112,7 +119,7 @@ export function Email() {
   const place = went && went.account === account?.id ? went.place : INBOX.name
   const setPlace = (to: string) => account && setWent({ account: account.id, place: to })
   const here = account && place !== KEPT ? listKey(account.id, place) : null
-  const { data: list = NO_MAIL, error: listError } = useRead<Summary[]>(here, () => coreGet<Summary[]>(`${base(account!.id)}/messages${inFolder(place)}`))
+  const { data: list = NO_MAIL, error: listError } = useRead<Summary[]>(here, () => coreGet<Summary[]>(`${base(account!.id)}/messages${inFolder(place)}&many=${many(here!)}`))
   const hereNow = useRef(here)
   hereNow.current = here
   const [search, setSearch] = useState<{ in: string; found: Summary[] } | null>(null)
@@ -142,12 +149,15 @@ export function Email() {
   const trash = folders.find((f) => f.role === 'trash') ?? null
   const archive = folders.find((f) => f.role === 'archive') ?? folders.find((f) => f.role === 'all') ?? null
 
-  /** Has the core ask the server for what is new, and then reads what it kept of it. */
-  const askServer = async () => {
+  /** Has the core ask the server for what is new, and then reads what it kept of it. `more`: older messages too. */
+  const askServer = async (more = false) => {
     if (!account || !here) return
+    const asked = many(here) + (more ? PAGE : 0)
     setAsking((a) => ({ ...a, [here]: true }))
     try {
-      await coreGet<Summary[]>(`${base(account.id)}/messages${inFolder(place)}&fresh=true`)
+      const got = await coreGet<Summary[]>(`${base(account.id)}/messages${inFolder(place)}&fresh=true&many=${asked}`)
+      howFar.set(here, asked)
+      goesOn.set(here, got.length >= asked)
       await readNow(here)
       setAskError((e) => (e?.in === here ? null : e))
     } catch (e) {
@@ -477,6 +487,7 @@ export function Email() {
                 ? <p className="app-empty">Nothing here matches.</p>
                 : <Empty icon={Inbox} title="Nothing read yet" action={<Button size="sm" onClick={() => void askServer()}>Read {title.toLowerCase()}</Button>} />)}
               {(reading || searching) && !shown.length && <Skeleton rows={6} />}
+              {!found && !searching && here && goesOn.get(here) && <Button size="sm" variant="ghost" disabled={reading} onClick={() => void askServer(true)}>{reading ? 'Reading…' : 'Show older mail'}</Button>}
             </div>
           </>
         )}

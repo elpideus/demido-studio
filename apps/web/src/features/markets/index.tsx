@@ -724,7 +724,7 @@ export function Markets() {
                 [overHistory ? 'Highest kept' : 'Highest shown', fmt(Math.max(...candles.map((c) => c.h)))], [overHistory ? 'Lowest kept' : 'Lowest shown', fmt(Math.min(...candles.map((c) => c.l)))],
                 sym?.kind === 'stock'
                   ? ['From', data?.from ?? '', 'Tiingo, with your token: daily and weekly prices adjusted for splits and dividends, shorter ones from its consolidated feed in regular hours. Kept 5 to 30 minutes: its free plan answers 50 requests an hour.']
-                  : ['From', data?.from ?? '', overHistory ? 'The history kept on this computer, then the feed’s newest candles. Asked again every 30 seconds while this is open.' : 'Public feeds, read by the core: no account, no key. Asked again every 30 seconds while this is open.'],
+                  : ['From', data?.from ?? '', overHistory ? 'The history kept on this computer, up to the candle being made now. Asked again every 30 seconds while this is open.' : 'Public feeds, read by the core: no account, no key. Asked again every 30 seconds while this is open.'],
                 ...(kept ? [['Kept here', `${kept.count.toLocaleString()} candles from ${new Date(kept.first ?? 0).toLocaleDateString()}`] as [string, string]] : []),
               ]} />
               {sym?.kind === 'stock' && data && data.age_ms > 30 * 60_000 && !overHistory && <Signal level="note">Shown as kept {Math.round(data.age_ms / 60_000)} minutes ago: this hour’s requests to Tiingo are almost used.</Signal>}

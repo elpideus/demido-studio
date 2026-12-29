@@ -9,7 +9,7 @@
 //! Stocks and ETFs (M21 to M23; research note 55) come from Tiingo, with the person's own token (`tiingo.main` in the
 //! vault): no stock feed answers without a key, and Tiingo's free plan lets a person show its prices to themselves.
 //! Daily and weekly candles from its end-of-day prices, adjusted for splits and dividends; shorter ones from its 24x5
-//! consolidated feed; symbols from its search. Its free plan answers 50 requests an hour, so a stock's candles are
+//! consolidated feed, adjusted here for splits (`splits.rs`); symbols from its search. Its free plan answers 50 requests an hour, so a stock's candles are
 //! kept 5 to 30 minutes, and Demido stops asking a little before the hour's 50, showing what it kept instead.
 
 pub mod alerts;
@@ -17,6 +17,7 @@ pub mod backtest;
 pub mod history;
 pub mod mend;
 pub mod pine;
+mod splits;
 pub mod ta;
 
 use std::collections::{HashMap, VecDeque};
@@ -86,6 +87,18 @@ const CRYPTO: &[(&str, &str, &str, &str)] = &[
 /// Currencies against the euro and the dollar, from the ECB's daily rates.
 const CURRENCIES: &[(&str, &str)] =
     &[("EUR/USD", "Euro in dollars"), ("EUR/GBP", "Euro in pounds"), ("EUR/CHF", "Euro in Swiss francs"), ("EUR/JPY", "Euro in yen"), ("GBP/USD", "Pound in dollars"), ("USD/JPY", "Dollar in yen")];
+/// The step each crypto pair's price moves in, on Kraken and on Coinbase (a tick, Pine's `syminfo.mintick`).
+const TICKS: &[(&str, f64, f64)] = &[
+    ("BTC/EUR", 0.1, 0.01),
+    ("BTC/USD", 0.1, 0.01),
+    ("ETH/EUR", 0.01, 0.01),
+    ("ETH/USD", 0.01, 0.01),
+    ("SOL/EUR", 0.01, 0.01),
+    ("SOL/USD", 0.01, 0.01),
+    ("XRP/EUR", 0.00001, 0.0001),
+    ("ADA/EUR", 0.000001, 0.0001),
+    ("DOGE/USD", 0.0000001, 0.00001),
+];
 /// Kraken's intervals, in minutes; Coinbase has 1, 5, 15, 60, 360 and 1440 of them.
 const KRAKEN_INTERVALS: &[u32] = &[1, 5, 15, 30, 60, 240, 1440, 10080];
 
@@ -172,6 +185,10 @@ pub struct Candles {
 
 /// Candles kept: when they were asked for, from whom, and what came.
 type Kept = (Instant, String, Vec<Candle>);
+/// When a kept history was brought up to now, and its candles that were still being made.
+type Tail = (Instant, Vec<Candle>);
+/// Held while something is asked for that is asked once at a time.
+type Turn = Arc<tokio::sync::Mutex<()>>;
 
 pub struct Markets {
     http: reqwest::Client,
@@ -184,6 +201,63 @@ pub struct Markets {
     asked: Mutex<VecDeque<Instant>>,
     /// Searches answered, kept a day.
     found: Mutex<HashMap<String, (Instant, Vec<Symbol>)>>,
+    /// When each kept history was last brought up to now, and its candles still being made then (M24).
+    tails: Mutex<HashMap<(String, u32), Tail>>,
+    /// One download at a time of each history.
+    loading: Mutex<HashMap<(String, u32), Turn>>,
+    /// When a stock's splits were last asked for.
+    splits_asked: Mutex<HashMap<String, Instant>>,
+}
+
+/// How long candles are kept before their feed is asked again. A stock's longer: Tiingo's free plan answers 50 requests
+/// an hour (M21).
+fn fresh_for(stock: bool, interval: u32) -> Duration {
+    Duration::from_secs(match (stock, interval) {
+        (true, 1440..) => 1800,
+        (true, _) => (interval as u64 * 60 / 2).max(300),
+        _ => (interval as u64 * 60 / 4).max(15),
+    })
+}
+
+/// The smallest step of a symbol's price: the instrument's own, never read off adjusted prices. A stock's is a cent, and
+/// a hundredth of one under a dollar; a currency pair's is a tenth of a pip, as TradingView has them; a crypto pair's is
+/// its exchange's (`TICKS`), or a finer one when its prices show that the exchange has changed it.
+fn price_step(of: &Candles) -> Option<f64> {
+    if let Some((_, kraken, coinbase)) = TICKS.iter().find(|t| t.0 == of.symbol) {
+        let listed = if of.from.starts_with("Kraken") { *kraken } else { *coinbase };
+        return Some(listed.min(backtest::mintick(&of.candles)));
+    }
+    if CURRENCIES.iter().any(|c| c.0 == of.symbol) {
+        return Some(if of.symbol.ends_with("JPY") { 0.001 } else { 0.00001 });
+    }
+    is_stock(&of.symbol).then(|| if of.candles.last().is_some_and(|c| c.c < 1.0) { 0.0001 } else { 0.01 })
+}
+
+/// What a script is told of the chart it runs on.
+fn context_of(candles: &Candles) -> pine::Context {
+    let pair = CRYPTO.iter().any(|c| c.0 == candles.symbol) || CURRENCIES.iter().any(|c| c.0 == candles.symbol);
+    pine::Context { whole_units: !pair && is_stock(&candles.symbol), mintick: price_step(candles) }
+}
+
+/// Coinbase's candles in an answer, oldest first. It gives time, low, high, open, close and volume, the newest first.
+async fn coinbase_candles(answer: reqwest::Response) -> Result<Vec<Candle>> {
+    let status = answer.status();
+    let got: Value = answer.json().await.map_err(net("Coinbase"))?;
+    if !status.is_success() {
+        return Err(Error::Net(format!("Coinbase answered {status}: {}.", got["message"].as_str().unwrap_or("no reason given"))));
+    }
+    let mut out: Vec<Candle> = got
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let r = r.as_array()?;
+            let n = |i: usize| r.get(i).and_then(Value::as_f64).unwrap_or(f64::NAN);
+            Some(Candle { t: r.first()?.as_i64()? * 1000, l: n(1), h: n(2), o: n(3), c: n(4), v: n(5) })
+        })
+        .collect();
+    out.sort_by_key(|c| c.t);
+    Ok(out)
 }
 
 fn net(who: &str) -> impl Fn(reqwest::Error) -> Error + '_ {
@@ -193,7 +267,18 @@ fn net(who: &str) -> impl Fn(reqwest::Error) -> Error + '_ {
 impl Markets {
     pub fn new(feeds: Feeds, db: std::sync::Arc<crate::db::Db>) -> Self {
         let http = reqwest::Client::builder().user_agent(crate::web::name()).connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build().expect("a client can be made");
-        Self { http, feeds, kept: Mutex::default(), db, vault: None, asked: Mutex::default(), found: Mutex::default() }
+        Self {
+            http,
+            feeds,
+            kept: Mutex::default(),
+            db,
+            vault: None,
+            asked: Mutex::default(),
+            found: Mutex::default(),
+            tails: Mutex::default(),
+            loading: Mutex::default(),
+            splits_asked: Mutex::default(),
+        }
     }
 
     /// The same, with the vault the person's Tiingo token is kept in (M21).
@@ -323,6 +408,9 @@ impl Markets {
             })
             .collect();
         out.sort_by_key(|c| c.t);
+        if interval == 1440 {
+            self.keep_splits(&ticker.to_ascii_uppercase(), &said)?;
+        }
         if out.is_empty() {
             return Err(Error::NotFound(format!("Tiingo has no {} prices for {}.", if interval >= 1440 { "daily" } else { "intraday" }, ticker.to_ascii_uppercase())));
         }
@@ -332,7 +420,7 @@ impl Markets {
     /// Runs a script on a symbol's candles: the chart's, or its history kept on this computer (M24) up to now.
     pub async fn run(&self, source: &str, symbol: &str, interval: u32, history: bool) -> Result<(Candles, std::result::Result<pine::Ran, pine::PineError>)> {
         let candles = if history { self.history_to_now(symbol, interval).await? } else { self.candles(symbol, interval, false).await? };
-        let ctx = pine::Context { whole_units: !CRYPTO.iter().any(|c| c.0 == symbol) && !CURRENCIES.iter().any(|c| c.0 == symbol) && is_stock(symbol) };
+        let ctx = context_of(&candles);
         let source = source.to_string();
         let bars = candles.candles.clone();
         // A backtest over years of minutes is arithmetic enough to keep off the async threads.
@@ -356,6 +444,7 @@ impl Markets {
 
     async fn write_in(&self, chat: &std::sync::Arc<crate::chat::Chat>, ask: &Write, session: String) -> Result<Written> {
         let candles = self.candles(&ask.symbol, ask.interval, false).await?;
+        let ctx = context_of(&candles);
         let mut source = ask.source.clone().unwrap_or_default();
         let mut error: Option<String> = None;
         // A script that ran but did not do what was asked (a strategy that never trades, an indicator when a
@@ -376,10 +465,10 @@ impl Markets {
             let answer = chat.sessions().messages(&session)?.into_iter().rev().find(|m| m.role == "assistant").map(|m| m.content).unwrap_or_default();
             source = script_in(&answer);
             let mut mended = Vec::new();
-            let ran = match pine::run(&source, &candles.candles) {
+            let ran = match pine::run_with(&source, &candles.candles, ctx) {
                 Ok(ran) => Ok(ran),
                 // What small models get wrong is mended, when that makes it run (M28).
-                Err(e) => match mend::mend(&source).and_then(|(m, said)| pine::run(&m, &candles.candles).ok().map(|ran| (m, said, ran))) {
+                Err(e) => match mend::mend(&source).and_then(|(m, said)| pine::run_with(&m, &candles.candles, ctx).ok().map(|ran| (m, said, ran))) {
                     Some((m, said, ran)) => {
                         source = m;
                         mended = said.into_iter().map(String::from).collect();
@@ -422,18 +511,26 @@ impl Markets {
         })
     }
 
-    /// The candles of a symbol at an interval: kept from before while fresh, otherwise asked of its feed.
+    /// The candles of a symbol at an interval: kept from before while fresh, otherwise asked of its feed. A stock's are
+    /// all on one scale: across a split, those before it are as if it had been made already.
     pub async fn candles(&self, symbol: &str, interval: u32, fresh: bool) -> Result<Candles> {
+        let mut given = self.candles_given(symbol, interval, fresh).await?;
+        if given.from == "Tiingo" && interval < 1440 {
+            self.learn_splits(&given.symbol, &given.candles).await;
+            given.candles = self.split_adjusted(&given.symbol, given.candles)?;
+        }
+        Ok(given)
+    }
+
+    /// The same, as the feed gives them.
+    async fn candles_given(&self, symbol: &str, interval: u32, fresh: bool) -> Result<Candles> {
         let stock_asked = !CRYPTO.iter().any(|c| c.0 == symbol) && !CURRENCIES.iter().any(|c| c.0 == symbol) && is_stock(symbol);
         let symbol = &(if stock_asked { symbol.to_ascii_uppercase() } else { symbol.to_string() });
         let key = (symbol.to_string(), interval);
-        // A stock's are kept longer: Tiingo's free plan answers 50 requests an hour (M21).
-        let fresh_for =
-            if stock_asked { Duration::from_secs(if interval >= 1440 { 1800 } else { (interval as u64 * 60 / 2).max(300) }) } else { Duration::from_secs((interval as u64 * 60 / 4).max(15)) };
         let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
         if let Some((at, from, candles)) = kept.clone()
             && (!fresh || stock_asked && at.elapsed() < Duration::from_secs(60))
-            && at.elapsed() < fresh_for
+            && at.elapsed() < fresh_for(stock_asked, interval)
         {
             return Ok(Candles { symbol: symbol.clone(), interval, from, candles, age_ms: at.elapsed().as_millis() as u64 });
         }
@@ -508,20 +605,7 @@ impl Markets {
         };
         let mut url = url::Url::parse(&format!("{}/products/{product}/candles", self.feeds.coinbase)).map_err(|_| Error::Other("Coinbase's address is wrong".into()))?;
         url.query_pairs_mut().append_pair("granularity", &granularity.to_string());
-        let got: Value = self.http.get(url).send().await.map_err(net("Coinbase"))?.json().await.map_err(net("Coinbase"))?;
-        // Coinbase: time, low, high, open, close, volume; the newest first.
-        let mut out: Vec<Candle> = got
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| {
-                let r = r.as_array()?;
-                let n = |i: usize| r.get(i).and_then(Value::as_f64).unwrap_or(f64::NAN);
-                Some(Candle { t: r.first()?.as_i64()? * 1000, l: n(1), h: n(2), o: n(3), c: n(4), v: n(5) })
-            })
-            .collect();
-        out.sort_by_key(|c| c.t);
-        Ok(out)
+        coinbase_candles(self.http.get(url).send().await.map_err(net("Coinbase"))?).await
     }
 
     /// The ECB's daily rates for a pair from a day on, as candles whose four prices are the day's rate.
@@ -532,7 +616,12 @@ impl Markets {
             .unwrap_or_else(|_| "2025-01-01".into());
         let mut url = url::Url::parse(&format!("{}/v1/{since}..", self.feeds.frankfurter)).map_err(|_| Error::Other("Frankfurter's address is wrong".into()))?;
         url.query_pairs_mut().append_pair("base", base).append_pair("symbols", quote);
-        let got: Value = self.http.get(url).send().await.map_err(net("Frankfurter"))?.json().await.map_err(net("Frankfurter"))?;
+        let answer = self.http.get(url).send().await.map_err(net("Frankfurter"))?;
+        let status = answer.status();
+        let got: Value = answer.json().await.map_err(net("Frankfurter"))?;
+        if !status.is_success() {
+            return Err(Error::Net(format!("Frankfurter answered {status}: {}.", got["message"].as_str().unwrap_or("no reason given"))));
+        }
         let mut out: Vec<Candle> = got["rates"]
             .as_object()
             .into_iter()

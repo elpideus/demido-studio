@@ -119,7 +119,7 @@ async fn reading_lists_and_opens_messages_and_marks_nothing() {
     for c in &commands {
         let c = c.to_ascii_uppercase();
         assert!(!c.contains(" SELECT ") && !c.contains("STORE") && !c.contains("EXPUNGE") && !c.contains("MOVE") && !c.contains("COPY"), "{c}");
-        assert!(!c.contains("FETCH") || c.contains("PEEK"), "a fetch that would mark it read: {c}");
+        assert!(!c.contains("FETCH") || c.contains("PEEK") || c.trim_end().ends_with("(UID FLAGS)"), "a fetch that would mark it read: {c}");
         assert!(!c.contains("abcdefgh"), "no password written down: {c}");
     }
 }
@@ -377,4 +377,205 @@ async fn a_pop3_account_lists_reads_searches_and_deletes() {
     assert!(!w.box_.lock().unwrap().inbox.iter().any(|h| String::from_utf8_lossy(&h.raw).contains("Count on Saturday")));
     let commands = w.box_.lock().unwrap().pop_commands.clone();
     assert!(commands.contains(&"PASS".to_string()) && !commands.iter().any(|c| c.contains(&PASSWORD.replace(' ', ""))), "{commands:?}");
+}
+
+/// A short message with a number for its subject, sent so many minutes after noon.
+fn numbered(n: u32) -> Vec<u8> {
+    stand_in::message(
+        "bob@example.org",
+        "me@example.org",
+        &format!("Number {n}"),
+        &format!("Tue, 24 Nov 2026 {:02}:{:02}:00 +0000", 12 + n / 60, n % 60),
+        if n.is_multiple_of(7) { "A heron." } else { "Nothing." },
+    )
+}
+
+fn held(uid: u32, n: u32) -> Held {
+    Held { uid, raw: numbered(n), ..Held::default() }
+}
+
+fn subjects(list: &[Summary]) -> Vec<String> {
+    list.iter().map(|s| s.subject.clone()).collect()
+}
+
+/// The subjects of the messages with these numbers, the newest first.
+fn down(from: u32, to: u32) -> Vec<String> {
+    (to..=from).rev().map(|n| format!("Number {n}")).collect()
+}
+
+async fn with_inbox(inbox: Vec<Held>) -> (World, Account) {
+    let w = world().await;
+    w.box_.lock().unwrap().inbox = inbox;
+    let account = w.mail.add(other(&w, &PASSWORD.replace(' ', ""))).await.unwrap();
+    (w, account)
+}
+
+/// A search keeps what it finds, and the list goes by the server all the same: the new mail around what was found is in
+/// it, and an old message a search brought is not put right under the newest, as if nothing were between.
+#[tokio::test]
+async fn a_search_hides_no_mail_and_puts_none_where_it_is_not() {
+    let (w, account) = with_inbox((1..=60).map(|n| held(n, n)).collect()).await;
+    assert_eq!(subjects(&w.mail.refresh(&account.id, "INBOX").await.unwrap()), down(60, 11));
+    // Three new ones; the search finds the newest of them (63), and old ones (7) further back than the list goes.
+    w.box_.lock().unwrap().inbox.extend((61..=63).map(|n| held(n, n)));
+    let found = w.mail.search(&account.id, "INBOX", "heron").await.unwrap();
+    assert_eq!(found.iter().map(|s| s.uid).collect::<Vec<_>>(), [63, 56, 49, 42, 35, 28, 21, 14, 7]);
+    assert_eq!(subjects(&w.mail.kept(&account.id, "INBOX").unwrap()), down(60, 11), "nothing asked of the server yet: the list is as it was");
+    assert_eq!(w.mail.unseen().unwrap()[0].count, 50, "what is not read yet is counted in the list");
+    assert_eq!(subjects(&w.mail.refresh(&account.id, "INBOX").await.unwrap()), down(63, 14), "61 and 62 too");
+    // What a search found is opened all the same.
+    assert!(w.mail.open_message(&account.id, "INBOX", 7).await.unwrap().text.contains("A heron."));
+}
+
+/// Further back, and after a time away longer than a list: every message once, in order, none missing between.
+#[tokio::test]
+async fn further_back_and_after_a_time_away_nothing_is_missing() {
+    let (w, account) = with_inbox((1..=130).map(|n| held(n, n)).collect()).await;
+    w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    assert_eq!(subjects(&w.mail.refresh_back(&account.id, "INBOX", 100).await.unwrap()), down(130, 31));
+    // A hundred and twenty new ones since: the newest fifty and the old list do not meet.
+    w.box_.lock().unwrap().inbox.extend((131..=250).map(|n| held(n, n)));
+    assert_eq!(subjects(&w.mail.refresh(&account.id, "INBOX").await.unwrap()), down(250, 201));
+    // The list was a hundred long, so it is asked for that far again; what is further back is said to be, by not being there.
+    assert_eq!(subjects(&w.mail.kept_back(&account.id, "INBOX", 1000).unwrap()), down(250, 151));
+    let before = w.box_.lock().unwrap().commands.len();
+    assert_eq!(subjects(&w.mail.refresh_back(&account.id, "INBOX", 1000).await.unwrap()), down(250, 1));
+    // Only the headers not kept are fetched: 1 to 30, and 131 to 150.
+    let asked: Vec<String> = w.box_.lock().unwrap().commands[before..].iter().filter(|c| c.contains("HEADER")).cloned().collect();
+    let uids: usize = asked.iter().map(|c| c.split_whitespace().nth(3).unwrap().split(',').count()).sum();
+    assert_eq!(uids, 50, "{asked:?}");
+}
+
+/// Deleted or moved away by another program, moved here with an older date, read or starred elsewhere: the list says so.
+#[tokio::test]
+async fn what_another_program_did_shows() {
+    let (w, account) = with_inbox((1..=70).map(|n| held(n, n)).collect()).await;
+    w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    w.mail.open_message(&account.id, "INBOX", 65).await.unwrap();
+    {
+        let mut b = w.box_.lock().unwrap();
+        b.inbox.retain(|h| h.uid != 65 && h.uid != 70);
+        b.inbox.iter_mut().find(|h| h.uid == 66).unwrap().seen = true;
+        // An old one, moved here now: its number is new, its date is not.
+        b.inbox.push(held(200, 0));
+    }
+    let list = w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    let expected: Vec<String> = [69, 68, 67, 66, 64].into_iter().chain((20..=63).rev()).map(|n| format!("Number {n}")).chain(["Number 0".to_string()]).collect();
+    assert_eq!(subjects(&list), expected);
+    assert!(list.iter().find(|s| s.uid == 66).unwrap().seen);
+    assert!(w.mail.open_message(&account.id, "INBOX", 65).await.is_err(), "deleted there: forgotten here, its text too");
+    // All of it gone.
+    w.box_.lock().unwrap().inbox.clear();
+    assert!(w.mail.refresh(&account.id, "INBOX").await.unwrap().is_empty());
+    assert!(w.mail.unseen().unwrap().is_empty());
+}
+
+/// A mailbox the server numbered again: the same numbers name other messages. A search does not mix them, and nothing is
+/// opened, marked, moved or deleted by an old number.
+#[tokio::test]
+async fn a_mailbox_numbered_again_is_never_gone_through_by_the_old_numbers() {
+    let (w, account) = with_inbox((1..=5).map(|n| held(n, n)).collect()).await;
+    w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    {
+        let mut b = w.box_.lock().unwrap();
+        b.uid_validity = 8;
+        b.inbox = (1..=5).map(|n| held(n, 20 + n)).collect();
+    }
+    // Refused, and refused again when it is tried again.
+    for _ in 0..2 {
+        assert!(w.mail.open_message(&account.id, "INBOX", 3).await.is_err());
+        assert!(w.mail.set_flags(&account.id, "INBOX", &[3], Some(true), None).await.is_err());
+        assert!(w.mail.move_message(&account.id, "INBOX", &[3], "Archive").await.is_err());
+        assert!(w.mail.delete_message(&account.id, "INBOX", &[3]).await.is_err());
+    }
+    {
+        let b = w.box_.lock().unwrap();
+        assert!(b.inbox.len() == 5 && b.inbox.iter().all(|h| !h.seen), "nothing was marked, moved or deleted");
+    }
+    // Number 21 is a heron's: found under its new number, and the list is only the new mailbox's.
+    assert_eq!(subjects(&w.mail.search(&account.id, "INBOX", "heron").await.unwrap()), ["Number 21"]);
+    assert!(w.mail.delete_message(&account.id, "INBOX", &[3]).await.is_err(), "still an old number: only number 1 was found under the new ones");
+    assert_eq!(subjects(&w.mail.refresh(&account.id, "INBOX").await.unwrap()), down(25, 21));
+    assert_eq!(w.mail.open_message(&account.id, "INBOX", 3).await.unwrap().summary.subject, "Number 23");
+}
+
+/// A server whose numbers do not grow with what arrives, and messages with no date, or one that cannot be.
+#[tokio::test]
+async fn numbers_out_of_order_and_no_dates() {
+    let undated = |subject: &str, more: &str| format!("From: bob@example.org\r\nSubject: {subject}\r\n{more}\r\nHello.\r\n").into_bytes();
+    let (w, account) = with_inbox(vec![held(900, 1), held(5, 2), held(7, 3)]).await;
+    assert_eq!(subjects(&w.mail.refresh(&account.id, "INBOX").await.unwrap()), down(3, 1));
+    {
+        let mut b = w.box_.lock().unwrap();
+        b.inbox.push(held(8, 4));
+        b.inbox.push(Held { uid: 9, raw: undated("Arrived", ""), ..Held::default() });
+        b.inbox.push(Held {
+            uid: 10,
+            raw: undated("Received", "Received: from a by b; Tue, 24 Nov 2026 12:06:00 +0000\r\nReceived: from c by a; Tue, 24 Nov 2026 01:00:00 +0000\r\n"),
+            ..Held::default()
+        });
+        b.inbox.push(Held { uid: 11, raw: undated("From 2099", "Date: Thu, 24 Dec 2099 01:00:00 +0000\r\n"), ..Held::default() });
+        b.inbox.push(held(12, 8));
+        b.inbox.push(Held { uid: 13, raw: undated("Never", ""), ..Held::default() });
+        b.inbox.push(held(14, 9));
+        b.arrived.insert(9, "24-Nov-2026 12:05:00 +0000".into());
+        b.arrived.insert(11, "24-Nov-2026 12:07:00 +0000".into());
+    }
+    let list = w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    assert_eq!(subjects(&list), ["Number 9", "Never", "Number 8", "From 2099", "Received", "Arrived", "Number 4", "Number 3", "Number 2", "Number 1"]);
+    assert_eq!(list.iter().find(|s| s.subject == "Never").unwrap().date, None);
+}
+
+/// POP3's list is the server's too: the newest in their order, further back when asked, and no number given twice.
+#[tokio::test]
+async fn pop3_lists_as_the_server_does_and_gives_no_number_twice() {
+    let w = world().await;
+    let nameless = |uid: u32| Held { uid, raw: format!("From: bob@example.org\r\nSubject: Number {uid}\r\n\r\nHello.\r\n").into_bytes(), ..Held::default() };
+    w.box_.lock().unwrap().inbox = (1..=70).map(nameless).collect();
+    let pop = stand_in::start_pop(w.box_.clone()).await.unwrap();
+    let account = w.mail.add(NewAccount { incoming: Some("pop3".into()), imap_port: Some(pop), ..other(&w, &PASSWORD.replace(' ', "")) }).await.unwrap();
+    let list = w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    assert_eq!(subjects(&list), down(70, 21), "in the order they arrived, with no dates at all");
+    assert_eq!(subjects(&w.mail.refresh_back(&account.id, "INBOX", 100).await.unwrap()), down(70, 1));
+    // The newest is deleted elsewhere, and another arrives: it does not get the number of the one that is gone.
+    let numbers: Vec<u32> = w.mail.kept_back(&account.id, "INBOX", 100).unwrap().iter().map(|s| s.uid).collect();
+    {
+        let mut b = w.box_.lock().unwrap();
+        b.inbox.retain(|h| h.uid > 20 && h.uid != 70);
+    }
+    w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    w.box_.lock().unwrap().inbox.push(nameless(71));
+    let list = w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    assert_eq!(list[0].subject, "Number 71");
+    assert!(!numbers.contains(&list[0].uid), "{} was another's", list[0].uid);
+}
+
+/// Mail in Japanese, from the server to the list, the text, the file and a search: the search is said to be in UTF-8.
+#[tokio::test]
+async fn japanese_mail_is_listed_opened_and_searched() {
+    use base64::Engine as _;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let sjis = |t: &str| encoding_rs::SHIFT_JIS.encode(t).0.into_owned();
+    let raw = [
+        format!("From: =?cp932?B?{}?= <taro@example.jp>\r\nSubject: =?ISO-2022-JP?B?GyRCMnE1RCROO3FOQRsoQg==?=\r\nDate: Tue, 24 Nov 2026 07:30:00 +0000\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain; charset=Shift_JIS\r\n\r\n", b64(&sjis("山田 太郎"))).into_bytes(),
+        sjis("資料をお送りします。"),
+        format!("\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"=?cp932?B?{}?=\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n--b--\r\n", b64(&sjis("会議資料.pdf"))).into_bytes(),
+    ]
+    .concat();
+    let (w, account) = with_inbox(vec![Held { uid: 1, raw, ..Held::default() }]).await;
+    let list = w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    assert_eq!((list[0].from.as_str(), list[0].subject.as_str()), ("山田 太郎 <taro@example.jp>", "会議の資料"));
+    let opened = w.mail.open_message(&account.id, "INBOX", 1).await.unwrap();
+    assert_eq!((opened.text.trim(), opened.files.as_slice()), ("資料をお送りします。", ["会議資料.pdf".to_string()].as_slice()));
+    assert_eq!(w.mail.file(&account.id, "INBOX", 1, 0).await.unwrap().0, "会議資料.pdf");
+    w.mail.search(&account.id, "INBOX", "資料").await.unwrap();
+    assert!(w.box_.lock().unwrap().commands.iter().any(|c| c.contains("UID SEARCH CHARSET UTF-8 TEXT \"資料\"")), "said to be UTF-8");
+    // As an earlier Demido kept it, unread: read once more when it is listed and opened next.
+    w.mail.db.with(|c| c.execute("UPDATE email_messages SET subject = '\u{1b}$B2q5D', text = '\u{fffd}\u{fffd}', head_again = 1, text_again = 1", [])).unwrap();
+    assert_eq!(w.mail.refresh(&account.id, "INBOX").await.unwrap()[0].subject, "会議の資料");
+    assert_eq!(w.mail.open_message(&account.id, "INBOX", 1).await.unwrap().text.trim(), "資料をお送りします。");
+    // One that is no longer to be had is shown as it was kept.
+    w.mail.db.with(|c| c.execute("UPDATE email_messages SET text = 'As kept', text_again = 1", [])).unwrap();
+    w.box_.lock().unwrap().inbox.clear();
+    assert_eq!(w.mail.open_message(&account.id, "INBOX", 1).await.unwrap().text, "As kept");
 }

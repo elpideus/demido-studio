@@ -46,11 +46,22 @@ describe('opening mail', () => {
   it('never shows one folder’s messages in another', async () => {
     core.reply('GET', /\/messages\?/, () => LATER)
     await show()
-    const inbox = core.last('GET', /messages\?folder=INBOX$/)
+    const inbox = core.last('GET', /messages\?folder=INBOX&many=50$/)
     await press('Other')
-    await core.last('GET', /messages\?folder=Other$/).answer([])
+    await core.last('GET', /messages\?folder=Other&many=50$/).answer([])
     await inbox.answer([mail(1)])
     expect(screen.queryByText('Subject 1')).toBeNull()
+  })
+
+  it('goes further back when it is asked to, for as long as the server has more', async () => {
+    const all = Array.from({ length: 70 }, (_, i) => mail(i + 1))
+    core.reply('GET', /\/messages\?/, (_, path) => all.slice(0, Number(/many=(\d+)/.exec(path)![1])))
+    await show()
+    expect(screen.queryByText('Subject 60')).toBeNull()
+    await press('Show older mail')
+    expect(core.last('GET', /fresh=true/).path).toContain('many=100')
+    expect(screen.getByText('Subject 60')).toBeTruthy()
+    expect(screen.queryByText('Show older mail')).toBeNull()
   })
 })
 

@@ -48,6 +48,8 @@ pub struct Mailbox {
     pub sent: Vec<Sent>,
     /// It plays Gmail: `X-GM-EXT-1`, and each message's labels.
     pub gmail: bool,
+    /// When a message arrived, by its UID, for those it is to say that of (`INTERNALDATE`): `24-Nov-2026 07:30:00 +0000`.
+    pub arrived: std::collections::HashMap<u32, String>,
     /// Every POP3 command, as it came (the password in PASS taken out).
     pub pop_commands: Vec<String>,
 }
@@ -149,6 +151,7 @@ fn answers(held: &Held, criteria: &[String]) -> bool {
                 let (field, value) = (rest.next().map(|f| f.to_lowercase()).unwrap_or_default(), rest.next().map(|v| v.to_lowercase()).unwrap_or_default());
                 head.lines().any(|l| l.starts_with(&format!("{field}:")) && l.contains(&value))
             }
+            "UID" => rest.next().is_some_and(|set| names(set, held.uid)),
             "UNSEEN" => !held.seen,
             "FLAGGED" => held.flagged,
             "CHARSET" => {
@@ -270,6 +273,9 @@ async fn imap(stream: TcpStream, box_: Shared) {
                     let mut parts = format!("* {n} FETCH (UID {}", h.uid).into_bytes();
                     if upper.contains("FLAGS") {
                         parts.extend_from_slice(format!(" {}", flags_of(h)).as_bytes());
+                    }
+                    if let Some(when) = b.arrived.get(&h.uid).filter(|_| upper.contains("INTERNALDATE")) {
+                        parts.extend_from_slice(format!(" INTERNALDATE \"{when}\"").as_bytes());
                     }
                     if upper.contains("RFC822.SIZE") {
                         parts.extend_from_slice(format!(" RFC822.SIZE {}", h.raw.len()).as_bytes());

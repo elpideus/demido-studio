@@ -2,25 +2,41 @@
 //! newer (or older than what is kept) asked for afterwards. One source a symbol, so that a backtest never trades on
 //! the step where two exchanges' prices meet: crypto from Coinbase alone (Kraken gives only its newest 720 candles),
 //! currencies from the ECB's daily rates, stocks from Tiingo's daily prices. Written out as CSV for other programs.
+//!
+//! What is kept is known to be whole or not. Beside the candles are the stretches of time their source has answered for
+//! (`market_spans`): between two of them is what was never loaded, and that is asked for; a time inside one with no
+//! candle in it is one when nothing was traded, and is not asked for again. A chart and a backtest are given the newest
+//! stretch, never two with a hole between them.
+//!
+//! A stock's day and week are adjusted for splits and dividends by its source, and all of the past is written anew at
+//! each: what is kept is put on the same scale before anything is added to it (`on_one_scale`).
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use utoipa::ToSchema;
 
-use super::{CRYPTO, CURRENCIES, Candle, Candles, Markets, STOCK_INTERVALS, is_stock, net};
+use super::{CRYPTO, CURRENCIES, Candle, Candles, Markets, STOCK_INTERVALS, Turn, fresh_for, is_stock, net};
 use crate::{Error, Result};
 
 /// At most this many requests to Coinbase in one download (36,000 candles), asked four a second.
 pub const COINBASE_REQUESTS: usize = 120;
-const COINBASE_PAUSE: Duration = Duration::from_millis(250);
+const COINBASE_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 250 });
+/// At most this many when a chart or a backtest brings a history up to now by itself; the next one goes on from there.
+const COINBASE_LOOKS: usize = 24;
+/// A history kept before its stretches were known has this many of its longest gaps asked about, once. The rest are
+/// taken for what they nearly always are: minutes when nobody traded.
+const GAPS_ASKED: usize = 20;
+/// A candle may still change this long after it closed.
+const SETTLES: i64 = 120_000;
 /// The oldest day each source is asked for.
 const COINBASE_FIRST: i64 = 1_420_070_400_000; // 2015-01-01
 const ECB_FIRST: i64 = 915_408_000_000; // 1999-01-04
 const TIINGO_FIRST: i64 = 631_152_000_000; // 1990-01-01
 const DAY: i64 = 86_400_000;
 const WEEK: i64 = 7 * DAY;
+/// A stock exchange is never closed this long: a longer gap between a stock's candles is one that was not loaded.
+const LONGEST_CLOSED: i64 = 5 * DAY;
 /// 1970-01-05, a Monday: weeks start there, as TradingView's do.
 const MONDAY: i64 = 4 * DAY;
 
@@ -41,6 +57,12 @@ pub struct History {
     pub asked: usize,
     #[serde(default)]
     pub stopped_at_limit: bool,
+    /// Stretches between the first and the last candle that were never loaded.
+    #[serde(default)]
+    pub missing: usize,
+    /// With some missing, the first candle after the last of them: a chart and a backtest start here.
+    #[serde(default)]
+    pub whole_from: Option<i64>,
 }
 
 /// What the person asks to download.
@@ -109,10 +131,86 @@ fn coinbase_size(interval: u32) -> Option<(i64, usize)> {
     })
 }
 
+/// The kept candles of a stock with its source's newest answer, all on the answer's scale. A split or a dividend since
+/// changed every price before it in the same proportion, which the candles in both tell. After the answer's first candle
+/// the answer is right; the first itself may be of a week it has only the end of. `None`: they share no candle to compare.
+fn on_one_scale(kept: &[Candle], now: &[Candle]) -> Option<Vec<Candle>> {
+    let first = now.first()?.t;
+    // The newest one kept may be of a week that was still going on: it says nothing of the scale.
+    let (_, settled) = kept.split_last()?;
+    let middle = |mut of: Vec<f64>| {
+        of.retain(|r| r.is_finite() && *r > 0.0);
+        of.sort_by(f64::total_cmp);
+        of.get(of.len() / 2).copied()
+    };
+    let shared: Vec<(&Candle, &Candle)> = settled.iter().filter(|k| k.t >= first).filter_map(|k| now.binary_search_by_key(&k.t, |n| n.t).ok().map(|at| (k, &now[at]))).take(5).collect();
+    let near_one = |r: f64| if (r - 1.0).abs() < 1e-7 { 1.0 } else { r };
+    let price = near_one(middle(shared.iter().map(|(k, n)| n.c / k.c).collect())?);
+    let volume = near_one(middle(shared.iter().map(|(k, n)| n.v / k.v).collect()).unwrap_or(1.0));
+    let known = shared.first().is_some_and(|(k, _)| k.t == first);
+    let older = kept.iter().take_while(|k| k.t < first || known && k.t == first).map(|k| Candle { t: k.t, o: k.o * price, h: k.h * price, l: k.l * price, c: k.c * price, v: k.v * volume });
+    Some(older.chain(now.iter().skip(known as usize).copied()).collect())
+}
+
+/// Puts a stretch among others, in order, with those it touches made one.
+fn with_span(spans: &[(i64, i64)], new: (i64, i64)) -> Vec<(i64, i64)> {
+    let mut all: Vec<(i64, i64)> = spans.iter().copied().chain([new]).collect();
+    all.sort_unstable();
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for (from, to) in all {
+        match out.last_mut() {
+            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+            _ => out.push((from, to)),
+        }
+    }
+    out
+}
+
+/// What came of asking for what is not kept.
+#[derive(Default)]
+struct Loaded {
+    asked: usize,
+    /// More is missing than was asked for this time.
+    stopped: bool,
+    /// The candles still being made, which are shown and not kept.
+    unsettled: Vec<Candle>,
+    /// Milliseconds since the source was asked.
+    age_ms: u64,
+}
+
+/// One run of requests to Coinbase for a history.
+struct Asking<'a> {
+    symbol: &'a str,
+    product: &'a str,
+    interval: u32,
+    /// Coinbase's size, in seconds, and how many of them make one candle of the timeframe.
+    size: i64,
+    many: usize,
+    /// From here on candles may still change.
+    settled: i64,
+    /// Requests that may still be made, and those made.
+    left: usize,
+    asked: usize,
+    unsettled: Vec<Candle>,
+}
+
+/// Where trading went on, seen from an empty page.
+enum Traded {
+    On(i64),
+    Never,
+    /// The requests were used up first.
+    NotKnown,
+}
+
+/// The name a symbol's history is kept under: a stock's ticker however it was typed.
+fn kept_as(symbol: &str) -> String {
+    if CRYPTO.iter().any(|c| c.0 == symbol) || CURRENCIES.iter().any(|c| c.0 == symbol) { symbol.to_string() } else { symbol.to_ascii_uppercase() }
+}
+
 impl Markets {
     /// The kept histories, the newest first.
     pub fn histories(&self) -> Result<Vec<History>> {
-        self.db.with(|c| {
+        let mut all: Vec<History> = self.db.with(|c| {
             c.prepare(
                 "SELECT h.symbol, h.interval, h.source, h.updated_at, count(m.t), min(m.t), max(m.t) FROM market_histories h
                  LEFT JOIN market_history m ON m.symbol = h.symbol AND m.interval = h.interval GROUP BY h.symbol, h.interval ORDER BY h.updated_at DESC",
@@ -128,194 +226,410 @@ impl Markets {
                     last: r.get(6)?,
                     asked: 0,
                     stopped_at_limit: false,
+                    missing: 0,
+                    whole_from: None,
                 })
             })?
             .collect()
-        })
+        })?;
+        for h in &mut all {
+            let spans = self.spans(&h.symbol, h.interval)?;
+            h.missing = spans.len().saturating_sub(1);
+            if h.missing > 0 {
+                h.whole_from = spans.last().map(|s| s.0);
+            }
+        }
+        Ok(all)
     }
 
     fn history_facts(&self, symbol: &str, interval: u32) -> Result<Option<History>> {
         Ok(self.histories()?.into_iter().find(|h| h.symbol == symbol && h.interval == interval))
     }
 
-    /// The kept candles of a symbol at an interval, oldest first.
-    pub fn history_candles(&self, symbol: &str, interval: u32) -> Result<Vec<Candle>> {
+    /// The candles kept of a symbol at an interval as its source gave them, oldest first, from a time on.
+    fn rows(&self, symbol: &str, interval: u32, from: i64) -> Result<Vec<Candle>> {
         self.db.with(|c| {
-            c.prepare("SELECT t, o, h, l, c, v FROM market_history WHERE symbol = ?1 AND interval = ?2 ORDER BY t")?
-                .query_map(rusqlite::params![symbol, interval], |r| Ok(Candle { t: r.get(0)?, o: r.get(1)?, h: r.get(2)?, l: r.get(3)?, c: r.get(4)?, v: r.get(5)? }))?
+            c.prepare("SELECT t, o, h, l, c, v FROM market_history WHERE symbol = ?1 AND interval = ?2 AND t >= ?3 ORDER BY t")?
+                .query_map(rusqlite::params![symbol, interval, from], |r| Ok(Candle { t: r.get(0)?, o: r.get(1)?, h: r.get(2)?, l: r.get(3)?, c: r.get(4)?, v: r.get(5)? }))?
                 .collect()
         })
     }
 
-    /// The kept history as the chart's candles are given, for a backtest over it.
-    pub fn kept_history(&self, symbol: &str, interval: u32) -> Result<Candles> {
-        let facts = self.history_facts(symbol, interval)?.ok_or_else(|| Error::NotFound(format!("No history of {symbol} at this timeframe is kept yet: download it first.")))?;
-        let candles = self.history_candles(symbol, interval)?;
-        Ok(Candles { symbol: symbol.into(), interval, from: facts.source, candles, age_ms: (crate::now_ms() - facts.updated_at).max(0) as u64 })
+    /// The kept candles of a symbol at an interval, oldest first: the newest that follow each other with none missing.
+    pub fn history_candles(&self, symbol: &str, interval: u32) -> Result<Vec<Candle>> {
+        let symbol = &kept_as(symbol);
+        let from = self.spans(symbol, interval)?.last().map_or(i64::MIN, |s| s.0);
+        let rows = self.rows(symbol, interval, from)?;
+        if interval < 1440 && is_stock(symbol) { self.split_adjusted(symbol, rows) } else { Ok(rows) }
     }
 
-    /// The kept history with the feed's newest candles after it (M24), so that a chart and a backtest over years
-    /// still end at the candle being made now. Without the feed, the kept candles alone.
+    /// The kept history as the chart's candles are given, for a backtest over it.
+    pub fn kept_history(&self, symbol: &str, interval: u32) -> Result<Candles> {
+        let symbol = &kept_as(symbol);
+        let (from, updated_at) = self.history_source(symbol, interval)?;
+        let candles = self.history_candles(symbol, interval)?;
+        Ok(Candles { symbol: symbol.into(), interval, from, candles, age_ms: (crate::now_ms() - updated_at).max(0) as u64 })
+    }
+
+    /// Who gave a kept history, and when it was last added to.
+    fn history_source(&self, symbol: &str, interval: u32) -> Result<(String, i64)> {
+        let found = self.db.with(|c| {
+            c.prepare("SELECT source, updated_at FROM market_histories WHERE symbol = ?1 AND interval = ?2")?
+                .query_map(rusqlite::params![symbol, interval], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .next()
+                .transpose()
+        })?;
+        found.ok_or_else(|| Error::NotFound(format!("No history of {symbol} at this timeframe is kept yet: download it first.")))
+    }
+
+    /// The kept history up to the candle being made now (M24): what is missing of it is asked of the same source and
+    /// kept. Where not all of it could be had, it says up to when it goes. Without the feed, the kept candles alone.
     pub async fn history_to_now(&self, symbol: &str, interval: u32) -> Result<Candles> {
+        let symbol = &kept_as(symbol);
+        self.history_source(symbol, interval)?;
+        let turn = self.one_history_at_a_time(symbol, interval);
+        let caught_up = match turn.try_lock() {
+            Ok(_turn) => self.catch_up(symbol, interval).await,
+            // A download of it is going on: what it has kept so far.
+            Err(_) => Ok(Loaded { stopped: true, ..Loaded::default() }),
+        };
         let mut kept = self.kept_history(symbol, interval)?;
-        if let Ok(live) = self.candles(symbol, interval, false).await {
-            let last = kept.candles.last().map(|c| c.t).unwrap_or(i64::MIN);
-            let before = kept.candles.len();
-            for c in live.candles.into_iter().filter(|c| c.t >= last) {
-                if c.t == last {
-                    kept.candles.pop();
+        let up_to = |kept: &Candles| kept.candles.last().map(|c| iso(c.t)[..10].to_string()).unwrap_or_default();
+        match caught_up {
+            Ok(loaded) => {
+                if let Some(first) = loaded.unsettled.first().map(|c| c.t) {
+                    kept.candles.retain(|c| c.t < first);
+                    kept.candles.extend(loaded.unsettled);
+                    if interval < 1440 && kept.from == "Tiingo" {
+                        kept.candles = self.split_adjusted(symbol, kept.candles)?;
+                    }
                 }
-                kept.candles.push(c);
+                if loaded.stopped {
+                    kept.from = format!("{}, up to {} so far: the rest is still being loaded", kept.from, up_to(&kept));
+                } else {
+                    kept.age_ms = loaded.age_ms;
+                }
             }
-            if kept.candles.len() > before {
-                kept.from = format!("{}, then {}", kept.from, live.from);
-                kept.age_ms = live.age_ms;
+            Err(e) => {
+                tracing::warn!("The history of {symbol} at {interval} minutes was not brought up to now: {e}");
+                kept.from = format!("{}, up to {}: the newest could not be loaded", kept.from, up_to(&kept));
             }
         }
         Ok(kept)
     }
 
     pub fn forget_history(&self, symbol: &str, interval: u32) -> Result<()> {
+        self.tails.lock().unwrap_or_else(|e| e.into_inner()).remove(&(symbol.to_string(), interval));
         self.db.with(|c| {
-            c.execute("DELETE FROM market_history WHERE symbol = ?1 AND interval = ?2", rusqlite::params![symbol, interval])?;
-            c.execute("DELETE FROM market_histories WHERE symbol = ?1 AND interval = ?2", rusqlite::params![symbol, interval])
-        })?;
-        Ok(())
+            let tx = c.unchecked_transaction()?;
+            for table in ["market_history", "market_histories", "market_spans"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE symbol = ?1 AND interval = ?2"), rusqlite::params![symbol, interval])?;
+            }
+            tx.commit()
+        })
     }
 
-    fn keep_history(&self, symbol: &str, interval: u32, source: &str, candles: &[Candle]) -> Result<()> {
+    /// One download at a time of each history.
+    fn one_history_at_a_time(&self, symbol: &str, interval: u32) -> Turn {
+        self.loading.lock().unwrap_or_else(|e| e.into_inner()).entry((symbol.into(), interval)).or_default().clone()
+    }
+
+    /// The stretches of time the source has answered for, oldest first. Each goes from its first moment up to the one to
+    /// ask from next. Those of a history kept before they were written down are worked out from its candles, once.
+    fn spans(&self, symbol: &str, interval: u32) -> Result<Vec<(i64, i64)>> {
+        let known: Vec<(i64, i64)> = self.db.with(|c| {
+            c.prepare("SELECT from_t, to_t FROM market_spans WHERE symbol = ?1 AND interval = ?2 ORDER BY from_t")?
+                .query_map(rusqlite::params![symbol, interval], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })?;
+        if !known.is_empty() {
+            return Ok(known);
+        }
+        let times: Vec<i64> =
+            self.db.with(|c| c.prepare("SELECT t FROM market_history WHERE symbol = ?1 AND interval = ?2 ORDER BY t")?.query_map(rusqlite::params![symbol, interval], |r| r.get(0))?.collect())?;
+        let (Some(first), Some(last)) = (times.first(), times.last()) else { return Ok(Vec::new()) };
+        let step = interval as i64 * 60_000;
+        let mut gaps: Vec<(i64, i64)> = times.windows(2).map(|w| (w[0] + step, w[1])).filter(|g| g.1 > g.0).collect();
+        if CRYPTO.iter().any(|c| c.0 == symbol) {
+            gaps.sort_by_key(|g| g.0 - g.1);
+            gaps.truncate(GAPS_ASKED);
+            gaps.sort_unstable();
+        } else if interval < 1440 {
+            gaps.retain(|g| g.1 - g.0 > LONGEST_CLOSED);
+        } else {
+            // Rates and daily prices always came in one answer, from the last one kept on.
+            gaps.clear();
+        }
+        let mut spans = Vec::new();
+        let mut from = *first;
+        for (end, next) in gaps {
+            spans.push((from, end));
+            from = next;
+        }
+        spans.push((from, *last));
+        self.db.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            write_spans(&tx, symbol, interval, &spans)?;
+            tx.commit()
+        })?;
+        Ok(spans)
+    }
+
+    /// Keeps the candles of one answer, and the stretch it answered for; an empty stretch adds nothing to what is known.
+    /// `whole`: they are all there is of the history, in place of what was kept.
+    fn keep_history(&self, symbol: &str, interval: u32, source: &str, candles: &[Candle], answered: (i64, i64), whole: bool) -> Result<()> {
+        let spans = if whole { Vec::new() } else { self.spans(symbol, interval)? };
+        let spans = if answered.1 > answered.0 || !candles.is_empty() { with_span(&spans, answered) } else { spans };
         let at = crate::now_ms();
         self.db.with(|c| {
             let tx = c.unchecked_transaction()?;
+            if whole {
+                tx.execute("DELETE FROM market_history WHERE symbol = ?1 AND interval = ?2", rusqlite::params![symbol, interval])?;
+            }
             {
                 let mut put = tx.prepare("INSERT OR REPLACE INTO market_history (symbol, interval, t, o, h, l, c, v) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
                 for k in candles.iter().filter(|k| [k.o, k.h, k.l, k.c].iter().all(|v| v.is_finite())) {
                     put.execute(rusqlite::params![symbol, interval, k.t, k.o, k.h, k.l, k.c, if k.v.is_finite() { k.v } else { 0.0 }])?;
                 }
             }
+            write_spans(&tx, symbol, interval, &spans)?;
+            // A pair with no candle yet is no history.
             tx.execute(
-                "INSERT INTO market_histories (symbol, interval, source, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (symbol, interval) DO UPDATE SET source = ?3, updated_at = ?4",
+                "INSERT INTO market_histories (symbol, interval, source, updated_at) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM market_history WHERE symbol = ?1 AND interval = ?2)
+                 ON CONFLICT (symbol, interval) DO UPDATE SET source = ?3, updated_at = ?4",
                 rusqlite::params![symbol, interval, source, at],
             )?;
             tx.commit()
-        })?;
-        Ok(())
+        })
     }
 
     /// Downloads a symbol's history from `since` on, asking only for what is not kept yet.
     pub async fn download(&self, ask: &Download) -> Result<History> {
-        let (symbol, interval) = (ask.symbol.trim(), ask.interval);
-        let kept = self.history_facts(symbol, interval)?;
-        let now = crate::now_ms();
-        let (source, got, asked, stopped) = if let Some((_, _, _, product)) = CRYPTO.iter().find(|c| c.0 == symbol) {
-            let (size, many) = coinbase_size(interval).ok_or_else(|| Error::Invalid(format!("{symbol} has no candles of {interval} minutes.")))?;
-            let since = ask.since.unwrap_or(COINBASE_FIRST).max(COINBASE_FIRST);
-            let mut budget = COINBASE_REQUESTS;
-            let mut got = Vec::new();
-            let mut stopped = false;
-            match &kept {
-                // Newer than what is kept, then older when asked for.
-                Some(h) if h.first.is_some() => {
-                    let (first, last) = (h.first.unwrap_or(now), h.last.unwrap_or(now));
-                    got.extend(self.coinbase_back(product, size, many, interval, last, now, &mut budget, &mut stopped).await?);
-                    if since < first {
-                        got.extend(self.coinbase_back(product, size, many, interval, since, first - 1, &mut budget, &mut stopped).await?);
-                    }
-                }
-                _ => got.extend(self.coinbase_back(product, size, many, interval, since, now, &mut budget, &mut stopped).await?),
-            }
-            ("Coinbase".to_string(), got, COINBASE_REQUESTS - budget, stopped)
+        let (symbol, interval) = (&kept_as(ask.symbol.trim()), ask.interval);
+        let turn = self.one_history_at_a_time(symbol, interval);
+        let _turn = turn.lock().await;
+        let source;
+        let loaded = if let Some((_, _, _, product)) = CRYPTO.iter().find(|c| c.0 == symbol) {
+            source = "Coinbase";
+            self.load_crypto(symbol, product, interval, Some(ask.since.unwrap_or(COINBASE_FIRST).max(COINBASE_FIRST)), COINBASE_REQUESTS).await?
         } else if CURRENCIES.iter().any(|c| c.0 == symbol) {
-            if interval != 1440 {
-                return Err(Error::Invalid(format!("{symbol} comes from the ECB's daily rates: only daily candles.")));
-            }
-            let since = match &kept {
-                Some(h) if ask.since.is_none_or(|s| s >= h.first.unwrap_or(now)) => h.last.unwrap_or(ECB_FIRST),
-                _ => ask.since.unwrap_or(ECB_FIRST),
-            };
-            ("the European Central Bank".to_string(), self.ecb(symbol, since).await?, 1, false)
+            source = "the European Central Bank";
+            self.load_rates(symbol, interval, Some(ask.since.unwrap_or(ECB_FIRST).max(ECB_FIRST))).await?
         } else if is_stock(symbol) {
-            let symbol_up = symbol.to_ascii_uppercase();
+            source = "Tiingo";
             if !STOCK_INTERVALS.contains(&interval) {
-                return Err(Error::Invalid(format!("{symbol_up} has candles of 5, 15, 30, 60 and 240 minutes, a day and a week.")));
+                return Err(Error::Invalid(format!("{symbol} has candles of 5, 15, 30, 60 and 240 minutes, a day and a week.")));
             }
-            let got = if interval >= 1440 {
-                let since = match &kept {
-                    Some(h) if ask.since.is_none_or(|s| s >= h.first.unwrap_or(now)) => h.last.unwrap_or(TIINGO_FIRST),
-                    _ => ask.since.unwrap_or(TIINGO_FIRST).max(TIINGO_FIRST),
-                };
-                self.stock_since(&symbol_up, interval, Some(since)).await?
-            } else {
-                // Tiingo keeps only the newest couple of thousand intraday candles: what the chart asks for.
-                self.candles(&symbol_up, interval, false).await?.candles
-            };
-            self.keep_history(&symbol_up, interval, "Tiingo", &got)?;
-            let mut h = self.history_facts(&symbol_up, interval)?.ok_or_else(|| Error::Other("the history was not kept".into()))?;
-            h.asked = 1;
-            return Ok(h);
+            if interval >= 1440 { self.load_stock_days(symbol, interval, ask.since.unwrap_or(TIINGO_FIRST)).await? } else { self.load_stock_minutes(symbol, interval).await? }
         } else {
             return Err(Error::NotFound(format!("Demido has no prices for \"{symbol}\".")));
         };
-        if got.is_empty() && kept.is_none() {
+        let Some(mut h) = self.history_facts(symbol, interval)? else {
+            self.forget_history(symbol, interval)?;
             return Err(Error::NotFound(format!("{source} gave no candles of {symbol} for that range.")));
-        }
-        self.keep_history(symbol, interval, &source, &got)?;
-        let mut h = self.history_facts(symbol, interval)?.ok_or_else(|| Error::Other("the history was not kept".into()))?;
-        h.asked = asked;
-        h.stopped_at_limit = stopped;
+        };
+        h.asked = loaded.asked;
+        h.stopped_at_limit = loaded.stopped;
         Ok(h)
     }
 
-    /// Coinbase's candles between two times, asked newest first, a page of 300 at a time, until a page comes back
-    /// empty (before the pair was listed) or the budget is spent. Made into the timeframe's size when Coinbase has
-    /// no such size; pages are whole candles of it, so none is cut in two.
-    #[allow(clippy::too_many_arguments)]
-    async fn coinbase_back(&self, product: &str, size: i64, many: usize, interval: u32, from: i64, to: i64, budget: &mut usize, stopped: &mut bool) -> Result<Vec<Candle>> {
-        let step = size * 1000;
-        let big = interval as i64 * 60_000;
-        // A page: as many whole candles of the timeframe as 300 of Coinbase's make.
-        let span = (300 / many) as i64 * big;
-        let mut end = bucket(to, interval) + big;
-        let first = bucket(from, interval);
-        let mut out: Vec<Candle> = Vec::new();
-        while end > first {
-            if *budget == 0 {
-                *stopped = true;
-                break;
-            }
-            let start = (end - span).max(first);
-            let mut url = url::Url::parse(&format!("{}/products/{product}/candles", self.feeds.coinbase)).map_err(|_| Error::Other("Coinbase's address is wrong".into()))?;
-            url.query_pairs_mut().append_pair("granularity", &size.to_string()).append_pair("start", &iso(start)).append_pair("end", &iso(end - step));
-            *budget -= 1;
-            let answer = self.http.get(url).send().await.map_err(net("Coinbase"))?;
-            let status = answer.status();
-            let got: Value = answer.json().await.map_err(net("Coinbase"))?;
-            if !status.is_success() {
-                return Err(Error::Net(format!("Coinbase answered {status}: {}", got["message"].as_str().unwrap_or("no reason given"))));
-            }
-            let mut page: Vec<Candle> = got
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| {
-                    let r = r.as_array()?;
-                    let n = |i: usize| r.get(i).and_then(Value::as_f64).unwrap_or(f64::NAN);
-                    Some(Candle { t: r.first()?.as_i64()? * 1000, l: n(1), h: n(2), o: n(3), c: n(4), v: n(5) })
-                })
-                .filter(|c| c.t >= start && c.t < end)
-                .collect();
-            if page.is_empty() {
-                break;
-            }
-            page.sort_by_key(|c| c.t);
-            out.extend(if many > 1 { gather(&page, interval) } else { page });
-            end = start;
-            if end > first {
-                tokio::time::sleep(COINBASE_PAUSE).await;
+    /// Asks for what is missing of a kept history up to now, unless that was done a moment ago.
+    async fn catch_up(&self, symbol: &str, interval: u32) -> Result<Loaded> {
+        let key = (symbol.to_string(), interval);
+        let crypto = CRYPTO.iter().find(|c| c.0 == symbol);
+        let stock = crypto.is_none() && !CURRENCIES.iter().any(|c| c.0 == symbol);
+        if let Some((at, unsettled)) = self.tails.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+            && at.elapsed() < fresh_for(stock, interval)
+        {
+            return Ok(Loaded { unsettled: unsettled.clone(), age_ms: at.elapsed().as_millis() as u64, ..Loaded::default() });
+        }
+        if stock && interval >= 1440 {
+            // The chart's own candles, kept a while, are enough to go on from and to tell the scale by.
+            let live = self.candles_given(symbol, interval, false).await?;
+            let kept = self.rows(symbol, interval, i64::MIN)?;
+            return match on_one_scale(&kept, &live.candles) {
+                Some(all) => {
+                    if all != kept {
+                        let from = self.spans(symbol, interval)?.first().map_or(all[0].t, |s| s.0);
+                        self.keep_history(symbol, interval, "Tiingo", &all, (from, all[all.len() - 1].t), true)?;
+                    }
+                    Ok(Loaded { age_ms: live.age_ms, ..Loaded::default() })
+                }
+                None => self.load_stock_days(symbol, interval, kept.first().map_or(TIINGO_FIRST, |c| c.t)).await,
+            };
+        }
+        let loaded = match crypto {
+            Some((_, _, _, product)) => self.load_crypto(symbol, product, interval, None, COINBASE_LOOKS).await?,
+            None if stock => self.load_stock_minutes(symbol, interval).await?,
+            None => self.load_rates(symbol, interval, None).await?,
+        };
+        if !loaded.stopped {
+            self.tails.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (std::time::Instant::now(), loaded.unsettled.clone()));
+        }
+        Ok(loaded)
+    }
+
+    /// The ECB's rates, in one answer: from the last one kept on, or from `since` when that is further back.
+    async fn load_rates(&self, symbol: &str, interval: u32, since: Option<i64>) -> Result<Loaded> {
+        if interval != 1440 {
+            return Err(Error::Invalid(format!("{symbol} comes from the ECB's daily rates: only daily candles.")));
+        }
+        let spans = self.spans(symbol, interval)?;
+        let from = match (spans.first(), spans.last(), since) {
+            (Some(first), Some(_), Some(since)) if since < first.0 => since,
+            (_, Some(last), _) => last.1,
+            (_, _, since) => since.unwrap_or(ECB_FIRST),
+        };
+        let got = self.ecb(symbol, from).await?;
+        if let (Some(first), Some(last)) = (got.first(), got.last()) {
+            self.keep_history(symbol, interval, "the European Central Bank", &got, (from.min(first.t), last.t), false)?;
+        }
+        Ok(Loaded { asked: 1, ..Loaded::default() })
+    }
+
+    /// A stock's days or weeks, all of them again: it is one request, and their scale changes with each split and
+    /// dividend.
+    async fn load_stock_days(&self, symbol: &str, interval: u32, since: i64) -> Result<Loaded> {
+        let from = self.spans(symbol, interval)?.first().map_or(since, |s| s.0.min(since)).max(TIINGO_FIRST);
+        let got = self.stock_since(symbol, interval, Some(from)).await?;
+        let kept = self.rows(symbol, interval, i64::MIN)?;
+        let all = on_one_scale(&kept, &got).unwrap_or(got);
+        self.keep_history(symbol, interval, "Tiingo", &all, (from.min(all[0].t), all[all.len() - 1].t), true)?;
+        Ok(Loaded { asked: 1, ..Loaded::default() })
+    }
+
+    /// A stock's candles shorter than a day, kept as they were traded. Tiingo has only the newest couple of thousand: from
+    /// the last one kept on, or, with a stretch missing, from before it. What it has no more stays known as missing.
+    async fn load_stock_minutes(&self, symbol: &str, interval: u32) -> Result<Loaded> {
+        let now = crate::now_ms();
+        let spans = self.spans(symbol, interval)?;
+        let furthest = now - 2000 * interval as i64 / 390 * 7 / 5 * DAY;
+        let from = spans.get(spans.len().saturating_sub(2)).map(|s| s.1.max(furthest));
+        let mut got = self.stock_since(symbol, interval, from).await?;
+        let unsettled = got.split_off(got.partition_point(|c| c.t + interval as i64 * 60_000 + SETTLES <= now));
+        if let (Some(first), Some(last)) = (got.first(), got.last()) {
+            self.keep_history(symbol, interval, "Tiingo", &got, (first.t, last.t), false)?;
+        }
+        let shown: Vec<Candle> = self.rows(symbol, interval, i64::MIN)?.into_iter().chain(unsettled.iter().copied()).collect();
+        self.learn_splits(symbol, &shown).await;
+        Ok(Loaded { asked: 1, unsettled, ..Loaded::default() })
+    }
+
+    /// Coinbase's candles for what is missing: first forward from the newest kept, so that a stop leaves a history that is
+    /// whole up to there; then the stretches missing in it, the newest first; then further back, to `since`. Each answer is
+    /// kept as it comes.
+    async fn load_crypto(&self, symbol: &str, product: &str, interval: u32, since: Option<i64>, requests: usize) -> Result<Loaded> {
+        let (size, many) = coinbase_size(interval).ok_or_else(|| Error::Invalid(format!("{symbol} has no candles of {interval} minutes.")))?;
+        let now = crate::now_ms();
+        let mut a = Asking { symbol, product, interval, size, many, settled: bucket(now - SETTLES, interval), left: requests, asked: 0, unsettled: Vec::new() };
+        match self.fill_missing(&mut a, bucket(now, interval) + interval as i64 * 60_000, since).await {
+            Ok(done) => Ok(Loaded { asked: a.asked, stopped: !done, unsettled: a.unsettled, age_ms: 0 }),
+            Err(Error::Net(why)) if a.asked > 1 => Err(Error::Net(format!("{why} What came before that is kept, and the next download goes on from there."))),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn fill_missing(&self, a: &mut Asking<'_>, end: i64, since: Option<i64>) -> Result<bool> {
+        let spans = self.spans(a.symbol, a.interval)?;
+        if let Some(last) = spans.last()
+            && !self.fill(a, bucket(last.1, a.interval), end, true).await?
+        {
+            return Ok(false);
+        }
+        for w in spans.windows(2).rev() {
+            if !self.fill(a, w[0].1, w[1].0, false).await? {
+                return Ok(false);
             }
         }
-        out.sort_by_key(|c| c.t);
-        out.dedup_by_key(|c| c.t);
-        Ok(out)
+        match since {
+            Some(since) => self.fill(a, bucket(since, a.interval), spans.first().map_or(end, |s| s.0), false).await,
+            None => Ok(true),
+        }
+    }
+
+    /// Asks Coinbase for all candles from `from` up to `to`, oldest or newest first, a page of 300 at a time. `false`:
+    /// the requests were used up first. A whole page with nothing in it is a pause of the exchange, a coin that was
+    /// halted, or a time before it was listed: Coinbase's days say how long it lasted, in place of a page after another.
+    async fn fill(&self, a: &mut Asking<'_>, mut from: i64, mut to: i64, forward: bool) -> Result<bool> {
+        // A page: as many whole candles of the timeframe as 300 of Coinbase's make, so that none is cut in two.
+        let page = (300 / a.many) as i64 * a.interval as i64 * 60_000;
+        while from < to {
+            if a.left == 0 {
+                return Ok(false);
+            }
+            let (start, end) = if forward { (from, (from + page).min(to)) } else { ((to - page).max(from), to) };
+            let mut got = self.coinbase_page(a, a.size, start, end).await?;
+            let empty = got.is_empty();
+            if a.many > 1 {
+                got = gather(&got, a.interval);
+            }
+            let unsettled = got.split_off(got.partition_point(|c| c.t < a.settled));
+            if !unsettled.is_empty() {
+                a.unsettled = unsettled;
+            }
+            self.keep_history(a.symbol, a.interval, "Coinbase", &got, (start, end.min(a.settled)), false)?;
+            if forward {
+                from = end
+            } else {
+                to = start
+            }
+            if empty && a.size < DAY / 1000 && to - from > page {
+                let nothing = match self.traded(a, from, to, forward).await? {
+                    Traded::On(day) if forward => (from, day.max(from)),
+                    Traded::On(day) => ((day + DAY).min(to), to),
+                    Traded::Never => (from, to),
+                    Traded::NotKnown => return Ok(false),
+                };
+                self.keep_history(a.symbol, a.interval, "Coinbase", &[], (nothing.0, nothing.1.min(a.settled)), false)?;
+                if nothing == (from, to) {
+                    break;
+                }
+                if forward { from = nothing.1 } else { to = nothing.0 }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The day nearest to where the asking is on which there was trading again.
+    async fn traded(&self, a: &mut Asking<'_>, from: i64, to: i64, forward: bool) -> Result<Traded> {
+        let (mut first, mut last) = (bucket(from, 1440), bucket(to - 1, 1440) + DAY);
+        while first < last {
+            if a.left == 0 {
+                return Ok(Traded::NotKnown);
+            }
+            let (start, end) = if forward { (first, (first + 300 * DAY).min(last)) } else { ((last - 300 * DAY).max(first), last) };
+            let days = self.coinbase_page(a, DAY / 1000, start, end).await?;
+            if let Some(day) = if forward { days.first() } else { days.last() } {
+                return Ok(Traded::On(day.t));
+            }
+            if forward { first = end } else { last = start }
+        }
+        Ok(Traded::Never)
+    }
+
+    /// One answer of Coinbase: its candles of `size` seconds from `start` up to `end`, oldest first.
+    async fn coinbase_page(&self, a: &mut Asking<'_>, size: i64, start: i64, end: i64) -> Result<Vec<Candle>> {
+        if a.asked > 0 {
+            tokio::time::sleep(COINBASE_PAUSE).await;
+        }
+        let mut url = url::Url::parse(&format!("{}/products/{}/candles", self.feeds.coinbase, a.product)).map_err(|_| Error::Other("Coinbase's address is wrong".into()))?;
+        url.query_pairs_mut().append_pair("granularity", &size.to_string()).append_pair("start", &iso(start)).append_pair("end", &iso(end - size * 1000));
+        a.left -= 1;
+        a.asked += 1;
+        let mut page = super::coinbase_candles(self.http.get(url).send().await.map_err(net("Coinbase"))?).await?;
+        page.retain(|c| c.t >= start && c.t < end);
+        page.dedup_by_key(|c| c.t);
+        Ok(page)
     }
 }
+
+fn write_spans(c: &rusqlite::Connection, symbol: &str, interval: u32, spans: &[(i64, i64)]) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM market_spans WHERE symbol = ?1 AND interval = ?2", rusqlite::params![symbol, interval])?;
+    for (from, to) in spans {
+        c.execute("INSERT INTO market_spans (symbol, interval, from_t, to_t) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![symbol, interval, from, to])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

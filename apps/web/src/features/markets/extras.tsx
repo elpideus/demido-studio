@@ -10,7 +10,7 @@ import { isSend } from '@/ui/keys'
 import { fmt } from './chart'
 
 export interface Symbol { id: string; name: string; kind: string; from: string; intervals: number[] }
-export interface History { symbol: string; interval: number; source: string; count: number; first: number | null; last: number | null; updated_at: number; asked: number; stopped_at_limit: boolean }
+export interface History { symbol: string; interval: number; source: string; count: number; first: number | null; last: number | null; updated_at: number; asked: number; stopped_at_limit: boolean; missing: number; whole_from: number | null }
 export interface Alert { id: string; symbol: string; price: number; direction: 'up' | 'down' | 'cross'; every_time: boolean; message: string; state: 'on' | 'fired' | 'off'; last_price: number | null; checked_at: number | null; fired_at: number | null; fired: number; created_at: number }
 export interface Layout { id: string; name: string; layout: unknown; updated_at: number }
 
@@ -99,9 +99,10 @@ export function HistoryDialog({ symbol, sym, interval, histories, onClose, onCha
               ['Source', kept.source],
               ['Updated', ago(kept.updated_at)],
             ]} />
+            {kept.missing > 0 && <Signal level="note">Some candles before {day(kept.whole_from)} are not loaded, so the chart and backtests start there. Get the newest to fill them in, where {source} still has them.</Signal>}
             <div className="mkh__acts">
               <Button size="sm" onClick={() => { onShow(symbol, every); onClose() }}><Icon icon={ChartCandlestick} size="sm" />Show on the chart</Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void download(undefined)}><Icon icon={RefreshCw} size="sm" />Get the newest</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void download(kept.first)}><Icon icon={RefreshCw} size="sm" />Get the newest</Button>
               <a className="d-button d-button--sm d-button--ghost" href={csvHref(symbol, every)} download><Icon icon={Download} size="sm" />Download CSV</a>
               <Button size="sm" variant="ghost" onClick={() => void forget(kept)}><Icon icon={Trash2} size="sm" />Forget</Button>
             </div>

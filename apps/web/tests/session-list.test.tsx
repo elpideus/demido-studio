@@ -133,7 +133,7 @@ describe('around a conversation', () => {
     expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['Session a'])
     expect(screen.getByRole('button', { name: /^Tags: shopping, monitor/ })).toBeTruthy()
     await press(screen.getByRole('button', { name: 'What to do with “Session a”' }))
-    expect((await screen.findAllByRole('menuitem')).map((i) => i.textContent)).toEqual(['Rename…', 'Tags…', 'What the model is told', 'Delete the session…'])
+    expect((await screen.findAllByRole('menuitem')).map((i) => i.textContent)).toEqual(['Pin to the top of the list', 'Rename…', 'Tags…', 'What the model is told', 'Delete the session…'])
   })
 
   it('shows more about it at the side, and changes it from there', async () => {

@@ -30,6 +30,7 @@ rustls-acme.workspace = true
 async-imap.workspace = true
 lettre.workspace = true
 mail-parser.workspace = true
+chardetng.workspace = true
 tokio-rustls.workspace = true
 rustls-platform-verifier.workspace = true
 futures-util.workspace = true

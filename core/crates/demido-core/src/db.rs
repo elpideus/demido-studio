@@ -616,8 +616,44 @@ const MIGRATIONS: &[&str] = &[
         at       INTEGER NOT NULL,
         PRIMARY KEY (account, id)
      );",
-    // Pinned sessions (DECISIONS S15).
+    // 40: Pinned sessions (DECISIONS S15).
     "ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
+    // 41: a mailbox's list, apart from what else is kept of its mail (DECISIONS Y3): `place` is a message's place in it,
+    // the oldest first, and none for one a search found further back. What was kept before is the list until the server
+    // is asked. What an earlier Demido could not read (its charset, its date) is read once more, when it is listed or
+    // opened next: `head_again`, `text_again`. And a POP3 message's number is never given twice (`pop_next`).
+    // Markets (M21, M24): the stretches of time a kept history's source has answered for, so that what is missing between
+    // them is known; those of a history kept before are worked out from its candles when it is next used. A stock's splits,
+    // and from when to when all of them are known.
+    "ALTER TABLE email_messages ADD COLUMN place INTEGER;
+     ALTER TABLE email_messages ADD COLUMN head_again INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE email_messages ADD COLUMN text_again INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE email_accounts ADD COLUMN pop_next INTEGER NOT NULL DEFAULT 1;
+     UPDATE email_messages SET place = uid;
+     UPDATE email_messages SET head_again = 1 WHERE date IS NULL
+        OR instr(from_who || to_who || cc_who || subject || coalesce(reply_to, ''), char(65533)) > 0
+        OR instr(from_who || to_who || cc_who || subject || coalesce(reply_to, ''), char(27)) > 0;
+     UPDATE email_messages SET text_again = 1 WHERE text IS NOT NULL
+        AND (instr(text || coalesce(files, ''), char(65533)) > 0 OR instr(text, char(27)) > 0 OR instr(coalesce(files, ''), '\\u001b') > 0);
+     UPDATE email_accounts SET pop_next = coalesce((SELECT max(uid) + 1 FROM email_pop_ids WHERE account = email_accounts.id), 1);
+     CREATE TABLE market_spans (
+        symbol   TEXT NOT NULL,
+        interval INTEGER NOT NULL,
+        from_t   INTEGER NOT NULL,
+        to_t     INTEGER NOT NULL,          -- not in it: the moment to ask from next
+        PRIMARY KEY (symbol, interval, from_t)
+     ) STRICT, WITHOUT ROWID;
+     CREATE TABLE market_splits (
+        symbol TEXT NOT NULL,
+        t      INTEGER NOT NULL,            -- the first day at the new price
+        factor REAL NOT NULL,               -- shares after for one before
+        PRIMARY KEY (symbol, t)
+     ) STRICT, WITHOUT ROWID;
+     CREATE TABLE market_splits_known (
+        symbol TEXT PRIMARY KEY,
+        from_t INTEGER NOT NULL,
+        to_t   INTEGER NOT NULL
+     ) STRICT, WITHOUT ROWID;",
 ];
 
 pub struct Db {
@@ -665,5 +701,32 @@ mod tests {
         let tables: i64 =
             db.with(|c| c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('settings', 'events', 'sessions', 'messages', 'summaries')", [], |r| r.get(0))).unwrap();
         assert_eq!(tables, 5);
+    }
+
+    /// Mail an earlier Demido kept: the list stays as it was until the server is asked, and only what it could not read
+    /// is read once more.
+    #[test]
+    fn mail_kept_before_its_list_was_known_is_put_in_order() {
+        let conn = Connection::open_in_memory().unwrap();
+        let at = MIGRATIONS.iter().position(|m| m.contains("ADD COLUMN place INTEGER")).unwrap();
+        for (i, sql) in MIGRATIONS[..at].iter().enumerate() {
+            conn.execute_batch(&format!("{sql}\n; PRAGMA user_version = {};", i + 1)).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO email_accounts (id, address, label, preset, imap_host, imap_port, smtp_host, smtp_port, username, created_at) VALUES ('a', 'a@b.c', '', 'other', 'h', 1, 'h', 1, 'a', 1);
+             INSERT INTO email_pop_ids (account, uidl, uid) VALUES ('a', 'x', 4), ('a', 'y', 9);
+             INSERT INTO email_messages (account, folder, uid_validity, uid, from_who, to_who, subject, date, seen, size, kept_at, text, files) VALUES
+                ('a', 'INBOX', 7, 1, 'Ada', 'me', 'Fine', 5, 1, 1, 1, 'Fine', '[]'),
+                ('a', 'INBOX', 7, 2, 'Ada', 'me', char(27) || '$B2q5D', 5, 1, 1, 1, NULL, NULL),
+                ('a', 'INBOX', 7, 3, char(65533), 'me', 'Hello', 5, 1, 1, 1, 'Fine', '[]'),
+                ('a', 'INBOX', 7, 4, 'Ada', 'me', 'No date', NULL, 1, 1, 1, 'a' || char(65533), '[]'),
+                ('a', 'INBOX', 7, 5, 'Ada', 'me', 'A file', 5, 1, 1, 1, 'Fine', '[\"\\u001b$B2q\"]');",
+        )
+        .unwrap();
+        let db = Db::prepare(conn).unwrap();
+        let rows: Vec<(i64, bool, bool)> =
+            db.with(|c| c.prepare("SELECT place, head_again, text_again FROM email_messages ORDER BY uid")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()).unwrap();
+        assert_eq!(rows, [(1, false, false), (2, true, false), (3, true, false), (4, true, true), (5, false, true)]);
+        assert_eq!(db.with(|c| c.query_row("SELECT pop_next FROM email_accounts", [], |r| r.get::<_, i64>(0))).unwrap(), 10);
     }
 }

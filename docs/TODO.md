@@ -9,9 +9,26 @@ How each item goes: research first where nothing is researched yet (a note in `d
 decisions written down in DECISIONS, then built and tested, and what is not built or not tried said so.
 Marked **(needs you)**: skipped, and left for the owner.
 
+## What is left before 0.1.0 (written 2026-12-29)
+
+This page said that everything was built. The items below are, but going through Demido as a person would, beside the
+programs it is compared with, showed what a first release still lacks. Each is taken off this list when it is done:
+
+- **The interface**: every screen in the one look (Sessions and Settings are done), everything in it found by one search,
+  and a model able to open and arrange windows.
+- **Each app beside the real one**: chats, mail, markets, notes, files and the browser compared with the programs people know,
+  and what is missing built. An ad blocker for the browser.
+- **Models**: one on a server of the person's own; one that loads holds up no other; stopping while one loads.
+- **Schedules** that do anything a person can ask for, and background work that never ends in silence.
+- **Tools**: servers reached over the network (MCP), and the parts of a skill or a package that are not read yet.
+- **Safety and repair**: a way back from an update, a plain reason when Demido does not start, the smaller gaps of signing in,
+  a check for known flaws in what it is built with on every change, and a security review of the whole.
+- **Windows and macOS**: installing, updating and removing on a real Windows; a Mac's permissions for the microphone and the camera.
+- **The release itself**: every download installed and opened once, the notices of what Demido is built with, and the public documents.
+
 ## What a first release needs from you (written 2026-12-21)
 
-Everything else for 0.1.0 is built and checked on every change. These four are yours, in this order:
+These four are yours, in this order:
 
 1. **The key updates are signed with** (F11, F21): you make it (`pnpm tauri signer generate`), keep its private half
    as the release workflow's secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and its

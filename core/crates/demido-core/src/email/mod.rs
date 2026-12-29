@@ -4,7 +4,9 @@
 //!   Y1), kept in the vault as `email.<account>` like a key (U), never shown again and never seen by a model.
 //! - **Reading only reads.** A mailbox is opened with `EXAMINE`, read-only, and a message fetched with
 //!   `BODY.PEEK`, so nothing is marked as read, moved or deleted. What was fetched is kept in Demido's database
-//!   (the caching rule, P): asking again fetches only what is newer, and a message's text once.
+//!   (the caching rule, P): asking again fetches only what is not kept, and a message's text once.
+//! - **The list is the server's** (Y3). Each time it is asked, the server says which its newest messages are, and those
+//!   are the list, however others came to be kept (a search, an older list): never a hole in it that is not known.
 //! - **What other people write is text from outside** (T10, T11, N4): cleaned, fenced and followed by the
 //!   person's request when a model is given it. A mail's pictures are never loaded (X5c): it is given as text.
 //! - **Sending cannot be undone**, so it asks the person at Cautious and Balanced, and the model at Smart (T6), as
@@ -15,6 +17,7 @@
 //! with STARTTLS. Certificates are checked against the system's own. A test's stand-in on this computer may be spoken
 //! to in the clear (`stand_in`).
 
+mod charset;
 mod pop;
 
 #[cfg(any(test, debug_assertions))]
@@ -35,8 +38,13 @@ use crate::events::EventLog;
 use crate::vault::Vault;
 use crate::{Error, Result, now_ms};
 
-/// How many of the newest messages in a mailbox are listed.
+/// How many of the newest messages in a mailbox are listed, and how many older ones are added when they are asked for.
 pub const MOST_LISTED: usize = 50;
+/// As far back as a list once went, up to this many, it is asked for whole again: read, deleted and moved elsewhere show
+/// in all of it.
+const LISTED_AGAIN: usize = 1000;
+/// How many headers are asked for in one command.
+const AT_ONCE: usize = 100;
 /// How much of a message's text is kept and given.
 const MOST_TEXT: usize = 200_000;
 const TAKES_AT_MOST: Duration = Duration::from_secs(30);
@@ -122,7 +130,7 @@ pub struct Summary {
     #[serde(default)]
     pub cc: String,
     pub subject: String,
-    /// Milliseconds since 1970, from its `Date`.
+    /// Milliseconds since 1970: when it was sent (`Date`), or when it arrived for a message that does not say.
     pub date: Option<i64>,
     pub seen: bool,
     pub size: u32,
@@ -254,10 +262,16 @@ enum Wire {
     Plain,
 }
 
+/// Held while a list is asked for.
+type Turn = Arc<tokio::sync::Mutex<()>>;
+
 pub struct Mail {
     db: Arc<Db>,
     vault: Arc<Vault>,
     events: Arc<EventLog>,
+    /// The lists being asked for, by account and mailbox: one at a time each, so that an older answer never lands over a
+    /// newer one.
+    asking: std::sync::Mutex<std::collections::HashMap<(String, String), Turn>>,
     /// A test's or a trial's stand-ins may be spoken to in the clear.
     #[cfg(any(test, debug_assertions))]
     plain: bool,
@@ -321,6 +335,12 @@ async fn start_tls(tcp: tokio::net::TcpStream, host: &str, command: &str, yes: &
     }
 }
 
+/// Whether the server says a message was read, and whether it is starred.
+fn flags_in(f: &async_imap::types::Fetch) -> (bool, bool) {
+    use async_imap::types::Flag;
+    (f.flags().any(|fl| matches!(fl, Flag::Seen)), f.flags().any(|fl| matches!(fl, Flag::Flagged)))
+}
+
 /// A list of UIDs as IMAP writes a set of them: `3,7,12`. Refused when empty.
 fn uid_set(uids: &[u32]) -> Result<String> {
     if uids.is_empty() {
@@ -354,10 +374,18 @@ fn people(addresses: Option<mail_parser::AddressList<'_>>) -> String {
 /// answers go (`Reply-To`), for a message kept before Demido kept that (Y17).
 fn text_of(raw: &[u8]) -> (String, Vec<String>, String) {
     let Some(message) = mail_parser::MessageParser::default().parse(raw) else { return ("(The message could not be read.)".into(), Vec::new(), String::new()) };
-    let text = match message.body_text(0) {
-        Some(text) if !text.trim().is_empty() => text.into_owned(),
-        _ => match message.body_html(0) {
-            Some(html) => crate::web::page::readable(&html, "").text,
+    let country = charset::country(message.root_part().raw_headers());
+    let html = |p: &mail_parser::MessagePart<'_>| matches!(p.kind(), mail_parser::PartKind::Html);
+    let said = |p: mail_parser::MessagePart<'_>| -> Option<(String, bool)> {
+        let text = p.is_text().then(|| charset::read(p.content_type().and_then(|t| t.attribute("charset")), html(&p), country.as_deref(), &p.decoded()))?;
+        Some((text, html(&p)))
+    };
+    let plain = message.text_body().next().and_then(said).map(|(t, html)| if html { mail_parser::html_to_text(&t) } else { t });
+    let text = match plain {
+        Some(text) if !text.trim().is_empty() => text,
+        _ => match message.html_body().next().and_then(said) {
+            Some((t, true)) => crate::web::page::readable(&t, "").text,
+            Some((t, false)) => t,
             None => String::new(),
         },
     };
@@ -365,8 +393,36 @@ fn text_of(raw: &[u8]) -> (String, Vec<String>, String) {
     if let Some((at, _)) = text.char_indices().nth(MOST_TEXT) {
         text.truncate(at);
     }
-    let files = message.attachments().filter_map(|a| a.attachment_name().map(str::to_string)).collect();
-    (text, files, people(message.reply_to()))
+    let files = message.attachments().filter_map(|a| name_of(&message, &a)).collect();
+    let header = charset::header(message.root_part().raw_headers(), None, None);
+    let reply_to = mail_parser::MessageParser::default().parse_headers(&header).map(|m| people(m.reply_to())).unwrap_or_default();
+    (text, files, reply_to)
+}
+
+/// The name a message gives one of its files, in whatever charset it is written: when it does not say which, most often
+/// the one its text is in.
+fn name_of(message: &mail_parser::Message<'_>, file: &mail_parser::MessagePart<'_>) -> Option<String> {
+    let text = message.text_body().next().or_else(|| message.html_body().next());
+    let label = text.and_then(|p| p.content_type()).and_then(|t| t.attribute("charset").map(str::to_string));
+    let country = charset::country(message.root_part().raw_headers());
+    match charset::header(file.raw_headers(), label.as_deref(), country.as_deref()) {
+        std::borrow::Cow::Borrowed(_) => file.attachment_name().map(str::to_string),
+        std::borrow::Cow::Owned(header) => mail_parser::MessageParser::default().parse_headers(&header)?.attachment_name().map(str::to_string),
+    }
+}
+
+/// When a message was sent, in milliseconds since 1970: its `Date`. One that gives none, or one days after it arrived,
+/// which cannot be, is dated by its arrival: `arrived`, as an IMAP server keeps it, else as the last server it came through
+/// wrote it (`Received`).
+fn sent_at(m: &mail_parser::Message<'_>, arrived: Option<i64>) -> Option<i64> {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let ms = |d: mail_parser::DateTime| d.is_valid().then(|| d.to_timestamp() * 1000);
+    let arrived = arrived.or_else(|| m.all_received().next().and_then(|r| r.date()).and_then(ms));
+    match (m.date().and_then(ms), arrived) {
+        (Some(sent), Some(arrived)) if sent > arrived + DAY => Some(arrived),
+        (Some(sent), _) => Some(sent),
+        (None, arrived) => arrived,
+    }
 }
 
 /// What a header says of a message's thread and of where answers go: its `Message-ID`, its `References` (Y12), its
@@ -378,19 +434,22 @@ pub(crate) struct Heard {
     pub reply_to: String,
 }
 
-/// What a fetched header says, as a summary, with what it says of its thread.
-fn summary_of(account: &str, folder: &str, uid: u32, seen: bool, flagged: bool, size: u32, header: &[u8]) -> (Summary, Heard) {
-    let parsed = mail_parser::MessageParser::default().parse_headers(header);
+/// What a fetched header says, as a summary, with what it says of its thread. `arrived`: when the server took it, if it
+/// says.
+#[allow(clippy::too_many_arguments)]
+fn summary_of(account: &str, folder: &str, uid: u32, seen: bool, flagged: bool, size: u32, arrived: Option<i64>, header: &[u8]) -> (Summary, Heard) {
+    let header = charset::header(header, None, None);
+    let parsed = mail_parser::MessageParser::default().parse_headers(&header);
     let (from, to, cc, subject, date, heard) = match &parsed {
         Some(m) => (
             people(m.from()),
             people(m.to()),
             people(m.cc()),
             m.subject().unwrap_or_default().to_string(),
-            m.date().map(|d| d.to_timestamp() * 1000),
+            sent_at(m, arrived),
             Heard { id: m.message_id().map(str::to_string), refs: m.references().map(|r| r.iter().map(str::to_string).collect()).unwrap_or_default(), reply_to: people(m.reply_to()) },
         ),
-        None => (String::new(), String::new(), String::new(), String::new(), None, Heard::default()),
+        None => (String::new(), String::new(), String::new(), String::new(), arrived, Heard::default()),
     };
     let subject = if subject.trim().is_empty() { "(no subject)".into() } else { subject };
     let summary = Summary { account: account.into(), folder: folder.into(), uid, from, to, cc, subject, date, seen, size, flagged };
@@ -424,6 +483,7 @@ impl Mail {
             db,
             vault,
             events,
+            asking: std::sync::Mutex::default(),
             #[cfg(any(test, debug_assertions))]
             plain: std::env::var("DEMIDO_DEV_MAIL_PLAIN").is_ok_and(|v| v == "1"),
         }
@@ -474,12 +534,12 @@ impl Mail {
         })
     }
 
-    /// The mail not read yet in each account's inbox, of what Demido has kept: how many, and the newest of them.
+    /// The mail not read yet in each account's inbox, of its list as it is kept: how many, and the newest of them.
     pub fn unseen(&self) -> Result<Vec<Unseen>> {
         self.db.with(|c| {
             c.prepare(
                 "SELECT account, from_who, subject, max(coalesce(date, kept_at)), count(*) FROM email_messages
-                 WHERE seen = 0 AND upper(folder) = 'INBOX' GROUP BY account",
+                 WHERE seen = 0 AND place IS NOT NULL AND upper(folder) = 'INBOX' GROUP BY account",
             )?
             .query_map([], |r| Ok(Unseen { account: r.get(0)?, from: r.get(1)?, subject: r.get(2)?, at: r.get(3)?, count: r.get(4)? }))?
             .collect()
@@ -623,24 +683,46 @@ impl Mail {
         }
     }
 
-    /// The messages kept of a mailbox, the newest first. Nothing is asked of the server.
+    /// The newest messages of a mailbox as it was last listed, the newest first. Nothing is asked of the server.
     pub fn kept(&self, account: &str, folder: &str) -> Result<Vec<Summary>> {
-        self.db.with(|c| {
-            c.prepare(
-                "SELECT account, folder, uid, from_who, to_who, subject, date, seen, size, flagged, cc_who FROM email_messages WHERE account = ?1 AND folder = ?2 ORDER BY coalesce(date, 0) DESC, uid DESC LIMIT ?3",
-            )?
-            .query_map(rusqlite::params![account, folder, MOST_LISTED as i64], summary_row)?
-            .collect()
-        })
+        self.kept_back(account, folder, MOST_LISTED)
     }
 
-    /// Keeps what a fetch said of a message, or what is new about one already kept (its flags).
-    fn keep(&self, s: &Summary, validity: i64, heard: &Heard) -> Result<()> {
+    /// The same, `many` of them. What a search found is not among them until the list reaches it: between it and the
+    /// newest are messages Demido has not seen.
+    pub fn kept_back(&self, account: &str, folder: &str, many: usize) -> Result<Vec<Summary>> {
+        let kept: Vec<Summary> = self.db.with(|c| {
+            c.prepare(
+                "SELECT account, folder, uid, from_who, to_who, subject, date, seen, size, flagged, cc_who FROM email_messages WHERE account = ?1 AND folder = ?2 AND place IS NOT NULL ORDER BY place DESC LIMIT ?3",
+            )?
+            .query_map(rusqlite::params![account, folder, many as i64], summary_row)?
+            .collect()
+        })?;
+        // By their dates; one with none at all stands by the one that arrived before it.
+        let mut before = i64::MIN;
+        let mut dated: Vec<(i64, Summary)> = kept
+            .into_iter()
+            .rev()
+            .map(|s| {
+                before = s.date.unwrap_or(before);
+                (before, s)
+            })
+            .collect();
+        dated.reverse();
+        dated.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        Ok(dated.into_iter().map(|(_, s)| s).collect())
+    }
+
+    /// Keeps what a fetch said of a message. `flags`: the server keeps whether it was read and starred (IMAP does, POP3
+    /// does not). Its text, its files and its place in the list stay as they are.
+    fn keep(&self, s: &Summary, validity: i64, heard: &Heard, flags: bool) -> Result<()> {
         self.db.with(|c| {
             c.execute(
                 "INSERT INTO email_messages (account, folder, uid_validity, uid, from_who, to_who, subject, date, seen, size, kept_at, flagged, message_id, refs, cc_who, reply_to)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-                 ON CONFLICT (account, folder, uid_validity, uid) DO UPDATE SET seen = excluded.seen, flagged = excluded.flagged",
+                 ON CONFLICT (account, folder, uid_validity, uid) DO UPDATE SET from_who = excluded.from_who, to_who = excluded.to_who, cc_who = excluded.cc_who, subject = excluded.subject,
+                    date = excluded.date, message_id = excluded.message_id, refs = excluded.refs, reply_to = excluded.reply_to, head_again = 0,
+                    seen = CASE WHEN ?17 THEN excluded.seen ELSE seen END, flagged = CASE WHEN ?17 THEN excluded.flagged ELSE flagged END",
                 rusqlite::params![
                     s.account,
                     s.folder,
@@ -657,7 +739,8 @@ impl Mail {
                     heard.id,
                     serde_json::to_string(&heard.refs).unwrap_or_default(),
                     s.cc,
-                    heard.reply_to
+                    heard.reply_to,
+                    flags
                 ],
             )
         })?;
@@ -665,20 +748,89 @@ impl Mail {
     }
 
     /// Fetches the headers and flags of some messages of the open mailbox, by UID, and keeps them.
-    async fn fetch_kept(&self, session: &mut async_imap::Session<Box<dyn Stream>>, account: &str, folder: &str, validity: i64, uids: &str) -> Result<Vec<Summary>> {
-        let fetched: Vec<async_imap::types::Fetch> =
-            session.uid_fetch(uids, "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+    async fn fetch_kept(&self, session: &mut async_imap::Session<Box<dyn Stream>>, account: &str, folder: &str, validity: i64, uids: &[u32]) -> Result<Vec<Summary>> {
         let mut out = Vec::new();
-        for f in fetched {
-            let Some(uid) = f.uid else { continue };
-            let seen = f.flags().any(|fl| matches!(fl, async_imap::types::Flag::Seen));
-            let flagged = f.flags().any(|fl| matches!(fl, async_imap::types::Flag::Flagged));
-            let (summary, heard) = summary_of(account, folder, uid, seen, flagged, f.size.unwrap_or(0), f.header().unwrap_or_default());
-            self.keep(&summary, validity, &heard)?;
-            out.push(summary);
+        for some in uids.chunks(AT_ONCE) {
+            let fetched: Vec<async_imap::types::Fetch> = session
+                .uid_fetch(uid_set(some)?, "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER])")
+                .await
+                .map_err(|e| Error::Net(e.to_string()))?
+                .try_collect()
+                .await
+                .map_err(|e| Error::Net(e.to_string()))?;
+            for f in fetched {
+                // A server may also say, unasked, that a message's flags changed: that has no header with it.
+                let Some(uid) = f.uid.filter(|u| some.contains(u) && (f.header().is_some() || f.size.is_some())) else { continue };
+                let (seen, flagged) = flags_in(&f);
+                let (summary, heard) = summary_of(account, folder, uid, seen, flagged, f.size.unwrap_or(0), f.internal_date().map(|d| d.timestamp_millis()), f.header().unwrap_or_default());
+                self.keep(&summary, validity, &heard, true)?;
+                out.push(summary);
+            }
         }
-        out.sort_by(|a, b| b.date.unwrap_or(0).cmp(&a.date.unwrap_or(0)).then(b.uid.cmp(&a.uid)));
+        out.sort_by_key(|s| std::cmp::Reverse((s.date.unwrap_or(0), s.uid)));
         Ok(out)
+    }
+
+    /// Forgets what was kept of a mailbox under another numbering than the server's now (`UIDVALIDITY`): its numbers name
+    /// other messages. How many that were.
+    fn forget_other_numbering(&self, account: &str, folder: &str, validity: i64) -> Result<usize> {
+        self.db.with(|c| c.execute("DELETE FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid_validity != ?3", rusqlite::params![account, folder, validity]))
+    }
+
+    /// Refuses to go by numbers that are not kept under the mailbox's numbering now. A server that numbered it again gives
+    /// them to other messages, and one of those would be opened, marked, moved or deleted.
+    fn numbered_as_listed(&self, account: &str, folder: &str, mailbox: &async_imap::types::Mailbox, uids: &[u32]) -> Result<()> {
+        let validity = mailbox.uid_validity.unwrap_or(0) as i64;
+        let all_kept = self.db.with(|c| {
+            let mut kept = c.prepare("SELECT 1 FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3 AND uid_validity = ?4")?;
+            for uid in uids {
+                if !kept.exists(rusqlite::params![account, folder, *uid as i64, validity])? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })?;
+        if all_kept {
+            return Ok(());
+        }
+        Err(Error::Invalid(format!("\"{folder}\" has changed on the mail server since it was listed. List it again first.")))
+    }
+
+    /// One list at a time is asked for of each mailbox.
+    fn one_list_at_a_time(&self, account: &str, folder: &str) -> Turn {
+        self.asking.lock().unwrap_or_else(|e| e.into_inner()).entry((account.into(), folder.into())).or_default().clone()
+    }
+
+    /// How many messages a mailbox's list has now, and which of the messages kept of it need not be asked for again.
+    fn known(&self, account: &str, folder: &str) -> Result<(usize, std::collections::HashSet<u32>)> {
+        self.db.with(|c| {
+            let listed: i64 = c.query_row("SELECT count(*) FROM email_messages WHERE account = ?1 AND folder = ?2 AND place IS NOT NULL", [account, folder], |r| r.get(0))?;
+            let known = c
+                .prepare("SELECT uid FROM email_messages WHERE account = ?1 AND folder = ?2 AND head_again = 0")?
+                .query_map([account, folder], |r| Ok(r.get::<_, i64>(0)? as u32))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((listed as usize, known))
+        })
+    }
+
+    /// Makes these the mailbox's list, the oldest first, with their flags where the server keeps them. `gone` are no longer
+    /// there, nor is anything else when these are `all` there is.
+    fn list_is(&self, account: &str, folder: &str, now: &[(u32, Option<(bool, bool)>)], gone: &[u32], all: bool) -> Result<()> {
+        self.db.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute("UPDATE email_messages SET place = NULL WHERE account = ?1 AND folder = ?2 AND place IS NOT NULL", [account, folder])?;
+            for (place, (uid, flags)) in now.iter().enumerate() {
+                tx.prepare_cached("UPDATE email_messages SET place = ?4, seen = coalesce(?5, seen), flagged = coalesce(?6, flagged) WHERE account = ?1 AND folder = ?2 AND uid = ?3")?
+                    .execute(rusqlite::params![account, folder, *uid as i64, place as i64, flags.map(|f| f.0 as i64), flags.map(|f| f.1 as i64)])?;
+            }
+            for uid in gone {
+                tx.execute("DELETE FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![account, folder, *uid as i64])?;
+            }
+            if all {
+                tx.execute("DELETE FROM email_messages WHERE account = ?1 AND folder = ?2 AND place IS NULL", [account, folder])?;
+            }
+            tx.commit()
+        })
     }
 
     /// The mailboxes of an account, the inbox first, then those the server says what they are for, then the
@@ -717,21 +869,31 @@ impl Mail {
         let mut session = self.open(&account, &password).await?;
         let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
         let validity = mailbox.uid_validity.unwrap_or(0) as i64;
-        let mut found: Vec<u32> = session.uid_search(format!("TEXT {}", quoted(text)?)).await.map_err(|e| Error::Net(e.to_string()))?.into_iter().collect();
+        self.forget_other_numbering(&account.id, folder, validity)?;
+        // Words that are not all ASCII are sent in UTF-8, which is said first (RFC 3501, 6.4.4).
+        let charset = if text.is_ascii() { "" } else { "CHARSET UTF-8 " };
+        let mut found: Vec<u32> = session.uid_search(format!("{charset}TEXT {}", quoted(text)?)).await.map_err(|e| Error::Net(e.to_string()))?.into_iter().collect();
         found.sort_unstable_by(|a, b| b.cmp(a));
         found.truncate(MOST_LISTED);
-        let out = if found.is_empty() { Vec::new() } else { self.fetch_kept(&mut session, &account.id, folder, validity, &found.iter().map(u32::to_string).collect::<Vec<_>>().join(",")).await? };
+        let out = if found.is_empty() { Vec::new() } else { self.fetch_kept(&mut session, &account.id, folder, validity, &found).await? };
         let _ = session.logout().await;
         Ok(out)
     }
 
+    /// Opens a mailbox to change messages of its list in it.
+    async fn changing_listed(&self, account_id: &str, folder: &str, uids: &[u32]) -> Result<(Account, async_imap::Session<Box<dyn Stream>>)> {
+        let (account, session, mailbox) = self.changing(account_id, folder).await?;
+        self.numbered_as_listed(&account.id, folder, &mailbox, uids)?;
+        Ok((account, session))
+    }
+
     /// Opens a mailbox to change it (`SELECT`), for the person's own doing in the window (Y10).
-    async fn changing(&self, account_id: &str, folder: &str) -> Result<(Account, async_imap::Session<Box<dyn Stream>>)> {
+    async fn changing(&self, account_id: &str, folder: &str) -> Result<(Account, async_imap::Session<Box<dyn Stream>>, async_imap::types::Mailbox)> {
         let account = self.account(account_id)?;
         let password = self.password(&account)?;
         let mut session = self.open(&account, &password).await?;
-        session.select(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
-        Ok((account, session))
+        let mailbox = session.select(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
+        Ok((account, session, mailbox))
     }
 
     /// Marks messages read or unread, starred or not (Y10), one or several at once (Y16). Only when the person says so,
@@ -739,7 +901,7 @@ impl Mail {
     pub async fn set_flags(&self, account_id: &str, folder: &str, uids: &[u32], seen: Option<bool>, flagged: Option<bool>) -> Result<()> {
         let set = uid_set(uids)?;
         let account = self.account(account_id)?;
-        let mut session = if account.incoming == "pop3" { None } else { Some(self.changing(account_id, folder).await?.1) };
+        let mut session = if account.incoming == "pop3" { None } else { Some(self.changing_listed(account_id, folder, uids).await?.1) };
         for (on, flag, column) in [(seen, "\\Seen", "seen"), (flagged, "\\Flagged", "flagged")] {
             let Some(on) = on else { continue };
             if let Some(session) = session.as_mut() {
@@ -763,7 +925,7 @@ impl Mail {
     /// Adds Gmail labels to messages and takes others off (`X-GM-LABELS`, Gmail's own IMAP; Y16), on the person's word.
     pub async fn set_labels(&self, account_id: &str, folder: &str, uids: &[u32], add: &[String], remove: &[String]) -> Result<Vec<String>> {
         let set = uid_set(uids)?;
-        let (account, mut session) = self.changing(account_id, folder).await?;
+        let (account, mut session) = self.changing_listed(account_id, folder, uids).await?;
         let can = session.capabilities().await.map_err(|e| Error::Net(e.to_string()))?;
         if !can.has_str("X-GM-EXT-1") {
             let _ = session.logout().await;
@@ -802,7 +964,7 @@ impl Mail {
             return Ok(());
         }
         let set = uid_set(uids)?;
-        let (account, mut session) = self.changing(account_id, folder).await?;
+        let (account, mut session) = self.changing_listed(account_id, folder, uids).await?;
         let can = session.capabilities().await.map_err(|e| Error::Net(e.to_string()))?;
         if can.has_str("MOVE") {
             session.uid_mv(&set, to).await.map_err(|e| Error::Invalid(format!("It could not be moved to \"{to}\" ({e}).")))?;
@@ -846,7 +1008,7 @@ impl Mail {
                 Ok(Deleted { moved_to: Some(trash) })
             }
             _ => {
-                let (account, mut session) = self.changing(account_id, folder).await?;
+                let (account, mut session) = self.changing_listed(account_id, folder, uids).await?;
                 let can = session.capabilities().await.map_err(|e| Error::Net(e.to_string()))?;
                 let _: Vec<_> = session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
                 // Without UIDPLUS only a whole EXPUNGE is there: it also takes what another program marked deleted here.
@@ -870,7 +1032,7 @@ impl Mail {
             let message = mail_parser::MessageParser::default().parse(&raw).ok_or_else(|| Error::Invalid("The message could not be read.".into()))?;
             let part = message.attachments().nth(n).ok_or_else(|| Error::NotFound(format!("The message has no file number {}.", n + 1)))?;
             let kind = part.content_type().map(|t| format!("{}/{}", t.ctype(), t.subtype().unwrap_or("octet-stream"))).unwrap_or_else(|| "application/octet-stream".into());
-            let name = part.attachment_name().unwrap_or("file").to_string();
+            let name = name_of(&message, &part).unwrap_or_else(|| "file".into());
             Ok((name, kind, part.decoded().into_owned()))
         })
         .await
@@ -885,7 +1047,8 @@ impl Mail {
         }
         let password = self.password(&account)?;
         let mut session = self.open(&account, &password).await?;
-        session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
+        let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
+        self.numbered_as_listed(&account.id, folder, &mailbox, &[uid])?;
         let fetched: Vec<async_imap::types::Fetch> =
             session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
         let _ = session.logout().await;
@@ -965,7 +1128,7 @@ impl Mail {
     /// `None`: the server names no Drafts folder.
     async fn drafts_folder(&self, account: &Account, id: &str) -> Result<Option<(String, async_imap::Session<Box<dyn Stream>>)>> {
         let Some(drafts) = self.folders(&account.id).await?.into_iter().find(|f| f.role.as_deref() == Some("drafts")).map(|f| f.name) else { return Ok(None) };
-        let (_, mut session) = self.changing(&account.id, &drafts).await?;
+        let (_, mut session, _) = self.changing(&account.id, &drafts).await?;
         let found: Vec<u32> = session.uid_search(format!("HEADER Message-ID {}", quoted(&draft_message_id(id))?)).await.map_err(|e| Error::Net(e.to_string()))?.into_iter().collect();
         if !found.is_empty() {
             let set = uid_set(&found)?;
@@ -996,68 +1159,71 @@ impl Mail {
         Ok(gone)
     }
 
-    /// Asks the server for what is new in a mailbox, keeps it, and gives the newest. Read-only: `EXAMINE`, and
-    /// only the headers; nothing is marked as read.
+    /// Asks the server for a mailbox's newest messages, keeps them, and gives them. Read-only: `EXAMINE`, and only the
+    /// headers; nothing is marked as read.
     pub async fn refresh(&self, account_id: &str, folder: &str) -> Result<Vec<Summary>> {
+        self.refresh_back(account_id, folder, MOST_LISTED).await
+    }
+
+    /// The same, `many` of them: further back than the newest. The server is asked which its newest messages are, and
+    /// those are the list: a message a search had found, one moved here from elsewhere, one deleted by another program
+    /// are all right in it, whatever numbers they have. Only the headers not kept yet are fetched.
+    pub async fn refresh_back(&self, account_id: &str, folder: &str, many: usize) -> Result<Vec<Summary>> {
         let account = self.account(account_id)?;
+        let turn = self.one_list_at_a_time(&account.id, folder);
+        let _turn = turn.lock().await;
         if account.incoming == "pop3" {
-            return self.pop_refresh(&account).await;
+            return self.pop_refresh(&account, many).await;
         }
         let password = self.password(&account)?;
         let mut session = self.open(&account, &password).await?;
         let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
         let validity = mailbox.uid_validity.unwrap_or(0) as i64;
         // A mailbox whose numbering started again: what was kept of it is about other messages now.
-        self.db.with(|c| c.execute("DELETE FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid_validity != ?3", rusqlite::params![account.id, folder, validity]))?;
-        let known: i64 = self.db.with(|c| c.query_row("SELECT coalesce(max(uid), 0) FROM email_messages WHERE account = ?1 AND folder = ?2", rusqlite::params![account.id, folder], |r| r.get(0)))?;
-        if mailbox.exists > 0 {
-            // The newest by their numbers in the mailbox; only those not kept yet are taken.
-            let from = mailbox.exists.saturating_sub(MOST_LISTED as u32 - 1).max(1);
-            let fetched: Vec<async_imap::types::Fetch> = session
-                .fetch(format!("{from}:{}", mailbox.exists), "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])")
-                .await
-                .map_err(|e| Error::Net(e.to_string()))?
-                .try_collect()
-                .await
-                .map_err(|e| Error::Net(e.to_string()))?;
-            for f in fetched {
-                let Some(uid) = f.uid else { continue };
-                let seen = f.flags().any(|fl| matches!(fl, async_imap::types::Flag::Seen));
-                let flagged = f.flags().any(|fl| matches!(fl, async_imap::types::Flag::Flagged));
-                if (uid as i64) <= known {
-                    // Kept already: only whether it was read or starred elsewhere since.
-                    self.db.with(|c| {
-                        c.execute(
-                            "UPDATE email_messages SET seen = ?4, flagged = ?5 WHERE account = ?1 AND folder = ?2 AND uid = ?3",
-                            rusqlite::params![account.id, folder, uid as i64, seen as i64, flagged as i64],
-                        )
-                    })?;
-                    continue;
-                }
-                let (summary, heard) = summary_of(&account.id, folder, uid, seen, flagged, f.size.unwrap_or(0), f.header().unwrap_or_default());
-                self.keep(&summary, validity, &heard)?;
+        self.forget_other_numbering(&account.id, folder, validity)?;
+        let (listed, known) = self.known(&account.id, folder)?;
+        let depth = many.max(listed.min(LISTED_AGAIN)).min(mailbox.exists as usize) as u32;
+        let from = mailbox.exists - depth + 1;
+        // The newest by their places in the mailbox, which is the order they arrived in; their numbers need not be.
+        let mut now: Vec<(u32, u32, (bool, bool))> = Vec::new();
+        if depth > 0 {
+            let fetched: Vec<async_imap::types::Fetch> =
+                session.fetch(format!("{from}:{}", mailbox.exists), "(UID FLAGS)").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
+            now = fetched.iter().filter_map(|f| Some((f.message, f.uid?, flags_in(f)))).collect();
+            now.sort_unstable_by_key(|(place, ..)| *place);
+        }
+        let mut missing: Vec<u32> = now.iter().map(|(_, uid, _)| *uid).filter(|uid| !known.contains(uid)).collect();
+        // The newest first: they are kept even if the connection ends before the rest came.
+        missing.reverse();
+        self.fetch_kept(&mut session, &account.id, folder, validity, &missing).await?;
+        // Those of the list before that are not among these: further back now, or no longer in the mailbox.
+        let there: std::collections::HashSet<u32> = now.iter().map(|(_, uid, _)| *uid).collect();
+        let left: Vec<u32> = self.kept_back(&account.id, folder, usize::MAX >> 1)?.iter().map(|s| s.uid).filter(|uid| !there.contains(uid)).collect();
+        let mut gone = Vec::new();
+        for some in left.chunks(AT_ONCE) {
+            // A server that does not say leaves them kept, out of the list.
+            if let Ok(still) = session.uid_search(format!("UID {}", uid_set(some)?)).await {
+                gone.extend(some.iter().filter(|uid| !still.contains(uid)));
             }
         }
         let _ = session.logout().await;
-        self.kept(&account.id, folder)
+        let now: Vec<(u32, Option<(bool, bool)>)> = now.into_iter().map(|(_, uid, flags)| (uid, Some(flags))).collect();
+        self.list_is(&account.id, folder, &now, &gone, from == 1)?;
+        self.kept_back(&account.id, folder, many)
     }
 
     /// Opens a message: its text kept from before, or fetched once with `BODY.PEEK[]`, which does not mark it read.
     pub async fn open_message(&self, account_id: &str, folder: &str, uid: u32) -> Result<Opened> {
-        let summary = self.kept(account_id, folder)?.into_iter().find(|s| s.uid == uid);
-        let summary = match summary {
-            Some(s) => Some(s),
-            // Found by a search, and so not among the newest.
-            None => self.db.with(|c| {
-                c.query_row(
-                    "SELECT account, folder, uid, from_who, to_who, subject, date, seen, size, flagged, cc_who FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3",
-                    rusqlite::params![account_id, folder, uid as i64],
-                    summary_row,
-                )
-                .map(Some)
-                .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
-            })?,
-        };
+        // Of the list, or found by a search.
+        let summary = self.db.with(|c| {
+            c.query_row(
+                "SELECT account, folder, uid, from_who, to_who, subject, date, seen, size, flagged, cc_who FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3",
+                rusqlite::params![account_id, folder, uid as i64],
+                summary_row,
+            )
+            .map(Some)
+            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+        })?;
         let (id, refs, labels, reply_to): (Option<String>, Option<String>, Option<String>, Option<String>) = self.db.with(|c| {
             c.query_row("SELECT message_id, refs, labels, reply_to FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3", rusqlite::params![account_id, folder, uid as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -1067,38 +1233,85 @@ impl Mail {
         let reply_to = reply_to.unwrap_or_default();
         let labels: Vec<String> = labels.and_then(|l| serde_json::from_str(&l).ok()).unwrap_or_default();
         let references: Vec<String> = refs.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
-        let kept: Option<(String, String)> = self.db.with(|c| {
-            c.query_row("SELECT text, files FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3 AND text IS NOT NULL", rusqlite::params![account_id, folder, uid as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+        // `again`: read by a Demido that did not know its charset, so it is read once more.
+        let kept: Option<(String, String, bool)> = self.db.with(|c| {
+            c.query_row(
+                "SELECT text, files, text_again FROM email_messages WHERE account = ?1 AND folder = ?2 AND uid = ?3 AND text IS NOT NULL",
+                rusqlite::params![account_id, folder, uid as i64],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .map(Some)
             .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
         })?;
         let summary = summary.ok_or_else(|| Error::NotFound("That message is not among those Demido has listed. List the mailbox again.".into()))?;
-        if let Some((text, files)) = kept {
-            return Ok(Opened { summary, text, files: serde_json::from_str(&files).unwrap_or_default(), message_id: id, references, labels, reply_to });
+        let as_kept = |(text, files, _): (String, String, bool)| Opened {
+            summary: summary.clone(),
+            text,
+            files: serde_json::from_str(&files).unwrap_or_default(),
+            message_id: id.clone(),
+            references: references.clone(),
+            labels: labels.clone(),
+            reply_to: reply_to.clone(),
+        };
+        match kept {
+            Some(kept) if !kept.2 => Ok(as_kept(kept)),
+            // Not to be had again (gone from the server, or no network): as it was kept.
+            Some(kept) => match self.read_whole(account_id, folder, uid).await {
+                Ok(whole) => self.keep_text(summary, id, references, labels, reply_to, whole).await,
+                Err(_) => Ok(as_kept(kept)),
+            },
+            None => {
+                let whole = self.read_whole(account_id, folder, uid).await?;
+                self.keep_text(summary, id, references, labels, reply_to, whole).await
+            }
         }
+    }
+
+    /// A message whole, with its Gmail labels on a Gmail account.
+    async fn read_whole(&self, account_id: &str, folder: &str, uid: u32) -> Result<(Vec<u8>, Option<Vec<String>>)> {
         let account = self.account(account_id)?;
         // Gmail's labels come with it, once (Y16); they are kept, and changed here when the person changes them.
-        let (raw, labels) = if account.incoming == "imap" && is_gmail(&account) {
+        if account.incoming == "imap" && is_gmail(&account) {
             let password = self.password(&account)?;
             let mut session = self.open(&account, &password).await?;
-            session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
+            let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
+            self.numbered_as_listed(&account.id, folder, &mailbox, &[uid])?;
             let fetched: Vec<async_imap::types::Fetch> =
                 session.uid_fetch(uid.to_string(), "(BODY.PEEK[] X-GM-LABELS)").await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
             let _ = session.logout().await;
             let raw = fetched.iter().find_map(|f| f.body().map(<[u8]>::to_vec)).ok_or_else(|| Error::NotFound("The server has no such message any more.".into()))?;
             let labels: Vec<String> = fetched.iter().find_map(|f| f.gmail_labels().map(|l| l.iter().map(|x| x.to_string()).collect())).unwrap_or_default();
-            (raw, labels)
+            Ok((raw, Some(labels)))
         } else {
-            (self.whole(account_id, folder, uid).await?, labels)
-        };
+            Ok((self.whole(account_id, folder, uid).await?, None))
+        }
+    }
+
+    /// Keeps the text of a message read whole, and gives it opened.
+    async fn keep_text(
+        &self,
+        summary: Summary,
+        id: Option<String>,
+        references: Vec<String>,
+        labels: Vec<String>,
+        reply_to: String,
+        (raw, said_labels): (Vec<u8>, Option<Vec<String>>),
+    ) -> Result<Opened> {
+        let labels = said_labels.unwrap_or(labels);
         let (text, files, said_reply_to) = tokio::task::spawn_blocking(move || text_of(&raw)).await.map_err(|e| Error::Other(e.to_string()))?;
         let reply_to = if reply_to.is_empty() { said_reply_to } else { reply_to };
         self.db.with(|c| {
             c.execute(
-                "UPDATE email_messages SET text = ?4, files = ?5, labels = ?6, reply_to = ?7 WHERE account = ?1 AND folder = ?2 AND uid = ?3",
-                rusqlite::params![account_id, folder, uid as i64, text, serde_json::to_string(&files).unwrap_or_default(), serde_json::to_string(&labels).unwrap_or_default(), reply_to],
+                "UPDATE email_messages SET text = ?4, files = ?5, labels = ?6, reply_to = ?7, text_again = 0 WHERE account = ?1 AND folder = ?2 AND uid = ?3",
+                rusqlite::params![
+                    summary.account,
+                    summary.folder,
+                    summary.uid as i64,
+                    text,
+                    serde_json::to_string(&files).unwrap_or_default(),
+                    serde_json::to_string(&labels).unwrap_or_default(),
+                    reply_to
+                ],
             )
         })?;
         Ok(Opened { summary, text, files, message_id: id, references, labels, reply_to })

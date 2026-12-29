@@ -67,6 +67,8 @@ pub struct Ran {
 pub struct Context {
     /// A stock: a strategy buys whole shares.
     pub whole_units: bool,
+    /// The instrument's price step (`syminfo.mintick`); read from the candles when it is not known.
+    pub mintick: Option<f64>,
 }
 
 // ───────── reading ─────────
@@ -589,6 +591,8 @@ fn lift(v: &Val) -> Option<Rc<D>> {
 struct Run<'a> {
     bars: &'a [Candle],
     ctx: Context,
+    /// The version of Pine the script is written in.
+    version: u32,
     names: HashMap<String, Val>,
     /// Names given with `var`: kept from one bar to the next.
     vars: HashSet<String>,
@@ -625,6 +629,11 @@ impl Run<'_> {
             _ => err(line, col, format!("{what} must be a number of bars written in the script or by input.int, not a series")),
         }
     }
+
+    fn mintick(&self) -> f64 {
+        self.ctx.mintick.unwrap_or_else(|| backtest::mintick(self.bars))
+    }
+
     fn time_series(&self, f: fn(&jiff::ZonedDateTime) -> f64) -> Val {
         Val::Series(Rc::new(self.bars.iter().map(|c| jiff::Timestamp::from_millisecond(c.t).map(|t| f(&t.to_zoned_datetime(jiff::tz::TimeZone::UTC))).unwrap_or(f64::NAN)).collect()))
     }
@@ -664,7 +673,7 @@ impl Run<'_> {
             "dayofweek" => self.time_series(|z| z.weekday().to_sunday_one_offset() as f64),
             "hour" => self.time_series(|z| z.hour() as f64),
             "minute" => self.time_series(|z| z.minute() as f64),
-            "syminfo.mintick" => Val::Num(backtest::mintick(b)),
+            "syminfo.mintick" => Val::Num(self.mintick()),
             "true" => Val::Num(1.0),
             "false" => Val::Num(0.0),
             "na" => Val::Num(f64::NAN),
@@ -969,7 +978,7 @@ impl Run<'_> {
                     commission_type,
                     commission_value: number(arg(99, "commission_value")).unwrap_or(0.0),
                     slippage_ticks: number(arg(99, "slippage")).unwrap_or(0.0),
-                    mintick: backtest::mintick(self.bars),
+                    mintick: self.mintick(),
                     process_orders_on_close: number(arg(99, "process_orders_on_close")).is_some_and(|x| x != 0.0),
                     risk_free_rate: number(arg(99, "risk_free_rate")).unwrap_or(d.risk_free_rate),
                     whole_units: self.ctx.whole_units,
@@ -1247,6 +1256,12 @@ impl Run<'_> {
             Some(_) => return err(line, col, "strategy.exit's from_entry is the id of an entry, a text in quotes"),
             None => None,
         };
+        let (limit, stop, trail_price) = (numeric("limit")?, numeric("stop")?, numeric("trail_price")?);
+        // Given as a price and in ticks, v6 goes by the one reached first; before it, the price was used while it was one.
+        let in_ticks = |ticks: Option<Rc<D>>, price: &Option<Rc<D>>| match (ticks, price) {
+            (Some(ticks), Some(price)) if self.version < 6 => Some(Rc::new(D::If(Rc::new(D::IsNa(price.clone())), ticks, Rc::new(D::Num(f64::NAN))))),
+            (ticks, _) => ticks,
+        };
         let call = Call {
             kind,
             id,
@@ -1255,16 +1270,17 @@ impl Run<'_> {
             when: Rc::new(D::Num(1.0)),
             qty: numeric("qty")?,
             qty_percent: numeric("qty_percent")?,
-            limit: numeric("limit")?,
-            stop: numeric("stop")?,
-            profit: numeric("profit")?,
-            loss: numeric("loss")?,
-            trail_price: numeric("trail_price")?,
-            trail_points: numeric("trail_points")?,
+            profit: in_ticks(numeric("profit")?, &limit),
+            loss: in_ticks(numeric("loss")?, &stop),
+            trail_points: in_ticks(numeric("trail_points")?, &trail_price),
+            limit,
+            stop,
+            trail_price,
             trail_offset: numeric("trail_offset")?,
             comment,
         };
-        if kind == Kind::Exit && [&call.limit, &call.stop, &call.profit, &call.loss, &call.trail_offset].iter().all(|x| x.is_none()) {
+        let trails = call.trail_offset.is_some() && (call.trail_price.is_some() || call.trail_points.is_some());
+        if kind == Kind::Exit && !trails && [&call.limit, &call.stop, &call.profit, &call.loss].iter().all(|x| x.is_none()) {
             return err(line, col, "strategy.exit needs at least one of limit, stop, profit, loss, or trail_offset with trail_price or trail_points");
         }
         // Its condition: the ifs it is under, and `when` where a script still gives one (Pine before v6).
@@ -1276,6 +1292,11 @@ impl Run<'_> {
         self.calls.push(Call { when, ..call });
         Ok(Val::Nothing)
     }
+}
+
+/// The version of Pine a script says it is written in (`//@version=5`); the newest when it says none.
+fn version_of(source: &str) -> u32 {
+    source.lines().find_map(|l| l.trim().strip_prefix("//")?.trim_start().strip_prefix("@version")?.trim_start().strip_prefix('=')?.trim().parse().ok()).unwrap_or(6)
 }
 
 /// Runs a script on a chart's candles.
@@ -1294,6 +1315,7 @@ pub fn run_with(source: &str, bars: &[Candle], ctx: Context) -> Result<Ran, Pine
     let mut run = Run {
         bars,
         ctx,
+        version: version_of(source),
         names: HashMap::new(),
         vars: HashSet::new(),
         out: Ran { title: "Script".into(), overlay: false, plots: Vec::new(), hlines: Vec::new(), strategy: None },
