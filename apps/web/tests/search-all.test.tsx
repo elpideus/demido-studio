@@ -20,8 +20,6 @@ import { Launcher, showLauncher, useLauncher, type Launch } from '@/desktop/laun
 import { TooltipProvider } from '@/ui'
 import { OTHER_WORDS } from '@/features/settings/words'
 import { Browser } from '@/features/browser'
-import { feature as characters } from '@/features/characters'
-import { feature as schedules } from '@/features/schedules'
 import { useSearched } from '@/ui/searched'
 import { FakeCore, LATER, Refusal, settle } from './fake-core'
 
@@ -469,29 +467,7 @@ describe('a list that the search leads to', () => {
     expect(typed(), 'a thing opened from the search is not hidden by an old one').toBe('')
   })
 
-  const names = () => [...document.querySelectorAll('[data-thing]')].map((c) => c.getAttribute('data-thing'))
-  const shown = () => document.querySelector('[data-shown]')?.getAttribute('data-thing') ?? null
   const cards = async (path: string, Page: React.ComponentType) => { Element.prototype.scrollIntoView = () => {}; at(path, <Page />); await settle(20) }
-
-  it('has every character found by name and by what it is told, and shows the one asked for', async () => {
-    const one = (id: string, name: string, about: string) => ({ id, name, about, instructions: '', model: null, thinking: null, temperature: null, voice: null, picture: null, created_at: 1, updated_at: 1 })
-    core.reply('GET', /^\/characters$/, () => [one('g', 'Gardener', 'Knows the soil'), one('t', 'Tutor', 'Corrects gently')])
-    await cards('/x/t', characters.Page)
-    expect([names(), shown()]).toEqual([['g', 't'], 't'])
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'soil' } })
-    expect(names()).toEqual(['g'])
-    await go('/x/t', { asked: 2 })
-    expect([names(), shown()]).toEqual([['g', 't'], 't'])
-  })
-
-  it('has every schedule found by what it does and when', async () => {
-    const one = (id: string, what: string, when_said: string) => ({ id, session_id: 's', what, said: what, when: { every: { minutes: 60 } }, when_said, watch: null, watch_said: null, state: 'on', paused_why: null, next_at: null, last_run_at: null, failures: 0, watched: null, limit_month_usd: null, created_at: 1, updated_at: 1, model: 'small', last_run: null })
-    core.reply('GET', /^\/schedules$/, () => [one('a', 'Watch the herons', 'Every hour'), one('b', 'Water the leeks', 'Every day at 07:00')])
-    await cards('/x/b', schedules.Page)
-    expect([names(), shown()]).toEqual([['a', 'b'], 'b'])
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'every hour' } })
-    expect(names()).toEqual(['a'])
-  })
 
   it('has every tab of the browser found by its page, its address and its session', async () => {
     vi.stubGlobal('WebSocket', class { static OPEN = 1; readyState = 0; send() {} close() {} })

@@ -975,20 +975,6 @@
     text-underline-offset: 3px;
   }
 
-  /* ───────── schedules ───────── */
-  .schedules__row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--d-space-8);
-  }
-  .schedules__number {
-    width: 6ch;
-  }
-  .schedules__time {
-    width: auto;
-  }
-
   /* ───────── files ───────── */
   /* A box of code to write in; the rest of Files is in features/files/files.css. */
   .files__edit {
@@ -1009,234 +995,10 @@
     outline-offset: calc(-1 * var(--d-stroke-focus));
   }
 
-  /* ───────── voice mode ─────────
-     Its own screen, without the navigation. Two things move: the Demido symbol (Demido) and the line (you).
-     Their loudness is written onto the elements every frame by features/voice/talk.tsx; the styles here
-     only place them and change how they look from one state to the next. */
+  /* A screen that takes the whole window, without the navigation: voice mode (features/voice/live.tsx). */
   .app[data-immersive] {
     grid-template-columns: minmax(0, 1fr);
   }
-  .talk {
-    position: relative;
-    display: grid;
-    grid-template:
-      "bar bar" auto
-      "stage log" minmax(0, 1fr)
-      "you log" auto / minmax(0, 1fr) auto;
-    min-height: 0;
-    background: var(--d-color-bg-sunken);
-  }
-  .talk:focus {
-    outline: none;
-  }
-  .talk__bar {
-    grid-area: bar;
-    display: flex;
-    align-items: center;
-    gap: var(--d-space-8);
-    height: 3rem;
-    padding-inline: var(--d-space-8) var(--d-space-12);
-  }
-  .talk__who {
-    display: flex;
-    align-items: center;
-    gap: var(--d-space-6);
-    margin-inline-start: var(--d-space-8);
-    overflow: hidden;
-    color: var(--d-color-text-secondary);
-    font-size: var(--d-type-caption-size);
-    white-space: nowrap;
-  }
-  .talk__stage {
-    grid-area: stage;
-    display: grid;
-    align-content: center;
-    justify-items: center;
-    gap: var(--d-space-12);
-    min-height: 0;
-    padding: var(--d-space-16) var(--d-space-24);
-    overflow: hidden;
-    --_mark: min(15rem, 28vh);
-  }
-  .talk__mark {
-    width: var(--_mark);
-    aspect-ratio: 1;
-    /* room for the rings, so they never run through the words below */
-    margin-block: calc(var(--_mark) * 0.14) calc(var(--_mark) * 0.26);
-    overflow: visible;
-    color: var(--d-color-text-primary);
-    transition: color var(--d-duration-base) var(--d-ease-standard), scale var(--d-duration-moderate) var(--d-ease-out);
-    animation: talk-mark-in var(--d-duration-moderate) var(--d-ease-out) both;
-  }
-  @keyframes talk-mark-in {
-    from { opacity: 0; scale: 0.96; }
-  }
-  .talk__mark g,
-  .talk__lid {
-    transform-box: fill-box;
-    transform-origin: center;
-  }
-  /* Voice mode opens the way the logo does: both eyes open together, along their long side. */
-  .talk__lid {
-    animation: talk-eye-open 440ms var(--d-ease-out) 120ms both;
-  }
-  @keyframes talk-eye-open {
-    from { transform: rotate(-32.3deg) scaleX(0.04) rotate(32.3deg); }
-    to { transform: rotate(-32.3deg) scaleX(1) rotate(32.3deg); }
-  }
-  .talk__halo {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.5;
-    vector-effect: non-scaling-stroke;
-  }
-  /* The one colour on the screen: Demido has the floor. */
-  .talk[data-phase="speaking"] .talk__mark {
-    color: var(--d-color-accent-base);
-  }
-  /* While you speak, and while it waits for you, the symbol draws back a little: it is your turn. */
-  .talk[data-talking] .talk__mark,
-  .talk[data-phase="waiting"] .talk__mark {
-    scale: 0.94;
-  }
-  /* Thinking and working: the eyes breathe, as a generating model's eye does everywhere else. */
-  .talk[data-phase="thinking"] .talk__eye,
-  .talk[data-phase="working"] .talk__eye {
-    animation: d-glyph-breathe var(--d-signature-pulse-period) var(--d-ease-in-out) infinite;
-  }
-  .talk__state {
-    display: flex;
-    align-items: center;
-    gap: var(--d-space-6);
-    color: var(--d-color-text-secondary);
-    font-size: var(--d-type-caption-size);
-    font-variant-numeric: tabular-nums;
-  }
-  .talk__words {
-    /* Room for three lines at all times, so the symbol never moves when the words arrive. */
-    min-height: calc(3 * var(--d-type-title-3-leading) * var(--d-type-title-3-size));
-    max-width: 42rem;
-    color: var(--d-color-text-tertiary);
-    font-size: var(--d-type-title-3-size);
-    font-weight: var(--d-font-weight-regular);
-    line-height: var(--d-type-title-3-leading);
-    text-align: center;
-    transition: color var(--d-duration-base) var(--d-ease-standard);
-  }
-  .talk__words[data-live] {
-    color: var(--d-color-text-primary);
-  }
-  .talk__words .d-badge {
-    vertical-align: 0.15em;
-  }
-
-  .talk__you {
-    grid-area: you;
-    display: grid;
-    justify-items: center;
-    gap: var(--d-space-12);
-    padding: var(--d-space-16) var(--d-space-24) var(--d-space-16);
-    border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
-  }
-  .talk__heard {
-    display: flex;
-    align-items: center;
-    gap: var(--d-space-6);
-    min-height: calc(var(--d-type-reading-leading) * var(--d-type-reading-size));
-    max-width: 42rem;
-    color: var(--d-color-text-tertiary);
-    font-size: var(--d-type-reading-size);
-    line-height: var(--d-type-reading-leading);
-    text-align: center;
-    transition: color var(--d-duration-base) var(--d-ease-standard);
-  }
-  .talk__heard[data-live] {
-    color: var(--d-color-text-primary);
-  }
-  .talk__line {
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
-    height: 2.75rem;
-    color: var(--d-color-text-tertiary);
-    transition: color var(--d-duration-base) var(--d-ease-standard);
-  }
-  .talk__line span {
-    width: 0.1875rem;
-    height: 100%;
-    border-radius: var(--d-radius-full);
-    background: currentColor;
-    transform: scaleY(0.07);
-  }
-  .talk[data-talking] .talk__line {
-    color: var(--d-color-text-primary);
-  }
-  /* You stopped in the middle of a sentence. The line stays open and breathes: still listening. */
-  .talk[data-phase="waiting"] .talk__line {
-    color: var(--d-color-text-secondary);
-    animation: d-glyph-breathe var(--d-signature-pulse-period) var(--d-ease-in-out) infinite;
-  }
-  .talk__controls {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: var(--d-space-8);
-  }
-  .talk__note {
-    max-width: 42rem;
-    color: var(--d-color-text-tertiary);
-    font-size: var(--d-type-caption-size);
-    text-align: center;
-  }
-
-  .talk__log {
-    grid-area: log;
-    display: grid;
-    align-content: start;
-    gap: var(--d-space-12);
-    width: 21rem;
-    min-height: 0;
-    padding: var(--d-space-16);
-    border-inline-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
-    background: var(--d-color-bg-canvas);
-    overflow-y: auto;
-    scrollbar-width: none;
-  }
-  .talk__log ol {
-    display: grid;
-    gap: var(--d-space-12);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .talk__log li {
-    display: grid;
-    gap: var(--d-space-2);
-  }
-  .talk__log li[data-who="demido"] p {
-    color: var(--d-color-text-secondary);
-  }
-  .talk__event {
-    padding-inline-start: var(--d-space-10);
-    border-inline-start: var(--d-stroke-hairline) solid var(--d-color-border-strong);
-    color: var(--d-color-text-tertiary);
-    font-size: var(--d-type-caption-size);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .talk__mark,
-    .talk__lid {
-      animation: none;
-    }
-    .talk__mark {
-      transition: color var(--d-duration-base) var(--d-ease-standard);
-    }
-    .talk[data-talking] .talk__mark,
-    .talk[data-phase="waiting"] .talk__mark {
-      scale: none;
-    }
-  }
-
   /* ───────── narrower windows ───────── */
   @container screen (max-width: 52rem) {
     .app-split {
@@ -1259,17 +1021,6 @@
     }
     .app-page__inner {
       padding-inline: var(--d-space-16);
-    }
-    .talk__who,
-    .talk__bar .d-notbuilt {
-      display: none;
-    }
-    .talk__log {
-      position: absolute;
-      inset: 3rem 0 0 auto;
-      z-index: var(--d-z-sticky);
-      width: min(21rem, 88%);
-      box-shadow: var(--d-shadow-3);
     }
   }
   /* The rail itself, beside the screens, by the screen's own width. */
@@ -1658,16 +1409,6 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .app-section__action { margin-inline-start: auto; }
 .app-section__head > .d-type-caption + .app-section__action { margin-inline-start: 0; }
 .app-brief .d-about__button { --_h: 1.25rem; vertical-align: -0.3em; margin-inline-start: var(--d-space-2); }
-/* Voice mode, at a glance: what state it is in, the one thing to do, and how it behaves in three lines. */
-.voice-hero__top { display: flex; align-items: center; gap: var(--d-space-16); }
-.voice-hero__art { display: grid; flex: none; place-items: center; width: 3.5rem; height: 3.5rem; border-radius: var(--d-radius-full); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); }
-.voice-hero__art[data-ready] { background: color-mix(in oklab, var(--d-color-accent-base) 16%, transparent); color: var(--d-color-accent-text, var(--d-color-accent-base)); }
-.voice-hero__said { flex: 1; min-width: 0; }
-.voice-hero__title { margin: 0; font-size: var(--d-type-headline-size); font-weight: var(--d-type-headline-weight); }
-.voice-hero__sub { display: flex; align-items: center; gap: var(--d-space-2); margin: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
-.voice-hero__facts { display: flex; flex-wrap: wrap; gap: var(--d-space-8) var(--d-space-24); margin: 0; padding: var(--d-space-12) 0 0; border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); list-style: none; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
-.voice-hero__facts li { display: inline-flex; align-items: center; gap: var(--d-space-6); }
-.voice-hero__facts .d-about__button { --_h: 1.25rem; }
 /* Facts: the name on the left, the value beside it, both on one left edge; a long value wraps under itself. */
 .app-facts { gap: var(--d-space-6); }
 .app-facts > div { display: grid; grid-template-columns: minmax(6rem, 11rem) minmax(0, 1fr); column-gap: var(--d-space-16); align-items: baseline; justify-content: stretch; }
@@ -1687,15 +1428,8 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 .chat__latest-pill:hover { background: var(--d-color-bg-raised); color: var(--d-color-text-primary); }
 .chat__latest-pill:active { scale: 0.96; }
 
-/* Characters (DECISIONS E): the editor and the cards. */
-.chr__form { display: grid; gap: var(--d-space-12); margin-block-start: var(--d-space-12); }
+/* Two fields side by side: a message account's (features/messages). */
 .chr__pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--d-space-12); }
-.chr__temp { display: flex; align-items: center; justify-content: space-between; }
-.chr__count { margin-inline-start: auto; font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
-.chr__form .d-field__label:has(.chr__count) { display: flex; align-items: baseline; }
-.chr__instructions { min-height: 10rem; font-family: var(--d-font-family-mono); font-size: var(--d-type-code-size); line-height: var(--d-type-code-leading); resize: vertical; }
-.chr__said { margin: 0; white-space: pre-line; }
-.chr__card .d-card__foot { display: flex; gap: var(--d-space-8); }
 @container screen (max-width: 40rem) { .chr__pair { grid-template-columns: minmax(0, 1fr); } }
 
 /* The theme picker (DECISIONS I7): each theme drawn as a small desktop, in its own shape and colours. */

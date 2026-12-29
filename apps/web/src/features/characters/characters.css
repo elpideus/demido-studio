@@ -1,0 +1,26 @@
+/* Characters (index.tsx, page.tsx, answers.tsx, editor.tsx). */
+@layer demido.app {
+  .chr-start { display: flex; align-items: center; gap: var(--d-space-20); min-width: 0; }
+  .chr-about { min-width: 0; margin: 0; font-size: var(--d-type-reading-size); line-height: var(--d-type-reading-leading); overflow-wrap: anywhere; text-wrap: pretty; }
+  .chr-about[data-none] { color: var(--d-color-text-tertiary); }
+  .chr-told { max-height: 24rem; padding: var(--d-space-16); overflow: auto; }
+  .chr-told > p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+  .chr-talks { padding: var(--d-space-4); }
+  .chr-note { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); line-height: var(--d-type-caption-leading); text-wrap: pretty; }
+  .chr-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 0.15em; cursor: pointer; }
+  .chr-link:hover { color: var(--d-color-text-primary); }
+
+  /* ───────── writing one ───────── */
+  .chr-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); margin-block-start: var(--d-space-16); }
+  .chr-form__face { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-16); }
+  .chr-form__face label { position: relative; }
+  /* Not shown, and still reached with the keyboard: its button says so. */
+  .chr-form__file { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+  .chr-form__face label:has(:focus-visible) { outline: var(--d-stroke-focus) solid var(--d-color-focus); outline-offset: 2px; }
+  .chr-form__count { display: flex; align-items: baseline; justify-content: space-between; gap: var(--d-space-12); }
+  .chr-form__count > small { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; font-weight: var(--d-font-weight-regular); }
+
+  @container page (max-width: 30rem) {
+    .chr-start { flex-direction: column; align-items: flex-start; gap: var(--d-space-12); }
+  }
+}

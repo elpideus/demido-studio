@@ -1,15 +1,27 @@
-import { useEffect, useState } from 'react'
+/* Voice (DECISIONS V7): talking with Demido, what that needs, how it sounds, and dictation. The talk itself is a screen of its
+   own that takes the whole window: `/voice/talk` (live.tsx). */
+import { useCallback, useEffect, useId, useState } from 'react'
 import { Route, Routes, useNavigate } from 'react-router'
-import { AudioLines, Download, Hand, Hourglass, Languages, Play } from 'lucide-react'
+import { AudioLines, Box, Download, Ear, Globe, Hand, Hourglass, House, Languages, PenLine, Play, Square } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { onCoreEvent } from '@/data/core'
-import { setSetting, useSetting } from '@/data/settings'
 import { useModelChoices } from '@/data/model-choices'
+import { costsMoney } from '@/data/providers'
+import { setSetting, useSetting } from '@/data/settings'
 import { downloadVoice, voiceStatus, type VoiceStatus } from '@/data/voice'
-import { About, Button, Glyph, Icon, Page, Section, Select, Signal, Brief } from '@/ui'
+import { elsewhere } from '@/features/sessions/controls'
+import { Inside, Part } from '@/features/tools/part'
+import { Button, Icon, Select, SettingRow, Signal, Skeleton, Switch } from '@/ui'
+import { copyText } from '@/ui/clipboard'
+import { shortSize } from '@/ui/format'
+import { Fact, FactList, Fold } from '@/ui/list'
+import { Main, Screen } from '@/ui/screen'
 import { VoiceMode } from './live'
+import { Microphone } from './microphone'
+import { FIRST, useHear, voiceName } from './voices'
+import { useAnswers, useCalled, useGone, useWeb, wordsGo } from './where'
+import './voice.css'
 
-/* The Voice feature has two screens: this page, and voice mode, which takes the whole window. */
 function VoicePage() {
   return (
     <Routes>
@@ -19,110 +31,191 @@ function VoicePage() {
   )
 }
 
-const mb = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`
+/** What of voice is on this computer, and what is on its way. */
+function useStatus() {
+  const [status, setStatus] = useState<VoiceStatus | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
+  const read = useCallback(() => voiceStatus().then((s) => { setStatus(s); setError(null) }, (e: Error) => setError(e.message)), [])
+  useEffect(() => { void read() }, [read])
+  const loading = Boolean(status?.downloading)
+  useEffect(() => {
+    if (!loading) return
+    const t = setInterval(() => void read(), 1000)
+    return () => clearInterval(t)
+  }, [loading, read])
+  useEffect(() => {
+    const offs = [onCoreEvent('voice.downloaded', () => void read()), onCoreEvent('voice.download_failed', (e) => { void read(); setFailed(String(e.data.problem)) })]
+    return () => offs.forEach((off) => off())
+  }, [read])
+  const download = (second: boolean) => { setFailed(null); downloadVoice(second).then(setStatus, (e: Error) => setFailed(e.message)) }
+  return { status, error, failed, read, download }
+}
 
-/** Voice (DECISIONS V7): its files downloaded on demand, four donated voices, and voice mode. */
 function VoiceHome() {
   const navigate = useNavigate()
-  const [status, setStatus] = useState<VoiceStatus | null>(null)
-  const [problem, setProblem] = useState<string | null>(null)
-  const voice = useSetting<string>('voice.real', '2181')
-  const model = useSetting<string>('voice.model', '')
-  const tidy = useSetting<string>('voice.tidy', 'words')
-  const choices = useModelChoices()
-  const read = () => voiceStatus().then(setStatus, (e: Error) => setProblem(e.message))
-  useEffect(() => { void read() }, [])
-  // While a download runs, how far it has got; and when it ends, what there is.
-  useEffect(() => {
-    if (!status?.downloading) return
-    const t = window.setInterval(() => void read(), 1000)
-    return () => window.clearInterval(t)
-  }, [status?.downloading])
-  useEffect(() => {
-    const offs = ['voice.downloaded', 'voice.download_failed'].map((k) => onCoreEvent(k, (e) => {
-      void read()
-      if (k === 'voice.download_failed') setProblem(String(e.data.problem))
-    }))
-    return () => offs.forEach((o) => o())
-  }, [])
-  const start = (whisper: boolean) => { setProblem(null); downloadVoice(whisper).then(setStatus, (e: Error) => setProblem(e.message)) }
-  const d = status?.downloading
+  const { status, error, failed, read, download } = useStatus()
   return (
-    <Page narrow title="Voice" lead="Talk with Demido. Nothing you say leaves this computer." about="Speech is turned into text on this computer, and Demido's voice is made here too.">
-      <Section title="Voice mode" hint="A conversation, hands free.">
-        <div className="d-card voice-hero"><div className="d-card__body app-stack">
-          {!status && !problem && <p className="app-empty"><Glyph name="task-running" busy /> Reading…</p>}
-          {status?.problem && <Signal level="caution">{status.problem}</Signal>}
-          {status && !status.problem && (
-            <div className="voice-hero__top">
-              <span className="voice-hero__art" data-ready={status.ready ? '' : undefined}><Icon icon={AudioLines} size="xl" /></span>
-              <div className="voice-hero__said">
-                <p className="voice-hero__title">{status.ready ? 'Ready to talk' : d ? 'Downloading its parts' : 'Its parts come first'}</p>
-                <p className="voice-hero__sub">
-                  {status.ready ? 'Hands free, on this computer.' : d ? `${d.file || '…'} · ${mb(d.done)} of ${mb(d.total)}` : `${mb(status.missing_bytes)}, from their makers, each checked.`}
-                  {!status.ready && <About label="What is downloaded">A speech detector, a model that hears when your sentence is finished, one that turns speech into text, and one that speaks.</About>}
-                </p>
+    <Screen name="voice" list={false} details={status && <VoiceDetails status={status} />}>
+      <Main app={{ icon: AudioLines, title: 'Voice' }}>
+        <Inside>
+          {!status ? error ? <Signal level="caution" actions={<Button size="sm" onClick={() => void read()}>Try again</Button>}>What is here for voice could not be read. {error}</Signal> : <Skeleton rows={6} lead />
+            : <>
+              <Start status={status} failed={failed} download={download} talk={() => navigate('/voice/talk')} />
+              <div className="app-cols">
+                <div><Needs status={status} download={download} /><WhileYouTalk /></div>
+                <div><Voices status={status} /><Dictated /></div>
               </div>
-              {status.ready
-                ? <Button variant="primary" onClick={() => navigate('/voice/talk')}><Icon icon={AudioLines} />Open voice mode</Button>
-                : !d && <Button variant="primary" onClick={() => start(false)}><Icon icon={Download} />Download</Button>}
+            </>}
+        </Inside>
+      </Main>
+    </Screen>
+  )
+}
+
+/** How it stands at a glance, the one thing to do now, and who hears what is said. */
+function Start({ status, failed, download, talk }: { status: VoiceStatus; failed: string | null; download: (second: boolean) => void; talk: () => void }) {
+  const navigate = useNavigate()
+  const answers = useAnswers()
+  const web = useWeb()
+  const d = status.downloading
+  const gone = useGone(useSetting<string>('voice.model', ''))
+  const words = answers && !answers.none && !gone ? wordsGo(answers.model, web) : null
+  const [title, text] = d ? ['Getting ready', `${shortSize(d.done)} of ${shortSize(d.total)}`]
+    : !status.ready ? ['Talk with Demido, hands free', `Its parts for hearing and speaking come first: ${shortSize(status.missing_bytes)}.`]
+    : answers?.none ? ['There is no model to answer you', 'Get one for this computer, or choose one at a provider.']
+    : gone ? ['The model you chose is not here any more', 'Choose another below, or let Demido take one that is here.']
+    : ['Ready to talk', 'Speak as you would to a person. It answers aloud.']
+  return (
+    <section className="d-card voice-start" aria-label="Talk with Demido">
+      <div className="voice-start__top">
+        <span className="voice-start__art" data-ready={status.ready && !answers?.none && !gone ? '' : undefined}><Icon icon={AudioLines} size="xl" /></span>
+        <div className="voice-start__said"><p className="voice-start__title">{title}</p><p className="voice-start__text" role={d ? 'status' : undefined}>{text}</p></div>
+        {d || status.problem ? null
+          : !status.ready ? <Button variant="primary" onClick={() => download(false)}><Icon icon={Download} />Download</Button>
+          : answers?.none ? <Button variant="primary" onClick={() => navigate('/models')}><Icon icon={Box} />Get a model</Button>
+          : gone ? <Button variant="primary" onClick={() => setSetting('voice.model', undefined)}>Let Demido choose</Button>
+          : <Button variant="primary" onClick={talk}><Icon icon={AudioLines} />Talk</Button>}
+      </div>
+      {d && d.total > 0 && <div className="d-meter" role="progressbar" aria-valuenow={Math.round((d.done / d.total) * 100)} aria-valuemin={0} aria-valuemax={100} aria-label="Downloaded"><span style={{ '--d-meter': `${(d.done / d.total) * 100}%` } as React.CSSProperties} /></div>}
+      {status.problem && <Signal level="caution">{status.problem}</Signal>}
+      {failed && !d && <Signal level="caution" actions={<Button size="sm" onClick={() => download(status.ready)}>Try again</Button>}>The download did not finish. {failed}</Signal>}
+      <p className="voice-start__goes" data-out={words?.out ? '' : undefined}><Icon icon={words?.out ? Globe : House} size="sm" /><span>What you say becomes text on this computer, and Demido’s voice is made here. {words?.text}</span></p>
+    </section>
+  )
+}
+
+/** What a talk is made of: each part, whether it is there, and how to get it. */
+function Needs({ status, download }: { status: VoiceStatus; download: (second: boolean) => void }) {
+  const chosen = useSetting<string>('voice.model', '')
+  const choices = useModelChoices()
+  const called = useCalled()
+  const gone = useGone(chosen)
+  const answers = useAnswers()
+  const d = status.downloading
+  const model = gone ? 'It is not here any more. Choose another.'
+    : chosen ? `For a new talk. One you go on with keeps its own.${costsMoney(chosen) ? ` ${elsewhere(chosen)} charges for each answer.` : ''}`
+    : answers?.model ? `Now ${called(answers.model)}. A small model answers sooner, a large one is right more often.` : 'A small model answers sooner, a large one is right more often.'
+  return (
+    <Part title="What it needs">
+      <div className="d-settings">
+        <Microphone />
+        <SettingRow icon={Ear} label="Hearing and speaking" desc={status.ready ? 'On this computer.' : d ? 'On its way.' : `Not on this computer yet: ${shortSize(status.missing_bytes)}, from their makers, each file checked.`} />
+        <SettingRow wide icon={Box} label="A model that answers" desc={model}>
+          <Select label="The model that answers" value={chosen} onChange={(v) => setSetting('voice.model', v)}
+            options={[{ value: '', label: 'One on this computer' }, ...choices, ...(chosen && !choices.some((c) => c.value === chosen) ? [{ value: chosen, label: gone ? `${called(chosen)}, not here now` : called(chosen) }] : [])]} />
+        </SettingRow>
+        {status.ready && (
+          <SettingRow icon={Ear} label="A second listener" desc={status.whisper ? 'On this computer. It listens again where the first heard speech and no words.' : `Not needed. It listens again where the first heard speech and no words, and takes a second longer: ${shortSize(status.whisper_bytes)}.`}
+            details="The first listener is Parakeet. Now and then it misses what was said; Whisper turbo is then asked too.">
+            {!status.whisper && <Button size="sm" disabled={Boolean(d)} onClick={() => download(true)}><Icon icon={Download} size="sm" />{d ? 'On its way' : 'Download'}</Button>}
+          </SettingRow>
+        )}
+      </div>
+    </Part>
+  )
+}
+
+function WhileYouTalk() {
+  const stops = useSetting('voice.bargeIn', true)
+  return (
+    <Part title="While you talk">
+      <div className="d-settings">
+        <SettingRow icon={Hand} label="Stop when I speak" desc={stops ? 'Speak over it and it stops at once. What you did not hear, it does not think it said.' : 'The microphone is closed while it speaks.'}
+          details="Turn it off on loudspeakers without echo cancelling, where Demido would hear itself and stop." changed={!stops} onReset={() => setSetting('voice.bargeIn', undefined)}>
+          <Switch label="Stop when I speak" checked={stops} onChange={(on) => setSetting('voice.bargeIn', on)} />
+        </SettingRow>
+        <SettingRow icon={Hourglass} label="It waits while you think" desc="It answers when your sentence is finished, not at the first silence. Enter ends the wait." />
+        <SettingRow icon={Languages} label="It speaks English" desc="It understands 25 languages." />
+      </div>
+    </Part>
+  )
+}
+
+function Voices({ status }: { status: VoiceStatus }) {
+  const voice = useSetting<string>('voice.real', FIRST)
+  const { playing, hear } = useHear()
+  const group = useId()
+  return (
+    <Part title="Demido’s voice" note="Each is made from a recording that its speaker gave for this, through Kyutai. No voice is made from anyone who did not agree to it. A character may have a voice of its own.">
+      <div className="d-settings" role="radiogroup" aria-label="Demido’s voice">
+        {status.voices.map((v) => {
+          const name = voiceName(status.voices, v.id), on = playing === v.id
+          return (
+            <div key={v.id} className="d-setting">
+              <label className="voice-one__name"><input className="d-radio" type="radio" name={group} checked={voice === v.id} onChange={() => setSetting('voice.real', v.id)} />{name}</label>
+              <div className="d-setting__control">
+                {v.present ? <Button variant="ghost" size="sm" pressed={on} aria-label={on ? `Stop the speaker of ${name}` : `Hear the speaker of ${name}`} onClick={() => hear(v.id)}><Icon icon={on ? Square : Play} size="sm" />{on ? 'Stop' : 'Hear the speaker'}</Button> : <span className="voice-one__none">Not downloaded</span>}
+              </div>
             </div>
-          )}
-          {d && d.total > 0 && <div className="d-meter" role="progressbar" aria-valuenow={Math.round((d.done / d.total) * 100)} aria-valuemin={0} aria-valuemax={100} aria-label="Downloaded"><span style={{ '--d-meter': `${(d.done / d.total) * 100}%` } as React.CSSProperties} /></div>}
-          <ul className="voice-hero__facts">
-            <li><Icon icon={Hourglass} size="sm" />Waits while you think<About label="When it answers">Demido answers when your sentence is finished. If you stop to think, it waits; “Answer now” ends the wait.</About></li>
-            <li><Icon icon={Hand} size="sm" />Stops when you speak<About label="When you speak over it">Speak while it talks and it stops at once. What you did not hear is taken out of the conversation.</About></li>
-            <li><Icon icon={Languages} size="sm" />Speaks English, understands 25 languages</li>
-          </ul>
-          {problem && <Signal level="caution">{problem}</Signal>}
-        </div></div>
-      </Section>
+          )
+        })}
+      </div>
+    </Part>
+  )
+}
 
-      <Section title="Demido's voice" hint="Voices donated by volunteers for this use (CC0), through Kyutai.">
-        <div className="d-settings">
-          {(status?.voices ?? []).map((v, i) => (
-            <label key={v.id} className="d-setting" style={{ cursor: 'default' }}>
-              <div className="d-setting__text">
-                <span className="d-setting__label"><input className="d-radio" type="radio" name="voice" checked={voice === v.id} onChange={() => setSetting('voice.real', v.id)} />Voice {i + 1} <span className="d-text-tertiary">({v.id})</span></span>
-              </div>
-              <div className="d-setting__control">{v.present && <Button variant="ghost" size="sm" onClick={(e) => { e.preventDefault(); void new Audio(`/api/v1/voice/voices/${v.id}`).play() }}><Icon icon={Play} size="sm" />Hear the speaker</Button>}</div>
-            </label>
-          ))}
-        </div>
-        <Brief className="d-type-caption d-text-secondary" text={"\"Hear the speaker\" plays the volunteer's own recording, which Demido's voice is made from. A voice is never made from a recording of anyone who did not agree to it."} />
-      </Section>
+function Dictated() {
+  const tidy = useSetting<string>('voice.tidy', 'words')
+  const said: Record<string, string> = {
+    words: 'Only sounds and repeated words are taken out. Nothing is added or changed.',
+    model: 'A model on this computer also takes out false starts. It takes half a second longer, and a small one may take out words you meant.',
+    off: 'Every sound is written as it was heard.',
+  }
+  return (
+    <Part title="Dictation" note="With the microphone in a session’s message box. What you dictate is turned into text and tidied on this computer.">
+      <div className="d-settings">
+        <SettingRow wide icon={PenLine} label="What is written" desc={said[tidy]} details="“As said”, beside the microphone, puts the last sentence back as you said it. With a model, the session’s own tidies it when it is loaded on this computer, or else one that is, and what it gives is used only if it did nothing but take words out."
+          changed={tidy !== 'words'} onReset={() => setSetting('voice.tidy', undefined)}>
+          <Select label="How dictation is tidied" value={tidy} onChange={(v) => setSetting('voice.tidy', v)} options={[{ value: 'words', label: 'Without “uh” and “um”' }, { value: 'model', label: 'Tidied by a model' }, { value: 'off', label: 'Word for word' }]} />
+        </SettingRow>
+      </div>
+    </Part>
+  )
+}
 
-      <Section title="The model that answers" hint="For a new conversation. One you go back to keeps its own.">
-        <div className="d-card"><div className="d-card__body app-stack">
-          <div className="d-field"><span className="d-field__label">Model</span>
-            <Select label="The model that answers in voice mode" value={choices.some((c) => c.value === model) ? model : ''} onChange={(v) => setSetting('voice.model', v)}
-              options={[{ value: '', label: 'One that is loaded, or else the first on this computer' }, ...choices]} /></div>
-          <Brief className="d-type-caption d-text-secondary" text={"A small model answers sooner; a larger one says more that is right. One through an API costs what that provider charges for each answer."} />
-        </div></div>
-      </Section>
-
-      <Section title="Dictation" hint="The microphone in a session's message box.">
-        <div className="d-card"><div className="d-card__body app-stack">
-          <div className="d-field"><span className="d-field__label">What is written</span>
-            <Select label="How dictation is tidied" value={tidy} onChange={(v) => setSetting('voice.tidy', v)}
-              options={[
-                { value: 'words', label: 'Without "uh", "um" and words said twice' },
-                { value: 'model', label: 'And without false starts, by a model on this computer' },
-                { value: 'off', label: 'Word for word, as it was said' },
-              ]} /></div>
-          <Brief className="d-type-caption d-text-secondary" text={"Only words are taken out: nothing is added or changed, and \"As said\" beside the microphone puts the last sentence back as you said it. With a model, the session's own tidies it when it is loaded on this computer, else one that is; what it gives is used only if it took words out and did nothing else. It is half a second slower, and nothing leaves this computer. A small model may take out words you meant: measured on 250 recordings, the rules alone came closest but for Qwen3 4B, which took out a few more meant words (research note 65)."} />
-        </div></div>
-      </Section>
-
-      {status?.ready && (
-        <Section title="When Demido does not catch you" hint="A second listener, for speech the first one hears nothing in.">
-          <div className="d-card"><div className="d-card__body app-stack">
-            <Brief className="" text={`Whisper turbo listens again when Parakeet hears nothing where there was speech. Parakeet writes down what you say; now and then it misses speech, and Whisper turbo is a second or so slower. ${status.whisper ? 'It is downloaded.' : `It is ${mb(status.whisper_bytes)} more.`}`} />
-            {!status.whisper && !d && <div className="app-row"><Button onClick={() => start(true)}><Icon icon={Download} />Download Whisper turbo</Button></div>}
-          </div></div>
-        </Section>
-      )}
-    </Page>
+function VoiceDetails({ status }: { status: VoiceStatus }) {
+  return (
+    <>
+      <Fold id="voice.made" title="Made by">
+        <FactList>
+          <Fact name="Hears" title="Parakeet TDT 0.6B v3, by NVIDIA, CC BY 4.0">Parakeet, NVIDIA</Fact>
+          <Fact name="Speaks" title="Pocket TTS, by Kyutai, CC BY 4.0">Pocket TTS, Kyutai</Fact>
+          <Fact name="Voices" title="Donated by their speakers through Kyutai, CC0">Donated, CC0</Fact>
+          <Fact name="Ends of sentences" title="Smart Turn v3.2, by Pipecat, BSD-2-Clause">Smart Turn</Fact>
+          <Fact name="Notices speech" title="Silero VAD, MIT">Silero VAD</Fact>
+          {status.whisper && <Fact name="Listens again" title="Whisper turbo, by OpenAI, MIT">Whisper, OpenAI</Fact>}
+        </FactList>
+      </Fold>
+      <Fold id="voice.files" title="Files">
+        <FactList>
+          <Fact name="On this computer">{status.ready ? 'All of them' : 'Not all yet'}</Fact>
+          {!status.ready && <Fact name="Missing">{shortSize(status.missing_bytes)}</Fact>}
+          <Fact name="Folder" title={status.folder}>{status.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? status.folder}</Fact>
+        </FactList>
+        <div><Button size="sm" onClick={() => void copyText(status.folder)}>Copy the folder’s path</Button></div>
+      </Fold>
+    </>
   )
 }
 
