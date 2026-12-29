@@ -1,12 +1,12 @@
-/* The list of sessions (DECISIONS S1, S12, S13): the person's groups first, then the rest by when they were last
-   used; one search box over it, with the tags to narrow it by behind its button.
+/* The list of sessions (DECISIONS S1, S12, S13, S15): those pinned first, then the person's groups, then the rest by when
+   they were last used; one search box over it, with the tags to narrow it by behind its button.
 
    A row says where its session stands (standing.tsx) and the last thing said in it. What a search finds is the core's to
    say, one way for the window and the command line. Titles, tags and groups are searched as you type. What was said is
    searched only when asked, because every message is read for it. */
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { CalendarClock, Copy, Ellipsis, Folder, FolderMinus, FolderPlus, MessageSquare, Pencil, Plus, SearchX, Sparkles, SquarePen, Tag, Tags, TextSearch, Trash2, X } from 'lucide-react'
+import { CalendarClock, Copy, Ellipsis, Folder, FolderMinus, FolderPlus, MessageSquare, Pencil, Pin, PinOff, Plus, SearchX, Sparkles, SquarePen, Tag, Tags, TextSearch, Trash2, X } from 'lucide-react'
 import { Button, Dialog, Empty, Glyph, Icon, Menu, Skeleton, Tip, useLiveList, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { dayGroup, longTime, plural, shortTime } from '@/ui/format'
@@ -86,6 +86,8 @@ export function TagsDialog({ session, onClose }: { session: CoreSession; onClose
 
 /** What a session that is dragged is called, so that only a session is taken where one is dropped. */
 const DRAGGED_SESSION = 'application/x-demido-session'
+/** The pinned sessions, as a place to drop one. No group has this id. */
+const PINNED = 'pinned:'
 
 /** One session: where it stands, its name, the last thing said, when. */
 function SessionRow({ s, character, current, menu, children, to }: { s: CoreSession; character?: Character; current: boolean; menu: MenuEntry[]; children?: React.ReactNode; to: string }) {
@@ -149,6 +151,7 @@ export function List() {
   const byTag = (s: CoreSession) => !tag || (s.tags ?? []).includes(tag)
   const entries = (s: CoreSession): MenuEntry[] => [
     { label: 'Open', lead: <Icon icon={MessageSquare} size="sm" />, onSelect: () => navigate(`/sessions/${s.id}`) },
+    { label: s.pinned ? 'Unpin' : 'Pin to the top', lead: <Icon icon={s.pinned ? PinOff : Pin} size="sm" />, onSelect: () => void changeSession(s.id, { pinned: !s.pinned }) },
     { label: 'Rename…', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => setRenaming(s) },
     { label: 'Tags…', lead: <Icon icon={Tags} size="sm" />, onSelect: () => setTagging(s) },
     ...(s.messages >= 2 && !s.schedule_id ? [{ label: 'Let a model name it', lead: <Icon icon={Sparkles} size="sm" />, onSelect: () => void nameSession(s.id) }] : []),
@@ -175,6 +178,8 @@ export function List() {
       )}
     </SessionRow>
   )
+  // Where a session can be dropped: a group, none (''), or the pinned ones. One dropped elsewhere is shown there, so it
+  // is not pinned any more.
   const onto = (group: string) => ({
     'data-over': over === group ? '' : undefined,
     onDragOver: (e: React.DragEvent) => { if (!e.dataTransfer.types.includes(DRAGGED_SESSION)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== group) setOver(group) },
@@ -184,12 +189,16 @@ export function List() {
       const id = e.dataTransfer.getData(DRAGGED_SESSION)
       if (!id) return
       e.preventDefault()
-      if ((list?.find((s) => s.id === id)?.group_id ?? '') !== group) void changeSession(id, { group })
+      const was = list?.find((s) => s.id === id)
+      if (group === PINNED) { if (!was?.pinned) void changeSession(id, { pinned: true }); return }
+      const change = { ...((was?.group_id ?? '') !== group && { group }), ...(was?.pinned && { pinned: false }) }
+      if (Object.keys(change).length) void changeSession(id, change)
     },
   })
 
   const shown = (list ?? []).filter(byTag)
-  const loose = shown.filter((s) => !s.group_id || !groups.some((g) => g.id === s.group_id))
+  const pinned = shown.filter((s) => s.pinned)
+  const loose = shown.filter((s) => !s.pinned && (!s.group_id || !groups.some((g) => g.id === s.group_id)))
   const results = looking && found ? found.all.flatMap((f) => { const s = list?.find((x) => x.id === f.session); return s && byTag(s) ? [[s, f] as const] : [] }) : []
   const searched = found && found.typed === looking && found.inside === inside
   const days = Map.groupBy(loose, (s) => dayGroup(s.updated_at))
@@ -224,8 +233,10 @@ export function List() {
         </div>
       ) : list && list.length > 0 && (
         <Items label="Sessions">
+          {pinned.length > 0 && <div className="sess__group" {...onto(PINNED)}><Group label="Pinned"><Some of={pinned}>{(s) => row(s)}</Some></Group></div>}
           {groups.map((g, i) => {
-            const its = shown.filter((s) => s.group_id === g.id)
+            const all = shown.filter((s) => s.group_id === g.id)
+            const its = all.filter((s) => !s.pinned)
             if (tag && !its.length) return null
             const menu: MenuEntry[] = [
               { label: 'New session here', lead: <Icon icon={Plus} size="sm" />, onSelect: () => void start(g.id) },
@@ -239,7 +250,7 @@ export function List() {
             return (
               <div key={g.id} className="sess__group" {...onto(g.id)}>
                 <Group label={g.name} end={its.length} open={g.open} onToggle={() => void changeGroup(g.id, { open: !g.open })} menu={menu}>
-                  {its.length ? <Some of={its}>{(s) => row(s)}</Some> : <p className="sess__empty">Empty. Drag a session here.</p>}
+                  {its.length ? <Some of={its}>{(s) => row(s)}</Some> : <p className="sess__empty">{all.length ? 'Its sessions are pinned, at the top.' : 'Empty. Drag a session here.'}</p>}
                 </Group>
               </div>
             )

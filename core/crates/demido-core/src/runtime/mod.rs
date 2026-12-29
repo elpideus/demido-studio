@@ -23,8 +23,8 @@
 //! The folder is the truth: an installed runtime is a folder with its note in it. Nothing about it is in
 //! the database, so deleting the folder removes it and copying the folder moves it.
 //!
-//! Not built yet: starting it with a model, and stopping it when idle. Checking a download against the
-//! publisher's signed build statement (the SHA-256 that is checked comes from the same place as the file).
+//! It is started and stopped in `engine`. A download is not checked against the publisher's signed build statement:
+//! the SHA-256 it is checked with comes from the same place as the file.
 
 pub mod catalog;
 pub(crate) mod fetch;

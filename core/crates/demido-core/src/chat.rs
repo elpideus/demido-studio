@@ -28,8 +28,6 @@
 //! the asking goes to the provider. A model elsewhere is not loaded; it is checked (chosen, key kept, the
 //! month's limit not reached) instead. A model run by a program on this computer (Claude Code, OpenCode) is
 //! given the message and watched: its turn is in `program.rs`.
-//!
-//! Not built yet: settings per model.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1330,7 +1328,8 @@ impl Chat {
         self.web.offers(url, may_be_local, stop).await
     }
 
-    /// Starts a session. With no model named, it takes one that is loaded; with none loaded, the first on disk.
+    /// Starts a session. With no model named, it takes one that is loaded, or the one last talked to, or one that fits
+    /// this computer (`Engine::first_of`).
     /// A model elsewhere is taken only when it is named, and only once it is chosen.
     pub async fn start(&self, title: Option<&str>, model: Option<&str>) -> Result<Session> {
         if let Some(named) = model.filter(|m| crate::providers::split(m).is_some()) {
@@ -1346,7 +1345,7 @@ impl Chat {
                 .iter()
                 .find(|m| m.id == named)
                 .ok_or_else(|| Error::NotFound(format!("There is no model called \"{named}\" in {}. `demido models` lists what is there.", on_disk.folder)))?,
-            None => on_disk.models.iter().find(|m| m.state == "loaded").or(on_disk.models.first()).ok_or_else(|| {
+            None => self.engine.first_of(&on_disk.models, &self.sessions.last_models()?).ok_or_else(|| {
                 Error::Invalid(format!(
                     "There is no model on this computer to talk to yet. Download one on the Models screen (or put a GGUF file in {}), or name a model you chose on the Providers screen.",
                     on_disk.folder

@@ -1,8 +1,8 @@
 //! Serving the web UI from the same address as the API.
 //!
 //! The files come from a folder on disk. A release carries them in a folder named `ui` beside the program;
-//! while developing they are in `apps/web/dist`. Carrying them inside the program itself is not built yet.
-//! When no folder is found, the page below says so instead of failing quietly.
+//! while developing they are in `apps/web/dist`. When no folder is found, the page below says so instead of
+//! failing quietly.
 
 use std::path::{Component, Path, PathBuf};
 

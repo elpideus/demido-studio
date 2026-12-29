@@ -63,6 +63,9 @@ pub struct Session {
     /// made the session for something). `null`: it is older than Demido keeping this.
     #[serde(default)]
     pub title_by: Option<String>,
+    /// The person pinned it: a list of sessions shows it first (DECISIONS S15).
+    #[serde(default)]
+    pub pinned: bool,
     /// The last thing said in it, for a list of sessions. `null`: nothing was said yet.
     #[serde(default)]
     pub last: Option<LastSaid>,
@@ -295,6 +298,7 @@ fn session_from(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         tags: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or_default(),
         group_id: r.get(15)?,
         title_by: r.get(16)?,
+        pinned: r.get(18)?,
         last: r.get::<_, Option<String>>(17)?.and_then(|l| serde_json::from_str::<(String, String, String)>(&l).ok()).map(|(role, state, text)| LastSaid { role, state, text: in_a_line(&text) }),
     })
 }
@@ -371,7 +375,7 @@ fn task_from(r: &rusqlite::Row) -> rusqlite::Result<Task> {
     })
 }
 
-const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id, s.agent_model, (SELECT json_group_array(t.tag ORDER BY t.n) FROM session_tags t WHERE t.session_id = s.id), s.group_id, s.title_by, (SELECT json_array(m.role, m.state, CASE WHEN trim(m.content) = '' THEN coalesce(m.problem, '') ELSE substr(m.content, 1, 600) END) FROM messages m WHERE m.session_id = s.id ORDER BY m.seq DESC LIMIT 1) FROM sessions s";
+const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id, s.agent_model, (SELECT json_group_array(t.tag ORDER BY t.n) FROM session_tags t WHERE t.session_id = s.id), s.group_id, s.title_by, (SELECT json_array(m.role, m.state, CASE WHEN trim(m.content) = '' THEN coalesce(m.problem, '') ELSE substr(m.content, 1, 600) END) FROM messages m WHERE m.session_id = s.id ORDER BY m.seq DESC LIMIT 1), s.pinned FROM sessions s";
 const MESSAGE: &str = "SELECT id, session_id, seq, role, content, thought, state, problem, model, timings, created_at, steps, pictures, pinned FROM messages";
 const TASK: &str = "SELECT id, session_id, message_id, parent_id, position, title, state, result, steps, created_at, updated_at, kind, model, chosen_by, fresh, note FROM tasks";
 
@@ -415,6 +419,15 @@ impl Sessions {
     /// Every session, the one spoken in most recently first.
     pub fn list(&self) -> Result<Vec<Session>> {
         self.db.with(|c| c.prepare(&format!("{SESSION} ORDER BY s.updated_at DESC, s.id DESC"))?.query_map([], session_from)?.collect())
+    }
+
+    /// The models of the sessions last spoken in, the newest first.
+    pub fn last_models(&self) -> Result<Vec<String>> {
+        self.db.with(|c| {
+            c.prepare_cached("SELECT model FROM sessions WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id) ORDER BY updated_at DESC, id DESC LIMIT 50")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
     }
 
     pub fn get(&self, id: &str) -> Result<Session> {

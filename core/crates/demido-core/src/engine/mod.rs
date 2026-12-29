@@ -14,10 +14,7 @@
 //!   the run, with a key made for the run. Its web UI and its own tools are off.
 //!
 //! The router is started the first time a model is needed, not when Demido starts.
-//!
-//! Not built yet: asking a loaded model anything (the chat loop), choosing the context per model, lending a
-//! loaded model to agents, a model with several files being downloaded by Demido. Only tried on Linux with
-//! an NVIDIA card.
+//! What is said to a loaded model is in `chat.rs`. Tried by hand only on Linux with an NVIDIA card.
 
 pub(crate) mod gguf;
 mod known;
@@ -781,6 +778,20 @@ impl Engine {
     /// This computer, as far as it does not change while Demido runs.
     fn computer(&self) -> crate::system::ForModels {
         *self.computer_once.get_or_init(self.computer)
+    }
+
+    /// The model a session begins with when none is named: one that is loaded, or else the one last talked to (`last`,
+    /// the newest first), or else the largest that fits where it runs fastest, or else the smallest there is.
+    pub fn first_of<'a>(&self, models: &'a [LocalModel], last: &[String]) -> Option<&'a LocalModel> {
+        let computer = self.computer();
+        let room = computer.card_total_mb.unwrap_or(computer.memory_mb / 2);
+        let fits = |m: &&LocalModel| m.needs_mb.unwrap_or_else(|| crate::hub::needs_mb(m.size, None, m.context)) + self.margin_mb() <= room;
+        models
+            .iter()
+            .find(|m| m.state == "loaded")
+            .or_else(|| last.iter().find_map(|id| models.iter().find(|m| m.id == *id)))
+            .or_else(|| models.iter().filter(fits).max_by_key(|m| m.size))
+            .or_else(|| models.iter().min_by_key(|m| m.size))
     }
 
     /// How a model runs (K37, K41), and why: a model of experts as `experts_way` says, a dense one as `ffn_way` does.

@@ -144,6 +144,13 @@ impl Sessions {
         self.get(id)
     }
 
+    /// Pins a session, or takes the pin out. Its place by time stays what it is.
+    pub fn pin_session(&self, id: &str, pinned: bool) -> Result<Session> {
+        self.get(id)?;
+        self.db.with(|c| c.execute("UPDATE sessions SET pinned = ?2 WHERE id = ?1", rusqlite::params![id, pinned]))?;
+        self.get(id)
+    }
+
     /// Every tag in use, the most used first.
     pub fn tags(&self) -> Result<Vec<(String, u32)>> {
         self.db.with(|c| c.prepare_cached("SELECT tag, count(*) AS n FROM session_tags GROUP BY tag ORDER BY n DESC, tag")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
@@ -214,6 +221,7 @@ mod tests {
         let one = s.create(None, "small").unwrap();
         assert!(s.set_group(&one.id, Some("nothing")).is_err());
         assert_eq!(s.set_group(&one.id, Some(&a.id)).unwrap().group_id.as_deref(), Some(a.id.as_str()));
+        assert!(!one.pinned && s.pin_session(&one.id, true).unwrap().pinned && s.get(&one.id).unwrap().pinned && !s.pin_session(&one.id, false).unwrap().pinned);
         assert_eq!(s.set_tags(&one.id, &["Food".into(), "food".into(), "#Rome".into()], "person").unwrap().tags, ["food", "rome"]);
         assert_eq!(s.set_tags(&one.id, &["rome".into()], "person").unwrap().tags, ["rome"]);
         assert_eq!(s.tags().unwrap(), [("rome".to_string(), 1)]);

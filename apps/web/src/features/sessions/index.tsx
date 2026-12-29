@@ -13,7 +13,7 @@ import { Navigate, useLocation, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { holdsUp, phaseSaid } from '@/data/phase'
 import { chosenModels, dollars, modelName, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, useOpenSession, answerPlan, pictureUrl, changeDiff, deleteSession, newSession, readSession, sayAgain, undoChange, useReal, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type PermissionRequest, type PlanProposal, agentRoster, type AgentMember } from '@/data/real-sessions'
+import { changeSession, answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, useOpenSession, answerPlan, pictureUrl, changeDiff, deleteSession, newSession, readSession, sayAgain, undoChange, useReal, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type PermissionRequest, type PlanProposal, agentRoster, type AgentMember } from '@/data/real-sessions'
 import { Button, Dialog, Glyph, Icon, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin } from '@/ui'
 import { plural } from '@/ui/format'
 import { Face } from '@/ui/list'
@@ -842,6 +842,7 @@ function Chat({ id, beside }: { id: string; beside: Beside }) {
   return (
     <Main title={session.title} flush
       menu={[
+        { label: session.pinned ? 'Unpin' : 'Pin to the top of the list', lead: <Icon icon={session.pinned ? PinOff : Pin} size="sm" />, onSelect: () => void changeSession(session.id, { pinned: !session.pinned }) },
         { label: 'Rename…', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => ask('rename') },
         { label: 'Tags…', lead: <Icon icon={Tags} size="sm" />, onSelect: () => ask('tags') },
         ...(messages.length >= 2 && !session.schedule_id ? [{ label: 'Let a model name it', lead: <Icon icon={Sparkles} size="sm" />, disabled: answering, onSelect: () => void nameSession(session.id) }] : []),

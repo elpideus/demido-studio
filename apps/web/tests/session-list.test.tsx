@@ -71,6 +71,37 @@ describe('the list', () => {
     expect(order).toEqual(['Home', 'Session b', 'Today', 'Session a', 'Earlier', 'Session c'])
   })
 
+  it('shows the pinned ones first, once each, and pins from the menu', async () => {
+    useReal.setState({ groups: [{ id: 'g', name: 'Home', open: true, position: 1 }] })
+    core.reply('PATCH', /^\/sessions\/[a-z]$/, () => ({}))
+    await show([session('a'), session('b', { group_id: 'g', pinned: true }), session('c', { pinned: true, updated_at: Date.now() - 40 * DAY })])
+    const order = [...document.querySelectorAll('.scr__side .d-group, .scr__side .d-row')].map((e) => e.querySelector('.d-group__name, .d-group__fold span:last-child, .d-row__title')?.textContent)
+    expect(order).toEqual(['Pinned', 'Session b', 'Session c', 'Home', 'Today', 'Session a'])
+    expect(screen.getByText('Its sessions are pinned, at the top.')).toBeTruthy()
+    await press(screen.getByRole('button', { name: 'More for Session a' }))
+    await press(await screen.findByRole('menuitem', { name: 'Pin to the top' }))
+    expect(core.last('PATCH', /sessions\/a$/).body).toEqual({ pinned: true })
+    await press(screen.getByRole('button', { name: 'More for Session b' }))
+    await press(await screen.findByRole('menuitem', { name: 'Unpin' }))
+    expect(core.last('PATCH', /sessions\/b$/).body).toEqual({ pinned: false })
+  })
+
+  it('takes a dropped session out of the pinned ones, and pins one dropped there', async () => {
+    useReal.setState({ groups: [{ id: 'g', name: 'Home', open: true, position: 1 }] })
+    core.reply('PATCH', /^\/sessions\/[a-z]$/, () => ({}))
+    await show([session('a'), session('b', { pinned: true })])
+    const drop = async (id: string, on: string) => {
+      const dataTransfer = { types: ['application/x-demido-session'], getData: () => id, dropEffect: '' }
+      const place = screen.getByText(on).closest('.sess__group')!
+      await act(async () => { fireEvent.dragOver(place, { dataTransfer }); fireEvent.drop(place, { dataTransfer }) })
+      await settle(20)
+    }
+    await drop('b', 'Home')
+    expect(core.last('PATCH', /sessions\/b$/).body).toEqual({ group: 'g', pinned: false })
+    await drop('a', 'Pinned')
+    expect(core.last('PATCH', /sessions\/a$/).body).toEqual({ pinned: true })
+  })
+
   it('opens and shuts a group through the core, which keeps it', async () => {
     useReal.setState({ groups: [{ id: 'g', name: 'Home', open: true, position: 1 }] })
     core.reply('PATCH', /^\/sessions\/groups\/g$/, () => ({}))

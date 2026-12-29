@@ -913,7 +913,8 @@ async fn session_name(State(app): State<App>, Path(id): Path<String>) -> Result<
 pub struct NewSession {
     /// Left out: the session takes its title from the first thing said in it.
     pub title: Option<String>,
-    /// The model to talk to, by its name. Left out: one that is loaded, or else the first on this computer.
+    /// The model to talk to, by its name. Left out: one that is loaded, or else the one last talked to, or else one
+    /// that fits this computer.
     pub model: Option<String>,
     /// A folder on this computer, by its full path, that the session's tools may read and change files in.
     /// Left out: the session has none, and is not offered those tools.
@@ -1047,10 +1048,14 @@ pub struct SessionChange {
     /// The group it is in, by its id; an empty text: none (DECISIONS S1).
     #[serde(default)]
     pub group: Option<String>,
+    /// Whether it is pinned, and shown first (DECISIONS S15).
+    #[serde(default)]
+    pub pinned: Option<bool>,
 }
 
 /// Changes what is given: the title, the model, whether the model thinks before it answers, the folder
-/// its tools may work in, how much it may do without asking, the account it goes through, its tags, its group.
+/// its tools may work in, how much it may do without asking, the account it goes through, its tags, its group,
+/// whether it is pinned.
 #[utoipa::path(patch, path = "/api/v1/sessions/{id}", tag = "sessions", params(("id" = String, Path, description = "The session's id")), request_body = SessionChange, responses((status = 200, body = Session), (status = 404, body = Problem)))]
 async fn session_change(State(app): State<App>, Path(id): Path<String>, Json(body): Json<SessionChange>) -> Result<Json<Session>> {
     let mut session = app.chat.change(&id, body.title.as_deref(), body.model.as_deref(), body.thinking.as_deref()).await?;
@@ -1074,6 +1079,10 @@ async fn session_change(State(app): State<App>, Path(id): Path<String>, Json(bod
     if let Some(group) = body.group.as_deref() {
         session = app.sessions.set_group(&id, Some(group.trim()).filter(|g| !g.is_empty()))?;
         app.events.append("session.changed", Some(&id), json!({ "group": session.group_id }))?;
+    }
+    if let Some(pinned) = body.pinned {
+        session = app.sessions.pin_session(&id, pinned)?;
+        app.events.append("session.changed", Some(&id), json!({ "pinned": pinned }))?;
     }
     if let Some(character) = body.character.as_deref() {
         if character.is_empty() {

@@ -570,3 +570,22 @@ async fn a_lent_vision_part_makes_a_model_a_folder_that_sees_and_can_be_taken_aw
     w.engine.shutdown().await;
     std::fs::remove_dir_all(&w.home).ok();
 }
+
+#[tokio::test]
+async fn a_session_begins_with_a_model_that_fits_or_the_one_last_talked_to() {
+    let w = world("first", false);
+    let mut models = w.engine.list().await.unwrap().models;
+    let first = |models: &[LocalModel], last: &[&str]| w.engine.first_of(models, &last.iter().map(|l| l.to_string()).collect::<Vec<_>>()).map(|m| m.id.clone());
+    assert_eq!(first(&models, &[]).as_deref(), Some("Big"), "all fit: the largest");
+    // The card has 12,000 MiB: a model that needs more is not begun with, however much larger it is.
+    models.iter_mut().find(|m| m.id == "Big").unwrap().needs_mb = Some(20_000);
+    assert_eq!(first(&models, &[]).as_deref(), Some("vision"));
+    assert_eq!(first(&models, &["gone", "Big", "small"]).as_deref(), Some("Big"), "the person talked to it last, so it is what they want");
+    models.iter_mut().find(|m| m.id == "small").unwrap().state = "loaded".into();
+    assert_eq!(first(&models, &["Big"]).as_deref(), Some("small"), "it answers at once");
+    for m in &mut models {
+        (m.state, m.needs_mb) = ("unloaded".into(), Some(20_000));
+    }
+    assert_eq!(first(&models, &[]).as_deref(), Some("small"), "none fits: the smallest");
+    assert_eq!(first(&[], &["Big"]), None);
+}

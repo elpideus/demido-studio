@@ -43,7 +43,7 @@ export interface CorePicture { id: string; mime: string; size: number; described
 export interface CoreMessage { id: string; session_id: string; seq: number; role: 'user' | 'assistant' | 'session'; content: string; thought: string | null; state: 'done' | 'answering' | 'stopped' | 'failed'; problem: string | null; model: string | null; timings: CoreTimings | null; steps: CoreStep[]; pictures?: CorePicture[]; created_at: number; pinned?: boolean }
 /** `thinking`: off, on, or one of the model's own levels. */
 /** `account`: the account at its model's provider it goes through; null or missing, the provider's default. */
-export interface CoreSession { id: string; title: string; tags?: string[]; group_id?: string | null; title_by?: 'first' | 'model' | 'person' | 'given' | null; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null; agent_model?: string | null; last?: LastSaid | null }
+export interface CoreSession { id: string; title: string; tags?: string[]; group_id?: string | null; pinned?: boolean; title_by?: 'first' | 'model' | 'person' | 'given' | null; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null; agent_model?: string | null; last?: LastSaid | null }
 /** The last message of a session, in one short line; why it failed, for one that failed before a word of it came. */
 export interface LastSaid { role: CoreMessage['role']; state: CoreMessage['state']; text: string }
 /** A group of the person's (DECISIONS S1). `open`: its sessions are shown under it. */
@@ -91,7 +91,7 @@ export function readSessions(): Promise<void> {
   return inOrder('sessions', () => coreGet<CoreSession[]>('/sessions'), (list) => {
     // A session that is open has its name, its tags and its group from here too: a model may have given them since.
     const open = { ...get().open }
-    for (const s of list) if (open[s.id]) open[s.id] = { ...open[s.id], session: { ...open[s.id].session, title: s.title, tags: s.tags, group_id: s.group_id, title_by: s.title_by } }
+    for (const s of list) if (open[s.id]) open[s.id] = { ...open[s.id], session: { ...open[s.id].session, title: s.title, tags: s.tags, group_id: s.group_id, pinned: s.pinned, title_by: s.title_by } }
     set({ list, open, error: null })
   }, (e) => set({ error: e.message }))
 }
@@ -444,7 +444,7 @@ export async function undoChange(id: string, change: string) {
 
 /** `folder`: a full path on the computer the core runs on; an empty text takes the folder away. `account`: an
     account's id at the model's provider; an empty text, the provider's default. */
-export async function changeSession(id: string, change: { title?: string; model?: string; thinking?: string; folder?: string; permission?: Level; account?: string; character?: string; agent_model?: string; tags?: string[]; group?: string }) {
+export async function changeSession(id: string, change: { title?: string; model?: string; thinking?: string; folder?: string; permission?: Level; account?: string; character?: string; agent_model?: string; tags?: string[]; group?: string; pinned?: boolean }) {
   try {
     await coreSend('PATCH', `/sessions/${id}`, change)
     await Promise.all([readSessions(), readSession(id)])

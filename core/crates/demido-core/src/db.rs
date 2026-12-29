@@ -616,6 +616,8 @@ const MIGRATIONS: &[&str] = &[
         at       INTEGER NOT NULL,
         PRIMARY KEY (account, id)
      );",
+    // Pinned sessions (DECISIONS S15).
+    "ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub struct Db {

@@ -43,4 +43,4 @@ pnpm app:test
 - **Change how something looks:** change it in `brand/` (tokens or a component file). The kit page and the app
   both follow.
 
-What does nothing yet wears the "Not built yet" marker, and nothing is shown that is made up.
+Nothing is shown that does nothing, or that is made up.

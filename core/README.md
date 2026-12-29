@@ -3,7 +3,7 @@
 Everything that is not a window: storage, settings, the log of what happened, reading the computer's
 hardware, and the one API every client talks to. Written in Rust.
 
-**Status: pre-alpha.** Models run through it, on this computer and elsewhere; most of what the window shows is real.
+**Status: before its first release.** Everything the window shows comes from it.
 The table below is the core of the command line; `demido --help` lists every command, and `demido <command> --help` says
 what each takes.
 
@@ -46,30 +46,20 @@ With a server running, the command line asks the server. Without one, it works o
 
 ## What is in it
 
-| File | What |
+The first lines of each file say what it does and why. All of these are in `crates/demido-core/src/`:
+
+| Part | Files |
 |---|---|
-| `crates/demido-core/src/paths.rs` | Where Demido keeps its files. `DEMIDO_HOME` overrides it. |
-| `…/db.rs` | The one SQLite file and its numbered migrations. |
-| `…/events.rs` | The append-only log, and its live stream. |
-| `…/settings.rs` | The registry of every setting, and their values. Add a setting here and it appears everywhere. |
-| `…/system.rs` | Reading the hardware, and the advice on which runtime build to download. |
-| `…/desktop.rs` | What the desktop looks like: its accent colour (Linux, through the desktop's portal). |
-| `…/sessions.rs` | Sessions and what was said in them, kept in the one SQLite file. |
-| `…/chat.rs` | Running a turn: what was said goes to the model, its answer is streamed as news and stored whole. Also making a long conversation shorter: the account, when it is written, and what stays word for word. |
-| `…/chat/turn.rs` | What a turn does before its answer: asking whether a tool is needed, using it, and walking a plan task by task. Its first lines say what was measured to shape it. |
-| `…/tools.rs` | The tools a model can ask for, how they are listed for it, how a request is read, mended or refused, and the cleaning of text from outside. `tools/calculate.rs` is the calculator; `tools/output.rs` makes a program's output short for a model; `tools/diff.rs` says what a change changed; `tools/files.rs` reads and changes files inside a session's folder and nowhere else. |
-| `…/permissions.rs` | Whether a use of a tool needs the person's yes: decided from the tool's reach and the session's level, never by a model. |
-| `…/sandbox.rs` | Running a program a model asked for where it can do little harm: on Linux inside bubblewrap, with the folder, the system and no network. `cargo run --example sandbox_try -- <folder> <command>` tries it by hand. |
-| `…/checkpoint.rs` | Saving a folder before a program runs in it, and putting it back, so that all a program did can be undone. |
-| `…/web.rs` | Reading from the internet, the one way a model reaches the network: one page as text, or a search (`web/search.rs`: sources tried in turn until one answers: your own SearXNG, Exa, DuckDuckGo, Wikipedia with Mwmbl). `web/guard.rs` decides where a request may go (only the public internet) and which addresses a model may open unasked (those it was given, not those it wrote); `web/robots.rs` follows a site's rules for programs; `web/page.rs` turns a page into text and picks the parts that match what was asked. `cargo run --example web_try -- read <address>` or `-- search <words>` tries it by hand, on real sites. |
-| `…/hub.rs` | Finding models on Hugging Face and downloading them: search, a model's files by quantization, whether each fits this computer, the one recommended, and downloads checked against Hugging Face's checksums, resumable, one at a time. |
-| `…/engine/` | Running models: starting the runtime as a router (`router.rs`), loading and unloading, unloading what is idle, ending a runtime that was left behind (`mod.rs`), and keeping what is learned about each model (`known.rs`). |
-| `…/runtime/` | The model runtime: what its publisher offers (`catalog.rs`), downloading with a check (`fetch.rs`), unpacking without trust (`unpack.rs`), and installing, listing and removing (`mod.rs`). |
-| `…/auth.rs` | The key every request needs, and the one-use link that lets a browser in. |
-| `…/api.rs` | The API, its guard, its own description, and the server. |
-| `…/ui.rs` | Serving the web UI from the same address, so that a browser is never sent the same file twice. |
-| `…/kept.rs` | Keeping an answer for a few seconds, so a burst of the same question costs one answer. |
-| `crates/demido/src/main.rs` | The `demido` program. |
+| **The ground** | `paths.rs` where files are kept (`DEMIDO_HOME` overrides it) · `db.rs` the one SQLite file and its numbered migrations · `files.rs` writing a file whole · `events.rs` the log and its live stream · `settings.rs` every setting: add one here and it appears everywhere · `vault.rs` keys and passwords · `kept.rs` an answer kept a few seconds |
+| **The server** | `api.rs` the API, its guard, its description · `ui.rs` the window's files · `auth.rs`, `signin.rs` who may come in · `listening.rs`, `certificates.rs`, `remote.rs` use from elsewhere · `startup.rs` starting with the computer · `updates.rs` |
+| **The computer** | `system.rs` the hardware and what suits it · `desktop.rs`, `wallpaper.rs`, `themes.rs` how it looks · `spawn.rs` starting programs |
+| **Models** | `runtime/` llama.cpp, downloaded and checked · `engine/` running models, and what is learned of each · `hub.rs` finding and downloading them · `providers.rs` models elsewhere, with the person's key · `programs.rs` Claude Code and OpenCode · `sight.rs` pictures for a model that does not see · `voice.rs` |
+| **Conversations** | `sessions.rs` what was said · `chat.rs` a turn, from what was said to the answer; `chat/turn.rs` what comes before the answer; `chat/agents.rs` work given to other models · `characters.rs` · `schedules.rs` work done with nobody there · `charts.rs` |
+| **What models can do** | `tools.rs` and `tools/` · `permissions.rs` when the person is asked, decided by rules, never by a model · `sandbox.rs` programs shut in (Linux, macOS, Windows) · `checkpoint.rs` putting a folder back · `obeyed.rs` files other programs obey · `folder.rs`, `beneath.rs` a session's folder and nothing outside it · `web.rs` reading the internet · `browser/` · `servers.rs` · `packages/` tools by others · `apps.rs`, `adapt.rs` apps and changes to the window |
+| **Files and notes** | `places.rs` the folders of the Files window · `vaults.rs` Markdown vaults, as Obsidian's |
+| **Mail, chats, markets** | `email/` · `linked/` the person's own accounts · `bots/` · `markets/` |
+
+`crates/demido/src/main.rs` is the `demido` program. `helpers/whatsapp` is a program of its own that keeps WhatsApp's connection.
 
 The API describes itself at `/api/v1/openapi.json`.
 
@@ -121,9 +111,7 @@ core/dev/page-orders-trial.sh
 cargo test --manifest-path core/Cargo.toml
 ```
 
-## Not built yet
+## What it does not do
 
-The sandbox on macOS and Windows, tools other people write. Of the internet: pages that need their scripts run, PDFs, and search with a key. Gated models on Hugging Face. Providers. Carrying the web UI inside
-the binary (a release keeps it in a folder named `ui` beside the program, and the program finds it there).
-Use from other devices (encryption, passkeys). Windows and macOS are tested by the checks on GitHub, on machines
-without a graphics card; no real Windows or Mac has run it yet.
+What was left out, and why, stands in `docs/DECISIONS.md` beside each subject. Windows and macOS are tested by the checks on
+GitHub, on machines without a graphics card; no real Mac has run it yet.

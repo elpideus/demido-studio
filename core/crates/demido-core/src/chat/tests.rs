@@ -135,7 +135,7 @@ async fn what_is_said_is_answered_streamed_and_stored() {
     let w = world("turn");
     let mut ear = w.events.listen();
     let session = w.chat.start(None, None).await.unwrap();
-    assert_eq!(session.model, "big", "with nothing loaded, the first model on disk");
+    assert_eq!(session.model, "big", "with nothing loaded and nothing said yet, the largest that fits");
 
     let turn = w.chat.say(&session.id, "  Name three primary colours.  ").unwrap();
     assert_eq!((turn.said.content.as_str(), turn.said.seq, turn.answer.state.as_str(), turn.answer.seq), ("Name three primary colours.", 1, "answering", 2));

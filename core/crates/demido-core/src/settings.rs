@@ -146,7 +146,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Theme",
             "How Demido looks and how its desktop is shaped: its colours, its islands, where the dock is.",
             Some(
-                "Default Islands. A theme is a file of Demido's own tokens and a layout (DECISIONS I7): it can move the dock to any side, change the gaps, the corners and the title bars, and choose the windows a fresh desktop opens with. Add one from a file, or save one as a file to start your own. A theme's own CSS is used only when you allow it, since it can change how anything looks, the questions Demido asks before acting among them.",
+                "Default Islands. A theme is a file of Demido's own tokens and a layout: it can move the dock to any side, change the gaps, the corners and the title bars, and choose the windows a fresh desktop opens with. Add one from a file, or save one as a file to start your own. A theme's own CSS is used only when you allow it, since it can change how anything looks, the questions Demido asks before acting among them.",
             ),
             Kind::Text { secret: false, code: false },
             json!("islands"),
@@ -278,7 +278,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Other folders of models",
             "Folders of yours that Demido also finds models in, besides its own: on another disk, or shared with other programs.",
             Some(
-                "Default: none (DECISIONS K38). Written as a list of paths is (separated by : here, by ; on Windows); the Models screen's Folders keeps it for you. Demido reads models there and never deletes them: a model of yours stays yours. A model whose name one in Demido's own folder has is named with its folder too. Changing it starts the runtime again when nothing is being answered.",
+                "Default: none. Written as a list of paths is (separated by : here, by ; on Windows); the Models screen's Folders keeps it for you. Demido reads models there and never deletes them: a model of yours stays yours. A model whose name one in Demido's own folder has is named with its folder too. Changing it starts the runtime again when nothing is being answered.",
             ),
             Kind::Text { secret: false, code: true },
             json!(""),
@@ -365,7 +365,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Notes for models",
             "The vault models may search, read and write notes in, as their memory: Demido's own, another, or none.",
             Some(
-                "Default Demido's own vault (DECISIONS I11). A model searches it for what you wrote down before, reads a note, writes one or adds to one; each change it makes can be undone, as a change to a file can. At Cautious each use asks first; at Balanced a change asks once text from the internet is in the session. Empty: no vault, and no note tools.",
+                "Default Demido's own vault. A model searches it for what you wrote down before, reads a note, writes one or adds to one; each change it makes can be undone, as a change to a file can. At Cautious each use asks first; at Balanced a change asks once text from the internet is in the session. Empty: no vault, and no note tools.",
             ),
             Kind::Text { secret: false, code: false },
             json!("vault"),
@@ -560,7 +560,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Read pages as",
             "The name Demido gives sites when a model reads a page or searches their pages: an ordinary browser's (Safari's), or Demido's own.",
             Some(
-                "Default: a browser's (DECISIONS N22, N24). A page, and the search pages made for people (DuckDuckGo's, Bing's, Yahoo's and Brave's), are then asked for as Safari asks for them: Safari's own TLS and HTTP/2 handshake and its headers, with your languages. Many sites answer a program with a check or a refusal and a browser with the page (measured: 11 of 12 sites known for their protections answered Safari's handshake as they answer a person). A page that answers with a check its own scripts run first is read in Demido's browser, which waits for the check to let it through, as yours would; nothing in it is answered or pressed, and a puzzle for a person is never solved. Unchanged either way: each site's rules for programs (robots.txt) are followed when a page is read, and fetched under Demido's own name; interfaces made for programs (Wikipedia, Mwmbl, Exa, the services you gave a key for) are asked under Demido's name, as they ask; nothing about you is sent, and no cookie is kept. Demido's own name says who is reading: DemidoStudio and this project's address.",
+                "Default: a browser's. A page, and the search pages made for people (DuckDuckGo's, Bing's, Yahoo's and Brave's), are then asked for as Safari asks for them: Safari's own TLS and HTTP/2 handshake and its headers, with your languages. Many sites answer a program with a check or a refusal and a browser with the page (measured: 11 of 12 sites known for their protections answered Safari's handshake as they answer a person). A page that answers with a check its own scripts run first is read in Demido's browser, which waits for the check to let it through, as yours would; nothing in it is answered or pressed, and a puzzle for a person is never solved. Unchanged either way: each site's rules for programs (robots.txt) are followed when a page is read, and fetched under Demido's own name; interfaces made for programs (Wikipedia, Mwmbl, Exa, the services you gave a key for) are asked under Demido's name, as they ask; nothing about you is sent, and no cookie is kept. Demido's own name says who is reading: DemidoStudio and this project's address.",
             ),
             choices(&[("browser", "A browser's name"), ("demido", "Demido's name")]),
             json!("browser"),
@@ -604,7 +604,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Let models use Demido's browser",
             "A model can open a page in a browser that runs its scripts, press its links and buttons, type into its boxes, run a script of its own there, and look at what the page did.",
             Some(
-                "Default on, once the browser is downloaded (Browser screen). Demido's browser is its own copy of Chrome for Testing's headless shell. Each session uses one of your sets of sign-ins (DECISIONS Z20), kept between restarts, or Private, where nothing of yours is and its cookies are its own. Everything it loads goes through Demido, which lets it reach only the public internet. Opening an address asks as reading a page does; pressing asks only at Cautious; typing the model's own words asks at Balanced (your own words do not), and it never types into a password box. A page that has almost no text until its scripts run is read in it too, always in Private. A picture of the page is kept with each step, for you; the model is given the page's text. A script of the model's own runs on the page as the page's scripts run, and asks you each time at Balanced (DECISIONS Z22). Not built: Windows on Arm, which Chrome for Testing builds no headless shell for (DECISIONS Z2).",
+                "Default on, once the browser is downloaded (Browser screen). Demido's browser is a copy of Chrome of its own, which works without a window. Each session uses one of your sets of sign-ins, kept between restarts, or Private, where nothing of yours is and its cookies are its own. Everything it loads goes through Demido, which lets it reach only the public internet. Opening an address asks as reading a page does; pressing asks only at Cautious; typing the model's own words asks at Balanced (your own words do not), and it never types into a password box. A page that has almost no text until its scripts run is read in it too, always in Private. A picture of the page is kept with each step, for you; the model is given the page's text. A script of the model's own runs on the page as the page's scripts run, and asks you each time at Balanced. Not on Windows on Arm yet: Google makes no such copy for it.",
             ),
             Kind::Switch,
             json!(true),
@@ -615,7 +615,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Sign-ins for new sessions",
             "The set of sign-ins a new session's browser uses: yours (Mine), another you made, or Private.",
             Some(
-                "Default Mine (DECISIONS Z20). A model's browser then uses what you signed in to there, and tells you when a site needs you to sign in; Private has nothing of yours, and each session's cookies go with its browser. Each session can be given another in its browser. Sets of sign-ins are made, renamed and deleted in the Browser window.",
+                "Default Mine. A model's browser then uses what you signed in to there, and tells you when a site needs you to sign in; Private has nothing of yours, and each session's cookies go with its browser. Each session can be given another in its browser. Sets of sign-ins are made, renamed and deleted in the Browser window.",
             ),
             Kind::Text { secret: false, code: false },
             json!("mine"),
@@ -626,7 +626,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Follow sites' rules for programs in Demido's browser",
             "Whether a model's browser keeps away from the pages a site asks programs not to read (its robots.txt).",
             Some(
-                "Default off (DECISIONS Z26). A model drives Demido's browser as you would, opening pages, pressing and typing, so a site's rules for programs that read pages on their own are not applied to it: it opens the addresses you write and the ones it finds. On, it keeps away from those pages, as it did before. Reading a page for a model (\"Let models read from the internet\") always follows them, in Demido's browser too.",
+                "Default off. A model drives Demido's browser as you would, opening pages, pressing and typing, so a site's rules for programs that read pages on their own are not applied to it: it opens the addresses you write and the ones it finds. On, it keeps away from those pages, as it did before. Reading a page for a model (\"Let models read from the internet\") always follows them, in Demido's browser too.",
             ),
             Kind::Switch,
             json!(false),
@@ -681,7 +681,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Search with Bing, Yahoo and Brave",
             "Their own result pages, asked at once as Safari asks for them, and merged.",
             Some(
-                "Default on (DECISIONS N24, the owner's choice: Demido's own version of sharp-search's search). Each search goes to Bing's, Yahoo's and Brave's pages made for people, at the same time, with Safari's own handshake and the name chosen in \"Read pages as\"; a page more than one of them found, or found high, comes first. Their links are read where they say where they lead (Bing's and Yahoo's); Brave's are followed, one request each, only for results the others did not find. Cookies one of them sets last for that search only. An engine that refuses is left alone for a quarter of an hour. The words of a search go to Microsoft, Yahoo and Brave, in the United States.",
+                "Default on. Each search goes to Bing's, Yahoo's and Brave's pages made for people, at the same time, with Safari's own handshake and the name chosen in \"Read pages as\"; a page more than one of them found, or found high, comes first. Their links are read where they say where they lead (Bing's and Yahoo's); Brave's are followed, one request each, only for results the others did not find. Cookies one of them sets last for that search only. An engine that refuses is left alone for a quarter of an hour. The words of a search go to Microsoft, Yahoo and Brave, in the United States.",
             ),
             Kind::Switch,
             json!(true),
@@ -781,7 +781,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Ask me before one answer costs more than",
             "Before a request to a paid model elsewhere would take one answer past this, Demido asks you, and goes on only with your yes.",
             Some(
-                "Default: never asks (DECISIONS U47). An answer can be many requests: each tool it uses, each task of a plan, is asked again with all that came before. Demido adds up what the answer has cost so far and what the next request costs at least (the words it sends, at the model's price), and asks before it goes past this. Your yes is for the rest of that answer. Each provider can have a limit for the month of its own, on the Providers screen, besides \"Spend at most\" for all of them.",
+                "Default: never asks. An answer can be many requests: each tool it uses, each task of a plan, is asked again with all that came before. Demido adds up what the answer has cost so far and what the next request costs at least (the words it sends, at the model's price), and asks before it goes past this. Your yes is for the rest of that answer. Each provider can have a limit for the month of its own, on the Providers screen, besides \"Spend at most\" for all of them.",
             ),
             choices(&[("none", "Never ask"), ("0.1", "$0.10"), ("0.25", "$0.25"), ("0.5", "$0.50"), ("1", "$1"), ("2", "$2"), ("5", "$5")]),
             json!("none"),

@@ -26,7 +26,7 @@
 //! A search may also go to a service the person gave a key for (`search`, DECISIONS N17): the one request here
 //! that carries a secret, the person's own key, in that service's own header and to that service alone.
 //!
-//! Not built: pages that only show their text after running scripts (that needs the browser).
+//! A page that shows its text only after running scripts is read with the browser instead (`browser`).
 
 mod engines;
 pub mod guard;

@@ -6,8 +6,8 @@
 //! (the caching rule, DECISIONS P) and shown even when the runtime is not running.
 //!
 //! These are also the first lines of the roster that models will be given about each other, so that an
-//! orchestrating model can pick a model for each agent (DECISIONS O1). Not there yet: how fast each model
-//! answers. That comes with the chat loop, from real answers.
+//! orchestrating model can pick a model for each agent (DECISIONS O1). How fast each one writes is learned from its real
+//! answers.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

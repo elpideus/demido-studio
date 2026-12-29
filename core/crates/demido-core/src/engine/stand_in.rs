@@ -80,7 +80,7 @@ pub(crate) struct Stand {
     pub(crate) kinds: StdMutex<VecDeque<String>>,
     /// What it "thinks" first, when asked to think. Empty: it does not think.
     pub(crate) thought: StdMutex<String>,
-    /// Milliseconds between two words. Raised to make an answer last.
+    /// Milliseconds between two words. Raised to make an answer last; 0: hardly any.
     pub(crate) word_every_ms: AtomicUsize,
     /// Every request for an answer, as it arrived.
     pub(crate) asked: StdMutex<Vec<Value>>,
@@ -358,15 +358,19 @@ async fn chat(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
     }
     let end_thought = stand.end_thought.clone();
     end_thought.store(false, Ordering::Relaxed);
-    let stream = tokio_stream::iter(lines)
-        .then(move |(is_thought, line)| {
+    let stream = tokio_stream::iter(lines.into_iter().enumerate())
+        .then(move |(n, (is_thought, line))| {
             let end_thought = end_thought.clone();
             async move {
                 // A thought that was ended is not written out any further, and costs no more time.
                 if is_thought && end_thought.load(Ordering::Relaxed) {
                     return None;
                 }
-                tokio::time::sleep(every).await;
+                // A sleep of nothing waits for the clock's next tick all the same, which on Windows is 15 ms: only now and
+                // then, so that a long text ends in seconds and can still be stopped on the way.
+                if !every.is_zero() || n % 32 == 0 {
+                    tokio::time::sleep(every).await;
+                }
                 Some(format!("data: {line}\n\n").into_bytes())
             }
         })

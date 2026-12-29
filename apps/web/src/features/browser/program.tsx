@@ -6,7 +6,7 @@ import { useNavigate } from 'react-router'
 import { AppWindow, Download, ExternalLink, RefreshCw, Trash2, X } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { toast } from '@/data/toasts'
-import { Button, Dialog, Glyph, Icon, NotBuilt, Page, Section, Signal, Brief, Empty } from '@/ui'
+import { Button, Dialog, Glyph, Icon, Page, Section, Signal, Brief, Empty } from '@/ui'
 
 interface Kept { version: string; path: string; size: number; checked: string; from: string; kept_at: number }
 interface Downloading { version: string; done: number; total: number | null }
@@ -122,7 +122,6 @@ export function Program({ onBack }: { onBack?: () => void }) {
             )}
         </Section>
       )}
-      <NotBuilt block>A model's own scripts in a page, the network and console for a model, pictures for a model that reads them, an ad blocker, and Windows.</NotBuilt>
       {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(false)} title="Delete Demido's browser?" text="Its pages are closed and the program deleted. Your sets of sign-ins stay, to be used when it is downloaded again: each is deleted on its own, in Sets of sign-ins." actions={<><Button onClick={() => setRemoving(false)}>Cancel</Button><Button variant="danger" onClick={() => void remove()}>Delete</Button></>} />}
     </Page>
   )

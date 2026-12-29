@@ -3,6 +3,7 @@
 //! (`demido mail-stand-in`, debug builds only). It answers as RFC 3501 and RFC 5321 say, and writes down every
 //! command it was sent, so that a test can see that nothing marked, moved or deleted a message.
 
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -117,16 +118,19 @@ fn header_of(raw: &[u8]) -> &[u8] {
     raw.windows(4).position(|w| w == b"\r\n\r\n").map_or(raw, |at| &raw[..at + 4])
 }
 
-/// The sequence numbers a set names, `3:5`, `7`, `2:*`, within 1 to `last`.
-fn numbers(set: &str, last: u32) -> Vec<u32> {
-    let mut out = Vec::new();
-    for part in set.split(',') {
+/// The ranges of numbers a set names, `3:5`, `7`, `2:*`, within 1 to `last`.
+fn ranges(set: &str, last: u32) -> impl Iterator<Item = RangeInclusive<u32>> {
+    set.split(',').map(move |part| {
         let (a, b) = part.split_once(':').unwrap_or((part, part));
         let at = |s: &str| if s == "*" { last } else { s.parse().unwrap_or(0) };
         let (a, b) = (at(a), at(b));
-        out.extend(a.min(b).max(1)..=a.max(b).min(last));
-    }
-    out
+        a.min(b).max(1)..=a.max(b).min(last)
+    })
+}
+
+/// Whether a set names this number. Asked of each, and never written out: `2:*` is four thousand million of them.
+fn names(set: &str, n: u32) -> bool {
+    ranges(set, u32::MAX).any(|r| r.contains(&n))
 }
 
 /// Whether a message answers a search: each `TEXT`, `SUBJECT`, `FROM` or `BODY` word found in it, any case.
@@ -257,10 +261,9 @@ async fn imap(stream: TcpStream, box_: Shared) {
                 let held = b.held_in(&open).cloned().unwrap_or_default();
                 let last = held.len() as u32;
                 let chosen: Vec<(u32, &Held)> = if by_uid {
-                    let wanted: Vec<u32> = numbers(&set, u32::MAX).into_iter().take(10_000).collect();
-                    held.iter().enumerate().filter(|(_, h)| wanted.contains(&h.uid)).map(|(i, h)| (i as u32 + 1, h)).collect()
+                    held.iter().enumerate().filter(|(_, h)| names(&set, h.uid)).map(|(i, h)| (i as u32 + 1, h)).collect()
                 } else {
-                    numbers(&set, last).into_iter().map(|n| (n, &held[n as usize - 1])).collect()
+                    ranges(&set, last).flatten().map(|n| (n, &held[n as usize - 1])).collect()
                 };
                 let upper = what.to_ascii_uppercase();
                 for (n, h) in chosen {
@@ -304,9 +307,8 @@ async fn imap(stream: TcpStream, box_: Shared) {
                 let on = !how.starts_with('-');
                 let mut b = box_.lock().unwrap();
                 let held = b.place(&open).expect("it was opened");
-                let wanted = numbers(&set, u32::MAX);
                 for (i, h) in held.iter_mut().enumerate() {
-                    if !wanted.contains(&if by_uid { h.uid } else { i as u32 + 1 }) {
+                    if !names(&set, if by_uid { h.uid } else { i as u32 + 1 }) {
                         continue;
                     }
                     if named.contains("\\SEEN") {
@@ -340,9 +342,8 @@ async fn imap(stream: TcpStream, box_: Shared) {
                 if b.held_in(&to).is_none() {
                     out.extend_from_slice(format!("{tag} NO [TRYCREATE] no mailbox {to}\r\n").as_bytes());
                 } else {
-                    let wanted = numbers(&set, u32::MAX);
                     let from = b.place(&open).expect("it was opened");
-                    let chosen: Vec<(usize, Held)> = from.iter().enumerate().filter(|(i, h)| wanted.contains(&if by_uid { h.uid } else { *i as u32 + 1 })).map(|(i, h)| (i, h.clone())).collect();
+                    let chosen: Vec<(usize, Held)> = from.iter().enumerate().filter(|(i, h)| names(&set, if by_uid { h.uid } else { *i as u32 + 1 })).map(|(i, h)| (i, h.clone())).collect();
                     if verb == "MOVE" {
                         for (i, _) in chosen.iter().rev() {
                             from.remove(*i);
@@ -360,12 +361,12 @@ async fn imap(stream: TcpStream, box_: Shared) {
             }
             "EXPUNGE" if !may_change => out.extend_from_slice(format!("{tag} NO [READ-ONLY] the mailbox was opened with EXAMINE\r\n").as_bytes()),
             "EXPUNGE" => {
-                let only = by_uid.then(|| numbers(&args.first().cloned().unwrap_or_default(), u32::MAX));
+                let only = by_uid.then(|| args.first().cloned().unwrap_or_default());
                 let mut b = box_.lock().unwrap();
                 let held = b.place(&open).expect("it was opened");
                 let mut i = 0;
                 while i < held.len() {
-                    if held[i].deleted && only.as_ref().is_none_or(|o| o.contains(&held[i].uid)) {
+                    if held[i].deleted && only.as_ref().is_none_or(|set| names(set, held[i].uid)) {
                         held.remove(i);
                         out.extend_from_slice(format!("* {} EXPUNGE\r\n", i + 1).as_bytes());
                     } else {

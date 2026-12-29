@@ -3220,7 +3220,7 @@ fn print_models(list: &Value) {
         println!("  {:<widest$}  {:>8}  {}", m["id"].as_str().unwrap_or("?"), mb(m["size"].as_u64().unwrap_or(0)), says.join(" · "));
     }
     if models.is_empty() {
-        println!("  None. Put GGUF files in that folder. (Not built yet: downloading models from within Demido.)");
+        println!("  None yet. `demido models search <words>` finds one to download, or put a GGUF file in that folder.");
     }
     let e = &list["engine"];
     let idle = e["idle_unload_min"].as_u64().map_or("never unloaded for being idle".to_string(), |m| format!("unloaded after {m} min idle"));
