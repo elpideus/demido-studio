@@ -3,7 +3,7 @@
    vault's notes, read as Obsidian's. What is in a place is read with `session-files.ts`, as `place:` and its id. */
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
-import { toast } from './store'
+import { toast } from './toasts'
 import { useFolderTicks, type FolderEntry } from './session-files'
 
 export interface Place {

@@ -4,27 +4,20 @@
 import type { ComponentType } from 'react'
 
 interface Base {
-  /** Storage key, for example "models.idleUnload". */
+  /** Storage key, for example "markets.candles". */
   id: string
   label: string
   /** One line: what it does. */
   desc: string
   /** The Reference text: when to change it, default, range, cost, trade-off. */
   details?: string
-  /** True when the control is shown but nothing behind it works yet. */
-  notBuilt?: boolean
-  /** True for a row that holds a button and no value ("Start over", "This version"). It is not a setting. */
-  action?: boolean
-  /** True for a real setting this window keeps for itself (the desktop of windows): with a core behind the pages it is
-      not the preview's, though the core does not keep it. */
-  here?: boolean
 }
+/** A setting this window keeps for itself, in this browser. `custom` is a row with a control of its own shape, or with a
+    button and no value ("This version"). */
 export type SettingDef =
   | (Base & { type: 'switch'; default: boolean })
-  | (Base & { type: 'select' | 'segmented'; default: string; options: { value: string; label: string }[] })
-  | (Base & { type: 'slider'; default: number; min: number; max: number; step: number; format: (v: number) => string })
-  | (Base & { type: 'text'; default: string; mono?: boolean; secret?: boolean; placeholder?: string })
-  | (Base & { type: 'custom'; default: unknown; Control: ComponentType })
+  | (Base & { type: 'select'; default: string; options: { value: string; label: string }[] })
+  | (Base & { type: 'custom'; Control: ComponentType })
 
 export interface SettingsSection {
   id: string
@@ -32,5 +25,7 @@ export interface SettingsSection {
   /** One line under the title. */
   lead?: string
   order: number
-  settings: SettingDef[]
+  /** Its rows, in order. An id alone is a setting the core declares: its words, its kind and its value are the core's.
+      Those the core declares for this section and nobody names here come after, in the core's order. */
+  settings: (string | SettingDef)[]
 }

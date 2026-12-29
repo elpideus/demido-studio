@@ -1,5 +1,5 @@
-/* Voice mode, for real (DECISIONS V7): its files, and one spoken conversation over the core's WebSocket.
-   The conversation is a small store the voice screen reads, as it reads the preview's simulation: a phase, what
+/* Voice mode (DECISIONS V7): its files, and one spoken conversation over the core's WebSocket.
+   The conversation is a small store the voice screen reads: a phase, what
    was said, and how loud each side is (read straight from here every frame, never through React). */
 import { coreGet, coreSend } from './core'
 

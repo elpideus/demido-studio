@@ -83,14 +83,21 @@ cargo run --manifest-path core/Cargo.toml -- ask "What is 18% of 2,340?"
 The desktop app (`apps/desktop`, Tauri 2: a window and a tray, with the core inside) is built into installers by the
 release workflow; `core/dev/desktop-trial.sh` shows how to run a development build of it.
 
-## Try the preview
+## Work on the window
+
+```bash
+pnpm core:dev
+```
+
+That starts a throw-away core for the window to talk to: a home of its own (`core/target/scratch-home`, deleted to start
+over), a port of its own, nothing of a Demido you use. In another terminal:
 
 ```bash
 pnpm app:dev
 ```
 
-Then open <http://127.0.0.1:5173>. This is the window on fake data, with no core: answers are scripted, and anything
-that does nothing there says so. It is how the design was agreed before the real work.
+The window at <http://127.0.0.1:5173> then follows every change to `apps/web`. Open it with the link the first terminal
+prints: it signs the browser in.
 
 ## See the brand kit
 
@@ -114,7 +121,7 @@ tokens, components or sections with `node brand/build.mjs`.
 | `docs/research/` | The research and measurements behind the decisions. |
 | `core/` | The core, in Rust: the server and the command line. See `core/README.md`. |
 | `core/dev/` | Trials and recipes that run real models and scratch servers, to measure and try things. |
-| `apps/web/` | The window (React), served by the core; also the preview on fake data. |
+| `apps/web/` | The window (React), served by the core. |
 | `apps/desktop/` | The desktop app (Tauri 2). |
 | `brand/` | The brand kit: logo, tokens, fonts, reference components, voice. |
 | `tools/` | The interface tools are written to (`wit/`) and one tool of Demido's own, as a package. |

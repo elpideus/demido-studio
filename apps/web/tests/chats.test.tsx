@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router'
 import { MessageCircle } from 'lucide-react'
 import { look, onCoreEvent } from '@/data/core'
 import { draftNames, dropDraft } from '@/data/drafts'
-import { useStore } from '@/data/store'
+import { useToasts } from '@/data/toasts'
 import { changeWaiting, useWaiting } from '@/features/messages/box'
 import { Chats, type Chat, type Line } from '@/features/messages/conversation'
 import type { LinkedAccount } from '@/features/messages/linked'
@@ -32,7 +32,7 @@ beforeEach(() => {
   core = new FakeCore()
   for (const name of draftNames('')) dropDraft(name)
   useWaiting.setState({}, true)
-  useStore.setState({ toasts: [] })
+  useToasts.setState({ toasts: [] })
   for (const id of ['a', 'b']) lines[id] = [line(id, `${id}1`, `Said in ${id}`)]
   core.reply('GET', /^\/linked\/acc\//, () => [])
   core.reply('GET', /^\/linked\/acc\/chats$/, () => [chat('a'), chat('b')])

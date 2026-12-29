@@ -1,6 +1,6 @@
 /* The tone of words that stand on the wallpaper itself, with no card under them: the home screen's date (DECISIONS I28). */
 import { useEffect, useState } from 'react'
-import { useSetting } from '@/data/store'
+import { useSetting } from '@/data/settings'
 import { drawn, SETTING, useWallpapers } from '@/data/wallpaper'
 import { useLook } from './themes'
 

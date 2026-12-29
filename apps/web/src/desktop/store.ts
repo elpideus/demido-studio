@@ -4,7 +4,7 @@
 import { create } from 'zustand'
 import { allFeatures, type Feature } from '@/app/registry'
 import { coreGet, coreSend } from '@/data/core'
-import { setting } from '@/data/store'
+import { setting } from '@/data/settings'
 
 export type Snap = 'left' | 'right' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'max'
 export interface Rect { x: number; y: number; w: number; h: number }

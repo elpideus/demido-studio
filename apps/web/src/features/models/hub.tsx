@@ -1,4 +1,4 @@
-/* Discover and All, for real: models on Hugging Face that the runtime runs (GGUF), searched through the core,
+/* Discover and All: models on Hugging Face that the runtime runs (GGUF), searched through the core,
    with whether each fits this computer, and downloading one into the models folder. */
 import { useEffect, useMemo, useState } from 'react'
 import { SearchX, AudioLines, Boxes, Brain, Download as DownloadIcon, ExternalLink, Eye, Heart, Wrench } from 'lucide-react'

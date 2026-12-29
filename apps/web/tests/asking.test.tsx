@@ -6,7 +6,7 @@ import { look } from '@/data/core'
 import { ask, ASKED, newTalk, useTalk } from '@/data/desk'
 import { draftOf, setDraft } from '@/data/drafts'
 import { startSessions, useReal } from '@/data/real-sessions'
-import { useStore } from '@/data/store'
+import { useToasts } from '@/data/toasts'
 import { AskBox, Talk } from '@/desktop/demido'
 import { TooltipProvider } from '@/ui'
 import { FakeCore, LATER, Refusal, settle } from './fake-core'
@@ -28,7 +28,7 @@ beforeEach(() => {
   newTalk()
   useTalk.setState({ open: false, sending: false })
   useReal.setState({ list: [], open: {} })
-  useStore.setState({ toasts: [] })
+  useToasts.setState({ toasts: [] })
   core.reply('GET', /^\/sessions$/, () => [session])
   core.reply('GET', /^\/sessions\/s$/, () => ({ session, messages: answering ? [said('m1', 'user', 'First'), said('m2', 'assistant', '', 'answering')] : [], instructions: '', answering, thinking_choices: null, summaries: [], context: { used: 1, limit: 1000, compact_at: 900, auto: true }, tasks: [], queued: [...queued], changes: [] }))
   core.reply('POST', /^\/sessions$/, () => session)

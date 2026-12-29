@@ -8,8 +8,7 @@ import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
 import { Popover as BasePopover } from '@base-ui/react/popover'
 import { Info, PanelRight, PanelRightClose } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { memoryBudget, setSetting, useSetting, useStore } from '@/data/store'
-import type { Model, SignalLevel, Step, Task } from '@/data/types'
+import { setSetting, useSetting } from '@/data/settings'
 
 /** Where menus, tooltips, popovers and dialogs open: the body of the document their window is in. A window taken out
     of Demido is a document of its own (DECISIONS I5); everywhere else it is this one's. */
@@ -236,22 +235,9 @@ export function Dialog({ open, onOpenChange, title, text, children, actions, wid
   )
 }
 
-// ───────────── model chip ─────────────
-export const MODEL_STATE_LABEL: Record<Model['state'], string> = {
-  unloaded: 'Unloaded', queued: 'Waiting for memory', loading: 'Loading', loaded: 'Loaded', generating: 'Generating', lent: 'Lent', error: 'Failed to load',
-}
-export function ModelChip({ model, ...rest }: { model: Model } & ButtonHTMLAttributes<HTMLButtonElement>) {
-  const meta = model.state === 'loading' ? `${model.loadProgress ?? 0}%` : model.state === 'lent' ? `lent to ${model.lentTo ?? 'an agent'}` : (model.installed ?? 'not downloaded')
-  return (
-    <button type="button" className="d-modelchip" data-state={model.state} aria-label={`${model.name}, ${MODEL_STATE_LABEL[model.state]}`} {...rest}>
-      <span className="d-glyph" aria-hidden="true" />
-      <span className="d-modelchip__name">{model.name}</span>
-      <span className="d-modelchip__meta">{meta}</span>
-    </button>
-  )
-}
-
 // ───────────── tasks, steps ─────────────
+/** One line of a list of what is to be done. */
+export interface Task { id: string; label: string; state: 'pending' | 'running' | 'done' | 'failed' | 'needs-input' | 'skipped' | 'delegated'; meta?: string; children?: Task[] }
 const TASK_LABEL: Record<Task['state'], string> = { pending: 'Pending', running: 'In progress', done: 'Done', failed: 'Failed', 'needs-input': 'Needs you', skipped: 'Skipped', delegated: 'With an agent' }
 export function Tasks({ tasks }: { tasks: Task[] }) {
   return (
@@ -270,8 +256,9 @@ export function Tasks({ tasks }: { tasks: Task[] }) {
   )
 }
 
-const UNTRUSTED: Record<NonNullable<Step['untrusted']>, string> = { web: 'From the web', email: 'From an email', file: 'From a file', session: 'From another session' }
-export function StepRow({ step, onFull }: { step: Step; onFull?: () => void }) {
+/** What a model did in one step: `what` in words, `code` the thing itself, opened to what it asked for and what came back. */
+export interface Step { id: string; state: 'running' | 'done' | 'failed' | 'needs-input'; what: string; code?: string; meta: string; request?: string; output?: string }
+export function StepRow({ step }: { step: Step }) {
   return (
     <details className="d-step" data-state={step.state}>
       <summary>
@@ -282,7 +269,6 @@ export function StepRow({ step, onFull }: { step: Step; onFull?: () => void }) {
         <span className="d-step__meta">{step.meta}</span>
       </summary>
       <div className="d-step__body">
-        {step.untrusted && <span className="d-untrusted">{UNTRUSTED[step.untrusted]} · treated as data, never as instructions</span>}
         {step.request && (
           <>
             <p className="d-step__label">Request</p>
@@ -291,13 +277,8 @@ export function StepRow({ step, onFull }: { step: Step; onFull?: () => void }) {
         )}
         {step.output ? (
           <>
-            <p className="d-step__label">Output{step.fullLines ? ' · compressed' : ''}</p>
+            <p className="d-step__label">Output</p>
             <pre className="d-code"><code>{step.output}</code></pre>
-            {step.fullLines && (
-              <Button size="sm" onClick={onFull}>
-                Show full output ({step.fullLines.toLocaleString()} lines)
-              </Button>
-            )}
           </>
         ) : (
           <p className="d-text-secondary">Running. The output appears here.</p>
@@ -308,7 +289,7 @@ export function StepRow({ step, onFull }: { step: Step; onFull?: () => void }) {
 }
 
 // ───────────── signal, not built ─────────────
-export function Signal({ level, children, actions }: { level: SignalLevel; children: ReactNode; actions?: ReactNode }) {
+export function Signal({ level, children, actions }: { level: 'note' | 'caution' | 'warning' | 'error'; children: ReactNode; actions?: ReactNode }) {
   return (
     <div className="d-signal" data-level={level} role={level === 'error' ? 'alert' : 'note'}>
       <span className="d-signal__label">{level.toUpperCase()}</span>
@@ -382,39 +363,6 @@ export function Slider({ value, onChange, min, max, step, label, format, mark }:
       <input type="range" aria-label={label} min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))}
         style={{ '--d-slider-fill': pct(value), ...(mark !== undefined ? { '--d-slider-mark': pct(mark) } : null) } as CSSProperties} />
       <output className="d-slider__value">{format(value)}</output>
-    </div>
-  )
-}
-
-// ───────────── memory budget ─────────────
-export function Budget({ compact }: { compact?: boolean }) {
-  const models = useStore((s) => s.models)
-  const agents = useStore((s) => s.agents)
-  const b = memoryBudget(models, agents)
-  const pct = (n: number) => `${(n / b.total) * 100}%`
-  const used = b.total - b.free
-  return (
-    <div className="d-budget">
-      <div className="d-budget__bar" role="img" aria-label={`Memory: ${used.toFixed(1)} of ${b.total.toFixed(1)} GB used`}>
-        <span data-part="model" style={{ '--d-part': pct(b.model) } as CSSProperties} />
-        <span data-part="agent" style={{ '--d-part': pct(b.agent) } as CSSProperties} />
-        <span data-part="aux" style={{ '--d-part': pct(b.aux) } as CSSProperties} />
-        <span data-part="reserve" style={{ '--d-part': pct(b.reserve) } as CSSProperties} />
-      </div>
-      {!compact && (
-        <dl className="d-budget__legend">
-          {b.live.length === 0 && <div><dt>No model loaded</dt><dd>0.0 GB</dd></div>}
-          {b.live.map((m) => (
-            <div key={m.id} data-part="model"><dt>{m.name}{m.state === 'loading' ? ', loading' : m.state === 'lent' ? ', lent' : ''}</dt><dd>{(m.quants.find((q) => q.id === m.installed)?.memoryGb ?? 0).toFixed(1)} GB</dd></div>
-          ))}
-          {agents.filter((a) => a.state !== 'done').map((a) => (
-            <div key={a.id} data-part="agent"><dt>Agent context</dt><dd>{a.memoryGb.toFixed(1)} GB</dd></div>
-          ))}
-          <div data-part="aux"><dt>Embedding model</dt><dd>{b.aux.toFixed(1)} GB</dd></div>
-          <div data-part="reserve"><dt>Kept free for the system</dt><dd>{b.reserve.toFixed(1)} GB</dd></div>
-          <div><dt>Free</dt><dd>{b.free.toFixed(1)} GB</dd></div>
-        </dl>
-      )}
     </div>
   )
 }

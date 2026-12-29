@@ -6,7 +6,7 @@ import { coreGet, onCoreEvent, onMissed } from './core'
 import { back, draftOf, dropDraft, setDraft, under } from './drafts'
 import { firstModel } from './model-choices'
 import { newSession, queueMessage, readSession, say, stopAnswer, useReal, type CoreStep } from './real-sessions'
-import { useStore } from './store'
+import { useSettings } from './settings'
 
 export interface Working { session: string; title: string; model: string; waits: boolean }
 export interface Need { kind: 'permission' | 'plan' | 'mail' | 'chat'; of: string; chat: string | null; service: string | null; title: string; text: string; count: number; at: number }
@@ -32,7 +32,7 @@ let watching = false
 export function watchNow() {
   if (watching) return
   const start = () => {
-    if (watching || !Object.keys(useStore.getState().core).length) return
+    if (watching || !Object.keys(useSettings.getState().core).length) return
     watching = true
     void read()
     for (const kind of [
@@ -53,7 +53,7 @@ export function watchNow() {
     // Mail is fetched without news of it: looked at again now and then, from what the core already has.
     setInterval(() => { if (document.visibilityState === 'visible') again() }, 60_000)
   }
-  useStore.subscribe(start)
+  useSettings.subscribe(start)
   start()
 }
 

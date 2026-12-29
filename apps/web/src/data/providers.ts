@@ -1,4 +1,4 @@
-/* Models elsewhere, for real: the person's accounts at each provider (keys, Claude Code's sign-ins), the
+/* Models elsewhere: the person's accounts at each provider (keys, Claude Code's sign-ins), the
    models chosen there, and what they cost.
 
    A key goes to the core once and never comes back: what this page can know of one is its name, where it is
@@ -6,7 +6,7 @@
    a choice or a cost changed. */
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
-import { toast } from './store'
+import { toast } from './toasts'
 
 export interface KeyFacts { name: string; label: string; kept_in: 'keyring' | 'file' | 'locked'; ends_with: string; added_at: number }
 /** The file's lock (DECISIONS U41, U42): a passphrase, and systemd when the server starts. */

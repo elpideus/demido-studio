@@ -1,4 +1,4 @@
-/* Sessions, for real: the conversations the core keeps, and saying something in one.
+/* Sessions: the conversations the core keeps, and saying something in one.
 
    The core runs every turn. This store hands over what was written, and then follows the core's news: the
    answer's words as they arrive (`message.delta`, told several times a second), and its end. Because it
@@ -13,7 +13,7 @@ import { draftNames, dropDraft } from './drafts'
 import { dropDraftsOf } from './session-files'
 import { LiveText, type Writing } from './live'
 import { inOrder, outdated } from './read'
-import { toast } from './store'
+import { toast } from './toasts'
 
 /** `cost_usd`: what the answer cost at a provider, with everything asked for it; absent for a model on this computer. `cost_exact`: the provider's own figure, or Demido's count from tokens and prices. */
 export interface CoreTimings { reused: number; read: number; written: number; per_second: number; took_ms: number; cost_usd?: number; cost_exact?: boolean }

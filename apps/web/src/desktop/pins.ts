@@ -1,7 +1,7 @@
 /* What is on the dock, and in what order (DECISIONS I29; the owner, 2026-12-29: "a way to pin apps to the 'taskbar'", and
    "a way to scroll the apps in the taskbar to a new 'page'"). Every app is in the launcher; the dock has those pinned, and
    those with a window open. Where there is no room for all of them, they are in pages. */
-import { setSetting } from '@/data/store'
+import { setSetting } from '@/data/settings'
 import { changeApp, readApps } from '@/data/apps'
 
 export const DOCK = 'appearance.dock'

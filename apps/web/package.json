@@ -2,13 +2,12 @@
   "name": "@demido/web",
   "private": true,
   "version": "0.0.0",
-  "description": "Demido Studio web UI. Runs in the desktop shell, in a browser against a Demido server, and stand-alone as the interactive preview with fake data.",
+  "description": "Demido Studio web UI. Runs in the desktop shell, and in a browser against a Demido server.",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
+    "build": "vite build && node scripts/check-bundle.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

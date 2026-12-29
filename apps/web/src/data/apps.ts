@@ -10,7 +10,7 @@ import {
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { useLocal } from './local-models'
 import { chosenModels, useProviders } from './providers'
-import { useStore } from './store'
+import { useSettings } from './settings'
 import type { Audit } from '@/desktop/audit'
 
 export interface AppSummary {
@@ -63,7 +63,7 @@ export function watchApps() {
 
 /** The model an app asks: Settings' choice, else the one new sessions start with (a model on this computer first). */
 export function modelForApps(): string | undefined {
-  const chosen = String(useStore.getState().core['apps.model']?.value ?? '').trim()
+  const chosen = String(useSettings.getState().core['apps.model']?.value ?? '').trim()
   if (chosen) return chosen
   return useLocal.getState().list?.models[0]?.id ?? chosenModels(useProviders.getState().providers)[0]?.id
 }

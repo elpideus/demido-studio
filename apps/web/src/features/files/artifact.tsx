@@ -12,7 +12,7 @@ import { Button, Dialog, Glyph, Icon, Segmented, Select, Signal, ContextMenu } f
 import { copyText } from '@/ui/clipboard'
 import { Prose } from '@/ui/prose'
 import { Chart } from '@/ui/chart'
-import { CHART } from './real'
+import { CHART } from './folder'
 
 const Code = lazy(() => import('./code'))
 

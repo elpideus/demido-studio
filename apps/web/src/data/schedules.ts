@@ -4,7 +4,7 @@
    its session (J6). */
 import { useEffect, useState } from 'react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
-import { toast } from './store'
+import { toast } from './toasts'
 
 export type When =
   | { kind: 'every'; minutes: number }

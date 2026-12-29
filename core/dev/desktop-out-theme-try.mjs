@@ -38,7 +38,7 @@ try {
   await send('Page.enable', {}, main)
   await send('Page.navigate', { url: signin }, main)
   await sleep(2500)
-  await evaluate(main, `(() => { const k = 'demido-preview-settings'; const s = JSON.parse(localStorage.getItem(k) || '{}'); s['appearance.desktop'] = true; localStorage.setItem(k, JSON.stringify(s)); location.hash = '#/schedules'; location.reload(); return true })()`)
+  await evaluate(main, `(() => { const k = 'demido-settings'; const s = JSON.parse(localStorage.getItem(k) || '{}'); s['appearance.desktop'] = true; localStorage.setItem(k, JSON.stringify(s)); location.hash = '#/schedules'; location.reload(); return true })()`)
   await sleep(4000)
   results.where = await evaluate(main, `({ url: location.href, desk: Boolean(document.querySelector('.desk')), locked: Boolean(document.querySelector('.desk__notice')) })`)
   await evaluate(main, `(() => { location.hash = '#/schedules'; return true })()`)

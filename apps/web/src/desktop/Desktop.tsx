@@ -10,14 +10,14 @@ import { type Feature } from '@/app/registry'
 import { Fallen, Toasts, useAppManners } from '@/app/App'
 import { OutsideQuestion } from '@/features/browser/outside'
 import { watchLinks } from '@/data/outside'
-import { Known } from '@/app/known'
+import { Known, NOT_ANSWERING } from '@/app/known'
 import { CallLayer } from '@/features/messages/calls'
 import { coreSend, useCore } from '@/data/core'
 import { ChangeThis, startPointing } from './change-this'
 import { useKeyboardInFront } from './keyboard'
 import { newSession, useReal } from '@/data/real-sessions'
 import { firstModel } from '@/data/model-choices'
-import { Button, ContextMenu, FrontContext, Icon, LayerContext, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
+import { Button, FrontContext, Glyph, Icon, LayerContext, Tip, TooltipProvider } from '@/ui'
 import { usedNow } from '@/ui/clipboard'
 import { pageOpened } from '@/ui/pages'
 import { appOf, arrange, close, focus, fresh, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
@@ -29,7 +29,7 @@ import { showLauncher, useLauncher } from './launcher'
 import { AskWindow, Panel, showPanel, useHasCore, usePanel } from './demido'
 import { Home } from './home'
 import { useTalk, watchNow } from '@/data/desk'
-import { useSetting } from '@/data/store'
+import { useSetting } from '@/data/settings'
 import { drawn, SETTING, wallpaperStyle, useWallpapers, watchWallpapers } from '@/data/wallpaper'
 import { useApps } from '@/data/apps'
 import './desktop.css'
@@ -669,6 +669,8 @@ export function Desktop() {
               <SignInBox version={core.version} />
             </div>
           )}
+          {/* A window says it itself (known.tsx); with none open, the desktop does. */}
+          {core.state === 'looking' && core.slow && ready && !front && <div className="desk__notice" data-silent role="status"><p className="d-toast app-toast"><Glyph name="task-running" busy /><span>{NOT_ANSWERING}</span></p></div>}
           {ready && wins.filter((w) => !w.out).map((w) => <Window key={w.id} win={w} front={front?.id === w.id} area={area} />)}
           <SnapPreview />
           <Held />

@@ -1,6 +1,6 @@
 /* Copying, in one place. A browser gives the clipboard only to the page the person is in, and a window taken out of
    Demido is a page of its own; and it gives none at all to a page read over plain HTTP, as from a phone at home. */
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 
 let used: Window | null = null
 /** The person went to this window: what is copied next is copied from it. */

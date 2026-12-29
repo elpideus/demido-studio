@@ -8,7 +8,7 @@ import { useNavigate } from 'react-router'
 import { Download, KeyRound, Laptop, LogOut, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { coreGet, coreSend } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Facts, Icon, Page, Section, Signal } from '@/ui'
 
 interface Here { host: string; this_computer: boolean; passkeys_possible: boolean; why_no_passkeys: string | null; passkey: boolean; password: boolean }
@@ -227,7 +227,7 @@ export const feature: Feature = {
     {
       id: 'signin', title: 'Signing in', order: 8,
       settings: [
-        { id: 'signin.open', type: 'custom', label: 'Signing in from elsewhere', desc: 'Passkeys, a password with a code, paired devices, and the browsers signed in.', default: null, Control: OpenSignIn, action: true },
+        { id: 'signin.open', type: 'custom', label: 'Signing in from elsewhere', desc: 'Passkeys, a password with a code, paired devices, and the browsers signed in.', Control: OpenSignIn },
       ],
     },
   ],

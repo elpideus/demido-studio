@@ -1,11 +1,11 @@
 /* Demido's browser, the program (DECISIONS Z): its own copy of Chrome for Testing's headless shell, downloaded from
-   Google's storage when the person asks, and what it is doing. The Browser window itself is `app.tsx`; this is the
+   Google's storage when the person asks, and what it is doing. The Browser window itself is `index.tsx`; this is the
    card it shows when the program is not downloaded, and from its menu. */
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AppWindow, Download, ExternalLink, RefreshCw, Trash2, X } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon, NotBuilt, Page, Section, Signal, Brief, Empty } from '@/ui'
 
 interface Kept { version: string; path: string; size: number; checked: string; from: string; kept_at: number }
@@ -122,7 +122,7 @@ export function Program({ onBack }: { onBack?: () => void }) {
             )}
         </Section>
       )}
-      <NotBuilt block>A model's own scripts in a page, the network and console for a model, pictures for a model that reads them, the ad blocker (shown in the preview), and Windows.</NotBuilt>
+      <NotBuilt block>A model's own scripts in a page, the network and console for a model, pictures for a model that reads them, an ad blocker, and Windows.</NotBuilt>
       {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(false)} title="Delete Demido's browser?" text="Its pages are closed and the program deleted. Your sets of sign-ins stay, to be used when it is downloaded again: each is deleted on its own, in Sets of sign-ins." actions={<><Button onClick={() => setRemoving(false)}>Cancel</Button><Button variant="danger" onClick={() => void remove()}>Delete</Button></>} />}
     </Page>
   )

@@ -10,7 +10,7 @@ import { MessageSquareText, SendHorizontal, Square, X } from 'lucide-react'
 import { Button, Glyph, Icon, Select, Signal, Tip } from '@/ui'
 import { Prose } from '@/ui/prose'
 import { coreSend } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { readSession, say, stopAnswer, useOpenSession, useReal, type CoreMessage } from '@/data/real-sessions'
 import { useChoices } from '@/desktop/change-this'
 

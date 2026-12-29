@@ -16,7 +16,7 @@ type Ns = Record<string, unknown>
 export interface ChangedFile { path: string; url: string; change: number }
 export interface WindowChanges { on: boolean; files: ChangedFile[]; css: string }
 
-/** Demido's own modules, by path ("src/features/files/manager.tsx"), as they loaded. */
+/** Demido's own modules, by path ("src/features/files/index.tsx"), as they loaded. */
 const registered = new Map<string, Ns>()
 /** Demido's own version of each component drawn through a swap point, by `path#name`. */
 const own = new Map<string, ComponentType<never>>()

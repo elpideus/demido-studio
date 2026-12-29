@@ -8,7 +8,7 @@ import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { readLocal, type LocalModel } from './local-models'
 import { chosenModels, useProviders } from './providers'
 import { startDownload } from './hub'
-import { toast } from './store'
+import { toast } from './toasts'
 
 /** How a model did at the sight trial: right, of how many, which pictures, in how long. */
 export interface SightTrial { right: number; of: number; seen: string[]; took_ms: number }

@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import type { Held, Place } from '@/data/places'
-import { useStore } from '@/data/store'
+import { useToasts } from '@/data/toasts'
 import { InStep } from '@/features/files/in-step'
 import { FakeCore, Refusal, settle } from './fake-core'
 
@@ -13,7 +13,7 @@ const steps = () => core.all('POST', /^\/places\/v\/step/).map((a) => a.path)
 
 beforeEach(() => {
   core = new FakeCore()
-  useStore.setState({ toasts: [] })
+  useToasts.setState({ toasts: [] })
   core.reply('GET', /^\/places$/, () => ({ places: [], home: null }))
   core.reply('POST', /^\/places\/v\/step/, () => ({ came: [], went: [], deleted_here: [], deleted_there: [], conflicts: [], left: [] }))
 })
@@ -35,7 +35,7 @@ describe('a vault that is not kept in step', () => {
     render(<InStep place={vault(held({}))} />)
     fireEvent.click(screen.getByRole('button', { name: 'Go on…' })); await settle(20)
     fireEvent.click(screen.getByRole('button', { name: 'Delete 30 files' })); await settle(20)
-    expect(useStore.getState().toasts.map((t) => t.text)).toEqual(['Nothing was deleted: more changed meanwhile. Look at it again.'])
+    expect(useToasts.getState().toasts.map((t) => t.text)).toEqual(['Nothing was deleted: more changed meanwhile. Look at it again.'])
     expect(screen.queryByText('a.md')).toBeNull()
   })
 

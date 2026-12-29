@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { RealMarkets } from '@/features/markets/real'
+import { Markets } from '@/features/markets'
 import { BREAKS, FakeCore, LATER, settle } from './fake-core'
 
 let core: FakeCore
@@ -22,7 +22,7 @@ beforeEach(() => {
 
 describe('the chart', () => {
   it('shows the prices of the symbol it names, when answers come in the wrong order', async () => {
-    render(<MemoryRouter><RealMarkets /></MemoryRouter>); await settle(5)
+    render(<MemoryRouter><Markets /></MemoryRouter>); await settle(5)
     core.reply('GET', /interval=60$/, () => LATER)
     fireEvent.click(screen.getByText('1h')); await settle(5)
     const slow = core.last('GET', chart('BTC/EUR'))
@@ -35,7 +35,7 @@ describe('the chart', () => {
   })
 
   it('keeps the last prices when the feed does not answer, and says so', async () => {
-    render(<MemoryRouter><RealMarkets /></MemoryRouter>); await settle(5)
+    render(<MemoryRouter><Markets /></MemoryRouter>); await settle(5)
     const before = price()
     core.reply('GET', /interval=1440/, () => BREAKS)
     core.reply('GET', /fresh=true$/, () => candles('BTC/EUR', 5))
@@ -56,19 +56,19 @@ describe('a layout that was open', () => {
   })
 
   it('is what Markets opens on: its symbol and its timeframe', async () => {
-    render(<MemoryRouter><RealMarkets /></MemoryRouter>); await settle(20)
+    render(<MemoryRouter><Markets /></MemoryRouter>); await settle(20)
     expect(document.querySelector('.mkr__name')?.textContent).toContain('ETH/EUR')
     expect(core.all('GET', chart('ETH/EUR')).length).toBeGreaterThan(0)
     expect(core.all('PUT', /layouts/)).toHaveLength(0)
   })
 
   it('gives way to a symbol asked for', async () => {
-    render(<MemoryRouter initialEntries={['/markets?symbol=BTC%2FEUR']}><RealMarkets /></MemoryRouter>); await settle(20)
+    render(<MemoryRouter initialEntries={['/markets?symbol=BTC%2FEUR']}><Markets /></MemoryRouter>); await settle(20)
     expect(document.querySelector('.mkr__name')?.textContent).toContain('BTC/EUR')
   })
 
   it('keeps a change made just before Markets is closed', async () => {
-    const { unmount } = render(<MemoryRouter><RealMarkets /></MemoryRouter>); await settle(20)
+    const { unmount } = render(<MemoryRouter><Markets /></MemoryRouter>); await settle(20)
     fireEvent.click(screen.getAllByText('1D')[0]); await settle(5)
     unmount(); await settle()
     const put = core.all('PUT', /layouts/)

@@ -5,8 +5,8 @@ Written 2026-11-20, directly (the earlier research run did not reach this area).
 ## Question
 
 What should the one web UI be built with? It must run inside the desktop shell, in a browser against a Demido
-server, and stand alone as the interactive preview. It must reach Apple-level polish, stay easy to change, and
-every dependency must be compatible with GPL-3.0-or-later.
+server, and stand alone as the interactive preview (until 2026-12-29; since then always with a core). It must
+reach Apple-level polish, stay easy to change, and every dependency must be compatible with GPL-3.0-or-later.
 
 ## What was checked
 

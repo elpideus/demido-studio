@@ -6,7 +6,7 @@ import { useNavigate } from 'react-router'
 import { Globe, ScrollText, Server, Square } from 'lucide-react'
 import { coreSend, onCoreEvent } from '@/data/core'
 import { refresh, useRead } from '@/data/read'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Dialog, Icon, Tip } from '@/ui'
 import { inDemidosBrowser } from '@/features/browser/outside'
 

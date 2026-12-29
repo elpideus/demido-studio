@@ -22,14 +22,15 @@ The order of the first three steps is the owner's (brief section 0). Everything 
   asks first where the session's level says so, and each change, a program's too, can be undone. Setup:
   this computer's hardware, and installing the model runtime. Models › On this computer: the models in
   Demido's folder, loaded and unloaded for real, with the indicator in the corner following. Settings:
-  Appearance, Models and memory, Context and compaction, Tools and tasks, Permission levels, the listen address and the log's length. Everything else is still the
-  scripted preview, and says so.
+  Appearance, Models and memory, Context and compaction, Tools and tasks, Permission levels, the listen address and the log's length. The rest
+  followed screen by screen, and on 2026-12-29 the scripted preview was taken out of the window: it has one version of
+  each screen, which talks to a core (the code of Messages still holds its own, never shown, until its step is done).
 - The project is public at `github.com/elpideus/demido-studio`. Every change is checked on Linux, Windows
   and macOS; a version tag builds six archives (DECISIONS, section R).
 
 Run it: `pnpm core:serve`, then `cargo run --manifest-path core/Cargo.toml -- open`.
 
-What the preview rounds changed, for the record:
+What the preview rounds changed, for the record (the preview itself is gone since 2026-12-29):
 
 Changed on 2026-11-20, first round: voice mode as a screen of its own (DECISIONS V); Markets with green and
 red candles, indicators and a Pine editor (DECISIONS M).

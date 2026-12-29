@@ -5,7 +5,7 @@
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { readLocal } from './local-models'
-import { toast } from './store'
+import { toast } from './toasts'
 
 export interface Machine { card_mb: number; ram_mb: number; margin_mb: number; context: number }
 export interface HubModel {

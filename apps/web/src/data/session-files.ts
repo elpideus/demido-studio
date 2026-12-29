@@ -1,4 +1,4 @@
-/* A session's folder, or a place of Files (DECISIONS I8), for real: what is in it, and each file, through the core.
+/* A session's folder, or a place of Files (DECISIONS I8): what is in it, and each file, through the core.
 
    `where` names it: a session by its id, a place as `place:` and its id. Nothing outside it is listed or sent; the
    core checks every path. A file is sent as what it is, except a page (HTML and the like), which comes as text so

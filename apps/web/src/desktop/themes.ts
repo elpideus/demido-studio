@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { coreGet, onCoreEvent, onMissed } from '@/data/core'
-import { setting, useSetting, useStore } from '@/data/store'
+import { setting, useSetting, useSettings } from '@/data/settings'
 import { setGap, type Snap } from './store'
 
 export interface Arranged { path: string; snap?: Snap | null; share?: { x: number; y: number; w: number; h: number } | null }
@@ -229,13 +229,13 @@ export function watchLook() {
   // the theme in use too when it was the one changed. Heard once the core is there.
   let hearing = false
   const hear = () => {
-    if (hearing || !Object.keys(useStore.getState().core).length) return
+    if (hearing || !Object.keys(useSettings.getState().core).length) return
     hearing = true
     onCoreEvent('theme.added', (e) => { void readInstalled(); void readAgain(String(e.data.theme ?? '')) })
     onCoreEvent('theme.removed', () => void readInstalled())
     onMissed(() => { void readInstalled(); void readAgain(using) })
   }
-  useStore.subscribe(() => { void go(); hear() })
+  useSettings.subscribe(() => { void go(); hear() })
   hear()
   void readInstalled()
 }

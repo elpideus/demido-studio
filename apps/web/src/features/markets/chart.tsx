@@ -6,16 +6,16 @@ import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent }
 import { Eraser, Eye, EyeOff, Minus, MousePointer2, Plus, RectangleHorizontal, Ruler, Slash, X, X as Cross } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import type { LucideIcon } from 'lucide-react'
-import { useSetting } from '@/data/store'
+import { useSetting } from '@/data/settings'
 import { Icon } from '@/ui'
-import { HISTORY, WARM_UP, heikin, timeLabel, timeOf } from './data'
-import type { Candle, Drawer, Line, OnChart, Plot, Timeframe } from './data'
+import { heikin, type Candle, type Drawer, type Line, type Plot, type Timeframe } from './plot'
 
 export type ChartType = 'candles' | 'bars' | 'line' | 'area' | 'heikin'
 export type Tool = 'cursor' | 'trend' | 'hline' | 'rect' | 'measure' | 'erase'
 export interface Point { i: number; p: number }
 export interface Drawing { id: number; type: 'trend' | 'hline' | 'rect'; a: Point; b: Point }
-export interface Shown extends OnChart { drawer: Drawer; refused?: boolean; canLocal?: boolean }
+/** An indicator on the chart. */
+export interface Shown { key: string; name: string; hidden: boolean; drawer: Drawer }
 /** A strategy's order on the chart (M26): an arrow under or over the candle it filled in, as TradingView marks them. */
 export interface Mark { i: number; long: boolean; exit: boolean; label: string; title: string }
 /** Another symbol drawn over this one (M30), its closes put on this chart's candles; rebased at the first one shown. */
@@ -24,7 +24,7 @@ export interface Compared { key: string; name: string; color: string; values: (n
 const MOST_SHOWN = 2000
 export const fmt = (v: number) => (Math.abs(v) < 10 ? v.toFixed(4) : Math.abs(v) < 1000 ? v.toFixed(2) : v.toLocaleString(undefined, { maximumFractionDigits: 0 }))
 
-export type CandleStyle = 'classic' | 'hollow' | 'custom'
+type CandleStyle = 'classic' | 'hollow' | 'custom'
 export const CANDLE_OPTIONS: { value: CandleStyle; label: string }[] = [
   { value: 'classic', label: 'Green and red' },
   { value: 'hollow', label: 'Hollow and solid' },
@@ -97,31 +97,24 @@ function Band({ band, first, last, X, Y }: { band: NonNullable<Plot['band']>; fi
   return <g className="mk__band">{parts}</g>
 }
 
-function LegendRow({ item, value, split, onHide, onRemove, onLocal }: { item: Shown & { plot: Plot }; value: string; split: boolean; onHide: () => void; onRemove: () => void; onLocal: () => void }) {
+function LegendRow({ item, value, onHide, onRemove }: { item: Shown & { plot: Plot }; value: string; onHide: () => void; onRemove: () => void }) {
   const colour = item.plot.lines?.[0]?.color ?? item.plot.band?.color ?? 'var(--mk-gray)'
   return (
-    <div className="mk__row" data-hidden={item.hidden || item.refused ? '' : undefined}>
+    <div className="mk__row" data-hidden={item.hidden ? '' : undefined}>
       <span className="mk__dot" style={{ background: colour }} />
       <span>{item.name}</span>
-      {/* Signed in, some are worked out by TradingView and some by Demido: say which, on every one. */}
-      {item.engine === 'tradingview' ? <span className="d-badge d-badge--outline">TradingView</span> : split ? <span className="d-badge">Demido</span> : item.entry.startsWith('PINE;') && <span className="d-badge d-badge--outline">Pine · local</span>}
-      {item.refused ? (
-        <>
-          <span className="mk__refused">no room on your TradingView plan</span>
-          {item.canLocal && <button type="button" className="mk__link" onClick={onLocal}>Work it out here instead</button>}
-        </>
-      ) : (
-        <span className="d-mono d-text-secondary">{item.hidden ? 'hidden' : value}</span>
-      )}
-      {!item.refused && <button type="button" className="mk__mini" aria-label={`${item.hidden ? 'Show' : 'Hide'} ${item.name}`} onClick={onHide}><Icon icon={item.hidden ? EyeOff : Eye} size="sm" /></button>}
+      <span className="d-mono d-text-secondary">{item.hidden ? 'hidden' : value}</span>
+      <button type="button" className="mk__mini" aria-label={`${item.hidden ? 'Show' : 'Hide'} ${item.name}`} onClick={onHide}><Icon icon={item.hidden ? EyeOff : Eye} size="sm" /></button>
       <button type="button" className="mk__mini" aria-label={`Remove ${item.name}`} onClick={onRemove}><Icon icon={X} size="sm" /></button>
     </div>
   )
 }
 
 interface Props {
-  /** The whole kept history, warm-up included. */
+  /** The whole kept history. */
   all: Candle[]
+  /** When each candle began (ms), for the time axis in the person's own time. */
+  times: number[]
   tf: Timeframe
   type: ChartType
   /** Rising candles are drawn hollow. */
@@ -132,21 +125,12 @@ interface Props {
   drawings: Drawing[]
   onDrawings: (d: Drawing[]) => void
   hideDrawings: boolean
-  alerts: { id: number | string; price: number; off?: boolean }[]
+  alerts: { id: string; price: number }[]
   /** Where alerts can be set: without it, the chart offers none. */
   onAlert?: (price: number) => void
   title: string
-  /** Signed in to TradingView: indicators are split between two engines, so each one is labelled. */
-  split: boolean
   onHide: (key: string) => void
   onRemove: (key: string) => void
-  onLocal: (key: string) => void
-  /** Real candles: when each began (ms), for the time axis in the person's own time. Without it, made-up times. */
-  times?: number[]
-  /** Candles before the first one shown, kept only so slow indicators have values (the preview's warm-up). */
-  warm?: number
-  /** Real prices, said so to a screen reader. */
-  real?: boolean
   /** A strategy's orders, by candle. */
   marks?: Mark[]
   /** Other symbols over this one: the price axis then says how far each moved, in percent. */
@@ -156,8 +140,8 @@ interface Props {
   focus?: { i: number; at: number } | null
 }
 
-/** A real candle's time, in the person's own time zone, as the axis and the crosshair say it. */
-function realLabel(t: number, minutes: number, long = false): string {
+/** A candle's time, in the person's own time zone, as the axis and the crosshair say it. */
+function timeLabel(t: number, minutes: number, long = false): string {
   const d = new Date(t)
   const day = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
   const clock = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
@@ -166,9 +150,9 @@ function realLabel(t: number, minutes: number, long = false): string {
   return long ? `${day}, ${clock}` : clock === '00:00' ? day : clock
 }
 
-export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings, onDrawings, hideDrawings, alerts, onAlert, title, split, onHide, onRemove, onLocal, times, warm = WARM_UP, real, marks = [], compare = [], onUncompare, focus }: Props) {
-  const history = times ? Math.min(MOST_SHOWN, Math.max(24, all.length)) : HISTORY
-  const label = (i: number, long = false) => (times ? realLabel(times[Math.max(0, Math.min(times.length - 1, i))], tf.minutes, long) : timeLabel(timeOf(i, all.length, tf), tf, long))
+export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings, onDrawings, hideDrawings, alerts, onAlert, title, onHide, onRemove, times, marks = [], compare = [], onUncompare, focus }: Props) {
+  const history = Math.min(MOST_SHOWN, Math.max(24, all.length))
+  const label = (i: number, long = false) => timeLabel(times[Math.max(0, Math.min(times.length - 1, i))], tf.minutes, long)
   const [box, size] = useSize<HTMLDivElement>()
   const [view, setView] = useState({ end: all.length + 6, count: 120 })
   const [hover, setHover] = useState<{ x: number; y: number } | null>(null)
@@ -185,15 +169,15 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
 
   const AXIS = 68, TIME = 22
   const W = Math.max(1, size.w - AXIS)
-  const live = plots.filter((p) => !p.hidden && !p.refused)
+  const live = plots.filter((p) => !p.hidden)
   const overlays = live.filter((p) => p.drawer.where === 'price')
   const panes = live.filter((p) => p.drawer.where === 'pane')
-  const listed = plots.filter((p) => p.drawer.where === 'price' || p.hidden || p.refused)
+  const listed = plots.filter((p) => p.drawer.where === 'price' || p.hidden)
   const paneH = Math.round(Math.max(60, Math.min(112, (size.h - TIME) * 0.2)))
   const mainH = Math.max(90, size.h - TIME - panes.length * paneH)
   const start = view.end - view.count
   const step = W / view.count
-  const first = Math.max(start, warm), last = Math.max(first + 1, Math.min(view.end, all.length))
+  const first = Math.max(start, 0), last = Math.max(first + 1, Math.min(view.end, all.length))
   const X: Scale = (i) => (i - start + 0.5) * step
   const vis: number[] = []
   for (let i = first; i < last; i++) vis.push(i)
@@ -219,7 +203,7 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
 
   const clamp = (end: number, count: number) => {
     const c = Math.round(Math.max(24, Math.min(history, count)))
-    return { count: c, end: Math.round(Math.max(warm + Math.min(c, 24), Math.min(all.length + Math.round(c * 0.4), end))) }
+    return { count: c, end: Math.round(Math.max(Math.min(c, 24), Math.min(all.length + Math.round(c * 0.4), end))) }
   }
   const local = (e: ReactPointerEvent | ReactWheelEvent) => {
     const r = box.current!.getBoundingClientRect()
@@ -279,7 +263,7 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
   return (
     <div className="mk__box" ref={box} data-candles={hollow && type === 'candles' ? 'hollow' : undefined} data-tool={tool} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => setHover(null)} onWheel={wheel}>
       {size.w > 0 && (
-        <svg className="mk__svg" width={size.w} height={size.h} role="img" aria-label={`${title}: chart of ${real ? '' : 'made-up '}prices with ${shown.length} indicators`}>
+        <svg className="mk__svg" width={size.w} height={size.h} role="img" aria-label={`${title}: chart of prices with ${shown.length} indicators`}>
           <defs>
             <clipPath id="mk-main"><rect width={W} height={mainH} /></clipPath>
             <linearGradient id="mk-area" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="currentColor" stopOpacity="0.28" /><stop offset="1" stopColor="currentColor" stopOpacity="0" /></linearGradient>
@@ -343,7 +327,7 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
               })
             })()}
 
-            {alerts.map((a) => <line key={a.id} className="mk__alert" data-off={a.off ? '' : undefined} x1={0} x2={W} y1={Y(a.price)} y2={Y(a.price)} />)}
+            {alerts.map((a) => <line key={a.id} className="mk__alert" x1={0} x2={W} y1={Y(a.price)} y2={Y(a.price)} />)}
             {!hideDrawings && drawings.map((d) => {
               const hit = { onPointerDown: (e: ReactPointerEvent) => { if (erase) { e.stopPropagation(); onDrawings(drawings.filter((x) => x.id !== d.id)) } } }
               const x1 = X(d.a.i), y1 = Y(d.a.p), x2 = X(d.b.i), y2 = Y(d.b.p)
@@ -376,7 +360,7 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
             <g key={d.id}><rect className="mk__tag" x={W} y={Y(d.a.p) - 9} width={AXIS} height={18} rx={3} /><text className="mk__tick mk__tick--tag" x={W + 8} y={Y(d.a.p) + 4}>{axis(d.a.p)}</text></g>
           ))}
           {alerts.map((a) => (
-            <g key={a.id} data-off={a.off ? '' : undefined}><rect className="mk__tag mk__tag--alert" x={W} y={Y(a.price) - 9} width={AXIS} height={18} rx={3} /><text className="mk__tick mk__tick--last" x={W + 8} y={Y(a.price) + 4}>{fmt(a.price)}</text></g>
+            <g key={a.id}><rect className="mk__tag mk__tag--alert" x={W} y={Y(a.price) - 9} width={AXIS} height={18} rx={3} /><text className="mk__tick mk__tick--last" x={W + 8} y={Y(a.price) + 4}>{fmt(a.price)}</text></g>
           ))}
           <line className="mk__now" x1={0} x2={W} y1={Y(newest.c)} y2={Y(newest.c)} data-up={newest.c >= newest.o ? '' : undefined} />
           <rect className="mk__last" x={W} y={Y(newest.c) - 9} width={AXIS} height={18} rx={3} data-up={newest.c >= newest.o ? '' : undefined} />
@@ -438,7 +422,7 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
       )}
       <div className="mk__legend">
         <p className="d-mono mk__ohlc">O {fmt(cur.o)}  H {fmt(cur.h)}  L {fmt(cur.l)}  C {fmt(cur.c)}  <span className="mk__change" data-up={cur.c >= cur.o ? '' : undefined}>{cur.c >= cur.o ? '+' : '−'}{Math.abs(((cur.c - cur.o) / cur.o) * 100).toFixed(2)}%</span></p>
-        {listed.map((p) => <LegendRow key={p.key} item={p} value={p.plot.read(at)} split={split} onHide={() => onHide(p.key)} onRemove={() => onRemove(p.key)} onLocal={() => onLocal(p.key)} />)}
+        {listed.map((p) => <LegendRow key={p.key} item={p} value={p.plot.read(at)} onHide={() => onHide(p.key)} onRemove={() => onRemove(p.key)} />)}
         {rebased.map((s) => {
           const v = s.line.values[at]
           return (
@@ -453,7 +437,7 @@ export function Chart({ all, tf, type, hollow, shown, tool, onToolDone, drawings
       </div>
       {panes.map((p, k) => (
         <div key={p.key} className="mk__legend" style={{ top: mainH + k * paneH + 2 }}>
-          <LegendRow item={p} value={p.plot.read(at)} split={split} onHide={() => onHide(p.key)} onRemove={() => onRemove(p.key)} onLocal={() => onLocal(p.key)} />
+          <LegendRow item={p} value={p.plot.read(at)} onHide={() => onHide(p.key)} onRemove={() => onRemove(p.key)} />
         </div>
       ))}
     </div>

@@ -17,8 +17,6 @@ export interface Feature {
   Page: ComponentType
   /** Settings this feature contributes. They appear in Settings automatically. */
   settings?: SettingsSection[]
-  /** Where "open this feature" should land, if not the bare path. */
-  home?: string
   /** Routes that take the whole window, without the navigation rail. For example ["voice/talk"]. */
   immersive?: string[]
   /** Something small it always shows at the foot of the navigation. The version label, for example. */

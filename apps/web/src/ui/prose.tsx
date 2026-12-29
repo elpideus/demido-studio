@@ -3,7 +3,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, 
 import { Check, Copy } from 'lucide-react'
 import { ContextMenu, Icon } from '@/ui'
 import { Chart } from '@/ui/chart'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { writeClipboard } from './clipboard'

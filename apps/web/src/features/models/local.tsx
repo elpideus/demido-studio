@@ -1,8 +1,8 @@
-/* "On this computer", for real: the models in Demido's folder, and loading and unloading them through the core. */
+/* "On this computer": the models in Demido's folder, and loading and unloading them through the core. */
 import { Box, Power, PowerOff, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { deleteLocal, loadLocal, readFolders, setFolders, type ModelFolders, readModelSettings, setContext, setSetup, resetModelSettings, saveModelSettings, stopTrying, tryModel, unloadLocal, unloadsIn, useLocal, type Chosen, type LocalModel, type ModelSettings, type Sampling, type Tried, type Way } from '@/data/local-models'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { declineSight, lendSight, readSeers, readSight, takeSightAway, trySight, useSight, type Seers, type SightState } from '@/data/sight'
 import { useDownloads } from '@/data/hub'
 import { open } from '@/desktop/store'

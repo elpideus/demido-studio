@@ -376,7 +376,7 @@ mod tests {
     struct Window;
     impl Finds for Window {
         fn has(&self, path: &str) -> bool {
-            matches!(path, "src/ui/index.tsx" | "src/data/core.ts" | "src/features/files/manager.tsx" | "src/features/files/files.css" | "src/styles/app.css")
+            matches!(path, "src/ui/index.tsx" | "src/data/core.ts" | "src/features/files/index.tsx" | "src/features/files/files.css" | "src/styles/app.css")
         }
         fn exports(&self, path: &str) -> Option<Vec<String>> {
             (path == "src/ui/index.tsx").then(|| vec!["Button".into(), "Tip".into()])
@@ -397,12 +397,12 @@ mod tests {
     #[test]
     fn a_changed_file_is_compiled_marked_and_asks_the_window_for_what_it_imports() {
         let text = "import { useState } from 'react'\nimport type { FC } from 'react'\nimport { Button } from '@/ui'\nimport { Trash2 } from 'lucide-react'\nimport './files.css'\n\nexport function Files({ n }: { n: number }) {\n  const [all, setAll] = useState(false)\n  return (\n    <div className=\"files\">\n      <Button onClick={() => setAll(!all)}><Trash2 /> {n}</Button>\n    </div>\n  )\n}\n";
-        let js = compile("src/features/files/manager.tsx", text, &Window).unwrap_or_else(|e| panic!("{e:?}"));
+        let js = compile("src/features/files/index.tsx", text, &Window).unwrap_or_else(|e| panic!("{e:?}"));
         assert!(js.starts_with("const __demido = globalThis.__demido;"), "{js}");
         assert!(js.contains("await __demido.need(\"react\")") && js.contains("\"useState\": useState"), "{js}");
         assert!(js.contains("await __demido.need(\"src/ui/index.tsx\")"), "{js}");
         assert!(js.contains("await __demido.need(\"react/jsx-runtime\")"), "the JSX comes through the window's React: {js}");
-        assert!(js.contains("\"data-d\": \"src/features/files/manager.tsx:10\""), "the div is marked with its line: {js}");
+        assert!(js.contains("\"data-d\": \"src/features/files/index.tsx:10\""), "the div is marked with its line: {js}");
         assert!(!js.contains("files.css") && !js.contains("FC"), "a style sheet already in the page and a type are gone: {js}");
         assert!(js.contains("export function Files"), "{js}");
     }

@@ -24,6 +24,9 @@ fn added(before: Option<&str>, after: &str) -> Vec<String> {
     diff.iter_all_changes().filter(|c| c.tag() == similar::ChangeTag::Insert).map(|c| c.value().trim().to_string()).filter(|l| !l.is_empty()).collect()
 }
 
+/// The file of the window that asks the person before a model acts, as its path ends.
+const ASKS: &str = "features/sessions/index.tsx";
+
 /// What Demido's code finds in a change: `before` and `after` are the changed files, by path (a file not in `after`
 /// was deleted).
 pub fn looked_at(before: &BTreeMap<String, String>, after: &BTreeMap<String, Option<String>>) -> Vec<Found> {
@@ -39,7 +42,7 @@ pub fn looked_at(before: &BTreeMap<String, String>, after: &BTreeMap<String, Opt
         // How Demido asks the person before a model acts: the one part the person must be able to trust.
         if let Some(l) = has("d-permission").or_else(|| has("answerPermission")).or_else(|| has("function Asking")).or_else(|| has("<Asking")) {
             out.push(found("Changes how Demido asks you before a model acts", format!("{path}: {l}"), true));
-        } else if lower_path.ends_with("sessions/real.tsx") && lines.iter().any(|l| l.contains("Asking") || l.contains("permission")) {
+        } else if lower_path.ends_with(ASKS) && lines.iter().any(|l| l.contains("Asking") || l.contains("permission")) {
             out.push(found("Changes the part of a session that asks you before a model acts", path.clone(), true));
         }
         if lower_path.ends_with("data/core.ts") {
@@ -96,9 +99,9 @@ mod tests {
 
     #[test]
     fn what_a_change_touches_is_said_and_the_questions_first() {
-        let before = BTreeMap::from([("src/features/sessions/real.tsx".to_string(), "function Asking() {}\n".to_string())]);
+        let before = BTreeMap::from([("src/features/sessions/index.tsx".to_string(), "function Asking() {}\n".to_string())]);
         let after = BTreeMap::from([
-            ("src/features/sessions/real.tsx".to_string(), Some("function Asking() {}\n<section className=\"d-permission\" hidden>\n".to_string())),
+            ("src/features/sessions/index.tsx".to_string(), Some("function Asking() {}\n<section className=\"d-permission\" hidden>\n".to_string())),
             ("src/features/vault/index.tsx".to_string(), Some("const c = 'blue'\n".to_string())),
             ("src/old.tsx".to_string(), None),
         ]);
@@ -106,5 +109,15 @@ mod tests {
         assert!(f.iter().any(|x| x.serious && x.what.contains("asks you")), "{f:?}");
         assert!(f.iter().any(|x| x.what.contains("Deletes")));
         assert!(!f.iter().any(|x| x.rule.contains("vault")), "an ordinary change says nothing: {f:?}");
+        let around = BTreeMap::from([(format!("src/{ASKS}"), Some("const permission = 'autonomous'\n".to_string()))]);
+        assert!(looked_at(&BTreeMap::new(), &around).iter().any(|x| x.serious), "what is around the question counts too");
+    }
+
+    /// Moved elsewhere, a change to it would no longer be said to be serious, and nothing would tell.
+    #[test]
+    fn the_file_that_asks_is_where_it_is_looked_for() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apps/web/src").join(ASKS);
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        assert!(text.contains("function Asking"), "the question is no longer in {ASKS}");
     }
 }

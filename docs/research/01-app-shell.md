@@ -178,7 +178,7 @@ Recommendation is C, operated as A on desktop and server.
 - Tauri IPC for the daemon origin: grant a minimal capability (window, notification, updater, opener) to that exact origin. Never grant shell or filesystem plugins to it. Because Tauri on Linux cannot tell an iframe from the window, all untrusted HTML (model-made elements, HTML previews, email bodies) must render in sandboxed iframes on a different origin.
 - File picking is a daemon API with an in-app picker, not a native dialog. In server mode, and when the desktop app is attached to a remote server, the files live on the server.
 - Browsers only allow the microphone, clipboard API, service workers and passkeys in a secure context (HTTPS or loopback). Server mode therefore needs TLS: built-in ACME when a domain is set, or a reverse proxy, or a private network such as Tailscale, or an SSH tunnel. Default bind stays `127.0.0.1`; binding a public interface without auth and TLS should require an explicit flag.
-- The interactive preview the owner asked for (brief 4.33) falls out of this design: the same SPA with a mock transport, runnable in any browser and hostable as a static page.
+- The interactive preview the owner asked for (brief 4.33) falls out of this design: the same SPA with a mock transport, runnable in any browser and hostable as a static page. (Taken out on 2026-12-29: two versions of every screen cost more than the preview gave. The window always talks to a core.)
 
 ### 3. Shell
 
@@ -298,7 +298,7 @@ My advice: approve nothing now. Before the first public macOS build, approve App
 
 ## Ideas
 
-- Ship the fake-data preview as the same SPA with a mock transport, and keep it forever as the demo site and the UI test harness. End-to-end tests against `demido serve` then cover web and desktop at once.
+- Ship the fake-data preview as the same SPA with a mock transport, and keep it forever as the demo site and the UI test harness. (Not kept: taken out on 2026-12-29. The tests have a made-up core of their own, `apps/web/tests/fake-core.ts`.) End-to-end tests against `demido serve` then cover web and desktop at once.
 - "Take over" and "hand back" for the browser: when the user touches the view, the model's input pauses; a ghost cursor shows where the model clicks. Makes the model's browsing transparent, which matches the project's principles.
 - Record browser sessions (frames plus actions) for replay and audit.
 - Default page representation for small models: accessibility-tree snapshot with element references, not screenshots. Far fewer tokens, more reliable clicks.

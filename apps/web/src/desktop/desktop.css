@@ -43,6 +43,8 @@
     inset-inline: var(--d-space-48);
     z-index: 300000;
   }
+  /* That the core does not answer, said where notices are. */
+  .desk__notice[data-silent] { display: grid; justify-items: center; }
 
   /* ───────── the dock ───────── */
   .dock {

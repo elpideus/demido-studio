@@ -8,7 +8,7 @@
 import { useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { SpellCheck, Undo2 } from 'lucide-react'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Icon, useLayer } from './index'
 
 export type Tone = 'fix' | 'shorter' | 'formal' | 'friendly' | 'happy' | 'angry' | 'sorry' | 'custom'

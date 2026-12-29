@@ -9,7 +9,7 @@ import { AppWindow, Download, FileUp, History, LayoutGrid, Play, ShieldCheck, Tr
 import type { Feature } from '@/app/registry'
 import { useCore } from '@/data/core'
 import { addApp, appFile, changeApp, checkApp, iconOf, modelForApps, readApps, removeApp, reviewApp, said, toVersion, useApps, versionsOf, watchApps, type AppSummary, type Checked, type Version } from '@/data/apps'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { AuditShown, type Audit } from '@/desktop/audit'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Signal, Tip, Toggle, type MenuEntry } from '@/ui'
 import { AppFrame } from './frame'

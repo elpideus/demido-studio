@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { coreGet, coreSend } from '@/data/core'
 import { answerOutside, useOutside } from '@/data/outside'
 import { PERSON } from '@/data/browser'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Dialog } from '@/ui'
 
 /** Opens an address in Demido's browser, among a session's tabs or the person's own. */

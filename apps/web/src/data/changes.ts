@@ -3,7 +3,7 @@
    while it runs (src/app/swap.tsx); this keeps the list, and tells the person when one is made or breaks. */
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
-import { toast } from './store'
+import { toast } from './toasts'
 import { again } from '@/app/swap'
 import type { Audit } from '@/desktop/audit'
 

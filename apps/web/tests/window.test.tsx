@@ -6,14 +6,14 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { Toasts } from '@/app/App'
 import { partMissing } from '@/app/reload'
 import { announce, firstSentence } from '@/data/announce'
-import { dismissToast, toast, useStore } from '@/data/store'
+import { dismissToast, toast, useToasts } from '@/data/toasts'
 import { useKeyboardInFront } from '@/desktop/keyboard'
 import { usedNow, writeClipboard } from '@/ui/clipboard'
 import { isSend, useKeysHere } from '@/ui/keys'
 import { byId, pageOpened } from '@/ui/pages'
 import { BREAKS, FakeCore, LATER, Refusal, settle } from './fake-core'
 
-beforeEach(() => { new FakeCore(); useStore.setState({ toasts: [] }) })
+beforeEach(() => { new FakeCore(); useToasts.setState({ toasts: [] }) })
 
 describe('before it is known what is behind the window', () => {
   const start = async (how: () => unknown) => {
@@ -26,6 +26,24 @@ describe('before it is known what is behind the window', () => {
     await settle(20)
     return core
   }
+
+  it('says that Demido is not answering when only files do, and goes on by itself when a core answers', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.resetModules()
+      const core = new FakeCore()
+      // A web server with the window's files and no core behind it answers any address with the page.
+      core.reply('GET', /^\/health$/, () => '<!doctype html><title>Demido Studio</title>')
+      const { Known, NOT_ANSWERING } = await import('@/app/known')
+      render(<Known><p>The person's own</p></Known>)
+      await act(() => vi.advanceTimersByTimeAsync(20_000))
+      expect(screen.getByRole('status').textContent).toContain(NOT_ANSWERING)
+      expect(screen.queryByText("The person's own")).toBeNull()
+      core.reply('GET', /^\/health$/, () => ({ status: 'ok', version: '0.0.0' }))
+      await act(() => vi.advanceTimersByTimeAsync(15_000))
+      expect(screen.getByText("The person's own")).toBeTruthy()
+    } finally { vi.useRealTimers() }
+  })
 
   it('shows nothing made up while the core is slow', async () => {
     await start(() => LATER)
@@ -64,7 +82,7 @@ describe('a notice', () => {
       expect(screen.getByRole('alert').textContent).toContain('Not sent.')
       act(() => { vi.advanceTimersByTime(60_000) })
       expect([...document.querySelectorAll('.d-toast')].map((t) => t.textContent)).toEqual([expect.stringContaining('Not sent.')])
-      act(() => { dismissToast(useStore.getState().toasts[0].id); vi.advanceTimersByTime(1000) })
+      act(() => { dismissToast(useToasts.getState().toasts[0].id); vi.advanceTimersByTime(1000) })
       expect(screen.queryByRole('alert')).toBeNull()
     } finally { vi.useRealTimers() }
   })

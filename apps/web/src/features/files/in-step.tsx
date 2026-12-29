@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { CoreProblem } from '@/data/core'
 import { HELD_SAID, keepInStep, readPlaces, stepNow, type Place } from '@/data/places'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Signal } from '@/ui'
 
 const files = (n: number) => (n === 1 ? '1 file' : `${n.toLocaleString()} files`)

@@ -13,7 +13,7 @@ import { chosenModels, useProviders } from '@/data/providers'
 import { useCharacters } from '@/data/characters'
 import { firstModel } from '@/data/model-choices'
 import { changeGroup, changeSession, deleteGroup, deleteSession, findSessions, nameOlder, nameSession, newGroup, newSession, stopNamingOlder, useReal, type CoreGroup, type CoreSession, type FoundSession } from '@/data/real-sessions'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 
 /** How long ago, short: "now", "5 min", "3 h", "2 d". */
 function ago(at: number): string {

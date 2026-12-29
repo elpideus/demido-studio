@@ -1,6 +1,6 @@
-/* A folder's files, for real, as it is on disk: a session's folder or a place of Files (brief 4.24, DECISIONS I8),
+/* A folder's files, as they are on disk: a session's folder or a place of Files (brief 4.24, DECISIONS I8),
    each file to look at and, for text, to edit. The pieces here (the tree, the viewer, the deleted files) are used by
-   the session's folder panel and by Files (`manager.tsx`).
+   the session's folder panel and by Files (`index.tsx`).
 
    Only inside the folder: the core checks every path. Text opens in an editor that highlights it quietly; Markdown
    is shown as it reads, as its source, or side by side, as it is typed; a page (HTML) in a frame that runs nothing;
@@ -13,7 +13,7 @@ import { CoreProblem } from '@/data/core'
 import { compareText, deleteFile, draftKey, fileUrl, listDeleted, listFolder, MOST_TEXT, newFile, putBack, readText, renameFile, saveText, useDrafts, useFolderTick, useFolderTicks, type Deleted, type FolderEntry, type Listing, type Opened, type ShownAs } from '@/data/session-files'
 import { Button, ContextMenu, Dialog, Glyph, Icon, Segmented, Signal, Tip, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Prose } from '@/ui/prose'
 import { Chart } from '@/ui/chart'
 import { PdfPages } from './pdf'

@@ -2,6 +2,8 @@
 
 A running log. Small, obvious improvements get done and noted. Larger ones wait for the owner.
 Status: **Done** (built), **Proposed** (built as a proposal or waiting for a yes), **Raised** (not built).
+**Done in the preview**: drawn in the scripted preview, which was taken out of the window on 2026-12-29. Whether the window
+has it is said by a later note or in DECISIONS; where neither does, take it as Raised.
 
 ## 2026-11-20, brand kit
 
@@ -240,12 +242,12 @@ Status: **Done** (built), **Proposed** (built as a proposal or waiting for a yes
   directly. I will keep working that way unless you say otherwise.
 - **Reading the TradingView account (DECISIONS M6).** I recommend against building it. TradingView's terms
   forbid reading an account by program, whatever the purpose, and they ban accounts for it. I read that on
-  their Help Center myself. The preview shows the feature with a made-up account so you can judge it, marked
+  their Help Center myself. The preview showed the feature with a made-up account so you could judge it, marked
   "Not built". The by-hand route is allowed and is what I would build.
 - **"As many indicators as you want without premium."** True for Demido's own chart, because Demido does the
   work itself. It must not become a way to lift TradingView's limits inside TradingView.
 - **Pine Script will never match exactly.** Any local engine imitates TradingView's. Some scripts will behave
-  differently or not run. The UI should say so every time, and it does in the preview.
+  differently or not run. The UI should say so every time.
 - **Green and red.** Done as you asked. It is the pair that people with red-green colour blindness confuse
   most, so "Hollow and solid" stays one click away.
 - **TradingView sign-in: you decided to build it.** Done as you asked: a warning, a tick box, then automatic.
@@ -253,7 +255,7 @@ Status: **Done** (built), **Proposed** (built as a proposal or waiting for a yes
   would still hold to: Demido should never publish or save to the account without asking. The limit question
   is settled: past the plan's limit Demido works the extra indicators out itself (DECISIONS M13).
 - **Acting through personal chat accounts** is the same kind of risk, three times. Telegram allows it.
-  WhatsApp and Discord do not, and Discord closes accounts for it. The preview warns before each. I would
+  WhatsApp and Discord do not, and Discord closes accounts for it. The preview warned before each. I would
   ship with "Drafts" as the default and keep "Replies on its own" narrow: only to people you chose.
 - **A blocker that models can loosen is a door.** A page could write "turn off your ad blocker" hoping a
   model obeys. Page text is data and cannot give orders, but the setting "only after asking me" exists for
@@ -309,7 +311,7 @@ Status: **Done** (built), **Proposed** (built as a proposal or waiting for a yes
   words. The fix is to choose words per model by measuring it, which is brief 4.2 ("model-specific
   optimizations") reaching further than temperature settings. I built the default that errs towards doing
   nothing, and wrote the rest down as the next thing worth building for small models (IDEAS 98).
-- **"Outside content is data" cannot be said to a small model.** The preview has a switch called "Treat
+- **"Outside content is data" cannot be said to a small model.** The preview had a switch called "Treat
   outside content as data". I measured what saying that to a model does: nothing. Four of four models
   obeyed a file that told them what to reply, with or without being told the file was only data. What
   works is taking away what an obedient model could do with it: one folder, undo, no network, and

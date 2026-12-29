@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, ChartNetwork, Code as CodeIcon, Copy, Ellipsis, ImageDown, Maximize2, Minus, PenLine, Plus, Scan } from 'lucide-react'
 import { Button, ContextMenu, Dialog, Icon, Menu, Tip, type MenuEntry } from '@/ui'
 import { drawChart, saveAsPng, saveAsSvg, useChartLook, watchChartLook, type Chart as Drawn, type ChartLook } from '@/data/charts'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { writeClipboard } from './clipboard'
 
 const KINDS: Record<string, string> = {

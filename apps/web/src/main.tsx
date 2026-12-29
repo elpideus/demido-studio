@@ -6,7 +6,8 @@ import './styles/app.css'
 import { App } from './app/App'
 import { Desktop } from './desktop/Desktop'
 import { whenFull } from './data/drafts'
-import { setting, toast, useStore } from './data/store'
+import { setting, useSettings } from './data/settings'
+import { toast } from './data/toasts'
 import { watchLook } from './desktop/themes'
 import { begin } from './app/swap'
 import { partMissing } from './app/reload'
@@ -18,9 +19,9 @@ whenFull((text) => toast(text, undefined, 'task-failed'))
 // The desktop of windows (research note 44), or the screens beside the rail. Read once, before anything is drawn: the
 // two are laid out differently from the top, so changing it starts the window again.
 const desktop = setting<boolean>('appearance.desktop', true)
-useStore.subscribe((s, before) => {
-  const now = (s.settings['appearance.desktop'] as boolean | undefined) ?? true
-  if (s.settings['appearance.desktop'] !== before.settings['appearance.desktop'] && now !== desktop) window.location.reload()
+useSettings.subscribe((s, before) => {
+  const now = (s.own['appearance.desktop'] as boolean | undefined) ?? true
+  if (s.own['appearance.desktop'] !== before.own['appearance.desktop'] && now !== desktop) window.location.reload()
 })
 
 // The person's changes to the window (DECISIONS I21), before it is first drawn: what they changed is there from the

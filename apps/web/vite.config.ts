@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
-import type { Plugin } from 'vite'
+import type { Plugin, ProxyOptions } from 'vite'
 import { changeable } from './changeable.ts'
 
 const path = (p: string) => fileURLToPath(new URL(p, import.meta.url))
@@ -27,8 +27,27 @@ function emojibase(): Plugin {
   }
 }
 
-// The same build runs in three places: inside the desktop shell, served by a Demido server, and as static
-// files for the interactive preview. Relative base + hash routing keep it working from any folder or host.
+/** The core `pnpm app:dev` talks to: `pnpm core:dev`'s, a throw-away one, unless DEMIDO_DEV_CORE names another. Never the
+    default port of a Demido someone uses (7341): a window being worked on must not reach a person's own data unasked. */
+const CORE = process.env.DEMIDO_DEV_CORE || 'http://127.0.0.1:7342'
+
+/** The core answers only to its own address, and changes only what its own pages ask. The pages of this dev server stand
+    in for those, and no others: a request another site set off keeps its own origin, and is refused. */
+const asTheCores = (ask: { getHeader(name: string): unknown; setHeader(name: string, value: string): unknown }, from: { headers: { host?: string; origin?: string } }) => {
+  if (from.headers.origin && from.headers.origin === `http://${from.headers.host}`) ask.setHeader('origin', new URL(CORE).origin)
+}
+const core: ProxyOptions = {
+  target: CORE,
+  changeOrigin: true,
+  ws: true,
+  configure: (proxy) => {
+    proxy.on('proxyReq', asTheCores)
+    proxy.on('proxyReqWs', asTheCores)
+  },
+}
+
+// The same build runs in two places: inside the desktop shell, and served by a Demido server. Relative base + hash
+// routing keep it working from any folder or host.
 export default defineConfig({
   base: './',
   plugins: [changeable({ root: path('.'), brand: path('../../brand') }), react(), emojibase()],
@@ -38,7 +57,6 @@ export default defineConfig({
       '@brand': path('../../brand'),
     },
   },
-  server: { host: '127.0.0.1', port: 5173, strictPort: true, fs: { allow: [path('../..')] } },
-  preview: { host: '127.0.0.1', port: 5174, strictPort: true },
+  server: { host: '127.0.0.1', port: 5173, strictPort: true, fs: { allow: [path('../..')] }, proxy: { '/api': core, '/enter': core } },
   build: { outDir: 'dist', sourcemap: true, chunkSizeWarningLimit: 900 },
 })

@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, ClipboardPaste, Copy, Download, ExternalLink, FileUp, Globe, Hand, Image as ImageIcon, Link, Maximize2, MessageSquarePlus, MessagesSquare, Minimize2, MousePointer2, Pencil, Plus, RotateCw, Search, ShieldQuestion, Square, SquareDashedMousePointer, TextSelect, Trash2, Type, X } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { downloadUrl, forgetDownload, isPerson, keepUpload, liveOf, nameOf, readDownloads, readProfiles, sessionProfile, useBrowser, useProfileIn, type Download as Downloaded } from '@/data/browser'
 import { Button, ContextMenu, Glyph, Icon, MenuAt, Tip, cx, useOwnDocument, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'

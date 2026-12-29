@@ -1,15 +1,15 @@
-/* Voice mode, for real (DECISIONS V1 to V7): the same screen as the preview's, driven by a conversation with
-   the core instead of a script. The microphone is open while the screen is; Demido answers when your sentence
-   is finished, and stops when you speak over it. A talk is a session (IDEAS 43): opened from a session it goes
+/* Voice mode (DECISIONS V1 to V7): its own screen, without the navigation, for a conversation with the core.
+   The microphone is open while the screen is; Demido answers when your sentence is finished, and stops when
+   you speak over it. A talk is a session (IDEAS 43): opened from a session it goes
    on in it, opened on its own it is a new one, and either can be carried on by typing. */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { ArrowLeft, CornerDownLeft, Keyboard, Mic, MicOff, ScrollText, Square } from 'lucide-react'
-import { useSetting } from '@/data/store'
+import { useSetting } from '@/data/settings'
 import { Conversation, type Snapshot } from '@/data/voice'
 import { Button, Glyph, Icon, Signal, Tip } from '@/ui'
 import { inFront, useKeysHere } from '@/ui/keys'
-import { BARS, EYES, HALOS, STEMS } from './talk'
+import { BARS, EYES, HALOS, STEMS } from './symbol'
 
 function stateOf(s: Snapshot): string {
   switch (s.phase) {
@@ -24,7 +24,7 @@ function stateOf(s: Snapshot): string {
 }
 const tail = (text: string) => text.split(/(?<=[.?!]) /).slice(-2).join(' ')
 
-export function LiveVoiceMode() {
+export function VoiceMode() {
   const navigate = useNavigate()
   const voice = useSetting<string>('voice.real', '2181')
   const bargeIn = useSetting('voice.bargeIn', true)
@@ -48,7 +48,7 @@ export function LiveVoiceMode() {
     return () => talk.close()
   }, [talk])
 
-  // The loudness of each side, drawn straight onto the elements every frame, as in the preview.
+  // The loudness of each side, drawn straight onto the elements every frame: React would be too slow for it.
   useEffect(() => {
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)')
     const late = HALOS.map(() => 0)

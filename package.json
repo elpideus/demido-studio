@@ -11,12 +11,12 @@
     "brand:serve": "python3 -m http.server 4173 --bind 127.0.0.1 --directory brand",
     "app:dev": "pnpm --filter @demido/web dev",
     "app:build": "pnpm --filter @demido/web build",
-    "app:preview": "pnpm --filter @demido/web preview",
     "app:typecheck": "pnpm --filter @demido/web typecheck",
     "app:test": "pnpm --filter @demido/web test",
     "core:test": "cargo test --manifest-path core/Cargo.toml",
     "licences": "node scripts/check-licences.mjs",
     "core:build": "cargo build --release --manifest-path core/Cargo.toml",
+    "core:dev": "node core/dev/scratch-core.mjs",
     "core:serve": "pnpm app:build && cargo run --manifest-path core/Cargo.toml -- serve --ui-dir apps/web/dist"
   },
   "devDependencies": {

@@ -1,11 +1,11 @@
-/* The models on this computer, for real: what the core lists, and loading and unloading them.
+/* The models on this computer: what the core lists, and loading and unloading them.
 
    Read once when a core is found, and again only when the core says something changed (a model was loaded
    or unloaded, the runtime started or stopped) or the window gets the focus back. Nothing is asked on a
    timer: the countdown to "unloaded for being idle" is worked out here from the last answer. */
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
-import { toast } from './store'
+import { toast } from './toasts'
 
 /** `context`: what it is loaded with room for; `own_context`: whether that is its own, or the one for every model. */
 export interface LocalModel { id: string; folder?: string | null; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null; chooses?: { listed: number; moved: number; of: number; tried_at: number } | null; copies?: [number, number] | null; setup: Setup; sight?: [number, number] | null; vision_part?: string | null }

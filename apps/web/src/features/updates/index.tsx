@@ -2,14 +2,15 @@
    The version is always on screen, at the foot of the navigation, with a dot when a newer one is offered. This screen
    holds the rest: what is offered on the person's channel and what is new in it, installing it where this Demido
    installs by itself (a server from a release's folder), what the desktop app or git does where it does not, the
-   other parts Demido downloaded, and how updates behave. Everything here is the core's: nothing is made up. */
+   other parts Demido downloaded, and how updates behave. Everything here is the core's. */
 import { useContext, useEffect } from 'react'
 import { create } from 'zustand'
 import { NavLink, useNavigate } from 'react-router'
 import { ExternalLink, RefreshCw } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
-import { setSetting, toast, useSetting } from '@/data/store'
+import { setSetting, useSetting } from '@/data/settings'
+import { toast } from '@/data/toasts'
 import { Button, Facts, Glyph, Icon, Page, RailSide, Section, Select, Signal, Switch, Tip } from '@/ui'
 
 /** This build's version, when the core has not said yet. */
@@ -207,10 +208,8 @@ export const feature: Feature = {
     {
       id: 'updates', title: 'Updates', order: 9,
       settings: [
-        { id: 'updates.check', type: 'switch', label: 'Look for updates', desc: 'A while after Demido starts, and once a day.', default: true },
-        { id: 'updates.auto', type: 'switch', label: 'Install updates by itself', desc: 'Once no session is being answered.', default: false, details: 'Default off: Demido tells you a version is offered and waits. On: it installs it by itself once no session is being answered, and starts again. Either way it is checked against the project’s key first, and a running session is never interrupted.' },
-        { id: 'updates.channel', type: 'select', label: 'Update channel', desc: 'Which versions you are offered.', default: 'stable', options: [{ value: 'stable', label: 'Stable' }, { value: 'beta', label: 'Beta' }] },
-        { id: 'updates.open', type: 'custom', label: 'This version', desc: 'What is offered, what is new, and the other parts are on the Updates screen.', default: null, Control: OpenUpdates, action: true },
+        'updates.check', 'updates.auto', 'updates.channel',
+        { id: 'updates.open', type: 'custom', label: 'This version', desc: 'What is offered, what is new, and the other parts are on the Updates screen.', Control: OpenUpdates },
       ],
     },
   ],

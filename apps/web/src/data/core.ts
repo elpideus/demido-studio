@@ -1,8 +1,5 @@
-/* The real core, when there is one.
-
-   The preview runs without it: every screen has scripted data. When these same pages are served by
-   `demido serve`, they can ask the core instead. This file is the one place that talks to it. Screens move
-   from scripted to real one at a time, and each says which it is showing.
+/* The core behind the window: `demido serve`, on this computer or another. Every screen shows what the core has, and
+   this file is the one place that talks to it.
 
    The API is described by the core itself at /api/v1/openapi.json. What a screen shows of the core's is read
    through data/read.ts, which keeps the answers in order. */
@@ -187,7 +184,7 @@ export function onCoreEvent(kind: string, listener: (e: CoreEvent) => void): () 
     if (stream) attach(stream, kind)
   }
   listeners.add(listener)
-  // Only where there is a core that lets this browser in: the preview has no news to wait for.
+  // Only once the core lets this browser in: before that it tells nothing.
   if (!stream) void look().then((core) => { if (core.state === 'ready' && !stream) connect() })
   return () => { listeners.delete(listener) }
 }
@@ -198,22 +195,21 @@ export function onMissed(how: () => void): () => void {
   return () => { missed.delete(how) }
 }
 
-/** `looking`: not known yet; `slow` once that has taken long enough to say so. `none`: these pages are not served by a
-    core (the preview). `locked`: a core is here but this browser is not signed in. */
-export type CoreState = { state: 'looking'; slow?: boolean } | { state: 'none' } | { state: 'locked' | 'ready'; version: string }
+/** `looking`: not known yet; `slow` once that has taken long enough to say so. `locked`: the core is here,
+    but this browser is not signed in to it. */
+export type CoreState = { state: 'looking'; slow?: boolean } | { state: 'locked' | 'ready'; version: string }
 
 const useFound = create<{ core: CoreState }>(() => ({ core: { state: 'looking' } }))
 
-/** One look for a core. `null`: nothing answered, or something in front of a core that is not up. A computer that is
-    busy (a model loading) or a slow network is not a page without a core, so that is never taken for `none`. */
+/** One look for the core. `null`: nothing answered, or what answered is not a core (a web server in front of one that is
+    not up, or files alone). It is then looked for again. */
 async function lookOnce(patience: number): Promise<CoreState | null> {
-  if (location.protocol === 'file:') return { state: 'none' }
   try {
     const health = await fetch('/api/v1/health', { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(patience) })
     if (health.status >= 500) return null
-    // Static files answer with a page, or with nothing by that name.
+    // Files alone answer with a page, or with nothing by that name.
     const body = (await health.text().then((t) => JSON.parse(t)).catch((e: Error) => { if (e instanceof SyntaxError) return null; throw e })) as { status?: string; version?: string } | null
-    if (body?.status !== 'ok') return { state: 'none' }
+    if (body?.status !== 'ok') return null
     // Health needs no key. Whether this browser is let in shows on the first thing that does.
     const inside = await fetch('/api/v1/settings/server.address', { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(patience) })
     if (inside.status >= 500) return null
@@ -224,7 +220,7 @@ async function lookOnce(patience: number): Promise<CoreState | null> {
 }
 
 let looking: Promise<CoreState> | null = null
-/** Looks for a core behind these pages, for as long as it takes one to answer. Found once per visit; later calls get
+/** Looks for the core, for as long as it takes one to answer. Found once per visit; later calls get
     the same answer. */
 export function look(): Promise<CoreState> {
   looking ??= (async () => {
@@ -242,7 +238,7 @@ export function look(): Promise<CoreState> {
   return looking
 }
 
-/** Whether a core is behind these pages. Looked up once per visit. */
+/** The core behind the window: being looked for, or found, and whether it lets this browser in. */
 export function useCore(): CoreState {
   const core = useFound((s) => s.core)
   useEffect(() => void look(), [])

@@ -9,9 +9,11 @@ import { firstModel } from '@/data/model-choices'
 import { Popover } from '@base-ui/react/popover'
 import { coreGet, useConnection, useCore, type CoreSystem } from '@/data/core'
 import { useSaid } from '@/data/announce'
-import { unloadLocal, useLocal } from '@/data/local-models'
-import { applyAppearance, dismissToast, holdToasts, isFailure, memoryBudget, startCore, toast, useStore } from '@/data/store'
-import { Budget, Button, Glyph, Icon, MODEL_STATE_LABEL, RailSide, Signal, Tip, TooltipProvider } from '@/ui'
+import { unloadLocal, useLocal, type ModelList } from '@/data/local-models'
+import { applyAppearance } from '@/data/settings'
+import { startCore } from '@/data/start'
+import { dismissToast, holdToasts, isFailure, toast, useToasts } from '@/data/toasts'
+import { Button, Glyph, Icon, RailSide, Tip, TooltipProvider } from '@/ui'
 import { Known, NOT_ANSWERING } from './known'
 import { reloadWindow } from './reload'
 import { allFeatures, GROUPS } from './registry'
@@ -21,7 +23,7 @@ import { watchLinks } from '@/data/outside'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { SignInBox } from '@/features/signin'
 
-/** What every layout of the window does once: the appearance, the right click, and the core behind the pages. */
+/** What every layout of the window does once: the appearance, the right click, and the core behind the window. */
 export function useAppManners(doc: Document = document) {
   useEffect(() => applyAppearance(), [])
   // A right click is the window's: what is under it offers its own menu (ContextMenu), and where nothing does, no
@@ -37,7 +39,7 @@ export function useAppManners(doc: Document = document) {
   }, [doc])
   // A link to the page of a server a model started is asked about before it leaves Demido.
   useEffect(() => watchLinks(doc), [doc])
-  // If a core is behind these pages, its settings become the real ones.
+  // The core behind the window: its settings, and what the screens follow of it.
   useEffect(() => void startCore(), [])
   // A wallpaper a model chose is told, with Undo (DECISIONS I12).
   useEffect(() => heedModels(), [])
@@ -48,7 +50,6 @@ export function useAppManners(doc: Document = document) {
 export function App() {
   useAppManners()
   const features = allFeatures()
-  const home = features.find((f) => f.id === 'sessions')
   const { pathname } = useLocation()
   // A feature may ask for the whole window (voice mode does). The rail steps aside; the feature shows the way back.
   const immersive = features.some((f) => f.immersive?.some((p) => pathname === `/${p}` || pathname.startsWith(`/${p}/`)))
@@ -100,7 +101,7 @@ export function App() {
               {features.map((f) => (
                 <Route key={f.id} path={`${f.path}/*`} element={<Known><f.Page /></Known>} />
               ))}
-              <Route path="*" element={<Navigate to={home?.home ?? `/${features[0].path}`} replace />} />
+              <Route path="*" element={<Navigate to={`/${features[0].path}`} replace />} />
             </Routes>
             </Fallen>
           </div>
@@ -170,8 +171,8 @@ function Rail() {
           if (!items.length) return null
           return (
             <div key={g} className="app-rail__group" data-group={g}>
-              {items.flatMap((f) => f.nav ?? [{ title: f.title, icon: f.icon, path: f.path, home: f.home }]).map((n: { title: string; icon: typeof items[number]['icon']; path: string; home?: string }) => (
-                <NavLink key={n.path} to={pathname.startsWith(`/${n.path}`) ? pathname : (n.home ?? `/${n.path}`)} className="app-rail__item" onClick={() => toggleSide(n.path)}>
+              {items.flatMap((f) => f.nav ?? [{ title: f.title, icon: f.icon, path: f.path }]).map((n) => (
+                <NavLink key={n.path} to={pathname.startsWith(`/${n.path}`) ? pathname : `/${n.path}`} className="app-rail__item" onClick={() => toggleSide(n.path)}>
                   <span className="d-icon d-icon--lg" aria-hidden="true">
                     <n.icon />
                   </span>
@@ -192,11 +193,13 @@ function Rail() {
   )
 }
 
-/** "Now": what is in memory and what is running, one press away from anywhere. */
-/** What is loaded now, for real: the core's list of models. Shown instead of the scripted one when a core is behind the pages. */
-function NowReal() {
+/** "Now": which models are in memory, one press away from anywhere. Nothing until the core has said. */
+export function Now() {
+  const list = useLocal((s) => s.list)
+  return list && <Loaded list={list} />
+}
+function Loaded({ list }: { list: ModelList }) {
   const side = useContext(RailSide)
-  const list = useLocal((s) => s.list)!
   const readAt = useLocal((s) => s.readAt)
   const waiting = useLocal((s) => s.waiting)
   // The graphics card as the core reads it. Read again whenever the list of models changed: that is when it moved.
@@ -248,59 +251,9 @@ function NowReal() {
   )
 }
 
-export function Now() {
-  const known = useLocal((s) => s.list !== null)
-  const core = useCore()
-  if (known) return <NowReal />
-  // The preview's is for a window with no core behind it, and for no other.
-  return core.state === 'none' ? <NowScripted /> : null
-}
-
-function NowScripted() {
-  const side = useContext(RailSide)
-  const models = useStore((s) => s.models)
-  const agents = useStore((s) => s.agents)
-  const schedules = useStore((s) => s.schedules)
-  const b = memoryBudget(models, agents)
-  const order = ['generating', 'lent', 'loading', 'queued', 'loaded']
-  const top = [...b.live].sort((a, c) => order.indexOf(a.state) - order.indexOf(c.state))[0]
-  const glyph = !top ? 'model-unloaded' : top.state === 'loading' ? 'model-loading' : top.state === 'lent' ? 'model-lent' : 'model-loaded'
-  const running = schedules.filter((s) => s.state === 'running')
-  return (
-    <Popover.Root>
-      <Tip side={side} label={top ? `${top.name}: ${MODEL_STATE_LABEL[top.state].toLowerCase()}` : 'No model loaded'}>
-        <Popover.Trigger className="app-rail__now" aria-label="What is loaded and running now">
-          <Glyph name={glyph} busy={top?.state === 'generating'} tone={top && top.state !== 'loading' ? 'live' : undefined} size="1.25rem" />
-          <span className="d-mono">{(b.total - b.free).toFixed(1)} GB</span>
-        </Popover.Trigger>
-      </Tip>
-      <Popover.Portal>
-        <Popover.Positioner side={side} align="end" sideOffset={10} className="app-layer">
-          <Popover.Popup className="d-menu app-pop app-now">
-            <Popover.Title className="d-type-headline">Now</Popover.Title>
-            <p className="d-type-caption d-text-secondary">Memory on this computer · {b.total.toFixed(1)} GB</p>
-            <Budget />
-            <p className="d-menu__label">Running</p>
-            {agents.length === 0 && running.length === 0 && !models.some((m) => m.state === 'generating') && <p className="d-text-tertiary app-now__empty">Nothing is running. Models unload on their own when idle.</p>}
-            {models.filter((m) => m.state === 'generating').map((m) => (
-              <p key={m.id} className="app-now__row"><Glyph name="model-loaded" busy tone="live" /> {m.name} is generating</p>
-            ))}
-            {agents.map((a) => (
-              <p key={a.id} className="app-now__row"><Glyph name="task-delegated" /> Agent 1: {a.label.toLowerCase()}</p>
-            ))}
-            {running.map((s) => (
-              <p key={s.id} className="app-now__row"><Glyph name="task-running" /> {s.title}</p>
-            ))}
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
-  )
-}
-
 /** The notices, at the foot of the window: what was done, what failed, and that Demido is not answering. */
 export function Toasts() {
-  const toasts = useStore((s) => s.toasts)
+  const toasts = useToasts((s) => s.toasts)
   const said = useSaid((s) => s.text)
   const { lost, signedOut } = useConnection()
   const failures = toasts.filter((t) => isFailure(t) && !t.leaving)

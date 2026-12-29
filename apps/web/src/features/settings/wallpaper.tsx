@@ -4,7 +4,8 @@
    system's, read by the core from the computer it runs on. */
 import { useEffect, useRef, useState } from 'react'
 import { Check, ImagePlus, Monitor, Trash2 } from 'lucide-react'
-import { setSetting, toast, useSetting } from '@/data/store'
+import { setSetting, useSetting } from '@/data/settings'
+import { toast } from '@/data/toasts'
 import { addPicture, drawn, readWallpapers, removePicture, SETTING, useWallpapers, wallpaperStyle, watchWallpapers, type Drawn } from '@/data/wallpaper'
 import { useLook } from '@/desktop/themes'
 import { Button, ContextMenu, Glyph, Icon, Segmented, Signal, type MenuEntry } from '@/ui'

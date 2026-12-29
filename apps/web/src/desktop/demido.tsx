@@ -10,9 +10,10 @@ import { useLocal } from '@/data/local-models'
 import { holdsUp, phaseSaid } from '@/data/phase'
 import { chosenModels, modelName, useProviders } from '@/data/providers'
 import { stopAnswer, useOpenSession, useReal } from '@/data/real-sessions'
-import { toast, useStore } from '@/data/store'
+import { useSettings } from '@/data/settings'
+import { toast } from '@/data/toasts'
 import { Dictation } from '@/data/voice'
-import { Asking, PlanForYes, stepSaid } from '@/features/sessions/real'
+import { Asking, PlanForYes, stepSaid } from '@/features/sessions'
 import { Button, Glyph, Icon, Tip } from '@/ui'
 import { isSend } from '@/ui/keys'
 import { Prose } from '@/ui/prose'
@@ -277,5 +278,5 @@ export function Clock() {
   useEffect(() => { const t = window.setInterval(() => setNow(new Date()), 5_000); return () => window.clearInterval(t) }, [])
   return <time className="desk-clock" dateTime={now.toISOString()}>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
 }
-/** Whether a real core is behind the window: without one there is nobody to ask. */
-export const useHasCore = () => useStore((s) => Object.keys(s.core).length > 0)
+/** Whether the core has answered and let this browser in: until then there is nobody to ask. */
+export const useHasCore = () => useSettings((s) => Object.keys(s.core).length > 0)

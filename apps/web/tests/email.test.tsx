@@ -3,8 +3,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { draftNames, dropDraft } from '@/data/drafts'
-import { useStore } from '@/data/store'
-import { RealEmail } from '@/features/email/real'
+import { useToasts } from '@/data/toasts'
+import { Email } from '@/features/email'
 import { changeFiles, writtenNow } from '@/features/email/writing'
 import { MemoryRouter } from 'react-router'
 import { FakeCore, LATER, Refusal, settle } from './fake-core'
@@ -13,7 +13,7 @@ let core: FakeCore
 const account = { id: 'me', address: 'me@example.com', label: 'Me', preset: 'other', incoming: 'imap', has_labels: false, imap_host: 'h', imap_port: 1, smtp_host: 'h', smtp_port: 1, username: 'me', password: null }
 const mail = (uid: number) => ({ account: 'me', folder: 'INBOX', uid, from: `Person ${uid} <p${uid}@example.com>`, to: 'me@example.com', cc: '', subject: `Subject ${uid}`, date: uid, seen: true, size: 1, flagged: false })
 const opened = (uid: number) => ({ ...mail(uid), text: `The words of ${uid}`, files: [], message_id: `<${uid}>`, references: [], labels: [] })
-const show = async () => { const r = render(<MemoryRouter><RealEmail /></MemoryRouter>); await settle(5); return r }
+const show = async () => { const r = render(<MemoryRouter><Email /></MemoryRouter>); await settle(5); return r }
 const press = async (name: string | RegExp) => { fireEvent.click(screen.getAllByRole('button', { name })[0]); await settle(5) }
 const body = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' })
 const drafts = () => core.all('PUT', /drafts$/).map((a) => a.body as { id: string; text: string })
@@ -21,7 +21,7 @@ const drafts = () => core.all('PUT', /drafts$/).map((a) => a.body as { id: strin
 beforeEach(() => {
   core = new FakeCore()
   for (const name of draftNames('')) dropDraft(name)
-  useStore.setState({ toasts: [] })
+  useToasts.setState({ toasts: [] })
   core.reply('GET', /^\/(local-)?models|^\/providers/, () => [])
   core.reply('GET', /^\/email\/accounts$/, () => [account])
   core.reply('GET', /folders$/, () => [{ name: 'INBOX', role: 'inbox' }, { name: 'Other', role: null }])
@@ -79,7 +79,7 @@ describe('the message being written', () => {
     fireEvent.change(body(), { target: { value: 'Do not lose me' } })
     await press('Close and keep as a draft')
     expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
-    const said = useStore.getState().toasts.find((t) => t.action?.label === 'Open it')!
+    const said = useToasts.getState().toasts.find((t) => t.action?.label === 'Open it')!
     await act(async () => said.action!.run())
     expect(body().value).toBe('Do not lose me')
   })

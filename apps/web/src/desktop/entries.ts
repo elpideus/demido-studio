@@ -9,7 +9,7 @@ export const featureOf = (id: string) => allFeatures().find((f) => f.id === id)
 export interface Entry { key: string; title: string; icon: Feature['icon']; path: string; app: string; dock?: boolean }
 export function entries(): Entry[] {
   const own = GROUPS.flatMap((g) => allFeatures().filter((f) => f.group === g)).flatMap((f) =>
-    (f.nav ?? [{ title: f.title, icon: f.icon, path: f.path }]).map((n) => ({ key: n.path, title: n.title, icon: n.icon, path: `/${(f.nav ? n.path : (f.home ?? f.path)).replace(/^\/+/, '')}`, app: f.id })),
+    (f.nav ?? [{ title: f.title, icon: f.icon, path: f.path }]).map((n) => ({ key: n.path, title: n.title, icon: n.icon, path: `/${n.path}`, app: f.id })),
   )
   // The apps a model made or the person added (DECISIONS I14), each with its own icon, after the Apps window.
   const apps = (useApps.getState().list ?? []).map((a) => ({ key: `apps/${a.id}`, title: a.name, icon: iconOf(a.icon), path: `/apps/${encodeURIComponent(a.id)}`, app: 'apps', dock: a.in_dock }))

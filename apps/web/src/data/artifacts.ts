@@ -1,4 +1,4 @@
-/* Artifacts, for real: the files models gave in a session, with every version, through the core
+/* Artifacts: the files models gave in a session, with every version, through the core
    (DECISIONS Q10 to Q14). They are the session's own, not files in its folder. */
 import { create } from 'zustand'
 import { CoreProblem, coreGet, coreSend } from './core'

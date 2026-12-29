@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { expect, test } from 'vitest'
-import { Asking } from '@/features/sessions/real'
+import { Asking } from '@/features/sessions'
 import type { PermissionRequest } from '@/data/real-sessions'
 import { TooltipProvider } from '@/ui'
 

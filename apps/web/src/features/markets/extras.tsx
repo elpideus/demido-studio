@@ -4,7 +4,7 @@
 import { useState } from 'react'
 import { Bell, BellOff, ChartCandlestick, Copy, Download, FolderOpen, History as HistoryIcon, LayoutGrid, Pencil, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react'
 import { coreSend } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Brief, Button, ContextMenu, Dialog, Empty, Facts, Glyph, Icon, Menu, Segmented, Signal, Switch, Tip, type MenuEntry } from '@/ui'
 import { isSend } from '@/ui/keys'
 import { fmt } from './chart'

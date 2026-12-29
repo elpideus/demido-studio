@@ -3,11 +3,10 @@
  * model chosen for this computer, and one button that gets both. Read from the core's `/setup`, as `demido setup` is.
  */
 import { useEffect, useState } from 'react'
-import { Button, Signal, Tasks, useOwnDocument } from '@/ui'
+import { Button, Signal, Tasks, useOwnDocument, type Task } from '@/ui'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { useProviders, chosenModels } from '@/data/providers'
 import { open } from '@/desktop/store'
-import type { Task } from '@/data/types'
 
 interface Progress { name: string; step: string; done: number; total: number }
 interface Download { local_id: string; done: number; total: number; state: string; problem?: string | null }

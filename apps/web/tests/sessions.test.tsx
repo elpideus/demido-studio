@@ -6,8 +6,8 @@ import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 
 import { look } from '@/data/core'
 import { draftNames, draftOf, dropDraft } from '@/data/drafts'
 import { startSessions, useReal, type CoreMessage, type SessionDetail } from '@/data/real-sessions'
-import { useStore } from '@/data/store'
-import { RealSessions } from '@/features/sessions/real'
+import { useToasts } from '@/data/toasts'
+import { Sessions } from '@/features/sessions'
 import { BREAKS, FakeCore, LATER, Refusal, settle } from './fake-core'
 
 /** The words of each message that is drawn, each time it is. */
@@ -27,7 +27,7 @@ let answering: Record<string, boolean> = {}
 const detail = (id: string): SessionDetail => ({ session: session(id), messages: said[id] ?? [], instructions: '', answering: answering[id] ?? false, thinking_choices: null, summaries: [], context: { used: 1, limit: 1000, compact_at: 900, auto: true }, tasks: [], queued: [], changes: [] }) as SessionDetail
 
 function Way() { go = useNavigate(); return null }
-const show = (at: string) => render(<MemoryRouter initialEntries={[at]}><Way /><Routes><Route path="/sessions/*" element={<RealSessions />} /></Routes></MemoryRouter>)
+const show = (at: string) => render(<MemoryRouter initialEntries={[at]}><Way /><Routes><Route path="/sessions/*" element={<Sessions />} /></Routes></MemoryRouter>)
 const box = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' })
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } })
 const enter = (more: object = {}) => fireEvent.keyDown(box(), { key: 'Enter', ...more })
@@ -44,7 +44,7 @@ beforeEach(async () => {
   core.reply('GET', /^\/sessions\/naming$/, () => ({ running: false, done: 0, of: 0 }))
   core.reply('GET', /^\/sessions\/[ab]$/, (_, path) => detail(path.split('/')[2]))
   useReal.setState({ list: [session('a'), session('b')], open: {}, unread: {}, writing: {}, working: {} })
-  useStore.setState({ toasts: [] })
+  useToasts.setState({ toasts: [] })
 })
 const news = () => core.stream
 
@@ -83,7 +83,7 @@ describe('the box of a session', () => {
     await to('/sessions/b')
     await core.last('POST', /^\/sessions\/a\/messages$/).breaks()
     expect(box().value).toBe('')
-    expect(useStore.getState().toasts.some((t) => t.text.startsWith('Not sent.'))).toBe(true)
+    expect(useToasts.getState().toasts.some((t) => t.text.startsWith('Not sent.'))).toBe(true)
     await to('/sessions/a')
     expect(box().value).toBe('lost?')
     expect(draftOf('session/b', null)).toBeNull()

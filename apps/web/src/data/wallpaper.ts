@@ -4,7 +4,8 @@
    a dark and a light value, and CSS picks between them as the theme's tokens are picked (`desktop.css`, `.wp`). */
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
-import { setSetting, toast } from './store'
+import { setSetting } from './settings'
+import { toast } from './toasts'
 
 export interface Blob { at: [number, number]; size: number; colour: string; strength: number }
 export interface Mesh { base: string; blobs: Blob[] }

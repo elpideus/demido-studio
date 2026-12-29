@@ -1,6 +1,6 @@
-/* A screen is drawn once it is known what is behind the window. Until a core has answered, a screen would show either
-   nothing of the person's or, in the preview's, things made up for show: so it waits, and says so when that takes a
-   while. A computer busy loading a model, or a phone on a slow network, is the usual reason. */
+/* A screen is drawn once the core has answered: until then it would have nothing of the person's to show. So it waits,
+   and says so when that takes a while. A computer busy loading a model, or a phone on a slow network, is the usual
+   reason. */
 import type { ReactNode } from 'react'
 import { useCore } from '@/data/core'
 import { Glyph } from '@/ui'

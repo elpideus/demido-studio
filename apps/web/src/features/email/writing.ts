@@ -6,8 +6,8 @@
 import { create } from 'zustand'
 import { draftNames, draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
 import { refresh } from '@/data/read'
-import { toast } from '@/data/store'
-import { forgetDraft, keepDraft, type Composing, type Picked } from './real-write'
+import { toast } from '@/data/toasts'
+import { forgetDraft, keepDraft, type Composing, type Picked } from './compose'
 
 /** A message being written, without its files: only their names. */
 export type Written = Omit<Composing, 'files'> & { key: string; named: string[]; small: boolean; /** Whether the person changed it since it was opened. */ touched: boolean }

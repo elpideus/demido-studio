@@ -1,9 +1,9 @@
-/* The model runtime, for real: what is installed on this computer, what its publisher offers, and installing it.
-   Everything here goes through the core (core/crates/demido-core/src/runtime). Nothing is scripted. */
+/* The model runtime: what is installed on this computer, what its publisher offers, and installing it.
+   Everything here goes through the core (core/crates/demido-core/src/runtime). */
 import { useCallback, useEffect, useState } from 'react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import type { CoreAvailable, CoreInstalled, CoreOffer, CoreProgress, CoreRuntimeStatus } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Glyph, Signal, Switch, Brief } from '@/ui'
 
 const MB = 1024 * 1024
@@ -96,7 +96,7 @@ function OfferRow({ o, installed, busy, onInstall }: { o: CoreOffer; installed: 
   )
 }
 
-export function RealRuntime() {
+export function Runtime() {
   const [status, setStatus] = useState<CoreRuntimeStatus | null>(null)
   const [offered, setOffered] = useState<CoreAvailable | null>(null)
   const [asking, setAsking] = useState(false)

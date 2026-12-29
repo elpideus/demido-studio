@@ -9,10 +9,9 @@ import type { CoreMessage } from '@/data/real-sessions'
 import { openOutside } from '@/data/outside'
 import { CoreProblem } from '@/data/core'
 import { draftKey, isUnder, newFile, useDrafts, watchFolders, type FolderEntry } from '@/data/session-files'
-import { toast } from '@/data/store'
 import { Button, ContextMenu, Icon, Menu, Tip, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { Branch, DeletedFiles, NameIt, Viewer } from '@/features/files/real'
+import { Branch, DeletedFiles, NameIt, Viewer } from '@/features/files/folder'
 import { ArtifactList, ArtifactView, useArtifacts } from '@/features/files/artifact'
 
 /** A page of the session's browser, as a step of the model's left it. */

@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from 'react-router'
 import { look } from '@/data/core'
 import { draftKey, useDrafts } from '@/data/session-files'
-import { useStore } from '@/data/store'
+import { useToasts } from '@/data/toasts'
 import { feature } from '@/features/vault'
 import { BREAKS, FakeCore, LATER, Refusal, settle, TextFile } from './fake-core'
 
@@ -39,7 +39,7 @@ beforeEach(async () => {
   vault = `v${++n}`
   core = new FakeCore()
   disk = { 'A.md': { text: 'first', version: '"1"' }, 'B.md': { text: 'other', version: '"b"' } }
-  useStore.setState({ toasts: [] })
+  useToasts.setState({ toasts: [] })
   core.reply('GET', /^\/places$/, () => ({ places: [{ id: vault, kind: 'vault', name: 'Mine', path: '/v', own: true, keep_in_step: null, obsidian: false, missing: false, created_at: 1 }], home: null }))
   core.reply('GET', /\/notes$/, () => ({ notes: [], files: [], settings: { new_notes: 'root', new_notes_folder: '', attachments: '', link_format: 'shortest', markdown_links: false, update_links: true } }))
   core.reply('GET', /files\/content/, (_, p) => new TextFile(disk[pathOf(p)].text, disk[pathOf(p)].version))
@@ -60,7 +60,7 @@ describe('a note that could not be saved', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Take what is on disk' })); await settle(20)
     expect(note().value).toBe('theirs')
     // And what was written can still be had back.
-    await act(async () => useStore.getState().toasts.find((t) => t.action?.label === 'Back to mine')!.action!.run()); await settle(20)
+    await act(async () => useToasts.getState().toasts.find((t) => t.action?.label === 'Back to mine')!.action!.run()); await settle(20)
     expect(note().value).toBe('mine')
   })
 
@@ -71,7 +71,7 @@ describe('a note that could not be saved', () => {
     disk['A.md'] = { text: 'theirs', version: '"2"' }
     await to('B.md')
     expect(note().value).toBe('other')
-    expect(useStore.getState().toasts.some((t) => t.text.startsWith('A was not saved.') && t.action?.label === 'Open it')).toBe(true)
+    expect(useToasts.getState().toasts.some((t) => t.text.startsWith('A was not saved.') && t.action?.label === 'Open it')).toBe(true)
     expect(kept('A.md')?.text).toBe('mine')
     await to('A.md')
     expect(note().value).toBe('mine')

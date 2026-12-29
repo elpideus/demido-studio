@@ -101,7 +101,7 @@ Research note: `docs/research/02-frontend-stack.md`. Versions and licences read 
 | F3 | No CSS framework. The app imports `brand/css/demido.css`; `apps/web/src/styles/app.css` holds layout only. | One source of truth for the look. |
 | F4 | A feature is a folder that exports `feature` (title, icon, route, screen, settings). The registry finds folders; nothing lists features by hand. | Brief: add and remove features without editing many places. |
 | F5 | Settings are data (`features/settings/schema.ts`). One screen renders, searches and resets all of them; features contribute their own. | Brief: every setting reachable; nothing hidden. |
-| F6 | One store (zustand). The UI calls functions in `data/store.ts`; in the preview these are a mock core on timers. | The real core client replaces those functions; components stay. |
+| F6 | ~~One store (zustand). The UI calls functions in `data/store.ts`; in the preview these are a mock core on timers.~~ Replaced by I34: small stores (zustand), each beside what it keeps, filled by the core. | The preview was taken out on 2026-12-29. |
 | F7 | Navigation: a labelled icon rail (14 areas in four groups), a list beside each screen, an inspector where useful, and a "Now" panel (memory, loaded model, running work) reachable from anywhere. | Fourteen areas need a home that scales; state must always be visible. |
 | F9 | **A model's words are drawn as markdown by `react-markdown` 10.1 with `remark-gfm` 4.0** (both MIT; read from the npm registry on 2026-11-21). It builds the page from the text piece by piece and never turns a model's text into HTML, so nothing a model writes can run as code in the window. Tables, lists and code blocks work. Mermaid charts and elements a model makes up on the spot (brief 4.5) are not built. | Built for real sessions |
 | F8 | Motion library not installed yet. CSS transitions and the brand spring curves cover the preview. | No dependency before it is used. Gesture-driven pieces will need one. |
@@ -115,8 +115,7 @@ All dependencies are MIT, ISC or Apache-2.0: compatible with GPL-3.0-or-later.
 
 ## V. Voice mode (owner's direction, 2026-11-20)
 
-Shown in the preview at `#/voice/talk`. The conversation there is simulated (`features/voice/sim.ts`); no
-microphone, no speech model.
+Shown first in the preview, with a simulated conversation; since then built for real, and the simulation is gone (I34).
 
 | # | Decision | Status |
 |---|---|---|
@@ -796,6 +795,7 @@ answered on 2026-12-07: "Keep the recommendations".
 | I31 | **The keyboard is where the window in front is, and a key is for the window it is pressed in** (2026-12-29). A window that comes to the front (by the dock, by a key, or because the one before it closed) takes the keyboard, where it was used last in it; what is typed can no longer go unseen into a window behind. Not while a menu, a dialog or the box to ask Demido in has it. Keys for a whole screen (Escape leaves the voice, the arrows turn a story) are heard in that screen's own window only, also in one taken out of Demido, and what is copied is copied from the window the person is in. `desktop/keyboard.ts`, `ui/keys.ts`, `ui/clipboard.ts`. | Built, with tests; tried in a real browser |
 | I32 | **What cannot be seen is not deleted: keeping two vaults in step stops, and asks** (2026-12-29). The other vault on a disk that is not attached looks like one whose every note was deleted, and Demido's vault was emptied after it. Now a folder that is away or cannot be read holds it, and it goes on by itself when the folder is back; a folder that is there with nothing in it, and more files gone at once than a person deletes by hand, hold it until the person says so. They see which files and how many, and their yes is for those: if more is gone by then, it is asked again. A file that cannot be read is left as it is on both sides, and listed. Shown in Files and in the Vault, and told once as a notice. | Core built, with tests; window built, with tests |
 | I33 | **A renamed note's links are found in the text as it is now** (2026-12-29): not where they were when the vault was last read, since another program may have written the note after that. A note is written only if it then reads as before but for where those links lead; one that cannot be written is said, and its links are left. | Built, with tests |
+| I34 | **Each screen has one version, and nothing made up is in the window** (2026-12-29). The scripted preview of November (a made-up core on timers, F6 in part C2, and its voice talk) is removed: a screen shows what a core has, and without a core the window says so and keeps trying. Work on the window is done on a throw-away core (`pnpm core:dev`, port 7342) and never on the person's own. `apps/web/scripts/check-bundle.mjs` runs in every build and fails when the made-up data it knows is in what was built. The window's own settings moved once from `demido-preview-settings` to `demido-settings`. | Built, with tests; 168 views looked at. Messages keeps its made-up data until its fixes of the same days are in |
 
 ## F. The desktop shell, its installers, its updates, and server mode (decided 2026-11-24; research note 35)
 
@@ -882,7 +882,7 @@ The owner's words are in `docs/BRIEF.md`, under what was added after the brief.
 ## E. Repository
 
 ```
-apps/web/            the web UI; today the interactive preview with fake data (see apps/web/README.md)
+apps/web/            the web UI (see apps/web/README.md)
 brand/               the brand kit (see brand/README.md)
 core/                the core, in Rust (see core/README.md)
 docs/                BRIEF.md, DECISIONS.md, PLAN.md, IDEAS.md, research/
