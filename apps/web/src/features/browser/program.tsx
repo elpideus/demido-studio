@@ -1,12 +1,15 @@
-/* Demido's browser, the program (DECISIONS Z): its own copy of Chrome for Testing's headless shell, downloaded from
-   Google's storage when the person asks, and what it is doing. The Browser window itself is `index.tsx`; this is the
-   card it shows when the program is not downloaded, and from its menu. */
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
-import { AppWindow, Download, ExternalLink, RefreshCw, Trash2, X } from 'lucide-react'
+/* The program behind the Browser: its own copy of Chrome for Testing's headless shell, downloaded from Google when the
+   person asks (DECISIONS Z). Shown when it is not here yet, and from the menu. */
+import { useEffect, useState, type CSSProperties } from 'react'
+import { ArrowLeft, Download, Globe, MessageSquare, RefreshCw, Trash2, X } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { toast } from '@/data/toasts'
-import { Button, Dialog, Glyph, Icon, Page, Section, Signal, Brief, Empty } from '@/ui'
+import { Inside, Part } from '@/features/tools/part'
+import { Button, Dialog, Empty, Icon, Signal, Skeleton, Tip } from '@/ui'
+import { count, shortSize } from '@/ui/format'
+import { Fact, FactList, Fold, Row } from '@/ui/list'
+import { Main } from '@/ui/screen'
+import { readable } from './words'
 
 interface Kept { version: string; path: string; size: number; checked: string; from: string; kept_at: number }
 interface Downloading { version: string; done: number; total: number | null }
@@ -14,115 +17,108 @@ interface OpenPage { session: string; address: string; title: string; picture: s
 interface Status { offered: boolean; kept: Kept | null; downloading: Downloading | null; running: boolean; pages: OpenPage[]; through: number; refused: number }
 interface Latest { version: string; url: string; size: number | null }
 
-const mb = (n: number) => `${Math.round(n / 1_000_000)} MB`
+const NEWS = ['browser.downloaded', 'browser.download.failed', 'browser.removed', 'browser.opened', 'browser.pressed', 'browser.typed', 'browser.started', 'browser.stopped']
 
-export function Program({ onBack }: { onBack?: () => void }) {
-  const navigate = useNavigate()
+/** `onBack`: to the pages, once there is a program to show them. */
+export function Program({ onBack, onSession }: { onBack?: () => void; onSession: (id: string) => void }) {
   const [status, setStatus] = useState<Status | null>(null)
   const [latest, setLatest] = useState<Latest | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [progress, setProgress] = useState<Downloading | null>(null)
+  const [asked, setAsked] = useState(false)
   const [removing, setRemoving] = useState(false)
   const read = () => coreGet<Status>('/browser').then((s) => { setStatus(s); setError(null) }, (e: Error) => setError(e.message))
   useEffect(() => {
     void read()
-    const offs = [
-      onCoreEvent('browser.download', (e) => setProgress(e.data as unknown as Downloading)),
-      ...['browser.downloaded', 'browser.download.failed', 'browser.removed', 'browser.opened', 'browser.pressed', 'browser.typed', 'browser.started', 'browser.stopped'].map((k) => onCoreEvent(k, () => { setProgress(null); void read() })),
-      onMissed(() => { setProgress(null); void read() }),
-    ]
+    const fresh = () => { setProgress(null); void read() }
+    const offs = [onCoreEvent('browser.download', (e) => setProgress(e.data as unknown as Downloading)), ...NEWS.map((k) => onCoreEvent(k, fresh)), onMissed(fresh)]
     const every = setInterval(() => void read(), 15_000)
     return () => { offs.forEach((off) => off()); clearInterval(every) }
   }, [])
-  useEffect(() => {
-    if (status && status.offered && !status.kept) coreGet<Latest>('/browser/latest').then(setLatest, () => setLatest(null))
-  }, [status?.offered, status?.kept])
+  const wanted = Boolean(status?.offered && !status.kept)
+  useEffect(() => { if (wanted) coreGet<Latest>('/browser/latest').then(setLatest, () => setLatest(null)) }, [wanted])
 
   const download = async () => {
-    try {
-      const kept = await coreSend<Kept>('POST', '/browser')
-      toast(`Demido's browser is downloaded: version ${kept.version}, checked by ${kept.checked}.`, undefined, 'task-done')
-    } catch (e) {
-      toast(`Not downloaded. ${(e as Error).message}`, undefined, 'task-failed')
-    }
+    setAsked(true)
+    try { const kept = await coreSend<Kept>('POST', '/browser'); toast(`The browser is downloaded: version ${kept.version}, checked by ${kept.checked}.`, undefined, 'task-done') } catch (e) { toast(`Not downloaded. ${(e as Error).message}`, undefined, 'task-failed') }
+    setAsked(false)
     setProgress(null)
     void read()
   }
-  const close = async (session: string) => {
-    await coreSend('DELETE', `/sessions/${encodeURIComponent(session)}/browser`).catch(() => {})
-    void read()
-  }
+  const stop = () => void coreSend('DELETE', '/browser/download').catch((e: Error) => toast(`Not stopped. ${e.message}`, undefined, 'task-failed'))
+  const close = (session: string) => void coreSend('DELETE', `/sessions/${encodeURIComponent(session)}/browser`).then(read, (e: Error) => toast(`Not closed. ${e.message}`, undefined, 'task-failed'))
   const remove = async () => {
     setRemoving(false)
-    try {
-      await coreSend('DELETE', '/browser')
-      toast('Demido\'s browser is deleted, with its profile.', undefined, 'task-done')
-    } catch (e) {
-      toast(`Not deleted. ${(e as Error).message}`, undefined, 'task-failed')
-    }
+    try { await coreSend('DELETE', '/browser'); toast('The browser is deleted. Your sets of sign-ins are kept.', undefined, 'task-done') } catch (e) { toast(`Not deleted. ${(e as Error).message}`, undefined, 'task-failed') }
     void read()
   }
 
   const going = progress ?? status?.downloading ?? null
+  const part = going?.total ? Math.min(100, (going.done / going.total) * 100) : 0
+  const kept = status?.kept
   return (
-    <Page title="Demido's browser" lead="The program behind the Browser: every session's tabs, and yours." about="It opens a page, runs its scripts, and can press its links and buttons and type into its boxes. What it saw is shown under each step in the session that used it, and live beside the conversation.">
-      {onBack && <div><Button size="sm" variant="ghost" onClick={onBack}>Back to the tabs</Button></div>}
-      {error && <Signal level="caution">The core did not say. {error}</Signal>}
-      {!status && !error && <p className="app-empty"><Glyph name="task-running" busy /> Reading the browser…</p>}
-      {status && !status.offered && <Signal level="note">Demido's browser is Chrome for Testing's, which Google builds for Linux, macOS and 64-bit Windows on Intel or AMD. It is not offered on this system.</Signal>}
-      {status && status.offered && (
-        <Section title="Demido's browser" hint="Its own copy of Chrome for Testing's headless shell, made by Google, downloaded from Google's storage and used under Google's terms. Nothing is installed on your system, and none of your own browsers is touched.">
-          <article className="d-card">
-            <header className="d-card__head">
-              <Glyph name={status.kept ? 'task-done' : going ? 'task-running' : 'task-pending'} busy={!!going} size="1.25rem" style={{ marginTop: '0.125rem' }} label={status.kept ? 'Downloaded' : 'Not downloaded'} />
-              <div className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1 }}>
-                <h3 className="d-card__title">Chrome for Testing, headless shell{status.kept ? ` ${status.kept.version}` : latest ? ` ${latest.version}` : ''}</h3>
-                <span className="d-card__sub">
-                  {status.kept
-                    ? `${status.running ? 'running' : 'not running: it starts when a model opens a page'} · ${status.through} let through, ${status.refused} refused since it started`
-                    : going
-                      ? `downloading ${mb(going.done)}${going.total ? ` of ${mb(going.total)}` : ''}`
-                      : `not downloaded${latest?.size ? ` · ${mb(latest.size)}` : ''}`}
-                </span>
-              </div>
-              {!status.kept && !going && <Button size="sm" onClick={() => void download()}><Icon icon={Download} size="sm" />Download{latest?.size ? ` (${mb(latest.size)})` : ''}</Button>}
-              {going && <Button size="sm" onClick={() => void coreSend('DELETE', '/browser/download')}>Stop</Button>}
-              {status.kept && <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}><Icon icon={Trash2} size="sm" />Delete</Button>}
-            </header>
-            <div className="d-card__body app-stack">
-              {going && going.total && <div className="d-meter" role="meter" aria-valuenow={Math.round((going.done / going.total) * 100)} aria-valuemin={0} aria-valuemax={100} aria-label="Downloaded"><span style={{ '--d-meter': `${(going.done / going.total) * 100}%` } as React.CSSProperties} /></div>}
-              <Brief className="d-text-secondary" text={"Each session uses one of your sets of sign-ins, kept between restarts, or Private, which has nothing of yours and forgets its cookies with its tabs. Everything it loads goes through Demido, which lets it reach only the public internet, never this computer or your network. WebRTC is shut in it. Opening an address asks as reading a page does, pressing asks only at Cautious, typing the model's own words asks at Balanced, using your sign-ins asks you, and it never types into a password box."} />
-              {status.kept && <p className="d-type-caption d-text-secondary">Checked by {status.kept.checked}. Kept in <span className="d-mono">{status.kept.path}</span>.</p>}
-              {!status.kept && <Brief className="d-type-caption d-text-secondary" text={"Chrome for Testing publishes no checksum: Demido checks the download against its size and the MD5 Google's storage gives with it, which proves it arrived whole; that it is Google's rests on the connection to Google's storage."} />}
-            </div>
-          </article>
-        </Section>
-      )}
-      {status && status.kept && (
-        <Section title="Pages open now" hint="The page in front of each session's tabs. A session's tabs left alone for ten minutes are closed (in Private with its cookies), and a set of sign-ins' browser with the last of them; your own tabs stay until you close them.">
-          <div><Button size="sm" variant="ghost" onClick={() => void read()}><Icon icon={RefreshCw} size="sm" />Read again</Button></div>
-          {status.pages.length === 0
-            ? <Empty compact icon={AppWindow} title="No page is open" text="A model opens one in a session, and you can beside it." />
-            : (
-              <div className="app-stack">
+    <Main title="The program" lead={onBack && <Tip label="Back to the pages" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Back to the pages" onClick={onBack}><Icon icon={ArrowLeft} /></Button></Tip>}>
+      <Inside>
+        {error && <Signal level="caution" actions={<Button size="sm" onClick={() => void read()}>Try again</Button>}>The browser could not be read. {error}</Signal>}
+        {!status && !error && <Skeleton rows={5} />}
+        {status && !status.offered && <Empty icon={Globe} title="No browser for this system" text="It runs on Linux, on macOS, and on 64-bit Windows with an Intel or AMD processor." />}
+        {status?.offered && !kept && !going && !asked && (
+          <Empty icon={Globe} title="The browser is not here yet" text="Demido opens web pages in a browser of its own, and you can use it too. Nothing is installed on your system, and your other browsers stay as they are."
+            action={<Button variant="primary" onClick={() => void download()}><Icon icon={Download} size="sm" />Download{latest?.size ? ` (${shortSize(latest.size)})` : ''}</Button>} />
+        )}
+        {status?.offered && !kept && (going || asked) && (
+          <Part title="Downloading the browser" end={<Button size="sm" onClick={stop}>Stop</Button>}>
+            <div className="d-meter" role="meter" aria-label="Downloaded" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(part)}><span style={{ '--d-meter': `${part}%` } as CSSProperties} /></div>
+            <p className="br-program__so-far">{going ? `${shortSize(going.done)}${going.total ? ` of ${shortSize(going.total)}` : ''}` : 'Starting…'}</p>
+          </Part>
+        )}
+        {kept && (
+          <Part title="Chrome for Testing" end={<Button size="sm" variant="ghost" onClick={() => setRemoving(true)}><Icon icon={Trash2} size="sm" />Delete…</Button>}>
+            <FactList>
+              <Fact name="Version">{kept.version}</Fact>
+              <Fact name="Now">{status.running ? 'Running' : 'It starts with the first page'}</Fact>
+              <Fact name="Size">{shortSize(kept.size)}</Fact>
+              <Fact name="Requests let through">{count(status.through)}</Fact>
+              <Fact name="Requests refused">{count(status.refused)}</Fact>
+              <Fact name="Checked by">{kept.checked}</Fact>
+              <Fact name="Kept in">{kept.path}</Fact>
+            </FactList>
+          </Part>
+        )}
+        {kept && (
+          <Part title="Sessions’ pages open now" end={<Tip label="Read again"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void read()}><Icon icon={RefreshCw} size="sm" /></Button></Tip>}
+            note="A session’s tabs close when they are left alone for ten minutes. Yours stay until you close them.">
+            {!status.pages.length ? <Empty compact icon={Globe} title="No page is open" text="When Demido opens one in a session, it is here." /> : (
+              <div className="d-items">
                 {status.pages.map((p) => (
-                  <article className="d-card" key={p.session}>
-                    <header className="d-card__head">
-                      <div className="app-stack" style={{ gap: 'var(--d-space-2)', flex: 1, minWidth: 0 }}>
-                        <h3 className="d-card__title">{p.title || p.address}</h3>
-                        <span className="d-card__sub d-mono" style={{ overflowWrap: 'anywhere' }}>{p.address}</span>
-                      </div>
-                      <Button size="sm" variant="ghost" onClick={() => navigate(`/sessions/${encodeURIComponent(p.session)}`)}><Icon icon={ExternalLink} size="sm" />Its session</Button>
-                      <Button size="sm" variant="ghost" onClick={() => void close(p.session)}><Icon icon={X} size="sm" />Close</Button>
-                    </header>
-                    {p.picture && <div className="d-card__body"><img className="browser__shot" alt={`The page ${p.title || p.address}, as the model last saw it`} src={`/api/v1/sessions/${encodeURIComponent(p.session)}/browser/pictures/${encodeURIComponent(p.picture)}`} /></div>}
-                  </article>
+                  <Row key={p.session} title={p.title || readable(p.address) || 'New tab'} sub={readable(p.address)} opens={false} onSelect={() => onSession(p.session)}
+                    lead={p.picture ? <img className="br-program__shot" src={`/api/v1/sessions/${encodeURIComponent(p.session)}/browser/pictures/${encodeURIComponent(p.picture)}`} alt="" loading="lazy" /> : <Icon icon={Globe} />}
+                    menu={[{ label: 'Its session', lead: <Icon icon={MessageSquare} size="sm" />, onSelect: () => onSession(p.session) }, { label: 'Close its tabs', lead: <Icon icon={X} size="sm" />, onSelect: () => close(p.session) }]} />
                 ))}
               </div>
             )}
-        </Section>
-      )}
-      {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(false)} title="Delete Demido's browser?" text="Its pages are closed and the program deleted. Your sets of sign-ins stay, to be used when it is downloaded again: each is deleted on its own, in Sets of sign-ins." actions={<><Button onClick={() => setRemoving(false)}>Cancel</Button><Button variant="danger" onClick={() => void remove()}>Delete</Button></>} />}
-    </Page>
+          </Part>
+        )}
+        {status?.offered && (
+          <div>
+            <Fold id="browser.safe" title="What it can reach, and what it asks you">
+              <ul className="br-program__says">
+                <li>Everything it loads goes through Demido, which lets it reach only the public internet: never this computer or your network.</li>
+                <li>Demido opens an address by the same rules as it reads a page. It asks before it presses something only at Cautious, before it types words of its own at Balanced, and before it uses your sign-ins.</li>
+                <li>It never types into a password box.</li>
+              </ul>
+            </Fold>
+            <Fold id="browser.from" title="Where it comes from" shut>
+              <ul className="br-program__says">
+                <li>It is the headless shell of Chrome for Testing, made by Google, downloaded from Google’s storage and used under Google’s terms.</li>
+                <li>Google publishes no checksum for it. Demido checks the download against the size and the MD5 that Google’s storage gives with it, which proves that it arrived whole. That it is Google’s rests on the connection to Google’s storage.</li>
+              </ul>
+            </Fold>
+          </div>
+        )}
+      </Inside>
+      {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(false)} title="Delete the browser?" text="Its pages are closed and the program is deleted. Your sets of sign-ins stay, to be used when it is downloaded again. Each is deleted on its own, in Sets of sign-ins."
+        actions={<><Button onClick={() => setRemoving(false)}>Cancel</Button><Button variant="danger" onClick={() => void remove()}>Delete</Button></>} />}
+    </Main>
   )
 }

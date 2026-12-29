@@ -179,6 +179,9 @@ const CURSORS: &[&str] = &[
     "none",
 ];
 
+/// How long a page is waited for that is asked something small. One whose site has not answered yet says nothing until it
+/// has, and what the person does next is not to wait for that, least of all their "stop".
+const ANSWERS_WITHIN: Duration = Duration::from_secs(1);
 /// How long without a word from the window before its view counts as gone.
 const QUIET_AT_MOST: Duration = Duration::from_secs(120);
 
@@ -260,26 +263,31 @@ fn editing(key: &str, modifiers: i64) -> Option<&'static str> {
     }
 }
 
-/// Back or forward in the tab's history.
+/// Back or forward in the tab's history. The empty page a tab starts on is no page of it.
 async fn step(cdp: &Cdp, page: &str, by: i64) -> Result<(), String> {
     let history = cdp.call("Page.getNavigationHistory", json!({}), Some(page)).await?;
     let at = history.get("currentIndex").and_then(Value::as_i64).unwrap_or(0) + by;
     let entries = history.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
-    if let Some(entry) = usize::try_from(at).ok().and_then(|i| entries.get(i)) {
+    if let Some(entry) = usize::try_from(at).ok().and_then(|i| entries.get(i)).filter(|e| e.get("url").and_then(Value::as_str) != Some("about:blank")) {
         cdp.call("Page.navigateToHistoryEntry", json!({ "entryId": entry.get("id") }), Some(page)).await?;
     }
     Ok(())
 }
 
-/// The window's view of a session's browser, until it closes.
-/// Asks a page where it is and what it is called, for its tab. Whether it answered.
-async fn where_it_is(browser: &Browser, cdp: &Cdp, page: &str, target: &str) -> bool {
-    let Ok(v) = cdp.call("Runtime.evaluate", json!({ "expression": "[location.href, document.title]", "returnByValue": true }), Some(page)).await else { return false };
-    let (address, title) = (v.pointer("/result/value/0").and_then(Value::as_str).unwrap_or_default(), v.pointer("/result/value/1").and_then(Value::as_str).unwrap_or_default());
-    browser.heard(target, address, title).await;
-    true
+/// What a page says to something small, if it answers soon.
+async fn soon(asked: impl Future<Output = Result<Value, String>>) -> Option<Value> {
+    tokio::time::timeout(ANSWERS_WITHIN, asked).await.ok()?.ok()
 }
 
+/// Asks a page where it is and what it is called, for its tab. Whether it said.
+async fn where_it_is(browser: &Browser, cdp: &Cdp, page: &str, target: &str) -> bool {
+    let asked = cdp.call("Runtime.evaluate", json!({ "expression": "[location.href, document.title]", "returnByValue": true }), Some(page));
+    let Some(v) = soon(asked).await else { return false };
+    let (address, title) = (v.pointer("/result/value/0").and_then(Value::as_str).unwrap_or_default(), v.pointer("/result/value/1").and_then(Value::as_str).unwrap_or_default());
+    browser.heard(target, address, title).await
+}
+
+/// The window's view of a session's browser, until it closes.
 pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String) {
     let (mut cdp, mut page, mut target) = match browser.front(&session).await {
         Ok(front) => front,
@@ -304,6 +312,9 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
     // What is being found in the page: the words, which of them is chosen, and how many there are.
     let mut finding: (String, u64, u64) = (String::new(), 0, 0);
     let mut wants: Vec<String> = Vec::new();
+    // Tabs on their way to an address, and tabs a page opened: what came of each, once its site answered. This view goes
+    // on meanwhile.
+    let (came, mut arrivals) = tokio::sync::mpsc::unbounded_channel::<Result<(), String>>();
     // Who has the browser (Z23), as it changes; and whether the page in front is asking for a file.
     let mut turns = browser.turns().listen();
     let _ = socket.send(said("turn", json!({ "turn": browser.turns().of(&session) }))).await;
@@ -341,13 +352,13 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                         if kind == "mouseMoved" || kind == "mouseReleased" { hovering = Some((num("x"), num("y"))); }
                         // A right-click the page left to the browser: Demido's own menu, of what is there (Z23).
                         if kind == "mouseReleased" && asked.get("button").and_then(Value::as_str) == Some("right") {
-                            let there = Browser::in_our_world(&cdp, &page, &format!("({MENU})({}, {})", num("x"), num("y"))).await.unwrap_or(Value::Null);
-                            if !there.is_null() { let _ = socket.send(said("menu", json!({ "there": there }))).await; }
+                            let there = soon(Browser::in_our_world(&cdp, &page, &format!("({MENU})({}, {})", num("x"), num("y")))).await.filter(|t| !t.is_null());
+                            if let Some(there) = there { let _ = socket.send(said("menu", json!({ "there": there }))).await; }
                         }
                         // Whether the person is in a password box: the window says what the model can then use.
                         if kind == "mouseReleased" {
-                            let focus = cdp.call("Runtime.evaluate", json!({ "expression": "document.activeElement ? document.activeElement.type === 'password' : false", "returnByValue": true }), Some(&page)).await;
-                            let password = focus.ok().and_then(|f| f.pointer("/result/value").and_then(Value::as_bool)).unwrap_or(false);
+                            let focus = soon(cdp.call("Runtime.evaluate", json!({ "expression": "document.activeElement ? document.activeElement.type === 'password' : false", "returnByValue": true }), Some(&page))).await;
+                            let password = focus.and_then(|f| f.pointer("/result/value").and_then(Value::as_bool)).unwrap_or(false);
                             let _ = socket.send(said("focus", json!({ "password": password }))).await;
                         }
                     }
@@ -422,8 +433,9 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                     "noFiles" => browser.no_files(&session).await,
                     "go" => {
                         browser.turns().touched(&session);
-                        if let Err(why) = browser.go(&session, &text_of("address")).await {
-                            let _ = socket.send(said("problem", json!({ "message": why }))).await;
+                        match browser.go_to(&session, &text_of("address")).await {
+                            Ok(going) => { let came = came.clone(); tokio::spawn(async move { let _ = came.send(going.arrives().await); }); }
+                            Err(why) => { let _ = socket.send(said("problem", json!({ "message": why }))).await; }
                         }
                         // It may be another tab that went there.
                         tick.reset_immediately();
@@ -442,8 +454,10 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                     "stop" => { let _ = cdp.call("Page.stopLoading", json!({}), Some(&page)).await; }
                     "newTab" => {
                         let address = Some(text_of("address")).filter(|a| !a.trim().is_empty());
-                        if let Err(why) = browser.open_tab(&session, address.as_deref()).await {
-                            let _ = socket.send(said("problem", json!({ "message": why }))).await;
+                        match browser.open_tab_to(&session, address.as_deref()).await {
+                            Ok(Some(going)) => { let came = came.clone(); tokio::spawn(async move { let _ = came.send(going.arrives().await); }); }
+                            Ok(None) => {}
+                            Err(why) => { let _ = socket.send(said("problem", json!({ "message": why }))).await; }
                         }
                         tick.reset_immediately();
                     }
@@ -480,8 +494,9 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                         let info = &heard.params["targetInfo"];
                         let (id, kind) = (info.get("targetId").and_then(Value::as_str).unwrap_or_default(), info.get("type").and_then(Value::as_str).unwrap_or_default());
                         let (opener, context) = (info.get("openerId").and_then(Value::as_str), info.get("browserContextId").and_then(Value::as_str));
-                        if kind == "page" && browser.knows(&session, id, opener, context).await.1 && browser.adopt(&session, id, context).await.is_ok() {
-                            tick.reset_immediately();
+                        if kind == "page" && browser.knows(&session, id, opener, context).await.1 {
+                            let (browser, session, id, context, came) = (browser.clone(), session.clone(), id.to_string(), context.map(str::to_string), came.clone());
+                            tokio::spawn(async move { if browser.adopt(&session, &id, context.as_deref()).await.is_ok() { let _ = came.send(Ok(())); } });
                         }
                     }
                     "Target.targetDestroyed" => { let _ = socket.send(tabs_said(&browser, &session).await).await; }
@@ -503,6 +518,10 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                     _ => {}
                 }
             }
+            Some(how) = arrivals.recv() => {
+                if let Err(why) = how { let _ = socket.send(said("problem", json!({ "message": why }))).await; }
+                tick.reset_immediately();
+            }
             changed = turns.recv() => {
                 if matches!(changed, Ok(ref owner) if *owner == session) || matches!(changed, Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) {
                     let _ = socket.send(said("turn", json!({ "turn": browser.turns().of(&session) }))).await;
@@ -510,7 +529,7 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
             }
             _ = look.tick(), if hovering.is_some() => {
                 let (x, y) = hovering.take().expect("just looked");
-                let wanted = Browser::in_our_world(&cdp, &page, &format!("({CURSOR})({x}, {y})")).await.ok();
+                let wanted = soon(Browser::in_our_world(&cdp, &page, &format!("({CURSOR})({x}, {y})"))).await;
                 let wanted = wanted.as_ref().and_then(Value::as_str).filter(|c| CURSORS.contains(c)).unwrap_or("default");
                 if wanted != shown_cursor {
                     shown_cursor = wanted.to_string();
@@ -530,9 +549,9 @@ pub async fn serve(mut socket: WebSocket, browser: Arc<Browser>, session: String
                     Some((now_page, now_target)) if now_target != target => {
                         let _ = cdp.call("Page.stopScreencast", json!({}), Some(&page)).await;
                         (page, target) = (now_page, now_target);
-                        where_it_is(&browser, &cdp, &page, &target).await;
                         if watching { watch(&cdp, &page, size, scale).await; }
                         let _ = socket.send(tabs_said(&browser, &session).await).await;
+                        if where_it_is(&browser, &cdp, &page, &target).await { let _ = socket.send(tabs_said(&browser, &session).await).await; }
                     }
                     Some(_) => {}
                     // Closed, or the browser stopped: start again on a fresh tab.

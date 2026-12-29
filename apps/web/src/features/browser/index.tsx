@@ -1,196 +1,163 @@
-/* The Browser (DECISIONS Z20, Z21; research note 47): one browser for every session. Down the side every group of
-   tabs open: the person's own first, in the set of sign-ins they chose, then each session's, in a colour of its own
-   (Chrome's nine), with the set it uses; the place chosen is drawn beside, live, used as any browser is. The person's
-   sets of sign-ins are made, renamed and deleted here, and the program itself is one press away. */
-import { useEffect, useMemo, useState } from 'react'
+/* The Browser (DECISIONS Z20, Z21): one browser for the person and for every session. At the left the browsers there are,
+   in the middle the one that is shown, live and used as any browser is, its tabs on top; at the right what Demido did in
+   it, or a question about its page. */
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { AppWindow, ChevronDown, ChevronRight, Copy, Globe, KeyRound, MessageSquare, Plus, SearchX, Settings2, Trash2, X } from 'lucide-react'
+import { AppWindow, Ellipsis, KeyRound, Plus, Settings2 } from 'lucide-react'
 import type { Feature } from '@/app/registry'
-import { coreGet, coreSend } from '@/data/core'
-import { addProfile, colourOf, front, isPerson, nameOf, PERSON, readGroups, readProfiles, removeProfile, renameProfile, useBrowser, watchBrowser, type Group, type Profile } from '@/data/browser'
-import { answers } from '@/data/find'
+import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { front, isPerson, PERSON, readGroups, readProfiles, useBrowser, watchBrowser } from '@/data/browser'
 import { useReal } from '@/data/real-sessions'
-import { setSetting } from '@/data/settings'
+import { setSetting, setting } from '@/data/settings'
 import { toast } from '@/data/toasts'
-import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Select, Signal, Tip, type MenuEntry } from '@/ui'
-import { copyText } from '@/ui/clipboard'
-import { Find } from '@/ui/list'
-import { useSearched } from '@/ui/searched'
-import { LiveBrowser } from '@/features/sessions/live-browser'
 import { AskBeside } from '@/features/sessions/ask-beside'
+import { Inside } from '@/features/tools/part'
+import { Button, Icon, Menu, Skeleton, Tip } from '@/ui'
+import { useKeysHere } from '@/ui/keys'
+import { Find } from '@/ui/list'
+import { Main, Screen, Side, useScreen } from '@/ui/screen'
+import { useSearched } from '@/ui/searched'
+import { Did } from './did'
+import { DownloadsPage } from './downloads'
+import { ForgetHistory, HistoryPage } from './history'
+import { actOf } from './keys'
+import { useLive, type Live } from './live'
+import { Places, PlacesFoot, useTitles, type Goes, type View } from './places'
 import { Program } from './program'
+import { SignIns } from './signins'
+import { Stage } from './stage'
+import { Start } from './start'
+import { Strip, Toolbar, useControls, type Around } from './toolbar'
+import { nameOfTab } from './words'
+import './browser.css'
 
 const LAST = 'demido.browser.owner'
-const host = (address: string) => { try { return new URL(address).host } catch { return address } }
-const blank = (address: string) => !address || address === 'about:blank'
-const mb = (n: number) => (n < 1_000_000 ? `${Math.max(1, Math.round(n / 1000))} kB` : `${(n / 1_000_000).toFixed(1)} MB`)
-
-/** The person's sets of sign-ins: made, renamed, deleted (for good, with every site signed out), and the one new
-    sessions use. */
-function SignIns({ onClose }: { onClose: () => void }) {
-  const profiles = useBrowser((s) => s.profiles)
-  const byDefault = useBrowser((s) => s.byDefault)
-  const [naming, setNaming] = useState('')
-  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
-  const [deleting, setDeleting] = useState<Profile | null>(null)
-  const [problem, setProblem] = useState<string | null>(null)
-  const kept = (profiles ?? []).filter((p) => !p.private)
-  const add = async () => {
-    try { await addProfile(naming.trim()); setNaming(''); setProblem(null); void readProfiles() } catch (e) { setProblem((e as Error).message) }
-  }
-  return (
-    <Dialog wide open onOpenChange={(o) => !o && onClose()} title="Sets of sign-ins"
-      text="Each is a profile of Demido's browser of its own: what you sign in to there is kept between restarts, for every session that uses it. Private has nothing of yours, and forgets its cookies when its tabs close."
-      actions={<Button variant="primary" onClick={onClose}>Done</Button>}>
-      <ul className="d-list bw__profiles">
-        {kept.map((p) => (
-          <li key={p.id} className="d-row bw__profile">
-            <span className="d-row__lead"><Icon icon={KeyRound} size="sm" /></span>
-            {renaming?.id === p.id
-              ? <form className="bw__rename" onSubmit={(e) => { e.preventDefault(); void renameProfile(p.id, renaming.name).then(() => { setRenaming(null); void readProfiles() }, (err: Error) => setProblem(err.message)) }}>
-                  <input className="d-input" autoFocus value={renaming.name} aria-label="Its name" onChange={(e) => setRenaming({ id: p.id, name: e.target.value })} onKeyDown={(e) => { if (e.key === 'Escape') setRenaming(null) }} />
-                </form>
-              : <span className="d-row__text"><span className="d-row__title">{p.name}</span><span className="d-row__sub">{p.size ? `${mb(p.size)} kept` : 'Nothing kept yet'}{p.id === byDefault ? ' · new sessions use it' : ''}</span></span>}
-            <Button size="sm" variant="ghost" onClick={() => setRenaming({ id: p.id, name: p.name })}>Rename</Button>
-            <Button size="sm" variant="ghost" onClick={() => setDeleting(p)}><Icon icon={Trash2} size="sm" />Delete</Button>
-          </li>
-        ))}
-      </ul>
-      <form className="bw__new-profile" onSubmit={(e) => { e.preventDefault(); if (naming.trim()) void add() }}>
-        <input className="d-input" placeholder="A new set: Work, Family…" aria-label="A new set of sign-ins" value={naming} onChange={(e) => { setNaming(e.target.value); setProblem(null) }} />
-        <Button type="submit" disabled={!naming.trim()}><Icon icon={Plus} size="sm" />Make it</Button>
-      </form>
-      <div className="bw__default">
-        <span>New sessions use</span>
-        <Select label="New sessions use" value={byDefault} onChange={(v) => setSetting('browser.profile', v)} options={(profiles ?? []).map((p) => ({ value: p.id, label: p.private ? 'Private: nothing of yours' : p.name }))} />
-      </div>
-      {problem && <Signal level="caution">{problem}</Signal>}
-      {deleting && (
-        <Dialog open onOpenChange={(o) => !o && setDeleting(null)} title={`Delete the sign-ins in ${deleting.name}?`}
-          text={`Every site signed in to there is signed out, for good: its cookies, its storage and its history are deleted from this computer (${deleting.size ? mb(deleting.size) : 'nothing kept yet'}). The sessions that used it use ${nameOf(profiles, byDefault === deleting.id ? 'mine' : byDefault)} from then on.`}
-          actions={<><Button onClick={() => setDeleting(null)}>Cancel</Button><Button variant="danger" onClick={() => void removeProfile(deleting.id).then(() => { toast(`${deleting.name} deleted, with its sign-ins.`, undefined, 'task-done'); setDeleting(null); void readProfiles() }, (e: Error) => setProblem(e.message))}>Delete for good</Button></>} />
-      )}
-    </Dialog>
-  )
-}
-
-function GroupList({ group, title, shown, onShow, onChoose }: { group: Group; title: string; shown: boolean; onShow: () => void; onChoose: (tab: string) => void }) {
-  const profiles = useBrowser((s) => s.profiles)
-  const navigate = useNavigate()
-  const [folded, setFolded] = useState(false)
-  const close = (tab: string) => void coreSend('DELETE', `/browser/places/${encodeURIComponent(group.owner)}/tabs/${encodeURIComponent(tab)}`).then(() => readGroups())
-  return (
-    <li className="bw__group" style={{ '--group': colourOf(group.owner) } as React.CSSProperties}>
-      <div className="bw__group-head" data-shown={shown ? '' : undefined}>
-        <button type="button" className="bw__fold" aria-expanded={!folded} aria-label={folded ? `Unfold ${title}` : `Fold ${title}`} onClick={() => setFolded(!folded)}><Icon icon={folded ? ChevronRight : ChevronDown} size="sm" /></button>
-        <button type="button" className="bw__group-name" onClick={onShow}>
-          <span className="bw__dot" aria-hidden="true" />
-          <span className="bw__group-title">{title}</span>
-          <span className="bw__group-profile">{nameOf(profiles, group.profile)} · {group.tabs.length === 1 ? '1 tab' : `${group.tabs.length} tabs`}</span>
-        </button>
-        {!isPerson(group.owner) && <Tip label="Its session"><Button size="sm" variant="ghost" iconOnly aria-label="Its session" onClick={() => navigate(`/sessions/${encodeURIComponent(group.owner)}`)}><Icon icon={MessageSquare} size="sm" /></Button></Tip>}
-      </div>
-      {!folded && (
-        <ul className="d-list bw__tabs">
-          {group.tabs.map((t) => {
-            const menu: MenuEntry[] = [
-              ...(!blank(t.address) ? [{ label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(t.address) }] : []),
-              { label: 'Close', lead: <Icon icon={X} size="sm" />, onSelect: () => close(t.id) },
-            ]
-            return (
-              <li key={t.id}>
-                <ContextMenu items={menu}>
-                  <span className="bw__tab" aria-current={shown && t.id === group.front ? 'true' : undefined}>
-                    <button type="button" className="bw__tab-name" title={t.address} onClick={() => onChoose(t.id)}>
-                      <Icon icon={Globe} size="sm" /><span>{blank(t.address) ? 'New tab' : t.title || host(t.address)}</span>
-                    </button>
-                    <button type="button" className="bw__tab-close" aria-label={`Close ${t.title || 'the tab'}`} onClick={() => close(t.id)}><Icon icon={X} size="sm" /></button>
-                  </span>
-                </ContextMenu>
-              </li>
-            )
-          })}
-        </ul>
-      )}
-    </li>
-  )
-}
 
 export function Browser() {
-  const location = useLocation()
-  const groups = useBrowser((s) => s.groups)
-  const profiles = useBrowser((s) => s.profiles)
-  const sessions = useReal((s) => s.list)
-  const [owner, setOwner] = useState<string>(() => localStorage.getItem(LAST) ?? `${PERSON}mine`)
-  const [yours, setYours] = useState<string>(() => (localStorage.getItem(LAST) ?? '').startsWith(PERSON) ? localStorage.getItem(LAST)!.slice(PERSON.length) : 'mine')
-  const [view, setView] = useState<'tabs' | 'program'>('tabs')
+  const { search, key } = useLocation()
+  const navigate = useNavigate()
+  const [owner, setOwner] = useState(() => localStorage.getItem(LAST) ?? `${PERSON}mine`)
+  /** The person's own browser that was shown last: a bookmark opens there while a session's is shown. */
+  const [yours, setYours] = useState(() => (isPerson(owner) ? owner : `${PERSON}mine`))
+  const [view, setView] = useState<View>('pages')
   const [managing, setManaging] = useState(false)
-  // The one ask panel (I26), beside the page in front.
-  const [askOpen, setAskOpen] = useState(false)
+  const [asking, setAsking] = useState(false)
   const [q, setQ] = useSearched()
-  const [downloaded, setDownloaded] = useState<boolean | null>(null)
-  useEffect(() => { watchBrowser(); void readProfiles(); void readGroups() }, [])
-  useEffect(() => { coreGet<{ kept: unknown }>('/browser').then((s) => setDownloaded(Boolean(s.kept)), () => setDownloaded(false)) }, [view])
-  useEffect(() => { localStorage.setItem(LAST, owner) }, [owner])
-  // A place named in the address: a session's tabs (its page shown for the person), or the person's own.
+  const [here, setHere] = useState<boolean | null>(null)
+  const live = useRef<Live | null>(null)
+  const root = useRef<HTMLSpanElement>(null)
+  const titleOf = useTitles()
+
   useEffect(() => {
-    const place = new URLSearchParams(location.search).get('place')
-    if (place) { setOwner(place); setView('tabs') }
-  }, [location.search])
-  const titleOf = (o: string) => (isPerson(o) ? 'Your tabs' : sessions?.find((s) => s.id === o)?.title ?? 'A session')
-  const shownGroups = useMemo(() => {
-    const all = [...(groups ?? [])]
-    // The person's own, in the set they chose, is always there to open a tab in.
-    if (!all.some((g) => g.owner === `${PERSON}${yours}`)) all.unshift({ owner: `${PERSON}${yours}`, profile: yours, tabs: [], front: null })
-    return all
-  }, [groups, yours])
-  const newTab = async (o: string) => {
+    watchBrowser()
+    void readProfiles()
+    void readGroups()
+    const read = () => void coreGet<{ kept: unknown }>('/browser').then((s) => setHere(Boolean(s.kept)), () => setHere(false))
+    read()
+    const offs = ['browser.downloaded', 'browser.removed'].map((kind) => onCoreEvent(kind, read))
+    return () => offs.forEach((off) => off())
+  }, [])
+  const show = (o: string) => {
     setOwner(o)
-    try { await coreSend('POST', `/browser/places/${encodeURIComponent(o)}/tabs`, {}); void readGroups() } catch (e) { toast(`No tab. ${(e as Error).message}`, undefined, 'task-failed') }
+    if (isPerson(o)) setYours(o)
+    setView('pages')
+    try { localStorage.setItem(LAST, o) } catch { /* the same one is not shown first next time */ }
   }
-  if (view === 'program' || downloaded === false) return <Program onBack={downloaded ? () => setView('tabs') : undefined} />
-  // By a page's name and address, and by the session it is in, which then keeps all of its tabs.
-  const needle = q.trim()
-  const found = !needle ? shownGroups : shownGroups.flatMap((g) => {
-    if (!isPerson(g.owner) && answers(needle, titleOf(g.owner), '')) return g
-    const tabs = g.tabs.filter((t) => answers(needle, blank(t.address) ? 'New tab' : `${t.title} ${t.address}`, titleOf(g.owner)))
-    return tabs.length ? { ...g, tabs } : []
-  })
-  const own = found.filter((g) => isPerson(g.owner))
-  const theirs = found.filter((g) => !isPerson(g.owner))
+  // A place named in the address: a session's tabs, or the person's own.
+  useEffect(() => { const place = new URLSearchParams(search).get('place'); if (place) show(place) }, [search, key])
+  // A set of sign-ins or a session that was deleted has no tabs to show.
+  const { profiles, groups } = useBrowser()
+  const sessions = useReal((s) => s.list)
+  const gone = isPerson(owner) ? Boolean(profiles?.length && !profiles.some((p) => `${PERSON}${p.id}` === owner)) : Boolean(sessions && groups && ![...sessions.map((s) => s.id), ...groups.map((g) => g.owner)].includes(owner))
+  useEffect(() => { if (gone) show(`${PERSON}mine`) }, [gone])
+
+  /** The live view of a place, where it is the one that is shown. */
+  const shown = (o: string) => (view === 'pages' && o === owner && live.current?.state === 'open' ? live.current : null)
+  const goes: Goes = {
+    show,
+    session: (id) => navigate(`/sessions/${encodeURIComponent(id)}`),
+    toTab: (o, tab) => {
+      const now = shown(o)
+      if (now) return now.activate(tab)
+      void front(o, tab).then(() => show(o), (e: Error) => toast(`Not shown. ${e.message}`, undefined, 'task-failed'))
+    },
+    newTab: async (o, address) => {
+      const now = shown(o)
+      if (now) return now.newTab(address)
+      // One with no tab yet comes up with an empty one.
+      if (!address && !groups?.find((g) => g.owner === o)?.tabs.length) return show(o)
+      try { await coreSend('POST', `/browser/places/${encodeURIComponent(o)}/tabs`, address ? { address } : {}); show(o); void readGroups() } catch (e) { toast(`No tab. ${(e as Error).message}`, undefined, 'task-failed') }
+    },
+    open: (address, inNew) => { const now = inNew ? null : shown(yours); if (now) now.go(address); else goes.newTab(yours, address) },
+  }
+  const signs = () => setManaging(true)
+  useKeysHere(root, here === true && view !== 'pages', (e) => { if (actOf(e) === 'new') { e.preventDefault(); goes.newTab(yours) } })
+
+  const page = here === false && view === 'pages' ? 'program' : view
+  const session = isPerson(owner) ? null : owner
+  const asks = asking && page === 'pages'
   return (
-    <div className="app-split bw" data-ask={askOpen ? '' : undefined}>
-      <aside className="app-side" aria-label="Tabs">
-        <div className="app-side__head">
-          <span className="d-type-headline">Browser</span>
-          <span className="app-spacer" />
-          <Tip label="A new tab of your own"><Button size="sm" variant="ghost" iconOnly aria-label="New tab" onClick={() => void newTab(`${PERSON}${yours}`)}><Icon icon={Plus} size="sm" /></Button></Tip>
-          <Tip label="Sets of sign-ins"><Button size="sm" variant="ghost" iconOnly aria-label="Sets of sign-ins" onClick={() => setManaging(true)}><Icon icon={KeyRound} size="sm" /></Button></Tip>
-          <Tip label="The program"><Button size="sm" variant="ghost" iconOnly aria-label="The program" onClick={() => setView('program')}><Icon icon={Settings2} size="sm" /></Button></Tip>
-        </div>
-        {profiles && profiles.length > 2 && (
-          <Select label="Your new tabs in" value={yours} onChange={(v) => { setYours(v); setOwner(`${PERSON}${v}`) }} options={profiles.map((p) => ({ value: p.id, label: p.private ? 'Private: nothing kept' : `Your tabs in ${p.name}` }))} />
-        )}
-        {groups && groups.some((g) => g.tabs.length) && <Find value={q} onChange={setQ} label="Search tabs" />}
-        <div className="app-side__scroll">
-          {!groups ? <p className="app-empty"><Glyph name="task-running" busy /> Reading the tabs…</p> : (
-            <>
-              <ul className="bw__groups">{own.map((g) => <GroupList key={g.owner} group={g} title={titleOf(g.owner)} shown={g.owner === owner} onShow={() => setOwner(g.owner)} onChoose={(tab) => { setOwner(g.owner); void front(g.owner, tab) }} />)}</ul>
-              {needle && !found.length && <Empty compact icon={SearchX} title={`No tab answers to “${needle}”`} action={<Button size="sm" onClick={() => setQ('')}>Show all tabs</Button>} />}
-              {(!needle || theirs.length > 0) && <p className="d-list__label">Sessions' tabs</p>}
-              {needle && !theirs.length ? null : !theirs.length ? <p className="app-empty">No session has a page open. A model opens one, and its tabs are listed here in a colour of their own.</p>
-                : <ul className="bw__groups">{theirs.map((g) => <GroupList key={g.owner} group={g} title={titleOf(g.owner)} shown={g.owner === owner} onShow={() => setOwner(g.owner)} onChoose={(tab) => { setOwner(g.owner); void front(g.owner, tab) }} />)}</ul>}
-            </>
-          )}
-        </div>
-      </aside>
-      {downloaded === null ? <Empty icon={AppWindow} title="Reading the browser…" text="" />
-        : <LiveBrowser key={owner} session={owner} bare wide onWide={() => {}} onClose={() => {}} onAsk={() => setAskOpen(!askOpen)} asking={askOpen} />}
-      {askOpen && <AskBeside about={{ kind: 'page', owner }} title={isPerson(owner) ? 'About the page in your tabs' : `About the page in ${titleOf(owner)}`} onClose={() => setAskOpen(false)}
-        suggestions={['What is this page about, in two lines?', 'What does it say I should do next?', 'Is there anything here I should be careful of?']} />}
+    <Screen name="browser" className="br" place={`${page} ${owner}`} detailsTitle={asks ? 'Ask about this page' : 'What was done here'}
+      details={asks ? <AskBeside about={{ kind: 'page', owner }} title="Ask about this page"
+        suggestions={['What is this page about, in two lines?', 'What does it say I should do next?', 'Is there anything here I should be careful of?']} />
+        : page === 'pages' && session ? <Did session={session} /> : undefined}>
+      <Side icon={AppWindow} title="Browser" label="Browsers and bookmarks" foot={<PlacesFoot view={page} onView={setView} />}
+        find={<Find main={false} value={q} onChange={setQ} label="Search tabs, bookmarks and history" placeholder="Search" />}
+        actions={<>
+          <Tip label="A new tab of your own" side="bottom"><Button variant="ghost" size="sm" iconOnly aria-label="New tab of your own" disabled={!here} onClick={() => goes.newTab(yours)}><Icon icon={Plus} /></Button></Tip>
+          <Menu align="end" trigger={<Button variant="ghost" size="sm" iconOnly aria-label="More for the browser"><Icon icon={Ellipsis} /></Button>} items={[
+            { label: 'Sets of sign-ins…', lead: <Icon icon={KeyRound} size="sm" />, onSelect: signs },
+            { label: 'The program', lead: <Icon icon={Settings2} size="sm" />, onSelect: () => setView('program') },
+          ]} />
+        </>}>
+        <Places owner={owner} view={page} q={q} onEmpty={() => setQ('')} goes={goes} />
+      </Side>
+      {here === null && page === 'pages' ? <Main><Inside><Skeleton rows={6} /></Inside></Main>
+        : page === 'program' ? <Program onBack={here ? () => setView('pages') : undefined} onSession={goes.session} />
+        : page === 'history' ? <Main title="History" actions={<ForgetHistory />}><HistoryPage onOpen={(address) => goes.newTab(yours, address)} /></Main>
+        : page === 'downloads' ? <Main title="Downloads"><DownloadsPage /></Main>
+        : <Pages key={owner} owner={owner} handle={live} around={{ asking, onAsk: () => setAsking(!asking), onHistory: () => setView('history'), onSigns: signs, onPlace: show, onSession: session ? () => goes.session(session) : undefined }} />}
+      <Panel asking={asks} onAsk={setAsking} />
+      <span ref={root} hidden />
       {managing && <SignIns onClose={() => setManaging(false)} />}
-    </div>
+    </Screen>
   )
+}
+
+/** The browser that is shown: its tabs, its tools, its page. */
+function Pages({ owner, handle, around }: { owner: string; handle: RefObject<Live | null>; around: Around }) {
+  const live = useLive(owner)
+  const controls = useControls(live, around)
+  const root = useRef<HTMLHeadingElement>(null)
+  useEffect(() => { handle.current = live; return () => { handle.current = null } })
+  useKeysHere(root, true, (e) => { if (controls.press(e)) e.preventDefault() })
+  return (
+    <Main flush lead={<Strip live={live} />} below={<Toolbar live={live} controls={controls} />}>
+      <h1 ref={root} className="d-visually-hidden">{live.tab ? nameOfTab(live.tab) : 'Browser'}</h1>
+      <Stage live={live} press={controls.press} profile={controls.signs.profile} start={<Start live={live} front onHistory={around.onHistory} />} />
+    </Main>
+  )
+}
+
+const PANEL = 'ui.inspector.browser'
+/** The panel at the right comes with a question, and a question goes with its panel, which is then as it was before. */
+function Panel({ asking, onAsk }: { asking: boolean; onAsk: (on: boolean) => void }) {
+  const { details } = useScreen()
+  const open = Boolean(details?.open)
+  const was = useRef<{ kept: boolean; opened: boolean; seen: boolean } | null>(null)
+  useEffect(() => {
+    const before = was.current
+    if (!asking) {
+      was.current = null
+      if (before && setting(PANEL, true) !== before.kept) setSetting(PANEL, before.kept)
+      else if (before?.opened && open) details!.toggle()
+    } else if (!before) {
+      was.current = { kept: setting(PANEL, true), opened: !open, seen: open }
+      if (!open) details?.toggle()
+    } else if (open) before.seen = true
+    else if (before.seen) onAsk(false)
+  }, [asking, open])
+  return null
 }
 
 export const feature: Feature = {

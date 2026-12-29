@@ -180,6 +180,106 @@ async fn a_model_opens_a_page_after_its_scripts_ran_presses_and_types_and_only_t
     browser.end().await;
 }
 
+/// A site with a page that never comes (`/never`), one that never finishes (`/half`), and any other, which says its name.
+async fn slow_site(request: Request) -> Response {
+    let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
+    let path = request.uri().path().to_string();
+    match path.as_str() {
+        "/robots.txt" => StatusCode::NOT_FOUND.into_response(),
+        "/never" => std::future::pending().await,
+        "/half" => {
+            use futures_util::StreamExt;
+            let begun = futures_util::stream::iter([Ok::<_, std::io::Error>(format!("<title>Half</title><p>{}", "It began, and there is more to come. ".repeat(40)))]);
+            (html, axum::body::Body::from_stream(begun.chain(futures_util::stream::pending()))).into_response()
+        }
+        _ => (html, format!("<title>{path}</title><p>This is the page {path}, and all of it is here.</p>")).into_response(),
+    }
+}
+
+/// One page that loads keeps nobody else waiting: not the window's lists, not another session's page, not the person's.
+#[tokio::test]
+async fn a_page_that_never_finishes_loading_holds_up_no_other_tab() {
+    let Some(program) = shell() else {
+        eprintln!("Skipped: DEMIDO_TRY_BROWSER does not name a headless shell.");
+        return;
+    };
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = door.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(door, Router::new().fallback(slow_site)).await.unwrap() });
+    let page = move |path: &str| format!("http://{at}{path}");
+    let home = crate::testing::TempDir::new("demido-browser-slow");
+    let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
+    let web = Arc::new(Web::with(None, crate::web::Sources::default(), vec![at.to_string()]));
+    let browser = Arc::new(Browser::new(&home, web, events).for_a_test(program, vec![at.to_string()]));
+    // Both are open first: what is timed below is not the browser's start.
+    for session in ["slow", "other"] {
+        browser.open(session, &page("/first"), "", &GO_ON).await.unwrap();
+    }
+
+    for never in ["/half", "/never"] {
+        let opening = tokio::spawn({
+            let (browser, address) = (browser.clone(), page(never));
+            async move { browser.open("slow", &address, "", &GO_ON).await }
+        });
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let asked = Instant::now();
+        assert_eq!(browser.tabs("other").await.0.len(), 1);
+        assert_eq!(browser.groups().await.len(), 2);
+        assert!(browser.front_if_any("other").await.is_some());
+        browser.status().await;
+        assert!(asked.elapsed() < Duration::from_secs(1), "{never}: the lists waited {:?}", asked.elapsed());
+        // The page itself is laid out again and zoomed, and the person opens one that does not come either.
+        browser.resize("slow", 900, 700).await;
+        browser.zoom("slow", 1).await;
+        browser.open_tab("person:private", Some(&page("/never"))).await.unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(5), "{never}: {:?}", asked.elapsed());
+        assert!(browser.tabs("person:private").await.0.iter().any(|t| t.address.ends_with("/never")), "known by where it goes");
+        // Another session reads a page from beginning to end meanwhile.
+        let read = browser.open("other", &page("/second"), "", &GO_ON).await.unwrap();
+        assert!(read.gave.contains("the page /second"), "{}", read.gave);
+        assert!(!opening.is_finished(), "{never} still loads");
+
+        // Its tab closed under it: the model is told, and not after the longest a page may take.
+        let (tabs, _) = browser.tabs("slow").await;
+        browser.close_tab("slow", &tabs[0].id).await;
+        let ended = tokio::time::timeout(Duration::from_secs(5), opening).await.expect("it ends with its tab").unwrap();
+        assert_eq!(ended.unwrap_err(), cdp::TAB_CLOSED, "{never}");
+        browser.open("slow", &page("/first"), "", &GO_ON).await.unwrap();
+        browser.close("person:private").await;
+    }
+    browser.end().await;
+}
+
+/// Reading a page took the lock too, which kept two readings, and two tools of one session, out of each other's page.
+#[tokio::test]
+async fn pages_opened_at_once_are_each_read_as_they_are() {
+    let Some(program) = shell() else {
+        eprintln!("Skipped: DEMIDO_TRY_BROWSER does not name a headless shell.");
+        return;
+    };
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = door.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(door, Router::new().fallback(slow_site)).await.unwrap() });
+    let page = move |path: &str| format!("http://{at}{path}");
+    let home = crate::testing::TempDir::new("demido-browser-at-once");
+    let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
+    let web = Arc::new(Web::with(None, crate::web::Sources::default(), vec![at.to_string()]));
+    let browser = Browser::new(&home, web, events).for_a_test(program, vec![at.to_string()]);
+
+    // Each of these addresses outlives the readings it is used in.
+    let (heron, egret) = (page("/heron"), page("/egret"));
+    let (one, two) = tokio::join!(browser.read(&heron, "", &GO_ON), browser.read(&egret, "", &GO_ON));
+    assert!(one.unwrap().gave.contains("the page /heron"));
+    assert!(two.unwrap().gave.contains("the page /egret"));
+    assert!(browser.groups().await.is_empty() && browser.status().await.pages.is_empty(), "a reading is nobody's tab, and is closed");
+
+    let (one, two) = tokio::join!(browser.open("s1", &heron, "", &GO_ON), browser.open("s1", &egret, "", &GO_ON));
+    assert!(one.unwrap().gave.contains("the page /heron"));
+    assert!(two.unwrap().gave.contains("the page /egret"));
+    assert_eq!(browser.tabs("s1").await.0.len(), 1);
+    browser.end().await;
+}
+
 #[test]
 fn the_list_a_model_is_given_says_what_each_thing_is() {
     let items = vec![
@@ -230,8 +330,9 @@ async fn the_person_has_tabs_goes_to_public_addresses_and_a_point_is_described()
     browser.open_tab("p1", Some(&format!("http://{at}/"))).await.unwrap();
     let (cdp, page_session, first) = browser.front("p1").await.unwrap();
     for _ in 0..40 {
-        let state = cdp.call("Runtime.evaluate", json!({ "expression": "document.readyState", "returnByValue": true }), Some(&page_session)).await.unwrap();
-        if state.pointer("/result/value").and_then(Value::as_str) == Some("complete") {
+        // The tab was there before its page: opening one does not wait for the site.
+        let state = cdp.call("Runtime.evaluate", json!({ "expression": "location.href === 'about:blank' ? '' : document.readyState", "returnByValue": true }), Some(&page_session)).await;
+        if state.is_ok_and(|s| s.pointer("/result/value").and_then(Value::as_str) == Some("complete")) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -369,7 +470,7 @@ async fn a_servers_page_is_kept_apart_and_can_send_nothing_away_until_the_person
 
     // The person's own tabs open it too, apart from their other pages.
     browser.open_tab("person:private", Some(&site)).await.unwrap();
-    browser.go("person:private", &format!("http://{outside}/theirs")).await.unwrap();
+    browser.go_to("person:private", &format!("http://{outside}/theirs")).await.unwrap().arrives().await.unwrap();
     assert_eq!(browser.tabs("person:private").await.0.len(), 2);
     browser.end().await;
 }

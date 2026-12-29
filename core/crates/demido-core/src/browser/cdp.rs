@@ -22,6 +22,10 @@ use tokio::sync::{broadcast, oneshot};
 /// How long a command may take before it is given up on.
 const A_COMMAND_TAKES_AT_MOST: Duration = Duration::from_secs(30);
 
+/// What a command is answered with when its page is not there any more, and when the browser is not.
+pub const TAB_CLOSED: &str = "the tab was closed";
+pub const STOPPED: &str = "the browser has stopped";
+
 /// News from the browser: what happened, in which of its sessions (a page), and the facts of it.
 #[derive(Clone, Debug)]
 pub struct News {
@@ -30,7 +34,20 @@ pub struct News {
     pub params: Value,
 }
 
-type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+/// The commands not answered yet, by their number: the page each was for, and who waits.
+type Waiting = Arc<Mutex<HashMap<u64, (Option<String>, oneshot::Sender<Result<Value, String>>)>>>;
+
+/// A command waited for. Nobody waits any more once this is dropped, answered or not.
+struct Asked<'a> {
+    waiting: &'a Waiting,
+    id: u64,
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+    }
+}
 
 /// A running browser, and the pipe to it.
 pub struct Cdp {
@@ -158,14 +175,26 @@ impl Cdp {
                     let message: Vec<u8> = kept.drain(..=end).collect();
                     let Ok(value) = serde_json::from_slice::<Value>(&message[..message.len() - 1]) else { continue };
                     if let Some(id) = value.get("id").and_then(Value::as_u64) {
-                        if let Some(answer) = waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+                        if let Some((_, answer)) = waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
                             let got = match value.get("error") {
-                                Some(error) => Err(error.get("message").and_then(Value::as_str).unwrap_or("the browser refused").to_string()),
+                                Some(error) => Err(match error.get("message").and_then(Value::as_str) {
+                                    Some(why) if why.starts_with("Session with given id not found") => TAB_CLOSED.to_string(),
+                                    why => why.unwrap_or("the browser refused").to_string(),
+                                }),
                                 None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
                             };
                             let _ = answer.send(got);
                         }
                     } else if let Some(method) = value.get("method").and_then(Value::as_str) {
+                        // A page that is gone answers nothing that it was asked before.
+                        if method == "Target.detachedFromTarget"
+                            && let Some(gone) = value.pointer("/params/sessionId").and_then(Value::as_str)
+                        {
+                            let mut waiting = waiting.lock().unwrap_or_else(|e| e.into_inner());
+                            for (_, (_, answer)) in waiting.extract_if(|_, (page, _)| page.as_deref() == Some(gone)) {
+                                let _ = answer.send(Err(TAB_CLOSED.into()));
+                            }
+                        }
                         let _ = told.send(News {
                             method: method.into(),
                             session: value.get("sessionId").and_then(Value::as_str).map(str::to_string),
@@ -188,23 +217,20 @@ impl Cdp {
             message["sessionId"] = json!(session);
         }
         let (answer, answered) = oneshot::channel();
-        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(id, answer);
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (session.map(str::to_string), answer));
+        let _asked = Asked { waiting: &self.waiting, id };
         let mut bytes = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
         bytes.push(0);
         {
             let mut to = self.to.lock().await;
             if to.write_all(&bytes).await.is_err() || to.flush().await.is_err() {
-                self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                return Err("the browser has stopped".into());
+                return Err(STOPPED.into());
             }
         }
         match tokio::time::timeout(A_COMMAND_TAKES_AT_MOST, answered).await {
             Ok(Ok(got)) => got,
-            Ok(Err(_)) => Err("the browser has stopped".into()),
-            Err(_) => {
-                self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                Err(format!("the browser did not answer {method} in time"))
-            }
+            Ok(Err(_)) => Err(STOPPED.into()),
+            Err(_) => Err(format!("the browser did not answer {method} in time")),
         }
     }
 

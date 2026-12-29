@@ -4,10 +4,13 @@
 //! the browser: the model's next use of it waits until they give it back (or the answer is stopped). And whatever the
 //! person does on a page holds the model back a moment too, until they have been still for a little while, so that a
 //! click of theirs and a press of the model's never land together.
+//!
+//! Two tools of one session take turns as well (its tasks may be done apart): each has the page to itself from what it
+//! does until it has read what came of it.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -35,17 +38,21 @@ pub struct Turn {
 struct State {
     turn: Turn,
     touched: Option<Instant>,
+    /// Which of the turns taken is the one acting.
+    acting: u64,
 }
 
 pub struct Turns {
     all: Mutex<HashMap<String, State>>,
     /// The owner of a place whose turn changed.
     news: broadcast::Sender<String>,
+    /// The number the next turn has.
+    next: AtomicU64,
 }
 
 impl Default for Turns {
     fn default() -> Self {
-        Self { all: Mutex::default(), news: broadcast::channel(64).0 }
+        Self { all: Mutex::default(), news: broadcast::channel(64).0, next: AtomicU64::new(1) }
     }
 }
 
@@ -53,11 +60,17 @@ impl Default for Turns {
 pub struct Acting<'a> {
     turns: &'a Turns,
     owner: String,
+    n: u64,
 }
 
 impl Drop for Acting<'_> {
     fn drop(&mut self) {
-        self.turns.change(&self.owner, |s| s.turn.acting = None);
+        self.turns.change(&self.owner, |s| {
+            // The place may have been closed meanwhile, and be another's since.
+            if s.acting == self.n {
+                s.turn.acting = None;
+            }
+        });
     }
 }
 
@@ -96,25 +109,31 @@ impl Turns {
     }
 
     /// Waits for the model's turn on a place, and takes it for `tool`: while the person holds the browser, until they
-    /// give it back; while they are using it, until they have been still a moment. `Err` when the answer is stopped.
+    /// give it back; while they are using it, until they have been still a moment; while another tool is, until it is
+    /// done. `Err` when the answer is stopped.
     pub async fn take<'a>(&'a self, owner: &str, tool: &str, stop: &AtomicBool) -> Result<Acting<'a>, String> {
         let started = Instant::now();
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
         loop {
-            super::stopped(stop)?;
-            let (held, busy) = {
-                let all = self.all.lock().unwrap_or_else(|e| e.into_inner());
-                let s = all.get(owner);
-                (s.is_some_and(|s| s.turn.held), s.and_then(|s| s.touched).is_some_and(|t| t.elapsed() < STILL_FOR))
-            };
-            if held {
-                self.change(owner, |s| s.turn.waiting = true);
-            } else if !busy || started.elapsed() > WAITS_AT_MOST_FOR_STILL {
-                break;
+            if let Err(why) = super::stopped(stop) {
+                self.change(owner, |s| s.turn.waiting = false);
+                return Err(why);
+            }
+            let mut taken = false;
+            self.change(owner, |s| {
+                let busy = s.touched.is_some_and(|t| t.elapsed() < STILL_FOR) && started.elapsed() <= WAITS_AT_MOST_FOR_STILL;
+                if s.turn.held {
+                    s.turn.waiting = true;
+                } else if s.turn.acting.is_none() && !busy {
+                    (s.turn.waiting, s.turn.acting, s.acting) = (false, Some(tool.to_string()), n);
+                    taken = true;
+                }
+            });
+            if taken {
+                return Ok(Acting { turns: self, owner: owner.to_string(), n });
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        self.change(owner, |s| (s.turn.waiting, s.turn.acting) = (false, Some(tool.to_string())));
-        Ok(Acting { turns: self, owner: owner.to_string() })
     }
 
     /// Forgets a place's turn: when it closes.
@@ -149,9 +168,35 @@ mod tests {
         assert!(turns.of("s1").waiting);
         turns.hold("s1", false);
         taken.await.unwrap().unwrap();
-        // Stopped while waiting: it gives up.
+        // Stopped while waiting: it gives up, and waits no more.
         turns.hold("s1", true);
-        let stop = AtomicBool::new(true);
-        assert!(turns.take("s1", "press", &stop).await.is_err());
+        let stop = AtomicBool::new(false);
+        let (gave_up, ()) = tokio::join!(turns.take("s1", "press", &stop), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(turns.of("s1").waiting);
+            stop.store(true, Ordering::Relaxed);
+        });
+        assert!(gave_up.is_err());
+        assert_eq!(turns.of("s1"), Turn { held: true, ..Turn::default() });
+    }
+
+    #[tokio::test]
+    async fn two_tools_of_one_session_act_one_after_the_other_and_another_session_does_not_wait() {
+        let turns = Turns::default();
+        let go = AtomicBool::new(false);
+        let first = turns.take("s1", "open_page", &go).await.unwrap();
+        let soon = |owner: &'static str| tokio::time::timeout(Duration::from_millis(500), turns.take(owner, "press", &go));
+        assert!(soon("s1").await.is_err(), "the first has the page still");
+        assert!(soon("s2").await.unwrap().is_ok());
+        assert_eq!(turns.of("s1").acting.as_deref(), Some("open_page"));
+        drop(first);
+        let second = soon("s1").await.expect("its turn now").unwrap();
+        // The place was closed under it, and another tool has the new one: that turn is not ended by this one's end.
+        turns.forget("s1");
+        let third = soon("s1").await.unwrap().unwrap();
+        drop(second);
+        assert_eq!(turns.of("s1").acting.as_deref(), Some("press"));
+        drop(third);
+        assert_eq!(turns.of("s1"), Turn::default());
     }
 }
