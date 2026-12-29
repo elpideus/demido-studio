@@ -515,3 +515,14 @@ its own, and Demido is there on the whole desktop, not only inside Sessions.
 and what to go on with: "Btw this is a good idea. I like this, especially if it is able to stay above our
 wallpaper system. And if it is disable-able."
 It is over the wallpaper and under every window, and a switch in Settings turns it off.
+
+**2026-12-29, three layouts.** Shown three ways to arrange the desktop (Demido at the top of the side dock; in the
+middle of a bar along the bottom; in a panel at the right): "Why don't you add all of them as themes/layouts? I like
+all of them."
+
+**2026-12-29, a launcher, pins and pages.** "I think we might need an app launcher....it would be especially useful on
+small screens. And a way to pin apps to the 'taskbar' too." And: "a way to scroll the apps in the taskbar to a new
+'page', kind of like how mswindows does it."
+
+**2026-12-29, no phone version in the first release.** "We have no phone version yet. There will be in the future, but
+the first release will not be available on mobile." Small screens mean small laptops and small windows.
