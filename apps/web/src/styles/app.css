@@ -13,6 +13,8 @@
   .app {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
+    /* Never higher than the window: what is too long for it scrolls in its own place. */
+    grid-template-rows: minmax(0, 1fr);
     height: 100dvh;
     background: var(--d-color-bg-canvas);
   }
@@ -46,9 +48,10 @@
     flex: 1;
     width: 100%;
     min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
     padding-inline: var(--d-space-6);
-    overflow-y: auto;
-    scrollbar-width: none;
+    overflow: hidden auto;
+    scrollbar-width: thin;
   }
   .app-rail__group {
     display: grid;
@@ -63,7 +66,9 @@
     justify-items: center;
     gap: var(--d-space-2);
     padding: var(--d-space-6) 0 var(--d-space-4);
+    border: 0;
     border-radius: var(--d-radius-md);
+    background: transparent;
     color: var(--d-color-text-tertiary);
     font-size: 0.625rem;
     font-weight: var(--d-font-weight-medium);
@@ -410,6 +415,10 @@
     opacity: 0;
     scale: 0.96;
   }
+  /* Under a call, which is at the top too. */
+  body:has(.call) .d-toasts {
+    inset-block-start: calc(var(--d-space-12) + 4.5rem);
+  }
   .app-toasts__all {
     pointer-events: auto;
     box-shadow: var(--d-shadow-2);
@@ -418,7 +427,7 @@
     animation: app-toast-in var(--d-duration-moderate) var(--d-ease-out);
   }
   @keyframes app-toast-in {
-    from { opacity: 0; translate: 0 100%; }
+    from { opacity: 0; translate: 0 -100%; }
   }
 
   /* ───────── conversation ───────── */
@@ -5792,7 +5801,7 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
 /* A toast rises in, and sinks away when it is done. */
 .app-toast { animation: app-toast-in var(--d-spring-default-duration) var(--d-spring-default) both; }
 .app-toast[data-leaving] { animation: app-toast-out 180ms var(--d-ease-out) forwards; }
-@keyframes app-toast-out { to { opacity: 0; translate: 0 0.5rem; scale: 0.98; } }
+@keyframes app-toast-out { to { opacity: 0; translate: 0 -0.5rem; scale: 0.98; } }
 
 /* Small controls answer the press, not the release. */
 :is(.app-rail__item, .app-rail__now, .chat__chip, .chat__ring, .lb__tool, .lb__tab-close, .lb__tab-new, .panel__tab-close, .sess__more) {

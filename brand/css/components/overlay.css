@@ -9,7 +9,7 @@
      Opens from its trigger: set transform-origin to the trigger's corner. data-state="closed" hides it.
    Tooltip:  <span class="d-tooltip" role="tooltip">Unload model <kbd class="d-kbd">U</kbd></span>
    Toast:    <div class="d-toast" role="status"><span>Model unloaded after 5 min idle.</span><button class="d-button d-button--sm">Reload</button></div>
-             Stack them in .d-toasts (bottom centre). They leave the way they came.
+             Stack them in .d-toasts (top centre, where a window has room: at the bottom are the boxes a person writes in). They leave the way they came.
    Dialog:   <dialog class="d-dialog"><h2 class="d-dialog__title">Delete 3 sessions?</h2><p class="d-dialog__text">This cannot be undone.</p>
              <div class="d-dialog__actions"><button class="d-button">Cancel</button><button class="d-button d-button--danger">Delete 3 sessions</button></div></dialog>
              State the consequence; the button repeats the verb. Never "Are you sure?". Opens from the centre. */
@@ -127,7 +127,7 @@
   /* ---------- toast ---------- */
   .d-toasts {
     position: fixed;
-    inset: auto 0 var(--d-space-24) 0;
+    inset: var(--d-space-12) 0 auto 0;
     z-index: var(--d-z-toast);
     display: grid;
     justify-items: center;
@@ -157,7 +157,7 @@
   }
   .d-toast[data-state="closed"] {
     opacity: 0;
-    translate: 0 100%;
+    translate: 0 -100%;
     transition-duration: var(--d-duration-fast), var(--d-duration-base);
   }
 
