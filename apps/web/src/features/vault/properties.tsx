@@ -2,11 +2,12 @@
    type (text, list, number, checkbox, date, date and time; `tags` and `aliases` as lists), and written back with
    `yaml`'s document, which keeps the comments, the order and the form of what was not changed. Nested properties,
    which Obsidian does not edit either, are shown and left as they are. */
-import { useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { isMap, isScalar, isSeq, parseDocument, type Document } from 'yaml'
-import { Plus, X } from 'lucide-react'
-import { Button, Icon, Tip } from '@/ui'
+import { AlignLeft, Braces, Calendar, CalendarClock, Hash, List, Plus, SquareCheck, Tags, X, type LucideIcon } from 'lucide-react'
+import { Button, Icon, Menu, Signal } from '@/ui'
 import { isSend } from '@/ui/keys'
+import { plural } from '@/ui/format'
 
 /** A note split into its properties' YAML (none when it has none) and the rest. */
 export function split(text: string): { front: string | null; body: string } {
@@ -37,11 +38,30 @@ function kindOf(key: string, value: unknown): Kind {
   return 'text'
 }
 
+const SIGN: Record<Kind, LucideIcon> = { text: AlignLeft, list: List, number: Hash, checkbox: SquareCheck, date: Calendar, datetime: CalendarClock, nested: Braces }
+const KINDS: [Kind, string][] = [['text', 'Text'], ['list', 'List'], ['number', 'Number'], ['checkbox', 'Yes or no'], ['date', 'Date'], ['datetime', 'Date and time']]
+/** What a value becomes when it is to be of another kind, as near to what it was as that kind can say. */
+export function turned(value: unknown, to: Kind, now = new Date()): unknown {
+  const words = Array.isArray(value) ? value.join(', ') : value === null || value === undefined ? '' : String(value)
+  const two = (n: number) => String(n).padStart(2, '0'), day = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
+  if (to === 'list') return Array.isArray(value) ? value : words ? words.split(/,\s*/) : []
+  if (to === 'number') return Number.isFinite(parseFloat(words)) ? parseFloat(words) : 0
+  if (to === 'checkbox') return /^(true|yes|1|x)$/i.test(words)
+  if (to === 'date') return /^\d{4}-\d{2}-\d{2}/.exec(words)?.[0] ?? day
+  if (to === 'datetime') return DATETIME.test(words) ? words : `${/^\d{4}-\d{2}-\d{2}/.exec(words)?.[0] ?? day}T${two(now.getHours())}:${two(now.getMinutes())}:00`
+  return words
+}
+
 /** `[[Name]]` in a property: a link (Obsidian quotes them). */
 const LINK = /^\[\[([^\]]+)\]\]$/
+/** As many of a list are shown at first. */
+const MANY = 12
 
-function ListValue({ values, tag, onChange, onFollow }: { values: string[]; tag: boolean; onChange: (v: string[]) => void; onFollow: (target: string) => void }) {
+function ListValue({ values, tag, name, onChange, onFollow, onTag }: { values: string[]; tag: boolean; name: string; onChange: (v: string[]) => void; onFollow: (target: string) => void; onTag?: (tag: string) => void }) {
   const [adding, setAdding] = useState('')
+  // A note with hundreds of tags still leaves room for the rest of what is said about it.
+  const [all, setAll] = useState(false)
+  const shown = all || values.length <= MANY + 3 ? values : values.slice(0, MANY)
   const add = () => {
     const v = adding.trim().replace(tag ? /^#/ : /^$/, '')
     if (v && !values.includes(v)) onChange([...values, v])
@@ -49,26 +69,34 @@ function ListValue({ values, tag, onChange, onFollow }: { values: string[]; tag:
   }
   return (
     <span className="vault__list">
-      {values.map((v) => {
+      {shown.map((v) => {
         const link = LINK.exec(v)
         return (
           <span key={v} className={tag ? 'vault__chip vault__chip--tag' : 'vault__chip'}>
-            {link ? <button type="button" className="vault__prop-link" onClick={() => onFollow(link[1])}>{link[1]}</button> : tag ? `#${v}` : v}
+            {link ? <button type="button" className="vault__prop-link" onClick={() => onFollow(link[1])}>{link[1]}</button> : tag && onTag ? <button type="button" className="vault__prop-link" title={`Notes with #${v}`} onClick={() => onTag(v)}>#{v}</button> : <span>{tag ? `#${v}` : v}</span>}
             <button type="button" className="vault__chip-x" aria-label={`Take ${v} out`} onClick={() => onChange(values.filter((x) => x !== v))}><Icon icon={X} size="sm" /></button>
           </span>
         )
       })}
-      <input className="vault__chip-input" value={adding} placeholder={values.length ? '' : tag ? 'Add a tag' : 'Add one'} aria-label="Add one" onChange={(e) => setAdding(e.target.value)}
+      {values.length > MANY + 3 && <button type="button" className="vault__chip vault__chip--more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show fewer' : plural(values.length - MANY, 'more', 'more')}</button>}
+      <input className="vault__chip-input" value={adding} placeholder={values.length ? '+' : tag ? 'Add a tag' : 'Add one'} aria-label={`Add one to ${name}`} onChange={(e) => setAdding(e.target.value)}
         onKeyDown={(e) => { if (isSend(e) || (e.key === ',' && !e.nativeEvent.isComposing)) { e.preventDefault(); add() } else if (e.key === 'Backspace' && !adding && values.length) onChange(values.slice(0, -1)) }} onBlur={add} />
     </span>
   )
 }
 
-export function Properties({ front, readOnly, onChange, onFollow }: { front: string; readOnly: boolean; onChange: (front: string) => void; onFollow: (target: string) => void }) {
+export function Properties({ front, readOnly, onChange, onFollow, onTag }: { front: string; readOnly: boolean; onChange: (front: string) => void; onFollow: (target: string) => void; onTag?: (tag: string) => void }) {
   const doc = useMemo(() => parseDocument(front), [front])
   const [naming, setNaming] = useState<string | null>(null)
+  // One just made is written in at once.
+  const [made, setMade] = useState<string | null>(null)
+  const ids = useId(), box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const at = made === null ? null : [...(box.current?.querySelectorAll<HTMLElement>('.vault__prop') ?? [])].find((p) => p.dataset.name === made)?.querySelector<HTMLInputElement>('.vault__prop-value input')
+    if (at) { at.focus(); setMade(null) }
+  }, [made, front])
   const problem = doc.errors[0]?.message
-  if (problem) return <div className="vault__props vault__props--wrong">The properties at the top cannot be read ({problem.split('\n')[0]}). Edit them in Source.</div>
+  if (problem) return <Signal level="caution">The properties at the top of the note cannot be read: {problem.split('\n')[0]} Show its source to mend them.</Signal>
   const map = doc.contents
   const entries: [string, unknown][] = isMap(map) ? map.items.map((pair) => [String(isScalar(pair.key) ? pair.key.value : pair.key), (doc.toJS() as Record<string, unknown>)?.[String(isScalar(pair.key) ? pair.key.value : pair.key)]]) : []
   const change = (mutate: (d: Document) => void) => {
@@ -87,15 +115,19 @@ export function Properties({ front, readOnly, onChange, onFollow }: { front: str
     }
   })
   return (
-    <div className="vault__props" aria-label="Properties">
+    <div ref={box} className="vault__props" role="group" aria-label="Properties">
       {entries.map(([key, value]) => {
         const kind = kindOf(key, value)
-        const id = `prop-${key}`
+        const id = `${ids}-${key}`
         return (
-          <div key={key} className="vault__prop">
-            <label htmlFor={id} className="vault__prop-name">{key}</label>
+          <div key={key} className="vault__prop" data-name={key}>
+            <Menu trigger={<button type="button" className="vault__prop-kind" disabled={readOnly} aria-label={`${key}: its kind, and more`}><Icon icon={key === 'tags' ? Tags : SIGN[kind]} size="sm" /></button>} items={[
+              ...(kind === 'nested' || key === 'tags' || key === 'aliases' ? [] : [{ kind: 'label' as const, label: 'Its kind' }, ...KINDS.map(([k, label]) => ({ label, lead: <Icon icon={SIGN[k]} size="sm" />, checked: k === kind, onSelect: () => { if (k !== kind) set(key, turned(value, k)) } })), { kind: 'sep' as const }]),
+              { label: `Take out ${key}`, lead: <Icon icon={X} size="sm" />, danger: true, onSelect: () => set(key, undefined) },
+            ]} />
+            <label htmlFor={id} className="vault__prop-name" title={key}>{key}</label>
             <span className="vault__prop-value">
-              {kind === 'list' ? <ListValue values={(Array.isArray(value) ? value : value === null || value === undefined ? [] : String(value).split(/[,\s]+/).filter(Boolean)).map(String)} tag={key === 'tags'} onChange={(v) => set(key, v)} onFollow={onFollow} />
+              {kind === 'list' ? <ListValue values={(Array.isArray(value) ? value : value === null || value === undefined ? [] : String(value).split(/[,\s]+/).filter(Boolean)).map(String)} tag={key === 'tags'} name={key} onChange={(v) => set(key, v)} onFollow={onFollow} onTag={onTag} />
                 : kind === 'checkbox' ? <input id={id} type="checkbox" checked={Boolean(value)} disabled={readOnly} onChange={(e) => set(key, e.target.checked)} />
                 : kind === 'number' ? <input id={id} className="vault__prop-input" type="number" value={String(value)} disabled={readOnly} onChange={(e) => set(key, e.target.value === '' ? null : Number(e.target.value))} />
                 : kind === 'date' ? <input id={id} className="vault__prop-input" type="date" value={String(value)} disabled={readOnly} onChange={(e) => set(key, e.target.value)} />
@@ -111,14 +143,13 @@ export function Properties({ front, readOnly, onChange, onFollow }: { front: str
                     )
                   })()}
             </span>
-            {!readOnly && <Tip label={`Take out ${key}`}><Button size="sm" variant="ghost" iconOnly aria-label={`Take out ${key}`} onClick={() => set(key, undefined)}><Icon icon={X} size="sm" /></Button></Tip>}
           </div>
         )
       })}
       {!readOnly && (naming === null
         ? <Button size="sm" variant="ghost" onClick={() => setNaming('')}><Icon icon={Plus} size="sm" />Add a property</Button>
-        : <form className="vault__prop" onSubmit={(e) => { e.preventDefault(); const k = (naming ?? '').trim(); if (k && !entries.some(([x]) => x === k)) set(k, k === 'tags' || k === 'aliases' ? [] : ''); setNaming(null) }}>
-            <input className="vault__prop-input" autoFocus placeholder="Its name" value={naming} onChange={(e) => setNaming(e.target.value)} onBlur={() => setNaming(null)} onKeyDown={(e) => { if (e.key === 'Escape') setNaming(null) }} />
+        : <form className="vault__prop-new" onSubmit={(e) => { e.preventDefault(); const k = (naming ?? '').trim(); if (k && !entries.some(([x]) => x === k)) { set(k, k === 'tags' || k === 'aliases' ? [] : ''); setMade(k) } setNaming(null) }}>
+            <input className="d-input" autoFocus placeholder="Its name" aria-label="The name of the new property" value={naming} onChange={(e) => setNaming(e.target.value)} onBlur={() => setNaming(null)} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setNaming(null) } }} />
           </form>)}
     </div>
   )

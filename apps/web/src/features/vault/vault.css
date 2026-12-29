@@ -1,0 +1,127 @@
+/* The Vault: its notes at the left, a note as it reads, what is known of it at the right, and the graph. The lists at the left are
+   Files' own (features/files/files.css). */
+@layer demido.app {
+  .vault { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: 100%; min-height: 0; }
+
+  /* ───────── at the left ───────── */
+  .vault .rows__row { padding-inline-start: calc(var(--d-space-4) + var(--rows-depth) * 1rem); }
+  .vault__n { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .vault .files__beside .rows__row { padding-inline-end: var(--d-space-8); }
+  /* Its menu takes the place of the count, and a long name ends before it. */
+  .vault .rows__row:is(:hover, :has([data-popup-open])):has(.rows__more) { padding-inline-end: 2.125rem; }
+  .vault .rows__row:is(:hover, :has([data-popup-open])):has(.rows__more) > .vault__n { display: none; }
+  @media (hover: none) { .vault .rows__row:has(.rows__more) { padding-inline-end: 2.125rem; } }
+  .vault__said { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .vault__key { flex: none; color: var(--d-color-text-tertiary); font-family: inherit; font-size: var(--d-type-caption-size); }
+  .vault__foot { display: grid; }
+  .vault__which { display: flex; align-items: center; gap: var(--d-space-8); width: 100%; min-width: 0; height: var(--d-size-control-md); padding-inline: var(--d-space-8); border: 0; border-radius: var(--d-radius-md); background: none; color: var(--d-color-text-primary); font: inherit; text-align: start; cursor: pointer; }
+  .vault__which > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  .vault__which[data-popup-open] { background: var(--d-color-fill-hover); }
+  @media (hover: hover) and (pointer: fine) { .vault__which:hover { background: var(--d-color-fill-hover); } }
+
+  /* ───────── the note ───────── */
+  /* As wide as what is written in it: the same words stand under it, not seen. */
+  .vault .scr__title:has(> .vault__name-room) { margin-inline-start: calc(-1 * var(--d-space-6)); }
+  .vault__name-room { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 100%; }
+  .vault__name-room::after { content: attr(data-name); visibility: hidden; grid-area: 1 / 1; min-width: 3ch; padding: var(--d-space-2) var(--d-space-10) var(--d-space-2) var(--d-space-6); overflow: hidden; white-space: pre; }
+  .vault__name { grid-area: 1 / 1; min-width: 0; width: 100%; padding: var(--d-space-2) var(--d-space-6); border: 0; border-radius: var(--d-radius-sm); background: none; color: inherit; font: inherit; text-overflow: ellipsis; }
+  .vault__name:focus { background: var(--d-color-fill-control); outline: var(--d-stroke-focus) solid var(--d-color-focus); outline-offset: calc(-1 * var(--d-stroke-focus)); text-overflow: clip; }
+  @media (hover: hover) and (pointer: fine) { .vault__name:hover:not(:focus) { background: var(--d-color-fill-hover); } }
+  .vault [aria-label="Star"][aria-pressed="true"] svg { fill: currentColor; }
+  .vault__note { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .vault__note[data-notice] { grid-template-rows: auto minmax(0, 1fr); }
+  .vault__scroll { min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+  .vault__editor, .vault__editor > .cm-editor { min-height: 100%; }
+
+  /* The note as it reads (the live preview's marks). */
+  .vault__editor .cm-h { font-weight: var(--d-font-weight-semibold, 600); line-height: 1.3; }
+  .vault__editor .cm-h1 { padding-block: var(--d-space-12) var(--d-space-4); font-size: 1.75em; }
+  .vault__editor .cm-h2 { padding-block: var(--d-space-10) var(--d-space-2); font-size: 1.4em; }
+  .vault__editor .cm-h3 { padding-block-start: var(--d-space-8); font-size: 1.2em; }
+  .vault__editor .cm-h4, .vault__editor .cm-h5, .vault__editor .cm-h6 { font-size: 1.05em; }
+  .vault__editor:not([data-source]) .cm-h * { color: inherit; font-weight: inherit; }
+  .vault__editor .cm-em { font-style: italic; }
+  .vault__editor .cm-strong { font-weight: var(--d-font-weight-semibold, 600); }
+  .vault__editor .cm-strike { text-decoration: line-through; color: var(--d-color-text-secondary); }
+  .vault__editor .cm-inline-code { padding: 0.05em 0.3em; border-radius: var(--d-radius-xs, 3px); background: var(--d-color-fill-control); font-family: var(--d-font-family-mono); font-size: 0.9em; }
+  .vault__editor .cm-wikilink, .vault__editor .cm-mdlink { color: var(--d-color-accent-base); text-decoration: underline; text-decoration-color: color-mix(in oklch, var(--d-color-accent-base) 40%, transparent); text-underline-offset: 0.18em; cursor: pointer; }
+  .vault__editor .cm-wikilink--missing { color: var(--d-color-text-secondary); text-decoration-style: dashed; }
+  .vault__editor .cm-wikilink-source, .vault__editor .cm-wikilink-source * { color: var(--d-color-accent-base); text-decoration: none; }
+  .vault__editor .cm-hashtag { padding: 0 0.35em; border-radius: 999px; background: color-mix(in oklch, var(--d-color-accent-base) 14%, transparent); color: var(--d-color-accent-base); font-size: 0.92em; }
+  .vault__editor .cm-embed-picture { display: block; max-inline-size: 100%; margin-block: var(--d-space-8); border-radius: var(--d-radius-md); }
+  .vault__editor .cm-embed-note { display: block; margin-block: var(--d-space-8); padding: var(--d-space-8) var(--d-space-12); border-inline-start: 2px solid var(--d-color-accent-base); border-radius: 0 var(--d-radius-md) var(--d-radius-md) 0; background: var(--d-color-bg-surface); }
+  .vault__editor .cm-embed-note__head { display: block; margin-block-end: var(--d-space-4); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-decoration: none; }
+  .vault__editor .cm-task { margin-inline-end: 0.45em; vertical-align: -0.1em; accent-color: var(--d-color-accent-base); cursor: pointer; }
+  .vault__editor .cm-table { padding: var(--d-space-8) var(--d-space-24); overflow-x: auto; }
+  .vault__editor .cm-table > table { border-collapse: separate; border-spacing: 0; border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-md); line-height: 1.5; }
+  .vault__editor .cm-table :is(th, td) { min-width: 4rem; padding: var(--d-space-6) var(--d-space-12); border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); text-align: start; vertical-align: top; }
+  .vault__editor .cm-table :is(th, td) + :is(th, td) { border-inline-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .vault__editor .cm-table tr:last-child > td { border-block-end: 0; }
+  .vault__editor .cm-table th { background: var(--d-color-bg-raised); font-weight: var(--d-font-weight-medium); }
+  .vault__editor .cm-embed-note li:has(> input[type="checkbox"], > p > input[type="checkbox"]) { list-style: none; }
+  .vault__editor .cm-bullet { display: inline-block; inline-size: 1em; color: var(--d-color-text-tertiary); }
+  .vault__editor .cm-rule { display: inline-block; inline-size: 100%; block-size: 1px; vertical-align: middle; background: var(--d-color-border-default); }
+  .vault__editor .cm-quote { border-inline-start: 3px solid var(--d-color-border-strong, var(--d-color-border-default)); color: var(--d-color-text-secondary); padding-inline-start: var(--d-space-12) !important; }
+  .vault__editor .cm-callout { --callout: var(--d-color-accent-base); padding-inline-start: var(--d-space-12) !important; border-inline-start: 3px solid var(--callout); background: color-mix(in oklch, var(--callout) 8%, transparent); }
+  .vault__editor .cm-callout__first { padding-block-start: var(--d-space-6); }
+  .vault__editor .cm-callout--warning, .vault__editor .cm-callout--caution, .vault__editor .cm-callout--attention { --callout: var(--d-color-caution-base); }
+  .vault__editor .cm-callout--danger, .vault__editor .cm-callout--error, .vault__editor .cm-callout--failure, .vault__editor .cm-callout--fail, .vault__editor .cm-callout--missing, .vault__editor .cm-callout--bug { --callout: var(--d-color-danger-base); }
+  .vault__editor .cm-callout--success, .vault__editor .cm-callout--check, .vault__editor .cm-callout--done, .vault__editor .cm-callout--tip, .vault__editor .cm-callout--hint, .vault__editor .cm-callout--important { --callout: var(--d-color-success-base, var(--d-color-accent-base)); }
+  .vault__editor .cm-callout--quote, .vault__editor .cm-callout--cite, .vault__editor .cm-callout--example, .vault__editor .cm-callout--abstract, .vault__editor .cm-callout--summary, .vault__editor .cm-callout--tldr { --callout: var(--d-color-text-tertiary); }
+  .vault__editor .cm-callout-title { color: var(--callout); font-weight: var(--d-font-weight-medium); }
+  .vault__editor .cm-callout-title::before { content: attr(data-kind); text-transform: capitalize; margin-inline-end: 0.5em; }
+  .vault__editor .cm-codeblock { background: var(--d-color-bg-sunken); font-family: var(--d-font-family-mono); font-size: var(--d-type-code-size); }
+  .vault__editor .cm-codeblock--edge { position: relative; height: 0.75rem; line-height: 0.75rem; }
+  .vault__editor .cm-codeblock--edge[data-lang]::after { content: attr(data-lang); position: absolute; inset-block-start: var(--d-space-6); inset-inline-end: var(--d-space-12); color: var(--d-color-text-tertiary); font-family: var(--d-font-family-sans); font-size: var(--d-type-caption-size); }
+  .vault__editor .cm-codeblock--first { border-start-start-radius: var(--d-radius-md); border-start-end-radius: var(--d-radius-md); }
+  .vault__editor .cm-codeblock--last { border-end-start-radius: var(--d-radius-md); border-end-end-radius: var(--d-radius-md); }
+
+  /* ───────── at the right ───────── */
+  .vault__props { display: grid; gap: var(--d-space-2); }
+  .vault__props > .d-button { justify-self: start; }
+  .vault__prop { display: grid; grid-template-columns: 1.5rem 5.25rem minmax(0, 1fr); align-items: start; min-height: 1.75rem; }
+  .vault__prop-kind { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; margin-block-start: 0.125rem; margin-inline-start: calc(-1 * var(--d-space-4)); padding: 0; border: 0; border-radius: var(--d-radius-sm); background: none; color: var(--d-color-text-tertiary); cursor: pointer; }
+  .vault__prop-name { overflow: hidden; padding-inline-end: var(--d-space-6); color: var(--d-color-text-secondary); line-height: 1.75rem; text-overflow: ellipsis; white-space: nowrap; }
+  .vault__prop-value { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-4); min-width: 0; min-height: 1.75rem; }
+  .vault__prop-input { flex: 1; min-width: 0; width: 100%; height: 1.75rem; padding: 0 var(--d-space-6); border: 0; border-radius: var(--d-radius-sm); background: none; color: var(--d-color-text-primary); font: inherit; text-overflow: ellipsis; }
+  .vault__prop-input:focus { background: var(--d-color-fill-control); outline: var(--d-stroke-focus) solid var(--d-color-focus); }
+  .vault__prop-value > input[type="checkbox"] { width: 1rem; height: 1rem; margin-inline-start: var(--d-space-6); accent-color: var(--d-color-accent-base); }
+  .vault__prop-nested { overflow-wrap: anywhere; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .vault__prop-link { min-width: 0; padding: 0; overflow: hidden; border: 0; background: none; color: inherit; font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .vault__prop-value > .vault__prop-link { padding-inline: var(--d-space-6); color: var(--d-color-accent-text, var(--d-color-accent-base)); font-size: var(--d-type-caption-size); }
+  .vault__list { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-4); min-width: 0; padding-block: var(--d-space-2); }
+  .vault__chip { display: inline-flex; align-items: center; max-width: 100%; min-height: 1.375rem; padding-inline: var(--d-space-8) 0; border-radius: var(--d-radius-full); background: var(--d-color-fill-control); font-size: var(--d-type-caption-size); }
+  .vault__chip--more { padding-inline: var(--d-space-8); border: 0; color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); cursor: pointer; }
+  .vault__chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vault__chip-x { display: grid; flex: none; place-items: center; width: 1.25rem; height: 1.25rem; padding: 0; border: 0; border-radius: var(--d-radius-full); background: none; color: var(--d-color-text-tertiary); cursor: pointer; }
+  .vault__chip-x > .d-icon { width: 0.75rem; height: 0.75rem; }
+  .vault__chip-input { flex: 1 1 1.25rem; min-width: 1.25rem; width: 1.25rem; height: 1.375rem; padding: 0 var(--d-space-4); border: 0; border-radius: var(--d-radius-sm); background: none; color: var(--d-color-text-primary); font: inherit; font-size: var(--d-type-caption-size); }
+  .vault__chip-input:focus { flex-basis: 5rem; outline: var(--d-stroke-focus) solid var(--d-color-focus); }
+  .vault__prop-new { display: grid; }
+  @media (hover: hover) and (pointer: fine) {
+    .vault__prop-kind:hover, .vault__chip-x:hover, .vault__chip--more:hover, .vault__prop-input:hover:not(:focus) { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
+    .vault__prop-link:hover { text-decoration: underline; }
+  }
+  .vault__heading { display: block; width: 100%; padding: var(--d-space-4) var(--d-space-8); padding-inline-start: calc(var(--d-space-8) + var(--depth) * 0.75rem); overflow: hidden; border: 0; border-radius: var(--d-radius-md); background: none; color: var(--d-color-text-secondary); font: inherit; line-height: 1.35; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .vault__heading[aria-current] { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-medium); }
+  @media (hover: hover) and (pointer: fine) { .vault__heading:hover { background: var(--d-color-fill-hover); } }
+  .vault__line { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-regular); line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
+  .vault__named { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+  .vault__named > .d-button { margin-block-start: var(--d-space-4); color: var(--d-color-text-tertiary); }
+  .vault__first { padding: var(--d-space-2) var(--d-space-8) var(--d-space-6); }
+  .vault__none { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+
+  /* ───────── the graph ───────── */
+  .vault__graph { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; height: 100%; }
+  .vault__graph > * { grid-area: 1 / 1; }
+  .vault__graph[data-small] { height: 13rem; overflow: hidden; border-radius: var(--d-radius-md); background: var(--d-color-bg-sunken); }
+  .vault__canvas { min-width: 0; min-height: 0; overflow: hidden; }
+  .vault__canvas .float-tooltip-kap { padding: var(--d-space-4) var(--d-space-8); border-radius: var(--d-radius-md); background: var(--d-color-bg-overlay); box-shadow: var(--d-shadow-2); color: var(--d-color-text-primary); font-family: var(--d-font-family-sans); font-size: var(--d-type-caption-size); }
+
+  /* ───────── going to a note ───────── */
+  .vault__go { display: grid; gap: var(--d-space-8); margin-block-start: var(--d-space-12); }
+  .vault__go > p { margin: 0; }
+  .vault__go-list { height: 20rem; max-height: 50vh; overflow-y: auto; }
+  .vault__go-row { display: flex; align-items: center; gap: var(--d-space-8); height: 2rem; padding-inline: var(--d-space-8); border-radius: var(--d-radius-md); cursor: pointer; }
+  .vault__go-row[aria-selected="true"] { background: var(--d-color-fill-selected); }
+}

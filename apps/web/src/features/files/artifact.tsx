@@ -2,23 +2,25 @@
    it is, at any of its versions, and downloaded under its name. A page in it runs its scripts, in a frame of
    no address with every connection shut (Q15); a drawing (SVG) is shown as a picture, in which it runs
    nothing. */
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { Copy, FileCode, FileText, Image } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Copy, Download, Ellipsis, FileCode, FileText, FolderInput, Image, PenLine } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { keepAsFile, listArtifacts, putIntoFolder, readArtifact, readVersion, versionFileUrl, type Artifact, type ArtifactShownAs, type Version, type VersionFacts } from '@/data/artifacts'
 import { CoreProblem } from '@/data/core'
 import { useFolderTick, type FolderEntry } from '@/data/session-files'
-import { Button, Dialog, Glyph, Icon, Segmented, Select, Signal, ContextMenu } from '@/ui'
+import { Button, Dialog, Glyph, Icon, Menu, Signal, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { Prose } from '@/ui/prose'
+import { longTime, plural, shortSize, shortTime } from '@/ui/format'
+import { List, Row } from '@/ui/list'
 import { Chart } from '@/ui/chart'
-import { CHART } from './folder'
+import { CHART } from './kinds'
+import { madeAnew } from './made'
+import { Reading } from './reading'
+import { ViewMenu, type View } from './viewer'
 
 const Code = lazy(() => import('./code'))
 
-const ICON: Record<ArtifactShownAs, LucideIcon> = { markdown: FileText, html: FileCode, svg: Image, text: FileCode }
-
-const when = (ms: number) => new Date(ms).toLocaleString()
+export const ARTIFACT_SIGN: Record<ArtifactShownAs, LucideIcon> = { markdown: FileText, html: FileCode, svg: Image, text: FileCode }
 
 /** A session's artifacts, read again when a tool was used in it (the model may have given another). */
 export function useArtifacts(session: string | undefined): Artifact[] | null {
@@ -36,23 +38,24 @@ export function useArtifacts(session: string | undefined): Artifact[] | null {
 
 export function ArtifactList({ artifacts, open, onOpen }: { artifacts: Artifact[]; open: string | null; onOpen: (a: Artifact) => void }) {
   return (
-    <ul className="d-list">
+    <List label="Files the model gave you">
       {artifacts.map((a) => (
-        <li key={a.id}>
-          <ContextMenu items={[
-            { label: 'Open', lead: <Icon icon={ICON[a.shown_as]} size="sm" />, onSelect: () => onOpen(a) },
-            { label: 'Copy the name', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(a.name) },
-          ]}>
-          <button type="button" className="d-row d-row--compact" aria-current={a.id === open ? 'true' : undefined} onClick={() => onOpen(a)}>
-            <span className="d-row__lead"><Icon icon={ICON[a.shown_as]} /></span>
-            <span className="d-row__text"><span className="d-row__title">{a.name}</span></span>
-            <span className="d-row__meta">{a.versions === 1 ? '1 version' : `${a.versions} versions`}</span>
-          </button>
-          </ContextMenu>
-        </li>
+        <Row key={a.id} lead={<Icon icon={ARTIFACT_SIGN[a.shown_as]} />} title={a.name} end={a.versions > 1 ? plural(a.versions, 'version') : undefined} current={a.id === open} onSelect={() => onOpen(a)} opens={false} menu={[
+          { label: 'Open', lead: <Icon icon={ARTIFACT_SIGN[a.shown_as]} size="sm" />, onSelect: () => onOpen(a) },
+          { label: 'Copy the name', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(a.name) },
+          { label: 'Download', lead: <Icon icon={Download} size="sm" />, onSelect: () => take(a.session_id, a.id, a.versions, a.name) },
+        ]} />
       ))}
-    </ul>
+    </List>
   )
+}
+
+/** Saves a version to where the browser keeps what it is given. */
+export function take(session: string, id: string, n: number, name: string) {
+  const a = document.createElement('a')
+  a.href = versionFileUrl(session, id, n)
+  a.download = name
+  a.click()
 }
 
 /** A drawing, as a picture: an SVG in an image runs nothing. */
@@ -96,8 +99,7 @@ function RunningPage({ text, title }: { text: string; title: string }) {
 
 /** Puts a version into the session's folder, as a file of its own on disk. A file that is there is replaced
     only when the person says so. */
-function IntoFolder({ session, artifact, n, onPut }: { session: string; artifact: Artifact; n: number; onPut: (e: FolderEntry) => void }) {
-  const [open, setOpen] = useState(false)
+function IntoFolder({ session, artifact, n, onPut, onClose }: { session: string; artifact: Artifact; n: number; onPut: (e: FolderEntry) => void; onClose: () => void }) {
   const [path, setPath] = useState(artifact.name)
   const [there, setThere] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -105,7 +107,7 @@ function IntoFolder({ session, artifact, n, onPut }: { session: string; artifact
     if (!path.trim()) return
     try {
       const entry = await putIntoFolder(session, artifact.id, n, path.trim(), replace)
-      setOpen(false)
+      onClose()
       onPut(entry)
     } catch (e) {
       if (e instanceof CoreProblem && e.status === 409) setThere(true)
@@ -113,35 +115,50 @@ function IntoFolder({ session, artifact, n, onPut }: { session: string; artifact
     }
   }
   return (
-    <>
-      <Button size="sm" onClick={() => { setPath(artifact.name); setThere(false); setProblem(null); setOpen(true) }}>Put in the folder</Button>
-      {open && (
-        <Dialog open onOpenChange={(o) => !o && setOpen(false)} title="Put it in the session's folder"
-          text={`Version ${n} of ${artifact.name}, as a file of its own in the folder. The file the model gave stays here too.`}
-          actions={<><Button onClick={() => setOpen(false)}>Cancel</Button>{there
-            ? <Button variant="danger" onClick={() => void put(true)}>Replace the file</Button>
-            : <Button variant="primary" disabled={!path.trim()} onClick={() => void put(false)}>Put it there</Button>}</>}>
-          <form className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }} onSubmit={(e) => { e.preventDefault(); void put(false) }}>
-            <label className="d-field"><span className="d-field__label">Where, in the folder</span><input className="d-input d-input--mono" autoFocus value={path} onChange={(e) => { setPath(e.target.value); setThere(false) }} /></label>
-            {there && <Signal level="caution">There is a file {path.trim()} in the folder already. Replacing it loses what it holds now; or give another name.</Signal>}
-            {problem && <Signal level="caution">{problem}</Signal>}
-          </form>
-        </Dialog>
-      )}
-    </>
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Put it in the session's folder"
+      text={`Version ${n} of ${artifact.name}, as a file of its own in the folder. The file the model gave stays here too.`}
+      actions={<><Button onClick={onClose}>Cancel</Button>{there
+        ? <Button variant="danger" onClick={() => void put(true)}>Replace the file</Button>
+        : <Button variant="primary" disabled={!path.trim()} onClick={() => void put(false)}>Put it there</Button>}</>}>
+      <form className="app-stack files__ask" onSubmit={(e) => { e.preventDefault(); void put(false) }}>
+        <label className="d-field"><span className="d-field__label">Where, in the folder</span><input className="d-input d-input--mono" autoFocus value={path} onChange={(e) => { setPath(e.target.value); setThere(false) }} /></label>
+        {there && <Signal level="caution">There is a file {path.trim()} in the folder already. Replacing it loses what it holds now; or give another name.</Signal>}
+        {problem && <Signal level="caution">{problem}</Signal>}
+      </form>
+    </Dialog>
   )
+}
+
+/** What an artifact gives to what stands around it: the page of Files, or the small bar beside a conversation. */
+export interface ArtifactParts {
+  /** Null: not read yet, or not to be read. */
+  artifact: Artifact | null
+  n: number
+  versions: VersionFacts[]
+  onVersion: (n: number) => void
+  state: string
+  views: { value: View; options: { value: View; label: string }[]; onChange: (v: View) => void } | null
+  editing: boolean
+  onEdit: () => void
+  onCancel: () => void
+  /** Saves the edit as a new version, when there is one to save. */
+  save: (() => void) | null
+  menu: MenuEntry[]
+  notice: ReactNode
+  body: ReactNode
 }
 
 /** One artifact, at the version asked for; with none asked, its last, and the next one when the model gives it.
     In a session with a folder, it can be put there (`onPut` opens the file it became). */
-export function ArtifactView({ session, id, n: asked, folder, onPut }: { session: string; id: string; n?: number; folder: string | null; onPut: (e: FolderEntry) => void }) {
+export function ArtifactView({ session, id, n: asked, folder, onPut, frame = (parts) => <Bar parts={parts} /> }: { session: string; id: string; n?: number; folder: string | null; onPut: (e: FolderEntry) => void; frame?: (parts: ArtifactParts) => ReactNode }) {
   const tick = useFolderTick(session)
   const [facts, setFacts] = useState<{ artifact: Artifact; versions: VersionFacts[] } | null>(null)
   // `null`: the last version, whichever that is.
   const [n, setN] = useState<number | null>(asked ?? null)
   const [version, setVersion] = useState<Version | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [view, setView] = useState<'preview' | 'split' | 'source'>('preview')
+  const [view, setView] = useState<View>('preview')
+  const [putting, setPutting] = useState(false)
   // The person's own edit, from the version shown: saved, it is a new version, and the model's stays.
   const [editing, setEditing] = useState<{ from: number; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
@@ -161,13 +178,13 @@ export function ArtifactView({ session, id, n: asked, folder, onPut }: { session
     return () => { alive = false }
   }, [session, id, shown])
 
-  if (error) return <section className="chat" aria-label="Artifact"><div className="files__preview"><Signal level="caution">{error}</Signal></div></section>
-  if (!facts || !version || version.n !== shown) return <section className="chat" aria-label="Artifact"><p className="app-empty"><Glyph name="task-running" busy /> Reading…</p></section>
+  const none = { artifact: facts?.artifact ?? null, n: shown ?? 0, versions: facts?.versions ?? [], onVersion: () => {}, state: '', views: null, editing: false, onEdit: () => {}, onCancel: () => {}, save: null, menu: [], notice: null }
+  if (error) return <>{frame({ ...none, body: <div className="files__preview"><Signal level="caution">{error}</Signal></div> })}</>
+  if (!facts || !version || version.n !== shown) return <>{frame({ ...none, body: <p className="app-empty files__reading"><Glyph name="task-running" busy /> Reading…</p> })}</>
   const a = facts.artifact
   const chart = CHART.test(a.name)
   const previewable = a.shown_as !== 'text' || chart
   const panes = previewable ? view : 'source'
-  const made = facts.versions.find((v) => v.n === version.n)
   const text = editing?.text ?? version.text
   const save = async () => {
     flush.current?.()
@@ -176,6 +193,7 @@ export function ArtifactView({ session, id, n: asked, folder, onPut }: { session
     setRefused(null)
     try {
       await keepAsFile(session, a.name, editing.text)
+      void madeAnew(session)
       setEditing(null)
       setN(null)
     } catch (e) {
@@ -184,41 +202,53 @@ export function ArtifactView({ session, id, n: asked, folder, onPut }: { session
       setSaving(false)
     }
   }
-  const size = (bytes: number) => (bytes < 1000 ? `${bytes} bytes` : bytes < 1_000_000 ? `${(bytes / 1000).toFixed(1)} kB` : `${(bytes / 1_000_000).toFixed(1)} MB`)
-  return (
-    <section className="chat" style={{ gridTemplateRows: refused ? 'auto auto minmax(0, 1fr)' : 'auto minmax(0, 1fr)' }} aria-label={`${a.name}, a file the model gave you`}>
-      <header className="chat__head chat__head--tools">
-        <span className="chat__title">{a.name}</span>
-        <span className="d-type-caption d-text-tertiary">{made ? `${size(made.size)} · made ${when(made.made_at)}` : ''}</span>
-        <span className="app-spacer" />
-        {facts.versions.length > 1 && (
-          <Select label="Version" value={String(version.n)} onChange={(v) => setN(Number(v) === last ? null : Number(v))}
-            options={[...facts.versions].reverse().map((v) => ({ value: String(v.n), label: v.n === last ? `Version ${v.n}, the latest` : `Version ${v.n}` }))} />
-        )}
-        {previewable && <Segmented small label="View" value={view} onChange={setView} options={[{ value: 'preview', label: chart ? 'Drawn' : a.shown_as === 'html' ? 'As a page' : a.shown_as === 'svg' ? 'As a picture' : 'As it reads' }, { value: 'split', label: 'Side by side' }, { value: 'source', label: 'Source' }]} />}
-        {editing ? <>
-          <Button size="sm" variant="ghost" onClick={() => { setEditing(null); setRefused(null) }}>Cancel</Button>
-          <Button size="sm" variant="primary" disabled={saving || editing.text === version.text} onClick={() => void save()} title="Save as a new version (Ctrl+S, or ⌘S on a Mac). The one you edited stays.">Save as a new version</Button>
-        </> : <>
-          <Button size="sm" variant="ghost" onClick={() => { setEditing({ from: version.n, text: version.text }); if (previewable) setView('split') }}>Edit</Button>
-          {folder && <IntoFolder session={session} artifact={a} n={version.n} onPut={onPut} />}
-          <a className="d-button d-button--sm" href={versionFileUrl(session, id, version.n)} download={a.name}>Download</a>
-        </>}
-      </header>
-      {refused && <div className="files__notice"><Signal level="error">It was not saved: {refused}</Signal></div>}
+  return <>{frame({
+    artifact: a, n: version.n, versions: facts.versions, onVersion: (v) => setN(v === last ? null : v),
+    state: saving ? 'Saving…' : editing && editing.text !== version.text ? 'Not saved' : '',
+    views: previewable ? { value: view, onChange: setView, options: [{ value: 'preview', label: chart ? 'Drawn' : a.shown_as === 'html' ? 'As a page' : a.shown_as === 'svg' ? 'As a picture' : 'As it reads' }, { value: 'split', label: 'Side by side' }, { value: 'source', label: 'Source' }] } : null,
+    editing: Boolean(editing),
+    onEdit: () => { setEditing({ from: version.n, text: version.text }); if (previewable) setView('split') },
+    onCancel: () => { setEditing(null); setRefused(null) },
+    save: editing && !saving && editing.text !== version.text ? () => void save() : null,
+    menu: [
+      ...(!editing ? [{ label: 'Edit it', hint: 'as a new version', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => { setEditing({ from: version.n, text: version.text }); if (previewable) setView('split') } }] : []),
+      ...(folder ? [{ label: "Put it in the session's folder…", lead: <Icon icon={FolderInput} size="sm" />, onSelect: () => setPutting(true) }] : []),
+      { label: 'Download', lead: <Icon icon={Download} size="sm" />, onSelect: () => take(session, id, version.n, a.name) },
+      { label: 'Copy its text', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(text) },
+      { label: 'Copy the name', onSelect: () => void copyText(a.name) },
+    ],
+    notice: refused ? <div className="files__notice"><Signal level="error">It was not saved: {refused}</Signal></div> : null,
+    body: <>
       <div className="files__panes" data-view={panes === 'source' ? 'edit' : panes === 'preview' ? 'preview' : 'split'}>
         <Suspense fallback={<p className="app-empty files__edit"><Glyph name="task-running" busy /> Opening…</p>}>
           <Code key={`${id}:${version.n}:${editing ? 'edit' : 'read'}`} name={a.name} text={text} readOnly={!editing} wrap={a.shown_as === 'markdown'}
             onChange={(t) => setEditing((e) => (e ? { ...e, text: t } : e))} onSave={() => void save()} flush={flush} />
         </Suspense>
-        {previewable && (
-          <div className="files__preview">
-            {chart ? <Chart source={text} /> : a.shown_as === 'markdown' ? <Prose text={text}/>
-              : a.shown_as === 'svg' ? <Drawing text={text} name={a.name} />
-              : <RunningPage text={text} title={`${a.name}, as a page`} />}
-          </div>
-        )}
+        {previewable && (a.shown_as === 'html' ? <div className="files__preview files__preview--whole"><RunningPage text={text} title={`${a.name}, as a page`} /></div>
+          : <div className="files__preview" tabIndex={0} aria-label={`${a.name}, as it reads`}>{a.shown_as === 'svg' ? <Drawing text={text} name={a.name} /> : <div className="files__reading-width">{chart ? <Chart source={text} /> : <Reading text={text} />}</div>}</div>)}
       </div>
+      {putting && <IntoFolder session={session} artifact={a} n={version.n} onPut={onPut} onClose={() => setPutting(false)} />}
+    </>,
+  })}</>
+}
+
+/** Which version is shown, where there is no room for a list of them. */
+function Bar({ parts }: { parts: ArtifactParts }) {
+  const { artifact: a, versions, n } = parts, made = versions.find((v) => v.n === n), last = versions.at(-1)?.n
+  return (
+    <section className="files__bared" data-notice={parts.notice ? '' : undefined} aria-label={a ? `${a.name}, a file the model gave you` : 'A file the model gave you'}>
+      <header className="files__bared-head">
+        <span className="files__bared-facts" title={made ? `Made ${longTime(made.made_at)}` : undefined} aria-live="polite">{parts.state || (made ? `${shortSize(made.size)} · ${shortTime(made.made_at)}` : '')}</span>
+        {versions.length > 1 && !parts.editing && <ViewMenu said={`Version ${n}`} value={String(n)} onChange={(v) => parts.onVersion(Number(v))} options={[...versions].reverse().map((v) => ({ value: String(v.n), label: v.n === last ? `Version ${v.n}, the latest` : `Version ${v.n}` }))} />}
+        {parts.views && <ViewMenu {...parts.views} />}
+        {parts.menu.length > 0 && <Menu align="end" trigger={<Button size="sm" variant="ghost" iconOnly aria-label={`More for ${a?.name ?? 'this'}`}><Icon icon={Ellipsis} size="sm" /></Button>} items={parts.menu} />}
+        {parts.editing && <>
+          <Button size="sm" variant="ghost" onClick={parts.onCancel}>Cancel</Button>
+          <Button size="sm" variant="primary" disabled={!parts.save} onClick={() => parts.save?.()} title="Save as a new version (Ctrl+S, or ⌘S on a Mac). The one you edited stays.">Save as a new version</Button>
+        </>}
+      </header>
+      {parts.notice}
+      {parts.body}
     </section>
   )
 }

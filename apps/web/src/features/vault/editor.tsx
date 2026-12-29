@@ -5,16 +5,18 @@
    ticked, callouts, rules). Typing `[[` offers the vault's notes. Loaded the first time a note is opened. */
 import { useEffect, useRef, type RefObject } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { EditorState, StateEffect, StateField, type Range } from '@codemirror/state'
-import { Decoration, drawSelection, EditorView, keymap, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import { EditorSelection, EditorState, StateEffect, StateField, type Range } from '@codemirror/state'
+import { Decoration, drawSelection, EditorView, keymap, placeholder, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { search, searchKeymap, highlightSelectionMatches } from '@codemirror/search'
+import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import { syntaxHighlighting, syntaxTree } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown'
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import type { InlineContext, MarkdownConfig } from '@lezer/markdown'
 import { tags } from '@lezer/highlight'
+import { finding } from '@/features/files/find-panel'
+import { DRAGGED } from '@/data/places'
 import { codeHighlighter } from '../../ui/code-highlighter'
 import { Prose } from '../../ui/prose'
 import { Chart } from '../../ui/chart'
@@ -84,6 +86,10 @@ export interface NoteHooks {
   tag: (tag: string) => void
   /** The notes to offer after `[[`: each with the name a link to it would use. */
   notes: () => { title: string; path: string; link: string; aliases: string[] }[]
+  /** The link a file of this vault is written as, when it is let go in the note; `null` for one from elsewhere. */
+  linkTo?: (dragged: string) => string[] | null
+  /** Puts a file of the computer beside the notes, and gives what shows it in the note. */
+  put?: (file: File) => Promise<string | null>
 }
 
 const PICTURE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i
@@ -171,30 +177,103 @@ class ChartWidget extends WidgetType {
   destroy() { const r = this.root; this.root = null; queueMicrotask(() => r?.unmount()) }
 }
 
-/** The note's charts, each drawn in place of its text while the cursor is elsewhere. Kept apart from the rest of the
+/** The cells of a table's line; `\|` is a letter of a cell, also inside `[[Name\|shown]]`. */
+export const cellsOf = (line: string): string[] => line.trim().replace(/^\|/, '').replace(/(?<!\\)\|\s*$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'))
+
+/** A cell's text with its marks drawn: links, emphasis, code, tags. */
+function drawInline(into: HTMLElement, text: string, hooks: NoteHooks) {
+  const mark = /(!?\[\[[^\]]+\]\])|\[([^\]]+)\]\((\S+?)\)|\*\*(.+?)\*\*|~~(.+?)~~|\*([^*\s][^*]*)\*|`([^`]+)`|(?<![\p{L}\p{N}&/])#([\p{L}\p{N}_\-/]*\p{L}[\p{L}\p{N}_\-/]*)|<br\s*\/?>/giu
+  let done = 0
+  const piece = (tag: string, cls: string, words: string) => { const el = document.createElement(tag); el.className = cls; drawInline(el, words, hooks); into.append(el) }
+  for (const m of text.matchAll(mark)) {
+    into.append(text.slice(done, m.index))
+    done = m.index + m[0].length
+    if (m[1]) {
+      const { target, anchor, shown } = partsOf(m[1].replace(/^!?\[\[|\]\]$/g, ''))
+      into.append(new LinkWidget(shown || (anchor ? `${target}${target ? ' › ' : ''}${anchor}` : target), target, anchor, Boolean(target) && hooks.resolve(target) === null, hooks).toDOM())
+    } else if (m[2]) {
+      const a = document.createElement('a')
+      a.className = 'cm-mdlink'; a.textContent = m[2]; a.title = m[3]!
+      a.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); if (!goOut(m[3]!)) hooks.follow(partsOf(m[3]!).target, partsOf(m[3]!).anchor, e.ctrlKey || e.metaKey) }
+      into.append(a)
+    } else if (m[4]) piece('span', 'cm-strong', m[4])
+    else if (m[5]) piece('span', 'cm-strike', m[5])
+    else if (m[6]) piece('span', 'cm-em', m[6])
+    else if (m[7]) { const c = document.createElement('code'); c.className = 'cm-inline-code'; c.textContent = m[7]; into.append(c) }
+    else if (m[8]) { const t = document.createElement('span'); t.className = 'cm-hashtag'; t.dataset.tag = m[8]; t.textContent = `#${m[8]}`; into.append(t) }
+    else into.append(document.createElement('br'))
+  }
+  into.append(text.slice(done))
+}
+
+/** Opens an address of the web. False when it is none: it is a file of the vault then. */
+function goOut(address: string): boolean {
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(address)) return false
+  if (/^(https?|mailto|tel):/i.test(address)) window.open(address, '_blank', 'noopener,noreferrer')
+  return true
+}
+
+/** A table in the note, drawn. Pressed, the cursor goes into the row that was pressed, and it is text again. */
+class TableWidget extends WidgetType {
+  constructor(readonly source: string, readonly hooks: NoteHooks) { super() }
+  eq(o: TableWidget) { return o.source === this.source }
+  toDOM(view: EditorView) {
+    const box = document.createElement('div'), table = document.createElement('table')
+    box.className = 'cm-table'
+    const lines = this.source.split('\n'), ways = cellsOf(lines[1] ?? '').map((c) => (/^:.*:$/.test(c) ? 'center' : /:$/.test(c) ? 'end' : ''))
+    lines.forEach((line, i) => {
+      if (i === 1 || !line.trim()) return
+      const tr = document.createElement('tr')
+      tr.dataset.line = String(i)
+      const cells = cellsOf(line)
+      for (let n = 0; n < ways.length; n++) {
+        const cell = document.createElement(i ? 'td' : 'th')
+        cell.dir = 'auto'
+        if (ways[n]) cell.style.textAlign = ways[n]!
+        drawInline(cell, cells[n] ?? '', this.hooks)
+        tr.append(cell)
+      }
+      table.append(tr)
+    })
+    box.append(table)
+    box.onmousedown = (e) => {
+      if (e.button !== 0 || view.state.readOnly) return
+      e.preventDefault()
+      const row = Number((e.target as HTMLElement).closest('tr')?.dataset.line ?? 0)
+      const at = view.state.doc.line(Math.min(view.state.doc.lineAt(view.posAtDOM(box)).number + row, view.state.doc.lines)).to
+      view.focus()
+      view.dispatch({ selection: { anchor: at }, effects: focused.of(true) })
+    }
+    return box
+  }
+  ignoreEvent() { return true }
+}
+
+/** The note's charts and tables, each drawn in place of its text while the cursor is elsewhere. Kept apart from the rest of the
     preview: what stands for whole lines is the editor's state, not its view's. */
-const charts = StateField.define<{ drawn: DecorationSet; focus: boolean }>({
-  create: (state) => ({ drawn: chartsIn(state, false), focus: false }),
+const drawnWhole = (hooks: NoteHooks) => StateField.define<{ drawn: DecorationSet; focus: boolean }>({
+  create: (state) => ({ drawn: wholeIn(state, false, hooks), focus: false }),
   update(was, tr) {
     const told = tr.effects.find((e) => e.is(focused))
     const focus = told ? (told.value as boolean) : was.focus
     if (!tr.docChanged && !tr.selection && focus === was.focus && syntaxTree(tr.startState) === syntaxTree(tr.state)) return was
-    return { drawn: chartsIn(tr.state, focus), focus }
+    return { drawn: wholeIn(tr.state, focus, hooks), focus }
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.drawn),
 })
 
-function chartsIn(state: EditorState, focus: boolean): DecorationSet {
+function wholeIn(state: EditorState, focus: boolean, hooks: NoteHooks): DecorationSet {
   const out: Range<Decoration>[] = []
   const { doc, selection } = state
   syntaxTree(state).iterate({
     enter: (node) => {
-      if (node.name !== 'FencedCode') return
+      if (node.name !== 'FencedCode' && node.name !== 'Table') return
+      // Inside a quote or a list its lines begin with their marks: left as text.
       const first = doc.lineAt(node.from), last = doc.lineAt(node.to)
-      if (!/^\s*(`{3,}|~{3,})\s*mermaid\s*$/i.test(first.text) || last.number - first.number < 2) return false
+      if (node.name === 'Table' ? node.from !== first.from : !/^\s*(`{3,}|~{3,})\s*mermaid\s*$/i.test(first.text) || last.number - first.number < 2) return false
       if (focus && selection.ranges.some((r) => r.from <= last.to && r.to >= first.from)) return false
-      const source = doc.sliceString(first.to + 1, last.from - 1)
-      if (source.trim()) out.push(Decoration.replace({ widget: new ChartWidget(source), block: true }).range(first.from, last.to))
+      const source = node.name === 'Table' ? doc.sliceString(first.from, last.to) : doc.sliceString(first.to + 1, last.from - 1)
+      if (source.trim()) out.push(Decoration.replace({ widget: node.name === 'Table' ? new TableWidget(source, hooks) : new ChartWidget(source), block: true }).range(first.from, last.to))
       return false
     },
   })
@@ -320,6 +399,11 @@ function decorate(view: EditorView, hooks: NoteHooks): DecorationSet {
             else out.push(Decoration.replace({ widget: new LinkWidget(text || (anchor ? `${target || ''}${target ? ' › ' : ''}${anchor.replace(/#/g, ' › ')}` : target), target, anchor, Boolean(target) && to === null, hooks) }).range(node.from, node.to))
             return false
           }
+          case 'URL': {
+            const address = doc.sliceString(node.from, node.to)
+            if (/^https?:/i.test(address)) out.push(Decoration.mark({ class: 'cm-mdlink cm-mdlink--out', attributes: { title: address } }).range(node.from, node.to))
+            return
+          }
           case 'HashTag': {
             const tag = doc.sliceString(node.from + 1, node.to)
             out.push(Decoration.mark({ class: 'cm-hashtag', attributes: { 'data-tag': tag } }).range(node.from, node.to))
@@ -364,7 +448,14 @@ function decorate(view: EditorView, hooks: NoteHooks): DecorationSet {
           }
           case 'FencedCode': {
             const a = doc.lineAt(node.from).number, b = doc.lineAt(node.to).number
-            for (let n = a; n <= b; n++) lineClass(doc.line(n).from, `cm-codeblock${n === a ? ' cm-codeblock--first' : ''}${n === b ? ' cm-codeblock--last' : ''}`)
+            const first = doc.line(a), end = doc.line(b), fence = /^\s*(?:`{3,}|~{3,})\s*([\w+#.-]*)/.exec(first.text)
+            const still = !view.hasFocus || !state.selection.ranges.some((r) => r.from <= end.to && r.to >= first.from)
+            const quiet = still && fence !== null && b > a && /^\s*(`{3,}|~{3,})\s*$/.test(end.text)
+            for (let n = a; n <= b; n++) {
+              const edge = n === a ? ' cm-codeblock--first' : n === b ? ' cm-codeblock--last' : ''
+              out.push(Decoration.line({ class: `cm-codeblock${edge}${quiet && edge ? ' cm-codeblock--edge' : ''}`, attributes: quiet && n === a && fence[1] ? { 'data-lang': fence[1] } : {} }).range(doc.line(n).from))
+            }
+            if (quiet) { if (first.to > first.from) out.push(hidden.range(first.from, first.to)); if (end.to > end.from) out.push(hidden.range(end.from, end.to)) }
             return false
           }
           default:
@@ -389,6 +480,9 @@ function livePreview(hooks: NoteHooks) {
       mousedown: (e) => {
         const tag = (e.target as HTMLElement).closest('.cm-hashtag') as HTMLElement | null
         if (tag && (e.ctrlKey || e.metaKey)) { e.preventDefault(); hooks.tag(tag.dataset.tag ?? '') ; return true }
+        // A link out of the vault opens as one inside it does; with Shift the cursor goes into its text.
+        const out = (e.target as HTMLElement).closest<HTMLElement>('.cm-mdlink--out')
+        if (out && e.button === 0 && !e.shiftKey && goOut(out.title)) { e.preventDefault(); return true }
         return false
       },
     },
@@ -407,7 +501,7 @@ function linkCompletions(hooks: NoteHooks) {
       from,
       options: hooks.notes().flatMap((n) => [
         { label: n.title, detail: n.path.includes('/') ? n.path.slice(0, n.path.lastIndexOf('/')) : undefined, apply: closes ? n.link : `${n.link}]]`, type: 'text' },
-        ...n.aliases.map((a) => ({ label: a, detail: `${n.title}, by its alias`, apply: closes ? `${n.link}|${a}` : `${n.link}|${a}]]`, type: 'text' })),
+        ...n.aliases.filter((a) => a.toLowerCase() !== n.title.toLowerCase()).map((a) => ({ label: a, detail: `${n.title}, by its alias`, apply: closes ? `${n.link}|${a}` : `${n.link}|${a}]]`, type: 'text' })),
       ]),
       validFor: /^[^\]|#\n]*$/,
     }
@@ -422,11 +516,76 @@ const look = EditorView.theme({
   '.cm-line': { padding: '0 var(--d-space-24)' },
   '.cm-cursor': { borderLeftColor: 'var(--d-color-text-primary)', borderLeftWidth: '2px' },
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: 'var(--d-color-fill-selected)' },
-  '.cm-panels': { backgroundColor: 'var(--d-color-bg-raised)', color: 'var(--d-color-text-primary)' },
+  '.cm-panels, .cm-panels.cm-panels-top': { zIndex: '2', backgroundColor: 'transparent', color: 'inherit', border: 'none' },
+  '.cm-selectionMatch': { backgroundColor: 'var(--d-color-fill-hover)' },
+  '.cm-searchMatch': { backgroundColor: 'var(--d-color-fill-selected)', borderRadius: '2px' },
+  '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--d-color-caution-tint)' },
   '.cm-tooltip.cm-tooltip-autocomplete': { backgroundColor: 'var(--d-color-bg-overlay, var(--d-color-bg-raised))', border: 'var(--d-stroke-hairline) solid var(--d-color-border-default)', borderRadius: 'var(--d-radius-md)', fontFamily: 'var(--d-font-family-sans)' },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul': { maxHeight: '18rem', minWidth: '14rem', padding: 'var(--d-space-4)', fontFamily: 'inherit' },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { display: 'flex', alignItems: 'center', gap: 'var(--d-space-12)', height: '1.75rem', padding: '0 var(--d-space-8)', borderRadius: 'var(--d-radius-sm)' },
+  '.cm-completionMatchedText': { textDecoration: 'none', fontWeight: 'var(--d-font-weight-semibold)' },
+  '.cm-completionLabel': { flex: '1', overflow: 'hidden', textOverflow: 'ellipsis' },
   '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--d-color-fill-selected)', color: 'var(--d-color-text-primary)' },
-  '.cm-completionDetail': { color: 'var(--d-color-text-tertiary)', marginInlineStart: 'var(--d-space-8)', fontStyle: 'normal' },
+  '.cm-completionDetail': { color: 'var(--d-color-text-tertiary)', marginInlineStart: '0', fontSize: 'var(--d-type-caption-size)', fontStyle: 'normal' },
 })
+
+/** Puts a mark on both sides of what is chosen, or takes it off again. */
+function marked(mark: string) {
+  return (v: EditorView): boolean => {
+    v.dispatch(v.state.changeByRange((r) => {
+      const n = mark.length, doc = v.state.doc
+      if (doc.sliceString(r.from - n, r.from) === mark && doc.sliceString(r.to, r.to + n) === mark) return { changes: [{ from: r.from - n, to: r.from }, { from: r.to, to: r.to + n }], range: EditorSelection.range(r.from - n, r.to - n) }
+      return { changes: [{ from: r.from, insert: mark }, { from: r.to, insert: mark }], range: EditorSelection.range(r.from + n, r.to + n) }
+    }), { userEvent: 'input', scrollIntoView: true })
+    return true
+  }
+}
+/** The lines that are chosen become tasks; tasks are ticked, and unticked. */
+function ticked(v: EditorView): boolean {
+  const { doc, selection: { main } } = v.state
+  const changes = []
+  for (let n = doc.lineAt(main.from).number; n <= doc.lineAt(main.to).number; n++) {
+    const line = doc.line(n), task = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([^\]])\]/.exec(line.text), item = /^(\s*(?:[-*+]|\d+[.)])\s+)/.exec(line.text)
+    if (task) changes.push({ from: line.from + task[1]!.length, to: line.from + task[1]!.length + 1, insert: task[2] === ' ' ? 'x' : ' ' })
+    else if (item) changes.push({ from: line.from + item[1]!.length, insert: '[ ] ' })
+    else changes.push({ from: line.from + /^\s*/.exec(line.text)![0].length, insert: '- [ ] ' })
+  }
+  v.dispatch({ changes, userEvent: 'input' })
+  return true
+}
+
+/** What is let go in the note, or pasted: a thing of the vault becomes a link to it, a file of the computer is put beside the
+    notes and shown. */
+function takesThings(hooks: NoteHooks) {
+  const files = (v: EditorView, list: File[], at: number) => {
+    void (async () => {
+      for (const f of list) {
+        const link = await hooks.put?.(f)
+        if (!link) continue
+        const pos = Math.min(at, v.state.doc.length)
+        v.dispatch({ changes: { from: pos, insert: `${link}\n` }, userEvent: 'input.drop' })
+        at = pos + link.length + 1
+      }
+    })()
+  }
+  return EditorView.domEventHandlers({
+    drop: (e, v) => {
+      const data = e.dataTransfer, at = v.posAtCoords({ x: e.clientX, y: e.clientY }) ?? v.state.selection.main.head
+      if (!data) return false
+      const thing = data.getData(DRAGGED), links = thing ? hooks.linkTo?.(thing) : null
+      if (links?.length) { e.preventDefault(); e.stopPropagation(); const text = links.join(' '); v.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + text.length }, userEvent: 'input.drop' }); v.focus(); return true }
+      if (!thing && data.files.length && hooks.put) { e.preventDefault(); e.stopPropagation(); files(v, [...data.files], at); return true }
+      return false
+    },
+    paste: (e, v) => {
+      const list = [...(e.clipboardData?.files ?? [])]
+      if (!list.length || !hooks.put || e.clipboardData?.getData('text/plain')) return false
+      e.preventDefault()
+      files(v, list, v.state.selection.main.head)
+      return true
+    },
+  })
+}
 
 const REST_MS = 120
 
@@ -439,14 +598,18 @@ export interface NoteEditorProps {
   onChange: (text: string) => void
   onSave: () => void
   flush?: RefObject<(() => void) | null>
-  /** A place in the text to go to once it is shown (a heading's line, a mention's place). */
-  at?: number | null
+  /** A place in the text to go to once it is shown (a heading's line, a mention's place). A new object goes there again. */
+  at?: { pos: number } | null
+  /** The line that is written in. */
+  onLine?: (line: number) => void
+  /** Shows it as it reads, or as its source. */
+  onSource?: () => void
 }
 
-export default function NoteEditor({ text, readOnly, source, hooks, onChange, onSave, flush, at }: NoteEditorProps) {
+export default function NoteEditor({ text, readOnly, source, hooks, onChange, onSave, flush, at, onLine, onSource }: NoteEditorProps) {
   const holder = useRef<HTMLDivElement>(null)
-  const told = useRef({ onChange, onSave, hooks })
-  told.current = { onChange, onSave, hooks }
+  const told = useRef({ onChange, onSave, hooks, onLine, onSource })
+  told.current = { onChange, onSave, hooks, onLine, onSource }
   const view = useRef<EditorView | null>(null)
   useEffect(() => {
     const place = holder.current
@@ -459,6 +622,8 @@ export default function NoteEditor({ text, readOnly, source, hooks, onChange, on
       follow: (t, a, w) => told.current.hooks.follow(t, a, w),
       tag: (t) => told.current.hooks.tag(t),
       notes: () => told.current.hooks.notes(),
+      linkTo: (d) => told.current.hooks.linkTo?.(d) ?? null,
+      put: async (f) => (await told.current.hooks.put?.(f)) ?? null,
     }
     let rest: ReturnType<typeof setTimeout> | undefined
     let more = false
@@ -475,26 +640,36 @@ export default function NoteEditor({ text, readOnly, source, hooks, onChange, on
           history(),
           drawSelection(),
           highlightSelectionMatches(),
-          search({ top: true }),
+          finding(),
           markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [wikiLinks, hashTags] }),
           syntaxHighlighting(codeHighlighter),
-          source ? [] : [livePreview(hooks), charts, EditorView.focusChangeEffect.of((_, focus) => focused.of(focus))],
+          source ? [] : [livePreview(hooks), drawnWhole(hooks), EditorView.focusChangeEffect.of((_, focus) => focused.of(focus))],
           autocompletion({ override: [linkCompletions(hooks)], icons: false }),
           closeBrackets(),
           look,
+          placeholder('Write here. [[ leads to another note, # makes a tag.'),
           EditorView.lineWrapping,
+          takesThings(hooks),
           EditorState.readOnly.of(readOnly),
           EditorState.tabSize.of(4),
           EditorView.contentAttributes.of({ 'aria-label': 'The note', spellcheck: 'true' }),
+          // Each line begins at the side its own writing begins at.
+          EditorView.perLineTextDirection.of(true),
           keymap.of([
             { key: 'Mod-s', preventDefault: true, run: () => { tell(); told.current.onSave(); return true } },
+            { key: 'Mod-b', preventDefault: true, run: marked('**') },
+            { key: 'Mod-i', preventDefault: true, run: marked('*') },
+            { key: 'Mod-Enter', preventDefault: true, run: ticked },
+            { key: 'Mod-e', preventDefault: true, run: () => { told.current.onSource?.(); return Boolean(told.current.onSource) } },
             ...markdownKeymap,
             ...searchKeymap,
             ...historyKeymap,
             indentWithTab,
-            ...defaultKeymap,
+            // Alt with an arrow goes back and forward in the window.
+            ...defaultKeymap.filter((k) => !/^Alt-Arrow(Left|Right)$/.test(k.key ?? '')),
           ]),
           EditorView.updateListener.of((u) => {
+            if (u.selectionSet || u.docChanged) told.current.onLine?.(u.state.doc.lineAt(u.state.selection.main.head).number)
             if (!u.docChanged) return
             if (rest === undefined) told.current.onChange(u.view.state.doc.toString())
             else more = true
@@ -516,10 +691,10 @@ export default function NoteEditor({ text, readOnly, source, hooks, onChange, on
   // Sent to a place in the note: a heading, a mention.
   useEffect(() => {
     const v = view.current
-    if (!v || at === null || at === undefined) return
-    const pos = Math.max(0, Math.min(at, v.state.doc.length))
+    if (!v || !at) return
+    const pos = Math.max(0, Math.min(at.pos, v.state.doc.length))
     v.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'center' }) })
     v.focus()
   }, [at])
-  return <div ref={holder} className="vault__editor" />
+  return <div ref={holder} className="vault__editor" data-source={source ? '' : undefined} />
 }

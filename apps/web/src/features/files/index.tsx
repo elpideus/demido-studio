@@ -1,473 +1,523 @@
-/* Files (DECISIONS I8, research note 46): a file manager over the places the person added, the vaults and each
-   session's folder, and nothing else of the computer. Down the side the places; in the middle a folder, its path a
-   row of places to go back to; a file opens beside it as Files opens any (`Viewer`). What is in a place is moved by
-   dragging it: onto a folder, onto a part of the path, onto a place, into another Files window (out of Demido too),
-   or into a session; Ctrl (or Alt) copies. Files dragged in from the computer are put where they are dropped. */
-import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+/* Files (DECISIONS I8, research note 46): a file manager over the places the person added, the vaults and each session's
+   folder, and nothing else of the computer. At the left the places, with what was opened lately, what models made and what was
+   deleted; then a folder, as a list whose folders open where they stand, or as pictures. A file opens beside its folder, which
+   grows narrow and stays; what is to be known of it is at the right.
+
+   What is in a place is moved by dragging it: onto a folder, a part of the path, a place, into another Files window (out of
+   Demido too), or into a session; Ctrl (or Alt) copies. Files dragged in from the computer are put where they are dropped. */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { ArrowUp, BookOpen, ChevronRight, Copy, FilePlus, Folder, FolderInput, FolderPlus, Gift, HardDrive, Home, MessageSquare, MessagesSquare, Network, PenLine, RefreshCw, Upload, Wallpaper, X } from 'lucide-react'
+import { ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, ClipboardPaste, Clock, Eye, FilePlus, Folder, FolderInput, FolderOpen, FolderPlus, Gift, HardDrive, LayoutGrid, List as ListSign, MessageSquareText, MessagesSquare, Plus, SearchX, Trash2, Undo2, Unplug, Upload, X } from 'lucide-react'
 import type { Feature } from '@/app/registry'
-import { useFilesFocus } from '@/data/artifacts'
+import { useFilesFocus, type Artifact } from '@/data/artifacts'
 import { CoreProblem } from '@/data/core'
-import { isUnder, listFolder, newFile, useFolderTick, useFolderTicks, watchFolders, type FolderEntry, type Listing } from '@/data/session-files'
-import { addPlace, DRAGGED, forgetPlace, importVault, keepInStep, moveTo, newFolder, newVault, readPlaces, renamePlace, stepNow, upload, usePlaces, watchPlaces, whereOf, type Dragged, type Place } from '@/data/places'
-import { setSetting } from '@/data/settings'
+import { addPlace, newFolder, placeIdOf, readPlaces, usePlaces, watchPlaces, whereOf, type Place } from '@/data/places'
+import type { CoreSession } from '@/data/real-sessions'
+import { draftKey, isUnder, listDeleted, newFile, useDrafts, useFolderTicks, watchFolders, type Deleted, type FolderEntry } from '@/data/session-files'
+import { setSetting, useSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
-import { pictureFromPlace, readWallpapers, SETTING } from '@/data/wallpaper'
-import { Button, ContextMenu, Dialog, Glyph, Icon, Signal, Tip, Toggle, type MenuEntry } from '@/ui'
-import { copyText } from '@/ui/clipboard'
+import { Button, Empty, Icon, Menu, Segmented, Signal, Skeleton, Tip, type MenuEntry } from '@/ui'
+import { longTime, plural, shortSize, shortTime } from '@/ui/format'
+import { inField, useKeysHere } from '@/ui/keys'
+import { Fact, FactList, Find, Fold, Group, List, Place as PlaceLine, Row, Some } from '@/ui/list'
+import { Main, Mid, Screen, Side, useScreen } from '@/ui/screen'
 import { AskBeside } from '@/features/sessions/ask-beside'
-import { ArtifactList, ArtifactView, useArtifacts } from './artifact'
+import { AboutEntry, AboutFolder, AboutMany, When } from './about'
+import { Naming, useActs } from './acts'
+import { ARTIFACT_SIGN, ArtifactView, take, useArtifacts } from './artifact'
+import { NameIt } from './ask'
+import { giveBack } from './folder'
 import { InStep } from './in-step'
-import { DeletedFiles, ICON, NameIt, size, useEntryMenu, Viewer } from './folder'
+import { entryAt, joined, kindOf, nameOf, parentOf, signOf } from './kinds'
+import { Columns, FileList } from './list'
+import { useFolder, useSearch, type By, type Order } from './listing'
+import { useMade, useMakers } from './made'
+import { letGoIn, paste, putFiles, useDropMark, useHeld, useMoved } from './ops'
+import { AddPlace, HomeOffer, PlaceItem, usePlaceActs } from './places'
+import { emptyRecent, takeOff, useRecent, wasOpened } from './recent'
+import { useChosen } from './rows'
+import { DetailsSlot, InDetails } from './slot'
+import { Viewer, ViewMenu, type Parts } from './viewer'
+import './files.css'
 
-type Open = { kind: 'file'; entry: FolderEntry } | { kind: 'artifact'; id: string; n?: number }
-interface At { where: string; path: string; open: Open | null }
-
+type Page = 'place' | 'recent' | 'made' | 'gone'
+type Open = { kind: 'file'; entry: FolderEntry } | { kind: 'artifact'; session: string; id: string; n?: number } | null
+/** Where the person is: a page of Files, the folder of a place it shows, and what is open. Kept, so that Files opens where it
+    was left. */
+interface At { page: Page; where: string; path: string; open: Open }
 const LAST = 'demido.files.at'
-
-/** How the window shows a file, by its name: for a file named in an address, before the core has listed it. */
-function shownAsOf(name: string): FolderEntry['shown_as'] {
-  const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
-  if (ext === 'md' || ext === 'markdown') return 'markdown'
-  if (ext === 'html' || ext === 'htm') return 'html'
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'].includes(ext)) return 'image'
-  if (ext === 'svg') return 'svg'
-  if (ext === 'pdf') return 'pdf'
-  if (['mp4', 'webm', 'mov', 'mkv', 'ogv'].includes(ext)) return 'video'
-  if (['mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(ext)) return 'audio'
-  return 'text'
-}
-const parentOf = (path: string) => path.split('/').slice(0, -1).join('/')
-const joined = (folder: string, name: string) => (folder ? `${folder}/${name}` : name)
-
-/** What is dragged now, read from a drag: a file of a place, or files of the computer. */
-function dragged(e: DragEvent): Dragged | 'files' | null {
-  const types = [...e.dataTransfer.types]
-  if (types.includes(DRAGGED)) {
-    try { return JSON.parse(e.dataTransfer.getData(DRAGGED)) as Dragged } catch { return null }
-  }
-  return types.includes('Files') ? 'files' : null
-}
-const canTake = (e: DragEvent) => [...e.dataTransfer.types].some((t) => t === DRAGGED || t === 'Files')
-
-/** Drops into a folder of a place: a file of a place moved (or, with Ctrl or Alt, copied) there, files of the
-    computer put there. */
-async function dropInto(e: DragEvent, where: string, folder: string, after: () => void) {
-  e.preventDefault()
-  const what = dragged(e)
-  const copy = e.ctrlKey || e.altKey
-  if (what === 'files') {
-    const files = [...e.dataTransfer.files]
-    let put = 0
-    for (const f of files) {
-      try {
-        await upload(where, folder, f)
-        put += 1
-      } catch (err) {
-        const there = (err as { status?: number }).status === 409
-        toast(there ? `${f.name} is there already.` : `${f.name} was not put there. ${(err as Error).message}`, there ? { label: 'Replace it', run: () => void upload(where, folder, f, true).then(after) } : undefined, 'task-failed')
-      }
-    }
-    if (put) toast(put === 1 ? `${files[0].name} put in ${folder || 'the place'}.` : `${put} files put in ${folder || 'the place'}.`, undefined, 'task-done')
-    after()
-    return
-  }
-  if (!what) return
-  const to = joined(folder, what.name)
-  if (what.where === where && (what.path === to || isUnder(folder, what.path))) return
+const NOWHERE: At = { page: 'place', where: '', path: '', open: null }
+function lastAt(): At {
   try {
-    const moved = await moveTo(what, where, to, copy)
-    const links = moved.links_updated ? ` ${moved.links_updated === 1 ? 'One link' : `${moved.links_updated} links`} to it ${moved.links_updated === 1 ? 'was' : 'were'} updated.` : ''
-    toast(`${what.name} ${copy ? 'copied' : 'moved'} to ${folder || 'the top of the place'}.${links}`, undefined, 'task-done')
-    if (moved.links_failed.length) toast(`The links in ${moved.links_failed.map((l) => `${l.path} (${l.why})`).join(', ')} still lead to its old place.`, undefined, 'task-failed')
-  } catch (err) {
-    toast(`${what.name} was not ${copy ? 'copied' : 'moved'}. ${(err as Error).message}`, undefined, 'task-failed')
-  }
-  after()
+    const got = JSON.parse(localStorage.getItem(LAST) ?? 'null') as Partial<At> | null
+    return got?.where !== undefined ? { page: got.page ?? 'place', where: got.where, path: got.path ?? '', open: got.open?.kind === 'file' ? got.open : null } : NOWHERE
+  } catch { return NOWHERE }
 }
 
-/** Where something can be dropped: marked while it is over it. */
-function useDropMark() {
-  const [over, setOver] = useState(false)
-  return {
-    over,
-    props: (onDrop: (e: DragEvent) => void) => ({
-      onDragOver: (e: DragEvent) => { if (canTake(e)) { e.preventDefault(); e.dataTransfer.dropEffect = e.ctrlKey || e.altKey || [...e.dataTransfer.types].includes('Files') ? 'copy' : 'move'; setOver(true) } },
-      onDragLeave: () => setOver(false),
-      onDrop: (e: DragEvent) => { setOver(false); onDrop(e) },
-    }),
-  }
+const BY: [By, string][] = [['name', 'Name'], ['changed', 'When it changed'], ['size', 'Size'], ['kind', 'Kind']]
+const ASKABLE = new Set(['markdown', 'html', 'text', 'svg', 'pdf'])
+const FIRST_ORDER: Order = { by: 'name', down: false }
+
+/** A file just made is there to be written in: the keyboard goes into it as soon as its editor is up. */
+function writeSoon(root: React.RefObject<HTMLElement | null>, tries = 30) {
+  const at = root.current?.querySelector<HTMLElement>('.files__open .cm-content')
+  if (at) at.focus()
+  else if (tries) window.setTimeout(() => writeSoon(root, tries - 1), 60)
 }
 
-/* ───────── the places ───────── */
+/* ───────── the way to a folder ───────── */
 
-const PLACE_ICON = { vault: BookOpen, folder: HardDrive, session: MessageSquare }
-
-function PlaceRow({ place, current, onGo, onChanged }: { place: Place; current: boolean; onGo: () => void; onChanged: () => void }) {
-  const drop = useDropMark()
-  const navigate = useNavigate()
-  const [asking, setAsking] = useState<'rename' | 'step' | 'forget' | null>(null)
-  const where = whereOf(place)
-  const menu: MenuEntry[] = [
-    { label: 'Open', onSelect: onGo },
-    ...(place.kind === 'vault' ? [{ label: 'Open in the Vault', lead: <Icon icon={Network} size="sm" />, onSelect: () => navigate(`/vault/${encodeURIComponent(place.id)}`) }] : []),
-    { label: 'Copy its path', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(place.path) },
-    ...(place.kind !== 'session' ? [{ label: 'Rename…', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => setAsking('rename') }] : []),
-    ...(place.kind === 'vault' && place.own ? [{ label: place.keep_in_step ? 'Kept in step with…' : 'Keep in step with an Obsidian vault…', lead: <Icon icon={RefreshCw} size="sm" />, onSelect: () => setAsking('step') }] : []),
-    ...(place.keep_in_step ? [{ label: 'Step now', onSelect: () => void stepNow(place.id).then((s) => toast(s.came.length + s.went.length + s.conflicts.length ? `${s.came.length} came, ${s.went.length} went${s.conflicts.length ? `, ${s.conflicts.length} kept as both` : ''}.` : 'They are in step.'), (e: Error) => toast(e.message, undefined, 'task-failed')).finally(() => void readPlaces()) }] : []),
-    ...(place.kind !== 'session' && place.id !== 'vault' ? [{ kind: 'sep' as const }, { label: 'Forget it…', hint: 'touches nothing in it', danger: true, onSelect: () => setAsking('forget') }] : []),
-  ]
-  const Ic = PLACE_ICON[place.kind]
+function Crumb({ label, where, path, onGo }: { label: string; where: string; path: string; onGo: (p: string) => void }) {
+  const drop = useDropMark((e) => void letGoIn(e, where, path, label))
+  return <><button type="button" className="files__crumb" onClick={() => onGo(path)} {...drop}>{label}</button><Icon icon={ChevronRight} size="sm" /></>
+}
+/** The folders above what the head names. With many, the middle ones are behind "…". */
+function Way({ place, where, path, onGo }: { place: Place; where: string; path: string; onGo: (p: string) => void }) {
+  const parts = path ? path.split('/') : [], all = parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join('/') }))
+  const hidden = all.length > 2 ? all.slice(0, -1) : [], shown = all.length > 2 ? all.slice(-1) : all
   return (
-    <li>
-      <ContextMenu items={menu}>
-        <button type="button" className="d-row d-row--compact files__place" aria-current={current ? 'true' : undefined} data-over={drop.over ? '' : undefined} data-missing={place.missing ? '' : undefined} onClick={onGo} {...drop.props((e) => void dropInto(e, where, '', onChanged))}>
-          <span className="d-row__lead"><Icon icon={Ic} size="sm" /></span>
-          <span className="d-row__text">
-            <span className="d-row__title">{place.name}</span>
-            {place.missing && <span className="d-row__sub">Not there now</span>}
-          </span>
-          {place.keep_in_step && (place.in_step?.held
-            ? <Tip label={`Not kept in step now. ${place.in_step.held.message}`}><span className="d-row__meta"><Glyph name="task-needs-input" label="Not kept in step now" /></span></Tip>
-            : <Tip label={`Kept in step with ${place.keep_in_step}`}><span className="d-row__meta"><Icon icon={RefreshCw} size="sm" /></span></Tip>)}
-          {place.obsidian && !place.keep_in_step && <span className="d-row__meta">Obsidian</span>}
-        </button>
-      </ContextMenu>
-      {asking === 'rename' && <NameIt title={`Rename ${place.name}`} text="What Files calls it. The folder keeps its own name." initial={place.name} action="Rename" onClose={() => setAsking(null)}
-        done={async (name) => { try { await renamePlace(place.id, name); onChanged(); return null } catch (e) { return (e as Error).message } }} />}
-      {asking === 'step' && <KeepInStep place={place} onClose={() => setAsking(null)} onDone={onChanged} />}
-      {asking === 'forget' && (
-        <Dialog open onOpenChange={(o) => !o && setAsking(null)} title={`Forget ${place.name}?`} text={`Files no longer shows it. Nothing in ${place.path} is touched: add it again whenever you like.`}
-          actions={<><Button onClick={() => setAsking(null)}>Cancel</Button><Button variant="danger" onClick={() => void forgetPlace(place.id).then(() => { setAsking(null); onChanged() }, (e: Error) => toast(e.message, undefined, 'task-failed'))}>Forget it</Button></>} />
-      )}
-    </li>
-  )
-}
-
-/** Keeps a vault of Demido's in step with an Obsidian vault elsewhere, both ways, or stops. */
-function KeepInStep({ place, onClose, onDone }: { place: Place; onClose: () => void; onDone: () => void }) {
-  const [path, setPath] = useState(place.keep_in_step ?? '')
-  const [problem, setProblem] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const go = async (stop: boolean) => {
-    setBusy(true)
-    try { await keepInStep(place.id, stop ? '' : path.trim()); onDone(); onClose() } catch (e) { setProblem((e as Error).message) } finally { setBusy(false) }
-  }
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={`Keep ${place.name} in step`}
-      text="With an Obsidian vault on this computer, both ways: what changes on one side is copied to the other as it happens. A note changed on both sides is kept as both; one deleted on one side goes to the other's trash, never for good. Obsidian's own settings stay where they are."
-      actions={<>
-        {place.keep_in_step && <Button variant="ghost" disabled={busy} onClick={() => void go(true)}>Stop</Button>}
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={busy || !path.trim()} onClick={() => void go(false)}>{busy ? 'Stepping…' : 'Keep in step'}</Button>
-      </>}>
-      <label className="d-field" style={{ marginBlockStart: 'var(--d-space-16)' }}><span className="d-field__label">The Obsidian vault's folder</span><input className="d-input d-input--mono" autoFocus value={path} placeholder="/home/you/Documents/My vault" onChange={(e) => { setPath(e.target.value); setProblem(null) }} /></label>
-      {problem && <Signal level="caution">{problem}</Signal>}
-    </Dialog>
-  )
-}
-
-/** Adds a place, makes a vault, or imports an Obsidian vault. */
-function AddPlace({ how, home, onClose, onAdded }: { how: 'place' | 'vault' | 'import'; home: string | null; onClose: () => void; onAdded: (p: Place) => void }) {
-  const [path, setPath] = useState(how === 'place' ? (home ?? '') : '')
-  const [name, setName] = useState('')
-  const [obsidian, setObsidian] = useState(false)
-  const [step, setStep] = useState(true)
-  const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<string | null>(null)
-  const go = async () => {
-    setBusy(true)
-    setProblem(null)
-    try {
-      if (how === 'vault') onAdded(await newVault(name.trim()))
-      else if (how === 'import') {
-        const got = await importVault(path.trim(), name.trim(), step)
-        toast(`${got.files.toLocaleString()} files imported into ${got.place.name}${step ? ', kept in step with the Obsidian vault from now on' : ''}.`, undefined, 'task-done')
-        if (got.left.length) toast(`${got.left.length === 1 ? '1 file was' : `${got.left.length.toLocaleString()} files were`} not imported: ${got.left.slice(0, 3).map((l) => `${l.path} (${l.why})`).join(', ')}${got.left.length > 3 ? ' and others' : ''}.`, undefined, 'task-failed')
-        onAdded(got.place)
-      } else onAdded(await addPlace(path.trim(), obsidian ? 'vault' : 'folder', name.trim()))
-      onClose()
-    } catch (e) {
-      setProblem((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  const title = how === 'vault' ? 'A new vault' : how === 'import' ? 'Import an Obsidian vault' : 'Add a place'
-  const text = how === 'vault' ? "A vault of notes in Demido's folder: Markdown read as Obsidian reads it, with links, tags and a graph."
-    : how === 'import' ? "Its notes and attachments are copied into a new vault in Demido's folder; Obsidian's own settings and trash stay behind. Kept in step, what changes in either is copied to the other from then on."
-    : 'A folder on the computer Demido runs on, to see and move its files here. Only the places you add are reached, and Demido\'s own folder never is.'
-  const ready = how === 'vault' ? Boolean(name.trim()) : Boolean(path.trim())
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={title} text={text}
-      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !ready} onClick={() => void go()}>{busy ? (how === 'import' ? 'Copying…' : 'Adding…') : how === 'vault' ? 'Make it' : how === 'import' ? 'Import it' : 'Add it'}</Button></>}>
-      <form className="app-stack" style={{ marginBlockStart: 'var(--d-space-16)' }} onSubmit={(e) => { e.preventDefault(); if (ready) void go() }}>
-        {how !== 'vault' && <label className="d-field"><span className="d-field__label">{how === 'import' ? "The Obsidian vault's folder" : "The folder's whole path"}</span><input className="d-input d-input--mono" autoFocus value={path} placeholder={home ?? '/home/you'} onChange={(e) => { setPath(e.target.value); setProblem(null) }} /></label>}
-        <label className="d-field"><span className="d-field__label">{how === 'vault' ? "The vault's name" : 'What Files calls it (optional)'}</span><input className="d-input" autoFocus={how === 'vault'} value={name} onChange={(e) => setName(e.target.value)} /></label>
-        {how === 'place' && <Toggle label="An Obsidian vault: read its notes, links and tags" checked={obsidian} onChange={setObsidian} />}
-        {how === 'import' && <Toggle label="Keep it in step with the Obsidian vault, both ways" checked={step} onChange={setStep} />}
-        {problem && <Signal level="caution">{problem}</Signal>}
-      </form>
-    </Dialog>
-  )
-}
-
-/* ───────── a folder ───────── */
-
-function Crumbs({ place, where, path, onGo, onChanged }: { place: Place; where: string; path: string; onGo: (p: string) => void; onChanged: () => void }) {
-  const parts = path ? path.split('/') : []
-  return (
-    <nav className="files__crumbs" aria-label="Where in the place">
-      <Crumb label={place.name} where={where} path="" current={!parts.length} onGo={onGo} onChanged={onChanged} />
-      {parts.map((p, i) => {
-        const at = parts.slice(0, i + 1).join('/')
-        return <span key={at} className="files__crumb-sep"><Icon icon={ChevronRight} size="sm" /><Crumb label={p} where={where} path={at} current={i === parts.length - 1} onGo={onGo} onChanged={onChanged} /></span>
-      })}
+    <nav className="files__way" aria-label="The folders above">
+      <Crumb label={place.name} where={where} path="" onGo={onGo} />
+      {hidden.length > 0 && <><Menu trigger={<button type="button" className="files__crumb" aria-label={`${plural(hidden.length, 'folder')} between`}>…</button>} items={hidden.map((h) => ({ label: h.name, lead: <Icon icon={Folder} size="sm" />, onSelect: () => onGo(h.path) }))} /><Icon icon={ChevronRight} size="sm" /></>}
+      {shown.map((p) => <Crumb key={p.path} label={p.name} where={where} path={p.path} onGo={onGo} />)}
     </nav>
   )
 }
-function Crumb({ label, where, path, current, onGo, onChanged }: { label: string; where: string; path: string; current: boolean; onGo: (p: string) => void; onChanged: () => void }) {
-  const drop = useDropMark()
-  return <button type="button" className="files__crumb" aria-current={current ? 'location' : undefined} data-over={drop.over ? '' : undefined} onClick={() => onGo(path)} {...drop.props((e) => void dropInto(e, where, path, onChanged))}>{label}</button>
+
+/** The folder a narrow list shows: a press goes to the one above it, or at the top gives the folder the whole page again. */
+function UpRow({ into, where, path, over, onUp }: { into: string; where: string; path: string; over: string | null; onUp: () => void }) {
+  const drop = useDropMark((e) => void letGoIn(e, where, parentOf(path), over ?? into))
+  return <Tip label={over ? `Up to ${over}` : 'The whole folder'}><button type="button" className="files__up" onClick={onUp} {...(over ? drop : {})}><Icon icon={over ? ArrowUp : FolderOpen} size="sm" /><span className="files__name" dir="auto">{into}</span></button></Tip>
 }
 
-function when(ms: number | null): string {
-  if (!ms) return ''
-  const d = new Date(ms)
-  const today = new Date()
-  return d.toDateString() === today.toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' })
-}
-
-function EntryRow({ entry, where, selected, onSelect, onOpen, menu, onChanged }: { entry: FolderEntry; where: string; selected: boolean; onSelect: () => void; onOpen: () => void; menu: MenuEntry[]; onChanged: () => void }) {
-  const drop = useDropMark()
-  const folder = entry.kind === 'folder'
-  const Ic = folder ? Folder : ICON[entry.shown_as ?? 'other']
-  const start = (e: DragEvent) => {
-    const what: Dragged = { where, path: entry.path, name: entry.name, kind: entry.kind, shown_as: entry.shown_as }
-    e.dataTransfer.setData(DRAGGED, JSON.stringify(what))
-    e.dataTransfer.setData('text/plain', entry.path)
-    e.dataTransfer.effectAllowed = 'copyMove'
-  }
+/** Back, forward, and up where the way is not shown. */
+function Steps({ back, on, up, children }: { back: (() => void) | null; on: (() => void) | null; up: (() => void) | null; children?: ReactNode }) {
+  const { size } = useScreen()
   return (
-    <ContextMenu items={menu}>
-      <button type="button" role="row" className="files__entry" aria-selected={selected} data-over={drop.over ? '' : undefined} draggable onDragStart={start}
-        onClick={onSelect} onDoubleClick={onOpen} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onOpen() } }}
-        {...(folder ? drop.props((e) => void dropInto(e, where, entry.path, onChanged)) : {})}>
-        <span className="files__entry-name" role="gridcell"><Icon icon={Ic} size="sm" />{entry.name}</span>
-        <span className="files__entry-size" role="gridcell">{folder ? '' : size(entry.size)}</span>
-        <span className="files__entry-when" role="gridcell">{when(entry.modified)}</span>
-      </button>
-    </ContextMenu>
+    <span className="files__steps">
+      {size !== 'narrow' && <>
+        <Tip label="Back" side="bottom"><Button variant="ghost" size="sm" iconOnly aria-label="Back" disabled={!back} onClick={() => back?.()}><Icon icon={ChevronLeft} /></Button></Tip>
+        <Tip label="Forward" side="bottom"><Button variant="ghost" size="sm" iconOnly aria-label="Forward" disabled={!on} onClick={() => on?.()}><Icon icon={ChevronRight} /></Button></Tip>
+      </>}
+      {size === 'narrow' && up && <Tip label="Up a folder" side="bottom"><Button variant="ghost" size="sm" iconOnly aria-label="Up a folder" onClick={up}><Icon icon={ArrowUp} /></Button></Tip>}
+      {children}
+    </span>
   )
 }
 
-function FolderView({ place, where, path, hidden, onGo, onOpen }: { place: Place; where: string; path: string; hidden: boolean; onGo: (p: string) => void; onOpen: (e: FolderEntry) => void }) {
-  const tick = useFolderTick(where)
-  const bump = useFolderTicks((s) => s.bump)
-  const [listing, setListing] = useState<Listing | null>(null)
-  const [problem, setProblem] = useState<string | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [making, setMaking] = useState<'file' | 'folder' | null>(null)
-  const navigate = useNavigate()
-  const pick = useRef<HTMLInputElement>(null)
-  const drop = useDropMark()
-  const again = () => bump(where)
-  useEffect(() => {
-    let alive = true
-    listFolder(where, path, hidden).then((l) => { if (alive) { setListing(l); setProblem(null) } }, (e: Error) => { if (alive) setProblem(e.message) })
-    // The core watches a folder for a minute after it is listed: listed again before that ends, so it stays watched.
-    const keep = window.setInterval(() => { listFolder(where, path, hidden).then((l) => { if (alive) setListing(l) }, () => {}) }, 45_000)
-    return () => { alive = false; window.clearInterval(keep) }
-  }, [where, path, hidden, tick])
-  const menu = useEntryMenu(where, onOpen, () => again(), () => again())
-  const itemsOf = (e: FolderEntry): MenuEntry[] => {
-    const base = menu.items(e, () => onGo(e.path), false).map((m, i) => (i === 0 && e.kind === 'folder' && m.kind !== 'sep' && m.kind !== 'label' ? { ...m, label: 'Open' } : m))
-    const note = place.kind === 'vault' && e.kind === 'file' && e.name.toLowerCase().endsWith('.md')
-    // A picture can be the wallpaper (DECISIONS I12): copied, so that it stays when the file moves.
-    if (e.kind === 'file' && /\.(jpe?g|png|webp|avif|gif|bmp)$/i.test(e.name)) {
-      base.splice(1, 0, { label: 'Use as the wallpaper', lead: <Icon icon={Wallpaper} size="sm" />, onSelect: () => void pictureFromPlace(place.id, e.path).then((p) => { setSetting(SETTING, `picture:${p.id}`); void readWallpapers(); toast(`${e.name} is the wallpaper now.`, undefined, 'task-done') }, (err: Error) => toast(`Not the wallpaper. ${err.message}`, undefined, 'task-failed')) })
-    }
-    return note ? [{ label: 'Open in the Vault', lead: <Icon icon={Network} size="sm" />, onSelect: () => navigate(`/vault/${encodeURIComponent(place.id)}/${e.path.split('/').map(encodeURIComponent).join('/')}`) }, ...base] : base
-  }
-  const entries = listing?.entries ?? []
-  const keys = (e: React.KeyboardEvent) => {
-    if (!entries.length || (e.target as HTMLElement).closest('input')) return
-    const at = entries.findIndex((x) => x.path === selected)
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      const next = entries[Math.max(0, Math.min(entries.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))]
-      setSelected(next.path)
-      ;(e.currentTarget.querySelector(`[data-path="${CSS.escape(next.path)}"] button`) as HTMLElement | null)?.focus()
-    } else if (e.key === 'Backspace' && path) {
-      e.preventDefault()
-      onGo(parentOf(path))
-    }
-  }
-  return (
-    <section className="files__folder" aria-label={path || place.name}>
-      <header className="files__bar">
-        <Tip label="Up a folder"><Button size="sm" variant="ghost" iconOnly aria-label="Up a folder" disabled={!path} onClick={() => onGo(parentOf(path))}><Icon icon={ArrowUp} size="sm" /></Button></Tip>
-        <Crumbs place={place} where={where} path={path} onGo={onGo} onChanged={again} />
-        <span className="app-spacer" />
-        <Tip label="A new folder here"><Button size="sm" variant="ghost" iconOnly aria-label="New folder" onClick={() => setMaking('folder')}><Icon icon={FolderPlus} size="sm" /></Button></Tip>
-        <Tip label="A new file here"><Button size="sm" variant="ghost" iconOnly aria-label="New file" onClick={() => setMaking('file')}><Icon icon={FilePlus} size="sm" /></Button></Tip>
-        <Tip label="Put files from this computer here (or drop them in)"><Button size="sm" variant="ghost" iconOnly aria-label="Put files here" onClick={() => pick.current?.click()}><Icon icon={Upload} size="sm" /></Button></Tip>
-        <input ref={pick} type="file" multiple hidden onChange={(e) => {
-          const files = [...(e.target.files ?? [])]
-          e.target.value = ''
-          void Promise.all(files.map((f) => upload(where, path, f).catch((err: Error) => toast(`${f.name}: ${err.message}`, undefined, 'task-failed')))).then(() => again())
-        }} />
-      </header>
-      {!path && <InStep place={place} />}
-      <div className="files__list" role="grid" aria-label="What is in the folder" data-over={drop.over ? '' : undefined} onKeyDown={keys}
-        {...drop.props((e) => { if (!(e.target as HTMLElement).closest('.files__entry[data-over]')) void dropInto(e, where, path, again) })}>
-        <div className="files__entry files__entry--head" role="row"><span role="columnheader">Name</span><span role="columnheader">Size</span><span role="columnheader">Changed</span></div>
-        {problem ? <p className="app-empty">{problem}</p>
-          : !listing ? <p className="app-empty"><Glyph name="task-running" busy /> Reading…</p>
-          : !entries.length ? <p className="app-empty">Nothing here yet. Drop files in, or make one.</p>
-          : entries.map((e) => (
-            <div key={e.path} data-path={e.path} role="presentation">
-              <EntryRow entry={e} where={where} selected={selected === e.path} menu={itemsOf(e)} onChanged={again}
-                onSelect={() => setSelected(e.path)} onOpen={() => (e.kind === 'folder' ? onGo(e.path) : onOpen(e))} />
-            </div>
-          ))}
-        {listing && listing.more > 0 && <p className="app-empty">{listing.more.toLocaleString()} more not listed.</p>}
-      </div>
-      <div className="files__deleted-list"><DeletedFiles session={where} onBack={(e) => { again(); if (e.kind === 'file') onOpen(e) }} /></div>
-      {menu.dialog}
-      {making && <NameIt title={making === 'folder' ? 'A new folder' : 'A new file'} text={`In ${path || place.name}.`} initial={joined(path, making === 'folder' ? 'New folder' : place.kind === 'vault' ? 'Untitled.md' : 'notes.md')} action="Make it" onClose={() => setMaking(null)}
-        done={async (p) => {
-          try {
-            if (making === 'folder') { await newFolder(where, p); again(); onGo(p) } else { const made = await newFile(where, p); again(); onOpen(made) }
-            return null
-          } catch (e) {
-            return e instanceof CoreProblem && e.status === 409 ? `${p} is there already.` : (e as Error).message
-          }
-        }} />}
-    </section>
-  )
+/** The places. As signs only where a list stands beside them; a window that shows one column at a time gives them all of it
+    when there is no list. */
+function Places({ beside, actions, children }: { beside: boolean; actions: ReactNode; children: ReactNode }) {
+  const { size } = useScreen()
+  return <Side rail={size !== 'narrow' || beside} icon={Folder} title="Files" actions={actions}>{children}</Side>
 }
 
-/* ───────── Files ───────── */
+/* ───────── a file, open ───────── */
 
-function Group({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
+/** The ways to see what is open: side by side where there is room, else behind the one that is chosen. */
+function Views({ tight, ...v }: NonNullable<Parts['views']> & { tight?: boolean }) {
+  const { size } = useScreen()
+  return size === 'wide' && !tight ? <Segmented small label="View" {...v} /> : <ViewMenu {...v} />
+}
+
+function OpenFile({ place, where, entry, now, lead, onOpen, onGo, onClose, onRenamed, onStep, asking, onAsk }: {
+  place: Place; where: string; entry: FolderEntry; /** The same file as its folder lists it now. */ now: FolderEntry; lead: ReactNode
+  onOpen: (e: FolderEntry) => void; onGo: (p: string) => void; onClose: () => void; onRenamed: (from: string, to: FolderEntry) => void; onStep: (way: 1 | -1) => void; asking: boolean; onAsk: () => void
+}) {
+  const acts = useActs({ where, place, onOpen, onGo, onRenamed, onDeleted: onClose })
+  const askable = ASKABLE.has(entry.shown_as ?? '')
+  const written = entry.shown_as === 'markdown' || entry.shown_as === 'html' || entry.shown_as === 'text'
   return (
     <>
-      <p className="d-list__label files__group">{title}{action}</p>
-      <ul className="d-list">{children}</ul>
+      <Viewer session={where} entry={written ? entry : now} folder={place.path} onOpen={onOpen} onStep={onStep} onRenamed={(e) => onRenamed(entry.path, e)} onDeleted={onClose} frame={(p: Parts) => (
+        <>
+          <Main flush lead={lead} sub={p.state || undefined} title={acts.naming ? <Naming where={where} entry={entry} onDone={(to) => acts.renamed(entry.path, to)} /> : entry.name}
+            menu={[...p.menu, ...(p.menu.length ? [{ kind: 'sep' as const }] : []), ...acts.menu([entry]).slice(1), { kind: 'sep' }, { label: 'Close it', hint: 'Esc', lead: <Icon icon={X} size="sm" />, onSelect: onClose }]}
+            actions={<>
+              {p.views && <Views {...p.views} tight={asking} />}
+              {askable && <Tip label="Ask Demido about this file" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={asking} aria-label="Ask Demido about this file" onClick={onAsk}><Icon icon={MessagesSquare} /></Button></Tip>}
+              {p.editable && (p.save || p.saving) && <Button size="sm" variant="primary" disabled={!p.save} onClick={() => p.save?.()} title="Save (Ctrl+S, or ⌘S on a Mac)">Save</Button>}
+            </>}>
+            <div className="files__open" data-notice={p.notice ? '' : undefined}>{p.notice}{p.body}</div>
+          </Main>
+          <InDetails><AboutEntry where={where} place={place} entry={{ ...now, size: p.size || now.size, modified: p.modified ?? now.modified }} facts={p.facts} /></InDetails>
+        </>
+      )} />
+      {acts.dialogs}
     </>
   )
 }
 
+/* ───────── what models made ───────── */
+
+function OpenArtifact({ session, id, n, place, title, lead, onPut }: { session: string; id: string; n?: number; place: Place | null; title: string; lead: ReactNode; onPut: (e: FolderEntry) => void }) {
+  const navigate = useNavigate()
+  const toSession = () => navigate(`/sessions/${encodeURIComponent(session)}`)
+  return (
+    <ArtifactView session={session} id={id} n={n} folder={place?.path ?? null} onPut={onPut} frame={(p) => {
+      const made = p.versions.find((v) => v.n === p.n), last = p.versions.at(-1)?.n
+      return (
+        <>
+          <Main flush lead={lead} title={p.artifact?.name ?? 'A file a model made'} sub={p.state || (p.artifact && p.n !== last ? `Version ${p.n}, not the latest` : undefined)}
+            menu={[{ label: 'Open its session', lead: <Icon icon={MessageSquareText} size="sm" />, onSelect: toSession }, ...p.menu]}
+            actions={<>
+              {p.views && <Views {...p.views} tight={p.editing} />}
+              {p.editing && <><Button size="sm" variant="ghost" onClick={p.onCancel}>Cancel</Button><Button size="sm" variant="primary" disabled={!p.save} onClick={() => p.save?.()} title="Save as a new version (Ctrl+S, or ⌘S on a Mac). The one you edited stays.">Save as a new version</Button></>}
+            </>}>
+            <div className="files__open" data-notice={p.notice ? '' : undefined}>{p.notice}{p.body}</div>
+          </Main>
+          {p.artifact && <InDetails>
+            <Fold id="files.about" title="About it">
+              <FactList>
+                <Fact name="Kind">{kindOf({ name: p.artifact.name, kind: 'file', shown_as: p.artifact.shown_as })}</Fact>
+                {made && <Fact name="Size" title={`${made.size.toLocaleString('en-GB')} bytes`}>{shortSize(made.size)}</Fact>}
+                <When name="Made" at={made?.made_at} />
+              </FactList>
+              <Button size="sm" onClick={toSession}><Icon icon={MessageSquareText} size="sm" /><span className="files__name">{title}</span></Button>
+            </Fold>
+            <Fold id="files.versions" title="Versions" end={p.versions.length}>
+              <List label="Versions">{[...p.versions].reverse().map((v) => <Row key={v.n} title={v.n === last ? `Version ${v.n}, the latest` : `Version ${v.n}`} end={shortTime(v.made_at)} current={v.n === p.n} onSelect={() => { if (!p.editing) p.onVersion(v.n) }} opens={false}
+                menu={[{ label: 'Download', onSelect: () => take(session, id, v.n, p.artifact!.name) }]} />)}</List>
+            </Fold>
+          </InDetails>}
+        </>
+      )
+    }} />
+  )
+}
+
+/** Every made thing, under the session it was made in. */
+function MadeList({ sessions, of, open, q, onOpen }: { sessions: CoreSession[]; of: (s: CoreSession) => Artifact[] | null; open: string | null; q: string; onOpen: (a: Artifact) => void }) {
+  const words = q.toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const fits = (text: string) => words.every((w) => text.toLocaleLowerCase().includes(w))
+  const shown = sessions.map((s) => ({ s, list: (of(s) ?? []).filter((a) => !words.length || fits(`${a.name} ${s.title}`)), read: of(s) !== null })).filter((g) => g.list.length || (!g.read && !words.length))
+  if (!shown.length) return words.length ? <Empty icon={SearchX} title="Nothing by that name" text="No made file, and no session that has some, is called so." /> : null
+  return (
+    <List label="Made by models">
+      <Some of={shown} first={40}>{({ s, list, read }) => (
+        <Group key={s.id} label={s.title || 'A session'} end={shortTime(s.updated_at)}>
+          {!read && <Skeleton rows={Math.min(3, s.artifacts ?? 1)} lead />}
+          {list.map((a) => <Row key={a.id} lead={<Icon icon={ARTIFACT_SIGN[a.shown_as]} />} title={a.name} end={a.versions > 1 ? plural(a.versions, 'version') : shortSize(a.size)} current={a.id === open} onSelect={() => onOpen(a)} menu={[
+            { label: 'Open', lead: <Icon icon={ARTIFACT_SIGN[a.shown_as]} size="sm" />, onSelect: () => onOpen(a) }, { label: 'Download', onSelect: () => take(a.session_id, a.id, a.versions, a.name) },
+          ]} />)}
+        </Group>
+      )}</Some>
+    </List>
+  )
+}
+
+/* ───────── what was deleted ───────── */
+
+const KEPT_DAYS = 30
+/** Everything deleted and still kept, of every place. */
+function useGone(places: Place[], on: boolean) {
+  const ticks = useFolderTicks((s) => s.ticks), missed = useFolderTicks((s) => s.all)
+  const [got, setGot] = useState<{ place: Place; d: Deleted }[] | null>(null)
+  const key = places.map((p) => p.id).join()
+  useEffect(() => {
+    if (!on) return
+    let alive = true
+    void Promise.all(places.map((place) => listDeleted(whereOf(place)).then((all) => all.map((d) => ({ place, d })), () => []))).then((all) => { if (alive) setGot(all.flat().sort((a, b) => b.d.at - a.d.at)) })
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [on, key, ticks, missed])
+  return got
+}
+
+/* ───────── Files ───────── */
+
 export function Files() {
-  const places = usePlaces((s) => s.places)
-  const home = usePlaces((s) => s.home)
-  const problem = usePlaces((s) => s.problem)
-  const focus = useFilesFocus((s) => s.focus)
-  const clearFocus = useFilesFocus((s) => s.clear)
-  const [at, setAt] = useState<At | null>(() => { try { return JSON.parse(localStorage.getItem(LAST) ?? 'null') as At | null } catch { return null } })
-  const [hidden, setHidden] = useState(false)
-  // The one ask panel (I26), beside an open file of text or a PDF.
+  const places = usePlaces((s) => s.places), home = usePlaces((s) => s.home), problem = usePlaces((s) => s.problem)
+  const focus = useFilesFocus((s) => s.focus), clearFocus = useFilesFocus((s) => s.clear)
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  const [at, setAt] = useState<At>(lastAt)
+  /** Where the person was, and where they came back from. */
+  const [past, setPast] = useState<{ back: At[]; on: At[] }>({ back: [], on: [] })
+  const now = useRef(at)
+  now.current = at
+  const go = useCallback((next: At) => { setPast((p) => ({ back: [...p.back.slice(-60), now.current], on: [] })); setAt(next) }, [])
+  const back = () => { const to = past.back.at(-1); if (to) { setPast({ back: past.back.slice(0, -1), on: [at, ...past.on] }); setAt(to) } }
+  const forward = () => { const to = past.on[0]; if (to) { setPast({ back: [...past.back, at], on: past.on.slice(1) }); setAt(to) } }
+
+  const hidden = useSetting('ui.files.hidden', false), pictures = useSetting('ui.files.pictures', false), order = useSetting<Order>('ui.files.order', FIRST_ORDER)
+  const setOrder = (o: Order) => setSetting('ui.files.order', o.by === 'name' && !o.down ? undefined : o)
+  const [q, setQ] = useState('')
+  const land = useRef(false)
   const [askOpen, setAskOpen] = useState(false)
   const [adding, setAdding] = useState<'place' | 'vault' | 'import' | null>(null)
-  const [homeDismissed, setHomeDismissed] = useState(() => localStorage.getItem('demido.files.home') === 'no')
+  const [making, setMaking] = useState<'file' | 'folder' | null>(null)
+  const [homeNo, setHomeNo] = useState(() => localStorage.getItem('demido.files.home') === 'no')
+  const root = useRef<HTMLDivElement>(null), pick = useRef<HTMLInputElement>(null)
   useEffect(() => { watchFolders(); watchPlaces(); void readPlaces() }, [])
-  // A file named in the address (`?place=…&open=…`, from the Vault): its folder, and it, open.
+
+  // A file (`open`) or a folder (`in`) named in the address, from the Vault or for a window of its own.
   const location = useLocation()
   useEffect(() => {
-    const q = new URLSearchParams(location.search)
-    const id = q.get('place'), file = q.get('open')
-    if (!id || !file) return
-    const name = file.slice(file.lastIndexOf('/') + 1)
-    const w = id.startsWith('session:') ? id.slice('session:'.length) : `place:${id}`
-    setAt({ where: w, path: parentOf(file), open: { kind: 'file', entry: { name, path: file, kind: 'file', shown_as: shownAsOf(name), size: 0, modified: null } } })
-  }, [location.search])
-  useEffect(() => { if (at) localStorage.setItem(LAST, JSON.stringify({ ...at, open: at.open?.kind === 'file' ? at.open : null })) }, [at])
-  // An artifact opened from a conversation: its session's folder, and the artifact.
+    const ask = new URLSearchParams(location.search), id = ask.get('place'), file = ask.get('open'), folder = ask.get('in')
+    if (!id || (file === null && folder === null)) return
+    const where = id.startsWith('session:') ? id.slice('session:'.length) : `place:${id}`
+    go({ page: 'place', where, path: file ? parentOf(file) : (folder ?? ''), open: file ? { kind: 'file', entry: entryAt(file) } : null })
+  }, [location.search, go])
+  useEffect(() => { if (at !== NOWHERE) localStorage.setItem(LAST, JSON.stringify({ ...at, open: at.open?.kind === 'file' ? at.open : null })) }, [at])
+  // An artifact opened from a conversation.
   useEffect(() => {
     if (!focus) return
-    setAt({ where: focus.session, path: '', open: { kind: 'artifact', id: focus.artifact, n: focus.n } })
+    go({ page: 'made', where: now.current.where, path: now.current.path, open: { kind: 'artifact', session: focus.session, id: focus.artifact, n: focus.n } })
     clearFocus()
-  }, [focus, clearFocus])
+  }, [focus, clearFocus, go])
+
   const all = places ?? []
-  const place = all.find((p) => whereOf(p) === at?.where) ?? all[0]
+  const page = at.page
+  const place = all.find((p) => whereOf(p) === at.where) ?? all[0] ?? null
   const where = place ? whereOf(place) : ''
-  const path = place && at?.where === where ? at.path : ''
-  const open = place && at?.where === where ? at.open : null
-  const artifacts = useArtifacts(place?.kind === 'session' ? where : undefined)
-  const groups = useMemo(() => ({
-    vaults: all.filter((p) => p.kind === 'vault'),
-    folders: all.filter((p) => p.kind === 'folder'),
-    sessions: all.filter((p) => p.kind === 'session'),
-  }), [all])
-  const go = (p: Place, to = '') => setAt({ where: whereOf(p), path: to, open: null })
+  const here = place && at.where === where ? at : { ...at, path: '', open: null }
+  const path = here.path, open = page === 'place' && here.open?.kind === 'file' ? here.open : null
+  const artifact = page === 'made' && at.open?.kind === 'artifact' ? at.open : null
+  const into = path ? nameOf(path) : (place?.name ?? '')
+  const goTo = (p: Place, to = '') => { setQ(''); go({ page: 'place', where: whereOf(p), path: to, open: null }) }
+  const goPage = (p: Page) => { setQ(''); go({ ...at, page: p, open: null }) }
+  const goIn = (to: string) => { const from = path; setQ(''); go({ page: 'place', where, path: to, open: null }); chosen.only(from !== to && (!to || isUnder(from, to)) ? (to ? `${to}/` : '') + from.slice(to ? to.length + 1 : 0).split('/')[0]! : null); land.current = true }
+  const openFile = (e: FolderEntry, inside = where) => { wasOpened(inside, e); chosen.only(e.path); land.current = true; go({ page: 'place', where: inside, path: inside === where && page === 'place' && (path === '' || isUnder(e.path, path)) ? path : parentOf(e.path), open: { kind: 'file', entry: e } }) }
+  const close = () => { if (!open) return; chosen.only(open.entry.path); land.current = true; go({ ...here, path: !path || isUnder(open.entry.path, path) ? path : parentOf(open.entry.path), open: null }) }
   const refresh = () => void readPlaces()
-  const askable = open?.kind === 'file' && ['markdown', 'html', 'text', 'svg', 'pdf'].includes(open.entry.shown_as ?? '')
+
+  const folder = useFolder(where, path, hidden, order)
+  const found = useSearch(where, place?.kind === 'vault' && !hidden ? place.id : null, path, page === 'place' ? q : '', hidden)
+  const rows = found.rows ?? folder.rows
+  const chosen = useChosen(useMemo(() => (rows ?? []).map((r) => r.key), [rows]))
+  const picked = useMemo(() => (rows ?? []).filter((r) => chosen.keys.has(r.key)).map((r) => r.entry), [rows, chosen.keys])
+  // Going into a folder, out of it, or to a file leaves the keyboard in the list, where it was.
+  useEffect(() => {
+    if (!land.current || !rows) return
+    land.current = false
+    const at = document.activeElement
+    if (!at || at === document.body || root.current?.contains(at)) root.current?.querySelector<HTMLElement>(':is(.files__beside, .files__scroll) :is(.rows, .files__tiles)')?.focus({ preventScroll: true })
+  }, [rows, path, open])
+  const placeActs = usePlaceActs(page === 'place' ? place : null, refresh)
+  const held = useHeld((s) => s.things.length)
+  const drafts = useDrafts((s) => s.drafts)
+  const unsaved = useMemo(() => Object.entries(drafts).filter(([, d]) => !d.asWritten).map(([key]) => { const cut = key.indexOf('\u0000'); return { where: key.slice(0, cut), path: key.slice(cut + 1) } }), [drafts])
+
+  /** The one open now says so itself; listed once it is left, so that nothing moves while one writes. */
+  const elsewhere = unsaved.filter((u) => u.where !== where || u.path !== open?.entry.path)
+
+  const recent = useRecent((s) => s.list)
+  const makers = useMakers()
+  const made = useMade(makers.sessions, page === 'made')
+  const gone = useGone(all, page === 'gone')
+  const [goneAt, setGoneAt] = useState<string | null>(null)
+  const given = useArtifacts(page === 'place' && place?.kind === 'session' ? where : undefined)
+  const drop = useDropMark((e) => void letGoIn(e, where, path, into))
+
+  const stepPicture = (way: 1 | -1) => {
+    const all = (rows ?? []).map((r) => r.entry).filter((e) => e.shown_as === 'image' || e.shown_as === 'svg'), i = all.findIndex((e) => e.path === open?.entry.path), next = all[i + way]
+    if (i >= 0 && next) setAt((a) => ({ ...a, open: { kind: 'file', entry: next } }))
+  }
+  // Keys of the whole window, where nothing in it took them.
+  useKeysHere(root, true, (e) => {
+    const mod = e.ctrlKey || e.metaKey
+    if (inField(e) || (e.target as Element | null)?.closest?.('.cm-editor, [role="menu"], [role="dialog"]')) return
+    if (e.altKey && e.key === 'ArrowLeft') back()
+    else if (e.altKey && e.key === 'ArrowRight') forward()
+    else if (page === 'place' && ((e.altKey && e.key === 'ArrowUp') || (e.key === 'Backspace' && !mod))) { if (open) close(); else if (path) goIn(parentOf(path)); else return }
+    else if (e.key === 'Escape' && open) close()
+    else if (e.key === 'Escape' && page === 'place' && picked.length) chosen.only(null)
+    else if (page === 'place' && place && mod && e.shiftKey && e.key.toLowerCase() === 'n') setMaking('folder')
+    else if (page === 'place' && place && mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v' && held) void paste(where, path, into)
+    else return
+    e.preventDefault()
+  })
+
+  /* what can be made here, and how it is shown */
+  const make: MenuEntry[] = [
+    { label: 'New file…', lead: <Icon icon={FilePlus} size="sm" />, onSelect: () => setMaking('file') },
+    { label: 'New folder…', hint: 'Ctrl+Shift+N', lead: <Icon icon={FolderPlus} size="sm" />, onSelect: () => setMaking('folder') },
+    { label: 'Put files here…', hint: 'or drop them', lead: <Icon icon={Upload} size="sm" />, onSelect: () => pick.current?.click() },
+    ...(held ? [{ label: held === 1 ? 'Paste' : `Paste ${plural(held, 'thing')}`, hint: 'Ctrl+V', lead: <Icon icon={ClipboardPaste} size="sm" />, onSelect: () => void paste(where, path, into) }] : []),
+  ]
+  const views: MenuEntry[] = [
+    { label: 'As a list', lead: <Icon icon={ListSign} size="sm" />, checked: !pictures, onSelect: () => setSetting('ui.files.pictures', undefined) },
+    { label: 'As pictures', lead: <Icon icon={LayoutGrid} size="sm" />, checked: pictures, onSelect: () => setSetting('ui.files.pictures', true) },
+    { kind: 'label', label: 'Sorted by' },
+    ...BY.map(([by, label]): MenuEntry => ({ label, checked: order.by === by, onSelect: () => setOrder({ by, down: by === 'changed' || by === 'size' }) })),
+    { label: 'The other way round', lead: <Icon icon={ArrowUpDown} size="sm" />, checked: order.down !== (order.by === 'changed' || order.by === 'size'), onSelect: () => setOrder({ ...order, down: !order.down }) },
+    { kind: 'sep' },
+    { label: 'Hidden files', lead: <Icon icon={Eye} size="sm" />, checked: hidden, onSelect: () => setSetting('ui.files.hidden', hidden ? undefined : true) },
+  ]
+  // What is open here is moved (dragged, pasted, from any window): it stays open, where it is now.
+  useMoved((from, to, entry) => {
+    if (!open || open.kind !== 'file' || from.where !== where || !isUnder(open.entry.path, from.path)) return
+    const now = open.entry.path === from.path ? entry : { ...open.entry, path: entry.path + open.entry.path.slice(from.path.length) }
+    setAt((a) => ({ ...a, where: to, path: to === where && (!a.path || isUnder(now.path, a.path)) ? a.path : parentOf(now.path), open: { kind: 'file', entry: now } }))
+  })
+  const folderActs = useActs({ where, place, onOpen: openFile, onGo: goIn, onRenamed: (from, to) => { if (path === from) go({ ...here, path: to.path }) }, onDeleted: (p) => { if (isUnder(path, p)) goIn(parentOf(p)) } })
+  const thisFolder: FolderEntry = { name: into, path, kind: 'folder', shown_as: null, size: 0, modified: null }
+
+  const find = <Find value={q} onChange={setQ} label={page === 'made' ? 'Search what models made' : page === 'place' ? `Search in ${into || 'Files'}` : 'Search'} busy={found.busy} />
+  const nothing = found.rows
+    ? (found.busy ? <Skeleton rows={4} lead /> : <Empty icon={SearchX} title="Nothing by that name" text={found.more ? `The first 400 folders in ${into} were looked through. Go further in to search the rest.` : `Neither in ${into} nor in the folders in it.`} />)
+    : <Empty icon={FolderOpen} title="Nothing here yet" text="Drop files in from this computer, or make one." action={open ? undefined : <><Button onClick={() => setMaking('file')}><Icon icon={FilePlus} size="sm" />New file</Button><Button variant="ghost" onClick={() => pick.current?.click()}><Icon icon={Upload} size="sm" />Put files here</Button></>} />
+  const list = (quick: boolean) => !place ? null
+    : folder.problem && !found.rows ? <div className="files__said"><Signal level="caution" actions={<><Button size="sm" onClick={folder.again}>Try again</Button>{path && <Button size="sm" variant="ghost" onClick={() => goIn(parentOf(path))}>Up a folder</Button>}</>}>{into} could not be opened. {folder.problem}</Signal></div>
+    : !rows ? <Skeleton rows={8} lead />
+    : <>
+        <FileList where={where} place={place} path={path} into={into} rows={rows} chosen={chosen} current={open?.entry.path ?? null} quick={quick} pictures={pictures} words={found.rows ? found.words : undefined} label={`What is in ${into}`}
+          onOpen={openFile} onGo={quick ? undefined : goIn} onFold={found.rows ? (quick ? (p) => goIn(p) : undefined) : folder.fold} empty={nothing}
+          onRenamed={(from, to) => { if (open && isUnder(open.entry.path, from)) setAt((a) => ({ ...a, open: { kind: 'file', entry: open.entry.path === from ? to : { ...open.entry, path: to.path + open.entry.path.slice(from.length) } } })) }}
+          onDeleted={(p) => { if (open && isUnder(open.entry.path, p)) close() }} />
+        {found.rows && rows.length > 0 && found.more && <p className="app-empty">Only the first 400 folders were looked through.</p>}
+        {!found.rows && folder.listing && folder.listing.more > 0 && <p className="app-empty">{folder.listing.more.toLocaleString('en-GB')} more are not listed.</p>}
+      </>
+
+  const steps = (up: (() => void) | null, way?: ReactNode) => <Steps back={past.back.length ? back : null} on={past.on.length ? forward : null} up={up}>{way}</Steps>
+  const listedNow = open ? (rows?.find((r) => r.key === open.entry.path)?.entry ?? open.entry) : null
+  const askable = open && ASKABLE.has(open.entry.shown_as ?? '')
+  const asking = Boolean(askOpen && askable)
+  const placeOf = (w: string) => all.find((p) => whereOf(p) === w) ?? null
+  const inWords = (p: Place, file: string) => [p.name, ...parentOf(file).split('/').filter(Boolean)].join(' › ')
+  const hasDetails = page === 'place' ? Boolean(place) && (!place!.missing || Boolean(open)) : page === 'made' ? Boolean(artifact) : page === 'gone' && Boolean(gone?.some((g) => g.d.id === goneAt))
+  const known = recent.filter((r) => placeOf(r.where))
+  const goneNow = gone?.find((g) => g.d.id === goneAt) ?? null
+  const putBack = (g: { place: Place; d: Deleted }) => void giveBack(whereOf(g.place), g.d).then((e) => { if (e) toast(`${e.name} is back in ${parentOf(e.path) || g.place.name}.`, { label: 'Show it', run: () => { if (e.kind === 'file') openFile(e, whereOf(g.place)); else goTo(g.place, e.path) } }, 'task-done') })
+
   return (
-    <div className="app-split" data-ask={askOpen && askable ? '' : undefined}>
-      <aside className="app-side files__side" aria-label="Places">
-        <div className="app-side__head"><span className="d-type-headline">Files</span></div>
-        <div className="app-side__scroll">
-          {problem && !places && <Signal level="caution">{problem}</Signal>}
-          {!places && !problem && <p className="app-empty"><Glyph name="task-running" busy /> Reading the places…</p>}
-          {home && !homeDismissed && (
-            <div className="files__offer">
-              <span><Icon icon={Home} size="sm" /> Your home folder</span>
-              <span className="d-mono d-text-tertiary">{home}</span>
-              <span className="files__offer-acts">
-                <Button size="sm" onClick={() => void addPlace(home, 'folder').then((p) => { refresh(); go(p) }, (e: Error) => toast(e.message, undefined, 'task-failed'))}>Add it</Button>
-                <Button size="sm" variant="ghost" onClick={() => { localStorage.setItem('demido.files.home', 'no'); setHomeDismissed(true) }}>Not now</Button>
-              </span>
-            </div>
+    <DetailsSlot.Provider value={slot}>
+      <div ref={root} className="files">
+        <Screen name="files" place={`${page}:${where}:${path}:${open?.entry.path ?? artifact?.id ?? ''}`} details={hasDetails && !asking ? <div ref={setSlot} /> : undefined}>
+          <Places beside={Boolean(open || artifact)} actions={
+            <Menu align="end" trigger={<Button variant="ghost" size="sm" iconOnly aria-label="Add a place"><Icon icon={Plus} /></Button>} items={[
+              { label: 'Add a folder of this computer…', lead: <Icon icon={HardDrive} size="sm" />, onSelect: () => setAdding('place') },
+              { label: 'New vault…', lead: <Icon icon={FolderPlus} size="sm" />, onSelect: () => setAdding('vault') },
+              { label: 'Import an Obsidian vault…', lead: <Icon icon={FolderInput} size="sm" />, onSelect: () => setAdding('import') },
+            ]} />}>
+            <List label="Places">
+              <PlaceLine icon={Clock} name="Recent" current={page === 'recent'} onSelect={() => goPage('recent')} />
+              <PlaceLine icon={Gift} name="Made by models" current={page === 'made'} count={makers.count} onSelect={() => goPage('made')} />
+              <PlaceLine icon={Trash2} name="Deleted" current={page === 'gone'} onSelect={() => goPage('gone')} />
+              {elsewhere.length > 0 && <Group label="Not saved">{elsewhere.map((u) => { const p = placeOf(u.where); return p && <PlaceLine key={`${u.where}\u0000${u.path}`} icon={signOf(entryAt(u.path))} name={nameOf(u.path)} onSelect={() => openFile(entryAt(u.path), u.where)} /> })}</Group>}
+              {problem && !places && <div className="files__said"><Signal level="caution" actions={<Button size="sm" onClick={refresh}>Try again</Button>}>The places could not be read. {problem}</Signal></div>}
+              {!places && !problem && <Skeleton rows={5} lead />}
+              {all.some((p) => p.kind === 'vault') && <Group label="Vaults" fold="files.vaults">{all.filter((p) => p.kind === 'vault').map((p) => <PlaceItem key={p.id} place={p} current={page === 'place' && p.id === place?.id} onGo={() => goTo(p)} onChanged={refresh} />)}</Group>}
+              {places && <Group label="Folders" fold="files.folders">
+                {all.filter((p) => p.kind === 'folder').map((p) => <PlaceItem key={p.id} place={p} current={page === 'place' && p.id === place?.id} onGo={() => goTo(p)} onChanged={refresh} />)}
+                {home && !homeNo && <HomeOffer home={home} onAdd={() => void addPlace(home, 'folder').then((p) => { refresh(); goTo(p) }, (e: Error) => toast(e.message, undefined, 'task-failed'))} onNo={() => { localStorage.setItem('demido.files.home', 'no'); setHomeNo(true) }} />}
+                {!all.some((p) => p.kind === 'folder') && (!home || homeNo) && <PlaceLine icon={Plus} name="Add a folder…" opens={false} onSelect={() => setAdding('place')} />}
+              </Group>}
+              {all.some((p) => p.kind === 'session') && <Group label="Sessions' folders" fold="files.sessions"><Some of={all.filter((p) => p.kind === 'session')} first={60}>{(p) => <PlaceItem key={p.id} place={p} current={page === 'place' && p.id === place?.id} onGo={() => goTo(p)} onChanged={refresh} />}</Some></Group>}
+            </List>
+          </Places>
+
+          {page === 'place' && place && open && listedNow && <>
+            <Mid label={`What is in ${into}`} find={find} actions={<Menu align="end" trigger={<Button variant="ghost" size="sm" iconOnly aria-label="Make something here"><Icon icon={Plus} /></Button>} items={[...make, { kind: 'sep' }, { kind: 'more', label: 'Sorted by', items: views.slice(3, 8) }, ...views.slice(-1)]} />}>
+              <div className="files__beside" {...drop}>
+                {!found.rows && <UpRow into={into} where={where} path={path} over={path ? (nameOf(parentOf(path)) || place.name) : null} onUp={() => (path ? setAt((a) => ({ ...a, path: parentOf(path) })) : close())} />}
+                {list(true)}
+              </div>
+            </Mid>
+            <OpenFile key={`${where}\u0000${open.entry.path}`} place={place} where={where} entry={open.entry} now={listedNow} lead={steps(null)} onOpen={openFile} onGo={goIn} onClose={close} onStep={stepPicture}
+              onRenamed={(_, to) => { wasOpened(where, to); setAt((a) => ({ ...a, open: { kind: 'file', entry: to } })) }} asking={asking} onAsk={() => setAskOpen(!askOpen)} />
+          </>}
+
+          {page === 'place' && place && !open && (
+            <Main flush title={into} lead={steps(path ? () => goIn(parentOf(path)) : null, path ? <Way place={place} where={where} path={parentOf(path)} onGo={goIn} /> : undefined)}
+              menu={[...make, { kind: 'sep' }, ...(path ? folderActs.menu([thisFolder]).slice(1) : placeActs.items)]}
+              actions={!place.missing && <>
+                <span className="files__find">{find}</span>
+                <Tip label="How it is shown" side="bottom"><span><Menu align="end" trigger={<Button variant="ghost" size="sm" iconOnly aria-label="How it is shown"><Icon icon={pictures ? LayoutGrid : ListSign} /></Button>} items={views} /></span></Tip>
+                <Menu align="end" trigger={<Button variant="primary" size="sm" aria-label="New"><Icon icon={Plus} size="sm" /><span className="files__word">New</span></Button>} items={make} />
+              </>}>
+              {place.missing ? <div className="files__preview"><Empty icon={Unplug} title="This folder is not there now" text={<>A disk that is not attached, or a folder that was moved. Files shows it again when it is back at <span className="d-mono files__path">{place.path}</span></>} action={<Button onClick={refresh}>Look again</Button>} /></div> : (
+                <div className="files__whole" {...drop} onClick={(e) => { if (e.target === e.currentTarget || (e.target as Element).classList.contains('files__scroll')) chosen.only(null) }}>
+                  {!path && <InStep place={place} />}
+                  {!pictures && rows && rows.length > 0 && <Columns order={order} onOrder={setOrder} />}
+                  <div className="files__scroll">{list(false)}</div>
+                </div>
+              )}
+            </Main>
           )}
-          {groups.vaults.length > 0 && <Group title="Vaults" action={<Tip label="A new vault"><Button size="sm" variant="ghost" iconOnly aria-label="New vault" onClick={() => setAdding('vault')}><Icon icon={FilePlus} size="sm" /></Button></Tip>}>
-            {groups.vaults.map((p) => <PlaceRow key={p.id} place={p} current={p.id === place?.id} onGo={() => go(p)} onChanged={refresh} />)}
-          </Group>}
-          <Group title="Places" action={<Tip label="Add a place"><Button size="sm" variant="ghost" iconOnly aria-label="Add a place" onClick={() => setAdding('place')}><Icon icon={FolderPlus} size="sm" /></Button></Tip>}>
-            {groups.folders.map((p) => <PlaceRow key={p.id} place={p} current={p.id === place?.id} onGo={() => go(p)} onChanged={refresh} />)}
-            {!groups.folders.length && places && <li className="app-empty">Add a folder of this computer to see its files here.</li>}
-          </Group>
-          {groups.sessions.length > 0 && <Group title="Sessions' folders">
-            {groups.sessions.map((p) => <PlaceRow key={p.id} place={p} current={p.id === place?.id} onGo={() => go(p)} onChanged={refresh} />)}
-          </Group>}
-        </div>
-        <div className="app-side__foot files__side-foot">
-          <Button size="sm" variant="ghost" onClick={() => setAdding('import')}><Icon icon={FolderInput} size="sm" />Import an Obsidian vault</Button>
-          <Toggle label="Hidden files" checked={hidden} onChange={setHidden} />
-        </div>
-      </aside>
-      {adding && <AddPlace how={adding} home={home} onClose={() => setAdding(null)} onAdded={(p) => { refresh(); go(p) }} />}
-      {!place ? (
-        <section className="chat" aria-label="Files"><div className="files__preview app-stack"><p className="app-empty">Add a place to see its files.</p></div></section>
-      ) : open?.kind === 'file' ? (
-        <section className="files__opened" aria-label={open.entry.name}>
-          <header className="files__bar">
-            <Tip label={`Back to ${parentOf(open.entry.path) || place.name}`}><Button size="sm" variant="ghost" iconOnly aria-label="Back to the folder" onClick={() => setAt({ where, path: parentOf(open.entry.path), open: null })}><Icon icon={X} size="sm" /></Button></Tip>
-            <Crumbs place={place} where={where} path={parentOf(open.entry.path)} onGo={(p) => setAt({ where, path: p, open: null })} onChanged={() => {}} />
-            <span className="files__crumb-sep"><Icon icon={ChevronRight} size="sm" /><span className="files__crumb" aria-current="page">{open.entry.name}</span></span>
-            {askable && <><span className="app-spacer" /><Tip label="Ask about this file, beside it"><Button size="sm" variant="ghost" pressed={askOpen} onClick={() => setAskOpen(!askOpen)}><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button></Tip></>}
-          </header>
-          <Viewer key={`${where}\u0000${open.entry.path}`} session={where} entry={open.entry} folder={place.path} bare
-            onRenamed={(e) => setAt({ where, path: parentOf(e.path), open: { kind: 'file', entry: e } })} onDeleted={() => setAt({ where, path: parentOf(open.entry.path), open: null })} />
-        </section>
-      ) : open?.kind === 'artifact' ? (
-        <ArtifactView key={`${open.id}:${open.n ?? 'last'}`} session={where} id={open.id} n={open.n} folder={place.path} onPut={(e) => setAt({ where, path: parentOf(e.path), open: { kind: 'file', entry: e } })} />
-      ) : (
-        <div className="files__main">
-          {place.kind === 'session' && artifacts && artifacts.length > 0 && (
-            <div className="files__given">
-              <p className="d-list__label"><Icon icon={Gift} size="sm" /> Given to you in {place.name}</p>
-              <ArtifactList artifacts={artifacts} open={null} onOpen={(x) => setAt({ where, path, open: { kind: 'artifact', id: x.id } })} />
-            </div>
+          {page === 'place' && place && !open && !place.missing && <InDetails>
+            {picked.length > 1 ? <AboutMany entries={picked} /> : picked[0] ? <AboutEntry where={where} place={place} entry={picked[0]} look /> : <AboutFolder place={place} path={path} listing={folder.listing} />}
+            {given && given.length > 0 && !picked.length && <Fold id="files.given" title="Made by models here" end={given.length}><List label="Made by models here">{given.map((a) => <Row key={a.id} lead={<Icon icon={ARTIFACT_SIGN[a.shown_as]} />} title={a.name} end={a.versions > 1 ? plural(a.versions, 'version') : undefined} opens={false} onSelect={() => go({ ...at, page: 'made', open: { kind: 'artifact', session: where, id: a.id } })} />)}</List></Fold>}
+          </InDetails>}
+          {page === 'place' && !place && (
+            <Main title={places ? 'No places yet' : 'Files'}>
+              <div className="app-page"><div className="app-page__inner">{places ? <Empty icon={FolderOpen} title="Add a folder to see its files" text="Files shows the folders you add, your vaults and the folders of your sessions, and nothing else of this computer." action={<Button variant="primary" onClick={() => setAdding('place')}><Icon icon={Plus} size="sm" />Add a folder</Button>} /> : !problem && <Skeleton rows={6} lead />}</div></div>
+            </Main>
           )}
-          {place.missing ? <section className="chat"><div className="files__preview app-stack"><Signal level="caution">{place.name} is not there now ({place.path}): a disk not attached, or the folder moved. Files shows it again when it is back.</Signal></div></section>
-            : <FolderView place={place} where={where} path={path} hidden={hidden} onGo={(p) => setAt({ where, path: p, open: null })} onOpen={(e) => setAt({ where, path, open: { kind: 'file', entry: e } })} />}
-        </div>
-      )}
-      {askOpen && askable && place && open?.kind === 'file' && <AskBeside about={{ kind: 'file', place: place.id, path: open.entry.path }} title={`About ${open.entry.name}`} onClose={() => setAskOpen(false)}
-        suggestions={['What is this, in two lines?', 'What does it say about the dates and the people in it?', 'What should I do about it?']} />}
-    </div>
+
+          {page === 'recent' && (
+            <Main title="Recent" lead={steps(null)} menu={known.length ? [{ label: 'Empty this list', hint: 'the files stay', onSelect: emptyRecent }] : undefined}>
+              <div className="app-page"><div className="app-page__inner">
+                {!known.length ? <Empty icon={Clock} title="No files opened yet" text="Files you open here are listed, the last one first." /> : (
+                  <List label="Files opened lately"><Some of={known}>{(r) => {
+                    const p = placeOf(r.where)!, e = { ...entryAt(r.entry.path), shown_as: r.entry.shown_as }
+                    return <Row key={`${r.where}\u0000${r.entry.path}`} lead={<Icon icon={signOf(e)} />} title={r.entry.name} sub={inWords(p, r.entry.path)} end={shortTime(r.at)} onSelect={() => openFile(e, r.where)} menu={[
+                      { label: 'Open', lead: <Icon icon={signOf(e)} size="sm" />, onSelect: () => openFile(e, r.where) }, { label: 'Open its folder', lead: <Icon icon={FolderOpen} size="sm" />, onSelect: () => goTo(p, parentOf(r.entry.path)) },
+                      { kind: 'sep' }, { label: 'Take it off this list', onSelect: () => takeOff(r) },
+                    ]} />
+                  }}</Some></List>
+                )}
+              </div></div>
+            </Main>
+          )}
+
+          {page === 'made' && artifact && <>
+            <Mid label="Made by models" find={find}>{makers.sessions ? <MadeList sessions={makers.sessions} of={made.of} open={artifact.id} q={q} onOpen={(a) => go({ ...at, open: { kind: 'artifact', session: a.session_id, id: a.id } })} /> : <Skeleton rows={8} lead />}</Mid>
+            <OpenArtifact key={`${artifact.id}:${artifact.n ?? 'last'}`} session={artifact.session} id={artifact.id} n={artifact.n} place={placeOf(artifact.session)} title={makers.sessions?.find((s) => s.id === artifact.session)?.title ?? 'Its session'} lead={steps(null)} onPut={(e) => openFile(e, artifact.session)} />
+          </>}
+          {page === 'made' && !artifact && (
+            <Main title="Made by models" lead={steps(null)} actions={makers.count > 0 && <span className="files__find">{find}</span>}>
+              <div className="app-page"><div className="app-page__inner">
+                {made.failed > 0 && <Signal level="caution">What {plural(made.failed, 'session')} made could not be read.</Signal>}
+                {!makers.sessions ? <Skeleton rows={8} lead /> : !makers.count ? <Empty icon={Gift} title="Models made nothing yet" text="When a model gives you a file in a session, it is kept here with every version of it." /> : <MadeList sessions={makers.sessions} of={made.of} open={null} q={q} onOpen={(a) => go({ ...at, open: { kind: 'artifact', session: a.session_id, id: a.id } })} />}
+              </div></div>
+            </Main>
+          )}
+
+          {page === 'gone' && (
+            <Main title="Deleted" sub={gone?.length ? `Kept for ${KEPT_DAYS} days` : undefined} lead={steps(null)}>
+              <div className="app-page"><div className="app-page__inner">
+                {!gone ? <Skeleton rows={6} lead /> : !gone.length ? <Empty icon={Trash2} title="Nothing was deleted" text={`What you delete is kept here for ${KEPT_DAYS} days, to be put back where it was.`} /> : (
+                  <List label="Deleted"><Some of={gone}>{(g) => {
+                    const e = { name: nameOf(g.d.path), kind: g.d.kind ?? ('file' as const), shown_as: null }
+                    return <Row key={g.d.id} lead={<Icon icon={signOf(e)} />} title={e.name} sub={inWords(g.place, g.d.path)} end={shortTime(g.d.at)} current={g.d.id === goneAt} opens={false} onSelect={() => setGoneAt(g.d.id)} menu={[{ label: 'Put it back', lead: <Icon icon={Undo2} size="sm" />, onSelect: () => putBack(g) }]} />
+                  }}</Some></List>
+                )}
+              </div></div>
+            </Main>
+          )}
+          {page === 'gone' && goneNow && <InDetails>
+            <Fold id="files.about" title={nameOf(goneNow.d.path)}>
+              <FactList>
+                <Fact name="Kind">{kindOf({ name: nameOf(goneNow.d.path), kind: goneNow.d.kind ?? 'file', shown_as: null })}</Fact>
+                <Fact name="Size">{shortSize(goneNow.d.size)}</Fact>
+                <When name="Deleted" at={goneNow.d.at} />
+                <Fact name="Kept until" title={longTime(goneNow.d.at + KEPT_DAYS * 86_400_000)}>{shortTime(goneNow.d.at + KEPT_DAYS * 86_400_000)}</Fact>
+                <Fact name="Was in" title={inWords(goneNow.place, goneNow.d.path)}>{parentOf(goneNow.d.path).split('/').at(-1) || goneNow.place.name}</Fact>
+              </FactList>
+              <Button onClick={() => putBack(goneNow)}><Icon icon={Undo2} size="sm" />Put it back</Button>
+            </Fold>
+          </InDetails>}
+
+          {asking && place && open && <AskBeside about={{ kind: 'file', place: placeIdOf(where), path: open.entry.path }} title={`About ${open.entry.name}`} onClose={() => setAskOpen(false)}
+            suggestions={['What is this, in two lines?', 'What does it say about the dates and the people in it?', 'What should I do about it?']} />}
+        </Screen>
+        <input ref={pick} type="file" multiple hidden onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ''; void putFiles(files, where, path, into) }} />
+        {placeActs.dialogs}
+        {folderActs.dialogs}
+        {adding && <AddPlace how={adding} home={home} onClose={() => setAdding(null)} onAdded={(p) => { refresh(); goTo(p) }} />}
+        {making && place && <NameIt title={making === 'folder' ? 'A new folder' : 'A new file'} text={`In ${into}. A “/” in the name makes folders on the way.`} label="Its name" initial={making === 'folder' ? 'New folder' : place.kind === 'vault' ? 'Untitled.md' : 'notes.md'} action="Make it" onClose={() => setMaking(null)}
+          done={async (name) => {
+            const p = joined(path, name.replace(/^\/+/, ''))
+            try {
+              if (making === 'folder') { await newFolder(where, p); useFolderTicks.getState().bump(where); goIn(p) } else { const made = await newFile(where, p); useFolderTicks.getState().bump(where); openFile(made); land.current = false; writeSoon(root) }
+              return null
+            } catch (e) {
+              return e instanceof CoreProblem && e.status === 409 ? `${name} is there already.` : (e as Error).message
+            }
+          }} />}
+      </div>
+    </DetailsSlot.Provider>
   )
 }
 

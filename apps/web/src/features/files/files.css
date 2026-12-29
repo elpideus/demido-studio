@@ -1,0 +1,242 @@
+/* Files, and the pieces of it that stand beside a conversation and in the Vault: the list whose rows may hold others (rows.tsx),
+   a folder's files (list.tsx), and what a file looks like open (viewer.tsx, picture.tsx, pdf.tsx, table.tsx). */
+@layer demido.app {
+  .files { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: 100%; min-height: 0; }
+
+  /* ───────── a list whose rows may hold others ───────── */
+  .rows { outline: 0; user-select: none; }
+  .rows__row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-6);
+    height: var(--rows-high);
+    padding-inline: calc(var(--d-space-4) + var(--rows-depth) * 1rem) var(--d-space-8);
+    border-radius: var(--d-radius-md);
+    cursor: default;
+  }
+  .rows[data-flat] > .rows__row { padding-inline-start: var(--d-space-8); }
+  /* Which folder a row is in, by a line down from it. */
+  .rows__row::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: calc(var(--d-space-4) + 0.5rem);
+    width: calc(var(--rows-depth) * 1rem);
+    background: repeating-linear-gradient(to right, var(--d-color-border-hairline) 0 1px, transparent 1px 1rem);
+    pointer-events: none;
+  }
+  .rows__row > * { flex: none; }
+  .rows__arrow { display: grid; place-items: center; width: 1rem; height: 100%; color: var(--d-color-text-tertiary); }
+  .rows__arrow > .d-icon { transition: rotate var(--d-spring-snappy-duration) var(--d-spring-snappy); }
+  .rows__row[aria-expanded="true"] > .rows__arrow > .d-icon { rotate: 90deg; }
+  .rows__row[aria-selected="true"], .rows__row[aria-current="true"] { background: var(--d-color-fill-selected); }
+  .rows__row[aria-current="true"] { font-weight: var(--d-font-weight-medium); }
+  .rows:focus-visible > .rows__row[data-at], .files__tiles:focus-visible > .files__tile[data-at] { outline: var(--d-stroke-focus) solid var(--d-color-focus); outline-offset: calc(-1 * var(--d-stroke-focus)); }
+  .rows__more { position: absolute; inset-block-start: 50%; inset-inline-end: var(--d-space-4); translate: 0 -50%; opacity: 0; }
+  .rows__more > .d-button { --_s: 1.5rem; width: 1.5rem; min-width: 0; height: 1.5rem; }
+  .rows__row:has([data-popup-open]) > .rows__more { opacity: 1; }
+  .rows__mark { border-radius: var(--d-radius-xs); background: var(--d-color-caution-tint); color: inherit; }
+  /* What is dragged can be let go here. */
+  :is(.rows__row, .files__tile, .files__crumb, .files__drop > .d-place, .files__whole, .files__beside)[data-over], .files__drop[data-over] > .d-place {
+    background: color-mix(in oklch, var(--d-color-accent-base) 14%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--d-color-accent-base) 50%, transparent);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .rows__row:hover:not([aria-selected="true"], [aria-current="true"], [data-over]) { background: var(--d-color-fill-hover); }
+    .rows__row:hover > .rows__more { opacity: 1; }
+  }
+  @media (hover: none) { .rows__more { opacity: 1; } }
+
+  /* ───────── a folder's files ───────── */
+  .files__whole, .files__beside { container: files / inline-size; }
+  .files__whole { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-height: 0; }
+  .files__whole > .files__cols { grid-row: 2; }
+  .files__scroll { grid-row: 3; min-height: 0; padding: 0 var(--d-space-8) var(--d-space-24) var(--d-space-12); overflow: hidden scroll; overscroll-behavior: contain; }
+  .files__scroll:not(:hover, :focus-within)::-webkit-scrollbar-thumb { background-color: transparent; }
+  .files__whole:not(:has(> .files__cols)) > .files__scroll { padding-block-start: var(--d-space-4); }
+  .files__beside { min-height: 100%; border-radius: var(--d-radius-md); }
+  .files__sign { display: grid; place-items: center; color: var(--d-color-text-secondary); }
+  .files__sign[data-folder] { color: var(--d-color-text-primary); }
+  .files__sign[data-folder] > svg { fill: var(--d-color-fill-selected); }
+  .files__sign[data-cut], .files__tile[data-cut] { opacity: var(--d-opacity-disabled); }
+  /* A name is cut at its own end, also one written from right to left, and every name begins at the left. */
+  .files__name { flex: 1 1 0; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+  .rows__row > .files__name { flex: 1 1 4rem; }
+  .files__inside { flex: 0 1 auto; min-width: 0; max-width: 50%; overflow: hidden; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
+  .rows__row > .files__inside { flex: 0 1 auto; }
+  .files__whole .files__inside { margin-inline-end: var(--d-space-16); }
+  .files__unsaved { color: var(--d-color-caution-base); font-size: var(--d-type-caption-size); white-space: nowrap; }
+  .files__naming.d-input { flex: 1; min-width: 0; height: calc(var(--rows-high, 1.875rem) - 0.25rem); margin-inline-start: calc(-1 * var(--d-space-6)); padding-inline: var(--d-space-6); font-weight: var(--d-font-weight-regular); }
+  .files__cols { display: flex; align-items: center; gap: var(--d-space-6); min-height: 1.75rem; padding-inline: calc(var(--d-space-12) + var(--d-space-4) + 1.375rem) calc(var(--d-space-8) + 2.25rem); overflow: hidden; border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); scrollbar-gutter: stable; }
+  .files__col { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; font-weight: var(--d-font-weight-regular); white-space: nowrap; }
+  .files__cols > button { display: flex; align-items: center; gap: var(--d-space-2); height: 1.5rem; padding: 0; border: 0; border-radius: var(--d-radius-sm); background: none; font: inherit; font-size: var(--d-type-caption-size); cursor: pointer; }
+  .files__cols > .files__col[aria-pressed="true"] { color: var(--d-color-text-primary); }
+  .files__col--name { flex: 1 1 4rem; min-width: 0; text-align: start; }
+  .files__col--kind { width: 8rem; overflow: hidden; text-overflow: ellipsis; }
+  .files__col--size { width: 5rem; text-align: end; }
+  .files__cols > .files__col--size { justify-content: flex-end; }
+  .files__col--changed { width: 6rem; text-align: end; }
+  .files__cols > .files__col--changed { justify-content: flex-end; }
+  .files__whole .rows__row { padding-inline-end: 2.25rem; }
+  @container files (width < 46rem) { .files__col.files__col--kind { display: none; } }
+  @container files (width < 30rem) { .files__col.files__col--changed { display: none; } }
+  @container files (width < 22rem) { .files__col.files__col--size { display: none; } }
+  .files__beside .rows__row { padding-inline-end: 2.125rem; }
+  @container files (width < 22rem) { .files__beside .rows__row:not(:hover, :has([data-popup-open])) { padding-inline-end: var(--d-space-8); } }
+  @media (hover: hover) and (pointer: fine) { .files__cols > .files__col:hover { color: var(--d-color-text-primary); } }
+  /* The folder a narrow list shows, over it: a press goes a folder up. */
+  .files__up { display: flex; align-items: center; gap: var(--d-space-8); width: 100%; min-width: 0; height: 1.75rem; margin-block-end: var(--d-space-2); padding-inline: var(--d-space-6) var(--d-space-8); border: 0; border-radius: var(--d-radius-md); background: none; color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); cursor: pointer; }
+  .files__up > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  @media (hover: hover) and (pointer: fine) { .files__up:hover { background: var(--d-color-fill-hover); } }
+  .files__said { padding: var(--d-space-8); }
+
+  /* as pictures */
+  .files__tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.25rem, 1fr)); align-items: start; gap: var(--d-space-4); outline: 0; user-select: none; }
+  .files__tile { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: var(--d-space-4); padding: var(--d-space-8); border-radius: var(--d-radius-lg); content-visibility: auto; contain-intrinsic-block-size: auto 8.75rem; }
+  .files__tile[aria-selected="true"] { background: var(--d-color-fill-selected); }
+  .files__tile > .files__name { display: -webkit-box; flex: none; width: 100%; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.3; overflow-wrap: anywhere; text-align: center; white-space: normal; }
+  .files__tile > .files__naming { width: 100%; margin: 0; text-align: center; }
+  .files__tile > .files__inside { max-width: 100%; }
+  .files__thumb { display: grid; place-items: center; overflow: hidden; width: 100%; height: 5.75rem; color: var(--d-color-text-secondary); }
+  .files__thumb > img { max-width: 100%; max-height: 100%; border-radius: var(--d-radius-sm); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default); object-fit: contain; }
+  .files__thumb > .d-icon { --_s: 4rem; width: 4rem; height: 4rem; stroke-width: 1; }
+  .files__thumb > .d-icon > svg { width: 100%; height: 100%; stroke-width: 1; }
+  .files__thumb[data-folder] svg { fill: var(--d-color-fill-selected); }
+  @media (hover: hover) and (pointer: fine) { .files__tile:hover:not([aria-selected="true"], [data-over]) { background: var(--d-color-fill-hover); } }
+
+  /* ───────── the places ───────── */
+  .files__drop[data-missing] .d-place__name { color: var(--d-color-text-tertiary); }
+  .files__mark { display: grid; flex: none; place-items: center; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .files__offer { display: flex; align-items: center; gap: var(--d-space-10); min-height: var(--d-size-control-md); padding-inline: var(--d-space-8) 0; color: var(--d-color-text-secondary); }
+  .files__offer > .d-button { flex: none; }
+  .files__offer > .d-button + .d-button { margin-inline-start: calc(-1 * var(--d-space-10)); }
+  .files__offer > .d-icon { flex: none; }
+  .scr:not([data-size="wide"]) > .scr__side[data-rail] :is(.files__offer, .files__mark) { display: none; }
+
+  /* ───────── the head: where one is, back and forward ───────── */
+  .files__steps { display: flex; flex: 0 1 auto; align-items: center; min-width: 0; max-width: 60%; margin-inline-start: calc(-1 * var(--d-space-10)); }
+  .scr[data-size="narrow"] .files__steps { margin-inline-start: 0; }
+  .files__steps > .d-button { flex: none; }
+  .files__steps + .scr__titles { flex-basis: 6rem; }
+  .files__way { display: flex; align-items: center; font-size: var(--d-type-headline-size); line-height: 1.4; min-width: 0; margin-inline-start: var(--d-space-4); color: var(--d-color-text-tertiary); }
+  .files__way > .d-icon { flex: none; }
+  .files__crumb { flex: 0 1 auto; min-width: 1.5rem; max-width: 12rem; padding: var(--d-space-2) var(--d-space-6); overflow: hidden; border: 0; border-radius: var(--d-radius-sm); background: none; color: var(--d-color-text-secondary); font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  @media (hover: hover) and (pointer: fine) { .files__crumb:hover { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); } }
+  .scr:not([data-size="wide"]) .files__way { display: none; }
+  .files__find { display: flex; flex: 1 1 13rem; min-width: 0; width: 13rem; }
+  .files__find > .d-find { height: var(--d-size-control-sm); }
+  .scr[data-size="narrow"] { .files__find { flex-basis: 7rem; width: 9rem; } .files__word { display: none; } }
+  .scr__title > .files__naming { width: min(24rem, 100%); height: 1.75rem; margin: 0; field-sizing: content; }
+
+  /* ───────── a file, open ───────── */
+  .files__open { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .files__open[data-notice] { grid-template-rows: auto minmax(0, 1fr); }
+  .files__notice { padding: var(--d-space-12) var(--d-space-16); }
+  .files__reading { padding: var(--d-space-16) var(--d-space-20); }
+  .files__panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
+  .files__panes[data-view="edit"], .files__panes[data-view="preview"] { grid-template-columns: minmax(0, 1fr); }
+  .files__panes[data-view="edit"] > :not(.files__edit), .files__panes[data-view="preview"] > .files__edit { display: none; }
+  .files__panes > .files__edit { border: 0; background: var(--d-color-bg-surface); }
+  .files__panes[data-view="split"] > .files__edit { border-inline-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  /* the editor fills its pane; it scrolls itself */
+  .files__code { display: flex; padding: 0; overflow: hidden; }
+  .files__code > .cm-editor { flex: 1 1 auto; min-width: 0; }
+  .files__preview { min-width: 0; min-height: 0; padding: var(--d-space-20) var(--d-space-24) var(--d-space-40); overflow-y: auto; outline: 0; }
+  .files__preview--whole { padding: 0; overflow: hidden; }
+  /* Lines of a length that reads well, in the middle of a wide window. */
+  .files__reading-width { max-width: 46rem; margin-inline: auto; }
+  .files__path { overflow-wrap: anywhere; user-select: text; }
+  /* a page, in a frame of its own that fills the pane: on white, as a page is made for */
+  .files__frame { display: block; width: 100%; height: 100%; min-height: 0; border: 0; background: white; color-scheme: light; }
+  /* a page a model gave, running (Q15): what it can still do is said above it */
+  .files__running { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100%; min-height: 0; }
+  .files__running-note { margin: 0; padding: var(--d-space-8) var(--d-space-16); border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); text-wrap: pretty; }
+  .files__media { display: grid; place-items: center; }
+  .files__media > :is(img, video) { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .files__media > audio { width: min(100%, 32rem); }
+
+  /* a picture, larger and smaller */
+  .files__stage { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .files__picture { display: grid; min-width: 0; min-height: 0; overflow: auto; outline: 0; background: var(--d-color-bg-sunken); scrollbar-width: thin; }
+  .files__picture[data-large] { cursor: grab; }
+  .files__picture[data-held] { cursor: grabbing; }
+  .files__canvas { display: grid; place-items: center; margin: auto; padding: 0; background: repeating-conic-gradient(var(--d-color-bg-surface) 0 25%, var(--d-color-bg-raised) 0 50%) 0 0 / 1.25rem 1.25rem; box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default); }
+  .files__canvas > img { display: block; max-width: none; }
+  .files__zoom { position: absolute; inset-block-end: var(--d-space-12); inset-inline-start: 50%; z-index: 2; display: flex; align-items: center; gap: var(--d-space-2); padding: var(--d-space-4); border-radius: var(--d-radius-full); background: var(--d-color-bg-overlay); box-shadow: var(--d-shadow-2); translate: -50% 0; user-select: none; }
+  .files__zoom .d-button { border-radius: var(--d-radius-full); }
+  .files__zoom-at { min-width: 3rem; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; text-align: center; }
+  .files__zoom-note { padding-inline: var(--d-space-10) var(--d-space-8); border-inline-end: var(--d-stroke-hairline) solid var(--d-color-border-default); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* a PDF's pages, one under another, each with its words over it */
+  .files__pdf { padding: var(--d-space-16); overflow: auto; background: var(--d-color-bg-sunken); }
+  .files__pages { display: grid; justify-items: safe center; gap: var(--d-space-16); padding-block-end: var(--d-space-48); }
+  .files__paper { position: relative; background: white; box-shadow: var(--d-shadow-1); }
+  .files__paper > canvas { display: block; width: 100%; height: 100%; }
+  .files__pdf-words { position: absolute; inset: 0; z-index: 0; overflow: clip; color-scheme: only light; line-height: 1; text-align: initial; text-size-adjust: none; transform-origin: 0 0; forced-color-adjust: none; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+  .files__pdf-words :is(span, br) { position: absolute; color: transparent; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; }
+  .files__pdf-words > :not(.markedContent), .files__pdf-words .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; --scale-x: 1; --rotate: 0deg; font-size: calc(var(--text-scale-factor) * var(--font-height)); transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+  .files__pdf-words .markedContent { display: contents; }
+  .files__pdf-words ::selection { background: color-mix(in oklch, var(--d-color-accent-base) 35%, transparent); }
+
+  /* rows and columns */
+  .files__table { min-width: 0; min-height: 0; height: 100%; overflow: auto; outline: 0; }
+  .files__table > table { border-collapse: separate; border-spacing: 0; font-size: var(--d-type-body-size); }
+  .files__table :is(th, td) { max-width: 24rem; height: 1.875rem; padding: 0 var(--d-space-12); overflow: hidden; border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-inline-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); text-align: start; text-overflow: ellipsis; white-space: nowrap; }
+  .files__table :is(th, td)[data-number] { font-variant-numeric: tabular-nums; text-align: end; }
+  .files__table thead th { position: sticky; inset-block-start: 0; z-index: 1; padding: 0; background: var(--d-color-bg-raised); font-weight: var(--d-font-weight-medium); }
+  .files__table th > button { display: flex; align-items: center; justify-content: flex-start; gap: var(--d-space-4); width: 100%; height: 1.875rem; padding: 0 var(--d-space-12); border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+  .files__table th[data-number] > button { justify-content: flex-end; }
+  .files__table th > button > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .files__table .files__table-n { min-width: 2.75rem; padding-inline: var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; text-align: end; user-select: none; }
+  @media (hover: hover) and (pointer: fine) { .files__table th > button:hover, .files__table tbody tr:hover > td { background: var(--d-color-fill-hover); } }
+
+  /* ───────── at the right ───────── */
+  .files__look { display: grid; place-items: center; overflow: hidden; height: 9rem; border-radius: var(--d-radius-md); background: var(--d-color-bg-sunken); color: var(--d-color-text-tertiary); }
+  .files__look[data-kind="sign"] { height: 5.5rem; }
+  .files__look > img { max-width: 100%; max-height: 9rem; object-fit: contain; }
+  .files__look > pre { place-self: stretch; margin: 0; padding: var(--d-space-8); overflow: hidden; color: var(--d-color-text-secondary); font-family: var(--d-font-family-mono); font-size: 0.625rem; line-height: 1.5; mask-image: linear-gradient(black 70%, transparent); overflow-wrap: anywhere; white-space: pre-wrap; }
+  .in-details .d-fold__in > .d-button { justify-self: start; max-width: 100%; }
+
+  /* ───────── beside a conversation: a small bar over the file ───────── */
+  .files__bared { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .files__bared[data-notice] { grid-template-rows: auto auto minmax(0, 1fr); }
+  .files__bared-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-4) var(--d-space-6); min-height: 2.5rem; padding: var(--d-space-4) var(--d-space-8) var(--d-space-4) var(--d-space-12); border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .files__view-menu > .d-icon { color: var(--d-color-text-tertiary); }
+  .files__bared-facts { flex: 1 1 4rem; min-width: 0; overflow: hidden; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
+  .files__gone-head.d-group { margin-inline: var(--d-space-4); }
+  .files__gone { display: grid; margin: 0; padding: 0 var(--d-space-4) 0 var(--d-space-8); list-style: none; }
+  .files__gone > li { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; min-height: 1.875rem; padding-inline-start: var(--d-space-4); color: var(--d-color-text-secondary); }
+  .files__gone > li > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  .files__ask { margin-block-start: var(--d-space-16); }
+
+  /* ───────── a vault that is not kept in step now, or files of it that could not be ───────── */
+  .in-step { display: grid; gap: var(--d-space-8); min-width: 0; padding: var(--d-space-8) var(--d-space-12); overflow-wrap: anywhere; }
+  .in-step[data-brief] { padding: 0; }
+  .in-step__brief { display: flex; align-items: flex-start; gap: var(--d-space-8); padding: var(--d-space-8); border: 0; border-radius: var(--d-radius-md); background: var(--d-color-bg-raised); color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  @media (hover: hover) and (pointer: fine) { .in-step__brief:hover { background: var(--d-color-fill-hover); } }
+  .in-step__brief > span { display: grid; gap: var(--d-space-2); min-width: 0; }
+  .in-step__brief b { font-weight: var(--d-font-weight-medium, 500); }
+  .in-step__brief small { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .in-step__brief small::first-letter { text-transform: uppercase; }
+  .in-step__files { display: grid; gap: var(--d-space-4); max-block-size: 12rem; margin: 0; padding-inline-start: 0; overflow-y: auto; overflow-wrap: anywhere; list-style: none; font-size: var(--d-type-caption-size); }
+  .in-step__files li { display: flex; flex-wrap: wrap; column-gap: var(--d-space-8); }
+  .in-step__files--asked { margin-block-start: var(--d-space-12); }
+
+  /* What stands at the very top of a Markdown file, over its text. */
+  .files__top { display: grid; gap: var(--d-space-2); margin: 0 0 var(--d-space-16); padding-block-end: var(--d-space-12); border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-subtle); font-size: var(--d-type-caption-size); }
+  .files__top > div { display: grid; grid-template-columns: minmax(0, 7rem) minmax(0, 1fr); gap: var(--d-space-8); }
+  .files__top dt { overflow: hidden; color: var(--d-color-text-tertiary); text-overflow: ellipsis; white-space: nowrap; }
+  .files__top dd { margin: 0; color: var(--d-color-text-secondary); overflow-wrap: anywhere; text-align: left; }
+  @media (prefers-reduced-motion: reduce) { .rows__arrow > .d-icon { transition: none; } }
+
+  /* ───────── finding in a text ───────── */
+  .files__seek-panel { container: seek / inline-size; border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); background: var(--d-color-bg-raised); font-family: var(--d-font-family-sans); font-size: var(--d-type-body-size); font-weight: var(--d-font-weight-regular); line-height: 1.4; }
+  .files__seek { display: grid; gap: var(--d-space-4); padding: var(--d-space-6) var(--d-space-12); }
+  .files__seek-line { display: flex; align-items: center; gap: var(--d-space-2); min-width: 0; }
+  .files__seek-line > .d-input { flex: 0 1 16rem; min-width: 4rem; height: var(--d-size-control-sm); margin-inline: var(--d-space-2) var(--d-space-4); }
+  .files__seek-line--more { padding-inline-start: calc(1.5rem + var(--d-space-2)); }
+  .files__seek-said { flex: none; min-width: 4.5rem; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .files__seek-gap { flex: 1; }
+  @container seek (max-width: 28rem) { .files__seek-said { min-width: 3rem; } .files__seek { padding-inline: var(--d-space-6); } }
+}

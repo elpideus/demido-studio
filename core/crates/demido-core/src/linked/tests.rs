@@ -28,9 +28,9 @@ fn world(name: &str) -> World {
     World { linked, vault, _home: home }
 }
 
-/// Waits until the store has what is asked of it.
+/// Waits until the store has what is asked of it: up to a minute, which a small computer with every test running needs.
 async fn until<T>(mut ask: impl FnMut() -> Option<T>) -> T {
-    for _ in 0..400 {
+    for _ in 0..2400 {
         if let Some(t) = ask() {
             return t;
         }

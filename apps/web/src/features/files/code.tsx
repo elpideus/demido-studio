@@ -7,13 +7,14 @@ import { useEffect, useRef, type RefObject } from 'react'
 import { Compartment, EditorState } from '@codemirror/state'
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
+import { gotoLine, highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codemirror/search'
 import { bracketMatching, indentOnInput, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { codeHighlighter } from '../../ui/code-highlighter'
+import { finding } from './find-panel'
 
 const look = EditorView.theme({
-  '&': { height: '100%', color: 'var(--d-color-text-primary)', backgroundColor: 'var(--d-color-bg-sunken)', fontSize: 'var(--d-type-code-size)' },
+  '&': { height: '100%', color: 'var(--d-color-text-primary)', backgroundColor: 'transparent', fontSize: 'var(--d-type-code-size)' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'var(--d-font-family-mono)', fontWeight: 'var(--d-font-weight-mono)', lineHeight: 'var(--d-type-code-leading)' },
   '.cm-content': { padding: 'var(--d-space-16) 0', caretColor: 'var(--d-color-text-primary)' },
@@ -28,12 +29,7 @@ const look = EditorView.theme({
   '.cm-selectionMatch': { backgroundColor: 'var(--d-color-fill-hover)' },
   '.cm-searchMatch': { backgroundColor: 'var(--d-color-fill-selected)', outline: 'var(--d-stroke-hairline) solid var(--d-color-border-strong)' },
   '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--d-color-caution-tint)' },
-  '.cm-panels': { backgroundColor: 'var(--d-color-bg-raised)', color: 'var(--d-color-text-primary)' },
-  '.cm-panels.cm-panels-bottom': { borderTop: 'var(--d-stroke-hairline) solid var(--d-color-border-hairline)' },
-  '.cm-panel.cm-search': { padding: 'var(--d-space-8) var(--d-space-12)', fontFamily: 'var(--d-font-family-sans)' },
-  '.cm-panel.cm-search input, .cm-panel.cm-search button': { font: 'inherit', color: 'inherit' },
-  '.cm-textfield': { backgroundColor: 'var(--d-color-fill-control)', border: 'var(--d-stroke-hairline) solid var(--d-color-border-default)', borderRadius: 'var(--d-radius-sm)' },
-  '.cm-button': { backgroundImage: 'none', backgroundColor: 'var(--d-color-fill-control)', border: 'var(--d-stroke-hairline) solid var(--d-color-border-default)', borderRadius: 'var(--d-radius-sm)' },
+  '.cm-panels, .cm-panels.cm-panels-top': { backgroundColor: 'transparent', color: 'inherit', border: 'none' },
 })
 
 /** How long typing rests before the rest of the window hears of it again: a long file is not read out at
@@ -52,16 +48,22 @@ export interface CodeProps {
   onSave: () => void
   /** Set to a call that tells what was typed and not yet told, at once: a save makes it first. */
   flush?: RefObject<(() => void) | null>
+  /** Where the writing is: the line and the column, and how many letters are chosen. */
+  onAt?: (line: number, column: number, chosen: number) => void
+  /** What the menu of the file can ask of its editor. */
+  asks?: RefObject<{ find: () => void; line: () => void } | null>
 }
 
-export default function Code({ name, text, readOnly, wrap, onChange, onSave, flush }: CodeProps) {
+export default function Code({ name, text, readOnly, wrap, onChange, onSave, flush, onAt, asks }: CodeProps) {
   const holder = useRef<HTMLDivElement>(null)
-  const told = useRef({ onChange, onSave })
-  told.current = { onChange, onSave }
+  const told = useRef({ onChange, onSave, onAt })
+  told.current = { onChange, onSave, onAt }
+  const wrapping = useRef<{ view: EditorView; part: Compartment } | null>(null)
+  useEffect(() => { const w = wrapping.current; w?.view.dispatch({ effects: w.part.reconfigure(wrap ? EditorView.lineWrapping : []) }) }, [wrap])
   useEffect(() => {
     const place = holder.current
     if (!place) return
-    const language = new Compartment()
+    const language = new Compartment(), lines = new Compartment()
     let rest: ReturnType<typeof setTimeout> | undefined
     // Typed since the window last heard.
     let more = false
@@ -84,11 +86,11 @@ export default function Code({ name, text, readOnly, wrap, onChange, onSave, flu
           bracketMatching(),
           highlightActiveLine(),
           highlightSelectionMatches(),
-          search({ top: false }),
+          finding(),
           syntaxHighlighting(codeHighlighter),
           look,
           language.of([]),
-          wrap ? EditorView.lineWrapping : [],
+          lines.of(wrap ? EditorView.lineWrapping : []),
           EditorState.readOnly.of(readOnly),
           EditorState.tabSize.of(2),
           EditorView.contentAttributes.of({ 'aria-label': `${name}, its text${readOnly ? ', not editable here' : ''}` }),
@@ -101,6 +103,10 @@ export default function Code({ name, text, readOnly, wrap, onChange, onSave, flu
             ...defaultKeymap,
           ]),
           EditorView.updateListener.of((u) => {
+            if (u.selectionSet && told.current.onAt) {
+              const { head, from, to } = u.state.selection.main, line = u.state.doc.lineAt(head)
+              told.current.onAt(line.number, head - line.from + 1, to - from)
+            }
             if (!u.docChanged) return
             if (rest === undefined) told.current.onChange(u.view.state.doc.toString())
             else more = true
@@ -111,6 +117,8 @@ export default function Code({ name, text, readOnly, wrap, onChange, onSave, flu
       }),
     })
     if (flush) flush.current = tell
+    wrapping.current = { view, part: lines }
+    if (asks) asks.current = { find: () => { view.focus(); openSearchPanel(view) }, line: () => { view.focus(); gotoLine(view) } }
     const found = LanguageDescription.matchFilename(languages, name)
     let alive = true
     found?.load().then((support) => { if (alive) view.dispatch({ effects: language.reconfigure(support) }) }, () => {})
@@ -119,6 +127,8 @@ export default function Code({ name, text, readOnly, wrap, onChange, onSave, flu
       // What was typed last is not lost to the rest.
       tell()
       if (flush?.current === tell) flush.current = null
+      if (wrapping.current?.view === view) wrapping.current = null
+      if (asks) asks.current = null
       view.destroy()
     }
     // The editor is made once for a file; a new file, or starting again, is a new `key`.
