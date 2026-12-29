@@ -471,7 +471,7 @@ impl Everything {
         let which = |a: &crate::linked::Account| {
             let others: Vec<&crate::linked::Account> = accounts.iter().filter(|x| x.service == a.service && x.id != a.id).collect();
             let alone = !a.name.is_empty() && others.iter().all(|x| x.name != a.name);
-            let said: Vec<&str> = [Some(&a.name), Some(&a.handle).filter(|_| !alone)].into_iter().flatten().map(String::as_str).filter(|s| !s.is_empty()).collect();
+            let said: Vec<&str> = [Some(&a.name), (!alone).then_some(&a.handle)].into_iter().flatten().map(String::as_str).filter(|s| !s.is_empty()).collect();
             (!others.is_empty() && !said.is_empty()).then(|| said.join(" "))
         };
         let within = |a: &crate::linked::Account, c: &crate::linked::Chat| {
