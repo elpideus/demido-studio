@@ -1,7 +1,7 @@
 /* The dock (DECISIONS I2, I27, I29): the apps pinned to it and those with a window open, in pages where there is no room
    for all of them, with the launcher for every app. In the bar layout the place to ask is in its middle. */
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type WheelEvent as ReactWheelEvent } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Grip, PanelRightOpen, SquareDashedMousePointer } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react'
+import { AppWindow, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Grip, House, PanelRightOpen, SquareDashedMousePointer } from 'lucide-react'
 import { allFeatures } from '@/app/registry'
 import { Now } from '@/app/App'
 import { useApps, watchApps } from '@/data/apps'
@@ -15,18 +15,21 @@ import { AskBox, Clock, DockMark, Doing, Orb, showPanel, useHasCore, usePanel } 
 import { carry, useCarried } from './drag'
 import { entries, entryOf, featureOf, titleOf, type Entry } from './entries'
 import { Launcher, showLauncher, useLauncher } from './launcher'
+import { Bell } from './notices'
 import { DOCK, pagesOf, pin, pinned, placed, unpin } from './pins'
-import { close, focus, minimize, open, useDesk } from './store'
+import { close, focus, minimize, open, showDesktop, useDesk } from './store'
 import { awayFromDock, useLayout, useLook } from './themes'
 
 /** What the arrows between the pages take of the dock, with the space before them. */
 const PAGER = 32
+/** How far a finger goes along the dock to turn its page: more than a press that slips, less than an app's length. */
+const SWIPE = 36
 /** From this width on the bar has the place to ask in its middle; under it, Demido's mark opens the small window. */
 export const WIDE = 1000
 /** Under this length of the dock's side of the desktop, what is at its foot is in the launcher: the apps have the room. */
 const SHORT = 800
 /** The bar's least width at each of its sides, for what Demido does and what is loaded (`desk__corner`). */
-const CORNER = 192
+const CORNER = 236
 
 export function Dock() {
   const wins = useDesk((s) => s.wins)
@@ -49,9 +52,11 @@ export function Dock() {
   const unread = useNow((s) => s.now?.unread)
   const all = entries()
   const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
-  const mineOf = (e: Entry) => wins.filter((w) => entryOf(w, all)?.key === e.key).sort((a, b) => b.z - a.z)
+  // A picture that was put down comes after the app's own windows, so that a press on the app gets to these.
+  const mineOf = (e: Entry) => wins.filter((w) => entryOf(w, all)?.key === e.key).sort((a, b) => Number(Boolean(a.view && a.minimized)) - Number(Boolean(b.view && b.minimized)) || b.z - a.z)
   const press = (e: Entry) => {
-    const mine = mineOf(e)
+    // What is only shown from it (a picture, a call) is no window of the app: one that was put down comes back, else the app opens.
+    const all = mineOf(e), own = all.filter((w) => !w.view), mine = own.length || all.some((w) => w.minimized) ? all : []
     if (!mine.length) return void open(e.path)
     // The one in front, pressed again, goes down to the dock, as a taskbar's does.
     if (front && mine[0].id === front.id && !mine[0].minimized) return minimize(mine[0].id)
@@ -115,8 +120,17 @@ export function Dock() {
     goOn.current = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? 'last' : 'first'
     turn(by)
   }
-  // A finger moved along the dock turns the page, as on a touch screen.
+  // A finger moved along the dock turns the page, once for each time it is put down. It turns under the finger, not only
+  // when it is lifted; moved across the dock, or in the box to ask in, it is no swipe.
   const swipe = useRef<{ x: number; y: number } | null>(null)
+  const onSwipe = (e: ReactPointerEvent) => {
+    const s = swipe.current
+    if (!s) return
+    const x = e.clientX - s.x, y = e.clientY - s.y, [along, beside] = across ? [x, y] : [y, x]
+    if (Math.abs(along) < SWIPE || Math.abs(along) < Math.abs(beside)) return
+    swipe.current = null
+    turn(along < 0 ? 1 : -1)
+  }
 
   const where = at === 'bar' ? 'bar' : 'dock'
   const menu = (e: Entry): MenuEntry[] => {
@@ -161,6 +175,7 @@ export function Dock() {
       <button type="button" className="dock__item" data-launcher="" aria-label="Search, and all apps" aria-expanded={launching} aria-haspopup="dialog" onClick={() => showLauncher(!launching)}><Icon icon={Grip} size="lg" /></button>
     </Tip>
   )
+  const desk = <ShowDesktop side={away} />
   const pager = pages.length > 1 && (
     <div className="dock__pager" role="group" aria-label={`Page ${page + 1} of ${pages.length}`}>
       <button type="button" aria-label="Page before" aria-disabled={page === 0} data-news={elsewhere(0, page) ? '' : undefined} onClick={() => turn(-1)}><Icon icon={across ? ChevronUp : ChevronLeft} size="sm" /></button>
@@ -174,12 +189,12 @@ export function Dock() {
     <RailSide.Provider value={away}>
     {wide && <div className="desk__corner" data-at="start"><Doing most={1} /></div>}
     <nav className="dock" ref={nav} aria-label="Demido Studio" onWheel={onWheel}
-      onPointerDown={(e) => { swipe.current = e.pointerType === 'touch' ? { x: e.clientX, y: e.clientY } : null }}
-      onPointerUp={(e) => { const s = swipe.current; swipe.current = null; if (!s) return; const by = across ? e.clientX - s.x : e.clientY - s.y; if (Math.abs(by) > 48) turn(by < 0 ? 1 : -1) }}
+      onPointerDown={(e) => { swipe.current = e.pointerType === 'touch' && e.isPrimary !== false && !(e.target as Element).closest('textarea') ? { x: e.clientX, y: e.clientY } : null }}
+      onPointerMove={onSwipe} onPointerUp={() => { swipe.current = null }} onPointerCancel={() => { swipe.current = null }}
       onKeyDown={onKeys}>
       {wide ? (
         <>
-          <div className="dock__side" style={steady}>{start}{items(shown[0], 0)}</div>
+          <div className="dock__side" style={steady}>{start}{desk}{items(shown[0], 0)}</div>
           <AskBox place="bar" lead={<Orb size="1.75rem" />} />
           <div className="dock__side" style={steady}>{items(shown[1], 1)}{pager}</div>
         </>
@@ -187,14 +202,16 @@ export function Dock() {
         <>
           {at !== 'panel' && (hasCore ? <DockMark side={away} /> : <span className="dock__brand" aria-hidden="true" dangerouslySetInnerHTML={{ __html: logo }} />)}
           {start}
+          {desk}
           {items(shown.flat(), 0)}
           {pager}
+          {at !== 'panel' && hasCore && <Bell />}
           {at !== 'panel' && !short && <DockFoot side={away} />}
         </>
       )}
     </nav>
-    {wide && <div className="desk__corner" data-at="end"><DockFoot side={away} /></div>}
-    {launching && <Launcher all={all} pinnedKeys={own} menu={(e) => menu(e as Entry)} onOpen={(e) => { const mine = mineOf(e as Entry); if (mine.length) focus(mine[0].id); else open(e.path) }} onDrag={(ev, e) => carry(ev, e.key, e.icon, drop(e.key), () => showLauncher(false))} go={(path, how) => void open(path, how)} foot={short ? <DockFoot side="top" /> : null} />}
+    {wide && <div className="desk__corner" data-at="end"><DockFoot side={away} bell /></div>}
+    {launching && <Launcher all={all} pinnedKeys={own} menu={(e) => menu(e as Entry)} onOpen={(e) => { const mine = mineOf(e as Entry).filter((w) => !w.view); if (mine.length) focus(mine[0].id); else open(e.path) }} onDrag={(ev, e) => carry(ev, e.key, e.icon, drop(e.key), () => showLauncher(false))} go={(path, how) => void open(path, how)} foot={short ? <DockFoot side="top" /> : null} />}
     </RailSide.Provider>
   )
 }
@@ -232,7 +249,8 @@ function useRoom(nav: React.RefObject<HTMLElement | null>, kind: 'bar' | 'middle
     else {
       const s = getComputedStyle(el), gap = parseFloat(s.columnGap) || 0, desk = parseFloat(getComputedStyle(el.parentElement!).columnGap) || 0
       const half = (area.w - 2 * (CORNER * k + desk) - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) - 2 * gap - (el.querySelector<HTMLElement>('.me-askbox')?.offsetWidth ?? 400)) / 2
-      boxes = [half - item - 8 * k, half]
+      // The launcher and "Show the desktop" are at its start.
+      boxes = [half - 2 * (item + 8 * k), half]
     }
     // In the sizes of a text of 100%, which is what `pagesOf` counts in.
     boxes = boxes.map((b) => b / k)
@@ -242,10 +260,23 @@ function useRoom(nav: React.RefObject<HTMLElement | null>, kind: 'bar' | 'middle
   return room
 }
 
+/** Puts every window down, so that the home screen is seen, and brings them back: what Ctrl+Alt+D does, to press. */
+function ShowDesktop({ side }: { side: ReturnType<typeof awayFromDock> }) {
+  const up = useDesk((s) => s.wins.some((w) => !w.minimized && !w.out))
+  const none = useDesk((s) => !s.wins.some((w) => !w.out))
+  const says = up || none ? 'Show the desktop' : 'Bring the windows back'
+  return (
+    <Tip side={side} label={`${says} (Ctrl+Alt+D)`}>
+      <button type="button" className="dock__item" aria-label={says} aria-disabled={none} onClick={showDesktop}><Icon icon={up || none ? House : AppWindow} size="lg" /></button>
+    </Tip>
+  )
+}
+
 /** What is at the dock's foot: "Change this", what is loaded, the version. The side layout has them in its bar on top. */
-function DockFoot({ side }: { side: ReturnType<typeof awayFromDock> }) {
+function DockFoot({ side, bell }: { side: ReturnType<typeof awayFromDock>; bell?: boolean }) {
   return (
     <div className="dock__foot">
+      {bell && <Bell />}
       <Tip side={side} label="Change this · point at a part of the window and say how it should change (Ctrl+Shift+E)">
         <button type="button" className="dock__item" aria-label="Change this" onClick={startPointing}>
           <Icon icon={SquareDashedMousePointer} size="lg" />
@@ -259,6 +290,7 @@ function DockFoot({ side }: { side: ReturnType<typeof awayFromDock> }) {
 
 /** The side layout's bar on top: what is in front, what is loaded, the time, and the panel's switch. */
 export function TopBar() {
+  const hasCore = useHasCore()
   const wins = useDesk((s) => s.wins)
   const sessions = useReal((s) => s.list)
   const shown = usePanel()
@@ -272,6 +304,7 @@ export function TopBar() {
         <b>{front ? titleOf(front, sessions) : 'Demido'}</b>
         <span className="app-spacer" />
         {!short && <DockFoot side="bottom" />}
+        {hasCore && <Bell />}
         <Clock />
         {!shown && <Tip side="bottom" label="Show Demido's panel (Ctrl+J)"><Button variant="ghost" size="sm" iconOnly aria-label="Show Demido's panel" onClick={() => showPanel(true)}><Icon icon={PanelRightOpen} size="sm" /></Button></Tip>}
       </header>

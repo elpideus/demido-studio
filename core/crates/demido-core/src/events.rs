@@ -141,6 +141,23 @@ impl EventLog {
         })
     }
 
+    /// The events of these kinds among the last `within` there were, the newest first. The log has no index by kind: how far
+    /// back it is read is what keeps this quick.
+    pub fn of_kinds(&self, kinds: &[&str], within: i64) -> Result<Vec<Event>> {
+        let marks = vec!["?"; kinds.len()].join(", ");
+        self.db.with(|c| {
+            let mut q =
+                c.prepare(&format!("SELECT seq, id, at, kind, subject, data FROM events WHERE seq > (SELECT coalesce(max(seq), 0) FROM events) - ? AND kind IN ({marks}) ORDER BY seq DESC"))?;
+            let mut given: Vec<&dyn rusqlite::ToSql> = vec![&within];
+            given.extend(kinds.iter().map(|k| k as &dyn rusqlite::ToSql));
+            let rows = q.query_map(given.as_slice(), |r| {
+                let data: String = r.get(5)?;
+                Ok(Event { seq: r.get(0)?, id: r.get(1)?, at: r.get(2)?, kind: r.get(3)?, subject: r.get(4)?, data: serde_json::from_str(&data).unwrap_or(Value::Null) })
+            })?;
+            rows.collect()
+        })
+    }
+
     /// The newest `limit` events, oldest first.
     pub fn latest(&self, limit: u32) -> Result<Vec<Event>> {
         let top: i64 = self.db.with(|c| c.query_row("SELECT coalesce(max(seq), 0) FROM events", [], |r| r.get(0)))?;

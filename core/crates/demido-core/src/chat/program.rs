@@ -54,10 +54,20 @@ impl Live {
 
     /// The change a step made, for undoing it.
     pub(super) fn set_change(&self, chat: &Chat, at: Option<usize>, change: &str) {
+        self.on_step(chat, at, |step| step.change = Some(change.to_string()));
+    }
+
+    /// What undoing a step needs, for a change that is no file's (`Step::undo`).
+    pub(super) fn set_undo(&self, chat: &Chat, at: Option<usize>, undo: Value) {
+        self.on_step(chat, at, |step| step.undo = Some(undo));
+    }
+
+    /// Writes something on a step, and shows it.
+    fn on_step(&self, chat: &Chat, at: Option<usize>, write: impl FnOnce(&mut Step)) {
         let steps = {
             let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
             let Some(step) = at.and_then(|i| steps.get_mut(i)) else { return };
-            step.change = Some(change.to_string());
+            write(step);
             steps.clone()
         };
         let _ = chat.sessions.set_steps(&self.answer, &steps);
@@ -367,6 +377,7 @@ impl Chat {
         };
 
         let level = Level::from(&session.permission).unwrap_or(Level::Cautious);
+        let at_a_window = if self.at_a_window(session) { super::program_tools::TOLD_DESK } else { "" };
         let (turn, external) = match def.id {
             "claude-code" => {
                 let (external, resume) = match &known {
@@ -377,7 +388,11 @@ impl Chat {
                 let asks = self.address.get().map(|a| programs::ClaudeCodeAsks::at(&self.programs_in.join(ASKING), &format!("{a}/programs/approve/{token}"))).transpose()?;
                 self.live().insert(token.clone(), live.clone());
                 let effort = (session.thinking != "off").then_some(session.thinking.as_str());
-                let told = if self.program_tools(None).is_empty() { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}") } else { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{}", super::program_tools::TOLD) };
+                let told = if self.program_tools(None).is_empty() {
+                    format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{at_a_window}")
+                } else {
+                    format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{}{at_a_window}", super::program_tools::TOLD)
+                };
                 let options = programs::ClaudeCodeOptions { model: name, effort, mode: claude_code_mode(level), session: &external, resume, asks: asks.as_ref().map(|a| a.file()), append: &told };
                 // Demido's own copy runs with the account's own profile, and no self-update.
                 let env: Vec<(&str, String)> = programs::claude_code_env().into_iter().chain(providers.program_env(def.id, account.as_deref())).collect();
@@ -397,7 +412,7 @@ impl Chat {
                 let token = uuid::Uuid::new_v4().simple().to_string();
                 let tools_at = self.address.get().filter(|_| !self.program_tools(None).is_empty()).map(|a| format!("{a}/programs/approve/{token}"));
                 self.live().insert(token.clone(), live.clone());
-                let told = if tools_at.is_some() { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{}", super::program_tools::TOLD) } else { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}") };
+                let told = if tools_at.is_some() { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{}{at_a_window}", super::program_tools::TOLD) } else { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}") };
                 let approve: &programs::Approver<'_> = &|a: Approval| {
                     let live = live.clone();
                     Box::pin(async move {

@@ -2,7 +2,7 @@
    The conversation is a small store the voice screen reads: a phase, what
    was said, and how loud each side is (read straight from here every frame, never through React). */
 import { create } from 'zustand'
-import { coreGet, coreSend } from './core'
+import { coreGet, coreSend, PAGE } from './core'
 
 /** One part of its files (V18). `state`: `here`, `partly`, `missing`; in a download also `waiting`, `downloading`, `checking`,
     `unpacking`, or `trying_again` after the line broke. `needed`: there is no talk without it. */
@@ -113,7 +113,7 @@ export class Conversation {
     const mic = this.capture.createMediaStreamSource(this.stream)
     const worklet = new AudioWorkletNode(this.capture, 'demido-capture')
     mic.connect(worklet)
-    const params = new URLSearchParams({ voice: this.opts.voice, barge_in: String(this.opts.bargeIn) })
+    const params = new URLSearchParams({ voice: this.opts.voice, barge_in: String(this.opts.bargeIn), window: PAGE })
     if (this.opts.session) params.set('session', this.opts.session)
     if (this.opts.model) params.set('model', this.opts.model)
     if (this.opts.character) params.set('character', this.opts.character)

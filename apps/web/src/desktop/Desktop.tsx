@@ -19,33 +19,46 @@ import { newSession, useReal } from '@/data/real-sessions'
 import { firstModel } from '@/data/model-choices'
 import { Button, ContextMenu, FrontContext, Icon, LayerContext, Tip, TooltipProvider, type MenuEntry } from '@/ui'
 import { FrameContext, type Frame } from '@/ui/screen'
+import { inField, useKeysHere } from '@/ui/keys'
 import { usedNow } from '@/ui/clipboard'
 import { pageOpened } from '@/ui/pages'
-import { appOf, sameApp, arrange, close, focus, fresh, keepLayout, load, MANY, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, useTold, type Rect, type Snap, type Win } from './store'
+import { appOf, sameApp, arrange, close, focus, fresh, keepLayout, load, MANY, minimize, moveTo, MIN, open, outside, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, useRaised, useTold, useViews, type Rect, type Snap, type Win } from './store'
 import { looked, themeInto, useLayout, useLook } from './themes'
+import { usedHere, watchAsked } from './asked'
 import { entries, entryOf, featureOf, titleOf } from './entries'
 import { Dock, TopBar, WIDE } from './Dock'
 import { Carried } from './drag'
 import { showLauncher, useLauncher } from './launcher'
-import { AskWindow, Panel, showPanel, useHasCore, usePanel } from './demido'
+import { NowCard, Panel, showPanel, useHasCore, usePanel } from './demido'
+import { askFromAnywhere, askInside, useAsking } from './asking'
+import { AskOver, TalkWindow } from './talk'
 import { Home } from './home'
-import { useTalk, watchNow } from '@/data/desk'
+import { watchNow } from '@/data/desk'
+import { HoldContext, typedIn } from '@/data/holds'
 import { useSetting } from '@/data/settings'
+import { watchShell } from '@/data/shell'
 import { drawn, SETTING, wallpaperStyle, useWallpapers, watchWallpapers } from '@/data/wallpaper'
 import { useApps } from '@/data/apps'
 import './desktop.css'
 import './layouts.css'
 import { SignInBox } from '@/features/signin'
 
-/** A window's icon: its dock entry's (an app's own), or its feature's. */
-function WinIcon({ win, feature }: { win: Win; feature: Feature }) {
+/** A window's icon: what it shows has its own, else its dock entry's (an app's own), or its feature's. */
+function WinIcon({ win }: { win: Win }) {
   useApps((s) => s.list)
-  const Own = entryOf(win, entries())?.icon ?? feature.icon
+  const shown = useViews((s) => s[win.id]?.icon)
+  const Own = shown ?? entryOf(win, entries())?.icon ?? featureOf(win.app)?.icon ?? AppWindow
   return <Own />
+}
+/** The buttons of what is shown in it (a picture: Save), before the window's own. */
+function WinTools({ win }: { win: Win }) {
+  const tools = useViews((s) => s[win.id]?.tools)
+  return tools ? <span className="win__tools">{tools}</span> : null
 }
 
 function useTitle(win: Win): string {
   const sessions = useReal((s) => s.list)
+  useViews((s) => s[win.id]?.title)
   return titleOf(win, sessions)
 }
 
@@ -162,12 +175,15 @@ function settle(el: HTMLElement, winId: string) {
 const EDGES: Edge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
 function Window({ win, front, area }: { win: Win; front: boolean; area: React.RefObject<HTMLElement | null> }) {
-  const f = featureOf(win.app)!
   const title = useTitle(win)
   const box = useRef<HTMLElement>(null)
+  useEscape(win, box, true)
   const body = useRef<HTMLDivElement>(null)
   const list = useSideList(body, win.path)
-  const keyboard = useKeyboardInFront(box, front && !win.minimized)
+  // Brought here by a model, and not touched since: the person is still where they were, with their keyboard.
+  const theirs = useRaised((s) => !s.wins.includes(win.id))
+  const attended = front && !win.minimized && theirs
+  const keyboard = useKeyboardInFront(box, attended)
   const [moving, setMoving] = useState<'move' | 'resize' | null>(null)
   const [own, claim] = useOwnHead()
   const menu = menuOf(win, area.current)
@@ -297,15 +313,17 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
   return (
     <section ref={box} className="win" style={style} aria-label={title} tabIndex={-1} inert={win.minimized} data-front={front ? '' : undefined} data-snap={win.snap ?? undefined} data-pinned={win.pinned ? '' : undefined} data-moving={moving ?? undefined} data-minimized={win.minimized ? '' : undefined} data-own-head={own ? '' : undefined} data-new={fresh.has(win.id) ? '' : undefined}
       onAnimationEnd={(e) => { if (e.target === e.currentTarget) fresh.delete(win.id) }}
-      onFocus={keyboard.onFocus}
+      onFocus={(e) => { keyboard.onFocus(e); if (!theirs) focus(win.id) }}
+      onInputCapture={(e) => typedIn(win.id, e.target)}
       onPointerDownCapture={(e) => { keyboard.onPress(e); focus(win.id) }}
       onPointerDown={startMove}
       onDoubleClick={(e) => { if (holds(e)) toggleMax(win.id) }}>
       <ContextMenu items={own ? null : menu}>
         <header className="win__bar" data-moves={own ? undefined : ''} data-more={win.pinned ? '' : undefined}>
           {!own && <ListButton list={list} />}
-          <span className="win__icon" aria-hidden="true"><WinIcon win={win} feature={f} /></span>
+          <span className="win__icon" aria-hidden="true"><WinIcon win={win} /></span>
           <span className="win__title">{title}</span>
+          <WinTools win={win} />
           <span className="win__acts">
             {(win.pinned || !own) && (
               <Tip label={win.pinned ? 'Unpin: it can be moved again, and goes back among the others' : 'Pin: above the others, and held where it is'}>
@@ -321,14 +339,25 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
       </ContextMenu>
       <div ref={body} className="win__body app-main" data-side-open={list.open ? '' : undefined} onPointerDownCapture={list.closeUnlessList}>
         <Fallen at={win.path}>
-          <MemoryRouter initialEntries={[win.path]}>
-            <FrontContext.Provider value={front && !win.minimized}><FrameContext.Provider value={frame}><InWindow win={win} feature={f} /></FrameContext.Provider></FrontContext.Provider>
-          </MemoryRouter>
+          <HoldContext.Provider value={win.id}><FrontContext.Provider value={attended}><FrameContext.Provider value={frame}><Inside win={win} /></FrameContext.Provider></FrontContext.Provider></HoldContext.Provider>
         </Fallen>
       </div>
       {!win.snap && !win.pinned && EDGES.map((edge) => <span key={edge} className="win__edge" data-edge={edge} onPointerDown={startResize(edge)} />)}
     </section>
   )
+}
+
+/** What is in a window: its app's screen under a router of its own, or what was given to it to show. */
+function Inside({ win }: { win: Win }) {
+  const body = useViews((s) => s[win.id]?.body)
+  const f = featureOf(win.app)
+  if (win.view) return <Bridge><div className="view" data-kind={win.view.kind}>{body}</div></Bridge>
+  return f ? <MemoryRouter initialEntries={[win.path]}><InWindow win={win} feature={f} /></MemoryRouter> : null
+}
+
+/** Escape closes a window that only shows something, as it did when it was over everything; not a call, which goes on. */
+function useEscape(win: Win, box: React.RefObject<HTMLElement | null>, there: boolean) {
+  useKeysHere(box, there && Boolean(win.view) && win.view?.kind !== 'call', (e) => { if (e.key === 'Escape' && !inField(e)) { e.preventDefault(); close(win.id) } })
 }
 
 /** Inside a window: its screen, and the bridge between the window's own router and the desktop. A route of this app
@@ -446,7 +475,8 @@ function OutWindow({ win }: { win: Win }) {
       if (was && (was.left !== now.left || was.top !== now.top || was.width !== now.width || was.height !== now.height)) setOut(win.id, now)
     }, 600)
     // What is copied is copied from the window the person is in.
-    const here = () => usedNow(pop)
+    const here = () => { usedNow(pop); usedHere() }
+    outside.set(win.id, pop)
     const back = () => usedNow(window)
     pop.addEventListener('focus', here)
     window.addEventListener('focus', back)
@@ -458,10 +488,13 @@ function OutWindow({ win }: { win: Win }) {
       const mod = e.ctrlKey || e.metaKey
       if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); open('/settings'); window.focus() }
       else if (mod && e.altKey && e.key.toLowerCase() === 'w') { e.preventDefault(); close(win.id) }
+      else if (mod && !e.altKey && e.key.toLowerCase() === 'j') { e.preventDefault(); askInside(win.id, e.shiftKey) }
     }
     pop.addEventListener('keydown', keys)
     return () => {
       window.clearInterval(watch)
+      outside.delete(win.id)
+      if (useAsking.getState().inside === win.id) useAsking.setState({ inside: null })
       window.removeEventListener('pagehide', going)
       pop.removeEventListener('keydown', keys)
       pop.removeEventListener('focus', here)
@@ -480,19 +513,21 @@ function OutWindow({ win }: { win: Win }) {
   }, [win.id, Boolean(win.out), tries])
   useEffect(() => { if (host) host.pop.document.title = `${title} · Demido Studio` }, [host, title])
   const body = useRef<HTMLDivElement>(null)
+  useEscape(win, body, Boolean(host))
   const list = useSideList(body, `${win.path}${host ? '' : '#'}`)
+  const asking = useAsking((s) => s.inside === win.id)
   const [own, claim] = useOwnHead()
   const frame = useMemo<Frame>(() => ({ claim, menu: menuOf(win, null) }), [claim, win.id, win.out])
   if (!host) return null
-  const f = featureOf(win.app)!
   return createPortal(
     <LayerContext.Provider value={host.root.ownerDocument.body}>
       <TooltipProvider delay={500} closeDelay={0}>
-        <div className="out" data-own-head={own ? '' : undefined}>
+        <div className="out" data-own-head={own ? '' : undefined} onInputCapture={(e) => typedIn(win.id, e.target)}>
           <header className="win__bar out__bar">
             {!own && <ListButton list={list} />}
-            <span className="win__icon" aria-hidden="true"><WinIcon win={win} feature={f} /></span>
+            <span className="win__icon" aria-hidden="true"><WinIcon win={win} /></span>
             <span className="win__title">{title}</span>
+            <WinTools win={win} />
             <span className="win__acts">
               <Tip label="Back in Demido, where it was"><Button variant="ghost" size="sm" onClick={() => setOut(win.id, null)}><Icon icon={Undo2} size="sm" />Back in Demido</Button></Tip>
               <Tip label="Close"><Button variant="ghost" size="sm" iconOnly aria-label="Close" className="win__close" onClick={() => close(win.id)}><Icon icon={X} size="sm" /></Button></Tip>
@@ -500,11 +535,10 @@ function OutWindow({ win }: { win: Win }) {
           </header>
           <div ref={body} className="win__body app-main" data-side-open={list.open ? '' : undefined} onPointerDownCapture={list.closeUnlessList}>
             <Fallen at={win.path}>
-              <MemoryRouter initialEntries={[win.path]}>
-                <FrameContext.Provider value={frame}><InWindow win={win} feature={f} /></FrameContext.Provider>
-              </MemoryRouter>
+              <HoldContext.Provider value={win.id}><FrameContext.Provider value={frame}><Inside win={win} /></FrameContext.Provider></HoldContext.Provider>
             </Fallen>
           </div>
+          {asking && <Bridge><AskOver /></Bridge>}
         </div>
       </TooltipProvider>
     </LayerContext.Provider>,
@@ -529,15 +563,6 @@ function Held() {
 }
 
 /* ───────── the dock ───────── */
-
-/** Ctrl+J, from anywhere: the box to ask Demido in, wherever the layout has it. */
-function askFromAnywhere(at: string) {
-  if (at === 'panel') showPanel(true)
-  const box = () => document.querySelector<HTMLTextAreaElement>(at === 'panel' ? '.me-panel [data-askbox]' : at === 'bar' ? '.dock [data-askbox], .me-askwin [data-askbox]' : '.me-askwin [data-askbox]')
-  if ((at === 'dock' || document.querySelector('.me-askwin [data-askbox]')) && useTalk.getState().open) { useTalk.setState({ open: false }); return }
-  if (!box()) useTalk.setState({ open: true })
-  requestAnimationFrame(() => box()?.focus())
-}
 
 /** A router for the desktop's own parts (the dock's version label, a call's card, a toast's link): wherever they go
     opens as a window, and they stay where they were. */
@@ -570,7 +595,8 @@ const asked = () => { const path = window.location.hash.replace(/^#/, ''); retur
 function useAddress() {
   const wins = useDesk((s) => s.wins)
   const ready = useDesk((s) => s.ready)
-  const front = [...wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
+  // What is only shown (a picture) has no address to come back to: the app behind it has.
+  const front = [...wins].filter((w) => !w.minimized && !w.out && !w.view).sort((a, b) => b.z - a.z)[0]
   useEffect(() => {
     if (!ready) return
     const want = front ? `#${front.path}` : '#/'
@@ -588,6 +614,7 @@ function useTitleOfFront() {
   const wins = useDesk((s) => s.wins)
   const front = [...wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
   const sessions = useReal((s) => s.list)
+  useViews((s) => (front ? s[front.id]?.title : undefined))
   useEffect(() => {
     document.title = front ? `${titleOf(front, sessions)} · Demido Studio` : 'Demido Studio'
   }, [front, sessions])
@@ -604,7 +631,7 @@ function useKeys() {
       const mod = e.ctrlKey || e.metaKey
       const front = [...useDesk.getState().wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
       if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); open('/settings') }
-      else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') { e.preventDefault(); askFromAnywhere(at) }
+      else if (mod && !e.altKey && e.key.toLowerCase() === 'j') { e.preventDefault(); askFromAnywhere(at, showPanel, e.shiftKey) }
       else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showLauncher(!useLauncher.getState().shown) }
       else if (mod && e.altKey && e.key.toLowerCase() === 'd') { e.preventDefault(); showDesktop() }
       else if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); startPointing() }
@@ -635,6 +662,12 @@ function useKeys() {
   }, [core.state, at])
 }
 
+/** The desktop app's key for the whole computer (DECISIONS F49). */
+function useShellKey() {
+  const { at } = useLayout()
+  useEffect(() => watchShell(() => askFromAnywhere(at, showPanel, false, true)), [at])
+}
+
 /** The windows open, told to the core as they change: for a model, what "this window" is (DECISIONS I21). */
 function useTellOpen() {
   const sessions = useReal((s) => s.list)
@@ -643,7 +676,7 @@ function useTellOpen() {
     const tell = () => {
       if (later) clearTimeout(later)
       later = setTimeout(() => {
-        const wins = useDesk.getState().wins
+        const wins = useDesk.getState().wins.filter((w) => !w.view)
         const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
         const shown = wins.map((w) => ({ app: w.app, title: titleOf(w, useReal.getState().list), path: w.path, front: w.id === front?.id }))
         void coreSend('PUT', '/window/open', shown).catch(() => {})
@@ -680,7 +713,7 @@ export function Desktop() {
   const core = useCore()
   useEffect(() => {
     keepLayout()
-    // Read before the kept windows are: from then on the address is that of the window in front.
+    // Read before the kept windows are: from then on the address is that of the window in front, or of none.
     let path = asked()
     const other = () => { path = asked() }
     window.addEventListener('hashchange', other)
@@ -706,8 +739,12 @@ export function Desktop() {
   useAddress()
   useTitleOfFront()
   useKeys()
+  useShellKey()
   useTellOpen()
   useEffect(() => watchNow(), [])
+  // A model arranges these windows when the person asks (DECISIONS I42).
+  const inside = core.state === 'ready'
+  useEffect(() => (inside ? watchAsked() : undefined), [inside])
   const { at } = useLayout()
   const roomy = useDesk((s) => s.area.w >= WIDE)
   const hasCore = useHasCore()
@@ -730,11 +767,12 @@ export function Desktop() {
           )}
           {ready && wins.filter((w) => !w.out).map((w) => <Window key={w.id} win={w} front={front?.id === w.id} area={area} />)}
           <SnapPreview />
+          {hasCore && !panel && !(at === 'bar' && roomy) && <Bridge><NowCard /></Bridge>}
           <Held />
         </main>
         {ready && wins.filter((w) => w.out).map((w) => <OutWindow key={w.id} win={w} />)}
         {panel && <Bridge><Panel home={home} /></Bridge>}
-        {hasCore && at !== 'panel' && <Bridge><AskWindow layout={at} box={at === 'dock' || !roomy} /></Bridge>}
+        {hasCore && <TalkWindow box={at === 'dock' || !roomy} />}
         <Carried />
         <Bridge>
           <Toasts />

@@ -9,7 +9,7 @@ import { AppWindow, BookOpen, Calculator, CalendarClock, FileText, Folder, Globe
 import type { Level } from '@/data/real-sessions'
 
 /** What a tool reaches, by the core's names. */
-export type Reach = 'Nothing' | 'Shown' | 'Reads' | 'Changes' | 'Runs' | 'Network' | 'SignIns' | 'Mail' | 'Chats' | 'Sends' | 'Schedules' | 'Looks' | 'Apps'
+export type Reach = 'Nothing' | 'Shown' | 'Reads' | 'Changes' | 'Runs' | 'Network' | 'SignIns' | 'Mail' | 'Chats' | 'Sends' | 'Schedules' | 'Looks' | 'Desk' | 'Apps'
 
 /** One tool. `name` is the core's, which the person never needs. `own`: what the model may write itself on the way to the
     internet, which can carry away what it has read. `always`: when it is asked about at every level; `each`: that is each time. */
@@ -166,6 +166,16 @@ export const BUILT_IN: OwnGroup[] = [
     ],
   },
   {
+    id: 'desk', name: 'Your windows', icon: AppWindow, in: 'In Demido', settings: [], words: 'desktop arrange tile snap move close open layout dock bar panel side by side dark light',
+    about: 'Opens, moves and closes windows of Demido when you ask, and changes the desktop’s layout.',
+    notes: ['Only when you ask from a window of Demido: not a schedule, a bot, or another program.', 'It opens places in Demido, never a web address, and presses and types nothing.', 'A window with something unsent or unsaved in it stays open.', 'You see what it did, and undo it with one press.'],
+    tools: [
+      { name: 'see_desktop', label: 'See which windows are open', does: 'Their apps and places. A model at a provider is not told what is in them.', reach: 'Nothing' },
+      { name: 'arrange_windows', label: 'Arrange the windows', does: 'Opens, moves, puts down and closes them, several at once.', reach: 'Desk' },
+      { name: 'change_desktop', label: 'Change the desktop', does: 'The layout, light and dark, and every window at once.', reach: 'Desk' },
+    ],
+  },
+  {
     id: 'look', name: 'How Demido looks', icon: Palette, in: 'In Demido', settings: [], words: 'theme wallpaper colours window customise change this',
     about: 'Changes Demido’s colours, its wallpaper and its own window, when you ask.',
     notes: ['Every change to the window is on the Changes screen, and each can be undone by itself.'],
@@ -201,6 +211,6 @@ export function asked({ reach, own, each }: Pick<Own, 'reach' | 'own' | 'each'>,
       if (!own) return FREE
       if (own === 'script') return smart ? { word: 'The model decides' } : ASKS
       return { word: 'Sometimes asks', when: `${smart ? 'The model decides' : 'Asks'} before ${own === 'address' ? 'an address' : 'words'} it wrote itself.` }
-    case 'Changes': case 'Looks': case 'Apps': return { word: 'Sometimes asks', when: `${smart ? 'The model decides' : 'Asks'} ${AFTER}.` }
+    case 'Changes': case 'Looks': case 'Desk': case 'Apps': return { word: 'Sometimes asks', when: `${smart ? 'The model decides' : 'Asks'} ${AFTER}.` }
   }
 }

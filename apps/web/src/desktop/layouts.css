@@ -35,21 +35,7 @@
   .me-talk :is(.d-permission__what, .d-permission__what code) { white-space: pre-wrap; overflow-wrap: anywhere; }
   .me-talk .d-permission__actions { position: sticky; inset-block-end: 0; margin-inline: calc(-1 * var(--d-space-16)); padding: var(--d-space-10) var(--d-space-16); border-radius: 0 0 var(--d-radius-lg) var(--d-radius-lg); background: var(--d-color-bg-overlay); }
   .me-panel .me-talk .d-permission__actions { background: var(--d-color-bg-raised); }
-  .me-askwin { position: fixed; z-index: 250000; display: flex; flex-direction: column; gap: var(--d-space-10); inline-size: min(24rem, calc(100vw - 2rem)); max-block-size: min(36rem, calc(100vh - 7rem)); padding: var(--d-space-10) var(--d-space-12) var(--d-space-12); border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 1.5rem 4rem -0.75rem rgb(0 0 0 / 0.5); animation: askwin-in var(--d-spring-default-duration) var(--d-spring-default) both; }
-  @keyframes askwin-in { from { opacity: 0; scale: 0.97; } }
-  .me-askwin__head { display: flex; align-items: center; margin-inline: var(--d-space-4) calc(-1 * var(--d-space-4)); cursor: default; user-select: none; touch-action: none; }
-  .me-askwin__head b { font-weight: var(--d-font-weight-semibold); }
-  .me-askwin__body { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
-  .me-askwin[data-layout='dock'] { inset-block-start: calc(var(--desk-gap, 8px) + 4px); inset-inline-start: calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); }
-  :root[data-dock='right'] .me-askwin[data-layout='dock']:not([data-moved]) { inset-inline: auto calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); }
-  :root[data-dock='bottom'] .me-askwin:not([data-moved]) { inset-block: auto calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); }
-  :root[data-dock='bottom'] .me-askwin[data-layout='dock']:not([data-moved]) { inset-inline-start: var(--desk-gap, 8px); }
-  :root[data-dock='top'] .me-askwin[data-layout='dock']:not([data-moved]) { inset-block-start: calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); inset-inline-start: var(--desk-gap, 8px); }
-  .me-askwin[data-layout='bar'] { inline-size: min(28rem, calc(100vw - 2rem)); }
-  .me-askwin[data-layout='bar']:not([data-moved]) { inset-inline: 0; margin-inline: auto; }
 
-  /* A phone's width: the small window is as wide as the screen. */
-  @media (max-width: 40rem) { .me-askwin.me-askwin:not([data-moved]) { inset-inline: var(--desk-gap, 8px); inline-size: auto; margin: 0; } }
 
   /* ───────── what it does, and what waits ───────── */
   .desk-label { display: flex; align-items: center; justify-content: space-between; margin: 0; padding: var(--d-space-6) var(--d-space-8) var(--d-space-4); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); }
@@ -79,10 +65,12 @@
   .me-home__day[data-tone='dark'] { color: #141414; text-shadow: 0 0 1.25rem rgb(255 255 255 / 0.6), 0 1px 2px rgb(255 255 255 / 0.4); }
   .me-home__cards { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--d-space-16); inline-size: min(50rem, 100%); }
   /* Solid: `bg-surface` lets what is under it through in the dark, and a picture may be under it. */
+  /* All of a long list: it scrolls in its card, and the date and the box stay where they are. */
+  .me-home__rows[data-whole] { max-block-size: min(22rem, 45vh); overflow-y: auto; overscroll-behavior: contain; }
   .me-home__card { flex: 1 1 20rem; align-self: start; min-width: 0; max-inline-size: 26rem; padding: var(--d-space-6); border-radius: var(--d-radius-xl); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline), 0 0.25rem 1rem rgb(0 0 0 / 0.1); }
 
   /* ───────── bar: the box in the middle of the screen, what Demido does and what is loaded in the corners ───────── */
-  :root[data-layout='bar'] .desk:has(.desk__corner) { grid-template-areas: 'area area area' 'start dock end'; grid-template-columns: minmax(12rem, 1fr) minmax(0, auto) minmax(12rem, 1fr); }
+  :root[data-layout='bar'] .desk:has(.desk__corner) { grid-template-areas: 'area area area' 'start dock end'; grid-template-columns: minmax(14.75rem, 1fr) minmax(0, auto) minmax(14.75rem, 1fr); }
   :root[data-layout='bar'] .desk:has(.desk__corner) .dock { display: grid; grid-template-columns: minmax(0, 1fr) clamp(15rem, 20vw, 25rem) minmax(0, 1fr); gap: var(--d-space-10); }
   .dock__side { display: flex; align-items: center; gap: var(--d-space-8); min-inline-size: 0; }
   .dock__side:first-child { justify-content: flex-end; }
@@ -94,6 +82,9 @@
   .desk__corner .app-rail__now { grid-auto-flow: column; align-items: center; inline-size: auto; padding: var(--d-space-4) var(--d-space-8); white-space: nowrap; }
   .desk__corner .me-doings { max-inline-size: 18rem; border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-canvas); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
 
+  /* A finger along it turns its pages (Dock.tsx): the browser does not take the movement for a scroll of its own. */
+  .dock { touch-action: pinch-zoom; }
+  .dock textarea { touch-action: auto; }
   /* The pages of the dock: two small arrows, as a taskbar has them; a mark on one says there is news on that side. */
   /* Its marks are beside the apps: room for them inside, so that they are not cut. */
   .dock__items { overflow: hidden; padding-inline: var(--d-space-6); margin-inline: calc(-1 * var(--d-space-6)); }
@@ -140,7 +131,7 @@
     :root[data-layout='panel'] .desk[data-panel] { grid-template-areas: 'top' 'area' 'dock'; grid-template-columns: minmax(0, 1fr); }
     .me-panel { grid-area: 2 / 1 / 4 / 2; z-index: 3; justify-self: end; inline-size: min(20rem, 100%); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 1.5rem 4rem -0.75rem rgb(0 0 0 / 0.5); }
   }
-  @media (prefers-reduced-motion: reduce) { .me-orb i, .me-askwin, .dock__items[data-way] { animation: none; } .me-home { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .me-orb i, .dock__items[data-way] { animation: none; } .me-home { transition: none; } }
 }
 
 /* Settings' layout picker: each a small desktop of its own. */

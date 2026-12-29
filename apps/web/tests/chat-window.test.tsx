@@ -11,7 +11,6 @@ import { useProviders } from '@/data/providers'
 import { useToasts } from '@/data/toasts'
 import { feature } from '@/features/messages'
 import { useWaiting } from '@/features/messages/box'
-import { Lightbox, type Seen } from '@/features/messages/carried'
 import { brief, hasPicture, wayOf } from '@/features/messages/chat'
 import type { Chat, Line } from '@/features/messages/conversation'
 import { GroupManage } from '@/features/messages/groups'
@@ -244,26 +243,6 @@ describe('new messages', () => {
     const mark = at.findIndex((e) => e.className === 'wa__unread-sep')
     expect(at[mark]?.textContent).toBe('2 new messages')
     expect(at[mark + 1]?.id).toBe('m-2')
-  })
-})
-
-describe('a photo that is looked at', () => {
-  const all: Seen[] = ['a', 'b', 'c'].map((src) => ({ src, kind: 'image', who: 'Xenia', when: 'Today at 09:00' }))
-  it('is one of those of the chat: the arrows go through them, Escape closes', () => {
-    const go = vi.fn(), close = vi.fn()
-    const { rerender } = render(<Lightbox src="b" kind="image" all={all} onGo={go} onClose={close} />)
-    const it_ = document.querySelector('.wa__lightbox')!
-    expect(it_.textContent).toContain('2 of 3')
-    fireEvent.keyDown(it_, { key: 'ArrowRight' })
-    expect(go).toHaveBeenLastCalledWith(all[2])
-    fireEvent.keyDown(it_, { key: 'ArrowLeft' })
-    expect(go).toHaveBeenLastCalledWith(all[0])
-    rerender(<Lightbox src="c" kind="image" all={all} onGo={go} onClose={close} />)
-    go.mockClear()
-    fireEvent.keyDown(it_, { key: 'ArrowRight' })
-    expect(go).not.toHaveBeenCalled()
-    fireEvent.keyDown(it_, { key: 'Escape' })
-    expect(close).toHaveBeenCalled()
   })
 })
 

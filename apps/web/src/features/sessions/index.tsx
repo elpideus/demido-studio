@@ -39,6 +39,7 @@ import { GettingStarted, useSetupPlan } from './start'
 import { pictureOf, useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { AuditShown, type Audit } from '@/desktop/audit'
+import { useShow } from '@/desktop/views'
 import { iconOf } from '@/data/apps'
 import { Begin } from '@/features/characters/begin'
 
@@ -594,7 +595,7 @@ const MessageView = memo(function MessageView({ m, tasks, changes, asking, propo
 
 const MADE_ICON: Record<string, LucideIcon> = {
   file: FilePen, folder: FolderCog, note: NotebookPen, mail: Mail, chat: MessageSquare, session: MessageSquare, schedule: CalendarClock,
-  wallpaper: ImageIcon, theme: Palette, app: AppWindow, window: PanelsTopLeft, page: MousePointerClick, sign_ins: KeyRound,
+  wallpaper: ImageIcon, theme: Palette, app: AppWindow, window: PanelsTopLeft, desktop: PanelsTopLeft, page: MousePointerClick, sign_ins: KeyRound,
 }
 
 /** What a run changed, said by Demido under its report (DECISIONS J15): from the tools' own record, whatever the
@@ -683,15 +684,18 @@ function showFound(thread: HTMLElement, message: Element, hit: string): () => vo
   return () => { clearTimeout(later); clear() }
 }
 
-/** What the model is told, word for word. */
+/** What the model is told, word for word, in a window of its own: to read beside the conversation. */
 function Told({ detail, onClose }: { detail: NonNullable<ReturnType<typeof useReal.getState>['open'][string]>; onClose: () => void }) {
   const program = byProgram(detail.session.model)
-  return (
-    <Dialog wide open onOpenChange={(o) => !o && onClose()} title="What the model is told" actions={<Button onClick={onClose}>Close</Button>}>
+  const show = useShow()
+  const body = (
+    <div className="look-file" tabIndex={0} role="document" aria-label="What the model is told">
       <div className="d-field"><p className="d-field__label">{program ? `Added to ${elsewhere(detail.session.model)}'s own instructions` : 'Before the conversation'}</p><pre className="d-code" style={{ whiteSpace: 'pre-wrap' }}><code>{program ? detail.instructions.split('\n\n').slice(1).join('\n\n') : detail.instructions}</code></pre></div>
       {!program && detail.tools_told && <div className="d-field"><p className="d-field__label">Before each answer, to choose a tool</p><pre className="d-code" style={{ whiteSpace: 'pre-wrap' }}><code>{detail.tools_told}</code></pre></div>}
-    </Dialog>
+    </div>
   )
+  useEffect(() => { show({ kind: 'text', title: `What the model is told in “${detail.session.title}”`, icon: ScrollText, body }, `told ${detail.session.id}`); onClose() }, [])
+  return null
 }
 
 const NO_TASKS: CoreTask[] = []

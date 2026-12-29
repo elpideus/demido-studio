@@ -1,13 +1,18 @@
 /* The home screen (DECISIONS I28; the owner, 2026-12-29): on the desktop, over the wallpaper and under every window.
    The date, a place to ask, what waits for the person, what to go on with. A setting turns it off. */
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { CalendarClock, MessageSquare, Search } from 'lucide-react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { CalendarClock, MessageSquare, NotebookPen, Search } from 'lucide-react'
 import { useApps } from '@/data/apps'
-import { ASKED, useNow } from '@/data/desk'
+import { ASKED, useNow, type Recent } from '@/data/desk'
 import { dropDraft, useDraft } from '@/data/drafts'
+import { placeIdOf, readPlaces, usePlaces, watchPlaces, whereOf, type Place } from '@/data/places'
+import { fileAddress } from '@/features/files/acts'
+import { entryAt, signOf } from '@/features/files/kinds'
+import { useRecent, type Recent as Opened } from '@/features/files/recent'
+import { isNote, noteName, noteUrl } from '@/features/vault/links'
 import { Glyph, Icon } from '@/ui'
 import { namedDay, shortTime } from '@/ui/format'
-import { AskBox, NeedRow, useDeskEmpty } from './demido'
+import { AskBox, Needs, useDeskEmpty } from './demido'
 import { entries } from './entries'
 import { grouped, type Row } from './found'
 import { FoundRow, isAsked, showLauncher, useFound } from './launcher'
@@ -59,33 +64,65 @@ function AskOrFind() {
   )
 }
 
+/** How many of each card are shown before "Show all". */
+const FEW = 4
+interface GoOn { key: string; path: string; title: string; sub?: string; lead: ReactNode; at: number; now?: boolean }
+const ofSession = (r: Recent): GoOn => ({ key: r.session, path: `/sessions/${r.session}`, title: r.title, at: r.at, now: r.answering, lead: r.answering ? <Glyph name="task-running" busy tone="live" /> : <Icon icon={MessageSquare} size="sm" /> })
+function ofFile(r: Opened, place: Place): GoOn {
+  const note = place.kind === 'vault' && isNote(r.entry.path), id = placeIdOf(r.where)
+  return {
+    key: `${r.where} ${r.entry.path}`, at: r.at, sub: `${note ? 'Note' : 'File'} in ${place.name}`,
+    path: note ? noteUrl(id, r.entry.path) : fileAddress(id, { path: r.entry.path, kind: 'file' }), title: note ? noteName(r.entry.path) : r.entry.name,
+    lead: <Icon icon={note ? NotebookPen : signOf(entryAt(r.entry.path))} size="sm" />,
+  }
+}
+/** What the person was last at: sessions, and the files and notes they opened, the last first. Null until both are known.
+    What is in a folder that is no place of Demido's any more is left out. */
+function useGoOn(): GoOn[] | null {
+  const sessions = useNow((s) => s.now?.recent)
+  const opened = useRecent((s) => s.list)
+  const { places, problem } = usePlaces()
+  const some = opened.length > 0
+  useEffect(() => { if (some && !places) { watchPlaces(); void readPlaces() } }, [some]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!sessions || (some && !places && !problem)) return null
+  const files = opened.flatMap((r) => { const p = places?.find((x) => whereOf(x) === r.where && !x.missing); return p ? [ofFile(r, p)] : [] })
+  return [...sessions.map(ofSession), ...files].sort((a, b) => Number(b.now ?? false) - Number(a.now ?? false) || b.at - a.at).slice(0, 12)
+}
+
+/** A card with its first few, and the rest when asked for. */
+function Card({ title, count, all, children }: { title: string; count?: number; all: number; children: (most: number) => ReactNode }) {
+  const [whole, setWhole] = useState(false)
+  return (
+    <section className="me-home__card" aria-label={title}>
+      <h2 className="desk-label">{title}{count !== undefined && <span>{count}</span>}</h2>
+      <div className="me-home__rows" data-whole={whole ? '' : undefined}>{children(whole ? all : FEW)}</div>
+      {all > FEW && <button type="button" className="me-doing__more" aria-expanded={whole} onClick={() => setWhole(!whole)}>{whole ? 'Show fewer' : `Show ${all - FEW} more`}</button>}
+    </section>
+  )
+}
+
 export function Home({ box }: { box: boolean }) {
   const today = useToday()
   const now = useNow((s) => s.now)
   const empty = useDeskEmpty()
   const tone = useToneOnWallpaper()
-  const needs = now?.needs ?? [], recent = now?.recent ?? []
+  const needs = now?.needs ?? [], recent = useGoOn()
   return (
     <section className="me-home" aria-label="Home" data-under={empty ? undefined : ''} inert={!empty}>
       <h1 className="me-home__day" data-tone={tone ?? undefined}>{today}</h1>
       {box && <AskOrFind />}
       <div className="me-home__cards">
-        {needs.length > 0 && (
-          <section className="me-home__card"><h2 className="desk-label">Needs you{now!.needs_in_all > 4 && <span>{now!.needs_in_all}</span>}</h2>{needs.slice(0, 4).map((n) => <NeedRow key={`${n.kind}${n.of}${n.chat ?? ''}`} n={n} />)}</section>
+        {needs.length > 0 && <Card title="Needs you" count={now!.needs_in_all > FEW ? now!.needs_in_all : undefined} all={needs.length}>{(most) => <Needs of={needs} most={most} />}</Card>}
+        {recent && recent.length > 0 && (
+          <Card title="Go on with" all={recent.length}>{(most) => recent.slice(0, most).map((r) => (
+            <button key={r.key} type="button" className="me-need" onClick={() => open(r.path)}>
+              <span className="me-need__lead">{r.lead}</span>
+              <span className="me-need__text"><b>{r.title}</b>{r.sub && <small>{r.sub}</small>}</span>
+              <span className="me-need__when">{r.now ? 'now' : shortTime(r.at)}</span>
+            </button>
+          ))}</Card>
         )}
-        {recent.length > 0 && (
-          <section className="me-home__card">
-            <h2 className="desk-label">Go on with</h2>
-            {recent.slice(0, 4).map((r) => (
-              <button key={r.session} type="button" className="me-need" onClick={() => open(`/sessions/${r.session}`)}>
-                <span className="me-need__lead">{r.answering ? <Glyph name="task-running" busy tone="live" /> : <Icon icon={MessageSquare} size="sm" />}</span>
-                <span className="me-need__text"><b>{r.title}</b></span>
-                <span className="me-need__when">{r.answering ? 'now' : shortTime(r.at)}</span>
-              </button>
-            ))}
-          </section>
-        )}
-        {now && !needs.length && !recent.length && (
+        {now && !needs.length && recent?.length === 0 && (
           <section className="me-home__card">
             <h2 className="desk-label">Start with</h2>
             <button type="button" className="me-need" onClick={() => open('/models')}><span className="me-need__lead"><Glyph name="model-unloaded" /></span><span className="me-need__text"><b>Choose a model</b><small>One that fits this computer</small></span></button>

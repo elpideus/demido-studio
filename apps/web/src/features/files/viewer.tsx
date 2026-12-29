@@ -8,6 +8,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { ChevronDown, ClipboardCopy, Download, Ellipsis, FileQuestionMark, PenLine, Trash2, WrapText } from 'lucide-react'
 import { CoreProblem } from '@/data/core'
+import { useHolds } from '@/data/holds'
 import { compareText, deleteFile, draftKey, fileUrl, MOST_TEXT, readText, renameFile, saveText, useDrafts, useFolderTick, type FolderEntry, type Opened } from '@/data/session-files'
 import { Button, Dialog, Empty, Glyph, Icon, Menu, Signal, type MenuEntry } from '@/ui'
 import { Chart } from '@/ui/chart'
@@ -109,6 +110,7 @@ function TextFile({ session, entry, onOpen, frame }: { session: string; entry: F
   const savingNow = useRef(false)
   // Tells what was typed in the editor and not yet told: a save takes all of it.
   const flush = useRef<(() => void) | null>(null)
+  useHolds(() => { flush.current?.(); return useDrafts.getState().drafts[key] ? 'typed' : null })
   const asks = useRef<{ find: () => void; line: () => void } | null>(null)
   const [refused, setRefused] = useState<{ message: string; changed: boolean } | null>(null)
   const [view, setView] = useState<View>(draft ? 'split' : entry.size === 0 && entry.modified !== null ? 'source' : 'preview')

@@ -7,7 +7,8 @@ import { Globe, ScrollText, Server, Square } from 'lucide-react'
 import { coreSend, onCoreEvent } from '@/data/core'
 import { refresh, useRead } from '@/data/read'
 import { toast } from '@/data/toasts'
-import { Button, Dialog, Icon, Tip } from '@/ui'
+import { Button, Icon, Tip } from '@/ui'
+import { useShow } from '@/desktop/views'
 import { inDemidosBrowser } from '@/features/browser/outside'
 
 export interface ServerPort { inside: number; address: string }
@@ -27,7 +28,8 @@ export function useServers(id: string): ServerShown[] {
   return data ?? NONE
 }
 
-function Log({ id, server, onClose }: { id: string; server: ServerShown; onClose: () => void }) {
+/** What it printed, followed as it prints more. */
+function Log({ id, server }: { id: string; server: ServerShown }) {
   const [text, setText] = useState<string | null>(null)
   useEffect(() => {
     let live = true
@@ -37,16 +39,17 @@ function Log({ id, server, onClose }: { id: string; server: ServerShown; onClose
     return () => { live = false; clearInterval(every) }
   }, [id, server.n])
   return (
-    <Dialog wide open onOpenChange={(o) => !o && onClose()} title={`What server ${server.n} printed`} text={server.command} actions={<Button onClick={onClose}>Close</Button>}>
-      <pre className="chat__server-log" aria-live="polite">{text === null ? 'Reading…' : text.trim() || 'It printed nothing yet.'}</pre>
-    </Dialog>
+    <div className="look-file" tabIndex={0} role="document" aria-label={`What server ${server.n} printed`}>
+      <pre>{`$ ${server.command}\n\n${text === null ? 'Reading…' : text.trim() || 'It printed nothing yet.'}`}</pre>
+    </div>
   )
 }
 
 export function ServersBar({ id }: { id: string }) {
   const navigate = useNavigate()
   const running = useServers(id).filter((s) => !s.ended)
-  const [log, setLog] = useState<ServerShown | null>(null)
+  const show = useShow()
+  const log = (s: ServerShown) => show({ kind: 'text', title: `What server ${s.n} printed`, icon: ScrollText, body: <Log id={id} server={s} /> }, `server ${id} ${s.n}`)
   const inDemido = (address: string) => inDemidosBrowser(address, navigate, id)
   if (running.length === 0) return null
   const stop = (s: ServerShown) => void coreSend<boolean>('DELETE', `${base(id)}/${s.n}`).then(() => toast(`Server ${s.n} is stopped.`), (e) => toast(`Not stopped. ${(e as Error).message}`, undefined, 'task-failed'))
@@ -66,12 +69,11 @@ export function ServersBar({ id }: { id: string }) {
               <Tip label="Open it in Demido's browser, in this session's tabs"><Button size="sm" variant="ghost" iconOnly aria-label={`Open server ${s.n} in Demido's browser`} onClick={() => void inDemido(p.address)}><Icon icon={Globe} size="sm" /></Button></Tip>
             </span>
           ))}
-          <Tip label="What it printed"><Button size="sm" variant="ghost" iconOnly aria-label={`What server ${s.n} printed`} onClick={() => setLog(s)}><Icon icon={ScrollText} size="sm" /></Button></Tip>
+          <Tip label="What it printed"><Button size="sm" variant="ghost" iconOnly aria-label={`What server ${s.n} printed`} onClick={() => log(s)}><Icon icon={ScrollText} size="sm" /></Button></Tip>
           <Tip label="Stop it"><Button size="sm" variant="ghost" iconOnly aria-label={`Stop server ${s.n}`} onClick={() => stop(s)}><Icon icon={Square} size="sm" /></Button></Tip>
         </li>
       ))}
     </ul>
-    {log && <Log id={id} server={log} onClose={() => setLog(null)} />}
     </>
   )
 }

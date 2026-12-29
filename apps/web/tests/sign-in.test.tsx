@@ -21,6 +21,7 @@ const code = () => screen.getByLabelText('Code') as HTMLInputElement
 const type = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } })
 const submit = async () => { fireEvent.submit(field().form!); await settle(20) }
 beforeEach(() => {
+  vi.useRealTimers()
   core = new FakeCore(); reload.mockClear(); useToasts.setState({ toasts: [] })
   core.reply('GET', /^\/settings\/server\.address$/, () => new Refusal(401, 'unauthorized', 'Not signed in.'))
   vi.stubGlobal('PublicKeyCredential', class {})
@@ -93,11 +94,13 @@ describe('the password and the code', () => {
     expect(reload).not.toHaveBeenCalled()
   })
   it('wait where there were too many tries, and say until when', async () => {
+    // Shortly before midnight, when the time to come is another day's.
+    vi.setSystemTime(new Date(2026, 11, 29, 23, 55))
     await box(here())
     core.reply('POST', /^\/sign-in\/password$/, () => new Refusal(429, 'too_fast', 'Too many wrong tries from here: try again in 15 minutes.', 900))
     type(field(), 'made up for a test'); type(code(), '123456')
     await submit()
-    expect(screen.getByRole('alert').textContent).toMatch(/Too many wrong tries from here\. You can try again at \d\d:\d\d/)
+    expect(screen.getByRole('alert').textContent).toContain('Too many wrong tries from here. You can try again at 00:10.')
     type(code(), '654321')
     await submit()
     expect(core.all('POST', /password/)).toHaveLength(1)

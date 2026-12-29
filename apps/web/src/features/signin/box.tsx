@@ -8,7 +8,7 @@ import { Gate } from '@/app/gate'
 import { reloadWindow } from '@/app/reload'
 import { coreGet, coreSend, CoreProblem } from '@/data/core'
 import { Button, cx, Icon, Signal, Skeleton } from '@/ui'
-import { shortTime } from '@/ui/format'
+import { clock } from '@/ui/format'
 import { PasswordField } from './password'
 import type { Here } from './security'
 import { hasPasskeys, passkeyIn, passkeyProblem } from './webauthn'
@@ -100,7 +100,7 @@ export function Ways({ here, onIn }: { here: Here; onIn: () => Promise<boolean> 
       const until = heldUntil(e)
       setHeld(until)
       // Of a wait of minutes, when it is over; of one of seconds, the core's own words.
-      setProblem({ of: how, text: until && until - Date.now() >= 60_000 ? `Too many wrong tries from here. You can try again at ${shortTime(until)}.` : until || how === 'password' ? (e as Error).message : passkeyProblem(e) })
+      setProblem({ of: how, text: until && until - Date.now() >= 60_000 ? `Too many wrong tries from here. You can try again at ${clock(until)}.` : until || how === 'password' ? (e as Error).message : passkeyProblem(e) })
       // A code works once: the next try needs the next one.
       if (how === 'password') { setCode(''); codeBox.current?.focus() }
     }

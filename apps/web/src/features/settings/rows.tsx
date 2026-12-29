@@ -10,6 +10,8 @@ import { readProfiles, useBrowser, watchBrowser } from '@/data/browser'
 import { readLocal, useLocal } from '@/data/local-models'
 import type { Level } from '@/data/real-sessions'
 import { costsMoney, useChosenModels } from '@/data/providers'
+import { inTheDesktopApp } from '@/data/schedules'
+import { askKeyRefused, useAskKey } from '@/data/shell'
 import { readSeers, useSight, type Seers } from '@/data/sight'
 import { DockApps, LayoutPicker, ThemePicker } from './look'
 import { SIGNS } from './plan'
@@ -114,8 +116,18 @@ function SystemAccentNote() {
   if (!seen.accent) return <> Your system reports no accent colour.</>
   return <> Your system reports <span className="app-swatch" style={{ background: seen.accent }} aria-hidden="true" /> <code>{seen.accent}</code>.</>
 }
+/** How the key for the whole computer stands (DECISIONS F49): only the desktop app has one, and the system may refuse it. */
+function AskKeyNote() {
+  const at = useAskKey((s) => s.at)
+  const chosen = useSetting<string>('desktop.askKey', 'off')
+  if (!inTheDesktopApp()) return <> It is a key of the desktop app: this browser has none.</>
+  if (chosen === 'off' || !at || at.state === 'off') return null
+  if (at.state === 'asking') return <> Waiting for your system, which may ask you about it.</>
+  if (at.state === 'refused') return <> <b>{askKeyRefused(at)}</b></>
+  return at.by ? <> On. Your system keeps this key and says it is: {at.by}. It is changed in the system’s own settings.</> : <> On.</>
+}
 /** Words added under a setting's description, by setting id. */
-const OWN_NOTE: Record<string, ComponentType> = { 'appearance.accent': SystemAccentNote }
+const OWN_NOTE: Record<string, ComponentType> = { 'appearance.accent': SystemAccentNote, 'desktop.askKey': AskKeyNote }
 /** Settings that are shown inside another setting's control, so they get no row of their own. */
 export const INSIDE_ANOTHER = new Set(['appearance.accentCustom'])
 /** A choice between a few short words reads faster side by side than in a list. */

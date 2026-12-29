@@ -2,9 +2,15 @@ import { Component, useContext, useEffect, useLayoutEffect, useRef, useState, ty
 import { heedModels } from '@/data/wallpaper'
 import { watchChanges } from '@/data/changes'
 import { ChangeThis, startPointing } from '@/desktop/change-this'
+import { CLASSIC, watchAsked } from '@/desktop/asked'
 import { entries } from '@/desktop/entries'
 import { Launcher, showLauncher, useLauncher } from '@/desktop/launcher'
-import { watchNow } from '@/data/desk'
+import { useTalk, watchNow } from '@/data/desk'
+import { askFromAnywhere, GoContext } from '@/desktop/asking'
+import { MOOD, Orb, showPanel, useHasCore, useMood } from '@/desktop/demido'
+import { Bell } from '@/desktop/notices'
+import { AskOver } from '@/desktop/talk'
+import { ViewsOver } from '@/desktop/views'
 import { Search, SquareDashedMousePointer, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
@@ -14,9 +20,11 @@ import { Popover } from '@base-ui/react/popover'
 import { useCard } from '@/data/card'
 import { useCore } from '@/data/core'
 import { useSaid } from '@/data/announce'
+import { HoldContext, typedIn } from '@/data/holds'
 import { unloadLocal, useLocal, type ModelList } from '@/data/local-models'
 import { applyAppearance } from '@/data/settings'
 import { startCore } from '@/data/start'
+import { watchShell } from '@/data/shell'
 import { dismissToast, holdToasts, isFailure, toast, useToasts } from '@/data/toasts'
 import { Button, Glyph, Icon, RailSide, Tip, TooltipProvider } from '@/ui'
 import { memory } from '@/ui/format'
@@ -65,6 +73,13 @@ export function App() {
   const core = useCore()
   const locked = core.state === 'locked'
   const navigate = useNavigate()
+  // A model that is asked for a window of Demido is told that there are none here, and may go to a screen (I42).
+  const here = useRef({ navigate, pathname })
+  here.current = { navigate, pathname }
+  const inside = core.state === 'ready'
+  useEffect(() => (inside ? watchAsked({ go: (path) => void here.current.navigate(path), at: () => here.current.pathname }) : undefined), [inside])
+  // The desktop app's key for the whole computer (DECISIONS F49).
+  useEffect(() => (inside ? watchShell(() => askFromAnywhere('classic', showPanel, false, true)) : undefined), [inside])
   // The window is named for the screen it shows (a session names it itself, with its title).
   useEffect(() => {
     const here = features.find((f) => pathname === `/${f.path}` || pathname.startsWith(`/${f.path}/`))
@@ -81,6 +96,7 @@ export function App() {
       const mod = e.ctrlKey || e.metaKey
       if (mod && !e.shiftKey && e.key === ',') { e.preventDefault(); navigate('/settings') }
       else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showLauncher(!useLauncher.getState().shown) }
+      else if (mod && !e.altKey && e.key.toLowerCase() === 'j') { e.preventDefault(); if (core.state === 'ready') askFromAnywhere('classic', showPanel, e.shiftKey) }
       else if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); startPointing() }
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
@@ -100,7 +116,8 @@ export function App() {
         <main className="app-main" onPointerDownCapture={(e) => { if (!(e.target as Element).closest('.app-side')) document.documentElement.classList.remove('side-open') }}>
           {locked && <SignInBox version={core.version} />}
           {/* Another screen comes in with a short fade; moving within one screen does not. */}
-          <div className="app-route" key={pathname.split('/')[1] ?? ''}>
+          <div className="app-route" key={pathname.split('/')[1] ?? ''} onInputCapture={(e) => typedIn(CLASSIC, e.target)}>
+            <HoldContext.Provider value={CLASSIC}>
             <Fallen at={pathname}>
             <Routes>
               {features.map((f) => (
@@ -109,11 +126,14 @@ export function App() {
               <Route path="*" element={<Navigate to={`/${features[0].path}`} replace />} />
             </Routes>
             </Fallen>
+            </HoldContext.Provider>
           </div>
         </main>
         <Toasts />
         <ChangeThis />
         {!locked && <SearchAll />}
+        {!locked && <Ask />}
+        {!locked && <ViewsOver />}
         {!locked && <CallLayer />}
         <OutsideQuestion />
       </div>
@@ -144,6 +164,28 @@ export class Fallen extends Component<{ at: string; children: ReactNode }, { pro
     )
   }
 }
+
+/** The place to ask Demido (DECISIONS I46), over the screen: it goes where it leads in this one place. */
+function Ask() {
+  const open = useTalk((s) => s.open)
+  const navigate = useNavigate()
+  useEffect(() => watchNow(), [])
+  return open && <GoContext.Provider value={(path) => void navigate(path)}><AskOver /></GoContext.Provider>
+}
+function AskMark() {
+  const open = useTalk((s) => s.open)
+  const mood = useMood()
+  if (!useHasCore()) return null
+  return (
+    <button type="button" className="app-rail__item" aria-expanded={open} aria-label={`Ask Demido. ${MOOD[mood]}`} title={`Ask Demido (Ctrl+J) · ${MOOD[mood]}`} onClick={() => askFromAnywhere('classic', showPanel)}>
+      <Orb size="1.5rem" />
+      <span>Ask</span>
+    </button>
+  )
+}
+
+/** The notices that went by (DECISIONS I48), as the desktop has them. */
+const NoticesMark = () => (useHasCore() ? <Bell className="app-rail__item" name="Notices" /> : null)
 
 /** The one search (DECISIONS I38), as the desktop has it: here everything it finds opens in this one place. */
 function SearchAll() {
@@ -182,6 +224,8 @@ function Rail() {
         <span className="d-icon d-icon--lg" aria-hidden="true"><Search /></span>
         <span>Search</span>
       </button>
+      <AskMark />
+      <NoticesMark />
       <div className="app-rail__scroll" ref={scroll} data-pill={pill ? '' : undefined}>
         {pill && <span className="app-rail__pill" aria-hidden="true" data-moved={pill.moved ? '' : undefined} style={{ width: pill.w, height: pill.h, transform: `translate(${pill.x}px, ${pill.y}px)` }} />}
         {GROUPS.map((g) => {

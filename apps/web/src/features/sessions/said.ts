@@ -10,6 +10,7 @@ const TOOL_SAID: Record<string, [string, string]> = {
   message_session: ['Told another session', 'to'], make_schedule: ['Made a schedule:', 'what'], install_theme: ['Installed the theme', 'name'], set_wallpaper: ['Changed the wallpaper to', 'wallpaper'],
   make_app: ['Made the app', 'name'], change_app: ['Changed the app', 'app'], read_app: ['Read the app', 'app'],
   // Demido's own window, changed when the person asks (DECISIONS I21).
+  see_desktop: ['Looked at your windows', ''], arrange_windows: ['Arranged your windows:', 'windows'], change_desktop: ['Changed the desktop', ''],
   find_in_window: ['Looked in Demido\'s window for', 'words'], read_window_file: ['Read', 'path'], change_window: ['Changed Demido\'s window:', 'path'],
   list_mail: ['Listed your mail', 'folder'], search_mail: ['Searched your mail for', 'words'], read_mail: ['Read message', 'number'], send_mail: ['Sent an email to', 'to'],
   reply_mail: ['Answered', 'to'], save_mail_file: ['Saved from your mail', 'file'],
@@ -35,7 +36,7 @@ const TOOL_SAID: Record<string, [string, string]> = {
 /** A step's first word as it is being done, and as it would be. The words above say what was done. */
 const VERB: Record<string, [string, string]> = {
   Read: ['Reading', 'read'], Calculated: ['Calculating', 'calculate'], Listed: ['Listing', 'list'], Searched: ['Searching', 'search'], Added: ['Adding', 'add'], Wrote: ['Writing', 'write'],
-  Changed: ['Changing', 'change'], Ran: ['Running', 'run'], Started: ['Starting', 'start'], Stopped: ['Stopping', 'stop'], Told: ['Telling', 'tell'], Made: ['Making', 'make'], Installed: ['Installing', 'install'],
+  Changed: ['Changing', 'change'], Arranged: ['Arranging', 'arrange'], Ran: ['Running', 'run'], Started: ['Starting', 'start'], Stopped: ['Stopping', 'stop'], Told: ['Telling', 'tell'], Made: ['Making', 'make'], Installed: ['Installing', 'install'],
   Looked: ['Looking', 'look'], Reacted: ['Reacting', 'react'], Marked: ['Marking', 'mark'], Showed: ['Showing', 'show'], Used: ['Using', 'use'], Sent: ['Sending', 'send'], Answered: ['Answering', 'answer'], Saved: ['Saving', 'save'], Gave: ['Giving', 'give'], Opened: ['Opening', 'open'], Pressed: ['Pressing', 'press'], Typed: ['Typing', 'type'],
 }
 /** Demido's own tools used by a program come under the program's name for them (DECISIONS U40): said as Demido's. */
@@ -44,7 +45,7 @@ const ownName = (tool: string) => tool.replace(/^mcp__demido__|^demido_/, '')
 /** What a step did, does, or waits to do, in words, and what it is about. */
 export function told(step: CoreStep): { words: string; about: string } {
   const [did, arg] = TOOL_SAID[ownName(step.tool)] ?? [step.tool.replaceAll('_', ' '), '']
-  const value = (name: string) => { const v = (step.args ?? {})[name]; return typeof v === 'string' ? v : v === undefined ? '' : JSON.stringify(v) }
+  const value = (name: string) => { const v = (step.args ?? {})[name]; return typeof v === 'string' ? v : v === undefined ? '' : Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(', ') : JSON.stringify(v) }
   const known = ownName(step.tool) in TOOL_SAID
   const about = arg ? value(arg) : known ? '' : Object.keys(step.args ?? {}).map(value).join(', ')
   const [first, ...rest] = did.split(' ')

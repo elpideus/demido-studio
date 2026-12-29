@@ -13,6 +13,7 @@ import type { Feature } from '@/app/registry'
 import { coreSend, onCoreEvent } from '@/data/core'
 import { refresh, useRead } from '@/data/read'
 import { toast } from '@/data/toasts'
+import { useInFront } from '@/data/about'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { Button, Dialog, Empty, Icon, Signal, Skeleton } from '@/ui'
 import { inField, useKeysHere } from '@/ui/keys'
@@ -119,6 +120,7 @@ function Mailboxes({ accounts, readAccounts }: { accounts: Account[]; readAccoun
   const trash = forGood && forGood[0] ? box.trashOf(forGood[0].account) : null
   const it = forGood?.length === 1
   const about = m && { kind: 'mail' as const, account: m.account, folder: m.folder, uid: m.uid }
+  useInFront(about && { about, title: m.subject || 'No subject' })
 
   return (
     <Screen name="email" className="mail" start="list" place={box.openId ?? undefined} detailsTitle="Ask Demido" detailsShut detailsBy="screen"

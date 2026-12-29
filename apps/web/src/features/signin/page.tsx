@@ -8,7 +8,7 @@ import { showSettings } from '@/app/settings-at'
 import { coreSend } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { Button, Dialog, Empty, Icon, Section, SettingRow, Signal, Skeleton } from '@/ui'
-import { longTime, plural, shortTime } from '@/ui/format'
+import { clock, longTime, plural, shortTime } from '@/ui/format'
 import { List, Place } from '@/ui/list'
 import { Main, Screen, Side } from '@/ui/screen'
 import { Ways } from './box'
@@ -297,7 +297,7 @@ function Computers({ s, act, read }: Of) {
       <NotFresh s={s} read={read} />
       {pairing && (
         <Section title="On the other computer">
-          <div className="d-settings"><SettingRow icon={Laptop} full label="Run this in a terminal there" desc={`It works once, until ${shortTime(pairing.until)}.${address ? '' : ' In place of ADDRESS goes the one your proxy or Tailscale gives this Demido.'}`}><Command name="the command">{`demido remote add home ${address ?? 'ADDRESS'} ${pairing.code}`}</Command></SettingRow></div>
+          <div className="d-settings"><SettingRow icon={Laptop} full label="Run this in a terminal there" desc={`It works once, until ${clock(pairing.until)}.${address ? '' : ' In place of ADDRESS goes the one your proxy or Tailscale gives this Demido.'}`}><Command name="the command">{`demido remote add home ${address ?? 'ADDRESS'} ${pairing.code}`}</Command></SettingRow></div>
         </Section>
       )}
       {s.devices.length === 0 && !pairing && <Empty compact icon={Laptop} title="No computer is paired" text={`The demido command of another computer then works with this Demido, with a key of its own that you can take back.${address ? '' : ' This Demido has no address for other devices yet: that comes first, under From elsewhere, unless a proxy or Tailscale sends them to it.'}`} action={button} />}

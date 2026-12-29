@@ -338,6 +338,9 @@ fn asks(level: Level, reach: Reach, around: Around) -> bool {
         // change to a file, it waits only once text from outside may be what asked for it. With CSS of its own it is
         // asked for at every level (`THEME_CSS`), whatever this says.
         (Reach::Looks, Level::Balanced | Level::Smart) => around.after_the_internet,
+        // Moving Demido's windows sends nothing, loses nothing and is undone with one press: as with a theme, it waits only
+        // once text from outside may be what asked for it (I42).
+        (Reach::Desk, Level::Balanced | Level::Smart) => around.after_the_internet,
         // An app that asks for nothing more runs in its frame with nothing it was not granted: as a change to how
         // Demido looks. One that asks for more is asked for at every level (`APP_POWERS`), whatever this says.
         (Reach::Apps, Level::Balanced | Level::Smart) => around.after_the_internet,
@@ -459,6 +462,7 @@ fn why(level: Level, reach: Reach, around: Around, no_sandbox_because: Option<&s
         (_, Reach::Changes) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to a file is asked for. It can be undone afterwards.".into(),
         (_, Reach::Apps) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on an app it makes or changes is asked for. Its earlier version is kept.".into(),
         (_, Reach::Looks) if after_the_internet => "This session has read from the internet, and what a page says can tell a model to do things. So from then on a change to how Demido looks is asked for. Choosing another theme or wallpaper in Settings undoes it.".into(),
+        (_, Reach::Desk) if after_the_internet => "This session has read words of others, and they can tell a model to do things. So from then on it asks before it opens, moves or closes your windows. Nothing unsent is ever closed, and you can undo it with one press.".into(),
         _ => "This could do something that cannot be undone.".into(),
     }
 }
@@ -640,6 +644,19 @@ pub fn what(tool: &str, args: &serde_json::Map<String, serde_json::Value>, exist
         "make_app" => format!("Make the app \"{}\"{}", short(text("name")), needs_said(args)),
         "change_app" => format!("Change the app \"{}\"{}", short(text("app")), needs_said(args)),
         "set_wallpaper" => format!("Change Demido's wallpaper to {}", short(text("wallpaper"))),
+        "see_desktop" => "Look at which windows are open in Demido".into(),
+        "arrange_windows" => {
+            let all: Vec<String> = args.get("windows").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|w| format!("\"{}\"", short(w))).collect();
+            format!("Arrange Demido's windows: {}", all.join(", "))
+        }
+        "change_desktop" => {
+            let all: Vec<String> = [("layout", "the layout to"), ("look", "the look to"), ("all", "all windows:")]
+                .iter()
+                .filter(|(k, _)| !text(k).trim().is_empty())
+                .map(|(k, said)| format!("{said} {}", short(text(k))))
+                .collect();
+            format!("Change Demido's desktop: {}", all.join(", "))
+        }
         // The person's words it is for, the files, and how much of them; the lines are shown whole beside (`diff`).
         "change_window" => {
             format!("Change Demido's window, as you asked (\"{}\"): {}{}", short(text("said")), text("path"), if text("lines").is_empty() { String::new() } else { format!(" ({})", text("lines")) })
@@ -724,6 +741,9 @@ mod tests {
             ("write_note", json!({ "note": "a", "text": "x" }), reads, change),
             ("add_to_note", json!({ "note": "a", "text": "x" }), reads, change),
             ("set_wallpaper", json!({ "wallpaper": "Moss" }), reads, change),
+            ("see_desktop", json!({}), never, never),
+            ("arrange_windows", json!({ "windows": ["mail: left"] }), reads, change),
+            ("change_desktop", json!({ "layout": "bar" }), reads, change),
             ("run_command", json!({ "command": "ls" }), change, change),
             ("start_server", json!({ "command": "npm run dev" }), change, change),
             ("send_mail", json!({ "to": "a@b.example" }), change, change),

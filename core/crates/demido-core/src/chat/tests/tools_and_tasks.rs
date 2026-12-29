@@ -122,6 +122,7 @@ async fn the_clock_is_read_for_the_model() {
             picture: None,
             page: None,
             undo: None,
+            outside: false,
             undone_at: None
         }]
     );

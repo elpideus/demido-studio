@@ -61,13 +61,18 @@ export async function problemOf(res: Response): Promise<CoreProblem> {
   return new CoreProblem(said?.error?.message ?? `The core answered ${res.status}.`, said?.error?.code ?? null, res.status, said?.error?.retry_after_s ?? null)
 }
 
+/** This page's own name, told with each request: a model that arranges the windows is given those of the page the person
+    asked from (DECISIONS I42). Made anew each time the page is loaded, and kept nowhere. */
+export const PAGE = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+const NAMED = { accept: 'application/json', 'x-demido-window': PAGE }
+
 async function ask<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let res: Response
   try {
     res = await fetch(`/api/v1${path}`, {
       method,
       signal,
-      headers: body === undefined ? { accept: 'application/json' } : { accept: 'application/json', 'content-type': 'application/json' },
+      headers: body === undefined ? NAMED : { ...NAMED, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch (e) {

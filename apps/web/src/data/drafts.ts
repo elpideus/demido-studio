@@ -6,6 +6,7 @@
    key: a box reads and writes its own name's words and no other's, wherever it is drawn. Never sent anywhere from
    here: what is typed in this browser stays in it. */
 import { useCallback, useSyncExternalStore } from 'react'
+import { useHolds } from './holds'
 
 const PLACE = 'demido.draft.'
 const WRITE_MS = 300
@@ -110,6 +111,8 @@ export function useDraft<T>(name: string, none: T): [T, (next: T | ((was: T) => 
     return () => { all.delete(l); if (!all.size && listeners.get(name) === all) listeners.delete(name) }
   }, [name])
   const words = useSyncExternalStore(listen, () => draftOf(name, none))
+  // The window it is typed in is not closed over it by a model.
+  useHolds(() => (read(name) === undefined ? null : 'typed'))
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const change = useCallback((next: T | ((was: T) => T)) => setDraft(name, none, next), [name])
   return [words, change]

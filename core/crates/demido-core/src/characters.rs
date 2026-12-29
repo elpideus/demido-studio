@@ -26,7 +26,7 @@ pub const MOST_STARTERS: usize = 6;
 pub const LONGEST_STARTER: usize = 120;
 /// The kinds of tools a character can be given (E11), as the Tools screen groups them; `added`: those the person
 /// installed or connected.
-pub const TOOL_KINDS: [&str; 14] = ["files", "commands", "notes", "web", "browser", "mail", "chats", "given", "sums", "sessions", "schedules", "apps", "look", "added"];
+pub const TOOL_KINDS: [&str; 15] = ["files", "commands", "notes", "web", "browser", "mail", "chats", "given", "sums", "sessions", "schedules", "apps", "desk", "look", "added"];
 /// The largest picture, in bytes.
 pub const LARGEST_PICTURE: usize = 5_000_000;
 
@@ -102,6 +102,7 @@ fn kind_of(tool: &str) -> Option<&'static str> {
         t::MESSAGE_SESSION => "sessions",
         t::SCHEDULE => "schedules",
         t::MAKE_APP | t::READ_APP | t::CHANGE_APP => "apps",
+        t::SEE_DESKTOP | t::ARRANGE_WINDOWS | t::CHANGE_DESKTOP => "desk",
         t::INSTALL_THEME | t::SET_WALLPAPER | t::FIND_IN_WINDOW | t::READ_WINDOW_FILE | t::CHANGE_WINDOW => "look",
         _ => "added",
     })

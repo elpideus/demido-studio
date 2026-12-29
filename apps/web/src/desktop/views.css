@@ -1,0 +1,38 @@
+/* What is shown in a window of its own (views.tsx, viewers.tsx). */
+@layer demido.app {
+  .view { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); inline-size: 100%; block-size: 100%; min-block-size: 0; outline: 0; }
+  .win__tools { display: flex; flex: none; align-items: center; gap: var(--d-space-4); }
+  .win__tools:empty { display: none; }
+
+  /* A picture or a video, on black in light and dark: nothing beside it changes its colours. */
+  .look { position: relative; display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); min-block-size: 0; background: #0b0b0b; color: #fff; outline: 0; }
+  .look__it { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-block-size: 0; overflow: auto; }
+  .look__it > :is(img, video) { max-inline-size: 100%; max-block-size: 100%; min-block-size: 0; object-fit: contain; }
+  /* At its own size it is as large as it is: the window scrolls over it. */
+  .look__it[data-whole] { place-items: safe center; }
+  .look__it[data-whole] > img { max-inline-size: none; max-block-size: none; }
+  .look__it > img { cursor: zoom-in; }
+  .look__it[data-whole] > img { cursor: zoom-out; }
+  .look__words { max-block-size: 6rem; margin: 0; padding: var(--d-space-8) var(--d-space-16) var(--d-space-12); overflow: auto; text-align: center; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .look__go { position: absolute; inset-block: 0; display: grid; place-items: center; inline-size: 3.5rem; opacity: 0; pointer-events: none; transition: opacity var(--d-duration-fast) var(--d-ease-standard); }
+  .look:hover .look__go, .look:focus-within .look__go { opacity: 1; }
+  .look__go[data-to='before'] { inset-inline-start: 0; }
+  .look__go[data-to='after'] { inset-inline-end: 0; }
+  .look__go .d-button { --_fg: #fff !important; --_bg-hover: rgb(255 255 255 / 0.18); background: rgb(0 0 0 / 0.45); pointer-events: auto; }
+  .look__n { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* A story: the stage stories.css draws, in the window's room instead of over the page. */
+  .view > .sty__view { position: relative; inset: auto; z-index: 0; min-block-size: 0; background: #000; }
+  .view > .sty__view .sty__stage { inline-size: 100%; block-size: 100%; border-radius: 0; }
+  /* A chart fills it, on its own ground. */
+  .view > .chart__large { min-block-size: 0; border-radius: 0; box-shadow: none; }
+
+  /* A file as it is, and text. */
+  .look-file { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-block-size: 0; overflow: auto; background: var(--d-color-bg-sunken); outline: 0; }
+  .look-file:has(> img) { align-content: safe center; }
+  .look-file > img { place-self: center; max-inline-size: 100%; block-size: auto; }
+  .look-file > pre { margin: 0; padding: var(--d-space-16); overflow-wrap: anywhere; font-family: var(--d-font-family-mono); font-size: var(--d-type-code-size); white-space: pre-wrap; }
+  .look-file > :is(.d-signal, .d-field) { margin: var(--d-space-16); }
+  .look-file > p { margin: 0; padding: 0 var(--d-space-16) var(--d-space-16); }
+  @media (prefers-reduced-motion: reduce) { .look__go { transition: none; } }
+}

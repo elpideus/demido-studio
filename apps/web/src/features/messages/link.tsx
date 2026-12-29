@@ -3,12 +3,13 @@
    guides/whatsapp-android.html), the code beside them, and one line on the service's terms (using one's own account from
    another app can go against them). Telegram needs an api_id and api_hash from my.telegram.org/apps (opened from here),
    the number, the code Telegram sends, and the password where there is one. */
-import { useRef, useState, type ReactNode } from 'react'
+import { useContext, useState, type ReactNode } from 'react'
 import { ExternalLink, Link2, QrCode, RotateCcw, TriangleAlert } from 'lucide-react'
 import { coreSend } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { Button, Glyph, Icon, Signal } from '@/ui'
-import { useKeysHere } from '@/ui/keys'
+import { HoldContext } from '@/data/holds'
+import { showSeen } from '@/desktop/viewers'
 import telegramSignIn from '@/assets/guides/telegram-sign-in.png'
 import waMenu from '@/assets/guides/whatsapp-menu.webp'
 import waDevices from '@/assets/guides/whatsapp-linked-devices.webp'
@@ -31,11 +32,10 @@ const link = (body: Record<string, unknown>) => coreSend<LinkedAccount>('POST', 
 /** The service's terms, in one line, under what links. */
 const Terms = ({ service }: { service: string }) => <p className="lk__terms"><Icon icon={TriangleAlert} size="sm" />{TERMS[service]}</p>
 
-/** A guide's picture, full size; Escape or a click closes it. */
-function Enlarged({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
-  const whole = useRef<HTMLDivElement>(null)
-  useKeysHere(whole, true, (e) => { if (e.key === 'Escape') { e.preventDefault(); onClose() } })
-  return <div className="wa__lightbox" ref={whole} role="dialog" aria-label={alt} onClick={onClose}><img src={src} alt={alt} /></div>
+/** A guide's picture, full size, in a window of its own: it stands beside the steps. */
+function useEnlarged() {
+  const from = useContext(HoldContext)
+  return ({ src, alt }: { src: string; alt: string }) => showSeen({ src, kind: 'image', who: alt }, [], from, false)
 }
 
 /** WhatsApp shows a pairing code as it is typed on the phone: two groups of four. */
@@ -46,7 +46,7 @@ function WhatsAppLink({ pending, onDone }: { pending: LinkedAccount | null; onDo
   const [phone, setPhone] = useState('')
   const [byNumber, setByNumber] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [big, setBig] = useState<{ src: string; alt: string } | null>(null)
+  const setBig = useEnlarged()
   const step = pending?.step
   const pairing = step?.kind === 'pair_code'
   const numbered = byNumber || pairing
@@ -134,7 +134,6 @@ function WhatsAppLink({ pending, onDone }: { pending: LinkedAccount | null; onDo
         </div>
       </div>
       <Terms service="whatsapp" />
-      {big && <Enlarged src={big.src} alt={big.alt} onClose={() => setBig(null)} />}
     </section>
   )
 }
@@ -146,7 +145,7 @@ function TelegramLink({ pending, onDone }: { pending: LinkedAccount | null; onDo
   const [phone, setPhone] = useState('')
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
-  const [big, setBig] = useState(false)
+  const setBig = useEnlarged()
   const begin = async () => {
     setBusy(true)
     try {
@@ -198,7 +197,7 @@ function TelegramLink({ pending, onDone }: { pending: LinkedAccount | null; onDo
                 <span className="d-text-secondary">Sign in with your number (the code comes in Telegram), create an app with any name, and copy its <strong>api_id</strong> and <strong>api_hash</strong> here.</span>
                 <a className="d-button d-button--primary lk__open" href="https://my.telegram.org/apps" target="_blank" rel="noreferrer noopener"><Icon icon={ExternalLink} size="sm" />Open my.telegram.org/apps</a>
               </div>
-              <button type="button" className="lk__shot" onClick={() => setBig(true)} aria-label="Telegram’s sign-in page, larger"><img src={telegramSignIn} alt="Telegram’s sign-in page at my.telegram.org" /></button>
+              <button type="button" className="lk__shot" onClick={() => setBig({ src: telegramSignIn, alt: 'Telegram’s sign-in page at my.telegram.org' })} aria-label="Telegram’s sign-in page, larger"><img src={telegramSignIn} alt="Telegram’s sign-in page at my.telegram.org" /></button>
             </div>
             <div className="chr__pair">
               <label className="d-field"><span className="d-field__label">api_id</span><input className="d-input d-input--mono" inputMode="numeric" value={apiId} onChange={(e) => setApiId(e.target.value.replace(/\D/g, ''))} placeholder="1234567" /></label>
@@ -218,7 +217,6 @@ function TelegramLink({ pending, onDone }: { pending: LinkedAccount | null; onDo
         </li>
       </ol>
       <Terms service="telegram" />
-      {big && <Enlarged src={telegramSignIn} alt="Telegram’s sign-in page at my.telegram.org" onClose={() => setBig(false)} />}
     </section>
   )
 }

@@ -336,6 +336,9 @@ impl Linked {
         }
         let seconds = c.connected_at.map(|t| (now - t).max(0) / 1000);
         let missed = c.incoming && seconds.is_none() && c.why.as_deref() != Some("taken on another device");
+        if missed {
+            self.events.append("linked.missed", Some(id), json!({ "chat": c.chat, "video": c.video }))?;
+        }
         let (kind, lower) = if c.video { ("Video call", "video call") } else { ("Voice call", "voice call") };
         let text = match (seconds, c.incoming, c.why.as_deref()) {
             (Some(s), _, _) => format!("{kind} · {}", if s < 60 { format!("{s} s") } else { format!("{} min", (s + 30) / 60) }),

@@ -21,6 +21,7 @@ import { count, longTime, plural, shortSize, shortTime } from '@/ui/format'
 import { inField, useKeysHere } from '@/ui/keys'
 import { Fact, FactList, Find, Fold, Group, List, Place as PlaceLine, Row, Some } from '@/ui/list'
 import { Main, Mid, Screen, Side, useScreen } from '@/ui/screen'
+import { useInFront } from '@/data/about'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { AboutEntry, AboutFolder, AboutMany, When } from './about'
 import { Naming, useActs } from './acts'
@@ -346,6 +347,7 @@ export function Files() {
     { kind: 'sep' },
     { label: 'Hidden files', lead: <Icon icon={Eye} size="sm" />, checked: hidden, onSelect: () => setSetting('ui.files.hidden', hidden ? undefined : true) },
   ]
+  useInFront(open?.kind === 'file' && place && { about: { kind: 'file', place: placeIdOf(where), path: open.entry.path }, title: open.entry.name })
   // What is open here is moved (dragged, pasted, from any window): it stays open, where it is now.
   useMoved((from, to, entry) => {
     if (!open || open.kind !== 'file' || from.where !== where || !isUnder(open.entry.path, from.path)) return

@@ -1,6 +1,6 @@
 @layer demido.app {
   /* Under a call, which is at the top too. */
-  body:has(.call) .d-toasts {
+  body:has(.call:not(.call-window .call)) .d-toasts {
     inset-block-start: calc(var(--d-space-12) + 4.5rem);
   }
   /* A call (G42): over every screen, at the top, until it ends. */

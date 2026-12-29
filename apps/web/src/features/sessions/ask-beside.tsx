@@ -11,38 +11,19 @@ import { MessageSquareText, SendHorizontal, Square, X } from 'lucide-react'
 import { Button, cx, Glyph, Icon, Select, Signal, Tip } from '@/ui'
 import { Prose } from '@/ui/prose'
 import { useInDetails } from '@/ui/screen'
-import { coreSend } from '@/data/core'
+import { ASK_MODEL, askAbout, askedAbout, readsThings, useInFront, type About } from '@/data/about'
 import { toast } from '@/data/toasts'
-import { readSession, say, stopAnswer, useOpenSession, useReal, type CoreMessage } from '@/data/real-sessions'
+import { say, stopAnswer, useOpenSession, useReal, type CoreMessage } from '@/data/real-sessions'
 import { useChoices } from '@/desktop/change-this'
-
-export type About =
-  | { kind: 'chat'; named: string; title: string }
-  | { kind: 'mail'; account: string; folder?: string; uid: number }
-  | { kind: 'file'; place: string; path: string }
-  | { kind: 'page'; owner: string }
-  | { kind: 'chart'; symbol: string; interval: number }
-
-/** The session each thing was asked about in, while the window is open. */
-const asked = new Map<string, string>()
-const CHOSEN = 'demido.askModel'
-
-/** Asks about a thing in a session of its own, and gives its id. Its panel goes on in the same one. */
-export async function askAbout(about: About, question: string, model: string | undefined): Promise<string> {
-  const made = await coreSend<{ id: string }>('POST', '/ask', { about, question, model })
-  asked.set(JSON.stringify(about), made.id)
-  await readSession(made.id)
-  return made.id
-}
 
 /** The models that can answer here: those that use Demido's tools (Claude Code and OpenCode work with their own). The
     last one chosen is remembered. */
 export function useAskModel(): [{ id: string; label: string }[], string | undefined, (id: string) => void] {
-  const choices = useChoices().filter((m) => !m.id.startsWith('claude-code/') && !m.id.startsWith('opencode/'))
-  const [model, setModel] = useState(() => { try { return localStorage.getItem(CHOSEN) ?? '' } catch { return '' } })
+  const choices = useChoices().filter((m) => readsThings(m.id))
+  const [model, setModel] = useState(() => { try { return localStorage.getItem(ASK_MODEL) ?? '' } catch { return '' } })
   const choose = (id: string) => {
     setModel(id)
-    try { localStorage.setItem(CHOSEN, id) } catch { /* chosen again next time */ }
+    try { localStorage.setItem(ASK_MODEL, id) } catch { /* chosen again next time */ }
   }
   return [choices, (choices.find((m) => m.id === model) ?? choices[0])?.id, choose]
 }
@@ -66,7 +47,7 @@ export function AskBeside({ about, title, suggestions, onClose }: { about: About
   const inDetails = useInDetails()
   const key = JSON.stringify(about)
   // Read by the thing in front each time it is drawn: what was asked about one is never shown beside another.
-  const session = asked.get(key) ?? null
+  const session = askedAbout(about)
   // What is typed about each thing is kept under that thing.
   const [q, setQ] = useDraft(`ask/${key}`, '')
   const [sendingFor, setSending] = useState<string | null>(null)

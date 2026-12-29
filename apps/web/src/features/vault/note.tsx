@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router'
 import { BookOpen, Code2, Link2, Link2Off, MessagesSquare, Plus, Star } from 'lucide-react'
 import { CoreProblem } from '@/data/core'
 import { readNote, resolveLink, upload, type NoteShown, type NoteSummary, type Place, type VaultSettings } from '@/data/places'
+import { useHolds } from '@/data/holds'
 import { draftKey, fileUrl, newFile, readText, renameFile, saveText, useDrafts, useFolderTick, useFolderTicks, type Draft } from '@/data/session-files'
 import { setting } from '@/data/settings'
 import { toast } from '@/data/toasts'
@@ -94,6 +95,7 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
   const [title, setTitle] = useState('')
   const [editorKey, setEditorKey] = useState(0)
   const flush = useRef<(() => void) | null>(null)
+  useHolds(() => { flush.current?.(); return useDrafts.getState().drafts[draftKey(where, path)] ? 'typed' : null })
   const saving = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** The save that is under way: the next one waits for it, since it is written over the version that one made. */
   const flying = useRef<Promise<void> | null>(null)

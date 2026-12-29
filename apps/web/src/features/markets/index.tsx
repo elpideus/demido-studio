@@ -14,6 +14,7 @@ import { Bell, ChartCandlestick, CirclePlus, Copy, History, Maximize2, MessagesS
 import type { Feature } from '@/app/registry'
 import { showSettings } from '@/app/settings-at'
 import { toast } from '@/data/toasts'
+import { useInFront } from '@/data/about'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { Button, Empty, Icon, Signal, Skeleton, Tip, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
@@ -74,6 +75,7 @@ export function Markets() {
     { label: 'Logarithmic prices', checked: m.log, onSelect: () => m.setLog(!m.log) },
     { label: 'Back to how it opened', lead: <Icon icon={RotateCcw} size="sm" />, onSelect: () => m.chart.current?.reset() },
   ]
+  useInFront(last && { about: { kind: 'chart', symbol, interval: m.interval }, title: `${symbol}, ${m.tf.label}` })
   const dockActs = <>
     <Tip label={tall ? 'Show the chart again' : 'Over the whole chart'}><Button size="sm" variant="ghost" iconOnly pressed={tall} aria-label={tall ? 'Show the chart again' : 'Over the whole chart'} onClick={() => setTall(!tall)}><Icon icon={tall ? Minimize2 : Maximize2} size="sm" /></Button></Tip>
     <Tip label="Close"><Button size="sm" variant="ghost" iconOnly aria-label={m.dock === 'tester' ? 'Close the tester' : 'Close the editor'} onClick={() => { m.setDock(null); setTall(false) }}><Icon icon={X} size="sm" /></Button></Tip>

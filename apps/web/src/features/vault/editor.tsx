@@ -696,5 +696,5 @@ export default function NoteEditor({ text, readOnly, source, hooks, onChange, on
     v.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'center' }) })
     v.focus()
   }, [at])
-  return <div ref={holder} className="vault__editor" data-source={source ? '' : undefined} />
+  return <div ref={holder} className="vault__editor" data-holds="" data-source={source ? '' : undefined} />
 }

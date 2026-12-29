@@ -4,7 +4,7 @@
 import type { LucideIcon } from 'lucide-react'
 import {
   ALargeSmall, AppWindow, AudioLines, BellRing, Blocks, BookOpen, Brain, CalendarClock, ChartCandlestick, ChartNoAxesColumn, Clock, Cloud, Coins, Contrast, Cpu, Download, Eye, FileBadge,
-  FileKey, FileText, FlaskConical, FolderCog, FolderDown, FolderOpen, Gauge, GitFork, Globe, History, House, IdCard, Image, KeyRound, Languages, LayoutPanelLeft, ListChecks, ListTodo, Mail, MailOpen,
+  FileKey, FileText, FlaskConical, FolderCog, FolderDown, FolderOpen, Gauge, GitFork, Globe, History, House, IdCard, Image, Keyboard, KeyRound, Languages, LayoutPanelLeft, ListChecks, ListTodo, Mail, MailOpen,
   MemoryStick, MessageCircle, MessageSquare, Mic, Monitor, MonitorUp, MoveRight, Network, NotebookText, Palette, PanelsTopLeft, Pencil, PenLine, Pin, Power, RefreshCw, Replace, Rocket, Ruler, Scaling,
   ScanEye, ScrollText, Search, SearchCheck, Server, Shield, ShieldCheck, SlidersHorizontal, Sparkles, SquareTerminal, Sun, SwatchBook, Tag, Timer, Users, Wrench,
 } from 'lucide-react'
@@ -120,6 +120,6 @@ export const SIGNS: Record<string, LucideIcon> = {
   'web.brave': KeyRound, 'web.exaKey': KeyRound, 'web.tavily': KeyRound, 'web.searxng': Server, 'web.browser': AppWindow, 'browser.profile': Users, 'browser.robots': Eye,
   'email.models': Mail, 'linked.models': MessageCircle, 'linked.humanPace': PenLine, 'notes.vault': NotebookText, 'apps.model': Cpu, 'voice.tidy': Pencil,
   'markets.candles': ChartCandlestick, 'markets.colours': SwatchBook, 'voice.bargeIn': Mic, 'email.read_on_open': MailOpen,
-  'desktop.startWithComputer': Power, 'server.address': Network, 'server.startWithComputer': Power, 'server.remote': MonitorUp, 'server.names': IdCard, 'server.tls': FileBadge, 'server.acmeEmail': Mail, 'server.tlsCert': FileBadge,
+  'desktop.startWithComputer': Power, 'desktop.askKey': Keyboard, 'server.address': Network, 'server.startWithComputer': Power, 'server.remote': MonitorUp, 'server.names': IdCard, 'server.tls': FileBadge, 'server.acmeEmail': Mail, 'server.tlsCert': FileBadge,
   'server.tlsKey': FileKey, 'updates.check': CalendarClock, 'updates.auto': Download, 'updates.channel': GitFork, 'updates.open': RefreshCw, 'events.keepDays': History,
 }

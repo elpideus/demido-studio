@@ -4,8 +4,8 @@
 # shell starts one, signs in and shows it. With `probe`, the window's page is the page-frame trial's
 # (core/dev/page-frame-trial): a page a model gave, in its frame, tries every way out, towards listeners on this
 # computer, which says whether WebRTC reaches them from the shell's webview (IDEAS 142). A picture of the window
-# is kept, and what reached the listeners is printed. With `notice`, the shell is given one run of a schedule
-# in its news (a canned `schedule.ran`, through a stand-in for `demido events --follow`: a real run needs a
+# is kept, and what reached the listeners is printed. With `notice`, the shell is given one notice of the core's
+# in its news (a canned `notice.new`, through a stand-in for `demido events --follow`: a real run needs a
 # model), a stand-in notification server (core/dev/notices-stand-in.py) writes down the notice and clicks it,
 # and the window's address afterwards says whether the click opened the run's session. With `autostart`, the
 # setting "Start with the computer" is on when the shell starts and turned off while it runs (DECISIONS F19):
@@ -49,12 +49,12 @@ if [ "$MODE" = probe ]; then
 fi
 SHELL_CORE="$D"
 if [ "$MODE" = notice ]; then
-  # The real program for everything but the news, which is one run that failed, six seconds in.
+  # The real program for everything but the news, which is one notice of a run that failed, six seconds in.
   cat > "$SCRATCH/demido" <<WRAP
 #!/usr/bin/env bash
 if [ "\$1 \${2:-}" = "events --follow" ]; then
   sleep 6
-  echo '{"kind":"schedule.ran","subject":"sch1","data":{"state":"failed","what":"Morning report","note":"No model answered.","session":"0195test-session","late":false,"paused":false}}'
+  echo '{"kind":"notice.new","subject":null,"data":{"seq":7,"at":0,"kind":"failed","title":"Morning report","text":"Failed. No model answered.","path":"/sessions/0195test-session","waits":false,"quiet":false}}'
   sleep 60
   exit 0
 fi

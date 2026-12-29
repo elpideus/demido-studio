@@ -1,0 +1,18 @@
+/* A call in a window of its own: the card of calls.css and its pictures, laid out in the window's room. */
+@layer demido.app {
+  .call-window { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-block-size: 0; }
+  .call-window[data-video] { grid-template-rows: minmax(0, 1fr) auto; background: #000; }
+  .call-window .call { position: static; flex-direction: column; justify-content: center; gap: var(--d-space-16); min-inline-size: 0; max-inline-size: none; padding: var(--d-space-20); border: 0; border-radius: 0; background: none; box-shadow: none; text-align: center; transform: none; }
+  .call-window .call__who { flex: none; justify-items: center; gap: var(--d-space-4); max-inline-size: 100%; }
+  .call-window .call__who strong { max-inline-size: 100%; font-size: var(--d-type-title-3-size); font-weight: var(--d-font-weight-medium); }
+  .call-window .call > .d-face { --_s: 6rem; }
+  .call-window .call__acts { flex-wrap: wrap; justify-content: center; margin-block-start: var(--d-space-8); }
+  /* With pictures they have the window, and the rest is a bar under them. */
+  .call-window[data-video] .call { flex-direction: row; justify-content: space-between; gap: var(--d-space-12); padding: var(--d-space-10) var(--d-space-12); background: var(--d-color-bg-raised); text-align: start; }
+  .call-window[data-video] .call > .d-face { --_s: 2.25rem; }
+  .call-window[data-video] .call__who { flex: 1; justify-items: start; }
+  .call-window[data-video] .call__who strong { font-size: inherit; }
+  .call-window[data-video] .call__acts { margin: 0; }
+  .call-window .call-video { position: relative; inset: auto; z-index: 0; inline-size: 100%; block-size: 100%; max-block-size: none; aspect-ratio: auto; border: 0; border-radius: 0; box-shadow: none; }
+  .call-window .call-video__size { display: none; }
+}

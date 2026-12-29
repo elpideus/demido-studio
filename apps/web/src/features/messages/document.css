@@ -1,0 +1,8 @@
+@layer demido.app {
+  .wa__doc[data-look] { grid-template-columns: minmax(0, 1fr) auto; padding: 0; }
+  .wa__doc-look { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--d-space-10); min-inline-size: 0; padding: var(--d-space-8); border: 0; border-radius: inherit; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .wa__doc-save { display: grid; place-items: center; align-self: stretch; inline-size: 2.25rem; border-radius: inherit; color: var(--d-color-text-tertiary); }
+  :is(.wa__doc-look, .wa__doc-save):hover { background: var(--d-color-fill-control); }
+  .wa__doc-save:hover { color: var(--d-color-text-primary); }
+  :is(.wa__doc-look, .wa__doc-save):focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: -2px; }
+}

@@ -1,0 +1,15 @@
+/* The bell and its list (DECISIONS I48). */
+@layer demido.app {
+  .bell { position: relative; }
+  .bell__dot { position: absolute; inset-block-start: 0.3rem; inset-inline-end: 0.3rem; inline-size: 0.5rem; block-size: 0.5rem; border-radius: 999px; background: var(--d-color-text-primary); box-shadow: 0 0 0 2px var(--d-color-bg-canvas); }
+  .topbar .bell__dot { inset-block-start: 0.15rem; inset-inline-end: 0.15rem; inline-size: 0.375rem; block-size: 0.375rem; }
+  .notices { display: flex; flex-direction: column; inline-size: min(24rem, calc(100vw - 2rem)); max-block-size: min(36rem, var(--available-height, 80vh)); padding: var(--d-space-6); outline: none; }
+  .notices__head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--d-space-8); padding: var(--d-space-6) var(--d-space-6) var(--d-space-8) var(--d-space-10); }
+  .notices__quiet { display: flex; flex: none; align-items: center; gap: var(--d-space-8); margin: 0 var(--d-space-4) var(--d-space-8); padding: var(--d-space-8) var(--d-space-10); border-radius: var(--d-radius-md); background: var(--d-color-bg-surface); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .notices__quiet > span:nth-child(2) { flex: 1; min-inline-size: 0; }
+  .notices__none { margin: 0; padding: var(--d-space-4) var(--d-space-10) var(--d-space-12); color: var(--d-color-text-secondary); }
+  .notices__list { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
+  /* What a notice says is read here, not only its first words. */
+  .notices__list .d-row__sub { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; overflow-wrap: anywhere; }
+  .notices__waits { flex: none; align-self: end; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); white-space: nowrap; }
+}

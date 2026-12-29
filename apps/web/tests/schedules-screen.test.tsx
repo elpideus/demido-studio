@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from 'react-router'
 import { useLocal } from '@/data/local-models'
 import { useReal, type CoreSession } from '@/data/real-sessions'
-import { startSchedules, whenFromNow, type Run, type Schedule } from '@/data/schedules'
+import { whenFromNow, type Run, type Schedule } from '@/data/schedules'
 import { useToasts } from '@/data/toasts'
 import { feature } from '@/features/schedules'
 import { after, comes, comesShort, gathered, shortIn, standing, toCome, wrongIn, advice } from '@/features/schedules/words'
@@ -244,29 +244,6 @@ describe('the Schedules screen', () => {
     broken = false
     await press('Try again')
     expect(names()).toHaveLength(3)
-  })
-})
-
-describe('what is told of schedules', () => {
-  const ran = (more: object) => act(() => core.news.tells('schedule.ran', 'a', { state: 'done', note: 'All well.', what: 'Watch the herons', watch: null, session: 's-a', late: false, paused: false, paused_why: null, tell: 'all', deleted: false, ...more }))
-  const told = () => { const all = useToasts.getState().toasts.map((t) => t.text); useToasts.setState({ toasts: [] }); return all }
-  it('says no more of one than the person wants, and always that it paused itself', async () => {
-    startSchedules()
-    await show()
-    ran({}); expect(told()).toEqual(['Watch the herons: All well.'])
-    ran({ tell: 'trouble' }); expect(told()).toEqual([])
-    ran({ tell: 'trouble', state: 'failed' }); expect(told()).toHaveLength(1)
-    ran({ tell: 'never', state: 'failed' }); expect(told()).toEqual([])
-    ran({ tell: 'never', state: 'failed', paused: true, paused_why: 'It failed three times.' }); expect(told()).toEqual(['Watch the herons: paused itself. It failed three times.'])
-    ran({ deleted: true, state: 'failed' }); expect(told()).toEqual([])
-  })
-  it('says when the work behind them keeps failing, and when it goes on', async () => {
-    startSchedules()
-    await show()
-    act(() => core.news.tells('job.failing', 'schedules', { what: 'Your schedules', problem: 'The disk is full.' }))
-    expect(told()).toEqual(['Your schedules: this keeps failing. The disk is full. Demido goes on trying, and says when it works again.'])
-    act(() => core.news.tells('job.mended', 'schedules', { what: 'Your schedules' }))
-    expect(told()).toEqual(['Your schedules: working again.'])
   })
 })
 

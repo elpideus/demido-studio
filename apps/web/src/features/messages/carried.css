@@ -77,20 +77,6 @@
   .wa__poll-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--chat-tone, var(--d-color-success-base)); transform-origin: left; transition: scale var(--d-duration-moderate) var(--d-ease-out); }
   .wa__poll-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--d-space-8); min-height: 1.5rem; }
 
-  /* ───────── the whole window ───────── */
-  .wa__lightbox { position: fixed; inset: 0; z-index: var(--d-z-dialog); display: grid; grid-template: "bar bar bar" auto "before it after" minmax(0, 1fr) "words words words" auto / 3.5rem minmax(0, 1fr) 3.5rem; place-items: center; gap: var(--d-space-8) 0; padding: var(--d-space-8); background: oklch(0 0 0 / 0.88); color: white; outline: 0; animation: wa-light var(--d-duration-fast) var(--d-ease-out); }
-  .wa__lightbox > :is(img, video) { grid-area: it; max-width: 100%; max-height: 100%; min-height: 0; border-radius: var(--d-radius-md); object-fit: contain; }
-  .wa__lightbox-bar { grid-area: bar; display: flex; align-items: center; justify-content: flex-end; gap: var(--d-space-8); width: 100%; min-width: 0; }
-  .wa__lightbox-about { display: grid; flex: 1; min-width: 0; padding-inline-start: var(--d-space-8); font-size: var(--d-type-caption-size); }
-  .wa__lightbox-about > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .wa__lightbox-about > strong { font-size: var(--d-type-body-size); font-weight: var(--d-font-weight-medium); }
-  .wa__lightbox-about > span, .wa__lightbox-n { color: oklch(1 0 0 / 0.72); }
-  .wa__lightbox-n { flex: none; font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
-  .wa__lightbox-go[data-to="before"] { grid-area: before; }
-  .wa__lightbox-go[data-to="after"] { grid-area: after; }
-  .wa__lightbox-words { grid-area: words; max-width: 44rem; max-height: 6rem; margin: 0; overflow: auto; text-align: center; overflow-wrap: anywhere; white-space: pre-wrap; }
-  .wa__lightbox .d-button { --_fg: white !important; --_bg-hover: oklch(1 0 0 / 0.15); }
-  @keyframes wa-light { from { opacity: 0; } }
 
   @media (hover: hover) and (pointer: fine) {
     a.wa__doc:hover, .wa__linkcard:hover, .wa__poll-answer:not(:disabled):hover { background: var(--d-color-fill-control); }

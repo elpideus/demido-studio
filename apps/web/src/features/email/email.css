@@ -124,7 +124,6 @@
   .mail__file { display: flex; align-items: center; min-width: 0; padding-inline-end: var(--d-space-8); border: var(--d-stroke-hairline) solid var(--d-color-border-default); border-radius: var(--d-radius-lg); }
   .mail__file > :is(button, a):first-child { display: flex; flex: 1; align-items: center; gap: var(--d-space-10); min-width: 0; padding: var(--d-space-8) var(--d-space-4) var(--d-space-8) var(--d-space-12); border: 0; border-radius: inherit; background: none; color: var(--d-color-text-primary); font: inherit; text-align: start; text-decoration: none; cursor: pointer; > .d-icon { flex: none; color: var(--d-color-text-secondary); } }
   .mail__file-text { display: grid; min-width: 0; > b { overflow: hidden; font-weight: var(--d-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; } > small { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); } }
-  .mail__look-at { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-height: 0; overflow: auto; border-radius: var(--d-radius-md); background: var(--d-color-bg-sunken); &:has(> img) { align-content: safe center; } > img { place-self: center; max-width: 100%; height: auto; } > pre { margin: 0; padding: var(--d-space-16); overflow-wrap: anywhere; font-family: var(--d-font-family-mono); font-size: var(--d-type-code-size); white-space: pre-wrap; } > .d-signal { margin: var(--d-space-16); } }
 
   /* ───────── writing one ───────── */
   .mail__write {

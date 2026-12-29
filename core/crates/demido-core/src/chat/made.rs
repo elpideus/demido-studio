@@ -20,8 +20,8 @@ pub struct Made {
     /// The step's place among the answer's steps, from 0: what undoing it names.
     pub n: usize,
     /// `file`, `folder` (all a program did), `note`, `mail`, `chat`, `schedule`, `wallpaper`, `theme`, `app`,
-    /// `window`, `session` (a message to another session), `page` (a press, typing or a script on a site) or
-    /// `sign_ins` (the person's sign-ins used).
+    /// `window`, `desktop` (its windows and layout), `session` (a message to another session), `page` (a press, typing or
+    /// a script on a site) or `sign_ins` (the person's sign-ins used).
     pub kind: String,
     /// What it did, in a few words: "Wrote the note Buy.md".
     pub said: String,
@@ -53,7 +53,7 @@ pub fn of(steps: &[Step], undone_change: impl Fn(&str) -> Option<bool>) -> Vec<M
     for (n, step) in steps.iter().enumerate().filter(|(_, s)| s.state == "done") {
         let arg = |k: &str| short(step.args.get(k).and_then(Value::as_str).unwrap_or_default(), 80);
         let host = || step.page.as_ref().and_then(|p| url::Url::parse(&p.address).ok()).and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "a page".into());
-        let (kind, said, why_not): (&str, String, Option<&str>) = match step.tool.as_str() {
+        let (kind, said, why_not): (&str, String, Option<&str>) = match named_plainly(&step.tool) {
             "write_file" => ("file", format!("Wrote {}", arg("path")), None),
             "add_to_file" => ("file", format!("Added to {}", arg("path")), None),
             "edit_file" => ("file", format!("Edited {}", arg("path")), None),
@@ -72,6 +72,10 @@ pub fn of(steps: &[Step], undone_change: impl Fn(&str) -> Option<bool>) -> Vec<M
             tools::SCHEDULE => ("schedule", format!("Made a schedule: {}", arg("what")), None),
             tools::SET_WALLPAPER => ("wallpaper", "Changed the wallpaper".to_string(), None),
             tools::INSTALL_THEME => ("theme", "Added a theme and used it".to_string(), None),
+            // Asked for again as it was already, nothing changed, and nothing is listed.
+            tools::ARRANGE_WINDOWS | tools::CHANGE_DESKTOP if step.undo.is_none() => continue,
+            tools::ARRANGE_WINDOWS => ("desktop", format!("Arranged your windows: {}", short(&arg_list(step, "windows"), 80)), None),
+            tools::CHANGE_DESKTOP => ("desktop", "Changed the desktop".to_string(), None),
             tools::MAKE_APP => ("app", format!("Made the app {}", arg("name")), None),
             tools::CHANGE_APP => ("app", format!("Changed the app {}", arg("app")), None),
             tools::CHANGE_WINDOW => ("window", format!("Changed the window: {}", arg("said")), None),
@@ -100,6 +104,17 @@ pub fn of(steps: &[Step], undone_change: impl Fn(&str) -> Option<bool>) -> Vec<M
         made.push(Made { n, kind: kind.into(), said, can_undo, undone, why_not });
     }
     made
+}
+
+/// A tool of the desktop by its own name, also where a program (Claude Code, OpenCode) used it and calls it its own way.
+/// Every other name is left as it is: what else a program changed is listed as a whole.
+fn named_plainly(tool: &str) -> &str {
+    [tools::ARRANGE_WINDOWS, tools::CHANGE_DESKTOP].into_iter().find(|name| tool.contains("demido") && tool.ends_with(*name)).unwrap_or(tool)
+}
+
+/// A list of texts a step was given, on one line.
+fn arg_list(step: &Step, name: &str) -> String {
+    step.args.get(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
 }
 
 /// The number a press named, as the model gave it (a number or text).
@@ -178,6 +193,10 @@ impl Chat {
         } else if let Some(n) = undo.get("window").and_then(Value::as_u64) {
             let adapt = self.adapt().ok_or_else(|| Error::Other("The window cannot be changed from here.".into()))?;
             adapt.undo(n as u32)?;
+        } else if let Some(what) = undo.get("desk").and_then(Value::as_str) {
+            // The window it was done in knows how it was, and no other does.
+            let desk = self.desk().ok_or_else(|| Error::Other("The windows cannot be changed from here.".into()))?;
+            desk.undo(undo.get("window").and_then(Value::as_str).unwrap_or_default(), what).await?;
         } else {
             return Err(Error::Invalid("Nothing of how it was before is kept.".into()));
         }

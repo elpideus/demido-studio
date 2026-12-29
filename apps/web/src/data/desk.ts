@@ -1,5 +1,6 @@
 /* What the desktop itself shows (DECISIONS I27, I28): what Demido is doing now, what waits for the person, what to go
    on with; and the quick talk with Demido from anywhere on the desktop, which is a session like any other. */
+import { askAbout, askModel, type Thing } from './about'
 import { phaseOf, type PhaseNow } from './phase'
 import { create } from 'zustand'
 import { coreGet, onCoreEvent, onMissed } from './core'
@@ -7,9 +8,10 @@ import { back, draftOf, dropDraft, setDraft, under } from './drafts'
 import { firstModel } from './model-choices'
 import { newSession, queueMessage, readSession, say, stopAnswer, useReal, type CoreStep } from './real-sessions'
 import { useSettings } from './settings'
+import { toast } from './toasts'
 
 export interface Working { session: string; title: string; model: string; waits: boolean }
-export interface Need { kind: 'permission' | 'plan' | 'mail' | 'chat'; of: string; chat: string | null; service: string | null; title: string; text: string; count: number; at: number }
+export interface Need { kind: 'permission' | 'plan' | 'mail' | 'chat'; of: string; chat: string | null; service: string | null; /** The account a mail or a chat is in, by its name. */ account?: string | null; /** The newest message of a mail, to open that very one. */ folder?: string | null; uid?: number | null; title: string; text: string; count: number; at: number }
 export interface Recent { session: string; title: string; at: number; answering: boolean }
 export interface DeskNow { working: Working[]; needs: Need[]; needs_in_all: number; unread: Record<string, number>; recent: Recent[] }
 
@@ -59,8 +61,9 @@ export function watchNow() {
 
 /* ───────── the quick talk ───────── */
 
-/** `session`: the session this talk is, once something was said. `open`: whether its answer is shown. */
-export const useTalk = create<{ session: string | null; open: boolean; sending: boolean }>(() => ({ session: null, open: false, sending: false }))
+/** `session`: the session this talk is, once something was said. `open`: whether its answer is shown. `along`: what the
+    person takes along with the next question, a press of theirs (DECISIONS I46). */
+export const useTalk = create<{ session: string | null; open: boolean; sending: boolean; along: Thing | null }>(() => ({ session: null, open: false, sending: false, along: null }))
 /** The name what is being written to Demido is kept under (drafts.ts): the same words wherever the box is (the dock's
     window, the bar, the panel, the home screen), until they are sent. */
 export const ASKED = 'ask-demido'
@@ -78,6 +81,16 @@ export async function ask(words?: string): Promise<void> {
   useTalk.setState({ sending: true, open: true })
   let sent = false
   try {
+    const { along } = useTalk.getState()
+    if (along && words === undefined) {
+      // A question about something is a talk of its own: the core makes it, with the thing shown to its model.
+      try {
+        const about = await askAbout(along.about, text, askModel())
+        useTalk.setState({ session: about, along: null })
+        sent = true
+      } catch (e) { toast(`Not asked. ${(e as Error).message}`, undefined, 'task-failed') }
+      return
+    }
     let id = useTalk.getState().session
     if (id && !useReal.getState().list?.some((s) => s.id === id)) id = null
     id ??= await newSession(firstModel())
@@ -93,4 +106,4 @@ export async function ask(words?: string): Promise<void> {
 }
 export const stopTalk = () => { const id = useTalk.getState().session; if (id) void stopAnswer(id) }
 /** A talk of its own from here on; the one before stays in Sessions. */
-export const newTalk = () => useTalk.setState({ session: null })
+export const newTalk = () => useTalk.setState({ session: null, along: null })

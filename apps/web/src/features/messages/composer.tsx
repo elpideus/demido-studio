@@ -4,6 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { BarChart3, BellOff, Bold, Check, ChevronDown, Clock, Code, EyeOff, FileText, ImageIcon, Italic, Mic, Play, Plus, Quote, SendHorizontal, Smile, SquareCode, Strikethrough, Trash2, Type, Underline, X, type LucideIcon } from 'lucide-react'
 import { draftOf, dropDraft, useDraft } from '@/data/drafts'
+import { useHolds } from '@/data/holds'
 import { toast } from '@/data/toasts'
 import { Button, Icon, Menu, Tip, type MenuEntry } from '@/ui'
 import { EmojiButton } from '@/ui/emoji'
@@ -75,6 +76,7 @@ export function Composer({ svc, chat, place, editing, saving, hint, keyboard, wo
   const [text, setText] = useDraft(editing ? editOf(place, editing.id) : wordsOf(place), editing ? editing.text : '')
   const [replyTo, setReplyTo] = useDraft<Line | null>(replyOf(place), null)
   const pending = useWaiting((s) => s[wordsOf(place)]) ?? NO_FILES
+  useHolds(() => (recorder.recording ? 'recording' : pending.length ? 'files' : null))
   const box = useRef<HTMLTextAreaElement>(null)
   const files = useRef<HTMLInputElement>(null)
   const marks = MARKS[svc.id]

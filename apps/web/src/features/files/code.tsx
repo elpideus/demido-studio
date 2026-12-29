@@ -133,5 +133,5 @@ export default function Code({ name, text, readOnly, wrap, onChange, onSave, flu
     }
     // The editor is made once for a file; a new file, or starting again, is a new `key`.
   }, [])
-  return <div ref={holder} className="files__edit files__code" />
+  return <div ref={holder} className="files__edit files__code" data-holds="" />
 }

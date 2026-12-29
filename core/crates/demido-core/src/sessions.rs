@@ -1133,6 +1133,7 @@ mod tests {
             picture: None,
             page: None,
             undo: None,
+            outside: false,
             undone_at: None,
         };
         s.set_steps(&answer.id, std::slice::from_ref(&step)).unwrap();

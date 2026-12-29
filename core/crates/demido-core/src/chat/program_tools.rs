@@ -12,7 +12,7 @@ use crate::permissions::{self, Answers, Level, SAID_NO, Said, Use};
 use crate::tools::{self, Kind, Reach, Tool};
 
 /// Demido's tools a program's session is given, when this Demido has what they need.
-pub(crate) const FOR_PROGRAMS: [&str; 11] = [
+pub(crate) const FOR_PROGRAMS: [&str; 14] = [
     tools::MAKE_APP,
     tools::READ_APP,
     tools::CHANGE_APP,
@@ -24,10 +24,16 @@ pub(crate) const FOR_PROGRAMS: [&str; 11] = [
     tools::FIND_IN_WINDOW,
     tools::READ_WINDOW_FILE,
     tools::CHANGE_WINDOW,
+    tools::SEE_DESKTOP,
+    tools::ARRANGE_WINDOWS,
+    tools::CHANGE_DESKTOP,
 ];
 
 /// What a program is told of them, after Demido's way of answering.
 pub(crate) const TOLD: &str = " Demido's own tools are yours too, as the MCP server \"demido\": make_app, read_app and change_app for an app in Demido's dock (an app is made with make_app, never as a file in the folder), set_wallpaper for Demido's wallpaper, search_notes, read_note, write_note and add_to_note for the person's notes, and find_in_window, read_window_file and change_window to change Demido's own window while it runs (its code is not a folder you have: it is changed only through these). Use them when the person asks for something in Demido.";
+
+/// The same, of the desktop's tools: only in an answer to someone at a window of Demido (I42).
+pub(crate) const TOLD_DESK: &str = " The person is at Demido's window now: see_desktop, arrange_windows and change_desktop open, move and close the windows of Demido they have there, when they ask.";
 
 /// One tool's arguments as a JSON schema, for a program.
 fn schema(tool: &Tool) -> Value {
@@ -50,6 +56,7 @@ fn schema(tool: &Tool) -> Value {
             (tools::CHANGE_WINDOW, "replace") => Some("What to put in its place.".into()),
             (tools::CHANGE_WINDOW, "text") => Some("The whole new file, instead of find and replace.".into()),
             (tools::CHANGE_WINDOW, "summary") => Some("What you changed, in a sentence, for the person.".into()),
+            (tools::ARRANGE_WINDOWS, "windows") => Some("Each a name, a colon and a place.".into()),
             (tools::FIND_IN_WINDOW, "in") => Some("A folder or file to look in, as src/features/files.".into()),
             _ => None,
         };
@@ -73,6 +80,7 @@ impl Chat {
             tools::FIND_IN_WINDOW | tools::READ_WINDOW_FILE | tools::CHANGE_WINDOW => live.is_some_and(|l| l.session.schedule_id.is_none()) && self.adapt().is_some_and(|a| a.source().is_some()),
             tools::MAKE_APP | tools::READ_APP | tools::CHANGE_APP => self.apps.is_some(),
             tools::SET_WALLPAPER => self.wallpapers.is_some(),
+            tools::SEE_DESKTOP | tools::ARRANGE_WINDOWS | tools::CHANGE_DESKTOP => live.is_some_and(|l| self.at_a_window(&l.session)),
             _ => self.notes_vault().is_some(),
         }
     }
@@ -181,6 +189,17 @@ impl Chat {
                     self.settings.set(crate::wallpaper::SETTING, json!(value)).map_err(|e| e.to_string())?;
                     let _ = self.events.append("wallpaper.changed_by_model", Some(&session.id), json!({ "from": before, "to": value, "said": said }));
                     Ok(format!("The wallpaper is now {said}. The person can undo it with one press, or choose another in Settings, under Appearance."))
+                }
+                .await
+            }
+            tools::SEE_DESKTOP | tools::ARRANGE_WINDOWS | tools::CHANGE_DESKTOP => {
+                async {
+                    self.program_may(&live, name, &args).await?;
+                    let used = self.use_desk(&session, name, &args).await;
+                    if let Some(undo) = used.undo {
+                        live.set_undo(self, live.step_of(name), undo);
+                    }
+                    used.outcome
                 }
                 .await
             }

@@ -901,6 +901,23 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             true,
         ),
         def(
+            "desktop.askKey",
+            "Ask from any program",
+            "One key brings Demido up, ready for a question, also while another program is in front.",
+            Some(
+                "Default off. It works while the desktop app runs, also when it is only in the tray. In Demido itself, and in a browser, the key is Ctrl+J. Where another program has the key already, or the system does not allow one, it is said here. Under Wayland on Linux the system keeps such keys itself: it may ask you once, may give another key, and is where you change it later.",
+            ),
+            choices(&[
+                ("off", "Off"),
+                ("Ctrl+Alt+J", "Ctrl + Alt + J"),
+                ("Ctrl+Alt+Space", "Ctrl + Alt + Space"),
+                ("Ctrl+Shift+Space", "Ctrl + Shift + Space"),
+                ("Super+J", "Windows or Command key + J"),
+            ]),
+            json!("off"),
+            true,
+        ),
+        def(
             "updates.auto",
             "Install updates by itself",
             "Installs a new version once no session is being answered.",

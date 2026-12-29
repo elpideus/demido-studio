@@ -15,6 +15,7 @@ import { fileUrl } from '@/data/session-files'
 import { getSeer, lendSight, readSeers, readSight, seerName, seesOf, size, useSight, type Seers, type SightState } from '@/data/sight'
 import { toast } from '@/data/toasts'
 import { Dictation, type Dictated } from '@/data/voice'
+import { useHolds } from '@/data/holds'
 import { Button, Glyph, Icon, Menu, Tip, type MenuEntry } from '@/ui'
 import { shortCount } from '@/ui/format'
 import { inFront, isSend } from '@/ui/keys'
@@ -105,6 +106,7 @@ export function Composer({ detail, answering, canShorten, onFolder }: { detail: 
   // Dictation (DECISIONS V11): each finished sentence is put at the end of what is in the box; nothing is sent by it.
   const [dictating, setDictating] = useState<'off' | 'starting' | 'listening' | 'hearing' | 'waiting'>('off')
   const dictation = useRef<Dictation | null>(null)
+  useHolds(() => (dictation.current ? 'recording' : null))
   // The last sentence dictated, when tidying took words out of it (V16): "As said" puts it back word for word.
   const [tidied, setTidied] = useState<Dictated | null>(null)
   const asSaid = () => {

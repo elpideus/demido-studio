@@ -124,6 +124,8 @@ pub(crate) struct Live {
     /// Set to stop it.
     pub(super) stop: Arc<AtomicBool>,
     events: Arc<EventLog>,
+    /// The window of Demido this answer was asked for from, when it was from one (DECISIONS I42).
+    window: std::sync::OnceLock<String>,
     inside: Mutex<Inside>,
 }
 
@@ -133,6 +135,7 @@ impl Live {
             session: session.to_string(),
             stop: Arc::new(AtomicBool::new(false)),
             events,
+            window: std::sync::OnceLock::new(),
             inside: Mutex::new(Inside {
                 answer: None,
                 named: None,
@@ -150,6 +153,17 @@ impl Live {
 
     fn inside(&self) -> MutexGuard<'_, Inside> {
         self.inside.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// It was asked for from this window of Demido. Said once, before anything is written.
+    pub(super) fn is_from(&self, window: Option<&str>) {
+        if let Some(window) = window {
+            let _ = self.window.set(window.to_string());
+        }
+    }
+
+    pub(super) fn window(&self) -> Option<&str> {
+        self.window.get().map(String::as_str)
     }
 
     pub(super) fn stopped(&self) -> bool {

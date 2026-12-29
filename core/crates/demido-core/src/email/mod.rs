@@ -54,6 +54,9 @@ const TAKES_AT_MOST: Duration = Duration::from_secs(30);
 /// The mail not read yet in one account's inbox: the newest one's sender and subject, and how many there are.
 pub struct Unseen {
     pub account: String,
+    /// Where the newest one is, to open that very message.
+    pub folder: String,
+    pub uid: u32,
     pub from: String,
     pub subject: String,
     pub at: i64,
@@ -546,10 +549,10 @@ impl Mail {
     pub fn unseen(&self) -> Result<Vec<Unseen>> {
         self.db.with(|c| {
             c.prepare(
-                "SELECT account, from_who, subject, max(coalesce(date, kept_at)), count(*) FROM email_messages
+                "SELECT account, from_who, subject, max(coalesce(date, kept_at)), count(*), folder, uid FROM email_messages
                  WHERE seen = 0 AND place IS NOT NULL AND upper(folder) = 'INBOX' GROUP BY account",
             )?
-            .query_map([], |r| Ok(Unseen { account: r.get(0)?, from: r.get(1)?, subject: r.get(2)?, at: r.get(3)?, count: r.get(4)? }))?
+            .query_map([], |r| Ok(Unseen { account: r.get(0)?, from: r.get(1)?, subject: r.get(2)?, at: r.get(3)?, count: r.get(4)?, folder: r.get(5)?, uid: r.get(6)? }))?
             .collect()
         })
     }

@@ -253,6 +253,53 @@ const FIND: &[&str] = &[
     "woche",
 ];
 
+/// Words that show a thing or put it somewhere, rather than draw it.
+const PUT: &[&str] = &["put", "show", "metti", "mostra", "mostrami", "muestra", "muestrame", "montre", "zeig", "zeige", "mostre"];
+/// A place on the screen.
+const ON_SCREEN: &[&str] = &[
+    "left",
+    "right",
+    "side by side",
+    "next to",
+    "beside",
+    "corner",
+    "full screen",
+    "fullscreen",
+    "in front",
+    "to the front",
+    "maximized",
+    "maximised",
+    "window",
+    "sinistra",
+    "destra",
+    "affiancati",
+    "accanto",
+    "izquierda",
+    "derecha",
+    "gauche",
+    "droite",
+    "links",
+    "rechts",
+    "esquerda",
+    "direita",
+    "finestra",
+    "ventana",
+    "fenetre",
+    "fenster",
+    "janela",
+];
+/// Words for one that is there already.
+const THE: &[&str] = &["the", "my", "that", "this", "il", "lo", "la", "mio", "quel", "el", "mi", "le", "mon", "das", "mein", "o", "meu"];
+
+/// "Put my mail on the left and the chart on the right" (DECISIONS I42) asks for the window with a chart that is there, not
+/// for a chart to be drawn.
+fn places_one(words: &[&str], chart: usize) -> bool {
+    chart > 0
+        && THE.contains(&words[chart - 1])
+        && words[..chart].iter().find(|w| MAKE.contains(w) || PUT.contains(w)).is_some_and(|w| PUT.contains(w))
+        && ON_SCREEN.iter().any(|p| at(words, p).is_some())
+}
+
 /// Whether `phrase` is in `words`, and where it begins.
 fn at(words: &[&str], phrase: &str) -> Option<usize> {
     let phrase: Vec<&str> = phrase.split(' ').collect();
@@ -290,6 +337,9 @@ pub(super) fn form_asked(request: &str) -> Option<&'static str> {
             })
             .filter_map(|n| at(&words, n))
             .min()?;
+        if places_one(&words, chart) {
+            return None;
+        }
         let asks = words.first().is_some_and(|w| ASKING.contains(w));
         // "Pie chart of my spending: rent 900, food 400".
         let headed = chart <= 2 && !asks && !words[..chart].iter().any(|w| HOW.contains(w)) && sentence.contains(':');
@@ -413,6 +463,8 @@ mod tests {
             ("Haz un gráfico de barras de mis gastos", "xychart"),
             ("Dessine-moi un diagramme de classes", "class"),
             ("Zeichne ein Flussdiagramm für Tee", "flowchart"),
+            ("Put my expenses in a pie chart: rent 900, food 400", "pie"),
+            ("Draw the flowchart with the errors on the right", "flowchart"),
         ] {
             assert!(form_asked(request).is_some_and(|f| f.starts_with(begins)), "{request}: {:?}", form_asked(request));
         }
@@ -429,6 +481,9 @@ mod tests {
             "Give me a recipe for an apple pie",
             "Show me how to tie a bowline knot.",
             "Hello! How are you today?",
+            "Put my mail on the left and the chart on the right",
+            "Show the chart and my mail side by side",
+            "Metti la posta a sinistra e il grafico a destra",
         ] {
             assert_eq!(form_asked(request), None, "{request}");
         }

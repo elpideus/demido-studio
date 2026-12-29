@@ -135,11 +135,11 @@ describe('the Characters screen', () => {
     const every = screen.getByRole('switch', { name: 'Every tool your settings allow' })
     fireEvent.click(every); await settle(20)
     const kinds = within(screen.getByRole('list', { name: 'Kinds of tools it may use' }))
-    expect(kinds.getAllByRole('switch')).toHaveLength(14)
+    expect(kinds.getAllByRole('switch')).toHaveLength(15)
     expect(kinds.getByRole('button', { name: 'The internet: off for all. See it in Tools' })).toBeTruthy()
     fireEvent.click(kinds.getByRole('switch', { name: 'Your mail' })); await settle(420)
     const sent = core.last('PUT', /\/t$/).body as { tools: string[] }
-    expect([sent.tools.length, sent.tools.includes('mail'), sent.tools.includes('added')]).toEqual([13, false, true])
+    expect([sent.tools.length, sent.tools.includes('mail'), sent.tools.includes('added')]).toEqual([14, false, true])
     fireEvent.click(screen.getByRole('switch', { name: 'Every tool your settings allow' })); await settle(420)
     expect(core.last('PUT', /\/t$/).body).toMatchObject({ tools: null })
   })

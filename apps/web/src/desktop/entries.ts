@@ -1,7 +1,7 @@
 /* The apps as the dock and the launcher have them, and which of them a window is of. */
 import { allFeatures, GROUPS, type Feature } from '@/app/registry'
 import { iconOf, useApps } from '@/data/apps'
-import type { Win } from './store'
+import { useViews, type Win } from './store'
 
 export const featureOf = (id: string) => allFeatures().find((f) => f.id === id)
 
@@ -16,11 +16,12 @@ export function entries(): Entry[] {
   const at = own.findIndex((e) => e.app === 'apps')
   return at < 0 ? [...own, ...apps] : [...own.slice(0, at + 1), ...apps, ...own.slice(at + 1)]
 }
-/** The dock entry a window belongs to: the longest entry path its own path starts with. */
-export const entryOf = (win: Win, all: Entry[]) => all.filter((e) => e.app === win.app && (win.path === `/${e.key}` || win.path.startsWith(`/${e.key}/`) || !featureOf(e.app)?.nav)).sort((a, b) => b.key.length - a.key.length)[0]
+/** The dock entry a window belongs to: the longest entry path its own path starts with; for what is shown from an app, that app's. */
+export const entryOf = (win: Win, all: Entry[]) => win.view ? all.find((e) => e.key === win.view!.of) : all.filter((e) => e.app === win.app && (win.path === `/${e.key}` || win.path.startsWith(`/${e.key}/`) || !featureOf(e.app)?.nav)).sort((a, b) => b.key.length - a.key.length)[0]
 
 /** What a window is called: its screen, and for a session the session's own title. */
 export function titleOf(win: Win, sessions: { id: string; title: string }[] | null): string {
+  if (win.view) return useViews.getState()[win.id]?.title ?? 'Demido'
   if (win.app === 'sessions') {
     const id = win.path.split('/')[2]
     const s = id ? sessions?.find((x) => x.id === id) : undefined

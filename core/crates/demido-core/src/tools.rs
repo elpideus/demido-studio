@@ -94,6 +94,10 @@ pub const CHANGE_APP: &str = "change_app";
 pub const FIND_IN_WINDOW: &str = "find_in_window";
 pub const READ_WINDOW_FILE: &str = "read_window_file";
 pub const CHANGE_WINDOW: &str = "change_window";
+/// Demido's desktop, used for the person (DECISIONS I42). Run by `chat`, which asks the window they are at.
+pub const SEE_DESKTOP: &str = "see_desktop";
+pub const ARRANGE_WINDOWS: &str = "arrange_windows";
+pub const CHANGE_DESKTOP: &str = "change_desktop";
 /// The person's notes, as a model's memory (DECISIONS I11): the vault the setting names. Run by `chat`.
 pub const SEARCH_NOTES: &str = "search_notes";
 pub const READ_NOTE: &str = "read_note";
@@ -173,6 +177,9 @@ pub enum Reach {
     /// Changes how Demido looks: adds a theme and uses it (I7). Undone with one press in Settings; a theme's own CSS
     /// is asked for each time, at every level.
     Looks,
+    /// Opens, moves and closes Demido's own windows, and changes its layout (I42). It reaches no page and presses nothing;
+    /// a window that holds something unsent stays, and all of it is undone with one press.
+    Desk,
     /// Reads what the person showed the model with their question (I26): only reads, and asks nobody, since the person
     /// showed it; what it holds is text from outside.
     Shown,
@@ -400,6 +407,24 @@ const TOOLS: &[Tool] = &[
         reach: Reach::Looks,
     },
     Tool {
+        name: SEE_DESKTOP,
+        does: "Lists the windows open in Demido now, each with a number: its app, where it is, and which is in front; and what you can open, by name. You do not know what is on the person's desktop without it.",
+        args: &[],
+        reach: Reach::Nothing,
+    },
+    Tool {
+        name: ARRANGE_WINDOWS,
+        does: "Opens, moves or closes windows of Demido, several at once, when the person asks. Each text is a name, a colon and a place. A name is an app, a session's title, or a number from see_desktop; what is not open is opened. A place is left, right, top-left, top-right, bottom-left, bottom-right, whole, front, down or close. It opens places in Demido only, never a page of the web.",
+        args: &[arg("windows", Kind::List)],
+        reach: Reach::Desk,
+    },
+    Tool {
+        name: CHANGE_DESKTOP,
+        does: "Changes Demido's desktop when the person asks. layout is where Demido is: dock, bar or panel. look is light, dark or system. all is for every window at once: side-by-side, down (the desktop is in sight) or back. Give only what is to change.",
+        args: &[maybe("layout", Kind::Text), maybe("look", Kind::Text), maybe("all", Kind::Text)],
+        reach: Reach::Desk,
+    },
+    Tool {
         name: MAKE_APP,
         does: "Makes an app for the person, only when they ask for one: a window of Demido's own with an icon in its dock, one HTML page you write next. Say what it asks Demido for, only what it needs: storage (data of its own), models (asks the person's models), sessions, notify, network (with the sites it reaches). The person is asked first.",
         args: &[arg("name", Kind::Text), maybe("icon", Kind::Text), maybe("asks", Kind::List), maybe("sites", Kind::List), maybe("description", Kind::Text), later("page")],
@@ -470,6 +495,11 @@ pub fn of_the_window(name: &str) -> bool {
     matches!(name, FIND_IN_WINDOW | READ_WINDOW_FILE | CHANGE_WINDOW)
 }
 
+/// Whether a tool is one of the desktop's (I42).
+pub fn of_the_desk(name: &str) -> bool {
+    matches!(name, SEE_DESKTOP | ARRANGE_WINDOWS | CHANGE_DESKTOP)
+}
+
 /// Whether a tool is one of the browser's (Z6).
 pub fn of_the_browser(name: &str) -> bool {
     matches!(name, OPEN_PAGE | PRESS | TYPE_TEXT | RUN_SCRIPT | PAGE_LOG | SHOW_PAGE | USE_SIGN_INS)
@@ -503,6 +533,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
             Reach::Schedules => false,
             // Offered by the conversation where Demido keeps themes (`Chat::offer`, I7), and apps (I14).
             Reach::Looks | Reach::Apps => false,
+            // Offered by the conversation where the person is at a window of Demido (`Chat::offer`, I42).
+            Reach::Desk => false,
             // Offered by the conversation where the person showed the session something (`Chat::offer`, I26).
             Reach::Shown => false,
             Reach::Reads | Reach::Changes | Reach::Runs => has_folder,
@@ -518,6 +550,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
         .filter(|t| t.name != READ_APP)
         // Offered by the conversation where this Demido has its window's source (`Chat::offer`, I21).
         .filter(|t| !of_the_window(t.name))
+        // The same as the rest of its kind: only where the person is at a window (I42).
+        .filter(|t| !of_the_desk(t.name))
         // Offered by the conversation where a vault is the models' (`Chat::offer`, I11).
         .filter(|t| !of_the_notes(t.name))
         // Only after a command whose output was shortened (`chat`): offered before that, a model would ask for it.
@@ -531,7 +565,7 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
 /// Whether a step brought in text from the internet, or from someone's mail: text nobody here wrote. Its result
 /// holds addresses a model may then open.
 pub fn from_the_internet(step: &Step) -> bool {
-    step.state == "done" && named(&step.tool).is_some_and(|t| matches!(t.reach, Reach::Network | Reach::Mail | Reach::Chats | Reach::Shown))
+    step.state == "done" && (step.outside || named(&step.tool).is_some_and(|t| matches!(t.reach, Reach::Network | Reach::Mail | Reach::Chats | Reach::Shown)))
 }
 
 /// The tool of that name.
@@ -651,6 +685,10 @@ pub struct Step {
     /// When it was undone from the list of what an answer changed (J15). A file's change says so itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone_at: Option<i64>,
+    /// What it gave holds words of others, though its tool reads nothing outside Demido: what a window is called, where that
+    /// is a mail's subject or a page's title (I43). Said by Demido.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
 }
 
 /// A page of Demido's browser, as a step left it.
@@ -1147,7 +1185,7 @@ mod tests {
         assert_eq!(asked("I think the calculator would help."), Err("the reply is not a JSON object".into()));
         assert_eq!(
             asked(r#"{"tool": "weather", "args": {"city": "Rome"}}"#),
-            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, start_server, server_log, stop_server, search_web, read_page, open_page, press, type_text, run_script, page_log, show_page, use_sign_ins, read_shown, message_session, list_mail, search_mail, read_mail, send_mail, reply_mail, save_mail_file, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
+            Err("there is no tool called \"weather\". The tools are: time, calculate, list_files, read_file, search_files, add_to_file, write_file, edit_file, run_command, start_server, server_log, stop_server, search_web, read_page, open_page, press, type_text, run_script, page_log, show_page, use_sign_ins, read_shown, message_session, list_mail, search_mail, read_mail, send_mail, reply_mail, save_mail_file, list_chats, read_chat, search_chats, send_chat, react_chat, mark_chat_read, find_in_chats, save_chat_file, make_schedule, read_output, give_file, search_notes, read_note, write_note, add_to_note, install_theme, set_wallpaper, see_desktop, arrange_windows, change_desktop, make_app, read_app, change_app, find_in_window, read_window_file, change_window, plan, none".into())
         );
         assert_eq!(asked(r#"{"tool": "calculate", "args": {}}"#), Err("calculate needs \"expression\"".into()));
         assert_eq!(asked(r#"{"tool": "calculate", "args": {"expression": ""}}"#), Err("\"expression\" of calculate must be text, and not empty".into()));

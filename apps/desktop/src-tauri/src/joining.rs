@@ -21,7 +21,7 @@ use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::{MAIN, Shell, command, host_port, notice, start_with_computer};
+use crate::{MAIN, Shell, command, host_port, keys, notice, setting, start_with_computer};
 
 /// The scheme of the two addresses the shell's page asks something with.
 pub const SCHEME: &str = "demido-shell";
@@ -316,6 +316,7 @@ fn joined(app: &AppHandle, shell: &Arc<Shell>, link: Url) {
     }
     // The core answers: whether the app starts with the computer is its setting.
     start_with_computer(app, shell);
+    keys::keep_to(app, &setting(shell, keys::SETTING), false);
     exchange_if_older(app, shell);
 }
 
@@ -415,6 +416,9 @@ fn follow_the_news(app: &AppHandle, shell: &Shell) -> Option<String> {
         }
         if event["kind"] == "setting.changed" && event["subject"] == crate::START_WITH_COMPUTER {
             start_with_computer(app, shell);
+        }
+        if event["kind"] == "setting.changed" && event["subject"] == keys::SETTING {
+            keys::keep_to(app, &setting(shell, keys::SETTING), true);
         }
         notice(app, shell, &event);
     }

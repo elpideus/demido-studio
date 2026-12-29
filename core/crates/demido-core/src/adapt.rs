@@ -718,9 +718,12 @@ impl Adapt {
             out.push_str("Demido's own styles, which a change reads for the names it may use: brand/css/ and src/styles/app.css.\n");
             let open = self.open.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !open.is_empty() {
+                // The app and its screen, which say where the code is. Not what the window is called, nor the rest of its
+                // address: those name a session, a chat or a mail, and are not for every model to know (I43).
                 out.push_str("\nOpen on the desktop now (the app's code is in src/features/<app>/):\n");
                 for o in open {
-                    out.push_str(&format!("- {} (app {}, at {}){}\n", o.title, o.app, o.path, if o.front { ", in front" } else { "" }));
+                    let screen = o.path.trim_start_matches('/').split(['/', '?']).next().unwrap_or_default();
+                    out.push_str(&format!("- app {}, at /{screen}{}\n", o.app, if o.front { ", in front" } else { "" }));
                 }
             }
             return Ok(out);

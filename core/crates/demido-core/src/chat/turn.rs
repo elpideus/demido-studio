@@ -1182,6 +1182,8 @@ impl Chat {
                     let (mut picture, mut page) = (None, None);
                     // What undoing it needs, for a change outside the folder (J15).
                     let mut undo_with: Option<Value> = None;
+                    // Whether what it gave holds words of others, for a tool that is not one that reads outside (I43).
+                    let mut outside = false;
                     // A program may write files that other programs obey, as the file tools never do unasked (T14).
                     let watch = match folder {
                         Some(folder) if reach == tools::Reach::Runs && tool != tools::START_SERVER => self.watch(folder).await,
@@ -1436,6 +1438,10 @@ impl Chat {
                         self.window_read(&tool, args.as_object().expect("made as one"), &session.id).map(|gave| tools::Done { gave, changed: None })
                     } else if tool == tools::READ_APP {
                         self.app_read(args.get("app").and_then(Value::as_str).unwrap_or_default()).map(|text| tools::Done { gave: text, changed: None })
+                    } else if tools::of_the_desk(&tool) {
+                        let used = self.use_desk(session, &tool, args.as_object().expect("made as one")).await;
+                        (undo_with, outside) = (used.undo, used.outside);
+                        used.outcome.map(|gave| tools::Done { gave, changed: None })
                     } else if tool == tools::SET_WALLPAPER {
                         // The wallpaper (I12): set at once, and the person told, with Undo.
                         let so_far = self.so_far(session, steps)?;
@@ -1823,6 +1829,7 @@ impl Chat {
                                 step.result = format!("{} {ENDS_EARLY}", step.result.trim_end());
                             }
                             step.undo = undo_with;
+                            step.outside = outside;
                             // What a changed file held before is kept, so that the change can be undone.
                             if let Some(made) = done.changed {
                                 // What it changed, made now: later changes to the file are theirs, not this one's.

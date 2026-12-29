@@ -96,6 +96,7 @@ async fn reading_lists_and_opens_messages_and_marks_nothing() {
     // What is not read yet, for the desktop: from what was kept, the newest one's words.
     let unseen = w.mail.unseen().unwrap();
     assert_eq!(unseen.iter().map(|u| (u.account.as_str(), u.subject.as_str(), u.at, u.count)).collect::<Vec<_>>(), [(account.id.as_str(), "Count on Saturday", 1_795_505_400_000, 1)]);
+    assert_eq!((unseen[0].folder.as_str(), unseen[0].uid), ("INBOX", 102), "and where it is, to open that very one");
     let opened = w.mail.open_message(&account.id, "INBOX", 102).await.unwrap();
     assert!(opened.text.contains("The count is on Saturday at six."), "{}", opened.text);
     // Opened again: from what was kept, nothing asked of the server.

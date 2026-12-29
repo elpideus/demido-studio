@@ -6,7 +6,7 @@ import { Route, Routes, useLocation, useNavigate, useParams } from 'react-router
 import { AppWindow, ArrowDownUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, ChevronsUpDown, Clock, CornerDownLeft, FilePlus, FileStack, FileText, FolderInput, FolderOpen, FolderPlus, Hash, ListChevronsDownUp, ListChevronsUpDown, Network, SlidersHorizontal, Star, StarOff } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { useCore } from '@/data/core'
-import { listNotes, newFolder, readPlaces, searchNotes, usePlaces, watchPlaces, type Found, type NoteSummary, type Place, type VaultSettings } from '@/data/places'
+import { listNotes, newFolder, readPlaces, searchNotes, usePlaces, watchPlaces, type Found, type NoteSummary, type Place, type VaultSettings, whereOf } from '@/data/places'
 import { newFile, useFolderTick, useFolderTicks, watchFolders } from '@/data/session-files'
 import { setSetting, setting, useSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
@@ -17,6 +17,7 @@ import { useKeysHere } from '@/ui/keys'
 import { Fact, FactList, Find, Fold, Group, List, Place as PlaceLine } from '@/ui/list'
 import { Main, Screen, Side, useScreen } from '@/ui/screen'
 import { useSearched } from '@/ui/searched'
+import { useInFront } from '@/data/about'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import type { VaultActs } from '@/features/files/acts'
 import { fileAddress } from '@/features/files/acts'
@@ -26,6 +27,7 @@ import { entryAt, joined } from '@/features/files/kinds'
 import type { Order } from '@/features/files/listing'
 import { letGoIn, useDropMark, useMoved } from '@/features/files/ops'
 import { AddPlace, usePlaceActs } from '@/features/files/places'
+import { wasOpened } from '@/features/files/recent'
 import { DetailsSlot, InDetails } from '@/features/files/slot'
 import '@/features/files/files.css'
 import { openToday } from './daily'
@@ -131,6 +133,7 @@ function Vault() {
     else openNote(p, at)
   }
   const trail = useTrail(graph ? '?graph' : path, (to) => { setGraph(to === '?graph'); if (to !== '?graph') navigate(noteUrl(place!.id, to)) })
+  useEffect(() => { if (path && isNote(path) && place) wasOpened(whereOf(place), entryAt(path)) }, [path, place?.id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (path && isNote(path) && place) setSetting(`ui.vault.recent.${place.id}`, [path, ...(setting(`ui.vault.recent.${place.id}`, NONE)).filter((p) => p !== path)].slice(0, 20)) }, [path, place?.id])
 
   const newNote = useCallback(async (folder?: string) => {
@@ -169,6 +172,7 @@ function Vault() {
     // Its star is kept: put back, it has it again; until then it is not shown.
     if (under(path)) navigate(base, { replace: true })
   }
+  useInFront(!!path && !graph && place && { about: { kind: 'file', place: place.id, path }, title: noteName(path) })
   useMoved((from, to, entry) => { if (from.where !== where) return; if (to === where) renamed(from.path, entry.path); else gone(from.path) })
   useKeysHere(root, true, (e) => {
     if (e.altKey && !e.ctrlKey && e.key === 'ArrowLeft' && trail.back) trail.back()

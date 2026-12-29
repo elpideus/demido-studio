@@ -3,12 +3,12 @@
    video stickers playing by themselves while they are seen; Telegram's animated stickers (Lottie); round videos;
    voice messages with their waveform; documents; places; contacts; polls to vote in; a link's preview. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronLeft, ChevronRight, Copy, Download, FileText, ImageIcon, MapPin, Pause, Play, UserRound, X } from 'lucide-react'
+import { Check, Copy, FileText, ImageIcon, MapPin, Pause, Play, UserRound } from 'lucide-react'
 import { toast } from '@/data/toasts'
 import { Button, Icon } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { length, shortSize } from '@/ui/format'
-import { useKeysHere } from '@/ui/keys'
+import { Document } from './document'
 import './carried.css'
 
 export interface Media {
@@ -263,49 +263,6 @@ export function LinkCard({ link, picture }: { link: Link; picture?: string }) {
   )
 }
 
-/** One thing to look at over the whole window: whose it is and when, and the words under it. */
-export interface Seen { src: string; kind: 'image' | 'video'; who?: string; when?: string; words?: string }
-
-/** A photo or a video, the whole window; the others of the chat before and after it, with the arrows. */
-export function Lightbox({ src, kind, all = [], onGo, onClose }: { src: string; kind: 'image' | 'video'; all?: Seen[]; onGo?: (to: Seen) => void; onClose: () => void }) {
-  const whole = useRef<HTMLDivElement>(null)
-  const at = all.findIndex((s) => s.src === src)
-  const before = at > 0 ? all[at - 1] : undefined, after = at >= 0 ? all[at + 1] : undefined
-  const about = all[at]
-  // Keys come here, and go back to where they were when it closes.
-  useEffect(() => {
-    const was = whole.current?.ownerDocument.activeElement as HTMLElement | null
-    whole.current?.focus()
-    return () => was?.focus?.({ preventScroll: true })
-  }, [])
-  useKeysHere(whole, true, (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); onClose() }
-    if (e.key === 'Tab') {
-      // The keyboard stays with what is over everything.
-      const its = [...whole.current!.querySelectorAll<HTMLElement>('a[href], button, video')], now = its.indexOf(whole.current!.ownerDocument.activeElement as HTMLElement)
-      if (e.shiftKey ? now <= 0 : now === its.length - 1) { e.preventDefault(); its.at(e.shiftKey ? -1 : 0)?.focus() }
-    }
-    const to = e.key === 'ArrowLeft' ? before : e.key === 'ArrowRight' ? after : undefined
-    // In a video that has the keys, the arrows move through the video.
-    if (to && !(e.target instanceof HTMLVideoElement)) { e.preventDefault(); onGo?.(to) }
-  })
-  return (
-    <div className="wa__lightbox" ref={whole} role="dialog" aria-modal="true" aria-label={kind === 'image' ? 'Photo' : 'Video'} tabIndex={-1} onClick={onClose}>
-      <div className="wa__lightbox-bar" onClick={(e) => e.stopPropagation()}>
-        {about && <span className="wa__lightbox-about"><strong dir="auto">{about.who}</strong><span>{about.when}</span></span>}
-        {all.length > 1 && at >= 0 && <span className="wa__lightbox-n">{at + 1} of {all.length}</span>}
-        {/* One that is still on its way is the person's own file, which they have. */}
-        {!src.startsWith('blob:') && <a className="d-button d-button--ghost" href={`${src}${src.includes('?') ? '&' : '?'}download=true`} download><Icon icon={Download} />Save</a>}
-        <Button variant="ghost" iconOnly aria-label="Close" onClick={onClose}><Icon icon={X} /></Button>
-      </div>
-      {before && <span className="wa__lightbox-go" data-to="before" onClick={(e) => e.stopPropagation()}><Button variant="ghost" iconOnly aria-label="The one before" onClick={() => onGo?.(before)}><Icon icon={ChevronLeft} /></Button></span>}
-      {after && <span className="wa__lightbox-go" data-to="after" onClick={(e) => e.stopPropagation()}><Button variant="ghost" iconOnly aria-label="The next one" onClick={() => onGo?.(after)}><Icon icon={ChevronRight} /></Button></span>}
-      {kind === 'image' ? <img key={src} src={src} alt={about?.words || 'A photo'} onClick={(e) => e.stopPropagation()} /> : <video key={src} src={src} controls autoPlay preload="auto" onClick={(e) => e.stopPropagation()} />}
-      {about?.words && <p className="wa__lightbox-words" dir="auto" onClick={(e) => e.stopPropagation()}>{about.words}</p>}
-    </div>
-  )
-}
-
 export interface Carrier { chat: string; id: string; mine: boolean; media: Media | null }
 
 /** What a message carries, as its service shows it. `local`: the address of its file here, for one that is on its way or
@@ -339,11 +296,10 @@ export function Carried({ line, account, service, local, onOpen, onVote }: { lin
       )
     case 'document':
       return (
-        <a className="wa__doc" href={local === undefined ? fileUrl(account, line.chat, line.id, true) : local || undefined} download={m.name ?? undefined}>
+        <Document name={m.name ?? 'Document'} at={src || undefined} save={local === undefined ? fileUrl(account, line.chat, line.id, true) : local || undefined}>
           {shown || tiny ? <img className="wa__doc-thumb" src={shown ?? tiny} alt="" /> : <span className="wa__doc-icon"><Icon icon={FileText} /></span>}
           <span className="wa__doc-text"><strong>{m.name ?? 'Document'}</strong><span className="d-type-caption d-text-tertiary">{[m.pages ? `${m.pages} pages` : '', m.size ? shortSize(m.size) : '', (m.mime ?? '').split('/').pop()?.toUpperCase()].filter(Boolean).join(' · ')}</span></span>
-          <Icon icon={Download} size="sm" />
-        </a>
+        </Document>
       )
     case 'location':
       return (

@@ -1,5 +1,6 @@
 //! Demido Studio's desktop shell (DECISIONS C1 to C3 and F1 to F8; research note 35): a window on the core this
-//! computer runs, the core started when none is; a tray; notices on the desktop for what schedules did (J6) and for price alerts (M29).
+//! computer runs, the core started when none is; a tray; notices on the desktop for what the core has to tell (I48); one key
+//! for the whole computer (`keys.rs`).
 //!
 //! It holds no product logic and links nothing of the core. It speaks to the core through the `demido` program
 //! beside it (`open --print` for a sign-in link, `serve` to start one, `events --follow` for its news, `log`, `stop`),
@@ -9,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod joining;
+mod keys;
 mod updates;
 
 use std::collections::HashMap;
@@ -118,6 +120,12 @@ fn may_show(shell: &Shell, url: &Url) -> bool {
     }
 }
 
+/// A setting of the core's, as its text. Empty when the core does not say.
+fn setting(shell: &Shell, id: &str) -> String {
+    let said = command(&shell.core).args(["settings", "get", id, "--json"]).stderr(Stdio::null()).output();
+    said.ok().and_then(|out| serde_json::from_slice::<String>(&out.stdout).ok()).unwrap_or_default()
+}
+
 /// The setting that has the app start with the computer (DECISIONS F19).
 const START_WITH_COMPUTER: &str = "desktop.startWithComputer";
 
@@ -143,56 +151,25 @@ fn start_with_computer(app: &AppHandle, shell: &Shell) {
     }
 }
 
-/// What a run of a schedule says on the desktop, as the window says it (J6): what a task gave, a monitor that
-/// spoke up, a run that failed or did not run, a schedule that paused itself. A monitor with nothing new says
-/// nothing. Shown only while the window is not being looked at.
-fn said_by_a_run(event: &Value) -> Option<(String, String, String)> {
+/// What the core has to tell (DECISIONS I48), as a notice: its title, its words, and where a click goes in the window.
+/// Nothing while the person silenced them, nor for any other news.
+fn told(event: &Value) -> Option<(String, String, String)> {
     let d = &event["data"];
+    if event["kind"] != "notice.new" || d["quiet"] == true {
+        return None;
+    }
     let text = |k: &str| d[k].as_str().unwrap_or_default().to_string();
-    // A price alert that fired (M29): what the core said of it, and its chart when the notice is clicked.
-    if event["kind"] == "markets.alert" {
-        let symbol = text("symbol");
-        let said = text("said");
-        if symbol.is_empty() || said.is_empty() {
-            return None;
-        }
-        let query: String = symbol.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'-' || b == b'.' { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        return Some((format!("{symbol}: alert"), said, format!("#/markets?symbol={query}")));
-    }
-    if event["kind"] != "schedule.ran" {
-        return None;
-    }
-    let name = [text("watch"), text("what")].into_iter().find(|n| !n.is_empty()).unwrap_or_else(|| "A schedule".into());
-    let late = if d["late"] == true { " (late: the computer was asleep or Demido was not running at its time)" } else { "" };
-    let note = text("note");
-    // What the person wants told of this one (DECISIONS J22); that it paused itself is told in any case.
-    let wanted = match d["tell"].as_str() {
-        Some("never") => false,
-        Some("trouble") => matches!(d["state"].as_str(), Some("failed" | "skipped")),
-        _ => true,
-    };
-    if d["deleted"] == true || (d["paused"] != true && !wanted) {
-        return None;
-    }
-    let body = if d["paused"] == true {
-        format!("Paused itself. {}", d["paused_why"].as_str().unwrap_or(&note))
-    } else {
-        match d["state"].as_str()? {
-            "told" => note.clone(),
-            "done" => format!("{note}{late}"),
-            "failed" => format!("Failed{late}. {note}"),
-            "skipped" => format!("Did not run. {note}"),
-            _ => return None,
-        }
-    };
-    Some((name, body.trim().to_string(), format!("#/sessions/{}", text("session"))))
+    // A place in Demido, and nothing else.
+    let path = Some(text("path")).filter(|p| p.starts_with('/'))?;
+    let title = Some(text("title")).filter(|t| !t.is_empty()).unwrap_or_else(|| "Demido".into());
+    Some((title, text("text"), format!("#{path}")))
 }
 
 fn notice(app: &AppHandle, shell: &Shell, event: &Value) {
-    let Some((title, body, route)) = said_by_a_run(event) else { return };
+    let Some((title, body, route)) = told(event) else { return };
     let looked_at = app.get_webview_window(MAIN).is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
     #[cfg(debug_assertions)]
-    eprintln!("demido-desktop: a run said \"{title}: {body}\"; the window is {}looked at", if looked_at { "" } else { "not " });
+    eprintln!("demido-desktop: told \"{title}: {body}\"; the window is {}looked at", if looked_at { "" } else { "not " });
     if looked_at {
         return;
     }
@@ -313,6 +290,7 @@ fn main() {
                     .on_page_load(move |window, load| {
                         if load.event() == PageLoadEvent::Finished {
                             joining::say_again(window.app_handle(), &loaded);
+                            keys::tell_again(&window);
                         }
                     })
                     // A link to elsewhere opens in the person's own browser. The one window the shell opens is a
@@ -470,32 +448,17 @@ mod tests {
     }
 
     #[test]
-    fn a_run_says_on_the_desktop_what_it_says_in_the_window() {
-        let ran = |data: Value| serde_json::json!({ "kind": "schedule.ran", "data": data });
-        assert_eq!(
-            said_by_a_run(&ran(serde_json::json!({ "state": "done", "what": "Morning report", "note": "3 new emails.", "session": "s1" }))),
-            Some(("Morning report".into(), "3 new emails.".into(), "#/sessions/s1".into()))
-        );
-        assert_eq!(
-            said_by_a_run(&ran(serde_json::json!({ "state": "failed", "watch": "Price of oats", "what": "x", "note": "No answer.", "late": true, "session": "s2" }))).unwrap().1,
-            "Failed (late: the computer was asleep or Demido was not running at its time). No answer."
-        );
-        assert_eq!(
-            said_by_a_run(&ran(serde_json::json!({ "state": "done", "paused": true, "paused_why": "It failed three times.", "session": "s3" }))).unwrap().1,
-            "Paused itself. It failed three times."
-        );
-        // No more than the person wants of it, but always that it paused itself; and nothing of one that was deleted.
-        let of = |state: &str, tell: &str, paused: bool| said_by_a_run(&ran(serde_json::json!({ "state": state, "note": "x", "tell": tell, "paused": paused, "session": "s5" }))).is_some();
-        assert_eq!(
-            [of("done", "all", false), of("done", "trouble", false), of("failed", "trouble", false), of("failed", "never", false), of("failed", "never", true)],
-            [true, false, true, false, true]
-        );
-        assert_eq!(said_by_a_run(&ran(serde_json::json!({ "state": "failed", "deleted": true, "session": "s6" }))), None);
-        // A monitor with nothing new, and other news, say nothing.
-        assert_eq!(said_by_a_run(&ran(serde_json::json!({ "state": "quiet", "session": "s4" }))), None);
-        assert_eq!(said_by_a_run(&serde_json::json!({ "kind": "session.message", "data": {} })), None);
-        // A price alert: what the core said, and its chart.
-        let fired = serde_json::json!({ "kind": "markets.alert", "data": { "symbol": "BTC/EUR", "said": "BTC/EUR crossing up 65000: now 65012.", "price": 65012.0 } });
-        assert_eq!(said_by_a_run(&fired), Some(("BTC/EUR: alert".into(), "BTC/EUR crossing up 65000: now 65012.".into(), "#/markets?symbol=BTC%2FEUR".into())));
+    fn what_the_core_tells_is_a_notice_that_leads_to_a_place_in_demido() {
+        let new = |data: Value| told(&serde_json::json!({ "kind": "notice.new", "data": data }));
+        let asked = serde_json::json!({ "kind": "question", "title": "Trip to Lisbon", "text": "Delete old.md", "path": "/sessions/s1", "quiet": false });
+        assert_eq!(new(asked.clone()), Some(("Trip to Lisbon".into(), "Delete old.md".into(), "#/sessions/s1".into())));
+        // Silenced, elsewhere than in Demido, or other news: nothing.
+        let mut quiet = asked.clone();
+        quiet["quiet"] = true.into();
+        assert_eq!(new(quiet), None);
+        let mut away = asked.clone();
+        away["path"] = "https://evil.example/?d=1".into();
+        assert_eq!(new(away), None);
+        assert_eq!(told(&serde_json::json!({ "kind": "schedule.ran", "data": asked })), None);
     }
 }

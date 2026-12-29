@@ -9,7 +9,7 @@
    Telegram's calls (DECISIONS G49) are run here too, as Telegram Web A runs them (tgcalls/telegramCall): the key
    exchange, its four emojis, the encrypted signaling and the call itself over WebRTC, the voice and the cameras
    included. The card is the same. */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Maximize2, Mic, MicOff, Minimize2, Phone, PhoneOff, Video, VideoOff } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { toast } from '@/data/toasts'
@@ -17,6 +17,7 @@ import { openMicrophone } from '@/data/voice'
 import { Button, Icon, Tip } from '@/ui'
 import { length } from '@/ui/format'
 import { TelegramCall, type TelegramState } from './tgcalls/telegramCall'
+import { CallWindow } from './call-window'
 import { Picture } from './picture'
 import './calls.css'
 
@@ -556,8 +557,7 @@ export function CallLayer() {
   const engine = telegramCalls.get(key)
   const emojis = engine?.emojis ?? c.telegram?.emojis
   const canSend = engine ? !!navigator.mediaDevices?.getUserMedia : able.send
-  return (
-    <>
+  const card = (more?: ReactNode) => (
       <div className="call" role="dialog" aria-label={`Call with ${c.name}`} data-state={c.state}>
         <Picture account={c.account} who={c.chat} name={c.name} />
         <span className="call__who">
@@ -599,9 +599,12 @@ export function CallLayer() {
             <Button size="sm" variant="danger" onClick={() => void act('hangup')}><Icon icon={PhoneOff} size="sm" />{c.state === 'calling' ? 'Stop' : 'Hang up'}</Button>
           </span>
         )}
+        {more}
       </div>
-      {here && going && p && <VideoPanel key={key} call={c} pictures={p} canShow={able.show} />}
-      {here && going && engine && (c.camera || c.their_camera === 'on' || c.their_camera === 'paused') && <TelegramVideo key={key} call={c} engine={engine} />}
-    </>
   )
+  // One that rings is a question, over everything; one that goes on here is a window (I45).
+  if (!here || !going) return card()
+  const video = p ? <VideoPanel key={key} call={c} pictures={p} canShow={able.show} />
+    : engine && (c.camera || c.their_camera === 'on' || c.their_camera === 'paused') ? <TelegramVideo key={key} call={c} engine={engine} /> : null
+  return <CallWindow key={key} name={c.name} service={c.service ?? 'whatsapp'} card={card} video={video} />
 }

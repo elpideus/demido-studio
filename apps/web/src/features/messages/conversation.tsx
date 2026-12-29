@@ -8,7 +8,7 @@
    This file holds what is read and what is done: opening and reading a chat, its older and missing messages, sending,
    answering, reacting, forwarding, pinning, deleting, scheduling. What others write is shown as data, and links in it open
    in the person's own browser. */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Archive, ArchiveRestore, AtSign, ArrowLeft, Ban, BellOff, BellRing, Bot, Check, CheckCheck, ChevronsUpDown, CircleDashed, Clock, Copy, Download, Folder as FolderIcon, Forward, Hash, Info as InfoIcon, Link2, ListChecks, Lock,
   Megaphone, MessageCircle, MessagesSquare, Pencil, Phone, Pin, PinOff, RefreshCw, Reply, Search, SquarePen, Star, StarOff, Timer, Trash2, UserCog, UserMinus, UserRound, UsersRound, Video, Volume2,
@@ -16,6 +16,7 @@ import {
 import { coreGet, coreSend, CoreProblem, onCoreEvent } from '@/data/core'
 import { draftOf, dropDraft, setDraft } from '@/data/drafts'
 import { change, known, readNow, refresh, useRead } from '@/data/read'
+import { useInFront } from '@/data/about'
 import { AskBeside } from '@/features/sessions/ask-beside'
 import { toast } from '@/data/toasts'
 import { Button, cx, Dialog, Empty, Icon, Menu, Skeleton, Tip, useAttended, useOwnDocument, type MenuEntry } from '@/ui'
@@ -27,7 +28,10 @@ import { AboutChat, type Ask } from './about-chat'
 import { ProfileDialog } from './account'
 import { changeWaiting, editOf, facts, inChat as inChatOf, keyFor, keyUsed, linesKey as linesKeyOf, listKey as listKeyOf, NO_FILES, replyOf, storiesKey as storiesKeyOf, takeOut, upload, useWaiting, wordsOf, type Place } from './box'
 import { startCall } from './calls'
-import { fileUrl, Lightbox, thumbCame, type Seen } from './carried'
+import { fileUrl, thumbCame } from './carried'
+import { showSeen, type Seen } from '@/desktop/viewers'
+import { OwnWindow } from '@/desktop/views'
+import { HoldContext } from '@/data/holds'
 import { base, brief, carries, inFolder, isFollowed, isOwn, lasting, memberName, nameOf, seenAt, TIMERS, type BotButton, type Chat, type Folder, type Line, type Presence, type Topic } from './chat'
 import { Comments } from './comments'
 import { Composer, wordsIn } from './composer'
@@ -157,7 +161,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   const onTheirWay = useMemo(() => apart(unsentHere, lines), [unsentHere, lines])
   const standing = standingOf(account)
   const [saving, setSaving] = useState(false)
-  const [viewing, setViewing] = useState<{ src: string; kind: 'image' | 'video' } | null>(null)
+  const inWindow = useContext(HoldContext)
   // What stands beside the chat: its details, a server's members, a post's comments (G39), or the ask panel (I26).
   const [asked, setPanel] = useState<Panel | null>(null)
   const beside = useRef<Beside>(null)
@@ -752,7 +756,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
     })
   }
   const chosenLines = picked ? lines.filter((l) => picked.has(l.id)) : NO_LINES
-  const does = useSteady({ react, reply: answerTo, jump: (id: string) => void jumpTo(id), press: (l: Line, b: BotButton) => void press(l, b), comments: showComments, vote, show: (src: string, kind: 'image' | 'video') => setViewing({ src, kind }), pick: choose })
+  const does = useSteady({ react, reply: answerTo, jump: (id: string) => void jumpTo(id), press: (l: Line, b: BotButton) => void press(l, b), comments: showComments, vote, show: (src: string, kind: 'image' | 'video') => { const all = allToSee(); showSeen(all.find((s) => s.src === src) ?? { src, kind }, all, inWindow) }, pick: choose })
   /** The photos and videos of the chat that is open, for the one that is looked at. */
   const allToSee = (): Seen[] => lines.filter((l) => l.media && !l.deleted && !l.media.round && ['image', 'video', 'gif'].includes(l.media.kind))
     .map((l) => ({ src: fileUrl(account.id, l.chat, l.id), kind: l.media!.kind === 'image' ? 'image' as const : 'video' as const, who: l.mine ? 'You' : l.from_name || nameFor(l.from_id), when: moment(l.at), words: l.text ? plainWords(l.text, svc.id, nameFor) : undefined }))
@@ -904,6 +908,8 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
     ...(full && isOwn(svc.id, chat) ? [{ label: secretChat ? 'End and delete…' : 'Delete chat…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setAsking('delete') }] : []),
   ]
   const nowTyping = chat && typingIn(chat)
+  // Not a secret chat: its words stay in Demido.
+  useInFront(chat && !secretChat && { about: { kind: 'chat', named: `${svc.id}:${chat.id}`, title: nameOf(chat) }, title: nameOf(chat) })
   const online = presence?.online && !nowTyping
   const sub = chat && (nowTyping ?? (secretChat ? `Secret chat · read in Demido only${chat.extra?.secret?.ttl ? ` · disappears ${lasting(chat.extra.secret.ttl)} after seen` : ''}`
     : chat.kind === 'group' && chat.members?.length ? [chat.place && !discord ? chat.place : '', chat.members.slice(0, 12).map((m) => (isMe(m.id) ? 'you' : memberName(m))).join(', ')].filter(Boolean).join(' · ')
@@ -1007,7 +1013,6 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
         </Main>
       )}
 
-      {viewing && <Lightbox src={viewing.src} kind={viewing.kind} all={allToSee()} onGo={setViewing} onClose={() => setViewing(null)} />}
       {secretAsk && chat && <Dialog open onOpenChange={(o) => !o && setSecretAsk(false)} title={`A secret chat with ${nameOf(chat)}?`}
         text="It is encrypted from end to end, between Demido and their phone. It lives in Demido only: you will not see it on your phone or your other devices, and if Demido's data is lost, so is the chat."
         actions={<><Button onClick={() => setSecretAsk(false)}>Cancel</Button><Button variant="primary" onClick={() => { setSecretAsk(false); void coreSend<string>('POST', `${base(account.id)}/secret`, { user: chat.id }).then((c) => { void readChats().then(() => openChat(c)) }, failed('Not started.')) }}><Icon icon={Lock} size="sm" />Start it</Button></>} />}
@@ -1021,7 +1026,8 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
       {polling && open && <PollDialog onClose={() => setPolling(false)} onSend={(poll) => chat && put(place, nameOf(chat), { poll }, { text: '', media: { kind: 'poll', question: poll.question, answers: poll.options.map((text) => ({ text })), multiple: poll.multiple } })} />}
       {starting && <NewChatDialog account={account.id} service={svc.id} known={(id) => chats.some((c) => c.id === id)} onClose={() => setStarting(false)} onStarted={(id) => { void readChats().then(() => openChat(id)) }} />}
       {answer && <Dialog open onOpenChange={(o) => !o && setAnswer(null)} title="The bot answered" text={answer} actions={<Button variant="primary" onClick={() => setAnswer(null)}>OK</Button>} />}
-      {storyOpen && <StoryViewer account={account.id} service={svc.name} people={seenPosters} start={storyOpen} onClose={() => setStoryOpen(null)} onChanged={() => readStories()} />}
+      {storyOpen && <OwnWindow name={`story ${account.id}`} kind="story" title={storyWord} icon={CircleDashed} onClose={() => setStoryOpen(null)}
+        body={<StoryViewer key={storyOpen} account={account.id} service={svc.name} people={seenPosters} start={storyOpen} onClose={() => setStoryOpen(null)} onChanged={() => readStories()} />} />}
       {storyNew && <StoryComposer account={account.id} service={svc.id} again={storyAgain} onClose={() => { setStoryNew(false); setStoryAgain(null) }} />}
       {profileOpen && <ProfileDialog account={account.id} service={svc.id} connected={!standing} standing={<StandingLine of={account} kind="linked" service={svc.name} onLinkAgain={onLinkAgain && (() => { setProfileOpen(false); onLinkAgain() })} card />} onClose={() => setProfileOpen(false)} />}
       {groupNew && <NewGroupDialog account={account.id} onClose={() => setGroupNew(false)} onMade={(id) => void readChats().then(() => openChat(id))} />}

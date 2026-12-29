@@ -21,11 +21,17 @@ tauri-plugin-opener = "2.7.3"
 tauri-plugin-updater = "2.14.1"
 # Starting with the computer (DECISIONS F19): a login item on macOS, the Run key on Windows, an XDG autostart entry on Linux.
 tauri-plugin-autostart = "2.7.0"
+# One key for the whole computer (DECISIONS F49): on Windows, macOS and X11.
+tauri-plugin-global-shortcut = "2.4.1"
 serde_json = "1"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["macros", "sync", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "3", features = ["v2_40"] }
+# The same key under Wayland, where only the desktop's portal gives one; and coming to the front with its leave.
+ashpd = { version = "0.14.3", default-features = false, features = ["global_shortcuts", "tokio"] }
+futures-util = { version = "0.3", default-features = false }
+gtk = "0.19"
 
 [profile.release]
 codegen-units = 1

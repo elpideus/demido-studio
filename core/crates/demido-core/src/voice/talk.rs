@@ -40,6 +40,9 @@ pub struct Opened {
     pub model: Option<String>,
     /// A character to talk with, by its id (DECISIONS E7): a new session set to it, in its voice.
     pub character: Option<String>,
+    /// The window of Demido this is said from, by its own name (DECISIONS I42): what is said may then use the windows of the
+    /// person who speaks. Heeded only from a browser that is signed in.
+    pub window: Option<String>,
 }
 
 /// The answer being spoken.
@@ -258,14 +261,14 @@ pub async fn run(mut socket: WebSocket, voice: Arc<Voice>, chat: Arc<Chat>, sess
                             if !chat.answering(&session.id) { break }
                             tokio::time::sleep(Duration::from_millis(30)).await;
                         }
-                        match chat.say(&session.id, &text) {
+                        match chat.say_from(&session.id, &text, false, false, &[], opened.window.as_deref()) {
                             Ok(turn) => {
                                 answer = Some(Answer { id: turn.answer.id.clone(), ..Answer::default() });
                                 tell(&mut socket, json!({ "type": "thinking", "message": turn.answer.id })).await;
                             }
                             // The answer before it is still ending (a tool that takes its time, a session being made
                             // shorter): what the person said is not lost. It waits, and goes first (L25).
-                            Err(Error::Busy(_)) => match chat.queue(&session.id, &text, false, &[]) {
+                            Err(Error::Busy(_)) => match chat.queue_from(&session.id, &text, false, &[], opened.window.as_deref()) {
                                 Ok(queued) => {
                                     awaited += 1;
                                     // Said already, when the session became free just now.

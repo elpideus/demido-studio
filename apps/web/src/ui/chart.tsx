@@ -1,9 +1,10 @@
-/* A chart written in Mermaid, drawn (DECISIONS L34): the core's picture, its text one press away, larger in a view of
-   its own that can be moved and zoomed, saved as a file. It is shown as a picture (`<img>`), so nothing in it can run,
+/* A chart written in Mermaid, drawn (DECISIONS L34): the core's picture, its text one press away, larger in a window of
+   its own (I45) that can be moved and zoomed, saved as a file. It is shown as a picture (`<img>`), so nothing in it can run,
    load anything, or touch the page around it. Where there is no core, and when it cannot be drawn, its text is shown. */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, ChartNetwork, Code as CodeIcon, Copy, Ellipsis, ImageDown, Maximize2, Minus, PenLine, Plus, Scan } from 'lucide-react'
-import { Button, ContextMenu, Dialog, Icon, Menu, Tip, type MenuEntry } from '@/ui'
+import { useShow } from '@/desktop/views'
+import { Button, ContextMenu, Icon, Menu, Tip, type MenuEntry } from '@/ui'
 import { drawChart, saveAsPng, saveAsSvg, useChartLook, watchChartLook, type Chart as Drawn, type ChartLook } from '@/data/charts'
 import { toast } from '@/data/toasts'
 import { writeClipboard } from './clipboard'
@@ -34,7 +35,7 @@ export function Chart({ source, code, onWrite }: { source: string; code?: ReactN
   const [chart, setChart] = useState<{ source: string; drawn: Drawn; look: ChartLook } | null>(null)
   const [problem, setProblem] = useState<{ source: string; why: string } | null>(null)
   const [asText, setAsText] = useState(false)
-  const [large, setLarge] = useState(false)
+  const show = useShow()
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!look || !source.trim()) return
@@ -54,14 +55,19 @@ export function Chart({ source, code, onWrite }: { source: string; code?: ReactN
   const kind = kindOf(drawn.kind)
   const copy = () => writeClipboard(source).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400) }, () => toast('Not copied.', undefined, 'task-failed'))
   const png = () => saveAsPng(drawn, chart.look).catch((e: Error) => toast(`Not saved. ${e.message}`, undefined, 'task-failed'))
+  const named = drawn.title ? `${kind}: ${drawn.title}` : kind
+  const large = () => show({ kind: 'chart', title: named, icon: ChartNetwork, body: <Large chart={drawn} title={named} />, tools: <Menu align="end" trigger={<Button variant="ghost" size="sm" iconOnly aria-label="Save the chart"><Icon icon={ImageDown} size="sm" /></Button>} items={saves} /> }, source)
+  const saves: MenuEntry[] = [
+    { label: 'Save as a picture (PNG)', lead: <Icon icon={ImageDown} size="sm" />, onSelect: () => void png() },
+    { label: 'Save as a drawing (SVG)', lead: <Icon icon={ImageDown} size="sm" />, onSelect: () => saveAsSvg(drawn, chart.look) },
+  ]
   const items: MenuEntry[] = [
     ...(onWrite ? [{ label: 'Write in it', lead: <Icon icon={PenLine} size="sm" />, onSelect: onWrite }] : []),
-    { label: 'Look at it larger', lead: <Icon icon={Maximize2} size="sm" />, onSelect: () => setLarge(true) },
+    { label: 'Look at it larger', lead: <Icon icon={Maximize2} size="sm" />, onSelect: large },
     { label: asText ? 'Show it drawn' : 'Show its text', lead: <Icon icon={asText ? ChartNetwork : CodeIcon} size="sm" />, onSelect: () => setAsText(!asText) },
     { label: 'Copy its text', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copy() },
     { kind: 'sep' },
-    { label: 'Save as a picture (PNG)', lead: <Icon icon={ImageDown} size="sm" />, onSelect: () => void png() },
-    { label: 'Save as a drawing (SVG)', lead: <Icon icon={ImageDown} size="sm" />, onSelect: () => saveAsSvg(drawn, chart.look) },
+    ...saves,
   ]
   return (
     <ContextMenu items={items}>
@@ -73,26 +79,26 @@ export function Chart({ source, code, onWrite }: { source: string; code?: ReactN
           <Tip label={asText ? 'Show it drawn' : 'Show its text'}><Button variant="ghost" size="sm" iconOnly aria-label="Its text" pressed={asText} onClick={() => setAsText(!asText)}><Icon icon={CodeIcon} size="sm" /></Button></Tip>
           {asText
             ? <Tip label="Copy"><Button variant="ghost" size="sm" iconOnly aria-label="Copy its text" onClick={() => void copy()}><Icon icon={copied ? Check : Copy} size="sm" /></Button></Tip>
-            : <Tip label="Larger"><Button variant="ghost" size="sm" iconOnly aria-label="Look at it larger" onClick={() => setLarge(true)}><Icon icon={Maximize2} size="sm" /></Button></Tip>}
+            : <Tip label="Larger"><Button variant="ghost" size="sm" iconOnly aria-label="Look at it larger" onClick={large}><Icon icon={Maximize2} size="sm" /></Button></Tip>}
           <Menu align="end" trigger={<Button variant="ghost" size="sm" iconOnly aria-label="More for this chart"><Icon icon={Ellipsis} size="sm" /></Button>} items={items} />
         </figcaption>
         {asText ? <pre className="d-code"><code>{source}</code></pre> : (
           <div className="chart__view" tabIndex={0} role="group" aria-label={`${kind}${drawn.title ? `, ${drawn.title}` : ''}`}>
             {/* As wide as there is room for, down to where its words can still be read; then it is scrolled. */}
             <img src={url} width={Math.ceil(drawn.width)} height={Math.ceil(drawn.height)} style={{ minWidth: `${Math.min(drawn.width, Math.max(240, drawn.width * 0.55))}px` }} alt={`${kind}${drawn.title ? `: ${drawn.title}` : ''}. Its text: ${source.replace(/\s+/g, ' ').slice(0, 400)}`}
-              draggable={false} onDoubleClick={onWrite ?? (() => setLarge(true))} />
+              draggable={false} onDoubleClick={onWrite ?? large} />
           </div>
         )}
         {failed && <p className="chart__why">{failed} The last one that could be is shown.</p>}
-        {large && <Large chart={drawn} url={url} title={drawn.title ?? kind} onClose={() => setLarge(false)} actions={<><Button onClick={() => saveAsSvg(drawn, chart.look)}>Save as SVG</Button><Button onClick={() => void png()}>Save as PNG</Button></>} />}
       </figure>
     </ContextMenu>
   )
 }
 
-/** A chart in a view of its own: the wheel and the buttons make it larger or smaller, dragging moves it. */
-function Large({ chart, url, title, actions, onClose }: { chart: Drawn; url: string; title: string; actions: ReactNode; onClose: () => void }) {
-  // As state, not a ref: a dialog's contents are put on the page a moment after this is first drawn.
+/** A chart in a window of its own: the wheel and the buttons make it larger or smaller, dragging moves it. */
+function Large({ chart, title }: { chart: Drawn; title: string }) {
+  const url = usePicture(chart.svg)
+  // As state, not a ref: a window out of Demido puts its contents on its page a moment after this is first drawn.
   const [el, setEl] = useState<HTMLDivElement | null>(null)
   // `null`: as large as fits.
   const [zoom, setZoom] = useState<number | null>(null)
@@ -131,13 +137,13 @@ function Large({ chart, url, title, actions, onClose }: { chart: Drawn; url: str
     return () => el.removeEventListener('wheel', wheel)
   }, [el])
   return (
-    <Dialog full open onOpenChange={(o) => !o && onClose()} title={title} actions={<>{actions}<Button variant="primary" onClick={onClose}>Close</Button></>}>
+    <>
       <div className="chart__large" ref={setEl} tabIndex={0} aria-label="The chart. Plus and minus change its size, the arrows move it."
         onKeyDown={(e) => { if (e.key === '+' || e.key === '=') to(now * 1.25); else if (e.key === '-') to(now / 1.25); else if (e.key === '0') setZoom(null) }}
         onPointerDown={(e) => { const at = e.currentTarget; if (e.button !== 0 || e.pointerType === 'touch') return; at.setPointerCapture(e.pointerId); held.current = { x: e.clientX, y: e.clientY, left: at.scrollLeft, top: at.scrollTop } }}
         onPointerMove={(e) => { const h = held.current; if (h) { e.currentTarget.scrollLeft = h.left - (e.clientX - h.x); e.currentTarget.scrollTop = h.top - (e.clientY - h.y) } }}
         onPointerUp={() => { held.current = null }} onPointerCancel={() => { held.current = null }}>
-        <img src={url} alt={title} draggable={false} style={{ width: `${chart.width * now}px`, height: `${chart.height * now}px` }} />
+        <img src={url ?? undefined} alt={title} draggable={false} style={{ width: `${chart.width * now}px`, height: `${chart.height * now}px` }} />
       </div>
       <div className="chart__zoom" role="group" aria-label="Its size">
         <Tip label="Smaller"><Button variant="ghost" size="sm" iconOnly aria-label="Smaller" onClick={() => to(now / 1.25)}><Icon icon={Minus} size="sm" /></Button></Tip>
@@ -145,6 +151,6 @@ function Large({ chart, url, title, actions, onClose }: { chart: Drawn; url: str
         <Tip label="Larger"><Button variant="ghost" size="sm" iconOnly aria-label="Larger" onClick={() => to(now * 1.25)}><Icon icon={Plus} size="sm" /></Button></Tip>
         <Tip label="Fit it in"><Button variant="ghost" size="sm" iconOnly aria-label="Fit it in" onClick={() => setZoom(null)}><Icon icon={Scan} size="sm" /></Button></Tip>
       </div>
-    </Dialog>
+    </>
   )
 }

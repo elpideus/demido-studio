@@ -52,6 +52,7 @@ mod agents;
 mod apps;
 mod ask;
 mod charts;
+mod desk;
 pub mod dictation;
 pub mod live;
 mod look;
@@ -187,6 +188,11 @@ pub struct Chat {
     wallpapers: Option<Arc<crate::wallpaper::Pictures>>,
     /// The person's apps (DECISIONS I14): a model can make or change one when asked.
     apps: Option<Arc<crate::apps::Apps>>,
+    /// The windows of Demido that are open (DECISIONS I42): what a model arranges for the person who asked from one.
+    desk: Option<Arc<crate::desk::Desk>>,
+    /// From which window what waits to be sent was sent, by its id: kept in memory only, so that what is said after a
+    /// restart was said from none.
+    queued_at: Mutex<HashMap<String, String>>,
     /// Changes to the window (DECISIONS I21): a model finds, reads and changes its parts when the person asks. Set by
     /// the server.
     adapt: std::sync::OnceLock<Arc<crate::adapt::Adapt>>,
@@ -415,6 +421,8 @@ impl Chat {
             themes: None,
             wallpapers: None,
             apps: None,
+            desk: None,
+            queued_at: Mutex::default(),
             adapt: std::sync::OnceLock::new(),
             vaults: None,
             outputs: std::env::temp_dir().join("demido-outputs"),
@@ -806,6 +814,11 @@ impl Chat {
     /// Every tool a session is offered: Demido's own as the settings and the session allow, and the installed
     /// ones whose reach the session has (a folder for those that ask for one, the internet for those that read it).
     pub(crate) fn offer(&self, session: &Session, may_plan: bool) -> Vec<&'static tools::Tool> {
+        self.offer_to(session, may_plan, self.at_a_window(session))
+    }
+
+    /// The same, said whether the person is at a window of Demido.
+    fn offer_to(&self, session: &Session, may_plan: bool, at_a_window: bool) -> Vec<&'static tools::Tool> {
         if self.bare.lock().unwrap_or_else(|e| e.into_inner()).contains(&session.id) {
             return Vec::new();
         }
@@ -839,6 +852,12 @@ impl Chat {
             let at = all.iter().position(|t| t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
             let window: Vec<&'static tools::Tool> = [tools::FIND_IN_WINDOW, tools::READ_WINDOW_FILE, tools::CHANGE_WINDOW].iter().filter_map(|n| tools::named(n)).collect();
             all.splice(at..at, window);
+        }
+        // Demido's windows, for an answer to someone at one of them (I42).
+        if at_a_window {
+            let desk: Vec<&'static tools::Tool> = [tools::SEE_DESKTOP, tools::ARRANGE_WINDOWS, tools::CHANGE_DESKTOP].iter().filter_map(|n| tools::named(n)).collect();
+            let at = all.iter().position(|t| t.name == tools::READ_OUTPUT || t.name == tools::GIVE || t.name == tools::PLAN).unwrap_or(all.len());
+            all.splice(at..at, desk);
         }
         // Apps, from a person's own session where Demido keeps them (I14): never from a schedule's run.
         if self.apps.is_some() && session.schedule_id.is_none() {
@@ -1457,7 +1476,13 @@ impl Chat {
     /// answered. Nothing goes before it is sure that it can be said: the session is this turn's from the first moment,
     /// its pictures are there, its model can be asked, and what goes and what comes are stored in one go.
     pub fn again(self: &Arc<Self>, session_id: &str, message_id: &str, content: Option<&str>, plan: bool) -> Result<Turn> {
+        self.again_from(session_id, message_id, content, plan, None)
+    }
+
+    /// The same, said from a window of Demido (`say_from`).
+    pub fn again_from(self: &Arc<Self>, session_id: &str, message_id: &str, content: Option<&str>, plan: bool, window: Option<&str>) -> Result<Turn> {
         let place = self.take_place(session_id)?;
+        place.live.is_from(window);
         let message = self.sessions.message(message_id)?;
         if message.session_id != session_id || message.role != "user" {
             return Err(Error::Invalid("Only a message you wrote in this session can be said again.".into()));
@@ -1509,7 +1534,15 @@ impl Chat {
     /// first, as the setting says (DECISIONS L26). Not from the command line or a schedule, where nobody would.
     /// `pictures`: kept first (`keep_picture`), by their ids; they go with the message to a model that reads them.
     pub fn say_watched(self: &Arc<Self>, session_id: &str, text: &str, plan: bool, watched: bool, pictures: &[String]) -> Result<Turn> {
-        self.begin(self.take_place(session_id)?, text, How::Say { plan, watched }, pictures, None)
+        self.say_from(session_id, text, plan, watched, pictures, None)
+    }
+
+    /// The same, said from a window of Demido (`AtWindow` in the API): for this one answer, its model may use the windows
+    /// of the person who asked (DECISIONS I42). `None` for everyone else: a bot, a schedule, a program with the key.
+    pub fn say_from(self: &Arc<Self>, session_id: &str, text: &str, plan: bool, watched: bool, pictures: &[String], window: Option<&str>) -> Result<Turn> {
+        let place = self.take_place(session_id)?;
+        place.live.is_from(window);
+        self.begin(place, text, How::Say { plan, watched }, pictures, None)
     }
 
     /// Writes down what the person said, in place of `instead_of` and what followed it where that is said again, and
@@ -1546,6 +1579,11 @@ impl Chat {
     /// Keeps what the person sent while the model works (DECISIONS L25): it waits under the answer, and is said when
     /// the answer comes to its end. With no answer being written it is said at once. Every window is told.
     pub fn queue(self: &Arc<Self>, session_id: &str, text: &str, plan: bool, pictures: &[String]) -> Result<crate::sessions::Queued> {
+        self.queue_from(session_id, text, plan, pictures, None)
+    }
+
+    /// The same, sent from a window of Demido (`say_from`).
+    pub fn queue_from(self: &Arc<Self>, session_id: &str, text: &str, plan: bool, pictures: &[String], window: Option<&str>) -> Result<crate::sessions::Queued> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("Nothing was written.".into()));
@@ -1555,6 +1593,9 @@ impl Chat {
             self.picture(session_id, id)?;
         }
         let queued = self.sessions.queue(session_id, text, plan, pictures)?;
+        if let Some(window) = window {
+            self.queued_at().insert(queued.id.clone(), window.to_string());
+        }
         self.tell_queued(session_id);
         if !self.answering(session_id) {
             self.say_queued(session_id, false);
@@ -1581,8 +1622,13 @@ impl Chat {
     /// Takes one that waits back, unsent, and gives it back (the window puts its words in the box again).
     pub fn unqueue(&self, session_id: &str, id: &str) -> Result<crate::sessions::Queued> {
         let taken = self.sessions.unqueue(session_id, id)?;
+        self.queued_at().remove(id);
         self.tell_queued(session_id);
         Ok(taken)
+    }
+
+    fn queued_at(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.queued_at.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn tell_queued(&self, session_id: &str) {
@@ -1600,9 +1646,13 @@ impl Chat {
         if self.sessions.unqueue(session_id, &next.id).is_err() {
             return;
         }
-        match self.say_watched(session_id, &next.content, next.plan, true, &next.pictures) {
+        let window = self.queued_at().remove(&next.id);
+        match self.say_from(session_id, &next.content, next.plan, true, &next.pictures, window.as_deref()) {
             Ok(_) => self.tell_queued(session_id),
             Err(e) => {
+                if let Some(window) = window {
+                    self.queued_at().insert(next.id.clone(), window);
+                }
                 let _ = self.sessions.requeue(&next);
                 self.tell_queued(session_id);
                 // Busy: another answer began meanwhile, and this goes after it. Anything else, the person is told,
@@ -1631,10 +1681,9 @@ impl Chat {
     /// What a model is shown before each answer when it may use tools, word for word. `None` when tools are
     /// off. A session with a folder is shown the tools that reach into it too.
     pub fn tools_told(&self, session: &Session) -> Option<String> {
-        self.settings
-            .value::<bool>("tools.use")
-            .unwrap_or(true)
-            .then(|| turn::told_about_tools(session.folder.is_some(), self.settings.value::<bool>("tools.folderNotes").unwrap_or(true), &self.offer(session, true)))
+        self.settings.value::<bool>("tools.use").unwrap_or(true).then(|| {
+            turn::told_about_tools(session.folder.is_some(), self.settings.value::<bool>("tools.folderNotes").unwrap_or(true), &self.offer_to(session, true, self.may_be_at_a_window(session)))
+        })
     }
 
     fn asking(&self) -> std::sync::MutexGuard<'_, HashMap<String, Waiting>> {
