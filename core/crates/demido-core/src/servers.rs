@@ -111,6 +111,7 @@ pub struct Port {
 struct Server {
     n: u32,
     /// Its name on this computer, which nobody can guess: `s1-1a2b3c4d.localhost`.
+    #[cfg_attr(not(unix), allow(dead_code))]
     host: String,
     session: String,
     command: String,

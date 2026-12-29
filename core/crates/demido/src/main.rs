@@ -954,8 +954,17 @@ fn main() -> ExitCode {
     if let Command::ServerBridge { socket, program } = &cli.command {
         return ExitCode::from(demido_core::servers::bridge::main(socket, program).clamp(0, 255) as u8);
     }
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the runtime can be started").block_on(async_main(cli))
+    // On a thread with room of its own, the same on every system: Windows gives a program's first thread 1 MB, and all the
+    // commands together are one large future, which a build without optimizing does not fit in there (seen in CI on
+    // 2026-12-30: `demido browser install` ended with a stack overflow before it did anything).
+    let runs = move || tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the runtime can be started").block_on(async_main(cli));
+    let ended = std::thread::Builder::new().name("main".into()).stack_size(ROOM).spawn(runs).expect("a thread can be started").join();
+    // What went wrong is said by `on_panic` already.
+    ended.unwrap_or_else(|_| ExitCode::from(101))
 }
+
+/// The stack of the thread that runs a command: what Linux and macOS give a program's first one.
+const ROOM: usize = 8 * 1024 * 1024;
 
 async fn async_main(cli: Cli) -> ExitCode {
     if matches!(cli.command, Command::SandboxSetup { .. } | Command::SandboxLaunch { .. } | Command::SandboxRunner { .. }) {
