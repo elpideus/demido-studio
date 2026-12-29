@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Copy, Link2, LogOut, Pencil, RefreshCw, Search, UserPlus } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 

@@ -1,11 +1,12 @@
 /* The person's own profile and privacy at the service, as its own settings show them (DECISIONS G31): their
    picture, name and about text; who sees their last seen, picture, about text and number, who may add them to
    groups or call them, and read receipts. Each change is made at the service, for all the person's devices. */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Camera, Trash2 } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
-import { toast } from '@/data/store'
-import { Button, Dialog, Glyph, Icon, Select } from '@/ui'
+import { toast } from '@/data/toasts'
+import { Button, Dialog, Glyph, Icon, Select, Signal } from '@/ui'
+import { upload } from './box'
 import { api } from './carried'
 
 interface Profile { id?: string; name?: string | null; last_name?: string | null; about?: string | null; phone?: string | null; username?: string | null }
@@ -23,7 +24,10 @@ const CHOICES: Record<string, Record<string, string[]>> = {
   telegram: { last: ['all', 'contacts', 'none'], profile: ['all', 'contacts', 'none'], about: ['all', 'contacts', 'none'], phone: ['all', 'contacts', 'none'], groupadd: ['all', 'contacts', 'none'], calls: ['all', 'contacts', 'none'], forwards: ['all', 'contacts', 'none'] },
 }
 
-export function ProfileDialog({ account, service, onClose }: { account: string; service: string; onClose: () => void }) {
+/** `standing`: how the account's connection is, said at the top; read again once it is `connected`. */
+export function ProfileDialog({ account, service, connected, standing, onClose }: { account: string; service: string; connected: boolean; standing: ReactNode; onClose: () => void }) {
+  const [unread, setUnread] = useState<string | null>(null)
+  const [asked, setAsked] = useState(0)
   const [profile, setProfile] = useState<Profile | null>(null)
   const [privacy, setPrivacy] = useState<Setting[] | null>(null)
   const [name, setName] = useState('')
@@ -35,9 +39,12 @@ export function ProfileDialog({ account, service, onClose }: { account: string; 
   const pick = useRef<HTMLInputElement>(null)
   const telegram = service === 'telegram'
   useEffect(() => {
-    void coreGet<Profile>(`${base(account)}/profile`).then((p) => { setProfile(p); setName(p.name ?? ''); setLast(p.last_name ?? ''); setAbout(p.about ?? ''); setUser(p.username ?? '') }, (e: Error) => { toast(`Your profile could not be read. ${e.message}`, undefined, 'task-failed'); setProfile({}) })
+    // One that is shown is not read again under the person's hands.
+    if (profile) return
+    setUnread(null)
+    void coreGet<Profile>(`${base(account)}/profile`).then((p) => { setProfile(p); setName(p.name ?? ''); setLast(p.last_name ?? ''); setAbout(p.about ?? ''); setUser(p.username ?? '') }, (e: Error) => setUnread(e.message))
     void coreGet<Setting[]>(`${base(account)}/privacy`).then(setPrivacy, () => setPrivacy([]))
-  }, [account])
+  }, [account, connected, asked])
   const save = async (change: Record<string, unknown>, done: string) => {
     setBusy(true)
     try { setProfile(await coreSend<Profile>('PATCH', `${base(account)}/profile`, change)); toast(done) } catch (e) { toast(`Not changed. ${(e as Error).message}`, undefined, 'task-failed') }
@@ -46,10 +53,9 @@ export function ProfileDialog({ account, service, onClose }: { account: string; 
   const newPicture = async (file?: File) => {
     if (pick.current) pick.current.value = ''
     if (!file) return
-    const res = await fetch(api(`${base(account)}/uploads`), { method: 'POST', body: file, headers: { 'content-type': 'application/octet-stream' } })
-    const answer = await res.json().catch(() => null)
-    if (!res.ok) { toast(answer?.error?.message ?? 'Not uploaded.', undefined, 'task-failed'); return }
-    await save({ picture: answer.upload }, 'Your picture is changed.')
+    let given: string
+    try { given = await upload(account, file) } catch (e) { toast(`Your picture is not changed. ${(e as Error).message}`, undefined, 'task-failed'); return }
+    await save({ picture: given }, 'Your picture is changed.')
     setPicture((v) => v + 1)
   }
   const setOne = async (key: string, value: string) => {
@@ -59,7 +65,8 @@ export function ProfileDialog({ account, service, onClose }: { account: string; 
   const changed = name !== (profile?.name ?? '') || about !== (profile?.about ?? '') || (telegram && (last !== (profile?.last_name ?? '') || user !== (profile?.username ?? '')))
   return (
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={`Your ${telegram ? 'Telegram' : 'WhatsApp'} profile and privacy`} actions={<Button onClick={onClose}>Close</Button>}>
-      {!profile ? <p className="app-empty"><Glyph name="task-running" busy /> Reading your profile…</p> : (
+      {standing}
+      {!profile ? (unread ? <Signal level="caution" actions={<Button size="sm" onClick={() => setAsked((n) => n + 1)}>Try again</Button>}>Your profile could not be read. {unread}</Signal> : <p className="app-empty"><Glyph name="task-running" busy /> Reading your profile…</p>) : (
         <div className="acc">
           <div className="acc__who">
             {profile.id && <img key={picture} className="d-avatar msgs__avatar msgs__avatar--xl wa__picture" src={api(`${base(account)}/pictures/${encodeURIComponent(profile.id)}?v=${picture}`)} alt="" onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />}

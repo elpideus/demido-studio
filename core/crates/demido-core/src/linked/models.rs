@@ -7,6 +7,7 @@
 
 use serde_json::Value;
 
+use super::orders::service_name;
 use super::{Account, Chat, Line, Linked};
 use crate::{Error, Result};
 
@@ -31,14 +32,6 @@ fn chance() -> f64 {
 /// How many chats a list gives a model, and how many messages a read.
 const LISTED: usize = 40;
 const READ: usize = 40;
-
-fn service_name(s: &str) -> &'static str {
-    match s {
-        "whatsapp" => "WhatsApp",
-        "telegram" => "Telegram",
-        _ => "Discord",
-    }
-}
 
 /// A time as the person reads one, in their own time zone.
 fn when(ms: i64) -> String {
@@ -166,8 +159,10 @@ impl Linked {
     /// One chat's newest messages, for a model, each with the id that answers or reacts to it.
     pub async fn read_for_model(&self, said: &str) -> Result<String> {
         let (account, chat) = self.find_chat(said)?;
-        let mut lines = self.kept(&account.id, &chat.id, None)?;
-        if lines.len() < 10
+        let mut lines = self.newest(&account.id, &chat.id, None)?;
+        // Too few to go by, or some missing among them: Demido was not connected when they came.
+        let missing = lines.iter().rev().take(READ).any(|l| l.gap);
+        if (lines.len() < 10 || missing)
             && let Ok(fresh) = self.lines(&account.id, &chat.id, true).await
         {
             lines = fresh;
@@ -184,6 +179,9 @@ impl Linked {
         for l in &lines[start..] {
             out.push_str(&line_for_model(l, &chat));
             out.push('\n');
+            if l.gap {
+                out.push_str("(Messages are missing here: Demido was not connected when they came, and could not ask for them yet.)\n");
+            }
         }
         if chat.unread > 0 {
             out.push_str(&format!("{} of them are unread; reading them here does not mark them read (mark_chat_read does).\n", chat.unread));
@@ -325,10 +323,16 @@ impl Linked {
         if pace {
             self.keep_pace(&account.id, &chat.id, &chat.name, text).await?;
         }
-        let line = self.send_full(&account.id, &chat.id, super::more::Outgoing { text: text.into(), quote: reply.clone(), ..super::more::Outgoing::default() }).await?;
-        let words = alike(text);
-        let mut sent = self.model_sent.lock().unwrap_or_else(|e| e.into_inner());
-        sent.push(Sent { account: account.id.clone(), chat: chat.id.clone(), words, at: crate::now_ms() });
+        let went = self.send_full(&account.id, &chat.id, super::more::Outgoing { text: text.into(), quote: reply.clone(), ..super::more::Outgoing::default() }).await;
+        // One that may have arrived counts as sent for the pace; its words may be sent again, which is its second try, and
+        // arrives only once (`sends`).
+        let words = match &went {
+            Ok(_) => alike(text),
+            Err(Error::Unsure(_)) => String::new(),
+            Err(_) => return went.map(|_| String::new()),
+        };
+        self.model_sent.lock().unwrap_or_else(|e| e.into_inner()).push(Sent { account: account.id.clone(), chat: chat.id.clone(), words, at: crate::now_ms() });
+        let line = went?;
         Ok(format!("Sent to {}:{} as the person{}: \"{}\" (id {}).", account.service, chat.name, reply.map(|r| format!(", answering {r}")).unwrap_or_default(), line.text, line.id))
     }
 
@@ -340,10 +344,10 @@ impl Linked {
         let last = {
             let mut sent = self.model_sent.lock().unwrap_or_else(|e| e.into_inner());
             sent.retain(|s| now - s.at < 24 * 3_600_000);
-            if sent.iter().any(|s| s.account == account && s.chat == chat && s.words == words) {
+            if !words.is_empty() && sent.iter().any(|s| s.account == account && s.chat == chat && s.words == words) {
                 return Err(Error::Invalid(format!("Those words already went to {name} today; a person would not send them twice. Write something else, or nothing.")));
             }
-            if sent.iter().filter(|s| s.words == words && now - s.at < 3_600_000).count() >= 2 {
+            if !words.is_empty() && sent.iter().filter(|s| s.words == words && now - s.at < 3_600_000).count() >= 2 {
                 return Err(Error::Invalid(
                     "Those words already went to two chats in the last hour: the same message to many people is how spam looks. Write to each in their own words, or not at all.".into(),
                 ));

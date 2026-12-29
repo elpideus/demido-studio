@@ -30,8 +30,10 @@ use serde_json::json;
 use utoipa::ToSchema;
 
 use crate::chat::Chat;
+use crate::connection::{Link, Standing, keep_connected};
 use crate::db::Db;
 use crate::events::EventLog;
+use crate::linked::orders::service_name;
 use crate::vault::Vault;
 use crate::{Error, Result, now_ms};
 
@@ -51,15 +53,18 @@ pub struct Bot {
     /// The session the owner's messages go into.
     pub session_id: Option<String>,
     pub token: Option<crate::vault::KeyFacts>,
-    /// Whether its connection to the service is running now.
+    /// Whether Demido keeps it connected now: connected, or trying to be.
     pub running: bool,
-    /// Why it is not, when it stopped.
+    /// Why it is not connected, when it is not.
     pub problem: Option<String>,
+    /// How its connection stands. None for a bot that was not started.
+    pub connection: Option<Standing>,
     pub created_at: i64,
 }
 
 /// One message the bot got or sent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = BotSaid)]
 pub struct Said {
     pub bot: String,
     pub chat: String,
@@ -68,7 +73,8 @@ pub struct Said {
     /// Who wrote it, at the service.
     pub from: String,
     pub text: String,
-    /// `answered` (the owner's, given to a model), `ignored` (someone else's), `paired`, `sent`.
+    /// What came: `answered` (the owner's, given to a model), `ignored` (someone else's) or `paired`. What went:
+    /// `sent`, `failed` (it did not go) or `unknown` (the connection broke, and it may have arrived).
     pub state: String,
     pub at: i64,
 }
@@ -84,13 +90,33 @@ pub struct NewBot {
 /// A message that came to a bot, as either client gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Incoming {
+    /// Its number at the service, growing with each (Discord's id; 0 where updates are numbered instead).
+    pub number: i64,
     pub chat: String,
     pub from: String,
     pub from_name: String,
     pub text: String,
+    /// Whether it brings something else than words: a picture, a voice message, a file.
+    pub carries: bool,
     /// A direct, one-to-one conversation with the bot.
     pub private: bool,
 }
+
+/// What a connection that must not wait for the answers passes on (Discord's).
+#[derive(Debug)]
+pub enum Came {
+    Message(Incoming),
+    /// The bot signed in anew: what was written to it in between is not told, and is asked for.
+    Behind,
+}
+
+/// How far back the owner's messages are looked for that came while the bot was away: as long as Telegram keeps them.
+const AWAY: i64 = 24 * 60 * 60 * 1000;
+/// How often someone who is not the owner is told so: what they write must not keep the bot from its owner.
+const TOLD: i64 = 60 * 60 * 1000;
+
+/// Telegram may number its updates anew once none came for a week (its Bot API's own words of `update_id`).
+const NUMBERED_ANEW: i64 = 5 * 24 * 60 * 60 * 1000;
 
 /// The longest message each service takes.
 fn longest(service: &str) -> usize {
@@ -99,7 +125,7 @@ fn longest(service: &str) -> usize {
 
 /// What a model is told with each message that comes through a bot (G5).
 pub fn where_from(service: &str) -> String {
-    let name = if service == "discord" { "Discord" } else { "Telegram" };
+    let name = service_name(service);
     format!(
         "(Demido's note: this came through {name}, from the bot's owner, who alone may give it orders. The answer goes back there as plain text, at most {} characters a message; there is no task list, no card to ask them on and no files there: a use that needs their yes is asked there in words, and anything else that needs the window, say so.)\n\n",
         longest(service)
@@ -131,7 +157,16 @@ fn vault_name(id: &str) -> String {
 #[derive(Default)]
 struct Running {
     tasks: HashMap<String, tokio::task::JoinHandle<()>>,
-    problems: HashMap<String, String>,
+    links: HashMap<String, Arc<Link>>,
+}
+
+/// The task that answers what came, ended with the bot's own.
+struct Answering(tokio::task::JoinHandle<()>);
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 pub struct Bots {
@@ -153,13 +188,10 @@ impl Bots {
         Self { db, vault, events, chat, running: Mutex::default(), telegram_at: telegram::API.into(), discord_at: discord::API.into(), discord_gateway: None, pace: Duration::from_millis(1_000) }
     }
 
-    fn row(&self, r: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
-        let id: String = r.get(0)?;
-        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+    /// A bot as the database has it.
+    fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         Ok(Bot {
-            token: self.vault.facts(&vault_name(&id)),
-            running: running.tasks.get(&id).is_some_and(|t| !t.is_finished()),
-            problem: running.problems.get(&id).cloned(),
+            id: r.get(0)?,
             service: r.get(1)?,
             name: r.get(2)?,
             code: r.get(3)?,
@@ -167,20 +199,34 @@ impl Bots {
             owner_name: r.get(5)?,
             session_id: r.get(6)?,
             created_at: r.get(7)?,
-            id,
+            token: None,
+            running: false,
+            problem: None,
+            connection: None,
         })
     }
 
+    /// The bots, with how each one's connection stands: looked up after the database is let go of, as who holds `running`
+    /// may be waiting for the database.
     pub fn all(&self) -> Result<Vec<Bot>> {
-        self.db.with(|c| c.prepare("SELECT id, service, name, code, owner, owner_name, session_id, created_at FROM bots ORDER BY created_at, rowid")?.query_map([], |r| self.row(r))?.collect())
+        let mut bots: Vec<Bot> =
+            self.db.with(|c| c.prepare("SELECT id, service, name, code, owner, owner_name, session_id, created_at FROM bots ORDER BY created_at, rowid")?.query_map([], Self::row)?.collect())?;
+        for bot in &mut bots {
+            bot.token = self.vault.facts(&vault_name(&bot.id));
+            let running = self.lock();
+            bot.running = running.tasks.get(&bot.id).is_some_and(|t| !t.is_finished());
+            bot.connection = running.links.get(&bot.id).map(|l| l.standing());
+            bot.problem = bot.connection.as_ref().and_then(|c| c.why.clone());
+        }
+        Ok(bots)
     }
 
     pub fn get(&self, id: &str) -> Result<Bot> {
         self.all()?.into_iter().find(|b| b.id == id).ok_or_else(|| Error::NotFound(format!("There is no bot \"{id}\" in Demido.")))
     }
 
-    fn token(&self, id: &str) -> Result<String> {
-        self.vault.get(&vault_name(id))?.ok_or_else(|| Error::Invalid("This bot's token is gone. Add the bot again.".into()))
+    async fn token(&self, id: &str) -> Result<String> {
+        self.vault.read(&vault_name(id)).await?.ok_or_else(|| Error::Invalid("This bot's token is gone. Add the bot again.".into()))
     }
 
     /// Adds a bot, once its service has said the token is a bot's, and starts it.
@@ -197,9 +243,7 @@ impl Bots {
         let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         // A code nobody can guess, short enough to type: six digits and letters.
         let code = uuid::Uuid::new_v4().simple().to_string()[..6].to_uppercase();
-        let vault = self.vault.clone();
-        let (key, value) = (vault_name(&id), token);
-        tokio::task::spawn_blocking(move || vault.put(&key, &value)).await.map_err(|e| Error::Other(e.to_string()))??;
+        self.vault.keep(&vault_name(&id), &token).await?;
         self.db.with(|c| c.execute("INSERT INTO bots (id, service, name, code, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![id, new.service, name, code, now_ms()]))?;
         self.events.append("bot.added", Some(&id), json!({ "service": new.service, "name": name }))?;
         self.start(&id);
@@ -207,12 +251,18 @@ impl Bots {
     }
 
     /// Stops a bot and forgets it: its token, and what it kept of its chats. Its session stays.
-    pub fn remove(&self, id: &str) -> Result<Bot> {
+    pub async fn remove(&self, id: &str) -> Result<Bot> {
         let bot = self.get(id)?;
-        if let Some(task) = self.running.lock().unwrap_or_else(|e| e.into_inner()).tasks.remove(id) {
-            task.abort();
+        {
+            let mut running = self.lock();
+            running.links.remove(id);
+            if let Some(task) = running.tasks.remove(id) {
+                task.abort();
+            }
         }
-        let _ = self.vault.remove(&vault_name(id));
+        if let Err(e) = self.vault.forget(&vault_name(id)).await {
+            tracing::warn!("the token of a bot that was removed is still in the vault: {e}");
+        }
         self.db.with(|c| c.execute("DELETE FROM bots WHERE id = ?1", [id]))?;
         self.events.append("bot.removed", Some(id), json!({ "service": bot.service }))?;
         Ok(bot)
@@ -241,110 +291,224 @@ impl Bots {
         }
     }
 
-    /// Starts a bot's connection to its service, on a task of its own.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Running> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts a bot's connection to its service, on a task of its own, which keeps it connected (`connection`).
     pub fn start(self: &Arc<Self>, id: &str) {
         let me = self.clone();
         let id = id.to_string();
+        let service = self.get(&id).map_or("The service", |b| service_name(&b.service));
+        let link = Arc::new(Link::said_as(self.events.clone(), "bot", service, &id));
         let task = tokio::spawn({
-            let id = id.clone();
+            let (id, link) = (id.clone(), link.clone());
             async move {
-                // A connection that breaks is made again after a while; a token the service refuses is not.
-                let mut wait = Duration::from_secs(5);
-                loop {
-                    let ended = me.run(&id).await;
-                    // A token in the locked vault: it waits for the vault to be unlocked, then goes on (U43).
-                    if let Err(Error::Locked(why)) = &ended {
-                        me.running.lock().unwrap_or_else(|e| e.into_inner()).problems.insert(id.clone(), why.clone());
-                        let _ = me.events.append("bot.waiting", Some(&id), json!({ "for": "the vault" }));
-                        me.vault.until_unlocked().await;
-                        me.running.lock().unwrap_or_else(|e| e.into_inner()).problems.remove(&id);
-                        wait = Duration::from_secs(5);
-                        continue;
-                    }
-                    let (problem, again) = match ended {
-                        Err(Error::Invalid(why)) => (why, false),
-                        Err(e) => (e.to_string(), true),
-                        Ok(()) => ("it stopped".to_string(), true),
-                    };
-                    me.running.lock().unwrap_or_else(|e| e.into_inner()).problems.insert(id.clone(), problem.clone());
-                    let _ = me.events.append("bot.stopped", Some(&id), json!({ "problem": problem, "again": again }));
-                    if !again || me.get(&id).is_err() {
-                        return;
-                    }
-                    tokio::time::sleep(wait).await;
-                    wait = (wait * 2).min(Duration::from_secs(300));
-                }
+                // Kept from one connection to the next: where Discord's Gateway goes on, and what came and is not
+                // answered yet, which waits its turn whatever becomes of the connection.
+                let session = discord::Kept::default();
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Came>();
+                let answering = Answering(tokio::spawn(me.clone().answer_in_turn(id.clone(), rx)));
+                keep_connected(&link, &me.vault, || me.run(&id, &link, session.clone(), tx.clone())).await;
+                drop(answering);
             }
         });
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        running.problems.remove(&id);
+        let mut running = self.lock();
+        running.links.insert(id.clone(), link);
         if let Some(old) = running.tasks.insert(id, task) {
             old.abort();
         }
     }
 
+    /// Connects a bot again now, when the person says so: one that waits for its next try, or one its service refused.
+    pub fn connect(self: &Arc<Self>, id: &str) -> Result<Bot> {
+        self.get(id)?;
+        let link = {
+            let running = self.lock();
+            running.links.get(id).filter(|_| running.tasks.get(id).is_some_and(|t| !t.is_finished())).cloned()
+        };
+        match link {
+            Some(link) => link.try_now(),
+            None => self.start(id),
+        }
+        self.get(id)
+    }
+
     /// Ends every bot: when the server stops.
     pub fn end(&self) {
-        for (_, task) in self.running.lock().unwrap_or_else(|e| e.into_inner()).tasks.drain() {
+        for (_, task) in self.lock().tasks.drain() {
             task.abort();
         }
     }
 
-    async fn run(self: &Arc<Self>, id: &str) -> Result<()> {
+    /// One connection of a bot to its service, until it ends: why is its error.
+    async fn run(self: &Arc<Self>, id: &str, link: &Link, session: discord::Kept, came: tokio::sync::mpsc::UnboundedSender<Came>) -> Result<()> {
         let bot = self.get(id)?;
-        let token = self.token(id)?;
+        let token = self.token(id).await?;
         match bot.service.as_str() {
             "telegram" => {
                 let client = telegram::Client::new(&self.telegram_at, &token);
-                let mut offset = 0;
+                client.me().await?;
+                link.connected();
                 loop {
-                    let (incoming, next) = client.updates(offset).await?;
-                    offset = next;
-                    for message in incoming {
-                        self.heard(id, &message, &|chat, text| {
-                            let client = client.clone();
-                            async move { client.send(&chat, &text).await }
-                        })
-                        .await;
+                    // From the first one not taken yet, whichever connection took the last: Telegram gives a message
+                    // again until a later one is asked for, and it must not be answered twice.
+                    let incoming = client.updates(self.taken(id)? + 1).await?;
+                    link.connected();
+                    for (update, message) in incoming {
+                        self.take(id, update)?;
+                        if let Some(message) = message {
+                            self.heard(id, &message).await;
+                        }
                     }
                 }
             }
             "discord" => {
-                let client = discord::Client::new(&self.discord_at, &token);
                 let gateway = match &self.discord_gateway {
                     Some(at) => at.clone(),
-                    None => client.gateway().await?,
+                    None => discord::Client::new(&self.discord_at, &token).gateway().await?,
                 };
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<Incoming>(64);
-                let listening = tokio::spawn(discord::listen(gateway, token.clone(), tx));
-                while let Some(message) = rx.recv().await {
-                    self.heard(id, &message, &|chat, text| {
-                        let client = client.clone();
-                        async move { client.send(&chat, &text).await }
-                    })
-                    .await;
-                }
-                listening.await.map_err(|e| Error::Other(e.to_string()))?
+                discord::listen(gateway, token, session, || link.connected(), came).await
             }
             other => Err(Error::Invalid(format!("unknown service {other}"))),
         }
     }
 
+    /// The last of Telegram's updates a bot took. None after some quiet days: Telegram then numbers its updates
+    /// anew, perhaps from lower down, and has long forgotten the ones taken.
+    fn taken(&self, id: &str) -> Result<i64> {
+        let (taken, at): (i64, i64) = self.db.with(|c| c.query_row("SELECT taken, taken_at FROM bots WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))))?;
+        Ok(if now_ms() - at > NUMBERED_ANEW { 0 } else { taken })
+    }
+
+    /// Takes an update, before it is answered: if Demido stops halfway, the owner's words are not given to a model a
+    /// second time.
+    fn take(&self, id: &str, update: i64) -> Result<()> {
+        self.db.with(|c| c.execute("UPDATE bots SET taken = ?2, taken_at = ?3 WHERE id = ?1", rusqlite::params![id, update, now_ms()]))?;
+        Ok(())
+    }
+
+    /// Answers what came by a connection that must not wait for the answers (Discord's), one at a time.
+    async fn answer_in_turn(self: Arc<Self>, id: String, mut came: tokio::sync::mpsc::UnboundedReceiver<Came>) {
+        while let Some(came) = came.recv().await {
+            let messages = match came {
+                Came::Message(message) => vec![message],
+                Came::Behind => self.missed(&id).await,
+            };
+            for message in &messages {
+                self.heard_once(&id, message).await;
+            }
+        }
+    }
+
+    /// A message with a number of its own: the owner's is taken before it is answered, and answered once, whether it was
+    /// told or found again after the bot was away.
+    async fn heard_once(self: &Arc<Self>, id: &str, m: &Incoming) {
+        let owners = |me: &Self| me.get(id).is_ok_and(|b| b.owner.as_deref() == Some(m.from.as_str()));
+        let before = owners(self);
+        if !before {
+            self.heard(id, m).await;
+            // The code that paired it is taken too: what follows is looked for from there.
+            if !owners(self) {
+                return;
+            }
+        }
+        let new = self.db.with(|c| c.execute("UPDATE bots SET taken = ?2, taken_at = ?3 WHERE id = ?1 AND taken < ?2", rusqlite::params![id, m.number, now_ms()]));
+        match new {
+            Ok(n) if n > 0 && before => self.heard(id, m).await,
+            Ok(_) => {}
+            Err(e) => tracing::warn!("a message to a bot could not be taken, and is looked for again when it connects anew: {e}"),
+        }
+    }
+
+    /// What the owner wrote to a Discord bot since the last message it took, the oldest first.
+    async fn missed(&self, id: &str) -> Vec<Incoming> {
+        let from = self.db.with(|c| {
+            c.query_row(
+                "SELECT taken, owner, (SELECT chat FROM bot_messages WHERE bot = bots.id AND way = 'in' AND state IN ('answered', 'paired') ORDER BY at DESC, rowid DESC LIMIT 1) FROM bots WHERE id = ?1",
+                [id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)),
+            )
+        });
+        // Nothing taken yet: there is nothing to go on from.
+        let Ok((taken @ 1.., Some(owner), Some(chat))) = from else { return Vec::new() };
+        let after = taken.max(discord::number_at(now_ms() - AWAY));
+        let mut pause = Duration::from_secs(5);
+        for _ in 0..5 {
+            let found = match self.token(id).await {
+                Ok(token) => discord::Client::new(&self.discord_at, &token).since(&chat, after).await,
+                Err(e) => Err(e),
+            };
+            match found {
+                Ok(all) => return all.into_iter().filter(|m| m.from == owner).collect(),
+                Err(Error::TooFast { wait, .. }) => tokio::time::sleep(wait).await,
+                Err(e) => {
+                    tracing::warn!("what was written to a bot while it was away could not be asked for: {e}");
+                    tokio::time::sleep(pause).await;
+                    pause *= 2;
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Whether this was the last thing said in a chat, lately.
+    fn told(&self, id: &str, chat: &str, text: &str) -> bool {
+        let last = self.db.with(|c| {
+            c.query_row(
+                "SELECT text = ?3 AND at > ?4 FROM bot_messages WHERE bot = ?1 AND chat = ?2 AND way = 'out' ORDER BY at DESC, rowid DESC LIMIT 1",
+                rusqlite::params![id, chat, text, now_ms() - TOLD],
+                |r| r.get(0),
+            )
+        });
+        last.unwrap_or(false)
+    }
+
+    /// Sends one message of a bot's, and keeps what became of it. What certainly did not arrive (no network, too fast)
+    /// is tried again for a while; what may have arrived is not, unless its service can tell that it is the same.
+    async fn send(&self, id: &str, service: &str, name: &str, chat: &str, text: &str) {
+        let nonce = uuid::Uuid::new_v4().simple().to_string()[..24].to_string();
+        let mut pause = self.pace.max(Duration::from_millis(1));
+        let mut left = 10u32;
+        let state = loop {
+            let token = match self.token(id).await {
+                Ok(token) => token,
+                Err(_) => break "failed",
+            };
+            let went = match service {
+                "discord" => discord::Client::new(&self.discord_at, &token).send(chat, text, &nonce).await,
+                _ => telegram::Client::new(&self.telegram_at, &token).send(chat, text).await,
+            };
+            match went {
+                Ok(()) => break "sent",
+                Err(Error::Unsure(_)) => break "unknown",
+                Err(Error::TooFast { wait, .. }) if left > 0 => {
+                    left -= 1;
+                    tokio::time::sleep(wait).await;
+                }
+                Err(Error::Net(_)) if left > 0 => {
+                    left -= 1;
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(Duration::from_secs(60));
+                }
+                Err(e) => {
+                    tracing::warn!("a message of the bot {name} was not sent: {e}");
+                    break "failed";
+                }
+            }
+        };
+        self.note(id, chat, "out", name, text, state);
+    }
+
     /// One message that came to a bot: pairing, someone else's, a yes or a no, or the owner's words for a model.
-    async fn heard<F, Fut>(self: &Arc<Self>, id: &str, m: &Incoming, send: &F)
-    where
-        F: Fn(String, String) -> Fut,
-        Fut: std::future::Future<Output = Result<()>>,
-    {
+    async fn heard(self: &Arc<Self>, id: &str, m: &Incoming) {
         let Ok(bot) = self.get(id) else { return };
         let words = m.text.trim();
         let (service, bot_name) = (bot.service.clone(), bot.name.clone());
         let (service, bot_name) = (&service, &bot_name);
         let say = |text: String| async move {
             for piece in pieces(&text, longest(service)) {
-                if send(m.chat.clone(), piece.clone()).await.is_ok() {
-                    self.note(id, &m.chat, "out", bot_name, &piece, "sent");
-                }
+                self.send(id, service, bot_name, &m.chat, &piece).await;
                 // A human pace: one message a second in a chat (Telegram's own advice).
                 tokio::time::sleep(self.pace).await;
             }
@@ -353,7 +517,7 @@ impl Bots {
         if bot.owner.is_none() {
             let given = words.trim_start_matches("/start").trim().to_uppercase();
             if m.private && bot.code.as_deref().is_some_and(|code| given == code) {
-                let session = match self.chat.start(Some(&format!("{} bot", if bot.service == "discord" { "Discord" } else { "Telegram" })), None).await {
+                let session = match self.chat.start(Some(&format!("{} bot", service_name(&bot.service))), None).await {
                     Ok(s) => s,
                     Err(e) => {
                         say(format!("Demido could not start a session: {e}")).await;
@@ -366,8 +530,9 @@ impl Bots {
                 say("Paired. This bot answers you, and only you, from Demido now.".into()).await;
             } else {
                 self.note(id, &m.chat, "in", &m.from_name, words, "ignored");
-                if m.private {
-                    say("This bot is not paired yet. Send it the code Demido shows for it.".into()).await;
+                let not_paired = "This bot is not paired yet. Send it the code Demido shows for it.";
+                if m.private && !self.told(id, &m.chat, not_paired) {
+                    say(not_paired.into()).await;
                 }
             }
             return;
@@ -375,9 +540,20 @@ impl Bots {
         // Someone else: what they write never reaches a model (G6).
         if bot.owner.as_deref() != Some(m.from.as_str()) {
             self.note(id, &m.chat, "in", &m.from_name, words, "ignored");
-            if m.private {
-                say("This bot answers only its owner.".into()).await;
+            let not_yours = "This bot answers only its owner.";
+            if m.private && !self.told(id, &m.chat, not_yours) {
+                say(not_yours.into()).await;
             }
+            return;
+        }
+        // In a group, the others would read the answers, and what the owner writes there is for them (G16).
+        if !m.private {
+            self.note(id, &m.chat, "in", &m.from_name, words, "ignored");
+            return;
+        }
+        if words.is_empty() {
+            self.note(id, &m.chat, "in", &m.from_name, "(not words)", "ignored");
+            say("This bot reads only words, so what you sent did not reach Demido.".into()).await;
             return;
         }
         let Some(session) = bot.session_id.clone() else { return };
@@ -398,25 +574,25 @@ impl Bots {
                     return;
                 }
             }
-            self.follow(id, &session, &say).await;
+            self.follow(&session, &say).await;
             return;
         }
         self.note(id, &m.chat, "in", &m.from_name, words, "answered");
-        if let Err(e) = self.chat.say(&session, &format!("{}{words}", where_from(&bot.service))) {
+        let beside = if m.carries { "\n\n(Demido's note: a picture or a file came with this, and did not come through. Say so if it matters.)" } else { "" };
+        if let Err(e) = self.chat.say(&session, &format!("{}{words}{beside}", where_from(&bot.service))) {
             say(format!("Demido could not take that: {e}")).await;
             return;
         }
-        self.follow(id, &session, &say).await;
+        self.follow(&session, &say).await;
     }
 
-    /// Waits for the session's answer and sends it; or, when a use of a tool waits for a yes, asks for it there.
-    async fn follow<S, Fut>(&self, id: &str, session: &str, say: &S)
+    /// Waits for the session's answer, however long it takes, and sends it; or, when a use of a tool waits for a yes, asks for it there.
+    async fn follow<S, Fut>(&self, session: &str, say: &S)
     where
         S: Fn(String) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        let _ = id;
-        for _ in 0..(30 * 60 * 4) {
+        loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             if let Some(request) = self.chat.waiting_for(session) {
                 say(format!("Demido asks first: {}\n\nReply yes or no.", request.in_words())).await;

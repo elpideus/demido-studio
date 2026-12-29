@@ -81,7 +81,7 @@ async fn an_account_is_kept_only_once_it_signed_in_and_its_password_never_comes_
     assert_eq!(w.mail.wire("pop.example.org", 110, "pop3").unwrap(), Wire::StartTls);
     assert_eq!(w.mail.wire("pop.example.org", 995, "pop3").unwrap(), Wire::Tls);
     assert!(w.mail.wire("imap.example.org", 110, "imap").is_err(), "a POP3 port is not IMAP's");
-    w.mail.remove(&account.id).unwrap();
+    w.mail.remove(&account.id).await.unwrap();
     assert!(w.mail.accounts().unwrap().is_empty());
 }
 

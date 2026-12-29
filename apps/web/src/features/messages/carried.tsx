@@ -4,7 +4,7 @@
    voice messages with their waveform; documents; places; contacts; polls to vote in; a link's preview. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Download, FileText, ImageIcon, MapPin, Pause, Play, UserRound, X } from 'lucide-react'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Icon } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { useKeysHere } from '@/ui/keys'
@@ -267,7 +267,8 @@ export function Lightbox({ src, kind, onClose }: { src: string; kind: 'image' | 
   return (
     <div className="wa__lightbox" ref={whole} role="dialog" aria-label={kind === 'image' ? 'Photo' : 'Video'} onClick={onClose}>
       <div className="wa__lightbox-bar" onClick={(e) => e.stopPropagation()}>
-        <a className="d-button d-button--ghost" href={`${src}${src.includes('?') ? '&' : '?'}download=true`} download><Icon icon={Download} />Save</a>
+        {/* One that is still on its way is the person's own file, which they have. */}
+        {!src.startsWith('blob:') && <a className="d-button d-button--ghost" href={`${src}${src.includes('?') ? '&' : '?'}download=true`} download><Icon icon={Download} />Save</a>}
         <Button variant="ghost" iconOnly aria-label="Close" onClick={onClose}><Icon icon={X} /></Button>
       </div>
       {kind === 'image' ? <img src={src} alt="" onClick={(e) => e.stopPropagation()} /> : <video src={src} controls autoPlay preload="auto" onClick={(e) => e.stopPropagation()} />}
@@ -277,15 +278,16 @@ export function Lightbox({ src, kind, onClose }: { src: string; kind: 'image' | 
 
 export interface Carrier { chat: string; id: string; mine: boolean; media: Media | null }
 
-/** What a message carries, as its service shows it. */
-export function Carried({ line, account, service, onOpen, onVote }: { line: Carrier; account: string; service: string; onOpen: (src: string, kind: 'image' | 'video') => void; onVote?: (options: string[]) => Promise<void> }) {
+/** What a message carries, as its service shows it. `local`: the address of its file here, for one that is on its way or
+    was sent from this window: nothing is fetched back that the person has just given. */
+export function Carried({ line, account, service, local, onOpen, onVote }: { line: Carrier; account: string; service: string; local?: string; onOpen: (src: string, kind: 'image' | 'video') => void; onVote?: (options: string[]) => Promise<void> }) {
   const m = line.media
   if (!m) return null
-  const src = fileUrl(account, line.chat, line.id)
+  const src = local ?? fileUrl(account, line.chat, line.id)
   const tiny = tinyUrl(m.thumb)
   // Telegram's bubble-sized picture is fetched apart; WhatsApp's thumbnail is in the message.
   // Telegram's and Discord's smaller ones are fetched by the core (Discord's from its own proxy, G36).
-  const shown = (service === 'telegram' || service === 'discord') && m.preview ? thumbUrl(account, line.chat, line.id) : undefined
+  const shown = local === undefined && (service === 'telegram' || service === 'discord') && m.preview ? thumbUrl(account, line.chat, line.id) : undefined
   const ratio = m.width && m.height ? `${m.width} / ${m.height}` : undefined
   switch (m.kind) {
     case 'image':
@@ -307,7 +309,7 @@ export function Carried({ line, account, service, onOpen, onVote }: { line: Carr
       )
     case 'document':
       return (
-        <a className="wa__doc" href={fileUrl(account, line.chat, line.id, true)} download={m.name ?? undefined}>
+        <a className="wa__doc" href={local === undefined ? fileUrl(account, line.chat, line.id, true) : local || undefined} download={m.name ?? undefined}>
           {shown || tiny ? <img className="wa__doc-thumb" src={shown ?? tiny} alt="" /> : <span className="wa__doc-icon"><Icon icon={FileText} /></span>}
           <span className="wa__doc-text"><strong>{m.name ?? 'Document'}</strong><span className="d-type-caption d-text-tertiary">{[m.pages ? `${m.pages} pages` : '', size(m.size), (m.mime ?? '').split('/').pop()?.toUpperCase()].filter(Boolean).join(' · ')}</span></span>
           <Icon icon={Download} size="sm" />

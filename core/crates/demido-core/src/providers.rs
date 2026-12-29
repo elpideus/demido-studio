@@ -395,6 +395,7 @@ pub struct Spent {
 
 /// What a provider itself says about the key's account, line by line.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = KeyAccount)]
 pub struct Account {
     pub provider: String,
     /// One line each: what is used, of what, when it resets.
@@ -768,20 +769,38 @@ impl Providers {
         self.listing_in = home.join("programs").join("listing");
         self.copies = Arc::new(crate::programs::copies::Copies::new(home, self.events.clone()));
         self.spawner = spawner;
-        self.adopt_old();
+        self.adopt_old_profiles();
         self
     }
 
-    /// What was kept before there could be several accounts becomes each provider's first account: a key
-    /// kept under the provider's own name, and the one profile Claude Code and OpenCode had (`profile`).
-    fn adopt_old(&self) {
-        for def in ALL.iter().filter(|d| !d.program) {
-            if self.vault.facts(def.id).is_none() {
-                continue;
+    /// A key kept before there could be several accounts, under its provider's own name, becomes the provider's first
+    /// account. Behind, once Demido runs: the keyring may ask the person for its password first.
+    pub fn adopt_old_keys(self: &Arc<Self>) {
+        let old: Vec<_> = ALL.iter().filter(|d| !d.program && self.vault.facts(d.id).is_some()).collect();
+        if old.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            me.vault.until_unlocked().await;
+            if let Err(e) = tokio::task::spawn_blocking(move || me.adopt_keys(&old)).await {
+                tracing::warn!("the keys kept before accounts could not be made accounts: {e}");
             }
+        });
+    }
+
+    fn adopt_keys(&self, old: &[&Def]) {
+        for def in old {
             let moved = (|| -> Result<()> {
                 let value = self.vault.get(def.id)?.unwrap_or_default();
-                self.add_account(def.id, None, Some(&value))?;
+                // One that could be read and not removed, the last time, is an account already.
+                let mut there = false;
+                for account in self.accounts(Some(def.id))? {
+                    there |= self.vault.get(&key_name(def.id, &account.id))?.is_some_and(|kept| kept == value);
+                }
+                if !there {
+                    self.add_account(def.id, None, Some(&value))?;
+                }
                 self.vault.remove(def.id)?;
                 Ok(())
             })();
@@ -790,6 +809,10 @@ impl Providers {
                 Err(e) => tracing::warn!("The {} key kept before accounts could not be made an account: {e}", def.name),
             }
         }
+    }
+
+    /// The one profile Claude Code and OpenCode had before accounts (`profile`) becomes their first account's.
+    fn adopt_old_profiles(&self) {
         for def in ALL.iter().filter(|d| d.program) {
             let old = self.copies.old_profile(def.id);
             if !old.is_dir() {
@@ -1028,7 +1051,7 @@ impl Providers {
 
     /// The keys for search services the person kept and left turned on (DECISIONS N17), as long as the
     /// month's limit allows one more search. When it does not, none, and the words that say why.
-    pub fn search_keys(&self) -> (Vec<crate::web::WithKey>, Option<String>) {
+    pub async fn search_keys(&self) -> (Vec<crate::web::WithKey>, Option<String>) {
         let on: Vec<crate::web::Keyed> =
             crate::web::Keyed::ALL.into_iter().filter(|k| self.settings.value::<bool>(k.setting()).unwrap_or(true) && self.vault.facts(k.vault_name()).is_some()).collect();
         if on.is_empty() {
@@ -1054,7 +1077,16 @@ impl Providers {
         if on.is_empty() {
             return (Vec::new(), held);
         }
-        let keys = on.into_iter().filter_map(|service| self.vault.get(service.vault_name()).ok().flatten().map(|key| crate::web::WithKey { service, key })).collect();
+        let mut keys = Vec::new();
+        for service in on {
+            match self.vault.read(service.vault_name()).await {
+                Ok(Some(key)) => keys.push(crate::web::WithKey { service, key }),
+                Ok(None) => {}
+                Err(why) => {
+                    held.get_or_insert(format!("Your key for {} was not used: {why}", service.name()));
+                }
+            }
+        }
         (keys, held)
     }
 

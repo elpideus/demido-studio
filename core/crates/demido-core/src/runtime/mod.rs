@@ -95,6 +95,7 @@ pub struct RemoteFile {
 
 /// One build of the runtime that suits this computer.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = RuntimeOffer)]
 pub struct Offer {
     /// For example `cuda-13.5`, `vulkan`, `cpu`.
     pub id: String,
@@ -131,6 +132,7 @@ pub struct Available {
 
 /// A runtime on this computer.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = RuntimeInstalled)]
 pub struct Installed {
     /// For example `llama.cpp-b12359-cuda-13.5`. Also the name of its folder.
     pub id: String,
@@ -166,6 +168,7 @@ pub struct Installed {
 
 /// An installation under way.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = RuntimeProgress)]
 pub struct Progress {
     pub id: String,
     pub name: String,
@@ -180,6 +183,7 @@ pub struct Progress {
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = RuntimeStatus)]
 pub struct Status {
     pub runtime: String,
     /// Where runtimes are kept on this computer.

@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Maximize2, Mic, MicOff, Minimize2, Phone, PhoneOff, Video, VideoOff } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { openMicrophone } from '@/data/voice'
 import { Button, Icon, Tip } from '@/ui'
 import { TelegramCall, type TelegramState } from './tgcalls/telegramCall'

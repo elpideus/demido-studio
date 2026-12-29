@@ -350,9 +350,12 @@ async fn a_thought_that_leaves_no_room_for_the_answer_is_ended() {
     // Longer than all the room the model has, and never the same twice.
     let long: String = (0..9_000).map(|n| format!("w{n} ")).collect();
     *w.stand.thought.lock().unwrap() = long.clone();
-    w.stand.word_every_ms.store(0, Ordering::Relaxed);
     let session = w.chat.start(None, Some("small")).await.unwrap();
-    w.chat.change(&session.id, None, None, Some("on")).await.unwrap();
+    let session = w.chat.change(&session.id, None, None, Some("on")).await.unwrap();
+    // It hurries until the room is nearly full, and then writes slowly enough to hear that it is to end.
+    let room = w.chat.room_to_think(&session).unwrap().unwrap() as usize;
+    w.stand.hurries_for.store(room - 100, Ordering::Relaxed);
+    w.stand.word_every_ms.store(20, Ordering::Relaxed);
     let answer = turn(&w, &session.id, "Name three primary colours.").await;
     assert_eq!((answer.state.as_str(), answer.content.as_str()), ("done", ANSWER));
     assert!(answer.problem.is_some_and(|why| why.contains("room")));

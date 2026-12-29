@@ -10,42 +10,47 @@
    The person replies, reacts, forwards, pins, stars, edits, deletes (for everyone or for themselves), sends photos,
    videos, files, stickers, GIFs and polls, records voice messages, marks a chat unread, clears or deletes it,
    blocks someone. What others write is shown as data, and links in it open in the person's own browser. */
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Archive, ArchiveRestore, ArrowDown, BadgeCheck, BarChart3, BellOff, Ban, Check, CheckCheck, ChevronDown, Clock, Copy, Download, Eye, UserCog, Users, Volume2, FileText, Forward, Hash, ImageIcon, Info, MessageSquarePlus, MessagesSquare,
+  Archive, ArchiveRestore, ArrowDown, ArrowLeft, BadgeCheck, BarChart3, BellOff, Ban, Check, CheckCheck, ChevronDown, CircleAlert, CircleHelp, Clock, Copy, Download, Eye, UserCog, Users, Volume2, FileText, Forward, Hash, ImageIcon, Info, MessageSquarePlus, MessagesSquare,
   Lock, Megaphone, MessageCircle, Mic, Paperclip, Phone, Timer, Pencil, Pin, PinOff, Play, RefreshCw, Reply, Search, SendHorizontal, Smile, Star, StarOff, Trash2, UsersRound, Video, X,
 } from 'lucide-react'
-import { coreGet, coreSend, onCoreEvent } from '@/data/core'
+import { coreGet, coreSend, CoreProblem, onCoreEvent } from '@/data/core'
 import { draftOf, dropDraft, useDraft } from '@/data/drafts'
 import { change, known, readNow, refresh, useRead } from '@/data/read'
 import { AskBeside } from '@/features/sessions/ask-beside'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { openMicrophone } from '@/data/voice'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, Menu, Switch, Tip, useAttended, useOwnDocument, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { isSend } from '@/ui/keys'
 import { EmojiButton, ReactionButton } from '@/ui/emoji'
-import { asSent, changeWaiting, editOf, NO_FILES, replyOf, sendTo, takeOut, upload, useSending, useWaiting, wordsOf, type Place } from './box'
-import { Avatar } from './chat'
+import { changeWaiting, editOf, facts, inChat as inChatOf, keyFor, keyUsed, linesKey as linesKeyOf, listKey as listKeyOf, NO_FILES, replyOf, storiesKey as storiesKeyOf, takeOut, upload, useWaiting, wordsOf, type Place } from './box'
+import { Avatar } from './avatar'
 import { Album, api, Carried, fileUrl, length, LinkCard, Lightbox, size, thumbCame, thumbUrl, type Carrier, type Link, type Media } from './carried'
 import { prepare, type Pending } from './files'
 import { ProfileDialog } from './account'
 import { GroupManage, memberMenu, NewGroupDialog } from './groups'
-import { ForwardDialog, NewChatDialog, PollDialog, ScheduleDialog, ScheduledList, type Scheduled } from './pickers'
+import { filled, Gap, joined, type GapState } from './gaps'
+import { asks, LateBar, LateMark, ScheduledList, useLate, type Scheduled } from './later'
+import { apart, lookedAt, ownFile, sendOut, useUnsent, waitsFor, type Unsent } from './outbox'
+import { ForwardDialog, NewChatDialog, PollDialog, ScheduleDialog } from './pickers'
+import { StandingLine, StandingMark, standingOf } from './standing'
 import { posters, StoriesRow, StoryComposer, StoryViewer, type Story } from './stories'
 import { faveSticker, StickerButton, type Chosen } from './stickers'
 import { ReactionFace, Words, type Entity } from './words'
 import { Comments } from './comments'
 import { MemberList } from './members'
 import { startCall } from './calls'
-import type { Service } from './data'
+import { UnsentRow, UnsentStory } from './unsent'
+import type { Service } from './services'
 import type { LinkedAccount } from './linked'
 
 export type { Media } from './carried'
 interface Button_ { text: string; kind: string; url?: string; data?: string; copy?: string }
 interface Extra { ttl?: number; expires?: number; counts?: { emoji: string; count: number }[]; topic?: string; comments?: { count: number; group: string }; entities?: Entity[]; buttons?: Button_[][]; keyboard?: { rows?: { text: string }[][]; hide?: boolean; placeholder?: string }; link?: Link; album?: string; service?: boolean; views?: number; post?: boolean; author?: string; mentions?: string[] }
 export interface Chat { account: string; id: string; name: string; kind: 'direct' | 'group' | 'channel' | 'voice' | 'community' | 'secret'; place: string | null; last_at: number | null; last_text: string; unread: number; pinned: boolean; archived: boolean; muted_until: number; about: string | null; members: { id: string; name?: string | null; admin?: boolean }[] | null; marked: boolean; extra: { bot?: boolean; contact?: boolean; own?: boolean; blocked?: boolean; username?: string | null; community?: string | null; announcements?: boolean; general?: boolean; followers?: number | null; verified?: boolean; role?: string | null; forum?: boolean; secret?: { state: 'asked' | 'requested' | 'ready' | 'closed' | 'elsewhere'; peer: string; ttl: number; creator: boolean } } | null }
-export interface Line { chat: string; id: string; from_id: string; from_name: string; mine: boolean; text: string; at: number; media: Media | null; file: boolean; quote: { id: string; from_id?: string | null; text?: string } | null; reactions: { from_id: string; from_name?: string; mine?: boolean; emoji: string }[]; edited: boolean; deleted: boolean; forwarded: boolean; state: string | null; extra: Extra | null; starred: boolean; pinned: boolean }
+export interface Line { chat: string; id: string; from_id: string; from_name: string; mine: boolean; text: string; at: number; media: Media | null; file: boolean; quote: { id: string; from_id?: string | null; text?: string } | null; reactions: { from_id: string; from_name?: string; mine?: boolean; emoji: string }[]; edited: boolean; deleted: boolean; forwarded: boolean; state: string | null; extra: Extra | null; starred: boolean; pinned: boolean; /** Messages after this one, and before the next, are missing. */ gap?: boolean }
 /** A Telegram forum's topic, as Telegram lists it (G39). */
 interface Topic { id: string; title: string; color: number; emoji?: string | null; closed: boolean; pinned: boolean; hidden: boolean; unread: number; top: string }
 interface Folder { id: number; title: string; emoji?: string | null; include: string[]; pinned: string[]; exclude: string[]; contacts?: boolean; non_contacts?: boolean; groups?: boolean; channels?: boolean; bots?: boolean; exclude_muted?: boolean; exclude_read?: boolean; exclude_archived?: boolean }
@@ -251,9 +256,11 @@ const NO_FOLDERS: Folder[] = []
 const NO_TOPICS: Topic[] = []
 const NO_STORIES: Story[] = []
 const NO_SCHEDULED: Scheduled[] = []
+const NO_UNSENT: Unsent[] = []
 
-/** The chats and the open one, as the service lays them out. */
-export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc: Service; onRemove: () => void }) {
+/** The chats and the open one, as the service lays them out. `accounts`: all those of the service, where there are
+    several. `onLinkAgain`: for an account whose link the service ended. */
+export function Chats({ account, accounts, svc, onRemove, onAccount, onLinkAgain }: { account: LinkedAccount; accounts?: LinkedAccount[]; svc: Service; onRemove: () => void; onAccount?: (id: string) => void; onLinkAgain?: () => void }) {
   // WhatsApp and Telegram do everything here; Discord (G36) carries files and voice, replies, reactions, edits,
   // deletions, pins, typing and older messages too, but has no stories, polls, stickers to send, stars,
   // forwarding, scheduling, chat folders or profile settings here.
@@ -268,9 +275,9 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   // Everything of a conversation is read and kept under its own name (the account, the chat, the topic), so an answer
   // that comes late can only be shown in the chat it is of.
   const all = `linked/${account.id}/`
-  const listKey = `${all}list`
-  const inChat = (chat: string) => `${all}in/${chat}/`
-  const linesKey = (chat: string, topic: string | null) => `${inChat(chat)}lines/${topic ?? ''}`
+  const listKey = listKeyOf(account.id)
+  const inChat = (chat: string) => inChatOf(account.id, chat)
+  const linesKey = (chat: string, topic: string | null) => linesKeyOf({ account: account.id, chat, topic })
   const chatBase = (chat: string) => `${base(account.id)}/chats/${encodeURIComponent(chat)}`
   const msgBase = (l: { chat: string; id: string }) => `${chatBase(l.chat)}/messages/${encodeURIComponent(l.id)}`
   const linesPath = (chat: string, topic: string | null, more: Record<string, string> = {}) => `${chatBase(chat)}/messages?${new URLSearchParams({ ...more, ...(topic ? { topic } : {}) })}`
@@ -279,11 +286,10 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const here = open ? linesKey(open, topic) : null
   const hereNow = useRef(here)
   hereNow.current = here
-  const { data: read, error: unread } = useRead<Line[]>(here, () => coreGet<Line[]>(linesPath(open!, topic)).then((l) => {
-    if (!l.length) return l
-    // The older ones already shown stay above the newest 200.
-    return [...(known<Line[]>(here!) ?? []).filter((o) => o.at < l[0].at), ...l]
-  }))
+  const openNow = useRef(open)
+  openNow.current = open
+  // The older ones already shown stay above the newest 200.
+  const { data: read, error: unread } = useRead<Line[]>(here, () => coreGet<Line[]>(linesPath(open!, topic)).then((l) => joined(known<Line[]>(here!), l)))
   const lines = read ?? NO_LINES
   const place: Place = { account: account.id, chat: open ?? '', topic }
   const [q, setQ] = useState('')
@@ -299,7 +305,12 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const [text, setText] = useDraft(editing ? editOf(place, editing.id) : wordsOf(place), editing ? editing.text : '')
   const [replyTo, setReplyTo] = useDraft<Line | null>(replyOf(place), null)
   const pending = useWaiting((s) => s[wordsOf(place)]) ?? NO_FILES
-  const sending = useSending((s) => s[wordsOf(place)]) ?? false
+  // What is on its way or did not go, of this account; and of this chat, what is not one of its lines yet.
+  const outbox = useUnsent()
+  const unsent = useMemo(() => { const own = Object.values(outbox).filter((i) => i.account === account.id).sort((a, b) => a.at - b.at); return own.length ? own : NO_UNSENT }, [outbox, account.id])
+  const unsentHere = useMemo(() => (open ? unsent.filter((i) => i.what === 'message' && i.chat === open && (!topic || i.topic === topic)) : NO_UNSENT), [unsent, open, topic])
+  const onTheirWay = useMemo(() => apart(unsentHere, lines), [unsentHere, lines])
+  const standing = standingOf(account)
   const [saving, setSaving] = useState(false)
   const [viewing, setViewing] = useState<{ src: string; kind: 'image' | 'video' } | null>(null)
   const [details, setDetails] = useState(false)
@@ -309,6 +320,8 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const topicsKey = open && telegram && chat?.extra?.forum ? `${inChat(open)}topics` : null
   const topics = useRead<Topic[]>(topicsKey, () => coreGet<Topic[]>(`${chatBase(open!)}/topics`)).data ?? NO_TOPICS
   const [commentsOn, setCommentsOn] = useState<Line | null>(null)
+  const commentsNow = useRef<string | undefined>(undefined)
+  commentsNow.current = commentsOn?.id
   // A Discord server's member list beside its channels, shown as Discord shows it until hidden (G48).
   const [membersOn, setMembersOn] = useState(true)
   const [secretAsk, setSecretAsk] = useState(false)
@@ -316,6 +329,8 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const [pictures, setPictures] = useState(0)
   const [olderIn, setOlderIn] = useState<Record<string, 'loading' | 'asked'>>({})
   const older = (here && olderIn[here]) || 'idle'
+  /** How the asking for a gap's messages stands, by the place and the message before it. */
+  const [gaps, setGaps] = useState<Record<string, GapState>>({})
   const [deleting, setDeleting] = useState<Line | null>(null)
   const [forwarding, setForwarding] = useState<Line | null>(null)
   const [polling, setPolling] = useState(false)
@@ -334,7 +349,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const [finding, setFinding] = useState<string | null>(null)
   const [foundHere, setFoundHere] = useState<Line[] | null>(null)
   const [answer, setAnswer] = useState<string | null>(null)
-  const storiesKey = `${all}stories`
+  const storiesKey = storiesKeyOf(account.id)
   const stories = useRead<Story[]>(full ? storiesKey : null, () => coreGet<Story[]>(`${base(account.id)}/stories`)).data ?? NO_STORIES
   const [storyOpen, setStoryOpen] = useState<string | null>(null)
   const [storyNew, setStoryNew] = useState(false)
@@ -343,6 +358,8 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const [scheduling, setScheduling] = useState(false)
   const scheduled = useRead<Scheduled[]>(open && full ? `${inChat(open)}scheduled` : null, () => coreGet<Scheduled[]>(`${chatBase(open!)}/scheduled`)).data ?? NO_SCHEDULED
   const [scheduledOpen, setScheduledOpen] = useState(false)
+  const late = useLate(account.id, svc.id === 'whatsapp')
+  const [storyAgain, setStoryAgain] = useState<Unsent | null>(null)
   const thread = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
   const files = useRef<HTMLInputElement>(null)
@@ -357,10 +374,13 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const readPinned = (chat: string) => refresh(`${inChat(chat)}pinned`)
   const readScheduled = (chat: string) => refresh(`${inChat(chat)}scheduled`)
   const readStories = () => refresh(storiesKey)
-  /** Has the core ask the service itself for the newest, and then reads what it kept of them. */
-  const askNewest = (chat: string, topic: string | null) => {
+  const standingNow = useRef(standing)
+  standingNow.current = standing
+  /** Has the core ask the service itself for the newest, and then reads what it kept of them. By itself (`asked` false)
+      it says nothing where the account is not connected: that is said already, and once it is, the core reads them. */
+  const askNewest = (chat: string, topic: string | null, asked = false) => {
     const key = linesKey(chat, topic)
-    return coreGet<Line[]>(linesPath(chat, topic, { fresh: 'true' })).then(() => readNow(key), (e: Error) => { if (hereNow.current === key) toast(`Not read. ${e.message}`, undefined, 'task-failed') })
+    return coreGet<Line[]>(linesPath(chat, topic, { fresh: 'true' })).then(() => readNow(key), (e: Error) => { if (hereNow.current === key && (asked || !standingNow.current)) toast(`Not read. ${e.message}`, undefined, 'task-failed') })
   }
   const markRead = (chat: string, topic: string | null) => void coreSend('POST', `${chatBase(chat)}/read${topic ? `?topic=${encodeURIComponent(topic)}` : ''}`).then(() => refresh(listKey), () => {})
 
@@ -437,6 +457,11 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     return () => offs.forEach((o) => o())
   }, [open])
 
+  // What does not go is said beside it here, and in a notice when this chat is not before the person.
+  useEffect(() => lookedAt({ account: account.id, at: (i) => attendedNow.current && i.chat === openNow.current && (i.what === 'message' || commentsNow.current === i.post), go: openChat }), [account.id])
+  // The connection is back: what could not be loaded without it is asked for again.
+  useEffect(() => { if (!standing) setGaps((g) => (Object.values(g).includes('failed') ? Object.fromEntries(Object.entries(g).filter(([, s]) => s !== 'failed')) : g)) }, [!standing])
+
   // A voice message being recorded belongs to where it was begun. Left, or the whole screen closed, the microphone goes
   // off, and what was said waits there with the files to send.
   useEffect(() => {
@@ -449,8 +474,34 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     })
   }, [here])
 
-  // Kept at the newest, unless the person scrolled up to read.
-  useEffect(() => { if (atBottom.current) thread.current?.scrollTo({ top: thread.current.scrollHeight }) }, [lines.length, here])
+  /** Where a message was on the screen before others were put above it. */
+  const kept = useRef<{ id: string; top: number } | null>(null)
+  /** Notes the topmost message in view: it stays where it is, whatever comes in above it. */
+  const keepPlace = () => {
+    const el = thread.current
+    if (!el || atBottom.current) return
+    const from = el.getBoundingClientRect().top
+    const row = [...el.querySelectorAll('[id^="m-"]')].find((x) => x.getBoundingClientRect().bottom > from)
+    kept.current = row ? { id: row.id, top: row.getBoundingClientRect().top } : null
+  }
+  useLayoutEffect(() => {
+    const was = kept.current
+    kept.current = null
+    const row = was && thread.current?.querySelector(`#${CSS.escape(was.id)}`)
+    if (row) thread.current!.scrollTop += row.getBoundingClientRect().top - was.top
+  }, [lines])
+  // So too when the room for it changes (a bar comes above it, the window is made smaller), or a picture comes in it.
+  useEffect(() => {
+    const el = thread.current, Watch = doc.defaultView?.ResizeObserver
+    if (!el || !Watch) return
+    const watch = new Watch(() => { if (atBottom.current) el.scrollTop = el.scrollHeight })
+    watch.observe(el)
+    if (el.firstElementChild) watch.observe(el.firstElementChild)
+    return () => watch.disconnect()
+  }, [here, doc])
+  // Kept at the newest, unless the person scrolled up to read. What is said under a message that did not go counts too.
+  const tail = onTheirWay.map((i) => `${i.key}${i.state}`).join()
+  useEffect(() => { if (atBottom.current) thread.current?.scrollTo({ top: thread.current.scrollHeight }) }, [lines.length, here, tail])
 
   useEffect(() => {
     if (!q.trim()) { setFound(null); return }
@@ -491,15 +542,29 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     if (!open || !here || older === 'loading' || !lines.length) return
     const say = (state: 'loading' | 'asked' | null) => setOlderIn((all) => { const { [here]: _, ...rest } = all; return state ? { ...rest, [here]: state } : rest })
     say('loading')
-    const el = thread.current
-    const before = el?.scrollHeight ?? 0
     try {
       const got = await coreGet<Line[]>(linesPath(open, topic, { before: String(lines[0].at) }))
       if (!got.length) { say('asked'); return }
+      if (hereNow.current === here) keepPlace()
       change<Line[]>(here, (was) => was && [...got.filter((g) => !was.some((x) => x.id === g.id)), ...was])
-      if (el && hereNow.current === here) doc.defaultView?.requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - before })
       say(null)
     } catch { say(null) }
+  }
+
+  /** Loads what is missing after a message, from the newer end of the gap: `before` is the time of the one after it. */
+  const loadGap = async (l: Line, before: number) => {
+    if (!open || !here) return
+    const name = `${here}#${l.id}`
+    const say = (state: GapState | null) => setGaps((all) => { const { [name]: _, ...rest } = all; return state ? { ...rest, [name]: state } : rest })
+    say('loading')
+    try {
+      const got = await coreGet<Line[]>(linesPath(open, topic, { before: String(before) }))
+      const had = new Set((known<Line[]>(here) ?? []).map((x) => x.id))
+      if (hereNow.current === here) keepPlace()
+      change<Line[]>(here, (was) => was && filled(was, got))
+      // Some came, or there are none: what is still missing is asked for when it is in view. Else nobody could be asked.
+      say(got.some((g) => !had.has(g.id) || (g.id === l.id && !g.gap)) ? null : got.length ? 'failed' : 'asked')
+    } catch { say('failed') }
   }
 
   const tellTyping = (state: 'typing' | 'recording' | 'paused') => {
@@ -532,42 +597,82 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     setSaving(false)
   }
 
-  /** Sends what is written: words, or each file waiting (the words as the first one's caption), or a voice message. */
+  /** Sends one message to a place: it is in its chat from this moment (outbox.ts). */
+  const put = (to: Place, name: string, body: Record<string, unknown>, look: Unsent['look'], more: { reply?: Line | null; file?: Pending; path?: string; told?: (key: string) => string } = {}) => {
+    sendOut({
+      ...to, what: 'message', name, path: more.path ?? `${chatBase(to.chat)}/send`,
+      body: { ...body, quote: more.reply?.id, topic: to.topic ?? undefined },
+      look: { ...look, quote: more.reply ? { who: more.reply.mine ? 'You' : more.reply.from_name || nameFor(more.reply.from_id), text: preview(more.reply) } : null },
+      reply: more.reply ?? null, file: more.file, told: more.told,
+    })
+    if (hereNow.current === linesKey(to.chat, to.topic)) { atBottom.current = true; setBelow(0) }
+  }
+
+  /** Sends what is written: words, or each file waiting (the words with the first that can carry them), or a voice
+      message. Each file is a message of its own. */
   const send = (voice?: Pending | null, silent = false) => {
-    if (!open) return
+    if (!open || !chat) return
     if (editing) return void saveEdit(editing)
     // As it is this moment, not as it was last drawn: a second press finds an empty box.
-    const words = voice ? '' : draftOf(wordsOf(place), '')
+    let words = voice ? '' : draftOf(wordsOf(place), '')
     const files = voice ? [voice] : useWaiting.getState()[wordsOf(place)] ?? NO_FILES
     if (!files.length && !words.trim()) return
-    const reply = draftOf<Line | null>(replyOf(place), null)
+    let reply = draftOf<Line | null>(replyOf(place), null)
     if (voice) dropDraft(replyOf(place))
     else takeOut(place)
-    sendTo(place, { text: words, reply, files, silent, written: true, sent: () => sent(place) })
+    const how = { silent: silent || undefined }
+    for (const file of files) {
+      const caption = file.kind === 'voice' ? '' : words
+      if (caption) words = ''
+      put(place, nameOf(chat), { ...how, text: caption }, { text: caption, media: { ...facts(file), size: file.file.size } }, { reply, file })
+      if (file.preview) URL.revokeObjectURL(file.preview)
+      reply = null
+    }
+    if (words.trim()) put(place, nameOf(chat), { ...how, text: words }, { text: words, media: null }, { reply })
     tellTyping('paused')
   }
 
   /** A sticker or a GIF from the panel: of the person's sets, seen in a chat, or made from a picture. */
-  const sendChosen = async (c: Chosen) => {
-    if (!open) return
-    const how = { quote: replyTo?.id, topic: topic ?? undefined }
-    try {
-      if (c.file) await coreSend('POST', `${chatBase(open)}/send`, { ...how, file: { upload: await upload(account.id, c.file), kind: 'sticker', name: 'sticker.webp', mime: 'image/webp', width: 512, height: 512 } })
-      else await coreSend('POST', `${chatBase(open)}/send`, { ...how, sticker: c.sticker, emoji: c.emoji, again: c.again, gif: c.gif })
-      dropDraft(replyOf(place))
-      sent(place)
-    } catch (e) { toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed') }
+  const sendChosen = (c: Chosen) => {
+    if (!open || !chat) return
+    const reply = draftOf<Line | null>(replyOf(place), null)
+    dropDraft(replyOf(place))
+    if (c.file) put(place, nameOf(chat), {}, { text: '', media: { kind: 'sticker', width: 512, height: 512 } }, { reply, file: { file: c.file, kind: 'sticker', width: 512, height: 512 } })
+    else put(place, nameOf(chat), { sticker: c.sticker, emoji: c.emoji, again: c.again, gif: c.gif }, { text: '', media: { kind: c.look?.gif ? 'gif' : 'sticker', format: c.look?.format, emoji: c.look?.emoji }, src: c.look?.src }, { reply })
   }
 
-  /** What is written (and the one file waiting, if any) sent later, at its time. */
+  /** The message goes on to other chats: one message of its own in each. */
+  const forward = (l: Line, to: string[]) => {
+    for (const id of to) {
+      const c = chats.find((x) => x.id === id)
+      put({ account: account.id, chat: id, topic: null }, c ? nameOf(c) : id, { to: [id] }, { text: l.text, media: l.media, forwarded: true, of: { chat: l.chat, id: l.id } }, { path: `${msgBase(l)}/forward`, told: (key) => `${key}:${l.id}:${id}` })
+    }
+    // Its own chat shows it; for others, the person is told where it goes.
+    if (to.length > 1 || to[0] !== open) toast(to.length > 1 ? `Forwarding to ${to.length} chats.` : `Forwarding to ${nameOf(chats.find((c) => c.id === to[0]) ?? { id: to[0], name: to[0] })}.`, to.length === 1 ? { label: 'Open', run: () => openChat(to[0]) } : undefined)
+  }
+
+  /** What is written (and the one file waiting, if any) sent later, at its time. The words stay in the box until it is
+      scheduled; asked for twice (the answer did not come), its key has the core schedule it once. */
+  const laterFiles = useRef(new Map<string, Promise<string>>())
   const schedule = async (at: number) => {
     if (!open) return
     if (pending.length > 1) throw new Error('Schedule one file at a time.')
-    await coreSend('POST', `${chatBase(open)}/schedule`, { at, text, quote: replyTo?.id, file: pending[0] ? await asSent(account.id, pending[0]) : undefined })
+    const [file] = pending
+    const name = `later/${account.id}/${open}/${topic ?? ''}`
+    const key = keyFor(name, { at, text, quote: replyTo?.id, file: file && [file.file.name, file.file.size, file.file.lastModified] })
+    // Given once, also when it is asked for again: another file is another message.
+    if (file && !laterFiles.current.has(key)) laterFiles.current.set(key, upload(account.id, file.file).catch((e) => { laterFiles.current.delete(key); throw e }))
+    await coreSend('POST', `${chatBase(open)}/schedule`, { at, text, quote: replyTo?.id, topic: topic ?? undefined, file: file ? { ...facts(file), upload: await laterFiles.current.get(key) } : undefined, key })
+    keyUsed(name)
+    laterFiles.current.delete(key)
     takeOut(place)
     toast(`Scheduled for ${new Date(at).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.`)
     readScheduled(open)
   }
+  const scheduledNow = (x: Scheduled) => {
+    void coreSend('POST', `${chatBase(x.chat)}/scheduled/${encodeURIComponent(x.id)}/send`).then(() => sent({ ...place, chat: x.chat, topic: null }), (e: Error) => toast(e instanceof CoreProblem && e.code === 'not_known' ? 'It is not known whether this arrived. Look in the chat before you send it again.' : `Not sent. ${e.message}`, undefined, 'task-failed')).then(() => readScheduled(x.chat))
+  }
+  const scheduledGone = (x: Scheduled) => void coreSend('DELETE', `${chatBase(x.chat)}/scheduled/${encodeURIComponent(x.id)}`).then(() => readScheduled(x.chat), failed('Not deleted.'))
 
   /** Files to send, waiting small above the message box until Send: several at once, up to 30. */
   const attach = async (list: FileList | File[] | null) => {
@@ -681,8 +786,14 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     ...((l.mine || secretChat) && !l.deleted ? [{ label: secretChat ? 'Delete on both sides…' : 'Delete for everyone…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setDeleting(l) }] : []),
   ]
 
-  /* the conversation, day by day; photos and videos sent together as an album */
+  /* the conversation, day by day; photos and videos sent together as an album; where some are missing, that is said */
   const rows: ReactNode[] = []
+  const gapAfter = (l: Line) => {
+    if (!l.gap || !here) return
+    const next = lines[lines.indexOf(l) + 1]
+    const before = next?.at ?? Date.now()
+    rows.push(<Gap key={`gap-${l.id}`} state={gaps[`${here}#${l.id}`]} before={before} onLoad={() => void loadGap(l, before)} />)
+  }
   let day = ''
   const used = new Set<string>()
   lines.forEach((l, i) => {
@@ -692,6 +803,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     if (unreadFrom?.id === l.id) rows.push(<div key="unread" className="wa__unread-sep"><span>{unreadFrom.n === 1 ? '1 unread message' : `${count(unreadFrom.n)} unread messages`}</span></div>)
     if (l.extra?.service) {
       if (l.text) rows.push(<div key={l.id} id={`m-${l.id}`} className="wa__service"><span>{l.text}</span></div>)
+      gapAfter(l)
       return
     }
     // An album: Telegram says which; WhatsApp's are four or more sent one after the other.
@@ -699,7 +811,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
     if (visual(l)) {
       const same = (x: Line) => visual(x) && x.from_id === l.from_id && x.mine === l.mine && (l.extra?.album ? x.extra?.album === l.extra.album : !telegram && x.at - l.at < 120_000 && !x.quote)
       let j = i
-      while (j < lines.length && same(lines[j]) && (j === i || !lines[j - 1].text || telegram)) j++
+      while (j < lines.length && same(lines[j]) && (j === i || !lines[j - 1].gap) && (j === i || !lines[j - 1].text || telegram)) j++
       album = lines.slice(i, j)
       if (album.length < (telegram ? 2 : 4)) album = []
       album.forEach((a) => used.add(a.id))
@@ -727,7 +839,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
               )}
               {l.deleted ? <p className="wa__deleted">{l.mine ? 'You deleted this message.' : 'This message was deleted.'}</p> : (
                 <>
-                  {album.length ? <Album lines={album as Carrier[]} account={account.id} service={svc.id} onOpen={(src, kind) => setViewing({ src, kind })} /> : <Carried line={l} account={account.id} service={svc.id} onOpen={(src, kind) => setViewing({ src, kind })} onVote={vote(l)} />}
+                  {album.length ? <Album lines={album as Carrier[]} account={account.id} service={svc.id} onOpen={(src, kind) => setViewing({ src, kind })} /> : <Carried line={l} account={account.id} service={svc.id} local={ownFile(account.id, l.chat, l.id)} onOpen={(src, kind) => setViewing({ src: src.startsWith('blob:') ? fileUrl(account.id, l.chat, l.id) : src, kind })} onVote={vote(l)} />}
                   {/^\[(a picture|a video|a voice message|a file|a sticker|a picture or a file)\]$/.test(l.text) && !l.media
                     ? <p className="wa__deleted">{l.text.slice(1, -1).replace(/^a /, 'A ')}, kept before Demido kept files: open it on your phone.</p>
                     : caption?.text && <p className="wa__text"><Words text={caption.text} entities={caption.extra?.entities} mentions={caption.extra?.mentions} nameFor={nameFor} service={svc.id} /></p>}
@@ -781,12 +893,24 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
         </div>
       </ContextMenu>,
     )
+    gapAfter(last)
+  })
+  // What is on its way, and what did not go: after everything else, in the order it was written.
+  onTheirWay.forEach((i, n) => {
+    const d = dayOf(i.at)
+    if (d !== day && !(lines.length && i.at < lines[lines.length - 1].at)) { day = d; rows.push(<div key={`day-${i.key}`} className="wa__day"><span>{d}</span></div>) }
+    rows.push(<UnsentRow key={i.key} item={i} first={n === 0 && !lines[lines.length - 1]?.mine} service={svc.id} serviceName={svc.name} standing={standing} waits={Boolean(waitsFor(i, unsentHere))} onOpen={(src, kind) => setViewing({ src, kind })} />)
   })
 
   const chatRow = (c: Chat) => {
     const its = wordsOf({ account: account.id, chat: c.id, topic: null })
     const waiting = c.id !== open ? useWaiting.getState()[its]?.length ?? 0 : 0
     const draft = c.id !== open ? draftOf(its, '').trim() || (waiting ? (waiting === 1 ? '1 file to send' : `${waiting} files to send`) : '') : ''
+    // What did not go says so before anything else; what is on its way is what was said last.
+    const its_ = unsent.filter((i) => i.what !== 'story' && i.chat === c.id && i.became === null)
+    const stuck = its_.find((i) => i.state === 'failed' || i.state === 'unknown')
+    const going = its_.at(-1)
+    const said = (i: Unsent) => i.look.text || (i.look.media ? `[${i.look.media.kind}]` : '')
     // A community's group says its community, but where the list is laid out by community already.
     const place = !discord && c.place && filter !== 'communities' ? c.place : ''
     return (
@@ -798,11 +922,11 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
               <span className="d-row__title" style={{ fontWeight: c.unread || c.marked ? 'var(--d-font-weight-semibold)' : undefined }}>
                 {c.kind === 'secret' && <Icon icon={Lock} size="sm" label="Secret chat" />}{c.extra?.announcements && <Icon icon={Megaphone} size="sm" label="Announcements" />}{nameOf(c)}{c.extra?.verified && <Icon icon={BadgeCheck} size="sm" label="Verified" />}
               </span>
-              <span className="d-row__sub" data-typing={typingIn(c.id) ? '' : undefined}>{typingIn(c.id) ?? (draft ? <><span className="wa__draft">Draft:</span> {draft}</> : c.kind === 'voice' && c.members?.length ? `In it now: ${c.members.map((m) => m.name ?? m.id).join(', ')}` : [place, c.last_text].filter(Boolean).join(' · '))}</span>
+              <span className="d-row__sub" data-typing={typingIn(c.id) && !stuck ? '' : undefined}>{stuck ? <><span className="wa__stuck" data-tone={stuck.state === 'unknown' ? 'unsure' : undefined}><Icon icon={stuck.state === 'unknown' ? CircleHelp : CircleAlert} size="sm" label={stuck.state === 'unknown' ? 'May not have arrived:' : 'Not sent:'} /></span> {said(stuck)}</> : typingIn(c.id) ?? (going ? <><Icon icon={Clock} size="sm" label="Being sent" /> {said(going)}</> : draft ? <><span className="wa__draft">Draft:</span> {draft}</> : c.kind === 'voice' && c.members?.length ? `In it now: ${c.members.map((m) => m.name ?? m.id).join(', ')}` : [place, c.last_text].filter(Boolean).join(' · '))}</span>
             </span>
             <span className="d-row__meta wa__meta-list">
               <span data-unread={c.unread || c.marked ? '' : undefined}>{listTime(c.last_at)}</span>
-              <span className="app-row" style={{ gap: 4 }}>{c.muted_until !== 0 && <Icon icon={BellOff} size="sm" label="Muted" />}{c.pinned && <Icon icon={Pin} size="sm" label="Pinned" />}{c.unread ? <span className="d-badge wa__unread">{count(c.unread)}</span> : c.marked ? <span className="d-badge wa__unread wa__unread--dot" aria-label="Marked unread" /> : null}</span>
+              <span className="app-row" style={{ gap: 4 }}>{late.has(c.id) && <LateMark />}{c.muted_until !== 0 && <Icon icon={BellOff} size="sm" label="Muted" />}{c.pinned && <Icon icon={Pin} size="sm" label="Pinned" />}{c.unread ? <span className="d-badge wa__unread">{count(c.unread)}</span> : c.marked ? <span className="d-badge wa__unread wa__unread--dot" aria-label="Marked unread" /> : null}</span>
             </span>
           </button>
         </ContextMenu>
@@ -817,7 +941,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
   const head = chat && (typingIn(chat.id) ?? secretSaid ?? ((chat.place && (discord ? chat.place : `${chat.place} community`)) || (chat.kind === 'group' ? (chat.members?.length ? chat.members.map((m) => m.name ?? '').filter(Boolean).slice(0, 6).join(', ') || `${chat.members.length} members` : 'a group') : chat.kind === 'channel' ? (chat.extra?.followers != null ? `${count(chat.extra.followers)} followers` : 'a channel') : chat.extra?.bot ? 'bot' : seenAt(presence) ?? 'Click for contact info')))
 
   return (
-    <div className="msgs__body wa" data-layout={discord ? 'discord' : 'chat'} data-details={(details || commentsOn || askOpen || showMembers) && chat ? '' : undefined}>
+    <div className="msgs__body wa" data-layout={discord ? 'discord' : 'chat'} data-open={chat ? '' : undefined} data-details={(details || commentsOn || askOpen || showMembers) && chat ? '' : undefined}>
       {discord && (
         <nav className="dc__servers" aria-label="Servers">
           <Tip side="right" label="Direct messages"><button type="button" className="dc__server" aria-current={server === 'home'} onClick={() => setServer('home')}><Icon icon={MessagesSquare} /></button></Tip>
@@ -826,7 +950,12 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
       )}
       <aside className="app-side" aria-label={`${svc.name} chats`}>
         <div className="app-row">
-          <span className="d-type-headline" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{starredView ? 'Starred messages' : archived ? 'Archived' : discord && server !== 'home' ? server : account.name}</span>
+          {accounts && accounts.length > 1 && !starredView && !archived ? (
+            // Several of the person's accounts at this service: each with how it stands.
+            <span className="acs"><Menu trigger={<Button size="sm" variant="ghost" aria-label={`Account: ${account.name}. Choose another`}><span className="acs__name">{account.name}</span><Icon icon={ChevronDown} size="sm" /></Button>}
+              items={accounts.map((a) => ({ label: <span className="acs__one">{a.name}<span className="d-text-tertiary">{a.handle}</span><StandingMark of={a} /></span>, lead: a.id === account.id ? <Icon icon={Check} size="sm" label="Shown now" /> : <span className="acs__none" />, onSelect: () => onAccount?.(a.id) }))} />
+              {accounts.some((a) => a.id !== account.id) && accounts.filter((a) => a.id !== account.id).map((a) => <StandingMark key={a.id} of={a} />)}</span>
+          ) : <span className="d-type-headline" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{starredView ? 'Starred messages' : archived ? 'Archived' : discord && server !== 'home' ? server : account.name}</span>}
           {(archived || starredView) && <Button size="sm" variant="ghost" onClick={() => { setArchived(false); setStarredView(null) }}>Back</Button>}
           {full && !starredView && <Menu align="end" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="New chat or group"><Icon icon={MessageSquarePlus} size="sm" /></Button>} items={[
             { label: 'New chat', lead: <Icon icon={MessageSquarePlus} size="sm" />, onSelect: () => setStarting(true) },
@@ -841,6 +970,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
             { label: 'Remove the account…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: onRemove },
           ]} />
         </div>
+        <StandingLine of={account} kind="linked" service={svc.name} named={Boolean(accounts && accounts.length > 1)} onLinkAgain={onLinkAgain} />
         <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" type="search" placeholder="Search chats and messages" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} /></label>
         {full && !starredView && (
           <div className="wa__filters" role="tablist" aria-label="Show">
@@ -849,8 +979,9 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
             ))}
           </div>
         )}
+        {unsent.filter((i) => i.what === 'story' && (i.state === 'failed' || i.state === 'unknown') && i.became === null).map((i) => <UnsentStory key={i.key} item={i} service={svc.name} standing={standing} onEdit={() => { setStoryAgain(i); setStoryNew(true) }} />)}
         <div className="app-side__scroll">
-          {full && !starredView && !archived && !q && <StoriesRow people={posters(stories)} service={svc.id} onOpen={setStoryOpen} onNew={() => setStoryNew(true)} picture={(who, name) => <Picture account={account.id} who={who} name={name} version={pictures} />} />}
+          {full && !starredView && !archived && !q && <StoriesRow posting={unsent.some((i) => i.what === 'story' && (i.state === 'queued' || i.state === 'sending'))} people={posters(stories)} service={svc.id} onOpen={setStoryOpen} onNew={() => setStoryNew(true)} picture={(who, name) => <Picture account={account.id} who={who} name={name} version={pictures} />} />}
           {starredView ? (
             <ul className="d-list">
               {starredView.map((l) => (
@@ -872,7 +1003,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                   {x.chats.map(chatRow)}
                 </Fragment>
               ))}
-              {!shown.length && <li className="app-empty">{chats.length ? (filter === 'unread' ? 'No unread chats.' : 'No chat matches.') : account.running ? 'Reading your chats…' : `Not connected${account.problem ? `: ${account.problem}` : ''}.`}</li>}
+              {!shown.length && <li className="app-empty">{chats.length ? (filter === 'unread' ? 'No unread chats.' : 'No chat matches.') : standing ? 'Your chats come here once it is connected.' : 'Reading your chats…'}</li>}
             </ul>
           )}
           {!starredView && found && found.length > 0 && (
@@ -889,12 +1020,13 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
             </>
           )}
         </div>
-        <p className="app-side__foot">{account.handle} · {account.running ? 'connected' : 'not connected'}{account.send_read ? ' · read receipts on' : ' · read receipts off'}</p>
+        <p className="app-side__foot">{account.handle} · {account.state === 'gone' ? 'link ended' : standing ? 'not connected' : 'connected'}{account.send_read ? ' · read receipts on' : ' · read receipts off'}</p>
       </aside>
       <section className="chat" aria-label="Conversation" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void attach(e.dataTransfer.files) }}>
         {chat ? (
           <>
             <header className="chat__head">
+              <Button size="sm" variant="ghost" iconOnly className="wa__back" aria-label="Back to the chats" onClick={() => setOpen(null)}><Icon icon={ArrowLeft} /></Button>
               <button type="button" className="msgs__title" onClick={() => setDetails(!details)}>
                 {(!discord || chat.kind !== 'channel') && <Picture account={account.id} who={chat.extra?.secret?.peer ?? chat.id} name={nameOf(chat)} group={chat.kind !== 'direct' && chat.kind !== 'secret'} version={pictures} />}
                 <span className="msgs__title-text"><span className="chat__title">{nameOf(chat)}</span>
@@ -902,8 +1034,8 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 </span>
               </button>
               <span className="app-spacer" />
-              {!secretChat && <Tip label="Ask about this chat, beside it" side="bottom"><Button size="sm" variant="ghost" pressed={askOpen} onClick={() => { setAskOpen(!askOpen); setDetails(false); setCommentsOn(null) }}><Icon icon={MessagesSquare} size="sm" />Ask Demido</Button></Tip>}
-              {full && scheduled.some((x) => x.state === 'waiting') && <Tip label="Scheduled messages" side="bottom"><Button size="sm" variant="ghost" onClick={() => setScheduledOpen(true)}><Icon icon={Clock} size="sm" />{scheduled.filter((x) => x.state === 'waiting').length}</Button></Tip>}
+              {!secretChat && <Tip label="Ask about this chat, beside it" side="bottom"><Button size="sm" variant="ghost" pressed={askOpen} onClick={() => { setAskOpen(!askOpen); setDetails(false); setCommentsOn(null) }}><Icon icon={MessagesSquare} size="sm" /><span className="wa__ask">Ask Demido</span></Button></Tip>}
+              {full && scheduled.some((x) => x.state !== 'sent') && <Tip label="Scheduled messages" side="bottom"><Button size="sm" variant="ghost" aria-label={`Scheduled messages: ${scheduled.filter((x) => x.state !== 'sent').length}`} onClick={() => setScheduledOpen(true)}><Icon icon={Clock} size="sm" />{scheduled.filter((x) => x.state !== 'sent').length}</Button></Tip>}
               {telegram && chat.kind === 'direct' && !chat.extra?.own && !chat.extra?.bot && <Tip label="Start a secret chat, read in Demido only" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Start a secret chat" onClick={() => setSecretAsk(true)}><Icon icon={Lock} size="sm" /></Button></Tip>}
               {secretChat && secretState === 'ready' && <Menu align="end" trigger={<Button size="sm" variant="ghost" aria-label="Disappearing messages"><Icon icon={Timer} size="sm" />{chat.extra?.secret?.ttl ? lasting(chat.extra.secret.ttl) : 'Off'}</Button>} items={[
                 { kind: 'label', label: 'Messages disappear after they are seen' },
@@ -915,7 +1047,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
               </>}
               {discord && chat.place && <Tip label={membersOn ? 'Hide the member list' : 'Show the member list'} side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={showMembers} aria-label="Member list" onClick={() => { setMembersOn(!showMembers); if (!showMembers) { setDetails(false); setAskOpen(false); setCommentsOn(null) } }}><Icon icon={UsersRound} size="sm" /></Button></Tip>}
               <Tip label="Search in this chat" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={finding !== null} aria-label="Search in this chat" onClick={() => setFinding(finding === null ? '' : null)}><Icon icon={Search} size="sm" /></Button></Tip>
-              <Tip label={`Ask ${svc.name} for the newest`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void askNewest(chat.id, topic)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
+              <Tip label={`Ask ${svc.name} for the newest`} side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Read again" onClick={() => void askNewest(chat.id, topic, true)}><Icon icon={RefreshCw} size="sm" /></Button></Tip>
               <Tip label="Details" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={details && !commentsOn} aria-label="Details" onClick={() => { setDetails(commentsOn ? true : !details); setCommentsOn(null); setAskOpen(false) }}><Icon icon={Info} size="sm" /></Button></Tip>
             </header>
             {topics.length > 0 && (
@@ -941,6 +1073,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                 )}
               </div>
             )}
+            {scheduled.some(asks) && <LateBar items={scheduled} onNow={scheduledNow} onDrop={scheduledGone} onLook={() => setScheduledOpen(true)} />}
             {pinnedNow && (
               <div className="wa__pinbar">
                 <button type="button" className="wa__pinbar-main" onClick={() => { jumpTo(pinnedNow.id); setPinnedAt((n) => n + 1) }}>
@@ -1002,7 +1135,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
               )}
               {keyboard?.rows && (
                 <div className="wa__keyboard" aria-label="The bot's keyboard">
-                  {keyboard.rows.map((row, r) => <div key={r} className="wa__buttons-row">{row.map((b, k) => <button key={k} type="button" className="wa__button" onClick={() => sendTo(place, { text: b.text, reply: null, files: [], silent: false, written: false, sent: () => sent(place) })}>{b.text}</button>)}</div>)}
+                  {keyboard.rows.map((row, r) => <div key={r} className="wa__buttons-row">{row.map((b, k) => <button key={k} type="button" className="wa__button" onClick={() => put(place, nameOf(chat), { text: b.text }, { text: b.text, media: null })}>{b.text}</button>)}</div>)}
                 </div>
               )}
               {recorder.recording ? (
@@ -1027,7 +1160,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                     {(
                       <>
                         <EmojiButton trigger={<Icon icon={Smile} />} onPick={(e) => setText((t) => t + e)} />
-                        {!waChannel && !secretChat && <StickerButton account={account.id} service={svc.id} onPick={(c) => void sendChosen(c)} />}
+                        {!waChannel && !secretChat && <StickerButton account={account.id} service={svc.id} onPick={sendChosen} />}
                         <input ref={files} type="file" multiple hidden onChange={(e) => void attach(e.target.files)} />
                         {/* Demido posts words to a WhatsApp channel; files, polls and voice there are not built (G38). */}
                         {!waChannel && <Menu side="top" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Attach"><Icon icon={Paperclip} /></Button>} items={[
@@ -1038,11 +1171,11 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
                       </>
                     )}
                     <span className="d-composer__spacer" />
-                    {!text.trim() && !editing && !pending.length && !waChannel && !sending ? (
+                    {!text.trim() && !editing && !pending.length && !waChannel ? (
                       <Tip label="Record a voice message"><Button variant="primary" size="sm" iconOnly aria-label="Record a voice message" onClick={() => void recorder.start().then((on) => { if (on) tellTyping('recording') }, (e: Error) => toast(`The microphone could not be used. ${e.message}`, undefined, 'task-failed'))}><Icon icon={Mic} /></Button></Tip>
                     ) : (
                       <span className="app-row" style={{ gap: 2 }}>
-                        <Button variant="primary" size="sm" type="submit" disabled={saving || (!text.trim() && !pending.length)}><Icon icon={editing ? Check : SendHorizontal} size="sm" />{editing ? (saving ? 'Saving…' : 'Save') : sending && !text.trim() && !pending.length ? 'Sending…' : 'Send'}</Button>
+                        <Button variant="primary" size="sm" type="submit" disabled={saving || (!text.trim() && !pending.length)}><Icon icon={editing ? Check : SendHorizontal} size="sm" />{editing ? (saving ? 'Saving…' : 'Save') : 'Send'}</Button>
                         {full && !editing && !secretChat && <Menu side="top" align="end" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Send options"><Icon icon={ChevronDown} size="sm" /></Button>} items={[
                           { label: 'Send later…', lead: <Icon icon={Clock} size="sm" />, onSelect: () => setScheduling(true) },
                           ...(telegram ? [{ label: 'Send without sound', lead: <Icon icon={BellOff} size="sm" />, onSelect: () => send(null, true) }] : []),
@@ -1057,7 +1190,7 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
         ) : <Empty icon={MessagesSquare} title="No chat open" text="Pick one in the list." />}
       </section>
       {showMembers && chat && <MemberList account={account.id} chat={chat.id} version={pictures} onClose={() => setMembersOn(false)} onOpened={(id) => { setServer('home'); void readChats().then(() => openChat(id)) }} />}
-      {commentsOn && chat && <Comments account={account.id} post={commentsOn} onClose={() => setCommentsOn(null)} onOpen={(src, kind) => setViewing({ src, kind })} onCommented={() => readLines(commentsOn.chat)} />}
+      {commentsOn && chat && <Comments account={account.id} post={commentsOn} onClose={() => setCommentsOn(null)} name={nameOf(chat)} standing={standing} onOpen={(src, kind) => setViewing({ src, kind })} />}
       {askOpen && chat && !details && !commentsOn && !secretChat && <AskBeside about={{ kind: 'chat', named: `${svc.id}:${chat.id}`, title: nameOf(chat) }} title={`About ${nameOf(chat)}`} onClose={() => setAskOpen(false)}
         suggestions={['What in this chat needs my answer?', 'Sum up this chat: what was said, and what is open.', 'Draft a reply to the newest messages, for me to look at. Do not send it.', 'Answer the newest messages in this chat for me, as I would, and mark the chat read.']} />}
       {details && chat && !commentsOn && <Details account={account.id} service={svc.id} chat={chat} lines={lines} version={pictures} presence={seenAt(presence)} onClose={() => setDetails(false)} onOpen={(src, kind) => setViewing({ src, kind })} onSet={(c) => setChat(chat, c)} onAsk={setAsking} onLeft={() => { setDetails(false); void readChats() }} />}
@@ -1072,18 +1205,17 @@ export function Chats({ account, svc, onRemove }: { account: LinkedAccount; svc:
         text={asking === 'unfollow' ? `Its posts no longer come, here or in ${svc.name}. You can follow it again from ${svc.name}.` : asking === 'clear' ? `Its messages are deleted for you, here and in ${svc.name}. The others keep theirs.` : asking === 'delete' ? `The chat and its messages are deleted for you, here and in ${svc.name}.` : asking === 'block' ? 'They can no longer call you or send you messages.' : 'They can call you and send you messages again.'}
         actions={<><Button onClick={() => setAsking(null)}>Cancel</Button><Button variant={asking === 'unblock' ? 'primary' : 'danger'} onClick={() => void doAsked()}>{asking === 'unfollow' ? 'Unfollow' : asking === 'clear' ? 'Clear' : asking === 'delete' ? 'Delete' : asking === 'block' ? 'Block' : 'Unblock'}</Button></>} />}
       {forwarding && <ForwardDialog chats={chats.filter((c) => !c.archived || true).map((c) => ({ id: c.id, name: nameOf(c), kind: c.kind }))} onClose={() => setForwarding(null)}
-        onForward={async (to) => { const n = await coreSend<number>('POST', `${msgBase(forwarding)}/forward`, { to }); toast(n === 1 ? 'Forwarded.' : `Forwarded to ${n} chats.`); void readChats() }} />}
-      {polling && open && <PollDialog onClose={() => setPolling(false)} onSend={async (poll) => { await coreSend('POST', `${chatBase(open)}/send`, { poll }); sent() }} />}
+        onForward={(to) => forward(forwarding, to)} />}
+      {polling && open && <PollDialog onClose={() => setPolling(false)} onSend={(poll) => chat && put(place, nameOf(chat), { poll }, { text: '', media: { kind: 'poll', question: poll.question, answers: poll.options.map((text) => ({ text })), multiple: poll.multiple } })} />}
       {starting && <NewChatDialog account={account.id} service={svc.id} onClose={() => setStarting(false)} onStarted={(id) => { void readChats().then(() => openChat(id)) }} />}
       {answer && <Dialog open onOpenChange={(o) => !o && setAnswer(null)} title="The bot answered" text={answer} actions={<Button variant="primary" onClick={() => setAnswer(null)}>OK</Button>} />}
-      {storyOpen && <StoryViewer account={account.id} people={posters(stories)} start={storyOpen} onClose={() => setStoryOpen(null)} onChanged={() => readStories()} />}
-      {storyNew && <StoryComposer account={account.id} service={svc.id} onClose={() => setStoryNew(false)} onPosted={() => readStories()} />}
-      {profileOpen && <ProfileDialog account={account.id} service={svc.id} onClose={() => setProfileOpen(false)} />}
+      {storyOpen && <StoryViewer account={account.id} service={svc.name} people={posters(stories)} start={storyOpen} onClose={() => setStoryOpen(null)} onChanged={() => readStories()} />}
+      {storyNew && <StoryComposer account={account.id} service={svc.id} again={storyAgain} onClose={() => { setStoryNew(false); setStoryAgain(null) }} />}
+      {profileOpen && <ProfileDialog account={account.id} service={svc.id} connected={!standing} standing={<StandingLine of={account} kind="linked" service={svc.name} onLinkAgain={onLinkAgain && (() => { setProfileOpen(false); onLinkAgain() })} card />} onClose={() => setProfileOpen(false)} />}
       {groupNew && <NewGroupDialog account={account.id} onClose={() => setGroupNew(false)} onMade={(id) => void readChats().then(() => openChat(id))} />}
       {scheduling && open && <ScheduleDialog service={svc.id} text={text} onClose={() => setScheduling(false)} onSchedule={schedule} />}
       {scheduledOpen && open && <Dialog open onOpenChange={(o) => !o && setScheduledOpen(false)} title="Scheduled messages" actions={<Button onClick={() => setScheduledOpen(false)}>Close</Button>}>
-        <ScheduledList items={scheduled} onNow={(x) => void coreSend('POST', `${chatBase(open)}/scheduled/${encodeURIComponent(x.id)}/send`).then(() => { readScheduled(open); sent() }, failed('Not sent.'))}
-          onDrop={(x) => void coreSend('DELETE', `${chatBase(open)}/scheduled/${encodeURIComponent(x.id)}`).then(() => readScheduled(open), failed('Not taken back.'))} />
+        <ScheduledList items={scheduled} onNow={scheduledNow} onDrop={scheduledGone} />
       </Dialog>}
     </div>
   )

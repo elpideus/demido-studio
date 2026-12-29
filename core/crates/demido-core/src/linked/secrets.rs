@@ -8,8 +8,11 @@
 //! when the other side asks), and what came before its turn in `linked_secret_waiting`. Its messages are lines of
 //! the chat `secret:<id>`, like any other chat's. Telegram's news of secret chats is taken one at a time, in its
 //! order, by a worker for each account; one lock keeps sending and taking apart.
+//!
+//! A message's number is a promise: the other side waits for every number, and asks again for one that did not come. So
+//! a number is given back only when its message certainly did not go; when nobody knows whether it did, it stays used,
+//! and the message is kept to be asked for.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use base64::Engine;
@@ -17,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use super::orders::Came;
 use super::secret::{self, Action, Check, Group, Key, Layered, Media, Message, Secret, Seq};
+use super::sends::Sending;
 use super::{Heard, Line, Linked, NewChat};
 use crate::{Error, Result, now_ms};
 
@@ -37,6 +42,23 @@ fn b64(b: &[u8]) -> String {
 
 fn unb64(s: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(s).ok()
+}
+
+fn keys_name(id: &str, chat: i64) -> String {
+    format!("linked.{id}-secret-{chat}")
+}
+
+/// Whether the person can write in it now.
+fn going(row: &Row) -> Result<()> {
+    Err(Error::Invalid(
+        match row.state.as_str() {
+            "ready" => return Ok(()),
+            "asked" => "The other person's phone has not answered yet.",
+            "requested" => "Accept the secret chat first.",
+            _ => "This secret chat has ended.",
+        }
+        .into(),
+    ))
 }
 
 /// Where a secret chat stands, its keys aside.
@@ -152,12 +174,19 @@ impl Linked {
         Ok(())
     }
 
-    fn secret_keys(&self, id: &str, chat: i64) -> Result<Keys> {
-        Ok(self.vault.get(&format!("linked.{id}-secret-{chat}"))?.and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default())
+    async fn secret_keys(&self, id: &str, chat: i64) -> Result<Keys> {
+        Ok(self.vault.read(&keys_name(id, chat)).await?.and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default())
     }
 
-    fn save_secret_keys(&self, id: &str, chat: i64, keys: &Keys) -> Result<()> {
-        self.vault.put(&format!("linked.{id}-secret-{chat}"), &serde_json::to_string(keys).map_err(|e| Error::Other(e.to_string()))?).map(|_| ())
+    async fn save_secret_keys(&self, id: &str, chat: i64, keys: &Keys) -> Result<()> {
+        let keys = serde_json::to_string(keys).map_err(|e| Error::Other(e.to_string()))?;
+        self.vault.keep(&keys_name(id, chat), &keys).await.map(|_| ())
+    }
+
+    /// What an account's secret chats' keys are named in the vault.
+    pub(super) fn secret_key_names(&self, id: &str) -> Result<Vec<String>> {
+        let chats: Vec<i64> = self.db.with(|c| c.prepare("SELECT id FROM linked_secret WHERE account = ?1")?.query_map([id], |r| r.get(0))?.collect())?;
+        Ok(chats.into_iter().map(|chat| keys_name(id, chat)).collect())
     }
 
     /// The chat, kept and told to every window: named as the other person, with where it stands.
@@ -219,7 +248,11 @@ impl Linked {
             pfs: json!({}),
             g_a: None,
         };
-        self.save_secret_keys(id, chat_id, &Keys { a: Some(b64(&a)), ..Keys::default() })?;
+        // Without this side's secret the chat could never start: it is taken back then.
+        if let Err(e) = self.save_secret_keys(id, chat_id, &Keys { a: Some(b64(&a)), ..Keys::default() }).await {
+            let _ = self.ask(id, json!({ "do": "secret_discard", "chat": chat_id, "delete": true }), Duration::from_secs(30)).await;
+            return Err(e);
+        }
         self.save_secret_row(id, &row)?;
         self.tell_secret(id, &row)?;
         self.secret_said(id, &row, format!("You asked {} for a secret chat. It starts when their phone answers, and it is read in Demido only.", chat.name), false)?;
@@ -240,21 +273,36 @@ impl Linked {
         let (group, random) = self.secret_group(id).await?;
         let (b, g_b) = group.half(&random);
         let key = group.key(&b, &g_a).map_err(Error::Invalid)?;
+        // Kept before Telegram is told: from then on the chat is here only, and nothing else opens it. If the answer never
+        // comes, Telegram's news that it started, with this key's mark, says that it is this one (`secret_chat_news`).
+        self.save_secret_keys(id, chat_id, &Keys { key: Some(b64(&key.bytes)), ..Keys::default() }).await?;
         let answer =
             self.ask(id, json!({ "do": "secret_accept", "chat": chat_id, "access_hash": row.access_hash, "g_b": b64(&g_b), "fingerprint": key.id.to_string() }), Duration::from_secs(30)).await?;
         if answer["chat"]["kind"] != "ready" {
             return Err(Error::Net("Telegram did not start the secret chat; it may have been accepted on another device, or cancelled.".into()));
         }
-        self.save_secret_keys(id, chat_id, &Keys { key: Some(b64(&key.bytes)), ..Keys::default() })?;
+        self.secret_accepted(id, &mut row).await
+    }
+
+    /// The chat someone asked for is accepted here: it starts.
+    async fn secret_accepted(&self, id: &str, row: &mut Row) -> Result<()> {
         row.state = "ready".into();
         row.g_a = None;
         row.keyed_at = now_ms();
-        self.save_secret_row(id, &row)?;
-        self.tell_secret(id, &row)?;
-        self.secret_said(id, &row, "You accepted the secret chat here: it is read in Demido only.".into(), false)?;
-        self.secret_send_action(id, &mut row, Action::Layer(secret::LAYER)).await?;
+        self.save_secret_row(id, row)?;
+        self.tell_secret(id, row)?;
+        self.secret_said(id, row, "You accepted the secret chat here: it is read in Demido only.".into(), false)?;
         self.events.append("linked.secret", Some(id), json!({ "accepted": true }))?;
+        self.secret_layer_said(id, row).await;
         Ok(())
+    }
+
+    /// Tells the other side which layer Demido reads, when a chat starts. One that cannot be told now learns it from
+    /// the first message.
+    async fn secret_layer_said(&self, id: &str, row: &mut Row) {
+        if let Err(e) = self.secret_send_action(id, row, Action::Layer(secret::LAYER)).await {
+            tracing::info!("a secret chat's layer was not said yet: {e}");
+        }
     }
 
     /// The person declines a request, or ends a secret chat, at Telegram and on both sides; with `delete`, its
@@ -268,7 +316,7 @@ impl Linked {
         let was = row.state.clone();
         row.state = "closed".into();
         self.save_secret_row(id, &row)?;
-        self.secret_forget(id, &row, delete)?;
+        self.secret_forget(id, &row, delete).await?;
         self.secret_said(id, &row, if was == "requested" { "You declined the secret chat.".into() } else { "You ended the secret chat.".into() }, false)?;
         Ok(())
     }
@@ -284,39 +332,31 @@ impl Linked {
         if text.is_empty() && out.file.is_none() {
             return Err(Error::Invalid("Write something to send.".into()));
         }
-        let _one = self.secret_lock.lock().await;
-        let mut row = self.secret_row(id, chat_id)?;
-        if row.state != "ready" {
-            return Err(Error::Invalid(
-                match row.state.as_str() {
-                    "asked" => "The other person's phone has not answered yet.",
-                    "requested" => "Accept the secret chat first.",
-                    _ => "This secret chat has ended.",
-                }
-                .into(),
-            ));
-        }
-        let random_id = secret::random_i64();
-        let mut file = None;
-        let mut media = None;
-        let mut kept_from = None;
+        let row = self.secret_row(id, chat_id)?;
+        going(&row)?;
+        // Read here, where the keyring may take its time: `what` below finds them read.
+        self.secret_keys(id, chat_id).await?;
+        let (_, me) = self.with_me(id)?;
+        // A file is sealed with a key of its own, which goes in the message.
+        let mut sealed = None;
         if let Some(f) = &out.file {
             let path = self.folder(id).join("outbox").join(super::more::safe(&f.upload));
             let bytes = tokio::fs::read(&path).await.map_err(|_| Error::Invalid("The file is not here any more: add it again.".into()))?;
-            let (sealed, key, iv) = secret::encrypt_file(&bytes);
-            let sealed_path = self.folder(id).join("outbox").join(format!("{}.sealed", super::more::safe(&f.upload)));
-            tokio::fs::write(&sealed_path, &sealed).await?;
+            let size = bytes.len();
+            let (data, key, iv) = tokio::task::spawn_blocking(move || secret::encrypt_file(&bytes)).await.map_err(|e| Error::Other(e.to_string()))?;
+            let sealed_path = self.folder(id).join("outbox").join(format!("{}.sealed", uuid::Uuid::new_v4().simple()));
+            tokio::fs::write(&sealed_path, &data).await?;
             let waveform = f.waveform.as_deref().and_then(unb64).map(|w| super::tg::waveform_in(&w));
             let thumb = f.thumb.as_deref().and_then(unb64).filter(|t| t.len() <= 30_000).unwrap_or_default();
             let kind = match f.kind.as_str() {
                 "image" | "video" | "gif" | "voice" | "audio" => f.kind.clone(),
                 _ => "document".into(),
             };
-            media = Some(Media::File(secret::File {
+            let media = secret::File {
                 kind,
                 mime: f.mime.clone().unwrap_or_else(|| "application/octet-stream".into()),
                 name: f.name.clone(),
-                size: bytes.len() as i64,
+                size: size as i64,
                 key: key.to_vec(),
                 iv: iv.to_vec(),
                 thumb,
@@ -326,52 +366,131 @@ impl Linked {
                 waveform,
                 emoji: None,
                 caption: String::new(),
-            }));
-            file = Some((sealed_path, secret::file_fingerprint(&key, &iv), b64(&key), b64(&iv)));
-            kept_from = Some(path);
+            };
+            sealed = Some(Sealed { note: json!({ "path": sealed_path, "fingerprint": secret::file_fingerprint(&key, &iv), "key": b64(&key), "iv": b64(&iv) }), media, from: path });
         }
         let reply_to = out.quote.as_deref().and_then(|q| q.parse::<i64>().ok());
-        let message = Message { random_id, ttl: row.ttl, text: text.clone(), media: media.clone(), reply_to, silent: out.silent, ..Message::default() };
-        let sent = self.secret_send_layered(id, &mut row, Secret::Message(Box::new(message)), file.as_ref().map(|(p, fp, _, _)| (p.clone(), *fp))).await?;
-        let mut line = Line {
+        let draft = Line {
             chat: chat.into(),
-            id: random_id.to_string(),
-            from_id: self.with_me(id)?.1,
+            from_id: me,
             mine: true,
-            text,
-            at: sent["date"].as_i64().map(|d| d * 1000).unwrap_or_else(now_ms),
+            text: text.clone(),
+            at: now_ms(),
             quote: reply_to.map(|r| json!({ "id": r.to_string() })),
+            media: sealed.as_ref().map(|s| file_json(&s.media)),
             state: Some("sent".into()),
             extra: (row.ttl > 0).then(|| json!({ "ttl": row.ttl })),
             ..Line::default()
         };
-        if let (Some(Media::File(f)), Some((sealed, _, key, iv))) = (&media, &file) {
-            line.media = Some(file_json(f));
-            line.raw = Some(json!({ "secret": { "file": sent["file"], "key": key, "iv": iv } }).to_string());
-            let _ = tokio::fs::remove_file(sealed).await;
+        let what_file = match &sealed {
+            Some(s) => Some(super::files::digest(&s.from).await?),
+            None => None,
+        };
+        let body = json!([text, out.quote, out.file.as_ref().map(|f| (&f.kind, &f.name)), what_file]).to_string();
+        let within = Duration::from_secs(if sealed.is_some() { 300 } else { 60 });
+        let here = sealed.as_ref().map(|s| s.note.clone());
+        let what = {
+            let (id, sealed) = (id.to_string(), sealed.as_ref().map(|s| (s.note.clone(), s.media.clone())));
+            move |me: &Linked, claim: &super::sends::Claim| {
+                let random_id: i64 = claim.sid.parse().map_err(|_| Error::Other("a secret message has no number".into()))?;
+                let mut row = me.secret_row(&id, chat_id)?;
+                going(&row)?;
+                // The first try may have arrived: the very same bytes go again, which the other side takes once.
+                let (data, file) = if claim.again.is_some() {
+                    let data: Option<Vec<u8>> = me.db.with(|c| {
+                        c.query_row("SELECT data FROM linked_secret_out WHERE account = ?1 AND chat = ?2 AND random_id = ?3", rusqlite::params![id, chat_id, claim.sid], |r| r.get(0))
+                            .map(Some)
+                            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+                    })?;
+                    let data = data.ok_or_else(|| Error::Invalid("It is too long ago to send this message again. Write it anew if it did not arrive.".into()))?;
+                    let file = claim.note.clone();
+                    if file.as_ref().and_then(|f| f["path"].as_str()).is_some_and(|p| !std::path::Path::new(p).is_file()) {
+                        return Err(Error::Invalid("The file is not here any more. Write the message anew if it did not arrive.".into()));
+                    }
+                    (data, file)
+                } else {
+                    let (note, media) = sealed.unzip();
+                    if let Some(note) = &note {
+                        me.note_send(&id, claim, note)?;
+                    }
+                    let message = Message { random_id, ttl: row.ttl, text, media: media.map(Media::File), reply_to, silent: out.silent, ..Message::default() };
+                    let keys: Keys = me.vault.get(&keys_name(&id, chat_id))?.and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default();
+                    (me.secret_number(&id, &mut row, &keys, Secret::Message(Box::new(message)))?.1, note)
+                };
+                let mut what = json!({ "do": "secret_send", "chat": chat_id, "access_hash": row.access_hash, "random_id": claim.sid, "data": b64(&data), "service": false, "silent": out.silent });
+                if let Some(file) = file {
+                    what["file"] = json!({ "path": file["path"], "fingerprint": file["fingerprint"] });
+                }
+                Ok(what)
+            }
+        };
+        let keep = {
+            let (account, to, line, kind) = (id.to_string(), chat.to_string(), draft.clone(), out.file.as_ref().map(|f| f.kind.clone()));
+            move |me: &Linked, claim: &super::sends::Claim, answer: &Value| {
+                let mut line = Line { id: claim.sid.clone(), at: answer["date"].as_i64().map_or(line.at, |d| d * 1000), ..line };
+                let note = if claim.again.is_some() { claim.note.clone() } else { sealed.as_ref().map(|s| s.note.clone()) };
+                if let Some(note) = &note {
+                    line.raw = Some(json!({ "secret": { "file": answer["file"], "key": note["key"], "iv": note["iv"] } }).to_string());
+                }
+                me.keep_line(&account, &line)?;
+                // What was sent is kept as its file: it need not be fetched back and decrypted.
+                if let Some(s) = &sealed {
+                    me.keep_sent_file(&account, &to, &line.id, &s.from, &s.media.mime)?;
+                }
+                if let Some(path) = note.as_ref().and_then(|n| n["path"].as_str()) {
+                    let _ = std::fs::remove_file(path);
+                }
+                me.touch(&account, &to, &line, false)?;
+                me.events.append("linked.sent", Some(&account), json!({ "chat": "secret", "characters": line.text.chars().count(), "file": kind }))?;
+                Ok((to, line.id))
+            }
+        };
+        let undo = {
+            let id = id.to_string();
+            move |me: &Linked, claim: &super::sends::Claim| {
+                let mut row = me.secret_row(&id, chat_id)?;
+                me.secret_unnumber(&id, &mut row, &claim.sid)
+            }
+        };
+        let sending = Sending {
+            chat: chat.into(),
+            key: out.key.clone(),
+            body,
+            within,
+            draft: Some(draft),
+            what: Box::new(what),
+            keep: Box::new(keep),
+            undo: Some(Box::new(undo)),
+            secret: true,
+            in_turn: false,
+            shown: true,
+        };
+        let went = self.send_once(id, sending).await;
+        // A sealed copy is needed again only for a message that may have arrived (its note names it).
+        if let Some(path) = here.as_ref().and_then(|n| n["path"].as_str())
+            && !matches!(went, Err(Error::Unsure(_)))
+        {
+            let _ = tokio::fs::remove_file(path).await;
         }
-        self.keep_line(id, &line)?;
-        // What was sent is kept as its file: it need not be fetched back and decrypted.
-        if let (Some(from), Some(m)) = (kept_from, &line.media) {
-            let mime = m["mime"].as_str().unwrap_or("application/octet-stream").to_string();
-            let name = format!("{}.{}", super::more::safe(&line.id), super::more::ext_of(&mime));
-            let dir = self.folder(id).join("media");
-            tokio::fs::create_dir_all(&dir).await?;
-            if tokio::fs::rename(&from, dir.join(&name)).await.is_ok() {
-                self.db.with(|c| c.execute("UPDATE linked_messages SET file = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, line.id, name]))?;
+        let (_, msg) = went?;
+        // The message is sent, whatever becomes of a new key.
+        {
+            let _one = self.secret_lock.lock().await;
+            let mut row = self.secret_row(id, chat_id)?;
+            if let Err(e) = self.secret_maybe_rekey(id, &mut row).await {
+                tracing::warn!("a secret chat's new key was not asked for yet: {e}");
             }
         }
-        self.touch(id, chat, &line, false)?;
-        self.events.append("linked.sent", Some(id), json!({ "chat": "secret", "characters": line.text.chars().count(), "file": out.file.as_ref().map(|f| f.kind.clone()) }))?;
-        self.events.tell("linked.message", Some(id), json!({ "chat": chat, "mine": true }));
-        self.secret_maybe_rekey(id, &mut row).await?;
-        Ok(line)
+        self.one(id, chat, &msg)
     }
 
     /// The person opened a secret chat: Telegram is told it was read; what disappears starts its time; the other
     /// side is told which of its disappearing messages were seen.
+    ///
+    /// Where the account sends no read receipts, neither is told; what disappears starts its time all the same.
     pub async fn secret_read(&self, id: &str, chat: &str) -> Result<()> {
         let Some(chat_id) = id_of(chat) else { return Ok(()) };
+        let tells = self.get(id)?.send_read;
         let _one = self.secret_lock.lock().await;
         let mut row = self.secret_row(id, chat_id)?;
         let lines = self.kept(id, chat, None)?;
@@ -387,7 +506,7 @@ impl Linked {
                 }
             }
         }
-        if row.state != "ready" {
+        if row.state != "ready" || !tells {
             return Ok(());
         }
         if let Some(newest) = lines.iter().rev().find(|l| !l.mine) {
@@ -467,39 +586,73 @@ impl Linked {
 
     /* ───────── sending ───────── */
 
-    /// A message of the secret layer, numbered, encrypted, kept to send again if asked, and sent. Answers Telegram's
-    /// answer (its date, and a file's place).
-    async fn secret_send_layered(&self, id: &str, row: &mut Row, message: Secret, file: Option<(PathBuf, i32)>) -> Result<Value> {
-        let keys = self.secret_keys(id, row.id)?;
+    /// A message of the secret layer numbered, encrypted, and kept to send again if the other side asks: before it goes, so
+    /// that the numbers hold if Demido stops halfway. Answers its random id, and its bytes.
+    fn secret_number(&self, id: &str, row: &mut Row, keys: &Keys, message: Secret) -> Result<(String, Vec<u8>)> {
         let key = keys.key().ok_or_else(|| Error::Other("the secret chat has no key".into()))?;
-        let (in_seq, out_seq) = row.seq.next_out();
+        let mut seq = row.seq;
+        let (in_seq, out_seq) = seq.next_out();
         let service = matches!(message, Secret::Service { .. });
         let random_id = match &message {
             Secret::Message(m) => m.random_id,
             Secret::Service { random_id, .. } => *random_id,
-        };
+        }
+        .to_string();
         let layered = Layered { layer: secret::layer_with(row.layer), in_seq, out_seq, message };
         let data = secret::encrypt(&key, row.creator, &layered.to_bytes());
-        // Numbered and kept before it goes: if Demido stops halfway, the numbers still hold.
         self.db.with(|c| {
-            c.execute(
+            let all = c.unchecked_transaction()?;
+            all.execute(
                 "INSERT OR REPLACE INTO linked_secret_out (account, chat, out_seq, random_id, data, service) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![id, row.id, out_seq, random_id.to_string(), data, service as i64],
+                rusqlite::params![id, row.id, out_seq, random_id, data, service as i64],
             )?;
             // The last hundred are enough to send again.
-            c.execute("DELETE FROM linked_secret_out WHERE account = ?1 AND chat = ?2 AND out_seq < ?3", rusqlite::params![id, row.id, out_seq - 200])
+            all.execute("DELETE FROM linked_secret_out WHERE account = ?1 AND chat = ?2 AND out_seq < ?3", rusqlite::params![id, row.id, out_seq - 200])?;
+            all.execute("UPDATE linked_secret SET my_out = ?3, keyed_count = ?4 WHERE account = ?1 AND id = ?2", rusqlite::params![id, row.id, seq.my_out, row.keyed_count + 1])?;
+            all.commit()
         })?;
+        row.seq = seq;
         row.keyed_count += 1;
-        self.save_secret_row(id, row)?;
-        let mut asked = json!({ "do": "secret_send", "chat": row.id, "access_hash": row.access_hash, "random_id": random_id.to_string(), "data": b64(&data), "service": service });
-        if let Some((path, fingerprint)) = file {
-            asked["file"] = json!({ "path": path, "fingerprint": fingerprint });
-        }
-        self.ask(id, asked, Duration::from_secs(300)).await
+        Ok((random_id, data))
     }
 
+    /// A message that certainly did not go gives its number back, for the next one. Only the last can: the lock is held
+    /// from its numbering to here.
+    fn secret_unnumber(&self, id: &str, row: &mut Row, random_id: &str) -> Result<()> {
+        let undone = self.db.with(|c| {
+            let all = c.unchecked_transaction()?;
+            let last: Option<i64> = all
+                .query_row("SELECT out_seq FROM linked_secret_out WHERE account = ?1 AND chat = ?2 AND random_id = ?3", rusqlite::params![id, row.id, random_id], |r| r.get(0))
+                .map(Some)
+                .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })?;
+            if last.is_none_or(|out_seq| out_seq / 2 + 1 != i64::from(row.seq.my_out)) {
+                return Ok(false);
+            }
+            all.execute("DELETE FROM linked_secret_out WHERE account = ?1 AND chat = ?2 AND random_id = ?3", rusqlite::params![id, row.id, random_id])?;
+            all.execute("UPDATE linked_secret SET my_out = ?3, keyed_count = ?4 WHERE account = ?1 AND id = ?2", rusqlite::params![id, row.id, row.seq.my_out - 1, (row.keyed_count - 1).max(0)])?;
+            all.commit()?;
+            Ok(true)
+        })?;
+        if undone {
+            row.seq.my_out -= 1;
+            row.keyed_count = (row.keyed_count - 1).max(0);
+        }
+        Ok(())
+    }
+
+    /// Something of the secret layer that is not a message (a timer, a deletion, a key). When it is not known whether it
+    /// went it counts as sent: its number is used, so the other side asks for it if it did not come.
     async fn secret_send_action(&self, id: &str, row: &mut Row, action: Action) -> Result<()> {
-        self.secret_send_layered(id, row, Secret::Service { random_id: secret::random_i64(), action }, None).await.map(|_| ())
+        let keys = self.secret_keys(id, row.id).await?;
+        let (random_id, data) = self.secret_number(id, row, &keys, Secret::Service { random_id: secret::random_i64(), action })?;
+        let what = json!({ "do": "secret_send", "chat": row.id, "access_hash": row.access_hash, "random_id": random_id, "data": b64(&data), "service": true });
+        let e = match self.place(id, what, Duration::from_secs(60)).await {
+            Ok(Came::Answered(Ok(_)) | Came::Answered(Err(Error::Unsure(_))) | Came::Unknown | Came::Late(_)) => return Ok(()),
+            Ok(Came::NotDone) => self.not_done(id),
+            Ok(Came::Answered(Err(e))) | Err(e) => e,
+        };
+        self.secret_unnumber(id, row, &random_id)?;
+        Err(e)
     }
 
     /// After a hundred messages, or a week, a new key is agreed, as Telegram's apps do (perfect forward secrecy).
@@ -511,14 +664,20 @@ impl Linked {
         let (group, random) = self.secret_group(id).await?;
         let (a, g_a) = group.half(&random);
         let exchange = secret::random_i64();
-        let mut keys = self.secret_keys(id, row.id)?;
+        let mut keys = self.secret_keys(id, row.id).await?;
         keys.pfs_a = Some(b64(&a));
         // The key before the last change is no longer needed: the other side has moved on.
         keys.other = None;
-        self.save_secret_keys(id, row.id, &keys)?;
+        self.save_secret_keys(id, row.id, &keys).await?;
         row.pfs = json!({ "state": "requested", "exchange": exchange.to_string() });
         self.save_secret_row(id, row)?;
-        self.secret_send_action(id, row, Action::RequestKey { exchange, g_a }).await
+        let went = self.secret_send_action(id, row, Action::RequestKey { exchange, g_a }).await;
+        if went.is_err() {
+            // Not asked for: it is tried again with the next message, not waited for.
+            row.pfs = json!({});
+            self.save_secret_row(id, row)?;
+        }
+        went
     }
 
     /* ───────── what Telegram tells ───────── */
@@ -534,11 +693,7 @@ impl Linked {
                 loop {
                     tokio::select! {
                         news = rx.recv() => match news {
-                            Some(news) => {
-                                if let Err(e) = me.secret_on(&id, news).await {
-                                    tracing::warn!("A secret chat's news was not taken: {e}");
-                                }
-                            }
+                            Some(news) => me.secret_news(&id, news).await,
                             None => break,
                         },
                         _ = sweep.tick() => { let _ = me.secret_sweep(&id); }
@@ -550,7 +705,35 @@ impl Linked {
         let _ = queue.send(news);
     }
 
+    /// One piece of a secret chat's news, taken in for certain: Telegram keeps an encrypted message only until it is told
+    /// that it was taken. While the keyring does not give the chat's keys, it is tried again, and those after it wait.
+    async fn secret_news(&self, id: &str, news: Value) {
+        let mut tries = 0;
+        while let Err(e) = self.secret_on(id, news.clone()).await {
+            tracing::warn!("a secret chat's news was not taken: {e}");
+            tries += 1;
+            let pause = match e {
+                Error::Keyring(_) | Error::Locked(_) => Duration::from_secs(60),
+                Error::Db(_) if tries < 10 => Duration::from_secs(5),
+                // A chat that starts needs an answer of Telegram's for its key, and is told of once.
+                Error::TooFast { wait, .. } if news["chat"].is_object() => wait.max(Duration::from_secs(5)),
+                Error::Net(_) if tries < 10 && news["chat"].is_object() => Duration::from_secs(30),
+                _ => return,
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(pause) => {}
+                _ = self.vault.until_unlocked(), if matches!(e, Error::Locked(_)) => {}
+            }
+            if self.get(id).is_err() {
+                return;
+            }
+        }
+    }
+
     async fn secret_on(&self, id: &str, news: Value) -> Result<()> {
+        if news["position"].is_object() {
+            return self.keep_position(id, &news["position"]);
+        }
         let _one = self.secret_lock.lock().await;
         let (_, me) = self.with_me(id)?;
         if news["chat"].is_object() {
@@ -558,6 +741,9 @@ impl Linked {
         }
         if news["message"].is_object() {
             let went = self.secret_message(id, &news["message"]).await;
+            if matches!(went, Err(Error::Keyring(_) | Error::Locked(_) | Error::Db(_))) {
+                return went;
+            }
             // Telegram is told the news was taken, so that it is not given again.
             if let Some(qts) = news["qts"].as_i64() {
                 let _ = self.ask(id, json!({ "do": "secret_ack", "qts": qts }), Duration::from_secs(30)).await;
@@ -633,7 +819,7 @@ impl Linked {
                 match row.state.as_str() {
                     // The other phone answered the person's request: the key, from this side's secret.
                     "asked" => {
-                        let mut keys = self.secret_keys(id, chat_id)?;
+                        let mut keys = self.secret_keys(id, chat_id).await?;
                         let a = keys.a.as_deref().and_then(unb64).ok_or_else(|| Error::Other("this side's secret is missing".into()))?;
                         let g_b = c["g_a_or_b"].as_str().and_then(unb64).unwrap_or_default();
                         let cached = self.secret_groups.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
@@ -650,14 +836,19 @@ impl Linked {
                         }
                         keys.key = Some(b64(&key.bytes));
                         keys.a = None;
-                        self.save_secret_keys(id, chat_id, &keys)?;
+                        self.save_secret_keys(id, chat_id, &keys).await?;
                         row.state = "ready".into();
                         row.keyed_at = now_ms();
                         row.access_hash = c["access_hash"].as_str().unwrap_or(&row.access_hash).to_string();
                         self.save_secret_row(id, &row)?;
                         self.tell_secret(id, &row)?;
                         self.secret_said(id, &row, "The secret chat started. It is read in Demido only.".into(), true)?;
-                        self.secret_send_action(id, &mut row, Action::Layer(secret::LAYER)).await?;
+                        self.secret_layer_said(id, &mut row).await;
+                    }
+                    // Accepted here, though the answer to it never came: the key Demido made is the chat's.
+                    "requested" if self.secret_keys(id, chat_id).await?.key().is_some_and(|k| c["fingerprint"].as_str() == Some(k.id.to_string().as_str())) => {
+                        row.access_hash = c["access_hash"].as_str().unwrap_or(&row.access_hash).to_string();
+                        self.secret_accepted(id, &mut row).await?;
                     }
                     // Accepted on another of the person's devices: read there, not here.
                     "requested" => {
@@ -677,7 +868,7 @@ impl Linked {
                 }
                 row.state = "closed".into();
                 self.save_secret_row(id, &row)?;
-                self.secret_forget(id, &row, c["history_deleted"] == true)?;
+                self.secret_forget(id, &row, c["history_deleted"] == true).await?;
                 self.secret_said(id, &row, "The secret chat ended.".into(), false)?;
             }
             _ => {}
@@ -692,7 +883,7 @@ impl Linked {
         if row.state != "ready" {
             return Ok(());
         }
-        let keys = self.secret_keys(id, chat_id)?;
+        let keys = self.secret_keys(id, chat_id).await?;
         let held: Vec<Key> = [keys.key(), keys.other()].into_iter().flatten().collect();
         let bytes = m["bytes"].as_str().and_then(unb64).unwrap_or_default();
         let (_, payload) = secret::decrypt(&held.iter().collect::<Vec<_>>(), row.creator, &bytes).map_err(Error::Invalid)?;
@@ -706,7 +897,8 @@ impl Linked {
         }
         let date = m["date"].as_i64().unwrap_or(0) * 1000;
         match row.seq.check(layered.in_seq, layered.out_seq) {
-            Check::Old => {}
+            // Taken before; one that waited for it may not be, when Demido stopped in between.
+            Check::Old => self.secret_after_gap(id, &mut row).await?,
             Check::Bad(why) => tracing::warn!("A secret message was dropped: {why}."),
             Check::Gap => {
                 // Kept until those before it come; they are asked for once.
@@ -721,17 +913,48 @@ impl Linked {
                 if row.pfs["resent_to"].as_i64().is_none_or(|r| r < i64::from(to)) {
                     row.pfs["resent_to"] = json!(to);
                     self.save_secret_row(id, &row)?;
-                    self.secret_send_action(id, &mut row, Action::Resend { from, to }).await?;
+                    if let Err(e) = self.secret_send_action(id, &mut row, Action::Resend { from, to }).await {
+                        // Not asked for: the next message that comes asks for them.
+                        tracing::warn!("the messages missing in a secret chat were not asked for yet: {e}");
+                        if let Some(pfs) = row.pfs.as_object_mut() {
+                            pfs.remove("resent_to");
+                        }
+                    }
                 }
             }
             Check::Next => {
-                row.seq.took(layered.in_seq, layered.out_seq);
-                self.save_secret_row(id, &row)?;
-                self.secret_take(id, &mut row, layered.message, date, &m["file"]).await?;
+                self.secret_next(id, &mut row, layered, date, &m["file"]).await?;
                 self.secret_after_gap(id, &mut row).await?;
             }
         }
         self.save_secret_row(id, &row)
+    }
+
+    /// The message whose turn it is: counted once it is kept or done, never before. Where the database or the keyring did
+    /// not take it now, it is the next one still, and comes again.
+    async fn secret_next(&self, id: &str, row: &mut Row, layered: Layered, date: i64, file: &Value) -> Result<()> {
+        match self.secret_take(id, row, layered.message, date, file).await {
+            Err(e @ (Error::Db(_) | Error::Keyring(_) | Error::Locked(_))) => return Err(e),
+            Err(e) => tracing::warn!("what a secret message asked for could not be done: {e}"),
+            Ok(()) => {}
+        }
+        row.seq.took(layered.in_seq, layered.out_seq);
+        self.save_secret_row(id, row)?;
+        self.secret_counted(id, row)
+    }
+
+    /// The other side says how many of this side's messages it took: one whose fate was not known, and is among them,
+    /// arrived.
+    fn secret_counted(&self, id: &str, row: &Row) -> Result<()> {
+        let arrived: Vec<String> = self.db.with(|c| {
+            c.prepare(
+                "SELECT s.sid FROM linked_sends s JOIN linked_secret_out o ON o.account = s.account AND o.random_id = s.sid
+                 WHERE s.account = ?1 AND s.chat = ?2 AND s.state = 'unknown' AND o.chat = ?3 AND o.out_seq / 2 < ?4",
+            )?
+            .query_map(rusqlite::params![id, chat_of(row.id), row.id, row.seq.his_in], |r| r.get(0))?
+            .collect()
+        })?;
+        self.settled_by_receipt(id, &arrived)
     }
 
     /// What came before its turn, taken now that those before it are here.
@@ -752,12 +975,10 @@ impl Linked {
             match row.seq.check(layered.in_seq, layered.out_seq) {
                 Check::Gap => return Ok(()),
                 check => {
-                    self.db.with(|c| c.execute("DELETE FROM linked_secret_waiting WHERE account = ?1 AND chat = ?2 AND out_seq = ?3", rusqlite::params![id, row.id, out_seq]))?;
                     if check == Check::Next {
-                        row.seq.took(layered.in_seq, layered.out_seq);
-                        self.save_secret_row(id, row)?;
-                        self.secret_take(id, row, layered.message, waiting["date"].as_i64().unwrap_or(0), &waiting["file"]).await?;
+                        self.secret_next(id, row, layered, waiting["date"].as_i64().unwrap_or(0), &waiting["file"]).await?;
                     }
+                    self.db.with(|c| c.execute("DELETE FROM linked_secret_waiting WHERE account = ?1 AND chat = ?2 AND out_seq = ?3", rusqlite::params![id, row.id, out_seq]))?;
                 }
             }
         }
@@ -775,9 +996,12 @@ impl Linked {
         })?;
         for (random_id, data, _) in again {
             // Sent again as a service message: a file goes once, and its words are what count.
-            let _ = self
-                .ask(id, json!({ "do": "secret_send", "chat": row.id, "access_hash": row.access_hash, "random_id": random_id, "data": b64(&data), "service": true }), Duration::from_secs(60))
-                .await;
+            let what = json!({ "do": "secret_send", "chat": row.id, "access_hash": row.access_hash, "random_id": random_id, "data": b64(&data), "service": true });
+            match self.ask(id, what, Duration::from_secs(60)).await {
+                // One whose fate was not known has arrived now.
+                Ok(_) => self.settled_by_receipt(id, &[random_id])?,
+                Err(e) => tracing::warn!("a secret message the other side asked for again did not go: {e}"),
+            }
         }
         Ok(())
     }
@@ -861,7 +1085,7 @@ impl Linked {
             Action::Delete(ids) => self.secret_drop_lines(id, &chat, &ids.iter().map(i64::to_string).collect::<Vec<_>>())?,
             Action::Screenshot(_) => self.secret_said(id, row, format!("{name} took a screenshot."), true)?,
             Action::Flush => {
-                self.db.with(|c| c.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2", [id, chat.as_str()]))?;
+                self.secret_drop(id, &chat, None)?;
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": "all" }));
             }
             Action::Layer(l) => {
@@ -876,10 +1100,10 @@ impl Linked {
             Action::AcceptKey { exchange, g_b, fingerprint } => self.secret_key_accepted(id, row, exchange, &g_b, fingerprint).await?,
             Action::CommitKey { exchange, fingerprint } => {
                 if row.pfs["state"] == "accepting" && row.pfs["exchange"].as_str() == Some(exchange.to_string().as_str()) {
-                    let mut keys = self.secret_keys(id, row.id)?;
+                    let mut keys = self.secret_keys(id, row.id).await?;
                     if keys.other().is_some_and(|k| k.id == fingerprint) {
                         std::mem::swap(&mut keys.key, &mut keys.other);
-                        self.save_secret_keys(id, row.id, &keys)?;
+                        self.save_secret_keys(id, row.id, &keys).await?;
                         row.pfs = json!({});
                         row.keyed_count = 0;
                         row.keyed_at = now_ms();
@@ -889,9 +1113,9 @@ impl Linked {
             }
             Action::AbortKey(exchange) => {
                 if row.pfs["state"] == "requested" && row.pfs["exchange"].as_str() == Some(exchange.to_string().as_str()) {
-                    let mut keys = self.secret_keys(id, row.id)?;
+                    let mut keys = self.secret_keys(id, row.id).await?;
                     keys.pfs_a = None;
-                    self.save_secret_keys(id, row.id, &keys)?;
+                    self.save_secret_keys(id, row.id, &keys).await?;
                     row.pfs = json!({});
                     self.save_secret_row(id, row)?;
                 }
@@ -919,10 +1143,10 @@ impl Linked {
         let (group, random) = self.secret_group(id).await?;
         let (b, g_b) = group.half(&random);
         let key = group.key(&b, g_a).map_err(Error::Invalid)?;
-        let mut keys = self.secret_keys(id, row.id)?;
+        let mut keys = self.secret_keys(id, row.id).await?;
         keys.other = Some(b64(&key.bytes));
         keys.pfs_a = None;
-        self.save_secret_keys(id, row.id, &keys)?;
+        self.save_secret_keys(id, row.id, &keys).await?;
         row.pfs = json!({ "state": "accepting", "exchange": exchange.to_string() });
         self.save_secret_row(id, row)?;
         self.secret_send_action(id, row, Action::AcceptKey { exchange, g_b, fingerprint: key.id }).await
@@ -933,7 +1157,7 @@ impl Linked {
         if row.pfs["state"] != "requested" || row.pfs["exchange"].as_str() != Some(exchange.to_string().as_str()) {
             return Ok(());
         }
-        let mut keys = self.secret_keys(id, row.id)?;
+        let mut keys = self.secret_keys(id, row.id).await?;
         let a = keys.pfs_a.as_deref().and_then(unb64).ok_or_else(|| Error::Other("this side's half of the new key is missing".into()))?;
         let cached = self.secret_groups.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
         let group = match cached {
@@ -946,12 +1170,15 @@ impl Linked {
             self.save_secret_row(id, row)?;
             return self.secret_send_action(id, row, Action::AbortKey(exchange)).await;
         }
+        // The new key is kept before the other side is told to write with it: what it writes could not be read otherwise.
+        keys.other = Some(b64(&key.bytes));
+        self.save_secret_keys(id, row.id, &keys).await?;
         // Commit under the old key, then switch; the old one stays to read what was already on its way.
         self.secret_send_action(id, row, Action::CommitKey { exchange, fingerprint }).await?;
         keys.other = keys.key.take();
         keys.key = Some(b64(&key.bytes));
         keys.pfs_a = None;
-        self.save_secret_keys(id, row.id, &keys)?;
+        self.save_secret_keys(id, row.id, &keys).await?;
         row.pfs = json!({});
         row.keyed_count = 0;
         row.keyed_at = now_ms();
@@ -960,13 +1187,20 @@ impl Linked {
 
     /* ───────── what is kept ───────── */
 
-    pub(super) fn secret_drop_lines(&self, id: &str, chat: &str, msgs: &[String]) -> Result<()> {
+    /// Messages that go (all of a chat's, without `msgs`), with their files: what disappears leaves nothing behind.
+    fn secret_drop(&self, id: &str, chat: &str, msgs: Option<&[String]>) -> Result<()> {
+        let gone = self.files_of(id, chat, msgs)?;
         self.db.with(|c| {
-            for m in msgs {
-                c.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, chat, m.as_str()])?;
+            for (_, msg, _) in &gone {
+                c.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, chat, msg])?;
             }
             Ok(())
         })?;
+        self.files_gone(id, &gone)
+    }
+
+    pub(super) fn secret_drop_lines(&self, id: &str, chat: &str, msgs: &[String]) -> Result<()> {
+        self.secret_drop(id, chat, Some(msgs))?;
         self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": "all" }));
         Ok(())
     }
@@ -989,18 +1223,26 @@ impl Linked {
     }
 
     /// A secret chat ended: its keys forgotten; its messages too, when they were deleted.
-    fn secret_forget(&self, id: &str, row: &Row, delete: bool) -> Result<()> {
-        let _ = self.vault.remove(&format!("linked.{id}-secret-{}", row.id));
+    async fn secret_forget(&self, id: &str, row: &Row, delete: bool) -> Result<()> {
+        if let Err(e) = self.vault.forget(&keys_name(id, row.id)).await {
+            tracing::warn!("the keys of a secret chat that ended are still in the vault: {e}");
+        }
+        if delete {
+            self.secret_drop(id, &chat_of(row.id), None)?;
+        }
         self.db.with(|c| {
             c.execute("DELETE FROM linked_secret_out WHERE account = ?1 AND chat = ?2", rusqlite::params![id, row.id])?;
-            c.execute("DELETE FROM linked_secret_waiting WHERE account = ?1 AND chat = ?2", rusqlite::params![id, row.id])?;
-            if delete {
-                c.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2", rusqlite::params![id, chat_of(row.id)])?;
-            }
-            Ok(())
+            c.execute("DELETE FROM linked_secret_waiting WHERE account = ?1 AND chat = ?2", rusqlite::params![id, row.id])
         })?;
         self.tell_secret(id, row)
     }
+}
+
+/// A file to send, sealed: where, and with what (kept with the send, to send the same again).
+struct Sealed {
+    note: Value,
+    media: secret::File,
+    from: std::path::PathBuf,
 }
 
 /// A secret file as Demido's lines show one.

@@ -160,6 +160,16 @@ pub fn webm_to_ogg(webm: &[u8]) -> Result<(Vec<u8>, u32)> {
     Ok((out, seconds.max(1)))
 }
 
+/// How long an Ogg Opus file is, in seconds: its last page says how many samples there are up to it.
+pub fn seconds(ogg: &[u8]) -> Option<u32> {
+    let find = |what: &[u8]| ogg.windows(what.len()).position(|w| w == what);
+    let head = find(b"OpusHead")?;
+    let pre_skip = u64::from(u16::from_le_bytes(ogg.get(head + 10..head + 12)?.try_into().ok()?));
+    let last = ogg.windows(4).rposition(|w| w == b"OggS")?;
+    let samples = u64::from_le_bytes(ogg.get(last + 6..last + 14)?.try_into().ok()?);
+    Some(((samples.saturating_sub(pre_skip) as f64 / 48_000.0).round() as u32).max(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

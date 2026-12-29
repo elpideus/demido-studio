@@ -29,6 +29,7 @@
 //! - [`programs`]  Claude Code and OpenCode: programs on this computer with loops of their own
 //! - `lines`       reading lines from what arrives in pieces: the answers of the runtime and of the providers
 //! - `stopping`    waiting for something, or for the person to stop it
+//! - `connection`  keeping an account or a bot connected to its service, by itself
 
 pub mod adapt;
 pub mod api;
@@ -42,6 +43,7 @@ pub mod characters;
 pub mod charts;
 pub mod chat;
 pub mod checkpoint;
+pub mod connection;
 pub mod db;
 pub mod desktop;
 pub mod email;

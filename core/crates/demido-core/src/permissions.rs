@@ -464,6 +464,7 @@ fn why(level: Level, reach: Reach, around: Around, no_sandbox_because: Option<&s
 
 /// What the person can say to a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[schema(as = PermissionSaid)]
 #[serde(rename_all = "lowercase")]
 pub enum Said {
     /// Yes, this once.

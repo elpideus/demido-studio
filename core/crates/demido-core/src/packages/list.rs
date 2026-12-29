@@ -25,6 +25,7 @@ const FRESH_MS: i64 = 24 * 3600 * 1000;
 
 /// A tool as a list offers it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = ToolListed)]
 pub struct Listed {
     pub name: String,
     pub version: String,

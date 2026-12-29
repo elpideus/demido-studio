@@ -98,6 +98,7 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 /// A newer version, as its release announces it.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = UpdateOffer)]
 pub struct Offer {
     pub version: String,
     /// What the release says is new.

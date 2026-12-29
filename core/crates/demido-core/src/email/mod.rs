@@ -60,6 +60,7 @@ pub struct Unseen {
 
 /// An email account, as the person and the window see it. Never its password.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = EmailAccount)]
 pub struct Account {
     pub id: String,
     pub address: String,
@@ -85,6 +86,7 @@ pub struct Account {
 
 /// An account as the person gives it. For Gmail, the address and the app password are enough.
 #[derive(Clone, Debug, Deserialize, ToSchema)]
+#[schema(as = NewEmailAccount)]
 pub struct NewAccount {
     pub address: String,
     #[serde(default)]
@@ -120,6 +122,7 @@ fn imap() -> String {
 
 /// One message in a list: who, what about, when. Its text only once it was opened.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = EmailSummary)]
 pub struct Summary {
     pub account: String,
     pub folder: String,
@@ -163,6 +166,7 @@ pub struct Opened {
 
 /// A message to send, as the person or the model wrote it.
 #[derive(Clone, Debug, Default, Deserialize, ToSchema)]
+#[schema(as = EmailOutgoing)]
 pub struct Outgoing {
     pub to: String,
     /// Who else it goes to, openly, and who besides without the others seeing (Y16). Separated by commas.
@@ -188,6 +192,7 @@ pub struct Outgoing {
 
 /// A file to send with a message: its name, its type, and its bytes in base64.
 #[derive(Clone, Debug, Deserialize, ToSchema)]
+#[schema(as = EmailFile)]
 pub struct OutFile {
     pub name: String,
     #[serde(default)]
@@ -228,6 +233,7 @@ pub struct Draft {
 
 /// What became of a message deleted: moved to the trash (and can be had back from there), or gone for good.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = EmailDeleted)]
 pub struct Deleted {
     /// The trash it is in now; `null`: it was in the trash already, and is gone.
     pub moved_to: Option<String>,
@@ -559,8 +565,9 @@ impl Mail {
         self.accounts()?.into_iter().find(|a| a.id == id).ok_or_else(|| Error::NotFound(format!("There is no email account \"{id}\" in Demido.")))
     }
 
-    fn password(&self, account: &Account) -> Result<String> {
-        self.vault.get(&vault_name(&account.id))?.ok_or_else(|| Error::Invalid(format!("The account {} has no password any more. Add it again on the Email screen.", account.address)))
+    /// Read beside the server's own work: the system's keyring may wait for the person to answer it.
+    async fn password(&self, account: &Account) -> Result<String> {
+        self.vault.read(&vault_name(&account.id)).await?.ok_or_else(|| Error::Invalid(format!("The account {} has no password any more. Add it again on the Email screen.", account.address)))
     }
 
     /// Adds an account, once it has signed in to its IMAP server with the password given.
@@ -649,9 +656,11 @@ impl Mail {
     }
 
     /// Deletes an account, its password and what was kept of its mail. The mailbox itself is not touched.
-    pub fn remove(&self, id: &str) -> Result<Account> {
+    pub async fn remove(&self, id: &str) -> Result<Account> {
         let account = self.account(id)?;
-        let _ = self.vault.remove(&vault_name(id));
+        if let Err(e) = self.vault.forget(&vault_name(id)).await {
+            tracing::warn!("the password of an email account that was removed is still in the vault: {e}");
+        }
         self.db.with(|c| c.execute("DELETE FROM email_accounts WHERE id = ?1", [id]))?;
         self.events.append("email.account.removed", Some(id), json!({ "address": account.address }))?;
         Ok(account)
@@ -841,7 +850,7 @@ impl Mail {
             // POP3 has one mailbox, the inbox.
             return Ok(vec![Folder { name: "INBOX".into(), role: Some("inbox".into()) }]);
         }
-        let password = self.password(&account)?;
+        let password = self.password(&account).await?;
         let mut session = self.open(&account, &password).await?;
         let names: Vec<async_imap::types::Name> = session.list(Some(""), Some("*")).await.map_err(|e| Error::Net(e.to_string()))?.try_collect().await.map_err(|e| Error::Net(e.to_string()))?;
         let _ = session.logout().await;
@@ -865,7 +874,7 @@ impl Mail {
         if account.incoming == "pop3" {
             return self.search_kept(&account.id, text);
         }
-        let password = self.password(&account)?;
+        let password = self.password(&account).await?;
         let mut session = self.open(&account, &password).await?;
         let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
         let validity = mailbox.uid_validity.unwrap_or(0) as i64;
@@ -890,7 +899,7 @@ impl Mail {
     /// Opens a mailbox to change it (`SELECT`), for the person's own doing in the window (Y10).
     async fn changing(&self, account_id: &str, folder: &str) -> Result<(Account, async_imap::Session<Box<dyn Stream>>, async_imap::types::Mailbox)> {
         let account = self.account(account_id)?;
-        let password = self.password(&account)?;
+        let password = self.password(&account).await?;
         let mut session = self.open(&account, &password).await?;
         let mailbox = session.select(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
         Ok((account, session, mailbox))
@@ -1045,7 +1054,7 @@ impl Mail {
         if account.incoming == "pop3" {
             return self.pop_whole(&account, uid).await;
         }
-        let password = self.password(&account)?;
+        let password = self.password(&account).await?;
         let mut session = self.open(&account, &password).await?;
         let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
         self.numbered_as_listed(&account.id, folder, &mailbox, &[uid])?;
@@ -1175,7 +1184,7 @@ impl Mail {
         if account.incoming == "pop3" {
             return self.pop_refresh(&account, many).await;
         }
-        let password = self.password(&account)?;
+        let password = self.password(&account).await?;
         let mut session = self.open(&account, &password).await?;
         let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
         let validity = mailbox.uid_validity.unwrap_or(0) as i64;
@@ -1272,7 +1281,7 @@ impl Mail {
         let account = self.account(account_id)?;
         // Gmail's labels come with it, once (Y16); they are kept, and changed here when the person changes them.
         if account.incoming == "imap" && is_gmail(&account) {
-            let password = self.password(&account)?;
+            let password = self.password(&account).await?;
             let mut session = self.open(&account, &password).await?;
             let mailbox = session.examine(folder).await.map_err(|e| Error::Invalid(format!("The mailbox \"{folder}\" could not be opened ({e}).")))?;
             self.numbered_as_listed(&account.id, folder, &mailbox, &[uid])?;
@@ -1324,7 +1333,7 @@ impl Mail {
         use lettre::AsyncTransport;
         use lettre::transport::smtp::client::{Tls, TlsParameters};
         let account = self.account(account_id)?;
-        let password = self.password(&account)?;
+        let password = self.password(&account).await?;
         let id = format!("<{}@{}>", uuid::Uuid::now_v7().simple(), account.address.rsplit('@').next().unwrap_or("demido.local"));
         let message = made(&account, out, &id, false, false)?;
         let wire = self.wire(&account.smtp_host, account.smtp_port, "smtp")?;
@@ -1369,7 +1378,7 @@ impl Mail {
     /// A message sent, kept in the server's Sent folder, marked read. `None`: the server names no Sent folder.
     async fn keep_sent(&self, account: &Account, message: &lettre::Message) -> Result<Option<String>> {
         let Some(sent) = self.folders(&account.id).await?.into_iter().find(|f| f.role.as_deref() == Some("sent")).map(|f| f.name) else { return Ok(None) };
-        let password = self.password(account)?;
+        let password = self.password(account).await?;
         let mut session = self.open(account, &password).await?;
         session.append(&sent, Some("(\\Seen)"), None, message.formatted()).await.map_err(|e| Error::Net(e.to_string()))?;
         let _ = session.logout().await;

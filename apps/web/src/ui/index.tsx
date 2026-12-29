@@ -343,7 +343,7 @@ export function NotBuilt({ children, block, label = 'Not built yet' }: { childre
 }
 
 // ───────────── form controls ─────────────
-export function Segmented<T extends string>({ value, onChange, options, label, small, fill }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; label: string; small?: boolean; fill?: boolean }) {
+export function Segmented<T extends string>({ value, onChange, options, label, small, fill }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode }[]; label: string; small?: boolean; fill?: boolean }) {
   const name = useId()
   return (
     <div className={cx('d-segmented', small && 'd-segmented--sm', fill && 'd-segmented--fill')} role="radiogroup" aria-label={label}>

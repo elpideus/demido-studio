@@ -87,6 +87,8 @@ windows-native-keyring-store.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
+# Time a test moves on by itself (connection.rs): the pauses between tries, without waiting for them.
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 # A package of a test's own, signed as a publisher would (minisign 0.10, MIT).
 minisign = "0.10"

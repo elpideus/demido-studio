@@ -288,6 +288,7 @@ pub struct HubPage {
 
 /// A download, as it goes.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = ModelDownload)]
 pub struct Download {
     pub id: String,
     pub repo: String,

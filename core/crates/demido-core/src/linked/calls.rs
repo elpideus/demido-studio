@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 use utoipa::ToSchema;
 
 pub use super::tgcalls::CallKey;
-use super::{Heard, Line, Linked, NewChat, Order};
+use super::{Heard, Line, Linked, NewChat};
 use crate::{Error, Result, now_ms};
 
 /// The bytes of one frame toward WhatsApp: 960 samples of 16-bit PCM, 60 ms at 16 kHz.
@@ -99,7 +99,7 @@ impl Going {
 }
 
 /// What the helper said of a call.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Said {
     Ringing {
         from: Vec<String>,
@@ -373,25 +373,24 @@ impl Linked {
     }
 
     /// Something said to the helper about a call going, unanswered.
-    async fn call_tell(&self, id: &str, what: Value) -> Result<()> {
-        let orders = self.lock().orders.get(id).cloned().ok_or_else(|| Error::Invalid("The account is not connected now.".into()))?;
-        orders.send(Order::Tell { what }).await.map_err(|_| Error::Invalid("The account is not connected now.".into()))
+    fn call_tell(&self, id: &str, what: Value) -> Result<()> {
+        self.tell_connection(id, what)
     }
 
     /// A frame of the person's voice for a call going, unanswered.
-    pub(super) async fn call_say(&self, id: &str, call: &str, frame: &[u8]) -> Result<()> {
+    pub(super) fn call_say(&self, id: &str, call: &str, frame: &[u8]) -> Result<()> {
         use base64::Engine;
         let pcm = base64::engine::general_purpose::STANDARD.encode(frame);
-        self.call_tell(id, json!({ "do": "call_audio", "call": call, "pcm": pcm })).await
+        self.call_tell(id, json!({ "do": "call_audio", "call": call, "pcm": pcm }))
     }
 
     /// A picture of the person's camera for a call going, as the window sends it (`[keyframe 0 or 1]` then one
     /// access unit), unanswered.
-    pub(super) async fn call_show(&self, id: &str, call: &str, picture: &[u8]) -> Result<()> {
+    pub(super) fn call_show(&self, id: &str, call: &str, picture: &[u8]) -> Result<()> {
         use base64::Engine;
         let Some((key, au)) = picture.split_first() else { return Ok(()) };
         let au = base64::engine::general_purpose::STANDARD.encode(au);
-        self.call_tell(id, json!({ "do": "call_video", "call": call, "au": au, "key": *key == 1 })).await
+        self.call_tell(id, json!({ "do": "call_video", "call": call, "au": au, "key": *key == 1 }))
     }
 
     /// The window that carries a call: the person's microphone in (16 kHz mono 16-bit PCM, any length a
@@ -409,7 +408,7 @@ impl Linked {
                         held.extend_from_slice(&sound);
                         while held.len() >= FRAME_BYTES {
                             let frame: Vec<u8> = held.drain(..FRAME_BYTES).collect();
-                            if self.call_say(&id, &call, &frame).await.is_err() {
+                            if self.call_say(&id, &call, &frame).is_err() {
                                 break;
                             }
                         }
@@ -446,7 +445,7 @@ impl Linked {
             tokio::select! {
                 from_window = socket.recv() => match from_window {
                     Some(Ok(Message::Binary(picture))) => {
-                        if self.call_show(&id, &call, &picture).await.is_err() {
+                        if self.call_show(&id, &call, &picture).is_err() {
                             break;
                         }
                     }

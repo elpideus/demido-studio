@@ -740,14 +740,37 @@ async fn a_key_and_a_profile_kept_before_accounts_become_first_accounts() {
     std::fs::write(home.join("programs/claude-code/profile/.credentials.json"), "{}").unwrap();
     std::fs::create_dir_all(home.join("programs/opencode/profile/data")).unwrap();
     // A key as the vault kept it then: under the provider's own name.
-    let facts = json!({ "keys": [{ "name": "gemini", "label": "Gemini API key", "kept_in": "file", "ends_with": "y-42", "added_at": 1 }] });
-    std::fs::write(home.join("vault.json"), facts.to_string()).unwrap();
-    std::fs::write(home.join("vault-keys.json"), json!({ "gemini": GEMINI_KEY }).to_string()).unwrap();
+    let kept_then = || {
+        let read = |name: &str| std::fs::read(home.join(name)).map_or(json!({}), |b| serde_json::from_slice(&b).unwrap());
+        let (mut facts, mut keys) = (read("vault.json"), read("vault-keys.json"));
+        if facts["keys"].is_null() {
+            facts["keys"] = json!([]);
+        }
+        facts["keys"].as_array_mut().unwrap().push(json!({ "name": "gemini", "label": "Gemini API key", "kept_in": "file", "ends_with": "y-42", "added_at": 1 }));
+        keys["gemini"] = json!(GEMINI_KEY);
+        std::fs::write(home.join("vault.json"), facts.to_string()).unwrap();
+        std::fs::write(home.join("vault-keys.json"), keys.to_string()).unwrap();
+    };
+    kept_then();
     let db = Arc::new(Db::memory().unwrap());
     let events = Arc::new(EventLog::new(db.clone()));
     let settings = Arc::new(Settings::load(db.clone(), events.clone()).unwrap());
     let vault = Arc::new(Vault::in_file(&home));
-    let p = Providers::new(db, vault.clone(), settings, events).with_programs(&home, Arc::new(crate::programs::ProcessSpawner));
+    let p = Arc::new(Providers::new(db, vault.clone(), settings, events).with_programs(&home, Arc::new(crate::programs::ProcessSpawner)));
+    // The key is taken over behind, once Demido runs: the keyring may ask the person first.
+    let adopted = async || {
+        p.adopt_old_keys();
+        for _ in 0..400 {
+            if vault.facts("gemini").is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    adopted().await;
+    // The old one could not be removed that time: it is not made a second account at the next start.
+    kept_then();
+    adopted().await;
     let gemini = p.accounts(Some("gemini")).unwrap();
     assert_eq!(gemini.iter().map(|a| (a.label.as_str(), a.is_default)).collect::<Vec<_>>(), [("Account 1", true)]);
     assert_eq!(vault.get(&format!("gemini.{}", gemini[0].id)).unwrap().as_deref(), Some(GEMINI_KEY));
@@ -819,19 +842,19 @@ async fn a_session_with_a_model_elsewhere_is_answered_and_says_what_it_cost() {
     assert_eq!(sent["messages"], json!([{ "role": "user", "content": "Capital of France?" }]));
 }
 
-#[test]
-fn search_keys_are_offered_while_the_limit_allows_and_each_search_is_counted() {
+#[tokio::test]
+async fn search_keys_are_offered_while_the_limit_allows_and_each_search_is_counted() {
     let (p, settings, _home) = providers("http://127.0.0.1:1");
     // No key: nothing offered, nothing said.
-    assert_eq!(p.search_keys(), (Vec::new(), None));
+    assert_eq!(p.search_keys().await, (Vec::new(), None));
     p.vault().put("brave.main", "brave-test-not-real-1").unwrap();
     p.vault().put("tavily.main", "tvly-test-not-real-2").unwrap();
-    let (keys, said) = p.search_keys();
+    let (keys, said) = p.search_keys().await;
     assert_eq!(keys.iter().map(|k| (k.service, k.key.as_str())).collect::<Vec<_>>(), [(crate::web::Keyed::Brave, "brave-test-not-real-1"), (crate::web::Keyed::Tavily, "tvly-test-not-real-2")]);
     assert!(said.is_none());
     // Turned off, a key stays and is not used.
     settings.set("web.brave", json!(false)).unwrap();
-    assert_eq!(p.search_keys().0.iter().map(|k| k.service).collect::<Vec<_>>(), [crate::web::Keyed::Tavily]);
+    assert_eq!(p.search_keys().await.0.iter().map(|k| k.service).collect::<Vec<_>>(), [crate::web::Keyed::Tavily]);
 
     // A search is counted with the providers' spending, against the answer it was for.
     p.record_search(&crate::web::Paid { service: crate::web::Keyed::Tavily, usd: 0.008, exact: false }, For { session: Some("s1"), message: Some("m1"), account: None }).unwrap();
@@ -843,9 +866,26 @@ fn search_keys_are_offered_while_the_limit_allows_and_each_search_is_counted() {
     // At the month's limit no key is offered, and why is said; the free services are the ladder's own business.
     settings.set("providers.monthlyLimit", json!("1")).unwrap();
     p.db.with(|c| c.execute("INSERT INTO usage (at, provider, model, input, cached, cache_written, output, cost_usd, exact) VALUES (?1, 'anthropic', 'x', 0, 0, 0, 0, 0.995, 1)", [now_ms()])).unwrap();
-    let (keys, said) = p.search_keys();
+    let (keys, said) = p.search_keys().await;
     assert!(keys.is_empty());
     assert!(said.as_deref().is_some_and(|s| s.starts_with("Your keys for search services were not used: Demido has counted $1.00 spent this month")), "{said:?}");
+}
+
+/// A keyring asks the person first, and may wait for them for minutes: nothing else waits with it.
+#[tokio::test]
+async fn a_keyring_that_asks_first_holds_nothing_else_up() {
+    use crate::vault::tests::{asking_first, turns_beside};
+    let with = |vault: Arc<Vault>| {
+        let db = Arc::new(Db::memory().unwrap());
+        let events = Arc::new(EventLog::new(db.clone()));
+        let settings = Arc::new(Settings::load(db.clone(), events.clone()).unwrap());
+        Arc::new(Providers::new(db, vault, settings, events))
+    };
+    let home = crate::testing::TempDir::new("demido-providers-asked");
+    let p = with(asking_first(&home, "brave.main", "brave-test-not-real-1"));
+    let ((keys, said), turns) = turns_beside(p.search_keys()).await;
+    assert_eq!((keys.len(), said), (1, None));
+    assert!(turns > 5, "{turns}");
 }
 
 /// A limit for each provider (DECISIONS U47): held at that provider beside the month's for all, kept in Spending; what

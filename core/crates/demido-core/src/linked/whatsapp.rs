@@ -5,12 +5,17 @@
 //! The helper keeps WhatsApp's keys in the account's own folder (`linked/<id>/whatsapp.db`, readable by the
 //! person's user only), and speaks to the core in lines of JSON, one a message:
 //!
-//! - the core says `{"do":"send","n":1,"chat":"<jid>","text":"…"}` and `{"do":"sign_out"}`;
+//! - the core says `{"do":"send","n":1,"within":60000,"sid":"3EB0…","chat":"<jid>","text":"…"}` (`within`: how many
+//!   milliseconds are left to begin it, after which it is not to be done; `sid`: the id the message is sent with, the same
+//!   at every try, so that the phones it reaches show one message), `{"do":"connect"}` (now, not after a pause) and
+//!   `{"do":"sign_out"}`;
 //! - the helper says `{"event":"qr","code":"…"}` (to scan, a new one now and then), `{"event":"pair_code",
 //!   "code":"ABCD-EFGH"}` (to type on the phone), `{"event":"linked","id","name","phone"}`, `{"event":"chat",
 //!   "id","name","kind"}`, `{"event":"message","chat","chat_name","kind","id","from_id","from_name","mine","text",
-//!   "at"}`, `{"event":"answer","n":1,"line":{…}}` or `{"event":"answer","n":1,"error":"…"}`, and
-//!   `{"event":"gone","why":"…"}` when the phone unlinked it.
+//!   "at"}`, `{"event":"answer","n":1,"line":{…}}` or `{"event":"answer","n":1,"error":"…"}` (with `"unknown":true`
+//!   when it may have been done all the same), `{"event":"connected"}` and `{"event":"disconnected","why":"…"}` (it
+//!   connects again by itself), `{"event":"gone","why":"…"}` when the phone unlinked it, and `{"event":"refused",
+//!   "why":"…"}` when WhatsApp does not let the account in though the link holds (banned for a while, Demido too old).
 //!
 //! WhatsApp gives no chat's history on demand: what came since linking (and what the phone sent at linking) is
 //! what there is.
@@ -20,9 +25,11 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
 
-use super::{Heard, Line, NewChat, Order, Step};
+use super::orders::Reply;
+use super::{Heard, Line, NewChat, Order, ReadTo, Step};
 use crate::{Error, Result};
 
 const NAME: &str = if cfg!(windows) { "demido-whatsapp.exe" } else { "demido-whatsapp" };
@@ -75,6 +82,9 @@ pub(super) fn line_from(v: &Value) -> Line {
         raw: v["raw"].as_str().map(str::to_string),
         extra: some("extra"),
         pinned: v["pinned"] == true,
+        edited: v["edited"] == true,
+        deleted: v["deleted"] == true,
+        starred: v["starred"] == true,
         ..Line::default()
     }
 }
@@ -114,7 +124,7 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
         }),
         "receipt" | "reaction" | "edit" | "typing" if status => None,
         "qr" => Some(Heard::Step(Step { kind: "qr".into(), hint: None, show: qr_svg(v["code"].as_str()?), problem: None })),
-        "pair_code" => Some(Heard::Step(Step { kind: "pair_code".into(), hint: None, show: Some(text(v, "code")), problem: None })),
+        "pair_code" => Some(Heard::Step(Step { kind: "pair_code".into(), hint: None, show: v["code"].as_str().map(str::to_string), problem: v["problem"].as_str().map(str::to_string) })),
         "linked" => Some(Heard::Linked { me: text(v, "id"), name: v["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("WhatsApp").to_string(), handle: text(v, "phone") }),
         "chat" => Some(Heard::Chats(vec![NewChat {
             id: text(v, "id"),
@@ -150,7 +160,14 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
         "receipt" => Some(Heard::Receipt { chat: text(v, "chat"), ids: v["ids"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect(), state: text(v, "state") }),
         "typing" => Some(Heard::Typing { chat: text(v, "chat"), from_id: text(v, "from_id"), state: text(v, "state") }),
         "picture" => Some(Heard::Picture { id: text(v, "id") }),
-        "read_elsewhere" => Some(Heard::ReadElsewhere { chat: text(v, "chat") }),
+        "read_elsewhere" => {
+            let upto = match (v["ids"].as_array(), v["upto"].as_i64()) {
+                (Some(ids), _) => ReadTo::These(ids.iter().filter_map(Value::as_str).map(str::to_string).collect()),
+                (None, Some(at)) => ReadTo::Time(at),
+                (None, None) => ReadTo::All,
+            };
+            Some(Heard::ReadElsewhere { chat: text(v, "chat"), upto })
+        }
         "pinned" => Some(Heard::Pinned { chat: text(v, "chat"), ids: v["ids"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect(), pinned: v["pinned"] == true }),
         "starred" => Some(Heard::Starred { chat: text(v, "chat"), id: text(v, "id"), starred: v["starred"] == true }),
         "sticker_faved" => Some(Heard::Faved(super::Faved {
@@ -163,7 +180,7 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
             at: v["at"].as_i64().unwrap_or_else(crate::now_ms),
         })),
         "deleted_for_me" => Some(Heard::Gone4Me { chat: text(v, "chat"), id: text(v, "id") }),
-        "cleared" => Some(Heard::Cleared { chat: text(v, "chat"), delete: v["delete"] == true }),
+        "cleared" => Some(Heard::Cleared { chat: text(v, "chat"), delete: v["delete"] == true, upto: v["upto"].as_i64(), keep_starred: v["keep_starred"] == true }),
         "presence" => Some(Heard::Presence { who: text(v, "who"), online: v["online"] == true, last_seen: v["last_seen"].as_i64() }),
         "poll_vote" => {
             Some(Heard::PollVote { chat: text(v, "chat"), poll: text(v, "poll"), vote: json!({ "voter": v["voter"], "mine": v["mine"], "payload": v["payload"], "iv": v["iv"], "at": v["at"] }) })
@@ -182,40 +199,52 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
             let name = text(v, "name");
             (!ids.is_empty() && !name.trim().is_empty()).then(|| Heard::Name { ids, name, weak: v["weak"] == true })
         }
+        "connected" => Some(Heard::Connected),
+        "disconnected" => Some(Heard::Broke(v["why"].as_str().unwrap_or("The connection to WhatsApp broke.").to_string())),
+        "refused" => Some(Heard::Refused(v["why"].as_str().unwrap_or("WhatsApp does not let this account in now.").to_string())),
         "gone" => Some(Heard::Gone(v["why"].as_str().unwrap_or("WhatsApp unlinked this device.").to_string())),
         _ => None,
     }
 }
 
-/// What waits for the helper's answer: a message sent, or anything else asked.
-enum Waiting {
-    Line(oneshot::Sender<Result<Line>>),
-    Value(oneshot::Sender<Result<Value>>),
+/// What an order's answer says: what was asked for, that it was not done, or that nobody knows.
+fn answered(v: Value) -> Result<Value> {
+    let Some(why) = v["error"].as_str() else { return Ok(v) };
+    if v["unknown"] == true {
+        return Err(Error::Unsure(format!("WhatsApp did not say whether this was done ({why}). Look in the chat before you do it again.")));
+    }
+    Err(Error::Net(format!("WhatsApp did not do it: {why}")))
 }
 
-/// Speaks with the helper until it ends.
+/// Speaks with the helper until it ends. The orders it had not answered then are let go of: one that was begun is not
+/// known to be done or not (`Came::Unknown`).
 async fn talk<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(read: R, mut write: W, tx: mpsc::Sender<Heard>, mut orders: mpsc::Receiver<Order>) -> Result<()> {
     let mut lines = read.lines();
-    let mut waiting: HashMap<u64, Waiting> = HashMap::new();
+    let mut waiting: HashMap<u64, Reply<Value>> = HashMap::new();
     let mut n = 0u64;
+    // What went wrong in the helper last: why it stopped, if it does.
+    let mut problem: Option<String> = None;
+    let stopped = |problem: &Option<String>| Error::Net(problem.as_ref().map_or("WhatsApp's helper stopped.".into(), |p| format!("WhatsApp's helper stopped: {p}.")));
     loop {
         tokio::select! {
             got = lines.next_line() => {
                 let Some(line) = got.map_err(|e| Error::Net(format!("WhatsApp's helper could not be read ({e}).")))? else {
-                    return Err(Error::Net("WhatsApp's helper stopped.".into()));
+                    return Err(stopped(&problem));
                 };
-                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    tracing::warn!("WhatsApp's helper said something that could not be read ({} characters)", line.len());
+                    continue;
+                };
                 if v["event"] == "answer" {
-                    let error = v["error"].as_str().map(|e| Error::Net(format!("WhatsApp did not do it: {e}")));
-                    match v["n"].as_u64().and_then(|n| waiting.remove(&n)) {
-                        Some(Waiting::Line(done)) => { let _ = done.send(match error { Some(e) => Err(e), None => Ok(line_from(&v["line"])) }); }
-                        Some(Waiting::Value(done)) => { let _ = done.send(match error { Some(e) => Err(e), None => Ok(v) }); }
-                        None => {}
+                    if let Some(done) = v["n"].as_u64().and_then(|n| waiting.remove(&n)) {
+                        done.send(answered(v));
                     }
                     continue;
                 }
                 if v["event"] == "problem" {
-                    tracing::warn!("WhatsApp's helper: {}", v["text"].as_str().unwrap_or_default());
+                    let what = v["text"].as_str().unwrap_or_default();
+                    tracing::warn!("WhatsApp's helper: {what}");
+                    problem = Some(what.trim_end_matches('.').to_string());
                     continue;
                 }
                 if let Some(heard) = heard_of(&v) && tx.send(heard).await.is_err() {
@@ -223,35 +252,30 @@ async fn talk<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(read: R, mut write
                 }
             }
             order = orders.recv() => match order {
-                Some(Order::Send { chat, text, done }) => {
-                    n += 1;
-                    let said = json!({ "do": "send", "n": n, "chat": chat, "text": text }).to_string() + "\n";
-                    if write.write_all(said.as_bytes()).await.is_err() || write.flush().await.is_err() {
-                        let _ = done.send(Err(Error::Net("WhatsApp's helper stopped.".into())));
-                        return Err(Error::Net("WhatsApp's helper stopped.".into()));
+                Some(Order::Ask { mut what, until, done }) => {
+                    // Begun here: from now on only the helper can say what became of it, or that its time was up.
+                    if !done.begin() {
+                        continue;
                     }
-                    waiting.insert(n, Waiting::Line(done));
-                }
-                Some(Order::Ask { mut what, done }) => {
                     n += 1;
                     what["n"] = json!(n);
+                    what["within"] = json!(until.saturating_duration_since(Instant::now()).as_millis() as u64);
                     let said = what.to_string() + "\n";
                     if write.write_all(said.as_bytes()).await.is_err() || write.flush().await.is_err() {
-                        let _ = done.send(Err(Error::Net("WhatsApp's helper stopped.".into())));
-                        return Err(Error::Net("WhatsApp's helper stopped.".into()));
+                        // A line that did not reach the helper whole is not read: it was not done.
+                        done.send(Err(Error::Net("WhatsApp's helper stopped, so this was not done. Demido is starting it again: try again in a moment.".into())));
+                        return Err(stopped(&problem));
                     }
-                    waiting.insert(n, Waiting::Value(done));
+                    waiting.insert(n, done);
                 }
                 Some(Order::Tell { what }) => {
                     let said = what.to_string() + "\n";
                     if write.write_all(said.as_bytes()).await.is_err() || write.flush().await.is_err() {
-                        return Err(Error::Net("WhatsApp's helper stopped.".into()));
+                        return Err(stopped(&problem));
                     }
                 }
-                // WhatsApp gives no history on demand: what was kept is all there is.
-                Some(Order::History { done, .. }) => { let _ = done.send(Ok(Vec::new())); }
                 // A file is fetched whole into its place by the helper, which writes it as it comes (`stream.rs`).
-                Some(Order::Fetch { chunks, .. }) => { let _ = chunks.send(Err(Error::Invalid("WhatsApp's files are fetched whole.".into()))).await; }
+                Some(Order::Fetch { chunks, .. }) => { let _ = chunks.try_send(Err(Error::Invalid("WhatsApp's files are fetched whole.".into()))); }
                 Some(Order::SignOut { done }) => {
                     let _ = write.write_all(b"{\"do\":\"sign_out\"}\n").await;
                     let _ = write.flush().await;
@@ -284,10 +308,20 @@ pub struct StandIn {
     pub rich: bool,
     /// Charles calls a few seconds after linking (the window's trial of calls, G42).
     pub ring: bool,
+    /// How many times the helper was started.
+    pub tried: std::sync::atomic::AtomicUsize,
+    /// What becomes of the next messages sent, one after another; those after them go at once.
+    pub fates: std::sync::Mutex<std::collections::VecDeque<super::telegram::Fate>>,
+    /// Lines the helper is to say, once `news` says there are some.
+    pub says: std::sync::Mutex<Vec<Value>>,
+    pub news: tokio::sync::Notify,
 }
 
 #[cfg(any(test, debug_assertions))]
 async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio::io::DuplexStream) {
+    // In the window's trial what is sent is sent now; a test has a time it can count on.
+    let rich = s.rich;
+    let at = move |set: i64| if rich { crate::now_ms() } else { set };
     let (read, mut write) = tokio::io::split(side);
     let out = |v: Value| v.to_string() + "\n";
     let first = match &phone {
@@ -295,8 +329,10 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
         None => json!({ "event": "qr", "code": "2@stand-in,qr" }),
     };
     let rich = s.rich;
+    // Linked already, it has nothing to show the person.
+    let again = s.tried.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
     for v in [
-        first,
+        if again { json!({ "event": "connected" }) } else { first },
         json!({ "event": "linked", "id": "15550001@s.whatsapp.net", "name": "Ada", "phone": "+15550001" }),
         json!({ "event": "chat", "id": "15550002@s.whatsapp.net", "name": "Charles", "kind": "direct" }),
         json!({ "event": "message", "chat": "15550002@s.whatsapp.net", "chat_name": "Charles", "kind": "direct", "id": "m1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "text": "Tea at four?", "at": 2_000 }),
@@ -347,6 +383,7 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
     {
         let _ = write.write_all(out(v).as_bytes()).await;
     }
+    let _ = write.write_all(out(json!({ "event": "connected" })).as_bytes()).await;
     // A call, ringing on its own a few seconds after linking (the window's trial), or when a test asks.
     let ring =
         |call: &str, video: bool| out(json!({ "event": "call_incoming", "call": call, "from": ["999@lid", "15550002@s.whatsapp.net"], "name": "Charles", "video": video, "at": crate::now_ms() }));
@@ -355,6 +392,7 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
         out(json!({ "event": "call_video", "call": call, "au": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0u8, 0, 0, 1, 0x65, 9]), "key": true, "orientation": 1 }))
     };
     let (rang_tx, mut rang) = tokio::sync::mpsc::channel::<String>(4);
+    let (late_tx, mut late) = tokio::sync::mpsc::unbounded_channel::<Value>();
     if s.ring {
         let rang_tx = rang_tx.clone();
         tokio::spawn(async move {
@@ -369,6 +407,17 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
             got = lines.next_line() => match got { Ok(Some(line)) => line, _ => break },
             Some(call) = rang.recv() => {
                 let _ = write.write_all(ring(&call, false).as_bytes()).await;
+                continue;
+            }
+            Some(answer) = late.recv() => {
+                let _ = write.write_all(out(answer).as_bytes()).await;
+                continue;
+            }
+            _ = s.news.notified() => {
+                let says = std::mem::take(&mut *s.says.lock().unwrap());
+                for v in says {
+                    let _ = write.write_all(out(v).as_bytes()).await;
+                }
                 continue;
             }
         };
@@ -399,19 +448,42 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                 let _ = write.write_all(out(json!({ "event": "answer", "n": v["n"] })).as_bytes()).await;
             }
             Some("send") => {
-                s.sent.lock().unwrap().push((text(&v, "chat"), text(&v, "text")));
-                s.sent_ids.lock().unwrap().push(format!("s{}", v["n"]));
-                if v["quote"].is_object() {
-                    s.quoted.lock().unwrap().push(v["quote"].clone());
+                use super::telegram::Fate;
+                let fate = s.fates.lock().unwrap().pop_front();
+                if let Some(Fate::No(why)) = fate {
+                    let _ = write.write_all(out(json!({ "event": "answer", "n": v["n"], "error": why })).as_bytes()).await;
+                    continue;
                 }
-                if v["file"].is_object() {
-                    s.files.lock().unwrap().push(v["file"].clone());
+                let id = text(&v, "sid");
+                // The phones it reaches show one message, however often it is sent with the same id.
+                if !s.sent_ids.lock().unwrap().contains(&id) {
+                    s.sent.lock().unwrap().push((text(&v, "chat"), text(&v, "text")));
+                    s.sent_ids.lock().unwrap().push(id.clone());
+                    if v["quote"].is_object() {
+                        s.quoted.lock().unwrap().push(v["quote"].clone());
+                    }
+                    if v["file"].is_object() {
+                        s.files.lock().unwrap().push(v["file"].clone());
+                    }
+                    if v["copy"].is_object() {
+                        s.copied.lock().unwrap().push(v["copy"].clone());
+                    }
                 }
-                if v["copy"].is_object() {
-                    s.copied.lock().unwrap().push(v["copy"].clone());
+                let answer = json!({ "event": "answer", "n": v["n"], "line": { "chat": v["chat"], "id": id, "from_id": "15550001@s.whatsapp.net", "from_name": "Ada", "mine": true, "text": v["text"], "at": at(3_000) } });
+                match fate {
+                    // It went, and the helper stops before it can say so.
+                    Some(Fate::Breaks) => return,
+                    Some(Fate::Late(by)) => {
+                        let late = late_tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(by).await;
+                            let _ = late.send(answer);
+                        });
+                    }
+                    _ => {
+                        let _ = write.write_all(out(answer).as_bytes()).await;
+                    }
                 }
-                let answer = json!({ "event": "answer", "n": v["n"], "line": { "chat": v["chat"], "id": format!("s{}", v["n"]), "from_id": "15550001@s.whatsapp.net", "from_name": "Ada", "mine": true, "text": v["text"], "at": 3_000 } });
-                let _ = write.write_all(out(answer).as_bytes()).await;
             }
             Some("sign_out") => {
                 s.signed_out.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -436,7 +508,7 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                         let _ = tokio::fs::write(text(&v, "path"), b"OggS..").await;
                     }
                     "status_post" => {
-                        answer["story"] = json!({ "who": "", "who_name": "Ada", "id": format!("my-{}", v["n"]), "at": crate::now_ms(), "expires": crate::now_ms() + 86_400_000, "text": v["text"], "seen": true, "mine": true, "raw": "cmF3" })
+                        answer["story"] = json!({ "who": "", "who_name": "Ada", "id": v["sid"], "at": crate::now_ms(), "expires": crate::now_ms() + 86_400_000, "text": v["text"], "seen": true, "mine": true, "raw": "cmF3" })
                     }
                     // The hash WhatsApp names a sticker by: the favourite's, or the sticker's in Charles's chat.
                     "sticker_fave" => answer["hash"] = json!(if text(&v, "raw") == "ZmF2cmF3" { "ZmF2b3VyaXRl" } else { "c3RpY2tlcg==" }),
@@ -454,13 +526,7 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                     "tally" => answer["answers"] = json!([{ "text": "Tea", "by": ["15550002@s.whatsapp.net"] }, { "text": "Coffee", "by": [] }]),
                     "check" => answer["id"] = json!(format!("{}@s.whatsapp.net", text(&v, "phone").chars().filter(char::is_ascii_digit).collect::<String>())),
                     "forward" => {
-                        let lines: Vec<Value> = v["to"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|to| json!({ "chat": to, "id": format!("f{}", v["n"]), "from_id": "15550001@s.whatsapp.net", "mine": true, "text": "forwarded", "at": 3_500, "forwarded": true }))
-                            .collect();
-                        answer["lines"] = json!(lines);
+                        answer["lines"] = json!([{ "chat": v["to"], "id": v["sid"], "from_id": "15550001@s.whatsapp.net", "mine": true, "text": "forwarded", "at": at(3_500), "forwarded": true }])
                     }
                     "picture" => answer["url"] = Value::Null,
                     "info" => {
@@ -515,7 +581,7 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                 // A status of the person's seen by Charles, as his phone's receipt says (G41).
                 if what == "status_post" {
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                    let viewed = json!({ "event": "story_viewed", "ids": [format!("my-{}", v["n"])], "who": ["999@lid", "15550002@s.whatsapp.net"], "at": crate::now_ms() });
+                    let viewed = json!({ "event": "story_viewed", "ids": [v["sid"]], "who": ["999@lid", "15550002@s.whatsapp.net"], "at": crate::now_ms() });
                     let _ = write.write_all(out(viewed).as_bytes()).await;
                 }
                 // A channel open: WhatsApp tells its posts' reaction counts as they change.

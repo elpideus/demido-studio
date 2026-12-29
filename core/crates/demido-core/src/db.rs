@@ -654,6 +654,70 @@ const MIGRATIONS: &[&str] = &[
         from_t INTEGER NOT NULL,
         to_t   INTEGER NOT NULL
      ) STRICT, WITHOUT ROWID;",
+    // 42: Accounts and bots that stay connected, and send once. How far a bot's news was taken in, and an account's
+    // (`position`, Telegram's numbering). `linked_sends`: every message sent, by its own id, and what became of it (`at`: its first try, `tried`:
+    // its last; `known`: the newest message before the first).
+    // `linked_gaps`: what is missing between two kept messages of a chat, or of its topic. Two chats' messages with
+    // one id shared a file's name: those files are fetched again. And as nobody knows what was missed before this,
+    // every chat but WhatsApp's (which gives no history) has one gap from its oldest kept message to its newest:
+    // it closes page by page as the chat is read.
+    "ALTER TABLE bots ADD COLUMN taken INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE bots ADD COLUMN taken_at INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_accounts ADD COLUMN position TEXT;
+     CREATE INDEX linked_messages_by_person ON linked_messages (account, from_id);
+     CREATE INDEX linked_messages_by_id ON linked_messages (account, id, chat);
+     CREATE TABLE linked_sends (
+        account  TEXT NOT NULL REFERENCES linked_accounts (id) ON DELETE CASCADE,
+        key      TEXT NOT NULL,
+        chat     TEXT NOT NULL,
+        body     TEXT NOT NULL,
+        sid      TEXT NOT NULL,
+        state    TEXT NOT NULL,
+        msg_chat TEXT,
+        msg      TEXT,
+        draft    TEXT,
+        note     TEXT,
+        known    TEXT,
+        at       INTEGER NOT NULL,
+        tried    INTEGER NOT NULL,
+        PRIMARY KEY (account, key)
+     ) STRICT;
+     CREATE INDEX linked_sends_by_sid ON linked_sends (account, sid);
+     CREATE TABLE linked_gaps (
+        account   TEXT NOT NULL REFERENCES linked_accounts (id) ON DELETE CASCADE,
+        chat      TEXT NOT NULL,
+        topic     TEXT NOT NULL DEFAULT '',
+        after_at  INTEGER NOT NULL,
+        after_id  TEXT NOT NULL,
+        before_at INTEGER NOT NULL,
+        before_id TEXT NOT NULL,
+        PRIMARY KEY (account, chat, topic, after_at, after_id)
+     ) STRICT;
+     UPDATE linked_messages SET file = NULL WHERE (account, file) IN
+        (SELECT account, file FROM linked_messages WHERE file IS NOT NULL GROUP BY account, file HAVING COUNT(*) > 1);
+     INSERT INTO linked_gaps (account, chat, topic, after_at, after_id, before_at, before_id)
+        SELECT account, chat, '', o_at, o_id, n_at, n_id FROM (
+            SELECT DISTINCT m.account, m.chat,
+                first_value(m.at) OVER oldest AS o_at, first_value(m.id) OVER oldest AS o_id,
+                first_value(m.at) OVER newest AS n_at, first_value(m.id) OVER newest AS n_id
+            FROM linked_messages m JOIN linked_accounts a ON a.id = m.account
+            WHERE a.service IN ('telegram', 'discord') AND m.chat NOT LIKE 'secret:%' AND m.id NOT GLOB '*[^0-9]*'
+            WINDOW oldest AS (PARTITION BY m.account, m.chat ORDER BY m.at, length(m.id), m.id),
+                   newest AS (PARTITION BY m.account, m.chat ORDER BY m.at DESC, length(m.id) DESC, m.id DESC)
+        ) WHERE o_id != n_id;
+     INSERT INTO linked_gaps (account, chat, topic, after_at, after_id, before_at, before_id)
+        SELECT account, chat, topic, o_at, o_id, n_at, n_id FROM (
+            SELECT DISTINCT t.account, t.chat, t.topic,
+                first_value(t.at) OVER oldest AS o_at, first_value(t.id) OVER oldest AS o_id,
+                first_value(t.at) OVER newest AS n_at, first_value(t.id) OVER newest AS n_id
+            FROM (
+                SELECT m.account, m.chat, COALESCE(json_extract(m.extra, '$.topic'), '1') AS topic, m.at, m.id
+                FROM linked_messages m JOIN linked_chats c ON c.account = m.account AND c.id = m.chat
+                WHERE json_extract(c.extra, '$.forum') = 1 AND m.id NOT GLOB '*[^0-9]*'
+            ) t
+            WINDOW oldest AS (PARTITION BY t.account, t.chat, t.topic ORDER BY t.at, length(t.id), t.id),
+                   newest AS (PARTITION BY t.account, t.chat, t.topic ORDER BY t.at DESC, length(t.id) DESC, t.id DESC)
+        ) WHERE o_id != n_id;",
 ];
 
 pub struct Db {
@@ -728,5 +792,59 @@ mod tests {
             db.with(|c| c.prepare("SELECT place, head_again, text_again FROM email_messages ORDER BY uid")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()).unwrap();
         assert_eq!(rows, [(1, false, false), (2, true, false), (3, true, false), (4, true, true), (5, false, true)]);
         assert_eq!(db.with(|c| c.query_row("SELECT pop_next FROM email_accounts", [], |r| r.get::<_, i64>(0))).unwrap(), 10);
+    }
+
+    /// Runs the migrations from one to another, as `prepare` does.
+    fn migrate(conn: &Connection, from: usize, to: usize) {
+        for sql in &MIGRATIONS[from..to] {
+            conn.execute_batch(&format!("BEGIN; {sql}\n; COMMIT;")).unwrap();
+        }
+    }
+
+    #[test]
+    fn files_two_chats_shared_are_forgotten_and_what_may_be_missing_in_old_chats_is_noted() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let this = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE linked_sends")).unwrap();
+        migrate(&conn, 0, this);
+        for (id, service) in [("t", "telegram"), ("w", "whatsapp")] {
+            conn.execute("INSERT INTO linked_accounts (id, service, name, handle, me, state, created_at) VALUES (?1, ?2, 'Mia', '', '7', 'linked', 1)", [id, service]).unwrap();
+        }
+        let line = |account: &str, chat: &str, id: &str, at: i64, file: Option<&str>, extra: Option<&str>| {
+            conn.execute(
+                "INSERT INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at, file, extra) VALUES (?1, ?2, ?3, '9', 'Ada', 0, 'x', ?4, ?5, ?6)",
+                rusqlite::params![account, chat, id, at, file, extra],
+            )
+            .unwrap();
+        };
+        // Two channels, a message 9 and a message 10 of one second; one file's name for two of them.
+        for chat in ["-1000000000001", "-1000000000002"] {
+            line("t", chat, "9", 1000, Some("9.jpg"), None);
+            line("t", chat, "10", 1000, None, None);
+        }
+        line("t", "-1000000000001", "11", 2000, Some("11.jpg"), None);
+        line("t", "5", "12", 1000, None, None);
+        line("t", "secret:4", "13", 1000, None, None);
+        line("t", "secret:4", "14", 2000, None, None);
+        line("w", "1@s.whatsapp.net", "3EB01", 1000, None, None);
+        line("w", "1@s.whatsapp.net", "3EB02", 2000, None, None);
+        // A forum: its topics have gaps of their own.
+        conn.execute("INSERT INTO linked_chats (account, id, name, kind, extra) VALUES ('t', '-1000000000003', 'Forum', 'group', '{\"forum\":true}')", []).unwrap();
+        line("t", "-1000000000003", "20", 1000, None, Some("{\"topic\":\"20\"}"));
+        line("t", "-1000000000003", "21", 2000, None, Some("{\"topic\":\"20\"}"));
+        line("t", "-1000000000003", "22", 3000, None, None);
+        migrate(&conn, this, MIGRATIONS.len());
+        let files: Vec<Option<String>> =
+            conn.prepare("SELECT file FROM linked_messages WHERE account = 't' AND id IN ('9', '11') ORDER BY id, chat").unwrap().query_map([], |r| r.get(0)).unwrap().map(|f| f.unwrap()).collect();
+        assert_eq!(files, [Some("11.jpg".to_string()), None, None], "a name of one message stays, one of two is forgotten");
+        let gaps: Vec<(String, String, String, String)> = conn
+            .prepare("SELECT chat, topic, after_id, before_id FROM linked_gaps ORDER BY chat, topic")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|g| g.unwrap())
+            .collect();
+        let gap = |chat: &str, topic: &str, after: &str, before: &str| (chat.to_string(), topic.to_string(), after.to_string(), before.to_string());
+        assert_eq!(gaps, [gap("-1000000000001", "", "9", "11"), gap("-1000000000002", "", "9", "10"), gap("-1000000000003", "", "20", "22"), gap("-1000000000003", "20", "20", "21")]);
     }
 }

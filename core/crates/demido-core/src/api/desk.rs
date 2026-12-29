@@ -21,6 +21,7 @@ pub struct Working {
 
 /// Something that waits for the person.
 #[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = DeskNeed)]
 pub struct Need {
     /// `permission`, `plan`, `mail` or `chat`.
     pub kind: String,

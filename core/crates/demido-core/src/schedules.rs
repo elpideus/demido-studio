@@ -120,6 +120,7 @@ pub struct New {
 
 /// A change to a schedule. What is left out stays as it is.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, ToSchema)]
+#[schema(as = ScheduleChange)]
 pub struct Change {
     pub what: Option<String>,
     pub when: Option<When>,

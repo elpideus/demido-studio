@@ -25,6 +25,7 @@ const AFTER: usize = 90;
 
 /// A session that a search found.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = SessionFound)]
 pub struct Found {
     /// The session's id.
     pub session: String,

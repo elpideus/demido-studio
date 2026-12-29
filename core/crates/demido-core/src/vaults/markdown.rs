@@ -23,6 +23,7 @@ pub enum Form {
 
 /// One link in a note.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = NoteLink)]
 pub struct Link {
     /// What it points at, as written, without its heading or block: `Folder/Name`, `Name.md`, `a.png`. Empty for a
     /// link to a heading of the same note.

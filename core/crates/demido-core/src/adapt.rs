@@ -78,6 +78,7 @@ pub struct FileChange {
 
 /// A change to the window.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = WindowChange)]
 pub struct Change {
     pub n: u32,
     /// The person's words that asked for it.
@@ -158,6 +159,7 @@ pub struct Touched {
 
 /// A change, as the Changes window shows it.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = WindowChangeShown)]
 pub struct Shown {
     pub n: u32,
     pub said: String,
@@ -177,6 +179,7 @@ pub struct Shown {
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = WindowChangeListed)]
 pub struct Listed {
     /// Whether the changes are used at all.
     pub on: bool,

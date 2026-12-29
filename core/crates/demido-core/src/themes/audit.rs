@@ -14,6 +14,7 @@ use utoipa::ToSchema;
 
 /// One thing Demido's code found in a theme.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = ThemeFound)]
 pub struct Found {
     /// What it does, in plain words: "Hides the questions Demido asks before it acts".
     pub what: String,

@@ -11,7 +11,8 @@ const INVENTED = [
   's-sweater', 'tax-2026', 'Move session code to session.rs', '38 of 2,104 lines', 'Check the nightly backup', 'Listed mail since yesterday', 'SmolLM2 1.7B', 'Aya Expanse 8B',
   // the browser, mail, markets, voice, settings
   'merino-crew-navy', 'pricewidget.example', 'ads.adnet.example', 'mara@client.example', 'digest@news.example', 'Swing setup', 'US dollar / Canadian dollar', 'You went on speaking. Demido held', 'Your KDE accent today', 'scripted preview',
-  // Still to come, with the step that takes the preview out of features/messages: words of its data.ts.
+  // the chats
+  'Hausverwaltung Nord', 'demido_home_bot', 'Hotel Baixa, booking', 'I will bring the big table cloth', 'the new box idles at 38 watts',
 ]
 
 const dist = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')

@@ -38,6 +38,7 @@ const NPM: &str = "https://registry.npmjs.org";
 
 /// A copy Demido keeps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = ProgramKept)]
 pub struct Kept {
     pub provider: String,
     pub version: String,
@@ -55,6 +56,7 @@ pub struct Kept {
 
 /// The newest version a maker offers.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = ProgramLatest)]
 pub struct Latest {
     pub provider: String,
     pub version: String,
@@ -64,6 +66,7 @@ pub struct Latest {
 
 /// A download under way.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = ProgramDownloading)]
 pub struct Downloading {
     pub version: String,
     pub done: u64,

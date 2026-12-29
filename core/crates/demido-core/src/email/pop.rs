@@ -124,7 +124,7 @@ impl Mail {
     /// Asks the POP3 server what it holds: the newest are listed, those not kept yet read by their headers only
     /// (`TOP n 0`), and what is no longer there forgotten.
     pub(super) async fn pop_refresh(&self, account: &Account, many: usize) -> Result<Vec<Summary>> {
-        let password = self.password(account)?;
+        let password = self.password(account).await?;
         let mut pop = self.pop(account, &password).await?;
         // POP3 numbers the oldest first.
         let on_server = pop.uidl().await?;
@@ -168,7 +168,7 @@ impl Mail {
 
     /// A POP3 message, whole, by the number Demido gave it (`RETR`, which takes nothing off the server).
     pub(super) async fn pop_whole(&self, account: &Account, uid: u32) -> Result<Vec<u8>> {
-        let password = self.password(account)?;
+        let password = self.password(account).await?;
         let mut pop = self.pop(account, &password).await?;
         let n = self.pop_number(&mut pop, &account.id, uid).await?;
         let raw = pop.whole(n).await;
@@ -189,7 +189,7 @@ impl Mail {
 
     /// Deletes POP3 messages for good (`DELE`, done at `QUIT`): POP3 has no trash.
     pub(super) async fn pop_delete(&self, account: &Account, uids: &[u32]) -> Result<()> {
-        let password = self.password(account)?;
+        let password = self.password(account).await?;
         let mut pop = self.pop(account, &password).await?;
         for uid in uids {
             let n = self.pop_number(&mut pop, &account.id, *uid).await?;

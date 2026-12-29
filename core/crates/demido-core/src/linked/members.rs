@@ -51,6 +51,11 @@ pub(crate) struct Guild {
     pub channels: HashSet<String>,
 }
 
+/// What is known of an account's servers, kept from one connection to the next: one that goes on where the last broke
+/// is not told it again.
+#[derive(Clone, Default)]
+pub(crate) struct Servers(Arc<Mutex<State>>);
+
 #[derive(Default)]
 struct State {
     guilds: HashMap<String, Guild>,
@@ -193,9 +198,20 @@ pub(crate) fn groups(guild: &Guild, members: &[Value], status: &HashMap<String, 
 }
 
 impl Shared {
-    pub fn new() -> (Self, mpsc::UnboundedReceiver<Value>) {
+    pub fn new(servers: &Servers) -> (Self, mpsc::UnboundedReceiver<Value>) {
         let (gateway, rx) = mpsc::unbounded_channel();
-        (Shared { state: Arc::default(), gateway }, rx)
+        (Shared { state: servers.0.clone(), gateway }, rx)
+    }
+
+    /// A server the account came to be in since READY.
+    pub fn joined(&self, one: &Value, me: &str) {
+        let more = guilds_of(one, me);
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).guilds.extend(more);
+    }
+
+    /// A server's name, where it is known.
+    pub fn place(&self, guild: &str) -> Option<String> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).guilds.get(guild).map(|g| g.name.clone())
     }
 
     /// READY came: the servers, and who is online.
@@ -416,7 +432,7 @@ mod tests {
 
     #[tokio::test]
     async fn chunks_are_gathered_by_their_nonce_until_the_last() {
-        let (shared, mut gw) = Shared::new();
+        let (shared, mut gw) = Shared::new(&Servers::default());
         shared.ready(&ready(), "7");
         let s2 = shared.clone();
         let answering = tokio::spawn(async move {

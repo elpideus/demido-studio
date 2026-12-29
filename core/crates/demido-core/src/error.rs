@@ -32,11 +32,36 @@ pub enum Error {
     /// The vault is locked (DECISIONS U41): what needs one of its keys waits until the person unlocks it.
     #[error("{0}")]
     Locked(String),
+    /// The system's keyring does not give a key now: it is locked, its prompt was dismissed, or it does not answer yet.
+    /// It may a minute later, so what needs the key tries again; a key that is gone is `Invalid`.
+    #[error("{0}")]
+    Keyring(String),
+    /// It was asked of another computer, and nobody can say whether it was done: the answer never came. What was sent
+    /// may have arrived; every other error of a sending says for certain that it did not.
+    #[error("{0}")]
+    Unsure(String),
+    /// A service says this was too fast, and how long it is to be left alone: what was asked was not done, and nothing is
+    /// asked of it by itself before then.
+    #[error("{why}")]
+    TooFast { why: String, wait: std::time::Duration },
     /// What was to be changed is no longer what the change was made to: a file written since it was opened.
     #[error("{0}")]
     Changed(String),
     #[error("{0}")]
     Other(String),
+}
+
+impl Error {
+    /// A service was asked too fast: who says so, and for how long it is to be left alone.
+    pub fn too_fast(who: &str, wait: std::time::Duration) -> Self {
+        let (s, of) = (wait.as_secs_f64().ceil().max(1.0) as u64, |n: u64, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") });
+        let long = match s {
+            0..60 => of(s, "second"),
+            60..3600 => of(s.div_ceil(60), "minute"),
+            _ => of(s.div_ceil(3600), "hour"),
+        };
+        Self::TooFast { why: format!("{who} says this was too fast, so it was not done. Try again in {long}."), wait }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

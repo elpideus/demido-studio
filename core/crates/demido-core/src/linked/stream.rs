@@ -79,7 +79,7 @@ impl Linked {
             return Ok(Served::Growing(g.clone()));
         }
         std::fs::create_dir_all(&dir)?;
-        let file = format!("{}.{}", safe(msg), ext_of(&mime));
+        let file = super::more::file_name(chat, msg, &mime);
         let (tx, have) = watch::channel(Grow::At(0));
         let g = Arc::new(Growing { service: service.clone(), part: dir.join(format!("{file}.part")), kept: dir.join(&file), size, mime, name, have });
         fetching.insert(key.clone(), g.clone());
@@ -90,8 +90,7 @@ impl Linked {
             let went = if service == "telegram" { me.fetch_telegram(&id, &chat, &msg, &part, &tx).await } else { me.fetch_whatsapp(&id, &chat, &msg, &part, &tx).await };
             let kept = went.and_then(|()| {
                 std::fs::rename(&part, &whole)?;
-                me.db.with(|c| c.execute("UPDATE linked_messages SET file = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, file]))?;
-                Ok(())
+                me.file_came(&id, &chat, &msg, &file)
             });
             let _ = tx.send(match kept {
                 Ok(()) => Grow::Done,
@@ -107,9 +106,13 @@ impl Linked {
 
     /// A Telegram file's chunks from a byte on, as they come.
     pub async fn fetch_from(&self, id: &str, chat: &str, msg: &str, from: u64) -> Result<mpsc::Receiver<Result<Vec<u8>>>> {
-        let orders = self.lock().orders.get(id).cloned().ok_or_else(|| Error::Invalid("The account is not connected now.".into()))?;
+        let orders = self.lock().orders.get(id).cloned().ok_or_else(|| self.not_done(id))?;
         let (chunks, rx) = mpsc::channel(8);
-        orders.send(Order::Fetch { what: json!({ "chat": chat, "id": msg, "from": from }), chunks }).await.map_err(|_| Error::Invalid("The account is not connected now.".into()))?;
+        // Not longer than anyone waits for its first piece.
+        let given = orders.send(Order::Fetch { what: json!({ "chat": chat, "id": msg, "from": from }), chunks });
+        if !matches!(tokio::time::timeout(Duration::from_secs(30), given).await, Ok(Ok(()))) {
+            return Err(self.not_done(id));
+        }
         Ok(rx)
     }
 

@@ -51,6 +51,16 @@ async fn candles_come_from_kraken_from_coinbase_when_it_fails_and_are_kept_a_whi
     assert!(e.contains("Tiingo") && e.contains("token"), "{e}");
 }
 
+#[tokio::test]
+async fn a_keyring_that_asks_first_holds_nothing_else_up() {
+    let home = crate::testing::TempDir::new("demido-stocks-asked");
+    let vault = crate::vault::tests::asking_first(&home, TIINGO_KEY, "tiingo-test-token-1234");
+    let m = Markets::new(Feeds::default(), Arc::new(crate::db::Db::memory().unwrap())).with_vault(vault);
+    let (key, turns) = crate::vault::tests::turns_beside(m.tiingo_key()).await;
+    assert_eq!(key.unwrap(), "tiingo-test-token-1234");
+    assert!(turns > 5, "{turns}");
+}
+
 /// Stocks from Tiingo, with the person's token (M21, M22), against a stand-in that answers as its documentation says.
 #[tokio::test]
 async fn stocks_come_from_tiingo_with_the_persons_token_and_are_kept_under_its_hourly_limit() {

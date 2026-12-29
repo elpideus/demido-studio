@@ -174,6 +174,7 @@ pub struct VaultImported {
 }
 
 #[derive(Serialize, ToSchema)]
+#[schema(as = VaultImport)]
 pub struct Imported {
     pub place: Place,
     /// How many files were copied.

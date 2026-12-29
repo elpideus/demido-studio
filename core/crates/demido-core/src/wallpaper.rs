@@ -230,6 +230,7 @@ pub fn sniff(bytes: &[u8]) -> Option<(&'static str, &'static str, bool)> {
 
 /// A picture the person added as a wallpaper.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = WallpaperPicture)]
 pub struct Picture {
     pub id: String,
     pub name: String,

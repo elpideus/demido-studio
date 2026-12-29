@@ -80,8 +80,10 @@ pub(crate) struct Stand {
     pub(crate) kinds: StdMutex<VecDeque<String>>,
     /// What it "thinks" first, when asked to think. Empty: it does not think.
     pub(crate) thought: StdMutex<String>,
-    /// Milliseconds between two words. Raised to make an answer last; 0: hardly any.
+    /// Milliseconds between two words. Raised to make an answer last.
     pub(crate) word_every_ms: AtomicUsize,
+    /// How many words of its thought come at once, before that pace begins.
+    pub(crate) hurries_for: AtomicUsize,
     /// Every request for an answer, as it arrived.
     pub(crate) asked: StdMutex<Vec<Value>>,
     /// When set, the next request for an answer is refused with this body.
@@ -145,6 +147,7 @@ impl Stand {
             kinds: StdMutex::default(),
             thought: StdMutex::default(),
             word_every_ms: AtomicUsize::new(1),
+            hurries_for: AtomicUsize::new(0),
             asked: StdMutex::default(),
             refuse_with: StdMutex::default(),
             end_thought: Arc::new(AtomicBool::new(false)),
@@ -356,6 +359,7 @@ async fn chat(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
         ));
         lines.push((false, "[DONE]".into()));
     }
+    let hurries = stand.hurries_for.load(Ordering::Relaxed);
     let end_thought = stand.end_thought.clone();
     end_thought.store(false, Ordering::Relaxed);
     let stream = tokio_stream::iter(lines.into_iter().enumerate())
@@ -366,9 +370,7 @@ async fn chat(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
                 if is_thought && end_thought.load(Ordering::Relaxed) {
                     return None;
                 }
-                // A sleep of nothing waits for the clock's next tick all the same, which on Windows is 15 ms: only now and
-                // then, so that a long text ends in seconds and can still be stopped on the way.
-                if !every.is_zero() || n % 32 == 0 {
+                if !is_thought || n >= hurries {
                     tokio::time::sleep(every).await;
                 }
                 Some(format!("data: {line}\n\n").into_bytes())

@@ -5,14 +5,17 @@
    person chooses, and taken back; who saw each, and who reacted (G41). Seeing one tells its poster only where the
    account sends read receipts. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, Eye, ImagePlus, Pause, Play, Plus, Search, SendHorizontal, Trash2, Type, Users, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Clock, Eye, ImagePlus, Pause, Play, Plus, Search, SendHorizontal, Trash2, Type, Users, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
-import { back as backIn, draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
-import { toast } from '@/data/store'
+import { draftOf, dropDraft, useDraft } from '@/data/drafts'
+import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon, Segmented, Select } from '@/ui'
 import { inField, useKeysHere } from '@/ui/keys'
+import { facts, keyFor, keyUsed } from './box'
 import { api, type Media } from './carried'
 import { prepare, type Pending } from './files'
+import { fileOf } from './kept-files'
+import { letGo, lost, sendOut, type Unsent } from './outbox'
 import { Words, type Entity } from './words'
 
 export interface Story { who: string; who_name: string; id: string; at: number; expires: number; text: string; media: Media | null; extra: { background?: number; font?: number; entities?: Entity[]; views?: number; reactions?: number; viewers?: unknown[]; audience?: { kind: string; people: number } } | null; seen: boolean; mine: boolean; file: boolean }
@@ -55,15 +58,15 @@ export function posters(stories: Story[]): Poster[] {
   return all.sort((a, b) => Number(b.mine) - Number(a.mine) || Number(b.unseen) - Number(a.unseen) || newest(b) - newest(a))
 }
 
-/** The row above the chats. */
-export function StoriesRow({ people, picture, onOpen, onNew, service }: { people: Poster[]; picture: (who: string, name: string) => ReactNode; onOpen: (who: string) => void; onNew: () => void; service: string }) {
+/** The row above the chats. `posting`: one of the person's own is on its way. */
+export function StoriesRow({ people, posting, picture, onOpen, onNew, service }: { people: Poster[]; posting: boolean; picture: (who: string, name: string) => ReactNode; onOpen: (who: string) => void; onNew: () => void; service: string }) {
   const mine = people.find((p) => p.mine)
   const others = people.filter((p) => !p.mine)
   return (
     <div className="sty__row" aria-label={service === 'telegram' ? 'Stories' : 'Status'}>
       <button type="button" className="sty__who" onClick={() => (mine ? onOpen(mine.who) : onNew())}>
-        <span className="sty__ring" data-seen="">{mine ? picture(mine.who, 'You') : <span className="sty__add"><Icon icon={Plus} /></span>}</span>
-        <span className="sty__name">{mine ? (service === 'telegram' ? 'Your story' : 'My status') : service === 'telegram' ? 'Add story' : 'Add status'}</span>
+        <span className="sty__ring" data-seen="">{mine ? picture(mine.who, 'You') : <span className="sty__add"><Icon icon={posting ? Clock : Plus} /></span>}</span>
+        <span className="sty__name">{posting ? 'Posting…' : mine ? (service === 'telegram' ? 'Your story' : 'My status') : service === 'telegram' ? 'Add story' : 'Add status'}</span>
       </button>
       {mine && <button type="button" className="sty__more" aria-label="Post another" onClick={onNew}><Icon icon={Plus} size="sm" /></button>}
       {others.map((p) => (
@@ -78,11 +81,11 @@ export function StoriesRow({ people, picture, onOpen, onNew, service }: { people
 }
 
 /** One person's stories after another, the whole window. */
-export function StoryViewer({ account, people, start, onClose, onChanged }: { account: string; people: Poster[]; start: string; onClose: () => void; onChanged: () => void }) {
+export function StoryViewer({ account, service, people, start, onClose, onChanged }: { account: string; service: string; people: Poster[]; start: string; onClose: () => void; onChanged: () => void }) {
   const [pi, setPi] = useState(Math.max(0, people.findIndex((p) => p.who === start)))
   const p = people[pi]
   const [si, setSi] = useState(() => { const i = p?.stories.findIndex((s) => !s.seen) ?? 0; return i < 0 ? 0 : i })
-  const [paused, setPaused] = useState(false)
+  const [held, setPaused] = useState(false)
   const [progress, setProgress] = useState(0)
   const [views, setViews] = useState<{ count: number; views: View[] } | null | 'open'>(null)
   const video = useRef<HTMLVideoElement>(null)
@@ -92,6 +95,12 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
   // An answer is typed to one person's one story, and kept under it.
   const place = `story/${account}/${s?.who}/${s?.id}`
   const [reply, setReply] = useDraft(place, '')
+  /** The answer that is on its way, or did not go: its words stay in the box until it went. */
+  const [answering, setAnswering] = useState<{ place: string; problem: string | null } | null>(null)
+  const sending = answering?.place === place && answering.problem === null
+  const problem = answering?.place === place ? answering.problem : null
+  // The next story does not come while the person is at this one.
+  const paused = held || sending || problem !== null
   const next = () => {
     if (!p) return
     if (si + 1 < p.stories.length) setSi(si + 1)
@@ -125,10 +134,24 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
   useEffect(() => { const v = video.current; if (v) { if (paused) v.pause(); else void v.play().catch(() => {}) } }, [paused])
   if (!p || !s) return null
   const send = async () => {
-    const text = draftOf(place, '').trim()
-    if (!text) return
-    dropDraft(place)
-    try { await coreSend('POST', `${base(account)}/stories/${encodeURIComponent(s.who)}/${encodeURIComponent(s.id)}/reply`, { text }); toast(`Sent to ${p.name}.`) } catch (e) { setDraft(place, '', (since) => backIn(text, since)); toast(`Not sent. ${(e as Error).message}`, undefined, 'task-failed') }
+    const typed = draftOf(place, '')
+    const text = typed.trim()
+    if (!text || sending) return
+    const name = place.replace('story/', 'story-key/')
+    const key = keyFor(name, text)
+    setAnswering({ place, problem: null })
+    try {
+      await coreSend('POST', `${base(account)}/stories/${encodeURIComponent(s.who)}/${encodeURIComponent(s.id)}/reply`, { text, key })
+      keyUsed(name)
+      if (draftOf(place, '') === typed) dropDraft(place)
+      setAnswering((was) => (was?.place === place ? null : was))
+      toast(`Sent to ${p.name}.`)
+    } catch (e) {
+      const why = lost(e) ? `It is not known whether this arrived. Look in ${service} before you send it again.` : `Not sent. ${(e as Error).message}`
+      if (now.current === s.id) setAnswering({ place, problem: why })
+      // Another story is shown by now, or none: its words are kept under it.
+      else toast(`${why} Your words are kept under the story.`, undefined, 'task-failed')
+    }
   }
   const showViews = async () => {
     setPaused(true); setViews('open')
@@ -186,8 +209,9 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
         )}
         {!s.mine && (
           <form className="sty__reply" onPointerDown={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); void send() }}>
-            <input className="d-input" placeholder={`Answer ${p.name}`} value={reply} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)} onChange={(e) => setReply(e.target.value)} />
-            <Button variant="primary" size="sm" iconOnly type="submit" aria-label="Send" disabled={!reply.trim()}><Icon icon={SendHorizontal} /></Button>
+            {problem && <p className="sty__problem" role="alert">{problem}</p>}
+            <input className="d-input" placeholder={`Answer ${p.name}`} aria-label={`Answer ${p.name}`} value={reply} readOnly={sending} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)} onChange={(e) => { setReply(e.target.value); if (problem) setAnswering(null) }} />
+            <Button variant="primary" size="sm" iconOnly={!problem} type="submit" aria-label={sending ? 'Being sent' : problem ? undefined : 'Send'} disabled={!reply.trim() || sending}><Icon icon={sending ? Clock : SendHorizontal} />{problem && 'Try again'}</Button>
           </form>
         )}
       </div>
@@ -195,20 +219,25 @@ export function StoryViewer({ account, people, start, onClose, onChanged }: { ac
   )
 }
 
-/** A story or a status to post: words on a colour (WhatsApp), or a photo or a video with a caption. */
-export function StoryComposer({ account, service, onPosted, onClose }: { account: string; service: string; onPosted: () => void; onClose: () => void }) {
+/** A story or a status to post: words on a colour (WhatsApp), or a photo or a video with a caption. It closes as it is
+    posted: until it is there, the person's own ring says so. `again`: one that was not posted, to be changed. */
+export function StoryComposer({ account, service, again, onClose }: { account: string; service: string; again?: Unsent | null; onClose: () => void }) {
   const whatsapp = service === 'whatsapp'
-  const [kind, setKind] = useState<'text' | 'media'>(whatsapp ? 'text' : 'media')
-  const [text, setText] = useState('')
-  const [background, setBackground] = useState(BACKGROUNDS[0])
-  const [font, setFont] = useState(0)
+  const was = again?.body as { background?: number; font?: number; audience?: string; people?: string[] } | undefined
+  const [kind, setKind] = useState<'text' | 'media'>(again ? (again.file ? 'media' : 'text') : whatsapp ? 'text' : 'media')
+  // Kept while it is written; one that comes back is kept as what was not posted, until it is.
+  const [draft, setDraft] = useDraft(`story/${account}/new`, '')
+  const [own, setOwn] = useState(again?.look.text ?? '')
+  const [text, setText] = again ? [own, setOwn] : [draft, setDraft]
+  const [background, setBackground] = useState(was?.background ?? BACKGROUNDS[0])
+  const [font, setFont] = useState(was?.font ?? 0)
   const [file, setFile] = useState<Pending | null>(null)
-  const [busy, setBusy] = useState(false)
+  useEffect(() => { if (again?.file) void fileOf(again.key).then((f) => f && prepare(f)).then((p) => { if (p) setFile((now) => now ?? p) }) }, [])
   // Who it is for: the last choice, for this account (G41).
   const remembered = `demido.story-audience.${account}`
   const choices = whatsapp ? ['contacts', 'except', 'only'] : ['everyone', 'contacts', 'close', 'except', 'only']
-  const [audience, setAudience] = useState(() => { try { const a = localStorage.getItem(remembered); return a && choices.includes(a) ? a : 'contacts' } catch { return 'contacts' } })
-  const [people, setPeople] = useState<string[]>([])
+  const [audience, setAudience] = useState(() => { try { const a = was?.audience ?? localStorage.getItem(remembered); return a && choices.includes(a) ? a : 'contacts' } catch { return 'contacts' } })
+  const [people, setPeople] = useState<string[]>(was?.people ?? [])
   const [contacts, setContacts] = useState<{ id: string; name: string; phone?: string | null }[] | null>(null)
   const [q, setQ] = useState('')
   const some = audience === 'only' || audience === 'except'
@@ -221,30 +250,24 @@ export function StoryComposer({ account, service, onPosted, onClose }: { account
     if (p.kind !== 'image' && p.kind !== 'video') { toast('A story is a photo or a video.', undefined, 'task-failed'); return }
     setFile(p)
   }
-  const post = async () => {
-    setBusy(true)
-    try {
-      let out: Record<string, unknown> = { text }
-      if (kind === 'media') {
-        if (!file) throw new Error('Pick a photo or a video.')
-        const res = await fetch(api(`${base(account)}/uploads`), { method: 'POST', body: file.file, headers: { 'content-type': 'application/octet-stream' } })
-        const answer = await res.json().catch(() => null)
-        if (!res.ok) throw new Error(answer?.error?.message ?? `The core answered ${res.status}.`)
-        out = { text, file: { upload: answer.upload, kind: file.kind, name: file.file.name, mime: file.file.type, width: file.width, height: file.height, seconds: file.seconds, thumb: file.thumb } }
-      } else out = { text, background, font }
-      await coreSend('POST', `${base(account)}/stories`, { ...out, audience, people: some ? people : [] })
-      try { localStorage.setItem(remembered, audience) } catch { /* a convenience only */ }
-      onPosted()
-      onClose()
-    } catch (e) { toast(`Not posted. ${(e as Error).message}`, undefined, 'task-failed') }
-    setBusy(false)
+  const post = () => {
+    const media = kind === 'media' ? file : null
+    try { localStorage.setItem(remembered, audience) } catch { /* a convenience only */ }
+    sendOut({
+      account, chat: 'stories', topic: null, what: 'story', name: whatsapp ? 'your status' : 'your story', path: `${base(account)}/stories`,
+      body: { text, ...(media ? {} : { background, font }), audience, people: some ? people : [] },
+      look: { text, media: media && { ...facts(media), size: media.file.size } }, reply: null, file: media,
+    })
+    if (again) letGo(again.key)
+    else dropDraft(`story/${account}/new`)
+    onClose()
   }
   const ready = (kind === 'text' ? !!text.trim() : !!file) && (!some || people.length > 0)
   const shown = (contacts ?? []).filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase()) || c.phone?.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '§'))
   const forWhom = audience === 'everyone' ? 'Everyone sees it for a day.' : audience === 'close' ? 'Your close friends see it for a day.' : audience === 'only' ? 'Only the people you choose see it, for a day.' : audience === 'except' ? 'Your contacts but those you choose see it, for a day.' : 'Your contacts see it for a day.'
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={whatsapp ? 'New status' : 'New story'} text={forWhom}
-      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !ready} onClick={() => void post()}>{busy ? 'Posting…' : 'Post'}</Button></>}>
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready} onClick={post}>Post</Button></>}>
       <div className="sty__compose-who">
         {whatsapp && <Segmented small value={kind} onChange={setKind} label="What it is" options={[{ value: 'text', label: 'Words' }, { value: 'media', label: 'Photo or video' }]} />}
         <Select value={audience} onChange={(a) => { setAudience(a); setPeople([]) }} label="Who sees it" options={choices.map((c) => ({ value: c, label: AUDIENCES[c] }))} />

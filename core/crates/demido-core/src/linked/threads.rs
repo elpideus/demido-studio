@@ -11,7 +11,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use super::{LINE_COLUMNS, Line, Linked, line_row};
+use super::sends::Sending;
+use super::{Line, Linked};
 use crate::{Error, Result};
 
 /// A comment the person writes under a channel's post.
@@ -21,6 +22,9 @@ pub struct Comment {
     /// The comment it answers, by its id; none answers the post.
     #[serde(default)]
     pub quote: Option<String>,
+    /// The window's own id for this comment, the same when it is sent again: it then arrives once.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 impl Linked {
@@ -29,18 +33,6 @@ impl Linked {
             "telegram" => Ok(()),
             _ => Err(Error::Invalid("Topics and comments are Telegram's.".into())),
         }
-    }
-
-    /// The kept messages of a forum's topic before a time, the oldest first (200 at most).
-    fn kept_in_topic(&self, id: &str, chat: &str, topic: &str, before: Option<i64>) -> Result<Vec<Line>> {
-        self.db.with(|c| {
-            c.prepare(&format!(
-                "SELECT {LINE_COLUMNS} FROM (SELECT * FROM linked_messages WHERE account = ?1 AND chat = ?2 AND at < ?3
-                   AND COALESCE(json_extract(extra, '$.topic'), '1') = ?4 ORDER BY at DESC LIMIT 200) ORDER BY at"
-            ))?
-            .query_map(rusqlite::params![id, chat, before.unwrap_or(i64::MAX), topic], line_row)?
-            .collect()
-        })
     }
 
     /// A forum group's topics, as Telegram lists them now: each one's id, title, colour, unread count, and whether
@@ -54,35 +46,14 @@ impl Linked {
     /// A topic's messages, the oldest first: what was kept, or with `fresh` its newest from Telegram too.
     pub async fn topic_lines(&self, id: &str, chat: &str, topic: &str, fresh: bool) -> Result<Vec<Line>> {
         self.telegram_only(id)?;
-        if fresh {
-            self.ask_topic(id, chat, topic, None).await?;
-        }
-        self.kept_in_topic(id, chat, topic, None)
+        self.read_lines(id, chat, Some(topic), fresh).await
     }
 
-    /// A topic's older messages: the kept ones before a time; when none are left, 50 more from Telegram.
+    /// A topic's older messages: the kept ones before a time; where some are missing, or none are left, Telegram is
+    /// asked first.
     pub async fn topic_older(&self, id: &str, chat: &str, topic: &str, before: i64) -> Result<Vec<Line>> {
         self.telegram_only(id)?;
-        let kept = self.kept_in_topic(id, chat, topic, Some(before))?;
-        if !kept.is_empty() {
-            return Ok(kept);
-        }
-        let Some(oldest) = self.kept_in_topic(id, chat, topic, None)?.into_iter().next() else { return Ok(kept) };
-        self.ask_topic(id, chat, topic, Some(&oldest.id)).await?;
-        self.kept_in_topic(id, chat, topic, Some(before))
-    }
-
-    async fn ask_topic(&self, id: &str, chat: &str, topic: &str, before: Option<&str>) -> Result<()> {
-        let answer = self.ask(id, json!({ "do": "older", "chat": chat, "topic": topic, "id": before }), Duration::from_secs(60)).await?;
-        for l in answer["lines"].as_array().into_iter().flatten() {
-            let mut line = super::whatsapp::line_from(l);
-            // Asked as a topic's, it is that topic's, whatever it says of itself.
-            if topic != "1" && line.extra.as_ref().is_none_or(|e| e["topic"].is_null()) {
-                line.extra.get_or_insert_with(|| json!({}))["topic"] = json!(topic);
-            }
-            self.keep_line(id, &line)?;
-        }
-        Ok(())
+        self.read_older(id, chat, Some(topic), before).await
     }
 
     /// The person opened a forum's topic: Telegram is told it is read up to its newest, on the person's other
@@ -102,9 +73,9 @@ impl Linked {
     pub async fn comments(&self, id: &str, chat: &str, post: &str, before: Option<&str>) -> Result<Vec<Line>> {
         self.telegram_only(id)?;
         let answer = self.ask(id, json!({ "do": "comments", "chat": chat, "id": post, "before": before }), Duration::from_secs(60)).await?;
-        let lines: Vec<Line> = answer["lines"].as_array().into_iter().flatten().map(super::whatsapp::line_from).collect();
+        let lines = Self::lines_of(&answer);
         for line in &lines {
-            self.keep_line(id, line)?;
+            self.keep_alone(id, line)?;
         }
         Ok(lines)
     }
@@ -120,9 +91,18 @@ impl Linked {
             return Err(Error::Invalid("A comment there is 4096 characters at most.".into()));
         }
         let quote = comment.quote.as_ref().map(|q| json!({ "id": q }));
-        let answer = self.ask(id, json!({ "do": "comment", "chat": chat, "id": post, "text": text, "quote": quote }), Duration::from_secs(60)).await?;
-        let line = super::whatsapp::line_from(&answer["line"]);
-        self.keep_line(id, &line)?;
+        let what = json!({ "do": "comment", "chat": chat, "id": post, "text": text, "quote": quote });
+        // It goes to the channel's discussion group, whose id Telegram says: the post is what it is known by here.
+        let draft = Line { chat: format!("{chat}/{post}"), text: text.into(), mine: true, at: crate::now_ms(), ..Line::default() };
+        let account = id.to_string();
+        let sending = Sending::new(&draft.chat.clone(), comment.key.clone(), Duration::from_secs(60), what, move |me, _, answer| {
+            let line = super::whatsapp::line_from(&answer["line"]);
+            me.keep_alone(&account, &line)?;
+            Ok((line.chat, line.id))
+        })
+        .draft(draft);
+        let (group, msg) = self.send_once(id, sending).await?;
+        let line = self.one(id, &group, &msg)?;
         // The post's count, one more, until Telegram says it again.
         if let Ok(p) = self.one(id, chat, post)
             && let Some(n) = p.extra.as_ref().and_then(|e| e["comments"]["count"].as_i64())

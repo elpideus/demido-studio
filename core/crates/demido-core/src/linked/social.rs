@@ -7,14 +7,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Digest as _;
 use utoipa::ToSchema;
 
 use super::more::Outgoing;
-use super::{Chat, Heard, Linked, NewChat, Story};
+use super::sends::Sending;
+use super::{Chat, Heard, Line, Linked, NewChat, Story};
 use crate::{Error, Result, now_ms};
 
+/// A scheduled message this much later than its time is not sent any more: the person is asked.
+const LATE: i64 = 60 * 60 * 1000;
 /// A day: how long a story or a status is shown.
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -39,10 +44,15 @@ pub struct StoryPost {
     /// The people `only` and `except` name, by their ids.
     #[serde(default)]
     pub people: Vec<String>,
+    /// The window's own id for this story, the same when it is posted again after it was not known whether it was: it is
+    /// then posted once.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 /// A group to make: its name and its first members.
 #[derive(Clone, Debug, Default, Deserialize, ToSchema)]
+#[schema(as = NewLinkedGroup)]
 pub struct NewGroup {
     pub name: String,
     pub members: Vec<String>,
@@ -51,6 +61,7 @@ pub struct NewGroup {
 /// What changes in a group: its name, its description, members added, removed, made admins or no longer; or the
 /// person leaves it.
 #[derive(Clone, Debug, Default, Deserialize, ToSchema)]
+#[schema(as = LinkedGroupChange)]
 pub struct GroupChange {
     #[serde(default)]
     pub name: Option<String>,
@@ -102,9 +113,39 @@ pub struct Scheduled {
     pub text: String,
     /// What it carries, by kind (`image`, `document`…), if anything.
     pub carries: Option<String>,
-    /// `waiting`, `sent` or `failed` (Demido's own, for WhatsApp); Telegram's are all waiting.
+    /// `waiting`, `sending`, `sent`, `failed` (it did not go: `problem` says why), `late` (its time went by while Demido
+    /// could not send it: the person says what becomes of it) or `unknown` (nobody knows whether it arrived). Demido's
+    /// own, for WhatsApp; Telegram's are all waiting.
     pub state: String,
     pub problem: Option<String>,
+}
+
+/// A second try that is not the first one's message.
+const SCHEDULED_ALREADY: &str =
+    "This message was scheduled already, for another time or with other words. Look at this chat's scheduled messages: delete that one first, or schedule this one as a new message.";
+
+/// A scheduled message of an account, as `scheduled_row` reads it.
+const SCHEDULED: &str = "SELECT chat, id, at, body, state, problem FROM linked_scheduled WHERE account = ?1";
+
+/// With all of it as it was given.
+fn scheduled_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Scheduled, Value)> {
+    let body: Value = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default();
+    let one = Scheduled {
+        chat: r.get(0)?,
+        id: r.get(1)?,
+        at: r.get(2)?,
+        text: body["text"].as_str().unwrap_or_default().into(),
+        carries: body["file"]["kind"].as_str().map(str::to_string),
+        state: r.get(4)?,
+        problem: r.get(5)?,
+    };
+    Ok((one, body))
+}
+
+/// One Telegram keeps, and sends at its time.
+fn scheduled_at(chat: &str, id: String, at: i64, out: &Outgoing) -> Scheduled {
+    let state = if at > now_ms() { "waiting" } else { "sent" };
+    Scheduled { chat: chat.into(), id, at, text: out.text.trim().into(), carries: out.file.as_ref().map(|f| f.kind.clone()), state: state.into(), problem: None }
 }
 
 const STORY_COLUMNS: &str = "who, id, who_name, at, expires, text, media, extra, raw, file, seen, mine";
@@ -230,7 +271,7 @@ impl Linked {
             let raw = s.raw.ok_or_else(|| Error::NotFound("Demido kept no way to fetch this status.".into()))?;
             self.ask(id, json!({ "do": "download", "raw": raw, "path": path, "chat": "status@broadcast", "id": story, "from_id": who, "mine": s.mine }), Duration::from_secs(300)).await?;
         }
-        self.db.with(|c| c.execute("UPDATE linked_stories SET file = ?4 WHERE account = ?1 AND who = ?2 AND id = ?3", rusqlite::params![id, who, story, file]))?;
+        self.story_file_came(id, who, story, &file)?;
         Ok((path, mime))
     }
 
@@ -247,22 +288,33 @@ impl Linked {
     }
 
     /// Answers someone's story or status: a message to them, in answer to it.
-    pub async fn reply_story(&self, id: &str, who: &str, story: &str, text: &str) -> Result<()> {
+    pub async fn reply_story(&self, id: &str, who: &str, story: &str, text: &str, key: Option<String>) -> Result<()> {
         let service = self.both(id)?;
+        let (_, me) = self.with_me(id)?;
         let s = self.one_story(id, who, story)?;
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("Write something to send.".into()));
         }
-        if service == "telegram" {
-            self.ask(id, json!({ "do": "story_reply", "who": who, "id": story, "text": text }), Duration::from_secs(30)).await?;
+        let what = if service == "telegram" {
+            json!({ "do": "story_reply", "who": who, "id": story, "text": text })
         } else {
-            let quote = json!({ "id": story, "from_id": who, "mine": false, "raw": s.raw, "status": true });
-            let answer = self.ask(id, json!({ "do": "send", "chat": who, "text": text, "quote": quote }), Duration::from_secs(60)).await?;
+            json!({ "do": "send", "chat": who, "text": text, "quote": { "id": story, "from_id": who, "mine": false, "raw": s.raw, "status": true } })
+        };
+        let draft = Line { chat: who.into(), from_id: me, mine: true, text: text.into(), at: now_ms(), state: Some("sent".into()), ..Line::default() };
+        let (account, to, story) = (id.to_string(), who.to_string(), story.to_string());
+        let sending = Sending::new(who, key, Duration::from_secs(60), what, move |me, _, answer| {
+            // Telegram tells the message by itself, as it does one sent from the phone.
+            if !answer["line"].is_object() {
+                return Ok((to, story));
+            }
             let line = super::whatsapp::line_from(&answer["line"]);
-            self.keep_line(id, &line)?;
-            self.touch(id, who, &line, false)?;
-        }
+            me.keep_line(&account, &line)?;
+            me.touch(&account, &to, &line, false)?;
+            Ok((to, line.id))
+        })
+        .draft(draft);
+        self.send_once(id, sending).await?;
         self.events.append("linked.story_answered", Some(id), json!({}))?;
         Ok(())
     }
@@ -276,12 +328,20 @@ impl Linked {
     pub async fn post_story(&self, id: &str, post: StoryPost) -> Result<Story> {
         let (account, me) = self.with_me(id)?;
         self.both(id)?;
+        let mut known_by = None;
         let file = match &post.file {
             Some(f) => {
                 let path = self.folder(id).join("outbox").join(super::more::safe(&f.upload));
                 if !path.is_file() {
+                    // Posted after all, though nobody knew it then.
+                    if let Some(key) = post.key.as_deref().map(str::trim)
+                        && let Some((who, story)) = self.sent_already(id, key)?
+                    {
+                        return self.one_story(id, &who, &story);
+                    }
                     return Err(Error::Invalid("The file is not here any more: add it again.".into()));
                 }
+                known_by = Some(super::files::digest(&path).await?);
                 Some(json!({ "path": path, "kind": f.kind, "mime": f.mime, "seconds": f.seconds, "width": f.width, "height": f.height, "thumb": f.thumb }))
             }
             None if account.service == "telegram" => return Err(Error::Invalid("A Telegram story is a photo or a video.".into())),
@@ -302,28 +362,39 @@ impl Linked {
             "except" => self.status_recipients(id)?.into_iter().filter(|c| !post.people.contains(c)).collect(),
             _ => self.status_recipients(id)?,
         };
-        let answer = if account.service == "telegram" {
-            self.ask(id, json!({ "do": "story_post", "file": file, "text": post.text, "audience": audience, "people": post.people }), Duration::from_secs(300)).await?
+        let what = if account.service == "telegram" {
+            json!({ "do": "story_post", "file": file, "text": post.text, "audience": audience, "people": post.people })
         } else {
             if to.is_empty() {
                 return Err(Error::Invalid("A status goes to your contacts, and Demido knows none of them yet.".into()));
             }
-            self.ask(id, json!({ "do": "status_post", "text": post.text, "background": post.background, "font": post.font, "file": file, "to": to, "audience": audience }), Duration::from_secs(300))
-                .await?
+            json!({ "do": "status_post", "text": post.text, "background": post.background, "font": post.font, "file": file, "to": to, "audience": audience })
         };
-        let mut story: Story = serde_json::from_value(answer["story"].clone()).map_err(|e| Error::Other(format!("the story came back unread ({e})")))?;
-        story.who = me;
-        story.mine = true;
-        story.seen = true;
-        if account.service == "whatsapp" {
-            // Whom it went to, to take it back from the same people.
-            story.raw = Some(json!({ "raw": answer["story"]["raw"], "to": to }).to_string());
-        }
-        // Who it is for, to say it beside it.
-        story.extra.get_or_insert_with(|| json!({}))["audience"] = json!({ "kind": audience, "people": post.people.len() });
-        self.keep_story(id, &story)?;
-        self.events.append("linked.story_posted", Some(id), json!({ "file": post.file.as_ref().map(|f| f.kind.clone()) }))?;
-        self.one_story(id, &story.who, &story.id)
+        let (account, whatsapp, kind) = (id.to_string(), account.service == "whatsapp", post.file.as_ref().map(|f| f.kind.clone()));
+        // What it is known by, when it comes with no key: not whom it goes to, which changes with the contacts.
+        let body = json!([post.text, post.background, post.font, kind, known_by, audience, post.people]).to_string();
+        let mut sending = Sending::new("status", post.key.clone(), Duration::from_secs(300), what, move |this, _, answer| {
+            let mut story: Story = serde_json::from_value(answer["story"].clone()).map_err(|e| Error::Other(format!("the story came back unread ({e})")))?;
+            story.who = me;
+            story.mine = true;
+            story.seen = true;
+            if whatsapp {
+                // Whom it went to, to take it back from the same people.
+                story.raw = Some(json!({ "raw": answer["story"]["raw"], "to": to }).to_string());
+            }
+            // Who it is for, to say it beside it.
+            story.extra.get_or_insert_with(|| json!({}))["audience"] = json!({ "kind": audience, "people": post.people.len() });
+            this.keep_story(&account, &story)?;
+            // The service has the file now; it is fetched back when the story is looked at.
+            if let Some(f) = &post.file {
+                this.added_gone(&account, &f.upload);
+            }
+            this.events.append("linked.story_posted", Some(&account), json!({ "file": kind }))?;
+            Ok((story.who, story.id))
+        });
+        sending.body = body;
+        let (who, story) = self.send_once(id, sending).await?;
+        self.one_story(id, &who, &story)
     }
 
     /// Who saw one of the person's own stories, the first to see it first (DECISIONS G41): Telegram's list, with
@@ -366,8 +437,9 @@ impl Linked {
         if name.is_empty() || group.members.is_empty() {
             return Err(Error::Invalid("A group needs a name and one member at least.".into()));
         }
-        let answer = self.ask(id, json!({ "do": "group_new", "name": name, "members": group.members }), Duration::from_secs(60)).await?;
-        let chat = answer["chat"].as_str().ok_or_else(|| Error::Net("The group was made, but its id did not come back.".into()))?.to_string();
+        // Made twice, it would be two groups with the same people in them.
+        let answer = self.act(id, json!({ "do": "group_new", "name": name, "members": group.members }), Duration::from_secs(60), Vec::new()).await?;
+        let chat = answer["chat"].as_str().ok_or_else(|| Error::Unsure("The group was made, but its id did not come back. It appears in the list when someone writes in it.".into()))?.to_string();
         self.heard(id, Heard::Chats(vec![NewChat { id: chat.clone(), name: name.into(), kind: "group".into(), ..NewChat::default() }]))?;
         self.events.append("linked.group_made", Some(id), json!({ "members": group.members.len() }))?;
         self.chats(id)?.into_iter().find(|c| c.id == chat).ok_or_else(|| Error::NotFound("The group was not kept.".into()))
@@ -378,15 +450,16 @@ impl Linked {
     pub async fn change_group(&self, id: &str, chat: &str, change: GroupChange) -> Result<Value> {
         self.both(id)?;
         let answer = self
-            .ask(
+            .act(
                 id,
                 json!({ "do": "group_set", "chat": chat, "name": change.name, "about": change.about, "add": change.add, "remove": change.remove, "promote": change.promote, "demote": change.demote, "leave": change.leave }),
                 Duration::from_secs(60),
+                Vec::new(),
             )
             .await?;
         if change.leave && chat.ends_with("@newsletter") {
             // A channel unfollowed is gone from the person's list, as in WhatsApp (G38).
-            self.heard(id, Heard::Cleared { chat: chat.into(), delete: true })?;
+            self.heard(id, Heard::Cleared { chat: chat.into(), delete: true, upto: None, keep_starred: false })?;
             return Ok(json!({ "problems": [] }));
         } else if change.leave {
             self.heard(id, Heard::Chats(vec![NewChat { id: chat.into(), archived: Some(true), ..NewChat::default() }]))?;
@@ -483,36 +556,101 @@ impl Linked {
     /* ───────── scheduled messages ───────── */
 
     /// Schedules a message: Telegram keeps and sends it itself; WhatsApp's is kept by Demido and sent at its time,
-    /// while Demido runs.
+    /// while Demido runs. Asked for twice with one `key`, it is scheduled once, as a message is sent once: the answer is
+    /// the one that is there, however it stands by then.
     pub async fn schedule(&self, id: &str, chat: &str, at: i64, out: Outgoing) -> Result<Scheduled> {
         let service = self.both(id)?;
-        if at <= now_ms() + 30_000 {
-            return Err(Error::Invalid("Pick a time later than now.".into()));
+        if out.sticker.is_some() || out.emoji.is_some() || out.again.is_some() || out.poll.is_some() || out.gif.is_some() {
+            return Err(Error::Invalid("Only words and a file can be sent later.".into()));
         }
         if out.text.trim().is_empty() && out.file.is_none() {
             return Err(Error::Invalid("Write something to send.".into()));
         }
+        // Said now, and not at its time.
+        if out.text.trim().chars().count() > super::longest(&service) {
+            return Err(Error::Invalid(format!("A message there is {} characters at most.", super::longest(&service))));
+        }
+        let key = out.key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+        if key.is_some_and(|k| k.len() > 200) {
+            return Err(Error::Invalid("A message's key is 200 characters at most.".into()));
+        }
+        // WhatsApp's: the id is made of the key, so that one key has one, whoever asks at once. Telegram's: by its send.
+        let sid = match key {
+            Some(key) => sha2::Sha256::digest(key.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect(),
+            None => uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+        };
+        let there = match key {
+            Some(_) if service == "whatsapp" => self.db.with(|c| c.query_row(&format!("{SCHEDULED} AND id = ?2"), [id, &sid], scheduled_row).optional())?,
+            Some(key) => self.sent_already(id, key)?.filter(|(to, _)| to == chat).map(|(_, there)| (scheduled_at(chat, there, at, &out), Value::Null)),
+            None => None,
+        };
+        // Its time may have come since it was first asked for.
+        if there.is_none() && at <= now_ms() + 30_000 {
+            if let Some(key) = key
+                && self.still_unknown(id, key)?
+            {
+                return Err(super::sends::not_found_again("Telegram"));
+            }
+            return Err(Error::Invalid("Pick a time later than now.".into()));
+        }
+        // The file by what it is: asked for again, it may have been given again, under another name.
+        let known_by = match &out.file {
+            Some(f) => {
+                let path = self.folder(id).join("outbox").join(super::more::safe(&f.upload));
+                if path.is_file() {
+                    Some(json!([f.kind, f.name, super::files::digest(&path).await?]))
+                } else if let Some((there, _)) = there.filter(|(there, _)| there.chat == chat) {
+                    // Telegram has the file, and says itself when it sends it.
+                    let there = if service == "telegram" && there.state == "waiting" { self.scheduled(id, chat).await?.into_iter().find(|s| s.id == there.id) } else { Some(there) };
+                    return there.filter(|s| s.at / 1000 == at / 1000).ok_or_else(|| Error::Invalid(SCHEDULED_ALREADY.into()));
+                } else {
+                    return Err(Error::Invalid("The file is not here any more: add it again.".into()));
+                }
+            }
+            None => None,
+        };
         if service == "telegram" {
             let file = out.file.as_ref().map(|f| json!({ "path": self.folder(id).join("outbox").join(super::more::safe(&f.upload)), "kind": f.kind, "name": f.name, "mime": f.mime, "seconds": f.seconds, "width": f.width, "height": f.height }));
-            let answer = self.ask(id, json!({ "do": "send", "chat": chat, "text": out.text, "file": file, "schedule": at / 1000, "silent": out.silent }), Duration::from_secs(300)).await?;
-            let line = super::whatsapp::line_from(&answer["line"]);
-            return Ok(Scheduled {
-                chat: chat.into(),
-                id: line.id,
-                at,
-                text: line.text,
-                carries: line.media.and_then(|m| m["kind"].as_str().map(str::to_string)),
-                state: "waiting".into(),
-                problem: None,
-            });
+            let quote = out.quote.as_ref().map(|q| json!({ "id": q }));
+            let what = json!({ "do": "send", "chat": chat, "text": out.text, "quote": quote, "topic": out.topic, "file": file, "schedule": at / 1000, "silent": out.silent });
+            let to = chat.to_string();
+            let mut sending = Sending::new(chat, out.key.clone(), Duration::from_secs(300), what, move |_, _, answer| Ok((to, super::whatsapp::line_from(&answer["line"]).id)));
+            sending.body = json!(["schedule", at / 1000, out.text.trim(), out.quote, known_by, out.topic, out.silent]).to_string();
+            let (_, scheduled) = self.send_once(id, sending).await?;
+            // Telegram has the file now.
+            if let Some(f) = &out.file {
+                self.added_gone(id, &f.upload);
+            }
+            return Ok(scheduled_at(chat, scheduled, at, &out));
         }
-        let sid = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-        let body = json!({ "text": out.text, "quote": out.quote, "file": out.file.as_ref().map(|f| json!({ "upload": f.upload, "kind": f.kind, "name": f.name, "mime": f.mime, "seconds": f.seconds, "width": f.width, "height": f.height, "thumb": f.thumb, "waveform": f.waveform })) });
-        self.db.with(|c| {
-            c.execute("INSERT INTO linked_scheduled (account, chat, id, at, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", rusqlite::params![id, chat, sid, at, body.to_string(), now_ms()])
+        let body = json!({ "text": out.text, "quote": out.quote, "known_by": known_by, "file": out.file.as_ref().map(|f| json!({ "upload": f.upload, "kind": f.kind, "name": f.name, "mime": f.mime, "seconds": f.seconds, "width": f.width, "height": f.height, "thumb": f.thumb, "waveform": f.waveform })) });
+        // Looked for and kept in one go: asked for twice at once, one of the two keeps it.
+        let (new, (there, was)) = self.db.with(|c| {
+            let new = c.execute(
+                "INSERT INTO linked_scheduled (account, chat, id, at, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (account, id) DO NOTHING",
+                rusqlite::params![id, chat, sid, at, body.to_string(), now_ms()],
+            )?;
+            Ok((new == 1, c.query_row(&format!("{SCHEDULED} AND id = ?2"), [id, &sid], scheduled_row)?))
         })?;
-        self.events.append("linked.scheduled", Some(id), json!({ "chat": chat, "in_minutes": (at - now_ms()) / 60_000 }))?;
-        Ok(Scheduled { chat: chat.into(), id: sid, at, text: out.text, carries: out.file.map(|f| f.kind), state: "waiting".into(), problem: None })
+        if new {
+            self.events.append("linked.scheduled", Some(id), json!({ "chat": chat, "id": sid, "in_minutes": (at - now_ms()) / 60_000 }))?;
+            return Ok(there);
+        }
+        if there.chat != chat {
+            return Err(Error::Invalid("This message's key was used for another chat already.".into()));
+        }
+        // The very file given first may have been changed since, to be sent (a voice message, put in Ogg).
+        let same_file = was["known_by"] == body["known_by"] || was["file"]["upload"].is_string() && was["file"]["upload"] == body["file"]["upload"];
+        if there.at != at || was["text"] != body["text"] || was["quote"] != body["quote"] || !same_file {
+            return Err(Error::Invalid(SCHEDULED_ALREADY.into()));
+        }
+        // The file given again is not needed: the first one is kept.
+        if let Some(f) = &out.file
+            && was["file"]["upload"] != f.upload.as_str()
+        {
+            self.added_gone(id, &f.upload);
+        }
+        Ok(there)
     }
 
     /// A chat's scheduled messages, the soonest first (WhatsApp's own, sent or not, for a day after).
@@ -541,20 +679,22 @@ impl Linked {
             out.sort_by_key(|s| s.at);
             return Ok(out);
         }
+        self.kept_schedules(id, Some(chat))
+    }
+
+    /// An account's scheduled messages, in every chat, the soonest first. Only where Demido keeps them itself: Telegram
+    /// tells those of one chat at a time, and a list with some of them would pass for all.
+    pub fn all_scheduled(&self, id: &str) -> Result<Vec<Scheduled>> {
+        if self.both(id)? == "telegram" {
+            return Err(Error::Invalid("Telegram keeps its scheduled messages itself, and shows those of one chat at a time. Open a chat to see its own.".into()));
+        }
+        self.kept_schedules(id, None)
+    }
+
+    fn kept_schedules(&self, id: &str, chat: Option<&str>) -> Result<Vec<Scheduled>> {
         self.db.with(|c| {
-            c.prepare("SELECT chat, id, at, body, state, problem FROM linked_scheduled WHERE account = ?1 AND chat = ?2 AND (state != 'sent' OR at > ?3) ORDER BY at")?
-                .query_map(rusqlite::params![id, chat, now_ms() - DAY], |r| {
-                    let body: Value = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default();
-                    Ok(Scheduled {
-                        chat: r.get(0)?,
-                        id: r.get(1)?,
-                        at: r.get(2)?,
-                        text: body["text"].as_str().unwrap_or_default().into(),
-                        carries: body["file"]["kind"].as_str().map(str::to_string),
-                        state: r.get(4)?,
-                        problem: r.get(5)?,
-                    })
-                })?
+            c.prepare(&format!("{SCHEDULED} AND (?2 IS NULL OR chat = ?2) AND (state != 'sent' OR at > ?3) ORDER BY at, id"))?
+                .query_map(rusqlite::params![id, chat, now_ms() - DAY], |r| Ok(scheduled_row(r)?.0))?
                 .collect()
         })
     }
@@ -562,29 +702,129 @@ impl Linked {
     /// Takes a scheduled message back, or (`now`) sends it at once.
     pub async fn unschedule(&self, id: &str, chat: &str, sid: &str, now: bool) -> Result<()> {
         if self.both(id)? == "telegram" {
-            self.ask(id, json!({ "do": if now { "scheduled_send" } else { "scheduled_delete" }, "chat": chat, "id": sid }), Duration::from_secs(30)).await?;
+            // Telegram sends it, or lets it go, once: what is no longer scheduled cannot be sent again.
+            self.act(id, json!({ "do": if now { "scheduled_send" } else { "scheduled_delete" }, "chat": chat, "id": sid }), Duration::from_secs(30), Vec::new()).await?;
             return Ok(());
         }
         if now {
-            self.send_scheduled(id, sid).await
-        } else {
-            self.db.with(|c| c.execute("DELETE FROM linked_scheduled WHERE account = ?1 AND id = ?2 AND state = 'waiting'", [id, sid]))?;
-            Ok(())
+            return self.send_scheduled(id, sid, true).await;
+        }
+        let gone: Option<String> =
+            self.db.with(|c| c.query_row("DELETE FROM linked_scheduled WHERE account = ?1 AND id = ?2 AND state NOT IN ('sending', 'sent') RETURNING body", [id, sid], |r| r.get(0)).optional())?;
+        let Some(body) = gone else {
+            return Err(match self.scheduled_state(id, sid)?.as_deref() {
+                Some("sending") => Error::Busy("This message is being sent now.".into()),
+                Some(_) => Error::Invalid("This message was sent already.".into()),
+                None => Error::NotFound("This message is not scheduled any more.".into()),
+            });
+        };
+        if let Some(upload) = serde_json::from_str::<Value>(&body).unwrap_or_default()["file"]["upload"].as_str() {
+            self.added_gone(id, upload);
+        }
+        self.events.tell("linked.scheduled", Some(id), json!({ "chat": chat, "id": sid, "state": "gone" }));
+        Ok(())
+    }
+
+    fn scheduled_state(&self, id: &str, sid: &str) -> Result<Option<String>> {
+        self.db.with(|c| {
+            c.query_row("SELECT state FROM linked_scheduled WHERE account = ?1 AND id = ?2", [id, sid], |r| r.get(0))
+                .map(Some)
+                .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+        })
+    }
+
+    /// How a scheduled message stands now, for the window.
+    fn scheduled_is(&self, id: &str, sid: &str, state: &str, problem: Option<&str>) -> Result<()> {
+        let chat: String = self.db.with(|c| {
+            c.execute("UPDATE linked_scheduled SET state = ?3, problem = ?4 WHERE account = ?1 AND id = ?2", rusqlite::params![id, sid, state, problem])?;
+            c.query_row("SELECT chat FROM linked_scheduled WHERE account = ?1 AND id = ?2", [id, sid], |r| r.get(0))
+        })?;
+        self.events.tell("linked.scheduled", Some(id), json!({ "chat": chat, "id": sid, "state": state }));
+        Ok(())
+    }
+
+    /// Sends a scheduled message: taken first, so that its time and the person's "Send now" never both send it. By its
+    /// time (`now` false) only one that still waits is; the person may also send one that is late, failed, or whose fate
+    /// is not known (it has one id at WhatsApp, and arrives once).
+    async fn send_scheduled(&self, id: &str, sid: &str, now: bool) -> Result<()> {
+        let from = if now { "('waiting', 'late', 'failed', 'unknown')" } else { "('waiting')" };
+        let taken = self.db.with(|c| c.execute(&format!("UPDATE linked_scheduled SET state = 'sending', problem = NULL WHERE account = ?1 AND id = ?2 AND state IN {from}"), [id, sid]))?;
+        if taken == 0 {
+            return Err(match self.scheduled_state(id, sid)?.as_deref() {
+                Some("sending") => Error::Busy("This message is being sent now.".into()),
+                Some(_) => Error::Invalid("This message was sent already.".into()),
+                None => Error::NotFound("This message is not scheduled any more.".into()),
+            });
+        }
+        let (chat, body): (String, String) = self.db.with(|c| c.query_row("SELECT chat, body FROM linked_scheduled WHERE account = ?1 AND id = ?2", [id, sid], |r| Ok((r.get(0)?, r.get(1)?))))?;
+        self.events.tell("linked.scheduled", Some(id), json!({ "chat": chat, "id": sid, "state": "sending" }));
+        let went = match serde_json::from_str::<Outgoing>(&body) {
+            Ok(out) => self.send_full(id, &chat, Outgoing { key: Some(format!("scheduled:{sid}")), ..out }).await.map(|_| ()),
+            Err(e) => Err(Error::Other(format!("a scheduled message could not be read ({e})"))),
+        };
+        match &went {
+            Ok(()) => self.scheduled_is(id, sid, "sent", None)?,
+            Err(e @ Error::Unsure(_)) => self.scheduled_is(id, sid, "unknown", Some(&e.to_string()))?,
+            // Not connected at its time: it waits for the connection, for as long as it is not late. One WhatsApp said no
+            // to is not tried again and again.
+            Err(Error::Net(_) | Error::Locked(_) | Error::Keyring(_)) if !now && !self.connected(id) => self.scheduled_is(id, sid, "waiting", None)?,
+            Err(e) => self.scheduled_is(id, sid, "failed", Some(&e.to_string()))?,
+        }
+        went
+    }
+
+    /// When Demido starts: what was being sent when it stopped may have arrived.
+    pub(super) fn schedules_left_halfway(&self) {
+        let said = "Demido stopped while it was being sent, so it is not known whether it arrived. Look in the chat.";
+        if let Err(e) = self.db.with(|c| c.execute("UPDATE linked_scheduled SET state = 'unknown', problem = ?1 WHERE state = 'sending'", [said])) {
+            tracing::warn!("the scheduled messages that were being sent when Demido stopped could not be looked at: {e}");
         }
     }
 
-    async fn send_scheduled(&self, id: &str, sid: &str) -> Result<()> {
-        let (chat, body): (String, String) =
-            self.db.with(|c| c.query_row("SELECT chat, body FROM linked_scheduled WHERE account = ?1 AND id = ?2 AND state = 'waiting'", [id, sid], |r| Ok((r.get(0)?, r.get(1)?))))?;
-        let out: Outgoing = serde_json::from_str(&body).map_err(|e| Error::Other(format!("a scheduled message could not be read ({e})")))?;
-        let went = self.send_full(id, &chat, out).await;
-        let (state, problem) = match &went {
-            Ok(_) => ("sent", None),
-            Err(e) => ("failed", Some(e.to_string())),
-        };
-        self.db.with(|c| c.execute("UPDATE linked_scheduled SET state = ?3, problem = ?4 WHERE account = ?1 AND id = ?2", rusqlite::params![id, sid, state, problem]))?;
-        self.events.tell("linked.scheduled", Some(id), json!({ "chat": chat, "state": state }));
-        went.map(|_| ())
+    /// What is due: sent, where its account is connected; asked about, where its time went by more than an hour ago (the
+    /// computer was off, or the account not connected): what was meant for then may not be meant for now.
+    /// Answers what is being sent, each account's on a task of its own.
+    fn send_due(self: &Arc<Self>) -> Result<Vec<tokio::task::JoinHandle<()>>> {
+        self.sent_schedules_gone()?;
+        let due: Vec<(String, String, String, i64)> = self.db.with(|c| {
+            c.prepare("SELECT account, chat, id, at FROM linked_scheduled WHERE state = 'waiting' AND at <= ?1 ORDER BY at")?
+                .query_map([now_ms()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect()
+        })?;
+        // One account's go one after another, in their order; one account's wait keeps no other's, now or at the next look.
+        let mut going: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for (account, chat, sid, at) in due {
+            if now_ms() - at > LATE {
+                self.scheduled_is(&account, &sid, "late", Some("Its time went by while Demido could not send it. Send it now, or delete it."))?;
+                self.events.append("linked.schedule_late", Some(&account), json!({ "chat": chat, "id": sid }))?;
+            } else if self.connected(&account) {
+                going.entry(account).or_default().push(sid);
+            }
+        }
+        let mut tasks = Vec::new();
+        for (account, all) in going {
+            if !self.scheduling.lock().unwrap_or_else(|e| e.into_inner()).insert(account.clone()) {
+                continue;
+            }
+            let going = Scheduling { linked: self.clone(), account };
+            tasks.push(tokio::spawn(async move {
+                for sid in all {
+                    if let Err(e) = going.linked.send_scheduled(&going.account, &sid, false).await {
+                        tracing::warn!("a scheduled message did not go: {e}");
+                    }
+                }
+            }));
+        }
+        Ok(tasks)
+    }
+
+    /// One look, and what it sent, to its end.
+    #[cfg(test)]
+    pub(super) async fn look_at_schedules(self: &Arc<Self>) -> Result<()> {
+        for sent in self.send_due()? {
+            sent.await.map_err(|e| Error::Other(e.to_string()))?;
+        }
+        Ok(())
     }
 
     /// Sends WhatsApp's scheduled messages at their time, as long as Demido runs: looked at every 20 seconds.
@@ -592,21 +832,26 @@ impl Linked {
         let me = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(20));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
-                let due: Vec<(String, String)> = me
-                    .db
-                    .with(|c| {
-                        c.prepare("SELECT account, id FROM linked_scheduled WHERE state = 'waiting' AND at <= ?1 ORDER BY at LIMIT 20")?
-                            .query_map([now_ms()], |r| Ok((r.get(0)?, r.get(1)?)))?
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for (account, sid) in due {
-                    let _ = me.send_scheduled(&account, &sid).await;
+                if let Err(e) = me.send_due() {
+                    tracing::warn!("the scheduled messages could not be looked at: {e}");
                 }
             }
         });
+    }
+}
+
+/// An account's scheduled messages being sent: let go of when they are, however that ends.
+struct Scheduling {
+    linked: Arc<Linked>,
+    account: String,
+}
+
+impl Drop for Scheduling {
+    fn drop(&mut self) {
+        self.linked.scheduling.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.account);
     }
 }
 

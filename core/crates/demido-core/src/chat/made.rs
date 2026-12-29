@@ -15,6 +15,7 @@ use crate::{Error, Result, now_ms};
 
 /// One thing an answer changed outside the conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = MadeChange)]
 pub struct Made {
     /// The step's place among the answer's steps, from 0: what undoing it names.
     pub n: usize,

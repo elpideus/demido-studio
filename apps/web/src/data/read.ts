@@ -82,6 +82,12 @@ export function readNow(key: string): Promise<void> {
   return inOrder(key, at.ask, (data) => put(key, { data, error: null }), (e) => put(key, { ...useKept.getState()[key], error: e.message }))
 }
 
+/** Reads again now everything shown whose key starts with this, and ends when all of it is there. */
+export const readAll = (prefix: string): Promise<void> => Promise.all([...shown.keys()].filter((key) => key.startsWith(prefix)).map(readNow)).then(() => {})
+
+/** The keys shown somewhere right now that start with this. */
+export const shownKeys = (prefix: string): string[] => [...shown.keys()].filter((key) => key.startsWith(prefix))
+
 /** Several pieces of news about one thing come together (a message, its receipt, its reaction): read once for all. */
 const GATHER_MS = 50
 const wanted = new Set<string>()

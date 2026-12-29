@@ -40,6 +40,7 @@ pub struct Note {
 
 /// A note as the list shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = NoteSummary)]
 pub struct Summary {
     pub path: String,
     pub title: String,
@@ -66,6 +67,7 @@ pub struct Followed {
 
 /// A note, whole, as the vault window shows it beside its text.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = NoteShown)]
 pub struct Shown {
     #[serde(flatten)]
     pub summary: Summary,
@@ -131,6 +133,7 @@ pub struct TagCount {
 
 /// A note that matches a search, with the lines that do.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = NoteFound)]
 pub struct Found {
     pub path: String,
     pub title: String,

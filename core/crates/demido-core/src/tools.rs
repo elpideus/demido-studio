@@ -612,6 +612,7 @@ pub fn shape_of(tool: &Tool) -> Value {
 
 /// One use of a tool: what was asked for, and what came of it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = ToolStep)]
 pub struct Step {
     pub tool: String,
     #[schema(value_type = Object)]

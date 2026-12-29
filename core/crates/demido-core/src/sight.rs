@@ -136,6 +136,7 @@ pub fn lent_sees(trial: &Trial) -> bool {
 
 /// What was found for a model that cannot see, kept on disk (P): looked for once a week at most.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = SightFound)]
 pub struct Found {
     /// The model it was made from, and how that was known.
     pub base: Option<String>,
@@ -164,6 +165,7 @@ pub struct Lending {
 
 /// What Demido knows and offers about a model's sight (the model's page, the session, `demido models sight`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
+#[schema(as = SightState)]
 pub struct State {
     pub model: String,
     pub sees: bool,

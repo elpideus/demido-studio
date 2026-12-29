@@ -51,6 +51,7 @@ fn note_in(dir: &Path) -> PathBuf {
 
 /// The copy Demido keeps, as its note says (`browser.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = BrowserKept)]
 pub struct Kept {
     pub version: String,
     /// The program itself.
@@ -65,6 +66,7 @@ pub struct Kept {
 
 /// The newest stable build for this computer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = BrowserLatest)]
 pub struct Latest {
     pub version: String,
     pub url: String,
@@ -75,6 +77,7 @@ pub struct Latest {
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = BrowserDownloading)]
 pub struct Downloading {
     pub version: String,
     pub done: u64,

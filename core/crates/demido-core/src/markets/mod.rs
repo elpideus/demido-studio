@@ -287,9 +287,9 @@ impl Markets {
         self
     }
 
-    fn tiingo_key(&self) -> Result<String> {
+    async fn tiingo_key(&self) -> Result<String> {
         let vault = self.vault.as_ref().ok_or_else(|| Error::Invalid("Stocks need a Tiingo token, and this Demido keeps no keys.".into()))?;
-        vault.get(TIINGO_KEY)?.ok_or_else(|| {
+        vault.read(TIINGO_KEY).await?.ok_or_else(|| {
             Error::Invalid("Stocks come from Tiingo, with your own token: free for your own use at tiingo.com. Add it in Markets (the search's \"Stocks\"), or `demido keys add tiingo`.".into())
         })
     }
@@ -309,7 +309,7 @@ impl Markets {
 
     /// Asks Tiingo, counting the request; refused here, before Tiingo would, near the hour's limit.
     async fn tiingo(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
-        let key = self.tiingo_key()?;
+        let key = self.tiingo_key().await?;
         if self.asked_in_the_hour() >= TIINGO_STOPS_AT {
             return Err(Error::Busy(format!(
                 "Tiingo's free plan answers {TIINGO_PER_HOUR} requests an hour, and this hour's are almost used: stocks show what was kept, and are asked again in a few minutes."

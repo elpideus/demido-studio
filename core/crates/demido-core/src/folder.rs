@@ -137,6 +137,7 @@ fn kind_by_start(file: Option<File>) -> Kind {
 
 /// One thing in a folder.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = FolderEntry)]
 pub struct Entry {
     pub name: String,
     /// From the session's folder, with `/` between the parts.
@@ -384,6 +385,7 @@ pub fn rename(folder: &Path, from: &str, to: &str) -> Result<Entry> {
 
 /// A file or a folder the person deleted in the window, kept for a while so that it can be put back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = FileDeleted)]
 pub struct Deleted {
     /// Empty when it was deleted for good: nothing is kept.
     pub id: String,

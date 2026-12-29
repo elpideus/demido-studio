@@ -89,6 +89,7 @@ impl Journal {
 
 /// A file a page downloaded, or is downloading.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = PageDownload)]
 pub struct Download {
     /// The browser's own name for it.
     pub id: String,

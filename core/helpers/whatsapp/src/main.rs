@@ -9,27 +9,30 @@
 //! videos, round videos, voice messages, files, stickers, places, contacts, polls) and hold (a link's preview,
 //! mentions), replies, reactions, votes, edits, deletions and pins, delivery and read receipts, typing, presence,
 //! pictures changed, messages starred or deleted for the person, chats pinned, archived, muted, cleared or deleted.
-//! What the core asks is done (`orders.rs`): sending (words, files, voice messages, stickers, polls, replies),
+//! It is told whole and in WhatsApp's order (`events.rs`).
+//!
+//! What the core asks is done (`orders.rs`), and is said to be done when WhatsApp says so (`acks.rs`): sending (words, files, voice messages, stickers, polls, replies),
 //! forwarding, fetching a file as it comes, a picture, a group's members, reacting, voting and counting votes,
 //! marking as read or unread, typing, presence, older messages, editing, deleting (for everyone or the person),
 //! pinning and starring messages, pinning, archiving, muting, clearing and deleting chats, blocking, and finding
 //! whether a number is on WhatsApp.
 
+mod acks;
 mod calls;
 mod describe;
+mod events;
 mod orders;
 
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncBufReadExt;
+use tokio::sync::{mpsc, oneshot};
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
-use whatsapp_rust::sync_task::MajorSyncTask;
-use whatsapp_rust::wacore::appstate::patch_decode::WAPatchName;
 
 use describe::{describe, shown};
-use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
+use events::{Came, under_both};
 
 /// One line out to the core. A lock keeps each line whole.
 pub fn say(v: Value) {
@@ -54,8 +57,8 @@ fn kind_of(chat: &str) -> &'static str {
 }
 
 /// How many names came, and how many could be told by both of their ids: for the log, which keeps no name.
-static NAMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static BOTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static NAMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static BOTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Every id someone goes by: WhatsApp names a person by their number (`…@s.whatsapp.net`) or by a private id
 /// (`…@lid`), and a chat may be under either. The map between them is the library's.
@@ -74,7 +77,7 @@ pub(crate) async fn all_ids(client: &Client, ids: &[String]) -> Vec<String> {
     all
 }
 
-async fn say_name(client: &Client, ids: &[String], name: &str, weak: bool) {
+pub(crate) async fn say_name(client: &Client, ids: &[String], name: &str, weak: bool) {
     let all = all_ids(client, ids).await;
     NAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if all.iter().any(|i| i.ends_with("@lid")) && all.iter().any(|i| i.ends_with("@s.whatsapp.net")) {
@@ -95,7 +98,7 @@ fn state_of(status: Option<i32>) -> Option<&'static str> {
 }
 
 /// Messages from history are old: they are kept, not counted as new. Each chat's unread count is WhatsApp's own.
-async fn history(client: &Client, sync: &wa::HistorySync) {
+pub(crate) async fn history(client: &Client, sync: &wa::HistorySync) {
     for p in &sync.pushnames {
         if let (Some(id), Some(pushname)) = (&p.id, &p.pushname)
             && !pushname.is_empty()
@@ -144,45 +147,46 @@ async fn history(client: &Client, sync: &wa::HistorySync) {
     }
 }
 
-/// A message as it comes: a reaction, an edit or a deletion of another, or one to show.
-fn heard(ctx: &MessageContext) {
+/// A message as it comes: a reaction, an edit or a deletion of another, or one to show. What is said of another is said
+/// under both of the chat's ids.
+pub(crate) async fn heard(client: &Client, ctx: &MessageContext) {
     let s = &ctx.info.source;
     let chat = s.chat.to_string();
     let base = ctx.message.get_base_message();
     if let Some(r) = base.reaction_message.as_option() {
         let target = r.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
-        say(
-            json!({ "event": "reaction", "chat": chat, "id": target, "from_id": s.sender.to_string(), "from_name": ctx.info.push_name, "mine": s.is_from_me, "emoji": r.text.clone().unwrap_or_default() }),
-        );
+        let line = json!({ "event": "reaction", "id": target, "from_id": s.sender.to_string(), "from_name": ctx.info.push_name, "mine": s.is_from_me, "emoji": r.text.clone().unwrap_or_default() });
+        under_both(client, &s.chat, "chat", line).await;
         return;
     }
     // A message pinned in the chat, or no longer.
     if let Some(p) = base.pin_in_chat_message.as_option() {
         let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
         let pinned = p.r#type.map(|t| t as i32) == Some(1);
-        say(json!({ "event": "pinned", "chat": chat, "ids": [target], "pinned": pinned }));
+        under_both(client, &s.chat, "chat", json!({ "event": "pinned", "ids": [target], "pinned": pinned })).await;
         return;
     }
     // A vote in a poll, encrypted for the poll's own key: the core keeps it with the poll, to be counted.
     if let Some(p) = base.poll_update_message.as_option() {
         let poll = p.poll_creation_message_key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
         if let Some(v) = p.vote.as_option() {
-            say(json!({
-                "event": "poll_vote", "chat": chat, "poll": poll, "voter": s.sender.to_string(), "mine": s.is_from_me,
+            let line = json!({
+                "event": "poll_vote", "poll": poll, "voter": s.sender.to_string(), "mine": s.is_from_me,
                 "payload": describe::b64(v.enc_payload.as_deref().unwrap_or_default()), "iv": describe::b64(v.enc_iv.as_deref().unwrap_or_default()),
                 "at": ctx.info.timestamp.as_millis(),
-            }));
+            });
+            under_both(client, &s.chat, "chat", line).await;
         }
         return;
     }
     if let Some(p) = base.protocol_message.as_option() {
         let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
         match p.r#type.map(|t| t as i32) {
-            Some(0) => say(json!({ "event": "deleted", "chat": chat, "id": target, "from_id": s.sender.to_string() })),
+            Some(0) => under_both(client, &s.chat, "chat", json!({ "event": "deleted", "id": target, "from_id": s.sender.to_string() })).await,
             Some(14) => {
                 if let Some(edited) = p.edited_message.as_option() {
                     let d = describe(edited);
-                    say(json!({ "event": "edit", "chat": chat, "id": target, "text": d["text"] }));
+                    under_both(client, &s.chat, "chat", json!({ "event": "edit", "id": target, "text": d["text"] })).await;
                 }
             }
             _ => {}
@@ -225,7 +229,7 @@ impl log::Log for Log {
 
 /// Every group the person is in, with its name and members, and the community it is part of (DECISIONS G38): one
 /// question, at each connection. A community itself is said as one, not as a chat.
-async fn groups(client: &Client) {
+pub(crate) async fn groups(client: &Client) {
     // Each group's summary, then all of their members in one more question.
     let Ok(all) = client.groups().list_participating().await else { return };
     let names: std::collections::HashMap<String, String> = all.iter().map(|g| (g.id.to_string(), g.subject.clone().unwrap_or_default())).collect();
@@ -247,7 +251,7 @@ async fn groups(client: &Client) {
 
 /// The channels the person follows (G38): each as a chat, with how many follow it, whether WhatsApp verified it,
 /// and the person's role in it.
-async fn channels(client: &Client) {
+pub(crate) async fn channels(client: &Client) {
     let Ok(all) = client.newsletter().list_subscribed().await else { return };
     for c in all {
         let role = c.role.map(|r| format!("{r:?}").to_lowercase());
@@ -270,7 +274,6 @@ async fn main() {
         std::process::exit(2);
     };
     let phone = arg(&args, "--phone");
-    let names_read = Arc::new(std::path::PathBuf::from(format!("{store}.names-read")));
     let backend = match whatsapp_rust::store::SqliteStore::open(&store).await {
         Ok(b) => b,
         Err(e) => {
@@ -278,219 +281,9 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let kinds = [
-        EventKind::PairSuccess,
-        EventKind::Connected,
-        EventKind::LoggedOut,
-        EventKind::HistorySync,
-        EventKind::ContactUpdate,
-        EventKind::Receipt,
-        EventKind::ChatPresence,
-        EventKind::PictureUpdate,
-        EventKind::PinUpdate,
-        EventKind::ArchiveUpdate,
-        EventKind::MuteUpdate,
-        EventKind::MarkChatAsReadUpdate,
-        EventKind::GroupUpdate,
-        EventKind::Presence,
-        EventKind::StarUpdate,
-        EventKind::DeleteMessageForMeUpdate,
-        EventKind::DeleteChatUpdate,
-        EventKind::ClearChatUpdate,
-    ];
-    let mut builder = Bot::builder()
-        .with_backend(backend)
-        .with_device_props(whatsapp_rust::wacore::store::DevicePropsOverride::new().with_os("Demido Studio"))
-        .on_qr_code(|code, _| async move { say(json!({ "event": "qr", "code": code })) })
-        .on_pair_code(|code, _| async move { say(json!({ "event": "pair_code", "code": code })) })
-        .on_event_for(&kinds, move |event, client| {
-            let names_read = names_read.clone();
-            async move {
-                match &*event {
-                    Event::PairSuccess(p) => {
-                        // A new link: its first sync brings the address book; nothing to ask again.
-                        let _ = std::fs::write(names_read.as_path(), b"");
-                        let _ = std::fs::write(format!("{}.chats-read", names_read.display().to_string().trim_end_matches(".names-read")), b"");
-                        say(json!({ "event": "linked", "id": p.id.to_string(), "name": client.push_name(), "phone": format!("+{}", p.id.user) }))
-                    }
-                    Event::Connected(_) => {
-                        let chats_read = std::path::PathBuf::from(format!("{}.chats-read", names_read.display().to_string().trim_end_matches(".names-read")));
-                        let stickers_read = std::path::PathBuf::from(format!("{}.stickers-read", names_read.display().to_string().trim_end_matches(".names-read")));
-                        if let Some(pn) = client.pn() {
-                            say(json!({ "event": "linked", "id": pn.to_string(), "name": client.push_name(), "phone": format!("+{}", pn.user) }));
-                        }
-                        groups(&client).await;
-                        channels(&client).await;
-                        // The names of the person's address book come with the contacts collection, synced in full at
-                        // linking. An account linked before Demido read them has them asked for once more, once.
-                        if !names_read.exists() {
-                            // The library keeps the version it has and skips a snapshot no newer: set back to none, as at linking.
-                            let backend = client.persistence_manager().backend();
-                            let collection = WAPatchName::CriticalUnblockLow.as_str();
-                            let _ = backend.set_version(collection, Default::default()).await;
-                            let _ = backend.clear_mutation_macs(collection).await;
-                            client.process_sync_task(MajorSyncTask::AppStateSync { name: WAPatchName::CriticalUnblockLow, full_sync: true }).await;
-                            let _ = std::fs::write(names_read.as_path(), b"");
-                            eprintln!(
-                                "demido-whatsapp: the address book was read again: {} names so far, {} with both ids",
-                                NAMES.load(std::sync::atomic::Ordering::Relaxed),
-                                BOTH.load(std::sync::atomic::Ordering::Relaxed)
-                            );
-                        }
-                        // Pinned, archived and muted chats come with the other collections, synced in full at linking. An
-                        // account linked before Demido kept them has them asked for once more, once.
-                        if !chats_read.exists() {
-                            let backend = client.persistence_manager().backend();
-                            for name in [WAPatchName::RegularLow, WAPatchName::RegularHigh, WAPatchName::Regular] {
-                                let _ = backend.set_version(name.as_str(), Default::default()).await;
-                                let _ = backend.clear_mutation_macs(name.as_str()).await;
-                                client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
-                            }
-                            let _ = std::fs::write(&chats_read, b"");
-                            let _ = std::fs::write(&stickers_read, b"");
-                            eprintln!("demido-whatsapp: pinned, archived and muted chats were read again");
-                        }
-                        // Favourite stickers come with the low collection too: an account whose chats were read before
-                        // Demido kept them has it asked for once more, once.
-                        if !stickers_read.exists() {
-                            let backend = client.persistence_manager().backend();
-                            let name = WAPatchName::RegularLow;
-                            let _ = backend.set_version(name.as_str(), Default::default()).await;
-                            let _ = backend.clear_mutation_macs(name.as_str()).await;
-                            client.process_sync_task(MajorSyncTask::AppStateSync { name, full_sync: true }).await;
-                            let _ = std::fs::write(&stickers_read, b"");
-                            eprintln!("demido-whatsapp: favourite stickers were read again");
-                        }
-                    }
-                    // A contact as the person saved it on their phone: the strongest name there is.
-                    Event::ContactUpdate(c) => {
-                        let a = &c.action;
-                        let name = a.full_name.clone().filter(|n| !n.is_empty()).or_else(|| a.first_name.clone().filter(|n| !n.is_empty())).or_else(|| a.username.clone().filter(|n| !n.is_empty()));
-                        if let Some(n) = name {
-                            let ids: Vec<String> = [Some(c.jid.to_string()), a.lid_jid.clone(), a.pn_jid.clone()].into_iter().flatten().collect();
-                            say_name(&client, &ids, &n, false).await;
-                        }
-                    }
-                    Event::LoggedOut(_) => say(json!({ "event": "gone", "why": "WhatsApp unlinked Demido (on the phone, under Linked devices, or for a reason of its own). Link it again." })),
-                    Event::HistorySync(h) => {
-                        if let Some(sync) = h.get() {
-                            history(&client, sync).await;
-                        }
-                    }
-                    // Delivered, read, played: about the person's own messages. Read on another of the person's
-                    // devices: the chat is read there.
-                    // A chat is kept under one of a person's two ids (their number's, or their private one) and WhatsApp
-                    // may name it by the other: what is said of a chat is said under both (DECISIONS G34).
-                    // Someone saw one of the person's statuses: who, and when (DECISIONS G41).
-                    Event::Receipt(r) if r.source.chat.to_string() == "status@broadcast" => {
-                        if matches!(r.r#type, ReceiptType::Read | ReceiptType::Played) && !r.source.is_from_me {
-                            let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
-                            let who = all_ids(&client, &[r.source.sender.to_non_ad().to_string()]).await;
-                            say(json!({ "event": "story_viewed", "ids": ids, "who": who, "at": r.timestamp.as_millis() }));
-                        }
-                    }
-                    Event::Receipt(r) => {
-                        let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
-                        let state = match &r.r#type {
-                            ReceiptType::Delivered => Some("delivered"),
-                            ReceiptType::Read => Some("read"),
-                            ReceiptType::Played => Some("played"),
-                            ReceiptType::ReadSelf | ReceiptType::PlayedSelf => {
-                                for chat in all_ids(&client, &[r.source.chat.to_string()]).await {
-                                    say(json!({ "event": "read_elsewhere", "chat": chat }));
-                                }
-                                None
-                            }
-                            _ => None,
-                        };
-                        if let Some(state) = state {
-                            for chat in all_ids(&client, &[r.source.chat.to_string()]).await {
-                                say(json!({ "event": "receipt", "chat": chat, "ids": ids, "state": state }));
-                            }
-                        }
-                    }
-                    Event::ChatPresence(p) => {
-                        let state = match p.state {
-                            ChatActivity::RecordingAudio => "recording",
-                            ChatActivity::Typing => "typing",
-                            _ => "paused",
-                        };
-                        say(json!({ "event": "typing", "chat": p.source.chat.to_string(), "from_id": p.source.sender.to_string(), "state": state }));
-                    }
-                    Event::PictureUpdate(p) => {
-                        for id in all_ids(&client, &[p.jid.to_string()]).await {
-                            say(json!({ "event": "picture", "id": id, "removed": p.removed }));
-                        }
-                    }
-                    Event::PinUpdate(p) => {
-                        for id in all_ids(&client, &[p.jid.to_string()]).await {
-                            say(json!({ "event": "chat_state", "id": id, "pinned": p.action.pinned.unwrap_or(false) }));
-                        }
-                    }
-                    Event::ArchiveUpdate(a) => {
-                        for id in all_ids(&client, &[a.jid.to_string()]).await {
-                            say(json!({ "event": "chat_state", "id": id, "archived": a.action.archived.unwrap_or(false) }));
-                        }
-                    }
-                    Event::MuteUpdate(m) => {
-                        let until = if m.action.muted.unwrap_or(false) { m.action.mute_end_timestamp.unwrap_or(-1) } else { 0 };
-                        for id in all_ids(&client, &[m.jid.to_string()]).await {
-                            say(json!({ "event": "chat_state", "id": id, "muted_until": until }));
-                        }
-                    }
-                    // Read on the phone (or another device): read here too; marked unread there: marked here too.
-                    Event::MarkChatAsReadUpdate(m) => {
-                        let read = m.action.read.unwrap_or(false);
-                        for id in all_ids(&client, &[m.jid.to_string()]).await {
-                            if read {
-                                say(json!({ "event": "read_elsewhere", "chat": id }));
-                            } else {
-                                say(json!({ "event": "chat_state", "id": id, "marked": true }));
-                            }
-                        }
-                    }
-                    // Online, or last seen: for those the person has a chat open with (`presence` subscribes).
-                    Event::Presence(p) => {
-                        let last = p.last_seen.map(|t| t.as_millis());
-                        for id in all_ids(&client, &[p.from.to_non_ad().to_string()]).await {
-                            say(json!({ "event": "presence", "who": id, "online": p.status == PresenceStatus::Available, "last_seen": last }));
-                        }
-                    }
-                    // A sticker made a favourite, or no longer, on any of the person's devices.
-                    Event::FavoriteStickerUpdate(u) => say(describe::faved(u)),
-                    Event::StarUpdate(u) => say(json!({ "event": "starred", "chat": u.chat_jid.to_string(), "id": u.message_id, "starred": u.action.starred.unwrap_or(false) })),
-                    Event::DeleteMessageForMeUpdate(u) => say(json!({ "event": "deleted_for_me", "chat": u.chat_jid.to_string(), "id": u.message_id })),
-                    Event::DeleteChatUpdate(u) => say(json!({ "event": "cleared", "chat": u.jid.to_string(), "delete": true })),
-                    Event::ClearChatUpdate(u) => say(json!({ "event": "cleared", "chat": u.jid.to_string(), "delete": false })),
-                    Event::GroupUpdate(g) => {
-                        if let Ok(meta) = client.groups().fetch_metadata(&g.group_jid).await {
-                            let kind = if meta.is_parent_group { "community" } else { "group" };
-                            let mut chat = json!({ "event": "chat", "id": g.group_jid.to_string(), "name": meta.subject, "kind": kind, "about": meta.description });
-                            if let Some(parent) = &meta.parent_group_jid {
-                                chat["extra"] = json!({ "community": parent.to_string(), "announcements": meta.is_default_sub_group, "general": meta.is_general_chat });
-                                if let Ok(p) = client.groups().fetch_metadata(parent).await {
-                                    chat["place"] = json!(p.subject);
-                                }
-                            }
-                            say(chat);
-                        }
-                    }
-                    // Calls (G42): someone rings, a call is answered or ends; missed; taken on another device.
-                    Event::IncomingCall(c) => calls::heard(&client, c).await,
-                    Event::MissedCall(m) => calls::missed(&client, &m.call_id, &m.from).await,
-                    Event::CallEndedElsewhere(e) => calls::elsewhere(&e.call_id),
-                    // A channel open in the window: its posts' reaction counts as they change (G38).
-                    Event::NewsletterLiveUpdate(u) => {
-                        for m in &u.messages {
-                            let counts: Vec<Value> = m.reactions.iter().map(|r| json!({ "emoji": r.code, "count": r.count })).collect();
-                            say(json!({ "event": "changed", "chat": u.newsletter_jid.to_string(), "id": m.server_id.to_string(), "extra": { "counts": counts } }));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        })
-        .on_message(|ctx| async move { heard(&ctx) });
+    let (queue, came) = mpsc::unbounded_channel();
+    let mut builder =
+        Bot::builder().with_backend(backend).with_device_props(whatsapp_rust::wacore::store::DevicePropsOverride::new().with_os("Demido Studio")).with_event_handler(events::Ear(queue.clone()));
     if let Some(phone) = phone {
         builder = builder.with_pair_code(PairCodeOptions { phone_number: phone, ..Default::default() });
     }
@@ -501,16 +294,23 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let handle = bot.spawn();
+    let mut handle = bot.spawn();
     let client: Arc<Client> = handle.client();
+    tokio::spawn(events::tell_all(client.clone(), events::Read::of(&store), came));
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let over = loop {
+        let line = tokio::select! {
+            line = lines.next_line() => line,
+            // WhatsApp's client gave up its connection, and does not make it again.
+            _ = &mut handle => break true,
+        };
+        let Ok(Some(line)) = line else { break false };
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         if v["do"] == "sign_out" {
             // What came of it is in the helper's log: WhatsApp told, and this computer's copy of the account removed.
             log::info!("unlinked: {:?}", client.logout().await);
             say(json!({ "event": "gone", "why": "Unlinked from Demido." }));
-            break;
+            break false;
         }
         // A frame of the person's voice in a call: in its order, at once, unanswered.
         if v["do"] == "call_audio" {
@@ -522,8 +322,25 @@ async fn main() {
             continue;
         }
         tokio::spawn(orders::handle(client.clone(), v));
+    };
+    if over {
+        // Why, if WhatsApp said it, is told before this: then the core lets go of the helper, and starts none until the
+        // person says so. Else the helper stops, and the core starts it again after a pause.
+        let (told, why_told) = oneshot::channel();
+        let _ = queue.send(Came::Over(told));
+        if why_told.await.unwrap_or(false) {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && !v["n"].is_null()
+                {
+                    say(json!({ "event": "answer", "n": v["n"], "error": "WhatsApp is not connected now" }));
+                }
+            }
+        }
     }
     if let Err(e) = handle.shutdown().await.into_result() {
         log::warn!("the helper stopped untidily: {e}");
     }
+    // Now, also while the core holds the standard input open: the read that waits on it would keep the program going.
+    std::process::exit(0);
 }

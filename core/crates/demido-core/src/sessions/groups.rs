@@ -16,6 +16,7 @@ pub const TAGS_AT_MOST: usize = 8;
 pub const TAG_AT_MOST: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = SessionGroup)]
 pub struct Group {
     pub id: String,
     pub name: String,

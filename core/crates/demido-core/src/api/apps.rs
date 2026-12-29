@@ -35,12 +35,14 @@ pub(super) struct GivenApp {
 
 /// A need of an app's, with what it means for the person.
 #[derive(Serialize, ToSchema)]
+#[schema(as = AppNeed)]
 pub(super) struct Need {
     need: String,
     said: String,
 }
 
 #[derive(Serialize, ToSchema)]
+#[schema(as = AppChecked)]
 pub(super) struct Checked {
     /// The app as Demido keeps it.
     app: Value,
@@ -122,6 +124,7 @@ pub(super) async fn app_remove(State(app): State<App>, Path(id): Path<String>) -
 
 /// One kept version, as listed.
 #[derive(Serialize, ToSchema)]
+#[schema(as = AppVersion)]
 pub(super) struct Version {
     n: u32,
     name: String,

@@ -159,6 +159,7 @@ pub const VOICES: &[VoiceFile] = &[
 
 /// How far a download has got.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
+#[schema(as = VoiceProgress)]
 pub struct Progress {
     pub done: u64,
     pub total: u64,
@@ -168,6 +169,7 @@ pub struct Progress {
 
 /// What voice mode has, and what it lacks.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = VoiceModeStatus)]
 pub struct Status {
     /// Everything it needs is there: it can be used.
     pub ready: bool,

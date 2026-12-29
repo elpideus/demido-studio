@@ -75,6 +75,7 @@ pub struct Def {
 
 /// A setting with its value now.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = SettingEntry)]
 pub struct Entry {
     pub def: Def,
     #[schema(value_type = Object)]

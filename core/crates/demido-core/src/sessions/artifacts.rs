@@ -41,6 +41,7 @@ pub struct Artifact {
 
 /// One version of an artifact, with its text.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = ArtifactVersion)]
 pub struct Version {
     /// 1 for the first.
     pub n: i64,

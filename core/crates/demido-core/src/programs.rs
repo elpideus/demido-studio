@@ -203,6 +203,7 @@ impl Spawner for ProcessSpawner {
 
 /// A program Demido runs, as it says it is.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = ProgramFound)]
 pub struct Found {
     /// `claude-code` or `opencode`.
     pub provider: String,

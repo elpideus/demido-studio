@@ -4,6 +4,11 @@
 // whose READY gives a direct message and a server with roles, text and voice channels, and which answers the member
 // list's ops (35: the recent members, 8: by name, with presences). Its token is "person-token".
 //
+// It keeps one message for a nonce, gives its messages by pages, goes on with a session (Resume, with what was said
+// meanwhile), and breaks when asked to: `POST /stand-in/drop` (every connection to the Gateway ends), `/stand-in/refuse`
+// (they are closed as for a token that is no longer valid), `/stand-in/lose?n=3` (the next 3 messages sent arrive, and
+// their answers do not), `/stand-in/say?text=…&n=1` (Charles writes, n times).
+//
 //   node core/dev/discord-stand-in.mjs 8462
 //   DEMIDO_DEV_DISCORD=http://127.0.0.1:8462 core/target/debug/demido serve …   (development builds only)
 import { createServer } from 'node:http'
@@ -20,12 +25,41 @@ const members = NAMES.map((n, i) => ({
 const status = (i) => (i % 4 === 0 ? 'online' : i % 4 === 1 ? 'idle' : i % 7 === 2 ? 'dnd' : 'offline')
 const presences = members.map((m, i) => ({ user: { id: m.user.id }, status: status(i) })).filter((p) => p.status !== 'offline')
 const ada = { id: '7', username: 'ada', global_name: 'Ada' }
-const msg = (id, channel, author, content, minutes) => ({ id, channel_id: channel, author, content, timestamp: new Date(Date.now() - minutes * 60_000).toISOString() })
-const history = {
-  'dm-1': [msg('101', 'dm-1', members[2].user, 'Tea at four?', 30), msg('102', 'dm-1', ada, 'Yes, at four.', 25)],
-  'c-gen': [msg('201', 'c-gen', members[0].user, 'Welcome to Heron Watch. Sightings go in this channel.', 120), msg('202', 'c-gen', members[4].user, 'A grey heron by the north pond this morning.', 60), msg('203', 'c-gen', members[1].user, 'Photos, please!', 55)],
+let count = 0
+// An id as Discord makes them: its time, counted from the first second of 2015, then a number.
+const idAt = (ms) => String((BigInt(ms - 1420070400000) << 22n) + BigInt(count++ % 4096))
+const msg = (channel, author, content, minutes) => {
+  const at = Date.now() - minutes * 60_000
+  return { id: idAt(at), channel_id: channel, author, content, timestamp: new Date(at).toISOString() }
 }
-let nextId = 300
+const history = {
+  'dm-1': [msg('dm-1', members[2].user, 'Tea at four?', 30), msg('dm-1', ada, 'Yes, at four.', 25)],
+  'c-gen': [msg('c-gen', members[0].user, 'Welcome to Heron Watch. Sightings go in this channel.', 120), msg('c-gen', members[4].user, 'A grey heron by the north pond this morning.', 60), msg('c-gen', members[1].user, 'Photos, please!', 55)],
+}
+const nonces = new Map()
+const page = (ch, q) => {
+  const id = (k) => (q.get(k) ? BigInt(q.get(k)) : null)
+  const [before, after, around, limit] = [id('before'), id('after'), id('around'), Number(q.get('limit') ?? 50)]
+  const all = [...(history[ch] ?? [])].sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))
+  if (around !== null) return all.filter((m) => BigInt(m.id) === around)
+  if (after !== null) return all.filter((m) => BigInt(m.id) > after).slice(0, limit).reverse()
+  return all.filter((m) => before === null || BigInt(m.id) < before).slice(-limit).reverse()
+}
+let lose = 0
+// The Gateway's one session: what was said in it, to say again to one that goes on with it.
+const said = []
+const sockets = new Set()
+const say = (t, d) => {
+  said.push({ op: 0, s: said.length + 1, t, d })
+  for (const socket of sockets) socket.write(frame(JSON.stringify(said.at(-1))))
+}
+const close = (code) => {
+  for (const socket of sockets) {
+    if (code) socket.write(Buffer.from([0x88, 2, code >> 8, code & 255]))
+    socket.end()
+  }
+  sockets.clear()
+}
 
 const json = (res, body, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
 const server = createServer((req, res) => {
@@ -34,6 +68,20 @@ const server = createServer((req, res) => {
   req.on('end', () => {
     const url = new URL(req.url, 'http://x')
     const parts = url.pathname.replace(/^\/api/, '').split('/').filter(Boolean)
+    if (parts[0] === 'stand-in' && req.method === 'POST') {
+      const n = Number(url.searchParams.get('n') ?? 1)
+      if (parts[1] === 'drop') close()
+      if (parts[1] === 'refuse') close(4004)
+      if (parts[1] === 'lose') lose = n
+      if (parts[1] === 'say') {
+        for (let i = 0; i < n; i++) {
+          const m = msg('dm-1', members[2].user, `${url.searchParams.get('text') ?? 'Hello'}${n > 1 ? ` ${i + 1}` : ''}`, 0)
+          history['dm-1'].push(m)
+          say('MESSAGE_CREATE', m)
+        }
+      }
+      return json(res, {})
+    }
     if (req.headers.authorization !== 'person-token' && parts[0] !== 'gateway') return json(res, { message: '401: Unauthorized' }, 401)
     const m = req.method
     if (m === 'GET' && parts.join('/') === 'users/@me') return json(res, ada)
@@ -44,11 +92,18 @@ const server = createServer((req, res) => {
     }
     if (parts[0] === 'channels' && parts[2] === 'messages' && parts.length === 3) {
       const ch = parts[1]
-      if (m === 'GET') return json(res, url.searchParams.get('before') ? [] : [...(history[ch] ?? [])].reverse())
+      if (m === 'GET') return json(res, page(ch, url.searchParams))
       if (m === 'POST') {
         const asked = JSON.parse(body || '{}')
-        const sent = msg(String(nextId++), ch, ada, asked.content ?? '', 0)
-        ;(history[ch] ??= []).push(sent)
+        let sent = asked.nonce && nonces.get(asked.nonce)
+        if (!sent) {
+          sent = msg(ch, ada, asked.content ?? '', 0)
+          ;(history[ch] ??= []).push(sent)
+          if (asked.nonce) nonces.set(asked.nonce, sent)
+          // Its own echo, with the id it was sent with; not for one whose answer is lost, which stays unknown.
+          if (lose === 0) say('MESSAGE_CREATE', { ...sent, nonce: asked.nonce })
+        }
+        if (lose > 0) { lose--; return json(res, { message: 'Bad Gateway' }, 502) }
         return json(res, sent)
       }
     }
@@ -68,8 +123,6 @@ function frame(text) {
 server.on('upgrade', (req, socket) => {
   const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
-  let s = 1
-  const say = (t, d) => socket.write(frame(JSON.stringify({ op: 0, s: s++, t, d })))
   socket.write(frame(JSON.stringify({ op: 10, d: { heartbeat_interval: 41250 } })))
   let buf = Buffer.alloc(0)
   socket.on('data', (chunk) => {
@@ -89,10 +142,19 @@ server.on('upgrade', (req, socket) => {
       if (opcode !== 1) continue
       const op = JSON.parse(data.toString())
       if (op.op === 1) socket.write(frame(JSON.stringify({ op: 11 })))
+      if (op.op === 6) {
+        // Gone on with: what was said since, then that it goes on.
+        for (const e of said.filter((e) => e.s > op.d.seq)) socket.write(frame(JSON.stringify(e)))
+        sockets.add(socket)
+        say('RESUMED', {})
+      }
       if (op.op === 2) {
+        sockets.add(socket)
+        const last = (ch) => history[ch]?.at(-1)?.id
         say('READY', {
+          session_id: 's-1', resume_gateway_url: `ws://127.0.0.1:${port}/gateway`,
           user: ada, users: [],
-          private_channels: [{ id: 'dm-1', type: 1, recipients: [members[2].user] }],
+          private_channels: [{ id: 'dm-1', type: 1, recipients: [members[2].user], last_message_id: last('dm-1') }],
           presences: [],
           guilds: [{
             id: 'g1', name: 'Heron Watch', owner_id: 'u10', member_count: members.length,
@@ -103,7 +165,7 @@ server.on('upgrade', (req, socket) => {
             ],
             members: [{ user: ada, roles: [] }],
             presences,
-            channels: [{ id: 'c-gen', type: 0, name: 'general', position: 0 }, { id: 'c-photos', type: 0, name: 'photos', position: 1 }, { id: 'c-voice', type: 2, name: 'Talk', position: 2 }],
+            channels: [{ id: 'c-gen', type: 0, name: 'general', position: 0, last_message_id: last('c-gen') }, { id: 'c-photos', type: 0, name: 'photos', position: 1 }, { id: 'c-voice', type: 2, name: 'Talk', position: 2 }],
             voice_states: [{ user_id: 'u11', channel_id: 'c-voice', member: members[1] }],
           }],
         })
@@ -116,6 +178,7 @@ server.on('upgrade', (req, socket) => {
       }
     }
   })
+  socket.on('close', () => sockets.delete(socket))
   socket.on('error', () => {})
 })
 server.listen(port, '127.0.0.1', () => console.log(`Discord stand-in on http://127.0.0.1:${port} (token: person-token)`))

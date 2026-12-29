@@ -9,6 +9,7 @@ import { draftNames, dropDraft } from '@/data/drafts'
 import { useToasts } from '@/data/toasts'
 import { changeWaiting, useWaiting } from '@/features/messages/box'
 import { Chats, type Chat, type Line } from '@/features/messages/conversation'
+import { useUnsent } from '@/features/messages/outbox'
 import type { LinkedAccount } from '@/features/messages/linked'
 import { FrontContext } from '@/ui'
 import { FakeCore, LATER, Refusal, settle } from './fake-core'
@@ -33,6 +34,7 @@ beforeEach(() => {
   for (const name of draftNames('')) dropDraft(name)
   useWaiting.setState({}, true)
   useToasts.setState({ toasts: [] })
+  useUnsent.setState({}, true)
   for (const id of ['a', 'b']) lines[id] = [line(id, `${id}1`, `Said in ${id}`)]
   core.reply('GET', /^\/linked\/acc\//, () => [])
   core.reply('GET', /^\/linked\/acc\/chats$/, () => [chat('a'), chat('b')])
@@ -129,7 +131,7 @@ describe('writing to a chat', () => {
     expect(sends('a')).toHaveLength(0)
   })
 
-  it('puts back what was not sent, in its chat and in order', async () => {
+  it('keeps what was not sent, in its chat and in order', async () => {
     core.reply('POST', path('a/send$'), () => LATER)
     show(); await settle(5)
     await open('Chat a')
@@ -138,8 +140,10 @@ describe('writing to a chat', () => {
     await sends('a')[0].breaks()
     expect(box().value).toBe('')
     expect(sends('b')).toHaveLength(0)
+    expect(document.querySelectorAll('.uns')).toHaveLength(0)
     await open('Chat a')
-    expect(box().value).toBe('one\n\ntwo\n\nthree')
+    expect([...document.querySelectorAll('.uns .wa__text')].map((x) => x.textContent)).toEqual(['one', 'two'])
+    expect(box().value).toBe('three')
   })
 
   it('never sends a file that waits in another chat', async () => {

@@ -114,6 +114,7 @@ const TELL_EVERY: Duration = Duration::from_millis(33);
 
 /// What `say` gives back at once: what the person said, and the answer that is now being written.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = SessionTurn)]
 pub struct Turn {
     pub said: Message,
     /// Empty and `answering` at this moment. Its text arrives as `message.delta` news and is stored at `message.done`.

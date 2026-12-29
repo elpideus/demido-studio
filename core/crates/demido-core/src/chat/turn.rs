@@ -1304,7 +1304,10 @@ impl Chat {
                             keyed: Vec::new(),
                         };
                         // The person's keys for search services, asked first, while the month's limit allows.
-                        let (keyed, held_back) = self.providers.as_ref().map(|p| p.search_keys()).unwrap_or_default();
+                        let (keyed, held_back) = match &self.providers {
+                            Some(p) => p.search_keys().await,
+                            None => Default::default(),
+                        };
                         let which = web::Which { keyed, ..which };
                         // What comes back from the internet is text from outside, like a file's.
                         let found = self.web.search(args.get("query").and_then(Value::as_str).unwrap_or_default(), request, &which, stop).await;

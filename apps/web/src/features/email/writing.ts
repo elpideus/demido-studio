@@ -5,6 +5,7 @@
    browser's storage, so they are held only while the page is open; their names are kept, to say which are missing. */
 import { create } from 'zustand'
 import { draftNames, draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
+import { freshId } from '@/data/ids'
 import { refresh } from '@/data/read'
 import { toast } from '@/data/toasts'
 import { forgetDraft, keepDraft, type Composing, type Picked } from './compose'
@@ -100,7 +101,7 @@ export function startWriting(c: Composing) {
   if (newer) { open(newer); return }
   if (!makeRoom()) return
   const { files, ...rest } = c
-  const key = crypto.randomUUID()
+  const key = freshId()
   if (files.length) useFiles.setState({ [key]: files })
   setDraft<Written | null>(MAIL, none, { ...rest, key, named: files.map((f) => f.name), small: false, touched: false })
 }

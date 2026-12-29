@@ -6,10 +6,11 @@
    an api_id and api_hash from my.telegram.org/apps (opened from here), the number, the code Telegram sends, and
    the password where there is one. Once linked, the chats are the service's own (conversation.tsx). */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ExternalLink, Link2, Trash2, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, ExternalLink, Link2, QrCode, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
 import { coreSend, onCoreEvent } from '@/data/core'
+import { draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
 import { useRead } from '@/data/read'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon, Signal } from '@/ui'
 import { useKeysHere } from '@/ui/keys'
 import { WordsAccount } from './words'
@@ -20,10 +21,12 @@ import waScan from '@/assets/guides/whatsapp-scan.webp'
 import waByNumber from '@/assets/guides/whatsapp-by-number.webp'
 import exampleQr from '@/assets/guides/example-qr.svg'
 import { Chats } from './conversation'
-import type { Service } from './data'
+import { forgetAccount, moveTo } from './outbox'
+import { useStandings, type Standing } from './standing'
+import type { Service } from './services'
 
 export interface Step { kind: 'code' | 'password' | 'qr' | 'pair_code'; hint: string | null; show: string | null; problem: string | null }
-export interface LinkedAccount { id: string; service: string; name: string; handle: string; state: 'linking' | 'linked' | 'gone'; step: Step | null; running: boolean; problem: string | null; send_read: boolean; created_at: number }
+export interface LinkedAccount { id: string; service: string; name: string; handle: string; state: 'linking' | 'linked' | 'gone'; step: Step | null; running: boolean; problem: string | null; connection: Standing | null; send_read: boolean; created_at: number }
 
 const base = (id: string) => `/linked/${encodeURIComponent(id)}`
 const TERMS: Record<string, string> = {
@@ -65,6 +68,12 @@ function WhatsAppLink({ pending, onDone }: { pending: LinkedAccount | null; onDo
     } catch (e) { toast((e as Error).message, undefined, 'task-failed') }
     setBusy(false)
   }
+  // WhatsApp gave no code for the number: why, and the other way in.
+  const refused = pairing && !step?.show ? step?.problem ?? null : null
+  const again = () => {
+    setBusy(true)
+    void coreSend('DELETE', base(pending!.id)).then(() => { setByNumber(true); onDone() }, (e: Error) => toast(e.message, undefined, 'task-failed')).then(() => setBusy(false))
+  }
   const toQr = () => {
     setByNumber(false)
     if (pairing) void start()
@@ -85,6 +94,14 @@ function WhatsAppLink({ pending, onDone }: { pending: LinkedAccount | null; onDo
         </label>
         <Button variant="primary" type="submit" disabled={busy || phone.replace(/\D/g, '').length < 8}>{busy ? 'Asking WhatsApp…' : 'Get a code'}</Button>
       </form>
+    )
+  } else if (refused) {
+    code = (
+      <div className="lk__refused">
+        <Signal level="caution">{refused}</Signal>
+        <Button variant="primary" disabled={busy} onClick={toQr}><Icon icon={QrCode} />Use the QR code</Button>
+        <Button variant="ghost" disabled={busy} onClick={again}><Icon icon={RotateCcw} size="sm" />Try a number again</Button>
+      </div>
     )
   } else if (pairing) {
     code = step?.show ? (
@@ -119,8 +136,8 @@ function WhatsAppLink({ pending, onDone }: { pending: LinkedAccount | null; onDo
         </ol>
         <div className="lk__code">
           {code}
-          {pending?.problem && <Signal level="caution">{pending.problem}</Signal>}
-          {numbered
+          {pending?.problem && pending.problem !== refused && <Signal level="caution">{pending.problem}</Signal>}
+          {refused ? null : numbered
             ? <button type="button" className="app-link" disabled={busy} onClick={toQr}>Use the QR code instead</button>
             : <button type="button" className="app-link" onClick={() => setByNumber(true)}>Link with phone number instead</button>}
         </div>
@@ -242,29 +259,65 @@ function DiscordLink({ onDone }: { onDone: () => void }) {
   )
 }
 
+/** An account whose link its service ended, being linked again: kept until it is, so that what was typed to its chats and
+    what did not go are its own again. */
+interface Relinking { id: string; handle: string; /** Those there were beside it: one more is what was linked. */ beside: string[] }
+const NOT_RELINKING: Relinking | null = null
+
 /** The person's own account on a service: linked (its chats), or the few steps to link it. */
 export function YourAccount({ svc }: { svc: Service }) {
   const { data, error, again } = useRead<LinkedAccount[]>('/linked')
+  useStandings('/linked', 'linked')
   const accounts = data?.filter((x) => x.service === svc.id)
   const [removing, setRemoving] = useState<LinkedAccount | null>(null)
+  const [ending, setEnding] = useState<LinkedAccount | null>(null)
+  const [relinking, setRelinking] = useDraft<Relinking | null>(`relink/${svc.id}`, NOT_RELINKING)
+  const [elsewhere, setElsewhere] = useState(false)
+  const remembered = `demido.account.${svc.id}`
+  const [chosen, setChosen] = useState(() => { try { return localStorage.getItem(remembered) } catch { return null } })
+  const choose = (id: string) => {
+    setChosen(id)
+    try { localStorage.setItem(remembered, id) } catch { /* the first is shown next time */ }
+  }
   useEffect(() => {
     const offs = ['linked.added', 'linked.changed', 'linked.linked', 'linked.removed', 'linked.gone', 'linked.stopped'].map((k) => onCoreEvent(k, () => void again()))
     return () => offs.forEach((o) => o())
   }, [])
+  // The same account is back, under another id: what was its own moves there.
+  const back = relinking ? accounts?.find((a) => a.state === 'linked' && a.id !== relinking.id && a.handle === relinking.handle) : undefined
+  useEffect(() => {
+    if (!back) return
+    const was = draftOf<Relinking | null>(`relink/${svc.id}`, NOT_RELINKING)
+    if (!was) return
+    moveTo(was.id, back.id)
+    dropDraft(`relink/${svc.id}`)
+    choose(back.id)
+    toast(`${back.name} is linked again.`, undefined, 'task-done')
+  }, [back?.id])
   const remove = async (a: LinkedAccount) => {
     setRemoving(null)
-    await coreSend('DELETE', base(a.id)).then(() => toast(`${a.name} is no longer in Demido.`, undefined, 'task-done'), (e: Error) => toast(`Not removed. ${e.message}`, undefined, 'task-failed'))
+    await coreSend('DELETE', base(a.id)).then(() => { forgetAccount(a.id); toast(`${a.name} is no longer in Demido.`, undefined, 'task-done') }, (e: Error) => toast(`Not removed. ${e.message}`, undefined, 'task-failed'))
+    void again()
+  }
+  const linkAgain = async (a: LinkedAccount) => {
+    setEnding(null)
+    setDraft<Relinking | null>(`relink/${svc.id}`, NOT_RELINKING, { id: a.id, handle: a.handle, beside: (accounts ?? []).filter((x) => x.id !== a.id && x.state !== 'linking').map((x) => x.id) })
+    setElsewhere(false)
+    await coreSend('DELETE', base(a.id)).catch((e: Error) => { setRelinking(null); toast(`Not begun. ${e.message}`, undefined, 'task-failed') })
     void again()
   }
   // Not read is not "none linked": the way to link one is shown only when the core says so.
   if (!accounts && error) return <Signal level="caution" actions={<Button size="sm" onClick={() => void again()}>Try again</Button>}>Your account was not read. {error}</Signal>
   if (!accounts) return <p className="app-empty"><Glyph name="task-running" busy /> Reading…</p>
-  const linked = accounts.find((a) => a.state !== 'linking')
+  const all = accounts.filter((a) => a.state !== 'linking')
+  const linking = relinking && !back && !elsewhere && all.every((a) => relinking.beside.includes(a.id))
+  const linked = linking ? undefined : all.find((a) => a.id === chosen) ?? all[0]
   const pending = accounts.find((a) => a.state === 'linking') ?? null
   return (
     <>
-      {linked ? <WordsAccount.Provider value={linked.id}><Chats key={linked.id} account={linked} svc={svc} onRemove={() => setRemoving(linked)} /></WordsAccount.Provider> : (
+      {linked ? <WordsAccount.Provider value={linked.id}><Chats key={linked.id} account={linked} accounts={all} svc={svc} onRemove={() => setRemoving(linked)} onAccount={choose} onLinkAgain={() => setEnding(linked)} /></WordsAccount.Provider> : (
         <div className="app-page"><div className={`app-page__inner lk__page${svc.id === 'whatsapp' ? '' : ' app-page__inner--narrow'}`}>
+          {all.length > 0 && <div><Button size="sm" variant="ghost" onClick={() => setElsewhere(true)}><Icon icon={ArrowLeft} size="sm" />Back to your other {svc.name} {all.length > 1 ? 'accounts' : 'account'}</Button></div>}
           {svc.id === 'whatsapp' && <WhatsAppLink pending={pending} onDone={() => void again()} />}
           {svc.id === 'telegram' && <TelegramLink pending={pending} onDone={() => void again()} />}
           {svc.id === 'discord' && <DiscordLink onDone={() => void again()} />}
@@ -273,6 +326,8 @@ export function YourAccount({ svc }: { svc: Service }) {
       )}
       {removing && <Dialog open onOpenChange={(o) => !o && setRemoving(null)} title={`Remove ${removing.name} from Demido?`} text={svc.id === 'discord' ? 'Demido forgets its token and what it kept. Change your Discord password to end the token.' : `Demido signs out at ${svc.name} and forgets what it kept. Nothing is deleted at ${svc.name}.`}
         actions={<><Button onClick={() => setRemoving(null)}>Cancel</Button><Button variant="danger" onClick={() => void remove(removing)}>Remove</Button></>} />}
+      {ending && <Dialog open onOpenChange={(o) => !o && setEnding(null)} title={`Link ${ending.name} again?`} text={`Demido lets go of the old link and of the messages it kept, and ${svc.name} gives your chats again once it is linked. Nothing is deleted at ${svc.name}, and what you wrote and did not send stays.`}
+        actions={<><Button onClick={() => setEnding(null)}>Cancel</Button><Button variant="primary" onClick={() => void linkAgain(ending)}>Link again</Button></>} />}
     </>
   )
 }

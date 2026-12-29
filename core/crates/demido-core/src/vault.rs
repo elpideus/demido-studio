@@ -132,6 +132,12 @@ pub struct Vault {
     /// Tells these keys apart from those of another Demido on the same computer (another `DEMIDO_HOME`).
     tag: String,
     keyring: Keyring,
+    /// The keyring, when there was none as Demido started and one answered later (a desktop still signing in).
+    later: std::sync::OnceLock<Keyring>,
+    /// How to look for the keyring again; `None` where keys are kept in the file on purpose.
+    look: Option<fn() -> Keyring>,
+    /// One reading at a time, away from the server's threads (`read`), and what the keyring last said no with.
+    turn: tokio::sync::Mutex<Option<(std::time::Instant, String)>>,
     /// Values already read while Demido runs, by name, with the moment the key was added (a key replaced
     /// by the command line has another moment, and is read again).
     read: Mutex<HashMap<String, (i64, String)>>,
@@ -190,8 +196,11 @@ impl Drop for Vault {
     /// runtime of its own, which panics on one of the server's threads (it did as the server stopped, PLAN's "Known and
     /// not yet explained" until a backtrace showed it).
     fn drop(&mut self) {
-        if let Keyring::Usable(store, words) = std::mem::replace(&mut self.keyring, Keyring::None(String::new())) {
-            apart(move || drop((store, words)));
+        let later = self.later.take().unwrap_or(Keyring::None(String::new()));
+        for keyring in [std::mem::replace(&mut self.keyring, Keyring::None(String::new())), later] {
+            if let Keyring::Usable(store, words) = keyring {
+                apart(move || drop((store, words)));
+            }
         }
     }
 }
@@ -252,7 +261,11 @@ impl Vault {
         } else {
             platform_keyring()
         };
-        let vault = Self::with(home, keyring);
+        let mut vault = Self::with(home, keyring);
+        // Demido can start with the computer, before the desktop's keyring answers: it is looked for again then.
+        if !cfg!(test) && !std::env::var("DEMIDO_VAULT").is_ok_and(|v| v.trim() == "file") {
+            vault.look = Some(platform_keyring);
+        }
         // Started by systemd with the vault's credential (U42): unlocked by itself.
         if let Some(dir) = std::env::var_os("CREDENTIALS_DIRECTORY") {
             vault.unlock_with_credentials(Path::new(&dir));
@@ -271,11 +284,76 @@ impl Vault {
             file: home.join("vault-keys.json"),
             tag: home_tag(home),
             keyring,
+            later: std::sync::OnceLock::new(),
+            look: None,
+            turn: tokio::sync::Mutex::default(),
             read: Mutex::default(),
             writing: Mutex::default(),
             locked: home.join("vault-keys.locked"),
             open_key: Mutex::default(),
             unlocked: tokio::sync::watch::Sender::new(false),
+        }
+    }
+
+    /// The keyring Demido uses: the one it started with, or the one that answered later.
+    fn keyring(&self) -> &Keyring {
+        self.later.get().unwrap_or(&self.keyring)
+    }
+
+    /// Looks for the keyring again where there was none.
+    fn look_again(&self) {
+        if let (Keyring::None(_), Some(look)) = (self.keyring(), self.look)
+            && let found @ Keyring::Usable(..) = look()
+            && let Err(Keyring::Usable(store, words)) = self.later.set(found)
+        {
+            // Another thread found it first: this one is let go of, apart, as `drop` does.
+            apart(move || drop((store, words)));
+        }
+    }
+
+    /// A key's value, for async code: `get` on a thread that may wait. The keyring may ask the person for its
+    /// password, and waits for them, which must not hold one of the server's threads. One at a time, and those that
+    /// waited while the keyring said no get the same answer: five accounts starting together are one prompt, not five.
+    pub(crate) async fn read(self: &Arc<Self>, name: &str) -> Result<Option<String>> {
+        let Some(facts) = self.facts(name) else { return Ok(None) };
+        // Read already, or kept in a file: nobody is asked for anything.
+        let known = self.reading().get(name).is_some_and(|(added, _)| *added == facts.added_at);
+        if known || facts.kept_in != "keyring" {
+            return self.get(name);
+        }
+        let asked = std::time::Instant::now();
+        let mut turn = self.turn.lock().await;
+        if let Some((at, why)) = turn.as_ref()
+            && *at >= asked
+        {
+            return Err(Error::Keyring(why.clone()));
+        }
+        let (me, key) = (self.clone(), name.to_string());
+        let got = tokio::task::spawn_blocking(move || me.get(&key)).await.map_err(|e| Error::Other(e.to_string()))?;
+        *turn = match &got {
+            Err(Error::Keyring(why)) => Some((std::time::Instant::now(), why.clone())),
+            _ => None,
+        };
+        got
+    }
+
+    /// `put`, for async code: on a thread that may wait, in turn with `read`.
+    pub(crate) async fn keep(self: &Arc<Self>, name: &str, value: &str) -> Result<KeyFacts> {
+        let _turn = self.turn.lock().await;
+        let (me, name, value) = (self.clone(), name.to_string(), value.to_string());
+        tokio::task::spawn_blocking(move || me.put(&name, &value)).await.map_err(|e| Error::Other(e.to_string()))?
+    }
+
+    /// `remove`, for async code, the same way. A key that is not kept is gone already.
+    pub(crate) async fn forget(self: &Arc<Self>, name: &str) -> Result<()> {
+        if self.facts(name).is_none() {
+            return Ok(());
+        }
+        let _turn = self.turn.lock().await;
+        let (me, name) = (self.clone(), name.to_string());
+        match tokio::task::spawn_blocking(move || me.remove(&name)).await.map_err(|e| Error::Other(e.to_string()))? {
+            Ok(_) | Err(Error::NotFound(_)) => Ok(()),
+            Err(e) => Err(e),
         }
     }
 
@@ -302,7 +380,7 @@ impl Vault {
     /// The keys, without their values, and where a new one would go.
     pub fn view(&self) -> VaultView {
         let lock = self.lock_facts();
-        let (new_keys_go_to, where_words) = match &self.keyring {
+        let (new_keys_go_to, where_words) = match self.keyring() {
             Keyring::Usable(_, words) => ("keyring", format!("Keys are kept in {words}.")),
             Keyring::None(why) if lock.set_up => (
                 "locked",
@@ -349,7 +427,7 @@ impl Vault {
         let (mut index, mut in_file) = (self.index()?, self.file_values()?);
         let before = index.keys.iter().find(|k| k.name == name).cloned();
         // Into the keyring when there is one. When it says no, into the file, and the person is told where it went.
-        let kept_in = match &self.keyring {
+        let kept_in = match self.keyring() {
             Keyring::Usable(store, _) => {
                 let (store, account, secret) = (store.clone(), self.account(name), value.to_string());
                 match apart(move || keyring_core::Entry::new_in_store(&store, SERVICE, &account).and_then(|entry| entry.set_password(&secret))) {
@@ -395,7 +473,7 @@ impl Vault {
     }
 
     fn forget_in_keyring(&self, name: &str) {
-        if let Keyring::Usable(store, _) = &self.keyring {
+        if let Keyring::Usable(store, _) = self.keyring() {
             let (store, account) = (store.clone(), self.account(name));
             let gone = apart(move || keyring_core::Entry::new_in_store(&store, SERVICE, &account).and_then(|entry| entry.delete_credential()));
             if let Err(e) = gone
@@ -441,8 +519,9 @@ impl Vault {
         }
         let value = match facts.kept_in.as_str() {
             "keyring" => {
-                let Keyring::Usable(store, words) = &self.keyring else {
-                    return Err(Error::Invalid(format!(
+                self.look_again();
+                let Keyring::Usable(store, words) = self.keyring() else {
+                    return Err(Error::Keyring(format!(
                         "The {} is kept in the system's keyring, and Demido cannot reach the keyring now. Start Demido from your desktop session, or add the key again.",
                         facts.label
                     )));
@@ -451,7 +530,7 @@ impl Vault {
                 match apart(move || keyring_core::Entry::new_in_store(&store, SERVICE, &account).and_then(|entry| entry.get_password())) {
                     Ok(value) => value,
                     Err(keyring_core::Error::NoEntry) => return Err(Error::Invalid(format!("The {} is no longer in {words}: it was deleted there. Add it again.", facts.label))),
-                    Err(e) => return Err(Error::Invalid(format!("{words} did not give the {}: {e}. If the keyring is locked, unlock it.", facts.label))),
+                    Err(e) => return Err(Error::Keyring(format!("{words} did not give the {}: {e}. If the keyring is locked, unlock it.", facts.label))),
                 }
             }
             "locked" => {
@@ -732,8 +811,49 @@ impl Vault {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A vault with one key in a keyring that asks somebody first, who takes half a second to answer.
+    pub(crate) fn asking_first(dir: &Path, name: &str, value: &str) -> Arc<Vault> {
+        struct Asking(Arc<keyring_core::mock::Store>);
+        impl keyring_core::api::CredentialStoreApi for Asking {
+            fn vendor(&self) -> String {
+                "a test".into()
+            }
+            fn id(&self) -> String {
+                "a test".into()
+            }
+            fn build(&self, service: &str, user: &str, more: Option<&HashMap<&str, &str>>) -> keyring_core::Result<keyring_core::Entry> {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                self.0.build(service, user, more)
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+        let store = keyring_core::mock::Store::new().unwrap();
+        Vault::with(dir, Keyring::Usable(store.clone(), "the test's keyring")).put(name, value).unwrap();
+        Arc::new(Vault::with(dir, Keyring::Usable(Arc::new(Asking(store)), "the test's keyring")))
+    }
+
+    /// How often another task had its turn while this one went: none, when it held the only thread.
+    pub(crate) async fn turns_beside<T>(what: impl Future<Output = T>) -> (T, usize) {
+        let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let beside = tokio::spawn({
+            let turns = turns.clone();
+            async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
+        tokio::task::yield_now().await;
+        let got = what.await;
+        beside.abort();
+        (got, turns.load(std::sync::atomic::Ordering::SeqCst))
+    }
 
     fn home() -> crate::testing::TempDir {
         crate::testing::TempDir::new("demido-vault")
@@ -907,6 +1027,97 @@ mod tests {
         let vault = Arc::new(Vault::with(&dir, Keyring::Usable(Arc::new(BlockingStore), "a test")));
         // The last holder goes on one of the runtime's threads, as the server's own tasks do when it stops.
         tokio::spawn(async move { drop(vault) }).await.unwrap();
+    }
+
+    /// A keyring that refuses as many times as it is told to, then gives what it holds; and how often it was asked.
+    struct Refusing {
+        held: Arc<keyring_core::mock::Store>,
+        refuse: std::sync::atomic::AtomicUsize,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl keyring_core::api::CredentialStoreApi for Refusing {
+        fn vendor(&self) -> String {
+            "a test".into()
+        }
+        fn id(&self) -> String {
+            "a test".into()
+        }
+        fn build(&self, service: &str, user: &str, more: Option<&HashMap<&str, &str>>) -> keyring_core::Result<keyring_core::Entry> {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.asked.fetch_add(1, SeqCst);
+            // As long as a prompt that somebody has to answer.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if self.refuse.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return Err(keyring_core::Error::NoStorageAccess("the prompt was dismissed".into()));
+            }
+            self.held.build(service, user, more)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// A vault whose keys `bot.b1` to `bot.b4` are in a keyring that then refuses `times`.
+    fn refusing(dir: &Path, times: usize) -> (Arc<Vault>, Arc<Refusing>) {
+        let store = Arc::new(Refusing { held: keyring_core::mock::Store::new().unwrap(), refuse: 0.into(), asked: 0.into() });
+        let first = Vault::with(dir, Keyring::Usable(store.clone(), "the test's keyring"));
+        for n in 1..=4 {
+            first.put(&format!("bot.b{n}"), &format!("123456:telegram-bot-token-{n}")).unwrap();
+        }
+        assert_eq!(first.facts("bot.b1").unwrap().kept_in, "keyring");
+        store.refuse.store(times, std::sync::atomic::Ordering::SeqCst);
+        store.asked.store(0, std::sync::atomic::Ordering::SeqCst);
+        // Opened again: nothing read before is in memory.
+        (Arc::new(Vault::with(dir, Keyring::Usable(store.clone(), "the test's keyring"))), store)
+    }
+
+    #[tokio::test]
+    async fn a_keyring_that_says_no_is_not_a_key_that_is_gone_and_is_asked_once_for_many() {
+        let dir = home();
+        let (vault, store) = refusing(&dir, 1);
+        // The server's one thread goes on while the keyring's prompt waits for the person.
+        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ticking = tokio::spawn({
+            let ticks = ticks.clone();
+            async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
+        let all = futures_util::future::join_all((1..=4).map(|n| {
+            let vault = vault.clone();
+            async move { vault.read(&format!("bot.b{n}")).await }
+        }))
+        .await;
+        ticking.abort();
+        assert!(all.iter().all(|r| matches!(r, Err(Error::Keyring(_)))), "{all:?}");
+        assert_eq!(store.asked.load(std::sync::atomic::Ordering::SeqCst), 1, "one prompt for the four of them");
+        assert!(ticks.load(std::sync::atomic::Ordering::SeqCst) >= 3, "nothing else stood still");
+        // Asked again later, it answers.
+        assert_eq!(vault.read("bot.b2").await.unwrap().as_deref(), Some("123456:telegram-bot-token-2"));
+        // A key taken out of the keyring is gone, which is another thing.
+        vault.forget_in_keyring("bot.b3");
+        assert!(matches!(vault.read("bot.b3").await, Err(Error::Invalid(_))));
+    }
+
+    #[tokio::test]
+    async fn a_keyring_that_answers_only_after_demido_started_is_found() {
+        static LATE: Mutex<Option<Arc<Refusing>>> = Mutex::new(None);
+        let dir = home();
+        let (_, store) = refusing(&dir, 0);
+        let mut vault = Vault::with(&dir, Keyring::None("this session has no Secret Service yet".into()));
+        vault.look = Some(|| match LATE.lock().unwrap().clone() {
+            Some(store) => Keyring::Usable(store, "the test's keyring"),
+            None => Keyring::None("not yet".into()),
+        });
+        let vault = Arc::new(vault);
+        assert!(matches!(vault.read("bot.b1").await, Err(Error::Keyring(_))));
+        *LATE.lock().unwrap() = Some(store);
+        assert_eq!(vault.read("bot.b1").await.unwrap().as_deref(), Some("123456:telegram-bot-token-1"));
+        assert_eq!(vault.view().new_keys_go_to, "keyring", "new keys go there too from now on");
     }
 
     #[tokio::test]

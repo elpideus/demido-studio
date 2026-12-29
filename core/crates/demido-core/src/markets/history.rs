@@ -67,6 +67,7 @@ pub struct History {
 
 /// What the person asks to download.
 #[derive(Clone, Debug, Deserialize, ToSchema)]
+#[schema(as = HistoryDownload)]
 pub struct Download {
     pub symbol: String,
     pub interval: u32,

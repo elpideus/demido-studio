@@ -3,8 +3,9 @@
 //! Linking: the person's own api_id and api_hash (my.telegram.org, API terms 2.1), their phone number, the code
 //! Telegram sends to their Telegram app, and their password if the account has one. Telegram's session (the
 //! data centre and its authorization key) is kept in the vault with the api_id, never in a file of its own.
-//! Running: the chats (the newest 200 dialogs), each new message, a chat's newest 50 when the window opens it,
-//! and sending as the person when they say so. Nothing is marked as read (API terms 1.4).
+//! Running: the chats (the newest 500 dialogs), each new message, a chat's newest 50 when the window opens it,
+//! and sending as the person when they say so. Nothing is marked as read (API terms 1.4). How far Telegram's news was
+//! taken in is kept (`Heard::Position`), so that what came while Demido was away is asked for when it is back.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,6 +20,8 @@ use grammers_session::{BoxFuture, Session, SessionData};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use super::history::{Mark, Newest};
+use super::orders::given_up;
 use super::{Heard, Line, NewChat, Order, Step};
 use crate::{Error, Result};
 
@@ -107,16 +110,20 @@ fn params() -> ConnectionParams {
     ConnectionParams { app_version: format!("Demido Studio {}", crate::VERSION), ..ConnectionParams::default() }
 }
 
-fn net(e: impl std::fmt::Display) -> Error {
-    Error::Net(format!("Telegram said no ({e})."))
-}
-
 /// A connection to Telegram on a session, with what drives it.
 pub struct Connected {
     client: Client,
     session: Arc<KeptSession>,
     pool: tokio::task::JoinHandle<()>,
     updates: Option<tokio::sync::mpsc::Receiver<grammers_session::updates::UpdatesLike>>,
+}
+
+impl Drop for Connected {
+    /// The pool goes on by itself otherwise, connected with nobody to use it.
+    fn drop(&mut self) {
+        self.client.disconnect();
+        self.pool.abort();
+    }
 }
 
 fn connect(kept: Kept) -> Connected {
@@ -185,6 +192,39 @@ pub struct StandIn {
     /// Where calls go: a stand-in of Telegram's side of calls (`core/dev/telegram-calls-stand-in.mjs`) that
     /// carries them between two stand-in accounts.
     pub calls_at: Option<String>,
+    /// How many connections fail before one is made (the network is down), and how many were tried.
+    pub down: std::sync::atomic::AtomicUsize,
+    pub tried: std::sync::atomic::AtomicUsize,
+    /// Breaks the connection; with `ended`, because the person signed Demido out on their phone.
+    pub breaks: tokio::sync::Notify,
+    pub ended: std::sync::atomic::AtomicBool,
+    /// What becomes of the next things sent, one after another; those after them go at once.
+    pub fates: Mutex<std::collections::VecDeque<Fate>>,
+    /// What Telegram has of a chat, the oldest first: its history is then given from here, a page at a time.
+    pub history: Mutex<std::collections::HashMap<String, Vec<Line>>>,
+    /// What was sent, by the ids it was sent with: Telegram takes one twice for the same message.
+    pub by_id: Mutex<std::collections::HashMap<String, serde_json::Value>>,
+}
+
+/// What becomes of something sent to the stand-in.
+#[cfg(any(test, debug_assertions))]
+#[derive(Clone, Debug)]
+pub enum Fate {
+    /// It arrives, and the connection breaks before the answer.
+    Breaks,
+    /// It arrives, and the answer takes this long.
+    Late(Duration),
+    /// Telegram says no.
+    No(&'static str),
+}
+
+/// A message sent to the stand-in, or its answer when that is what `kept` holds.
+#[cfg(any(test, debug_assertions))]
+enum Sent {
+    Now(serde_json::Value),
+    Breaks,
+    Later(Duration, serde_json::Value),
+    No(&'static str),
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -192,6 +232,54 @@ impl StandIn {
     fn done(&self) -> Went {
         let (me, name) = self.me.clone().unwrap_or_else(|| ("42".into(), "Ada".into()));
         Went::Done { handle: format!("@{}", name.to_lowercase()), me, name, secret: "{\"stand_in\":true}".into() }
+    }
+
+    /// Something is sent: what comes of it, and what Telegram answers. One with an id sent before is that one.
+    fn send(&self, what: &serde_json::Value) -> Sent {
+        let fate = self.fates.lock().unwrap().pop_front();
+        if let Some(Fate::No(why)) = fate {
+            return Sent::No(why);
+        }
+        let sid = what["sid"].as_str().unwrap_or_default().to_string();
+        let known = self.by_id.lock().unwrap().get(&sid).cloned();
+        let answer = known.unwrap_or_else(|| {
+            let plain = ["file", "sticker", "copy", "poll", "quote", "topic", "emoji", "schedule"].iter().all(|k| what[*k].is_null()) && what["silent"] != true;
+            let (chat, text) = (what["chat"].as_str().unwrap_or_default().to_string(), what["text"].as_str().unwrap_or_default().to_string());
+            // Plain words are listed as what arrived; the rest as it was asked.
+            let id = if plain {
+                let mut sent = self.sent.lock().unwrap();
+                sent.push((chat.clone(), text.clone()));
+                format!("s{}", sent.len())
+            } else {
+                format!("f{}", self.asked.lock().unwrap().len())
+            };
+            let media = what["file"]["kind"]
+                .as_str()
+                .map(|k| serde_json::json!({ "kind": k, "name": what["file"]["name"] }))
+                .or_else(|| what["sticker"].as_str().map(|_| serde_json::json!({ "kind": "sticker", "format": "webp", "emoji": "🐦" })));
+            let answer =
+                serde_json::json!({ "line": { "chat": chat, "id": id, "from_id": "42", "from_name": "Ada", "mine": true, "text": text, "at": crate::now_ms(), "state": "sent", "media": media } });
+            if !sid.is_empty() {
+                self.by_id.lock().unwrap().insert(sid, answer.clone());
+            }
+            answer
+        });
+        match fate {
+            Some(Fate::Breaks) => Sent::Breaks,
+            Some(Fate::Late(by)) => Sent::Later(by, answer),
+            _ => Sent::Now(answer),
+        }
+    }
+
+    /// A page of a chat's history: its newest, or those before one.
+    fn page(&self, what: &serde_json::Value) -> Option<serde_json::Value> {
+        let history = self.history.lock().unwrap();
+        let topic = what["topic"].as_str();
+        let of = |l: &&Line| topic.is_none_or(|t| l.extra.as_ref().and_then(|e| e["topic"].as_str()).unwrap_or("1") == t);
+        let before: i64 = what["id"].as_str().and_then(|i| i.parse().ok()).unwrap_or(i64::MAX);
+        let all: Vec<&Line> = history.get(what["chat"].as_str()?)?.iter().filter(of).filter(|l| l.id.parse::<i64>().is_ok_and(|i| i < before)).collect();
+        let from = all.len().saturating_sub(super::history::PAGE);
+        Some(serde_json::json!({ "lines": all[from..].iter().map(|l| super::more::line_json(l)).collect::<Vec<_>>(), "more": from > 0 }))
     }
 
     /// A call's step on Telegram's side: given to the calls' stand-in when there is one, else answered here as
@@ -335,26 +423,45 @@ impl Way {
     }
 
     /// Runs a linked account: its chats, each new message, and the window's orders, until it ends.
-    pub async fn run(self, secret: String, me: String, tx: mpsc::Sender<Heard>, mut orders: mpsc::Receiver<Order>) -> Result<()> {
+    /// `position`: how far Telegram's news was taken in when it last ran.
+    pub async fn run(self, secret: String, position: Option<serde_json::Value>, me: String, tx: mpsc::Sender<Heard>, mut orders: mpsc::Receiver<Order>) -> Result<()> {
         match self {
             Way::Real => {
                 let kept: Kept = serde_json::from_str(&secret).map_err(|_| Error::Invalid("This account's sign-in could not be read. Link it again.".into()))?;
                 let mut c = connect(kept);
-                let ended = run_real(&mut c, &me, &tx, &mut orders).await;
+                let ended = run_real(&mut c, position, &me, &tx, &mut orders).await;
                 c.client.disconnect();
-                c.pool.abort();
                 if let Some(secret) = c.session.take_changed() {
                     let _ = tx.send(Heard::Keep(secret)).await;
                 }
-                ended
+                match ended {
+                    Err(Ended::SignedOut) => {
+                        let _ = tx.send(Heard::Gone("Telegram ended this sign-in (on the phone, under Devices, or because it was not used). Link the account again.".into())).await;
+                        Ok(())
+                    }
+                    Err(Ended::Broke(e)) => Err(e),
+                    Ok(()) => Ok(()),
+                }
             }
             #[cfg(any(test, debug_assertions))]
             Way::StandIn(s) => {
+                use std::sync::atomic::Ordering::SeqCst;
+                s.tried.fetch_add(1, SeqCst);
+                if s.down.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
+                    return Err(Error::Net("Telegram could not be reached.".into()));
+                }
+                let _ = tx.send(Heard::Connected).await;
                 let chats = vec![
                     NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() },
                     NewChat { id: "-200".into(), name: "Heron Watch".into(), kind: "group".into(), ..NewChat::default() },
                 ];
                 let _ = tx.send(Heard::Chats(chats)).await;
+                // Each chat's newest as Telegram has it, told before the message itself.
+                let newest: Vec<Line> = s.history.lock().unwrap().values().filter_map(|all| all.last().cloned()).collect();
+                let _ = tx.send(Heard::Newest(newest.iter().map(|l| Newest { chat: l.chat.clone(), mark: Mark::of(l), given: true, read: None }).collect())).await;
+                for line in newest {
+                    let _ = tx.send(Heard::Said { chat: NewChat { id: line.chat.clone(), weak: true, ..NewChat::default() }, line: Box::new(line), count: false }).await;
+                }
                 // Another phone than Ada's knows her, to call her (G49).
                 if s.me.is_some() {
                     let _ = tx.send(Heard::Chats(vec![NewChat { id: "42".into(), name: "Ada".into(), kind: "direct".into(), ..NewChat::default() }])).await;
@@ -363,18 +470,8 @@ impl Way {
                     let me = s.me.clone().map_or_else(|| "42".to_string(), |m| m.0);
                     tokio::spawn(StandIn::hear_calls(at, me, tx.clone()));
                 }
-                let line = Line {
-                    chat: "100".into(),
-                    id: "1".into(),
-                    from_id: "100".into(),
-                    from_name: "Charles".into(),
-                    mine: false,
-                    text: "The engine is ready.".into(),
-                    at: 1_000,
-                    media: Some(serde_json::json!({ "kind": "image", "mime": "image/jpeg" })),
-                    ..Line::default()
-                };
-                let _ = tx.send(Heard::Said { chat: NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() }, line: Box::new(line), count: true }).await;
+                let line = Box::new(stand_in_first());
+                let _ = tx.send(Heard::Said { chat: NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() }, line, count: true }).await;
                 // What Telegram's messages hold beside words: a video served as it comes, with its thumbnail; a poll;
                 // formatting, a link's preview and a bot's buttons; a service message in the group.
                 let charles = NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() };
@@ -401,55 +498,23 @@ impl Way {
                         let requested = json!({ "chat": { "kind": "requested", "id": 902, "access_hash": "79", "admin": "100", "participant": "42", "g_a": base64::engine::general_purpose::STANDARD.encode(g_a) } });
                         let _ = tx.send(Heard::Secret(requested)).await;
                     }
-                    let said = |chat: &str, id: &str, text: &str, at: i64, extra: serde_json::Value| Line {
-                        chat: chat.into(),
-                        id: id.into(),
-                        from_id: if chat == "-500" { "-500".into() } else { "100".into() },
-                        from_name: if chat == "-500" { "Heron Daily".into() } else { "Charles".into() },
-                        text: text.into(),
-                        at,
-                        extra: Some(extra),
-                        ..Line::default()
-                    };
-                    for (chat, line) in [
-                        (&forum, said("-400", "20", "Welcome, birders.", 1_500, json!({}))),
-                        (&forum, said("-400", "21", "Charles created the topic “Sightings”", 1_550, json!({ "service": true, "topic": "21" }))),
-                        (&forum, said("-400", "22", "A heron at the north pool.", 1_600, json!({ "topic": "21" }))),
-                        (&channel, said("-500", "30", "Herons are back.", 1_700, json!({ "post": true, "views": 120, "comments": { "count": 2, "group": "-501" } }))),
-                        // A post of two custom emoji and nothing else (G51).
-                        (
-                            &channel,
-                            said(
-                                "-500",
-                                "31",
-                                "🐦🌿",
-                                1_750,
-                                json!({ "post": true, "entities": [{ "kind": "emoji", "offset": 0, "length": 2, "id": "905" }, { "kind": "emoji", "offset": 2, "length": 2, "id": "906" }] }),
-                            ),
-                        ),
-                    ] {
-                        let _ = tx.send(Heard::Said { chat: chat.clone(), line: Box::new(line), count: false }).await;
+                    for line in stand_in_elsewhere() {
+                        let chat = if line.chat == channel.id { channel.clone() } else { forum.clone() };
+                        let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: false }).await;
                     }
                 }
-                while let Some(order) = orders.recv().await {
+                loop {
+                    let order = tokio::select! {
+                        order = orders.recv() => match order { Some(order) => order, None => return Ok(()) },
+                        _ = s.breaks.notified() => {
+                            if s.ended.load(SeqCst) {
+                                let _ = tx.send(Heard::Gone("Telegram ended this sign-in.".into())).await;
+                                return Ok(());
+                            }
+                            return Err(Error::Net("The connection to Telegram broke.".into()));
+                        }
+                    };
                     match order {
-                        Order::Send { chat, text, done } => {
-                            s.sent.lock().unwrap().push((chat.clone(), text.clone()));
-                            let n = s.sent.lock().unwrap().len();
-                            let _ = done.send(Ok(Line { chat, id: format!("s{n}"), from_id: "42".into(), from_name: "Ada".into(), mine: true, text, at: crate::now_ms(), ..Line::default() }));
-                        }
-                        Order::History { chat, done } => {
-                            let _ = done.send(Ok(vec![Line {
-                                chat: chat.clone(),
-                                id: "0".into(),
-                                from_id: chat,
-                                from_name: "Charles".into(),
-                                mine: false,
-                                text: "An older message.".into(),
-                                at: 500,
-                                ..Line::default()
-                            }]));
-                        }
                         Order::Tell { .. } => {}
                         Order::SignOut { done } => {
                             s.signed_out.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -467,7 +532,10 @@ impl Way {
                                 }
                             }
                         }
-                        Order::Ask { what, done } => {
+                        Order::Ask { what, done, .. } => {
+                            if !done.begin() {
+                                continue;
+                            }
                             // Charles's phone, when the person accepts his secret chat: the key, and a first message.
                             if what["do"] == "secret_accept"
                                 && what["chat"] == 902
@@ -494,11 +562,48 @@ impl Way {
                             }
                             s.asked.lock().unwrap().push(what.clone());
                             if what["do"].as_str().is_some_and(|d| d.starts_with("call_")) {
-                                let _ = done.send(s.call_step(&what).await);
+                                done.send(s.call_step(&what).await);
                                 continue;
                             }
+                            if what["do"] == "send" {
+                                match s.send(&what) {
+                                    Sent::Now(answer) => done.send(Ok(answer)),
+                                    Sent::Later(by, answer) => {
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(by).await;
+                                            done.send(Ok(answer));
+                                        });
+                                    }
+                                    Sent::No(why) => done.send(Err(Error::Net(format!("Telegram said no ({why}).")))),
+                                    Sent::Breaks => return Err(Error::Net("The connection to Telegram broke.".into())),
+                                }
+                                continue;
+                            }
+                            // A secret message has a fate too.
+                            let fate = (what["do"] == "secret_send" && what["service"] != true).then(|| s.fates.lock().unwrap().pop_front()).flatten();
+                            match fate {
+                                Some(Fate::No(why)) => {
+                                    done.send(Err(Error::Net(format!("Telegram said no ({why})."))));
+                                    continue;
+                                }
+                                Some(Fate::Breaks) => return Err(Error::Net("The connection to Telegram broke.".into())),
+                                _ => {}
+                            }
                             let answer = match what["do"].as_str() {
-                                Some("download") => std::fs::write(what["path"].as_str().unwrap_or_default(), b"photo").map(|_| serde_json::json!({})).map_err(Error::from),
+                                Some("history" | "older") if s.page(&what).is_some() => Ok(s.page(&what).unwrap_or_default()),
+                                // What it told of the chat, as Telegram would, and one from before.
+                                Some("history") => {
+                                    let chat = what["chat"].as_str().unwrap_or_default();
+                                    let older =
+                                        Line { chat: chat.into(), id: "0".into(), from_id: chat.into(), from_name: "Charles".into(), text: "An older message.".into(), at: 500, ..Line::default() };
+                                    let rich = stand_in_lines().into_iter().chain(stand_in_elsewhere()).filter(|_| s.rich);
+                                    let all = std::iter::once(older).chain(std::iter::once(stand_in_first()).chain(rich).filter(|l| l.chat == chat));
+                                    Ok(serde_json::json!({ "lines": all.map(|l| super::more::line_json(&l)).collect::<Vec<_>>() }))
+                                }
+                                // Charles's photo, or one that says whose it is.
+                                Some("download") => std::fs::write(what["path"].as_str().unwrap_or_default(), if what["chat"] == "100" { "photo" } else { what["chat"].as_str().unwrap_or_default() })
+                                    .map(|_| serde_json::json!({}))
+                                    .map_err(Error::from),
                                 // A thumbnail Telegram will not give, as it often will not ("-503 Timeout").
                                 Some("thumb") if what["id"] == "9" => Err(Error::Net("Telegram said no (rpc error -503: Timeout caused by upload.getFile).".into())),
                                 Some("thumb" | "sticker_file" | "story_file") => {
@@ -527,7 +632,7 @@ impl Way {
                                     serde_json::json!({ "settings": [{ "key": "last", "value": "contacts", "exceptions": false }, { "key": "profile", "value": "all", "exceptions": false }, { "key": "phone", "value": "none", "exceptions": true }] }),
                                 ),
                                 Some("scheduled") => Ok(
-                                    serde_json::json!({ "lines": s.asked.lock().unwrap().iter().filter(|a| a["schedule"].is_u64()).enumerate().map(|(i, a)| serde_json::json!({ "id": format!("sch{i}"), "at": a["schedule"].as_u64().unwrap_or(0) * 1000, "text": a["text"] })).collect::<Vec<_>>() }),
+                                    serde_json::json!({ "lines": s.asked.lock().unwrap().iter().filter(|a| a["schedule"].is_u64()).map(|a| serde_json::json!({ "id": s.by_id.lock().unwrap()[a["sid"].as_str().unwrap()]["line"]["id"], "at": a["schedule"].as_u64().unwrap_or(0) * 1000, "text": a["text"] })).collect::<Vec<_>>() }),
                                 ),
                                 Some("folders") => Ok(serde_json::json!({ "folders": [{ "id": 2, "title": "Birds", "include": ["-200"], "pinned": [], "exclude": [] }] })),
                                 Some("pinned") => Ok(serde_json::json!({ "lines": [super::more::line_json(&stand_in_lines()[2])] })),
@@ -535,7 +640,7 @@ impl Way {
                                 Some("resolve") => Ok(serde_json::json!({ "chat": { "id": "300", "name": "Grace", "kind": "direct" } })),
                                 Some("press") => Ok(serde_json::json!({ "message": "Booked for four.", "alert": false })),
                                 Some("forward") => Ok(
-                                    serde_json::json!({ "lines": what["to"].as_array().into_iter().flatten().map(|to| serde_json::json!({ "chat": to, "id": format!("w{}", s.asked.lock().unwrap().len()), "from_id": "42", "mine": true, "text": "forwarded", "at": crate::now_ms(), "forwarded": true })).collect::<Vec<_>>() }),
+                                    serde_json::json!({ "lines": what["ids"].as_array().into_iter().flatten().enumerate().map(|(i, _)| serde_json::json!({ "chat": what["to"], "id": format!("w{}-{i}", s.asked.lock().unwrap().len()), "from_id": "42", "mine": true, "text": "forwarded", "at": crate::now_ms(), "forwarded": true })).collect::<Vec<_>>() }),
                                 ),
                                 Some("vote") => {
                                     let mut poll = stand_in_lines()[1].clone();
@@ -588,16 +693,12 @@ impl Way {
                                     serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "-1", "from_id": "100", "from_name": "Charles", "mine": false, "text": "From long ago.", "at": 100 }] }),
                                 ),
                                 Some("picture") => Ok(serde_json::json!({ "url": null })),
-                                Some("send") => Ok(
-                                    serde_json::json!({ "line": { "chat": what["chat"], "id": format!("f{}", s.asked.lock().unwrap().len()), "from_id": "42", "from_name": "Ada", "mine": true, "text": what["text"], "at": crate::now_ms(), "state": "sent", "media": what["file"]["kind"].as_str().map(|k| serde_json::json!({ "kind": k, "name": what["file"]["name"] })).or_else(|| what["sticker"].as_str().map(|_| serde_json::json!({ "kind": "sticker", "format": "webp", "emoji": "🐦" }))) } }),
-                                ),
                                 _ => Ok(serde_json::json!({})),
                             };
-                            let _ = done.send(answer);
+                            done.send(answer);
                         }
                     }
                 }
-                Ok(())
             }
         }
     }
@@ -606,26 +707,119 @@ impl Way {
 /// A sign-in done: who the account is, and what to keep of it.
 fn done(connected: &Connected, user: &grammers_client::peer::User, phone: &str) -> Went {
     let secret = connected.session.secret();
-    connected.client.disconnect();
-    connected.pool.abort();
     let handle = user.username().map(|u| format!("@{u}")).unwrap_or_else(|| phone.to_string());
     Went::Done { me: chat_id(user.id()), name: user.full_name(), handle, secret }
 }
 
-async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders: &mut mpsc::Receiver<Order>) -> Result<()> {
-    use super::tg;
-    if !c.client.is_authorized().await.map_err(net)? {
-        let _ = tx.send(Heard::Gone("Telegram ended this sign-in (on the phone, under Devices, or because it was not used). Link the account again.".into())).await;
-        return Ok(());
+/// Why a connection ended by itself.
+enum Ended {
+    /// The person ended it on their phone, or Telegram did: it is not made again.
+    SignedOut,
+    Broke(Error),
+}
+
+impl From<grammers_client::InvocationError> for Ended {
+    fn from(e: grammers_client::InvocationError) -> Self {
+        if super::tg::signed_out(&e) { Ended::SignedOut } else { Ended::Broke(super::tg::net(e)) }
     }
+}
+
+/// How far an account's news was taken in: Telegram numbers what happens in an account, and in each of its channels.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Position {
+    pts: i32,
+    qts: i32,
+    date: i32,
+    seq: i32,
+    channels: std::collections::BTreeMap<i64, i32>,
+    /// When it was so.
+    at: i64,
+}
+
+/// An older position is let go of: what was missed is asked for where it is read (`history.rs`), not all at once.
+const TOO_OLD: i64 = 3 * 24 * 60 * 60 * 1000;
+/// How many channels' missed news is asked for when an account connects, each with a question of its own.
+const CHANNELS: usize = 50;
+
+impl Position {
+    /// What an update says of it.
+    fn took(&mut self, state: &grammers_session::updates::State) {
+        use grammers_session::updates::MessageBox;
+        if state.date > 0 {
+            self.date = state.date;
+        }
+        if state.seq > 0 {
+            self.seq = state.seq;
+        }
+        match state.message_box {
+            Some(MessageBox::Common { pts }) => self.pts = pts,
+            Some(MessageBox::Secondary { qts }) => self.qts = qts,
+            Some(MessageBox::Channel { channel_id, pts }) => {
+                self.channels.insert(channel_id, pts);
+            }
+            None => {}
+        }
+    }
+
+    /// Where to begin, and what is asked for then: everything in the account, and in the channels that have news (`now`:
+    /// where each is, the newest first).
+    fn begin(&mut self, now: &[(i64, i32)]) -> UpdatesState {
+        let mut behind = Vec::new();
+        let before = std::mem::take(&mut self.channels);
+        for (id, pts) in now {
+            match before.get(id) {
+                Some(had) if had < pts && behind.len() < CHANNELS => {
+                    behind.push(grammers_session::types::ChannelState { id: *id, pts: *had });
+                    self.channels.insert(*id, *had);
+                }
+                _ => {
+                    self.channels.insert(*id, *pts);
+                }
+            }
+        }
+        UpdatesState { pts: self.pts, qts: self.qts, date: self.date, seq: self.seq, channels: behind }
+    }
+}
+
+/// The task that listens, ended with the connection.
+struct Listening(tokio::task::JoinHandle<std::result::Result<(), Ended>>);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn run_real(c: &mut Connected, position: Option<serde_json::Value>, me: &str, tx: &mpsc::Sender<Heard>, orders: &mut mpsc::Receiver<Order>) -> std::result::Result<(), Ended> {
+    use super::tg;
+    if !c.client.is_authorized().await? {
+        return Err(Ended::SignedOut);
+    }
+    let _ = tx.send(Heard::Connected).await;
+    // Where Telegram's news stands now, before the chats are read: what comes from here on is new.
+    let mut position = match position.and_then(|p| serde_json::from_value::<Position>(p).ok()).filter(|p| p.pts > 0 && crate::now_ms() - p.at < TOO_OLD) {
+        Some(position) => position,
+        None => {
+            let grammers_client::tl::enums::updates::State::State(s) = c.client.invoke(&grammers_client::tl::functions::updates::GetState {}).await?;
+            Position { pts: s.pts, qts: s.qts, date: s.date, seq: s.seq, ..Position::default() }
+        }
+    };
     // The chats, newest first, with each one's last message, pinned, archived and muted as Telegram has them.
     let known = tg::Known::default();
     let mut dialogs = c.client.iter_dialogs();
     let (mut chats, mut lasts) = (Vec::new(), Vec::new());
     let mut presences = Vec::new();
-    while let Some(dialog) = dialogs.next().await.map_err(net)? {
+    // Where each channel's numbering stands, and each chat's newest message: those up to it are in its unread count.
+    let (mut channels, mut tops) = (Vec::new(), std::collections::HashMap::new());
+    while let Some(dialog) = dialogs.next().await? {
         let chat = tg::chat_of_dialog(&dialog, &known);
         presences.extend(tg::presence_of(dialog.peer()));
+        if let grammers_client::tl::enums::Dialog::Dialog(d) = &dialog.raw {
+            tops.insert(chat.id.clone(), d.top_message);
+            if let (Some(pts), grammers_client::tl::enums::Peer::Channel(p)) = (d.pts, &d.peer) {
+                channels.push((p.channel_id, pts));
+            }
+        }
         if let Some(m) = &dialog.last_message {
             lasts.push((chat.clone(), tg::line_of(m, me, known.read_out(&chat.id))));
         }
@@ -638,107 +832,55 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
     for p in presences {
         let _ = tx.send(p).await;
     }
+    // What was missed is known by each chat's newest, told before the message itself is kept.
+    let _ = tx.send(Heard::Newest(lasts.iter().map(|(chat, line)| Newest { chat: chat.id.clone(), mark: Mark::of(line), given: true, read: None }).collect())).await;
     // Each chat's newest, as it was before Demido connected: kept, not counted again.
     for (chat, line) in lasts {
         let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: false }).await;
     }
-    let updates = c.updates.take().ok_or_else(|| Error::Other("no updates".into()))?;
-    let mut stream = c.client.stream_updates(updates, UpdatesConfiguration { catch_up: true }).await.map_err(net)?;
+    let updates = c.updates.take().ok_or_else(|| Ended::Broke(Error::Other("no updates".into())))?;
+    let broke = |e: String| Ended::Broke(Error::Net(format!("Telegram's news could not be followed ({e}).")));
+    c.session.set_update_state(UpdateState::All(position.begin(&channels))).await.map_err(|e| broke(e.to_string()))?;
+    let stream = c.client.stream_updates(updates, UpdatesConfiguration { catch_up: true }).await.map_err(|e| broke(e.to_string()))?;
+    // On a task of its own: an update taken from Telegram is never let go of half read.
+    let mut listening = Listening(tokio::spawn(listen(c.client.clone(), stream, position, tops, known.clone(), me.to_string(), tx.clone())));
     let mut keep = tokio::time::interval(Duration::from_secs(30));
     // Every five minutes the counts are looked at again (the first look comes five minutes in: the chats were just read).
     let mut recount = tokio::time::interval_at(tokio::time::Instant::now() + RECOUNT, RECOUNT);
     recount.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            update = stream.next() => match update.map_err(net)? {
-                Update::NewMessage(m) => {
-                    let chat = m.peer().map(chat_of).unwrap_or(NewChat { id: chat_id(m.peer_id()), kind: "direct".into(), ..NewChat::default() });
-                    if let Ok(Some(r)) = m.peer_ref().await { known.set_peer(chat.id.clone(), r); }
-                    if let Some(p) = m.peer() { known.set_whole(chat.id.clone(), p.clone()); }
-                    if let Some(p) = m.sender() {
-                        known.whole_if_absent(chat_id(p.id()), p.clone());
-                        if let Some(presence) = tg::presence_of(p) { let _ = tx.send(presence).await; }
-                    }
-                    let line = tg::line_of(&m, me, known.read_out(&chat.id));
-                    let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: true }).await;
-                }
-                Update::MessageEdited(m) => {
-                    let line = tg::line_of(&m, me, 0);
-                    let _ = tx.send(Heard::Edit { chat: line.chat.clone(), id: line.id.clone(), text: line.text.clone() }).await;
-                    let _ = tx.send(Heard::Changed { chat: line.chat.clone(), id: line.id.clone(), media: line.media.clone(), extra: line.extra.clone() }).await;
-                    let _ = tx.send(Heard::Reactions { chat: line.chat, id: line.id, reactions: line.reactions }).await;
-                }
-                Update::MessageDeleted(d) => {
-                    let ids: Vec<String> = d.messages().iter().map(|i| i.to_string()).collect();
-                    match d.channel_id() {
-                        Some(channel) => for id in ids {
-                            let _ = tx.send(Heard::Deleted { chat: chat_id(PeerId::channel_unchecked(channel)), id }).await;
-                        },
-                        None => { let _ = tx.send(Heard::DeletedAnywhere { ids }).await; }
-                    }
-                }
-                Update::Raw(raw) => {
-                    for heard in tg::heard_raw(&raw.raw, &known, me) {
-                        let _ = tx.send(heard).await;
-                    }
-                }
-                _ => {}
-            },
+            ended = &mut listening.0 => return ended.unwrap_or_else(|e| Err(Ended::Broke(Error::Other(e.to_string())))),
             order = orders.recv() => match order {
                 // Every order runs on its own, beside the loop (DECISIONS G32): a slow one (a channel's history,
-                // a file Telegram is slow to give) keeps nothing else waiting, and the loop always reads updates.
-                Some(Order::Send { chat, text, done }) => {
-                    let (client, known, me) = (c.client.clone(), known.clone(), me.to_string());
-                    tokio::spawn(async move {
-                        let went = match known.peer(&chat) {
-                            Ok(peer) => client.send_message(peer, text.as_str()).await.map(|m| tg::line_of(&m, &me, 0)).map_err(net),
-                            Err(e) => Err(e),
-                        };
-                        let _ = done.send(went);
-                    });
-                }
-                Some(Order::History { chat, done }) => {
-                    let (client, known, me) = (c.client.clone(), known.clone(), me.to_string());
-                    tokio::spawn(async move {
-                        let went = match known.peer(&chat) {
-                            Ok(peer) => {
-                                let up_to = known.read_out(&chat);
-                                let mut messages = client.iter_messages(peer).limit(50);
-                                let mut lines = Vec::new();
-                                loop {
-                                    match messages.next().await {
-                                        Ok(Some(m)) => lines.push(tg::line_of(&m, &me, up_to)),
-                                        Ok(None) => break Ok(lines.into_iter().rev().collect()),
-                                        Err(e) => break Err(net(e)),
-                                    }
-                                }
-                            }
-                            Err(e) => Err(e),
-                        };
-                        let _ = done.send(went);
-                    });
-                }
+                // a file Telegram is slow to give) keeps nothing else waiting.
                 Some(Order::Tell { .. }) => {}
                 Some(Order::SignOut { done }) => {
                     let _ = c.client.sign_out().await;
                     let _ = done.send(());
                     return Ok(());
                 }
-                Some(Order::Ask { what, done }) if tg::alone(&what) => {
+                Some(Order::Ask { what, done, .. }) if tg::alone(&what) => {
                     let chat = what["chat"].as_str().or(what["who"].as_str()).unwrap_or_default().to_string();
                     let who = what["id"].as_str().unwrap_or_default().to_string();
                     let (client, peer, whole, docs) = (c.client.clone(), known.peer_opt(&chat), known.whole(&who), known.docs.clone());
-                    tokio::spawn(async move { let _ = done.send(tg::ask_alone(client, peer, whole, docs, what).await); });
+                    tokio::spawn(async move {
+                        let got = if done.begin() { tg::ask_alone(client, peer, whole, docs, what).await } else { Err(given_up()) };
+                        done.send(got);
+                    });
                 }
-                Some(Order::Ask { what, done }) => {
+                Some(Order::Ask { what, done, .. }) => {
                     let (client, known, me) = (c.client.clone(), known.clone(), me.to_string());
-                    tokio::spawn(async move { let _ = done.send(tg::ask(&client, &known, &me, &what).await); });
+                    tokio::spawn(async move {
+                        let got = tg::ask(&client, &known, &me, &what, &done).await;
+                        done.send(got);
+                    });
                 }
                 Some(Order::Fetch { what, chunks }) => {
                     let chat = what["chat"].as_str().unwrap_or_default();
                     match (known.peer_opt(chat), what["id"].as_str().and_then(|i| i.parse::<i32>().ok())) {
                         (Some(peer), Some(id)) => { tokio::spawn(tg::fetch(c.client.clone(), peer, id, what["from"].as_u64().unwrap_or(0), chunks)); }
-                        _ => { let _ = chunks.send(Err(Error::Invalid("Demido does not know this chat at Telegram yet.".into()))).await; }
+                        _ => { let _ = chunks.try_send(Err(Error::Invalid("Demido does not know this chat at Telegram yet.".into()))); }
                     }
                 }
                 None => return Ok(()),
@@ -760,6 +902,92 @@ async fn run_real(c: &mut Connected, me: &str, tx: &mpsc::Sender<Heard>, orders:
     }
 }
 
+/// Takes in Telegram's news, in its order, and says now and then how far it is.
+async fn listen(
+    client: Client,
+    mut stream: grammers_client::client::UpdateStream,
+    mut position: Position,
+    tops: std::collections::HashMap<String, i32>,
+    known: super::tg::Known,
+    me: String,
+    tx: mpsc::Sender<Heard>,
+) -> std::result::Result<(), Ended> {
+    use super::tg;
+    let mut told = Position::default();
+    let mut tell = tokio::time::interval(Duration::from_secs(5));
+    tell.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let (update, state, peers) = {
+            let next = stream.next_raw();
+            tokio::pin!(next);
+            loop {
+                tokio::select! {
+                    // The news first: only when there is none left to take is the position the one all of it was taken up to.
+                    biased;
+                    got = &mut next => break got?,
+                    _ = tell.tick() => {
+                        if position != told {
+                            told = position.clone();
+                            let said = Position { at: crate::now_ms(), ..position.clone() };
+                            let _ = tx.send(Heard::Position(serde_json::to_value(said).unwrap_or_default())).await;
+                        }
+                    }
+                }
+            }
+        };
+        position.took(&state);
+        match Update::from_raw(&client, update, state, peers) {
+            Update::NewMessage(m) => {
+                let chat = m.peer().map(chat_of).unwrap_or(NewChat { id: chat_id(m.peer_id()), kind: "direct".into(), ..NewChat::default() });
+                if let Ok(Some(r)) = m.peer_ref().await {
+                    known.set_peer(chat.id.clone(), r);
+                }
+                if let Some(p) = m.peer() {
+                    known.set_whole(chat.id.clone(), p.clone());
+                }
+                if let Some(p) = m.sender() {
+                    known.whole_if_absent(chat_id(p.id()), p.clone());
+                    if let Some(presence) = tg::presence_of(p) {
+                        let _ = tx.send(presence).await;
+                    }
+                }
+                let line = tg::line_of(&m, &me, known.read_out(&chat.id));
+                // One that was missed, and comes now, is in the chat's count already.
+                let count = tops.get(&chat.id).is_none_or(|top| m.id() > *top);
+                let _ = tx.send(Heard::Said { chat, line: Box::new(line), count }).await;
+            }
+            // Telegram calls it an edit also when only the reactions, the views or a link's preview changed.
+            Update::MessageEdited(m) => {
+                let line = tg::line_of(&m, &me, 0);
+                if line.edited {
+                    let _ = tx.send(Heard::Edit { chat: line.chat.clone(), id: line.id.clone(), text: line.text.clone() }).await;
+                }
+                let _ = tx.send(Heard::Changed { chat: line.chat.clone(), id: line.id.clone(), media: line.media.clone(), extra: line.extra.clone() }).await;
+                let _ = tx.send(Heard::Reactions { chat: line.chat, id: line.id, reactions: line.reactions }).await;
+            }
+            Update::MessageDeleted(d) => {
+                let ids: Vec<String> = d.messages().iter().map(|i| i.to_string()).collect();
+                match d.channel_id() {
+                    Some(channel) => {
+                        for id in ids {
+                            let _ = tx.send(Heard::Deleted { chat: chat_id(PeerId::channel_unchecked(channel)), id }).await;
+                        }
+                    }
+                    None => {
+                        let _ = tx.send(Heard::DeletedAnywhere { ids }).await;
+                    }
+                }
+            }
+            Update::Raw(raw) => {
+                for heard in tg::heard_raw(&raw.raw, &known, &me) {
+                    let _ = tx.send(heard).await;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// How often the unread counts are looked at again (DECISIONS G34).
 const RECOUNT: Duration = Duration::from_secs(300);
 
@@ -772,6 +1000,46 @@ const TINY_JPEG_BYTES: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x2A, 0x9F, 0xFF, 0xD9,
 ];
+
+/// The stand-in's first message.
+#[cfg(any(test, debug_assertions))]
+fn stand_in_first() -> Line {
+    Line {
+        chat: "100".into(),
+        id: "1".into(),
+        from_id: "100".into(),
+        from_name: "Charles".into(),
+        text: "The engine is ready.".into(),
+        at: 1_000,
+        media: Some(serde_json::json!({ "kind": "image", "mime": "image/jpeg" })),
+        ..Line::default()
+    }
+}
+
+/// What its forum group and its channel hold.
+#[cfg(any(test, debug_assertions))]
+fn stand_in_elsewhere() -> Vec<Line> {
+    use serde_json::json;
+    let said = |chat: &str, id: &str, text: &str, at: i64, extra: serde_json::Value| Line {
+        chat: chat.into(),
+        id: id.into(),
+        from_id: if chat == "-500" { "-500".into() } else { "100".into() },
+        from_name: if chat == "-500" { "Heron Daily".into() } else { "Charles".into() },
+        text: text.into(),
+        at,
+        extra: Some(extra),
+        ..Line::default()
+    };
+    let emoji = json!([{ "kind": "emoji", "offset": 0, "length": 2, "id": "905" }, { "kind": "emoji", "offset": 2, "length": 2, "id": "906" }]);
+    vec![
+        said("-400", "20", "Welcome, birders.", 1_500, json!({})),
+        said("-400", "21", "Charles created the topic “Sightings”", 1_550, json!({ "service": true, "topic": "21" })),
+        said("-400", "22", "A heron at the north pool.", 1_600, json!({ "topic": "21" })),
+        said("-500", "30", "Herons are back.", 1_700, json!({ "post": true, "views": 120, "comments": { "count": 2, "group": "-501" } })),
+        // A post of two custom emoji and nothing else (G51).
+        said("-500", "31", "🐦🌿", 1_750, json!({ "post": true, "entities": emoji })),
+    ]
+}
 
 /// What the stand-in's chats hold beside its first message.
 #[cfg(any(test, debug_assertions))]

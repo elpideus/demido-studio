@@ -85,6 +85,7 @@ pub struct LastSaid {
 /// A change a tool made to a file in a session's folder. What the file held before is kept with it, so the
 /// change can be undone.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = ChangeMade)]
 pub struct Change {
     pub id: String,
     pub session_id: String,
@@ -177,6 +178,7 @@ pub struct Message {
 
 /// A picture a person gave with a message: its file is kept in Demido's folder, by session, under its id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = MessagePicture)]
 pub struct Picture {
     pub id: String,
     /// `image/png`, `image/jpeg`, `image/webp` or `image/gif`.
@@ -199,6 +201,7 @@ pub struct Described {
 
 /// Something the person showed a session's model with a question (I26): a file, a page, a chart, a mail, a chat.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = MessageShown)]
 pub struct Shown {
     pub n: u32,
     /// `file`, `page`, `chart`, `mail` or `chat`.
@@ -248,6 +251,7 @@ pub struct Task {
 /// An account of the older part of a session, which the model is given in place of those messages.
 /// The messages themselves stay, for the person to read.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = SessionSummary)]
 pub struct Summary {
     pub id: String,
     pub session_id: String,

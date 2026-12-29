@@ -13,21 +13,29 @@
 //! Every account, its chats and what was said in them are kept in the database; each account's secret (a token,
 //! a session) is kept in the vault (`linked.<id>`), never given back. What other people write is data (G6).
 //! Nothing here marks a message as read at the service: a chat's unread count is Demido's own.
+//!
+//! These messages reach real people. Each account is kept connected by itself (`connection`); what the window asks of
+//! it is done in its time or not at all (`orders`); a message is sent once, however often it is tried (`sends`); and
+//! what was missed while Demido was away is found again (`history`).
 
 pub mod discord;
 pub mod telegram;
 pub mod whatsapp;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 use utoipa::ToSchema;
 
+pub use orders::Order;
+
+use crate::connection::{Link, Standing, State, keep_connected};
 use crate::db::Db;
 use crate::events::EventLog;
 use crate::vault::Vault;
@@ -35,6 +43,7 @@ use crate::{Error, Result, now_ms};
 
 /// A linked account, as the window sees it. Never its secret.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = LinkedAccount)]
 pub struct Account {
     pub id: String,
     /// `whatsapp`, `telegram` or `discord`.
@@ -47,10 +56,14 @@ pub struct Account {
     pub state: String,
     /// What linking waits for, while it does.
     pub step: Option<Step>,
-    /// Whether its connection to the service is running now.
+    /// Whether its connection to the service is kept now: made, or made again when it breaks.
     pub running: bool,
-    /// Why it is not, when it stopped.
+    /// Why it is not connected, when it is not.
     pub problem: Option<String>,
+    /// How its connection stands: connected, broken and tried again at a time, refused… `None` when Demido keeps none
+    /// (it is being linked, or the service ended the link).
+    #[serde(default)]
+    pub connection: Option<Standing>,
     pub secret: Option<crate::vault::KeyFacts>,
     /// Whether opening a chat in Demido tells the people who wrote that it was read (read receipts), as the
     /// service's own app does. Default on; the person turns it off for the account.
@@ -61,6 +74,7 @@ pub struct Account {
 /// What linking an account waits for: a code the service sent the person, their password, or the phone to scan
 /// or type a code Demido shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = LinkedStep)]
 pub struct Step {
     /// `code` (Telegram's, sent to the person's app), `password` (the account's own), `qr` (to scan with the
     /// phone) or `pair_code` (to type on the phone).
@@ -160,6 +174,10 @@ pub struct Line {
     pub starred: bool,
     #[serde(default)]
     pub pinned: bool,
+    /// Messages that came after this one, and before the next here, are missing: Demido was not connected then, and
+    /// could not ask the service for them yet. Asking for those older than the next one brings them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gap: bool,
     /// The service's own message, encoded: kept, never given to the window.
     #[serde(skip)]
     pub raw: Option<String>,
@@ -205,6 +223,9 @@ pub struct NewChat {
     pub place: Option<String>,
     /// How many are unread, as the service counts it, where it says.
     pub unread: Option<i64>,
+    /// When its newest message was written, where that count comes with it: with nothing newer than what is kept, the
+    /// count can only go down. One read in Demido alone (without read receipts) is not unread again (DECISIONS G34).
+    pub newest: Option<i64>,
     /// A name that stands in for a better one (a sender's own name for a direct chat): it replaces only a
     /// placeholder, never a chat's own name.
     pub weak: bool,
@@ -274,9 +295,43 @@ pub struct Faved {
     pub at: i64,
 }
 
+/// Who gave a reaction, or took one back.
+#[derive(Clone, Debug)]
+pub struct Reactor {
+    pub id: String,
+    pub name: String,
+    pub mine: bool,
+}
+
+/// Up to where a chat was read on another of the person's devices, as the service says it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReadTo {
+    All,
+    /// This message and those before it (Discord, whose ids go up).
+    Message(String),
+    /// These messages, and those before them (WhatsApp).
+    These(Vec<String>),
+    /// What came up to a moment (WhatsApp, of a chat marked read).
+    Time(i64),
+}
+
 /// What a service's connection tells the store.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Heard {
+    /// The service answers: the account is connected.
+    Connected,
+    /// The connection broke, and what made it (WhatsApp's helper) is making it again.
+    Broke(String),
+    /// Each chat's newest message as the service has it, when an account connects: what is missing here is known by it.
+    Newest(Vec<history::Newest>),
+    /// How far the service's news was taken in (Telegram's numbering), to go on from there when Demido is back.
+    Position(serde_json::Value),
+    /// A message of the person's arrived, known by the id it was sent with (`sends`).
+    Settled {
+        sid: String,
+        chat: String,
+        id: String,
+    },
     /// Chats it knows: added, or renamed.
     Chats(Vec<NewChat>),
     /// A message, in a chat that may be new. `count`: a new one, counted as unread when it is someone else's;
@@ -303,6 +358,9 @@ pub enum Heard {
     },
     /// The service ended the link (signed out on the phone, or the account is gone).
     Gone(String),
+    /// The service does not let the account in now, though the link holds (banned for a while, Demido too old for it, the
+    /// same link used by another program): nothing is tried again until the person says so.
+    Refused(String),
     /// A new secret to keep in place of the old one (Telegram's session, after it changed).
     Keep(String),
     /// Someone reacted to a message (an empty emoji takes their reaction away).
@@ -343,6 +401,7 @@ pub enum Heard {
     /// The chat was read on another of the person's devices.
     ReadElsewhere {
         chat: String,
+        upto: ReadTo,
     },
     /// At most this many of a chat's messages are unread, as the service counts them now (read in part on the phone;
     /// a count looked at again), and whether the person marked it unread. A count only goes down this way: a chat
@@ -370,6 +429,15 @@ pub enum Heard {
         chat: String,
         id: String,
         reactions: Vec<serde_json::Value>,
+    },
+    /// One reaction more or fewer, where a person may give several and the service counts them (Discord). With nobody
+    /// named, all of an emoji went; with no emoji either, all of them.
+    Reacted {
+        chat: String,
+        id: String,
+        who: Option<Reactor>,
+        emoji: Option<String>,
+        on: bool,
     },
     /// Messages deleted, by their ids, in whichever chat holds them (Telegram does not say which, but in channels).
     DeletedAnywhere {
@@ -401,10 +469,13 @@ pub enum Heard {
         chat: String,
         id: String,
     },
-    /// A chat's messages cleared, or the chat deleted, by the person.
+    /// A chat's messages cleared, or the chat deleted, by the person: those up to a moment, where the service says which
+    /// (what came after it stays, and the chat with it). `keep_starred`: WhatsApp clears a chat but for its starred ones.
     Cleared {
         chat: String,
         delete: bool,
+        upto: Option<i64>,
+        keep_starred: bool,
     },
     /// A vote in a WhatsApp poll, encrypted: kept with the poll, then counted (`more.rs`, `tally`).
     PollVote {
@@ -465,39 +536,6 @@ pub enum Heard {
     },
 }
 
-/// What the window asks of a running connection.
-#[derive(Debug)]
-pub enum Order {
-    Send {
-        chat: String,
-        text: String,
-        done: oneshot::Sender<Result<Line>>,
-    },
-    History {
-        chat: String,
-        done: oneshot::Sender<Result<Vec<Line>>>,
-    },
-    /// The person removes the account: sign out at the service where it can be done.
-    SignOut {
-        done: oneshot::Sender<()>,
-    },
-    /// Anything else the service's connection does, said in JSON (WhatsApp's helper: `linked/whatsapp.rs`).
-    Ask {
-        what: serde_json::Value,
-        done: oneshot::Sender<Result<serde_json::Value>>,
-    },
-    /// Something for the connection that waits for no answer (a frame of the person's voice in a call).
-    Tell {
-        what: serde_json::Value,
-    },
-    /// A message's file from a byte on, as it comes (`{ chat, id, from }`): Telegram's, chunk by chunk, until the
-    /// one who asked stops wanting it.
-    Fetch {
-        what: serde_json::Value,
-        chunks: mpsc::Sender<Result<Vec<u8>>>,
-    },
-}
-
 fn vault_name(id: &str) -> String {
     format!("linked.{id}")
 }
@@ -514,14 +552,38 @@ pub fn longest(service: &str) -> usize {
 #[derive(Default)]
 struct Running {
     tasks: HashMap<String, tokio::task::JoinHandle<()>>,
-    problems: HashMap<String, String>,
+    /// How each account's connection stands.
+    links: HashMap<String, Arc<Link>>,
     steps: HashMap<String, Step>,
     orders: HashMap<String, mpsc::Sender<Order>>,
     /// Telegram sign-ins under way: the connection, waiting for a code or a password.
     telegram: HashMap<String, telegram::Pending>,
 }
 
+/// The orders of an account, held from one connection to the next: those not begun wait for the new one, as long as they
+/// are waited for.
+struct Inbox {
+    orders: mpsc::Receiver<Order>,
+    waiting: VecDeque<Order>,
+}
+
+/// A connection's task, ended with the one that waits for it.
+struct Ending(tokio::task::JoinHandle<Result<()>>);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// An account, one of its chats, and a message of it (or a topic).
+type Which = (String, String, String);
+/// One at a time, in the order they came.
+type Turn = Arc<tokio::sync::Mutex<()>>;
+
 pub struct Linked {
+    /// Itself, for what goes on after the one who asked for it is gone.
+    me: OnceLock<Weak<Self>>,
     db: Arc<Db>,
     vault: Arc<Vault>,
     events: Arc<EventLog>,
@@ -549,6 +611,21 @@ pub struct Linked {
     secret_lock: tokio::sync::Mutex<()>,
     secret_queues: Mutex<HashMap<String, mpsc::UnboundedSender<serde_json::Value>>>,
     secret_groups: Mutex<HashMap<String, secret::Group>>,
+    /// One for all Discord accounts: what it asks is asked over connections held open.
+    discord_http: OnceLock<reqwest::Client>,
+    /// The newest sign-in of an account that waits to be kept (`Heard::Keep`): the keyring may not take it now.
+    keeping: Mutex<HashMap<String, String>>,
+    /// What changed lately, heard live; what was said of messages that had not come yet; the gaps being filled
+    /// (`history.rs`).
+    live: Mutex<HashMap<Which, i64>>,
+    early: Mutex<VecDeque<(Which, i64, Heard)>>,
+    filling: Mutex<HashSet<Which>>,
+    /// Whose turn it is to send words in a chat, by account and chat (`sends.rs`).
+    turns: Mutex<HashMap<(String, String), Turn>>,
+    /// The accounts whose scheduled messages are being sent now (`social.rs`).
+    scheduling: Mutex<HashSet<String>>,
+    /// A Telegram sign-in that is done, and that the keyring would not take yet: Telegram gives it once.
+    signed_in: Mutex<HashMap<String, telegram::Went>>,
 }
 
 const COLUMNS: &str = "id, service, name, handle, me, state, created_at, send_read";
@@ -564,6 +641,7 @@ impl Linked {
         let helper = whatsapp::Way::Helper(found);
         #[allow(unused_mut)]
         let mut me = Self {
+            me: OnceLock::new(),
             db,
             vault,
             events,
@@ -576,6 +654,14 @@ impl Linked {
             secret_lock: tokio::sync::Mutex::const_new(()),
             secret_queues: Mutex::default(),
             secret_groups: Mutex::default(),
+            discord_http: OnceLock::new(),
+            keeping: Mutex::default(),
+            live: Mutex::default(),
+            early: Mutex::default(),
+            filling: Mutex::default(),
+            turns: Mutex::default(),
+            scheduling: Mutex::default(),
+            signed_in: Mutex::default(),
             fetching: Mutex::default(),
             thumbing: Mutex::default(),
             discord_at: crate::bots::discord::API.into(),
@@ -616,30 +702,43 @@ impl Linked {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn row(&self, r: &rusqlite::Row<'_>) -> rusqlite::Result<(Account, String)> {
-        let id: String = r.get(0)?;
-        let running = self.lock();
-        let me: String = r.get(4)?;
-        Ok((
-            Account {
-                secret: self.vault.facts(&vault_name(&id)),
-                running: running.tasks.get(&id).is_some_and(|t| !t.is_finished()),
-                problem: running.problems.get(&id).cloned(),
-                step: running.steps.get(&id).cloned(),
-                service: r.get(1)?,
-                name: r.get(2)?,
-                handle: r.get(3)?,
-                state: r.get(5)?,
-                created_at: r.get(6)?,
-                send_read: r.get::<_, i64>(7)? != 0,
-                id,
-            },
-            me,
-        ))
+    /// Whether the service answers an account now.
+    pub(super) fn connected(&self, id: &str) -> bool {
+        self.lock().links.get(id).is_some_and(|l| l.standing().state == State::Connected)
     }
 
+    /// An account as the database has it.
+    fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Account, String)> {
+        let account = Account {
+            id: r.get(0)?,
+            service: r.get(1)?,
+            name: r.get(2)?,
+            handle: r.get(3)?,
+            state: r.get(5)?,
+            created_at: r.get(6)?,
+            send_read: r.get::<_, i64>(7)? != 0,
+            secret: None,
+            running: false,
+            connection: None,
+            problem: None,
+            step: None,
+        };
+        Ok((account, r.get(4)?))
+    }
+
+    /// The accounts, with how each one's connection stands. That is looked up after the database is let go of: who holds
+    /// `running` may be waiting for the database.
     fn rows(&self) -> Result<Vec<(Account, String)>> {
-        self.db.with(|c| c.prepare(&format!("SELECT {COLUMNS} FROM linked_accounts ORDER BY created_at, rowid"))?.query_map([], |r| self.row(r))?.collect())
+        let mut rows: Vec<(Account, String)> = self.db.with(|c| c.prepare(&format!("SELECT {COLUMNS} FROM linked_accounts ORDER BY created_at, rowid"))?.query_map([], Self::row)?.collect())?;
+        for (account, _) in &mut rows {
+            account.secret = self.vault.facts(&vault_name(&account.id));
+            let running = self.lock();
+            account.running = running.tasks.get(&account.id).is_some_and(|t| !t.is_finished());
+            account.connection = running.links.get(&account.id).map(|l| l.standing());
+            account.problem = account.connection.as_ref().filter(|c| c.state != State::Connected).and_then(|c| c.why.clone());
+            account.step = running.steps.get(&account.id).cloned();
+        }
+        Ok(rows)
     }
 
     pub fn all(&self) -> Result<Vec<Account>> {
@@ -655,13 +754,63 @@ impl Linked {
         self.rows()?.into_iter().find(|(a, _)| a.id == id).ok_or_else(|| Error::NotFound(format!("There is no linked account \"{id}\".")))
     }
 
-    fn secret(&self, id: &str) -> Result<String> {
-        self.vault.get(&vault_name(id))?.ok_or_else(|| Error::Invalid("This account's sign-in is gone. Link it again.".into()))
+    /// Itself, to go on with something after the one who asked for it is gone. `None` only before an account started.
+    fn shared(&self) -> Option<Arc<Self>> {
+        self.me.get().and_then(Weak::upgrade)
     }
 
-    pub(crate) fn keep_secret(&self, id: &str, secret: &str) -> Result<()> {
-        let vault = self.vault.clone();
-        vault.put(&vault_name(id), secret).map(|_| ())
+    async fn secret(&self, id: &str) -> Result<String> {
+        self.vault.read(&vault_name(id)).await?.ok_or_else(|| Error::Invalid("This account's sign-in is gone. Link it again.".into()))
+    }
+
+    /// Discord's REST API, as an account.
+    async fn discord_client(&self, id: &str) -> Result<discord::Client> {
+        Ok(discord::Client::with(self.discord_http.get_or_init(discord::http).clone(), &self.discord_at, &self.secret(id).await?))
+    }
+
+    /// Takes the sign-in of an account that was removed out of the vault, if one was kept in the meantime.
+    async fn sign_in_gone(&self, id: &str) {
+        if let Err(e) = self.vault.forget(&vault_name(id)).await {
+            tracing::warn!("the key of an account that was removed is still in the vault: {e}");
+        }
+    }
+
+    /// Keeps an account's new sign-in, beside everything else: the keyring may ask the person first, or be locked, and
+    /// then it is tried again until it is kept. Only the newest is.
+    fn keep_later(&self, id: &str, secret: String) {
+        let Some(me) = self.shared() else { return };
+        let id = id.to_string();
+        if me.keeping.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), secret).is_some() {
+            // Being kept already: the one that keeps it takes this one next.
+            return;
+        }
+        tokio::spawn(async move {
+            loop {
+                let Some(secret) = me.keeping.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned() else { return };
+                let went = if me.get(&id).is_ok() { me.vault.keep(&vault_name(&id), &secret).await.map(|_| ()) } else { Ok(()) };
+                match went {
+                    Ok(()) => {
+                        // Removed from Demido while the keyring took it.
+                        if matches!(me.get(&id), Err(Error::NotFound(_))) {
+                            me.keeping.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                            return me.sign_in_gone(&id).await;
+                        }
+                        let mut keeping = me.keeping.lock().unwrap_or_else(|e| e.into_inner());
+                        if keeping.get(&id) == Some(&secret) {
+                            keeping.remove(&id);
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("the changed sign-in of an account could not be kept yet: {e}");
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                            _ = me.vault.until_unlocked(), if matches!(e, Error::Locked(_)) => {}
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// The folder a helper keeps an account's files in.
@@ -691,6 +840,7 @@ impl Linked {
             return Err(Error::Invalid("First read what linking means for this account, and tick that you understood.".into()));
         }
         let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+        let _ = self.me.set(Arc::downgrade(self));
         match new.service.as_str() {
             "discord" => {
                 let token = new.token.as_deref().map(str::trim).unwrap_or_default().trim_matches('"').to_string();
@@ -701,7 +851,7 @@ impl Linked {
                 if self.rows()?.iter().any(|(a, m)| a.service == "discord" && *m == me) {
                     return Err(Error::Invalid(format!("{name} is linked already.")));
                 }
-                self.keep_secret(&id, &token)?;
+                self.vault.keep(&vault_name(&id), &token).await?;
                 self.insert(&id, "discord", &name, &handle, &me, "linked")?;
                 self.events.append("linked.added", Some(&id), json!({ "service": "discord" }))?;
                 self.start(&id);
@@ -735,6 +885,10 @@ impl Linked {
         if account.service != "telegram" || account.state != "linking" {
             return Err(Error::Invalid("This account is not waiting for a code or a password.".into()));
         }
+        let done = self.signed_in.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        if let Some(done) = done {
+            return self.signed_in(id, done).await;
+        }
         let pending =
             self.lock().telegram.remove(id).ok_or_else(|| Error::Invalid("This sign-in is not under way any more (Demido was restarted, or it took too long). Remove it and link it again.".into()))?;
         let step = self.lock().steps.get(id).cloned();
@@ -746,9 +900,18 @@ impl Linked {
                 return Err(Error::Invalid("Give the code Telegram sent, or the account's password where it asks for it.".into()));
             }
         };
+        self.signed_in(id, went).await
+    }
+
+    /// Where a step of a Telegram sign-in led. What is signed in is kept; where the keyring does not take it now, it waits
+    /// here for the person to try again (the code is used, and would not work twice).
+    async fn signed_in(self: &Arc<Self>, id: &str, went: telegram::Went) -> Result<Account> {
         match went {
             telegram::Went::Done { me, name, handle, secret } => {
-                self.keep_secret(id, &secret)?;
+                if let Err(e) = self.vault.keep(&vault_name(id), &secret).await {
+                    self.signed_in.lock().unwrap_or_else(|e| e.into_inner()).insert(id.into(), telegram::Went::Done { me, name, handle, secret });
+                    return Err(e);
+                }
                 self.db.with(|c| c.execute("UPDATE linked_accounts SET name = ?2, handle = ?3, me = ?4, state = 'linked' WHERE id = ?1", rusqlite::params![id, name, handle, me]))?;
                 self.set_step(id, None);
                 self.events.append("linked.linked", Some(id), json!({ "service": "telegram" }))?;
@@ -770,8 +933,9 @@ impl Linked {
         let orders = self.lock().orders.get(id).cloned();
         if let Some(orders) = orders {
             let (done, wait) = oneshot::channel();
-            if orders.send(Order::SignOut { done }).await.is_ok() {
-                let _ = tokio::time::timeout(Duration::from_secs(10), wait).await;
+            let signed_out = async { if orders.send(Order::SignOut { done }).await.is_ok() { wait.await.is_ok() } else { false } };
+            if !tokio::time::timeout(Duration::from_secs(10), signed_out).await.unwrap_or(false) {
+                tracing::info!("an account was removed from Demido without a sign-out at its service: it was not connected");
             }
         }
         {
@@ -781,12 +945,38 @@ impl Linked {
             }
             running.orders.remove(id);
             running.steps.remove(id);
-            running.problems.remove(id);
+            running.links.remove(id);
             running.telegram.remove(id);
         }
-        let _ = self.vault.remove(&vault_name(id));
-        let _ = std::fs::remove_dir_all(self.folder(id));
-        self.db.with(|c| c.execute("DELETE FROM linked_accounts WHERE id = ?1", [id]))?;
+        self.signed_in.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.keeping.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        // Its sign-in, and the keys of its secret chats. The keyring may take its time, on a thread of its own.
+        let mut names = vec![vault_name(id)];
+        names.extend(self.secret_key_names(id)?);
+        let (vault, folder) = (self.vault.clone(), self.folder(id));
+        tokio::task::spawn_blocking(move || {
+            for name in names.iter().filter(|n| vault.facts(n).is_some()) {
+                if let Err(e) = vault.remove(name) {
+                    tracing::warn!("the key of an account that was removed is still in the vault: {e}");
+                }
+            }
+            if folder.is_dir()
+                && let Err(e) = std::fs::remove_dir_all(&folder)
+            {
+                tracing::warn!("the files of an account that was removed are still there: {e}");
+            }
+        })
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?;
+        // What its secret chats kept is in tables of their own, with words in them.
+        self.secret_queues.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.db.with(|c| {
+            for table in ["linked_secret", "linked_secret_out", "linked_secret_waiting"] {
+                c.execute(&format!("DELETE FROM {table} WHERE account = ?1"), [id])?;
+            }
+            c.execute("DELETE FROM linked_accounts WHERE id = ?1", [id])
+        })?;
+        self.sign_in_gone(id).await;
         self.events.append("linked.removed", Some(id), json!({ "service": account.service }))?;
         Ok(account)
     }
@@ -823,15 +1013,6 @@ impl Linked {
         })
     }
 
-    /// A chat's messages, the oldest first: the newest 200, or the 200 before a time.
-    pub(crate) fn kept(&self, id: &str, chat: &str, before: Option<i64>) -> Result<Vec<Line>> {
-        self.db.with(|c| {
-            c.prepare(&format!("SELECT {LINE_COLUMNS} FROM (SELECT * FROM linked_messages WHERE account = ?1 AND chat = ?2 AND at < ?3 ORDER BY at DESC LIMIT 200) ORDER BY at"))?
-                .query_map(rusqlite::params![id, chat, before.unwrap_or(i64::MAX)], line_row)?
-                .collect()
-        })
-    }
-
     /// One message, as kept.
     pub(crate) fn one(&self, id: &str, chat: &str, msg: &str) -> Result<Line> {
         self.db
@@ -845,63 +1026,12 @@ impl Linked {
 
     /// A chat's messages, the oldest first: what was kept, or with `fresh` the newest from the service too.
     pub async fn lines(&self, id: &str, chat: &str, fresh: bool) -> Result<Vec<Line>> {
-        let (account, me) = self.with_me(id)?;
-        // A secret chat has no history at Telegram: what came is all there is (G45).
-        if fresh && !chat.starts_with("secret:") {
-            let got = match account.service.as_str() {
-                "discord" => discord::Client::new(&self.discord_at, &self.secret(id)?).history(chat, &me).await?,
-                // A WhatsApp channel's posts are WhatsApp's to give, not the phone's (G38).
-                "whatsapp" if chat.ends_with("@newsletter") => {
-                    let answer = self.ask(id, json!({ "do": "channel_posts", "chat": chat }), Duration::from_secs(60)).await?;
-                    answer["lines"].as_array().map(|l| l.iter().map(whatsapp::line_from).collect()).unwrap_or_default()
-                }
-                _ => self.order(id, |done| Order::History { chat: chat.into(), done }).await?,
-            };
-            for line in &got {
-                self.keep_line(id, line)?;
-            }
-            // A channel's newest post names it in the list, as WhatsApp's own apps show it (not counted unread).
-            if chat.ends_with("@newsletter")
-                && let Some(newest) = got.iter().max_by_key(|l| l.at)
-            {
-                self.touch(id, chat, newest, false)?;
-            }
-        }
-        self.kept(id, chat, None)
+        self.read_lines(id, chat, None, fresh).await
     }
 
     /// Sends a message as the person, as they wrote it in the window.
     pub async fn send(&self, id: &str, chat: &str, text: &str) -> Result<Line> {
-        if chat.starts_with("secret:") {
-            return self.secret_send(id, chat, more::Outgoing { text: text.into(), ..more::Outgoing::default() }).await;
-        }
-        let (account, me) = self.with_me(id)?;
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(Error::Invalid("Write something to send.".into()));
-        }
-        if text.chars().count() > longest(&account.service) {
-            return Err(Error::Invalid(format!("A message there is {} characters at most.", longest(&account.service))));
-        }
-        let line = match account.service.as_str() {
-            "discord" => discord::Client::new(&self.discord_at, &self.secret(id)?).send(chat, text, &me).await?,
-            _ => self.order(id, |done| Order::Send { chat: chat.into(), text: text.into(), done }).await?,
-        };
-        self.keep_line(id, &line)?;
-        self.touch(id, chat, &line, false)?;
-        self.events.append("linked.sent", Some(id), json!({ "chat": chat, "characters": text.chars().count() }))?;
-        Ok(line)
-    }
-
-    async fn order<T>(&self, id: &str, make: impl FnOnce(oneshot::Sender<Result<T>>) -> Order) -> Result<T> {
-        self.order_within(id, Duration::from_secs(60), make).await
-    }
-
-    pub(crate) async fn order_within<T>(&self, id: &str, within: Duration, make: impl FnOnce(oneshot::Sender<Result<T>>) -> Order) -> Result<T> {
-        let orders = self.lock().orders.get(id).cloned().ok_or_else(|| Error::Invalid("The account is not connected now.".into()))?;
-        let (done, wait) = oneshot::channel();
-        orders.send(make(done)).await.map_err(|_| Error::Invalid("The account is not connected now.".into()))?;
-        tokio::time::timeout(within, wait).await.map_err(|_| Error::Net("The service did not answer in time.".into()))?.map_err(|_| Error::Net("The connection ended before it answered.".into()))?
+        self.send_full(id, chat, more::Outgoing { text: text.into(), ..more::Outgoing::default() }).await
     }
 
     /// Keeps a chat. A placeholder never replaces a name; a weak name replaces only a placeholder; what the
@@ -927,7 +1057,8 @@ impl Linked {
                      ON CONFLICT (account, id) DO UPDATE SET
                         name = CASE WHEN ?7 THEN linked_chats.name WHEN ?8 AND NOT {old} THEN linked_chats.name ELSE excluded.name END,
                         kind = CASE WHEN ?14 THEN excluded.kind ELSE linked_chats.kind END,
-                        place = COALESCE(excluded.place, linked_chats.place), unread = COALESCE(?6, linked_chats.unread),
+                        place = COALESCE(excluded.place, linked_chats.place),
+                        unread = CASE WHEN linked_chats.last_at >= ?17 THEN MIN(linked_chats.unread, COALESCE(?6, linked_chats.unread)) ELSE COALESCE(?6, linked_chats.unread) END,
                         pinned = COALESCE(?9, linked_chats.pinned), archived = COALESCE(?10, linked_chats.archived),
                         muted_until = COALESCE(?11, linked_chats.muted_until), about = COALESCE(?12, linked_chats.about),
                         members = COALESCE(?13, linked_chats.members), marked = COALESCE(?15, linked_chats.marked),
@@ -947,9 +1078,11 @@ impl Linked {
                     chat.muted_until,
                     chat.about,
                     members,
-                    !chat.kind.is_empty(),
+                    // A message says less of its chat than the service's list of chats does.
+                    !chat.kind.is_empty() && !chat.weak,
                     chat.marked,
-                    extra
+                    extra,
+                    chat.newest
                 ],
             )
         })?;
@@ -959,14 +1092,21 @@ impl Linked {
     /// Who someone is, wherever they are named: their direct chat, and their messages in groups.
     fn keep_name(&self, id: &str, ids: &[String], name: &str, weak: bool) -> Result<()> {
         let (chats, lines) = (placeholder_sql("name", "id"), placeholder_sql("from_name", "from_id"));
+        // A name that is right already writes nothing: at a connection an address book's names all come again.
         self.db.with(|c| {
+            let all = c.unchecked_transaction()?;
             for who in ids {
-                c.execute(&format!("UPDATE linked_chats SET name = ?3 WHERE account = ?1 AND id = ?2 AND kind = 'direct' AND (NOT ?4 OR {chats})"), rusqlite::params![id, who, name, weak])?;
-                c.execute(&format!("UPDATE linked_messages SET from_name = ?3 WHERE account = ?1 AND from_id = ?2 AND mine = 0 AND (NOT ?4 OR {lines})"), rusqlite::params![id, who, name, weak])?;
+                all.execute(
+                    &format!("UPDATE linked_chats SET name = ?3 WHERE account = ?1 AND id = ?2 AND kind = 'direct' AND name <> ?3 AND (NOT ?4 OR {chats})"),
+                    rusqlite::params![id, who, name, weak],
+                )?;
+                all.execute(
+                    &format!("UPDATE linked_messages SET from_name = ?3 WHERE account = ?1 AND from_id = ?2 AND mine = 0 AND from_name <> ?3 AND (NOT ?4 OR {lines})"),
+                    rusqlite::params![id, who, name, weak],
+                )?;
             }
-            Ok(())
-        })?;
-        Ok(())
+            all.commit()
+        })
     }
 
     /// Sets every chat of an account as read in Demido: its own counts only, nothing at the service.
@@ -1014,15 +1154,27 @@ impl Linked {
                 ],
             )
         })? > 0;
-        if !new {
+        if new {
+            self.not_too_early(id, &line.chat, &line.id)?;
+        } else if line.deleted {
+            // An older message's copy, given after it was deleted for everyone.
+            if self.one(id, &line.chat, &line.id).is_ok_and(|kept| !kept.deleted) {
+                self.heard(id, Heard::Deleted { chat: line.chat.clone(), id: line.id.clone() })?;
+            }
+        } else {
             // What the service says now of what a message carries and holds is newer than what was kept (a
-            // thumbnail, a poll's votes, a preview); what it does not say stays.
+            // thumbnail, a poll's votes, a preview); what it does not say stays. How far it got never goes back, and
+            // nothing comes back to a message that was deleted.
             self.db.with(|c| {
                 c.execute(
-                    "UPDATE linked_messages SET media = CASE WHEN deleted = 1 THEN media ELSE COALESCE(?4, media) END, raw = COALESCE(raw, ?5),
-                        quote = COALESCE(quote, ?6), reactions = CASE WHEN reactions = '[]' THEN ?7 ELSE reactions END, state = COALESCE(?8, state),
-                        extra = COALESCE(?9, extra)
-                     WHERE account = ?1 AND chat = ?2 AND id = ?3",
+                    &format!(
+                        "UPDATE linked_messages SET media = COALESCE(?4, media), raw = COALESCE(raw, ?5),
+                            quote = COALESCE(quote, ?6), reactions = CASE WHEN reactions = '[]' THEN ?7 ELSE reactions END,
+                            state = CASE WHEN {} > {} THEN ?8 ELSE state END, extra = COALESCE(?9, extra)
+                         WHERE account = ?1 AND chat = ?2 AND id = ?3 AND deleted = 0",
+                        rank_sql("?8"),
+                        rank_sql("state")
+                    ),
                     rusqlite::params![id, line.chat, line.id, media, line.raw, quote, reactions, line.state, extra],
                 )
             })?;
@@ -1032,7 +1184,7 @@ impl Linked {
 
     /// A chat's newest message, and one more unread when it is someone else's.
     fn touch(&self, id: &str, chat: &str, line: &Line, count: bool) -> Result<()> {
-        let short: String = preview(line).chars().take(160).collect();
+        let short = short(line);
         self.db.with(|c| {
             c.execute(
                 "UPDATE linked_chats SET last_at = MAX(COALESCE(last_at, 0), ?3), last_text = CASE WHEN ?3 >= COALESCE(last_at, 0) THEN ?4 ELSE last_text END, unread = unread + ?5 WHERE account = ?1 AND id = ?2",
@@ -1042,9 +1194,64 @@ impl Linked {
         Ok(())
     }
 
+    /// A chat's newest message changed, or went (it was from `gone`): the list says what is newest now.
+    fn relist(&self, id: &str, chat: &str, gone: Option<i64>) -> Result<()> {
+        let (at, text) = self.end_of(id, chat, None, true)?.map_or((gone.unwrap_or(0), String::new()), |l| (l.at, short(&l)));
+        self.db.with(|c| {
+            c.execute(
+                "UPDATE linked_chats SET last_text = ?3, last_at = CASE WHEN ?5 IS NULL THEN last_at ELSE ?4 END WHERE account = ?1 AND id = ?2 AND COALESCE(last_at, 0) <= MAX(?4, COALESCE(?5, 0))",
+                rusqlite::params![id, chat, text, at, gone],
+            )
+        })?;
+        Ok(())
+    }
+
+    fn keep_position(&self, id: &str, position: &serde_json::Value) -> Result<()> {
+        self.db.with(|c| c.execute("UPDATE linked_accounts SET position = ?2 WHERE id = ?1", [id, &position.to_string()]))?;
+        Ok(())
+    }
+
+    /// What a connection heard, kept; what cannot be is said in the log, and the connection goes on.
+    fn hear(&self, id: &str, heard: Heard) {
+        if let Err(e) = self.heard(id, heard) {
+            tracing::warn!("something an account heard could not be kept: {e}");
+        }
+    }
+
     /// What a connection heard.
     pub(crate) fn heard(&self, id: &str, heard: Heard) -> Result<()> {
         match heard {
+            Heard::Connected => {
+                let Some(link) = self.lock().links.get(id).cloned() else { return Ok(()) };
+                let was = link.standing().state;
+                link.connected();
+                // One the service had ended, and takes in again.
+                self.db.with(|c| c.execute("UPDATE linked_accounts SET state = 'linked' WHERE id = ?1 AND state = 'gone'", [id]))?;
+                if was != State::Connected {
+                    self.events.tell("linked.changed", Some(id), json!({}));
+                }
+            }
+            Heard::Broke(why) => {
+                // Let go of first: `broke` tells the window, and that waits for the database.
+                let link = self.lock().links.get(id).cloned();
+                if let Some(link) = link {
+                    link.broke(&why);
+                }
+                self.events.tell("linked.changed", Some(id), json!({}));
+            }
+            Heard::Newest(all) => {
+                let behind = self.newest_heard(id, all)?;
+                self.catch_up(id, behind);
+            }
+            // After the secret chats' news before it, which may wait for their keys: Telegram gives again only what comes
+            // after the position kept.
+            Heard::Position(position) => {
+                let queued = self.secret_queues.lock().unwrap_or_else(|e| e.into_inner()).get(id).is_some_and(|q| q.send(json!({ "position": position })).is_ok());
+                if !queued {
+                    self.keep_position(id, &position)?;
+                }
+            }
+            Heard::Settled { sid, chat, id: msg } => self.settled(id, &sid, &chat, &msg)?,
             Heard::Chats(chats) => {
                 for chat in &chats {
                     self.keep_chat(id, chat)?;
@@ -1057,6 +1264,7 @@ impl Linked {
                     self.touch(id, &line.chat, &line, count)?;
                     self.events.tell("linked.message", Some(id), json!({ "chat": line.chat, "mine": line.mine }));
                 }
+                self.settled_by_line(id, &line)?;
             }
             Heard::Name { ids, name, weak } => {
                 self.keep_name(id, &ids, &name, weak)?;
@@ -1068,9 +1276,10 @@ impl Linked {
                 self.set_step(id, None);
                 self.events.append("linked.linked", Some(id), json!({}))?;
             }
-            Heard::Keep(secret) => self.keep_secret(id, &secret)?,
+            Heard::Keep(secret) => self.keep_later(id, secret),
             Heard::Reaction { chat, id: msg, from_id, from_name, mine, emoji } => {
-                self.db.with(|c| {
+                self.changed_live(id, &chat, &msg);
+                let changed = self.db.with(|c| {
                     let old: Option<String> = c.query_row("SELECT reactions FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, &msg], |r| r.get(0)).ok();
                     let Some(old) = old else { return Ok(0) };
                     let mut all: Vec<serde_json::Value> = serde_json::from_str(&old).unwrap_or_default();
@@ -1080,39 +1289,67 @@ impl Linked {
                     }
                     c.execute("UPDATE linked_messages SET reactions = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, serde_json::Value::from(all).to_string()])
                 })?;
+                if changed == 0 {
+                    self.too_early(id, &chat.clone(), &msg.clone(), Heard::Reaction { chat, id: msg, from_id, from_name, mine, emoji });
+                    return Ok(());
+                }
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
             Heard::Edit { chat, id: msg, text } => {
-                self.db.with(|c| c.execute("UPDATE linked_messages SET text = ?4, edited = 1 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, text]))?;
+                self.changed_live(id, &chat, &msg);
+                let changed = self.db.with(|c| {
+                    c.execute(
+                        "UPDATE linked_messages SET text = CASE WHEN deleted = 1 THEN text ELSE ?4 END, edited = 1 WHERE account = ?1 AND chat = ?2 AND id = ?3",
+                        rusqlite::params![id, chat, msg, text],
+                    )
+                })?;
+                if changed == 0 {
+                    self.too_early(id, &chat.clone(), &msg.clone(), Heard::Edit { chat, id: msg, text });
+                    return Ok(());
+                }
+                self.relist(id, &chat, None)?;
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
             Heard::Deleted { chat, id: msg } => {
-                self.db.with(|c| {
+                self.changed_live(id, &chat, &msg);
+                let gone = self.files_of(id, &chat, Some(std::slice::from_ref(&msg)))?;
+                // Of what it held beside its words (a link's preview, its formatting) only its topic stays: its place.
+                let changed = self.db.with(|c| {
                     c.execute(
-                        "UPDATE linked_messages SET text = '', media = NULL, raw = NULL, quote = NULL, deleted = 1 WHERE account = ?1 AND chat = ?2 AND id = ?3",
+                        "UPDATE linked_messages SET text = '', media = NULL, raw = NULL, quote = NULL, file = NULL, deleted = 1,
+                            extra = CASE WHEN json_extract(extra, '$.topic') IS NULL THEN NULL ELSE json_object('topic', json_extract(extra, '$.topic')) END
+                         WHERE account = ?1 AND chat = ?2 AND id = ?3",
                         rusqlite::params![id, chat, msg],
                     )
                 })?;
+                self.files_gone(id, &gone)?;
+                if changed == 0 {
+                    self.too_early(id, &chat.clone(), &msg.clone(), Heard::Deleted { chat, id: msg });
+                    return Ok(());
+                }
+                self.relist(id, &chat, None)?;
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
             Heard::Receipt { chat, ids, state } => {
+                // A message whose sending never got its answer, and that arrived all the same.
+                self.settled_by_receipt(id, &ids)?;
                 // A receipt only moves a message on: read is past delivered, played past read.
-                let rank = |s: &str| match s {
-                    "sent" => 1,
-                    "delivered" => 2,
-                    "read" => 3,
-                    "played" => 4,
-                    _ => 0,
-                };
-                self.db.with(|c| {
+                let early = self.db.with(|c| {
+                    let mut early = Vec::new();
                     for msg in &ids {
-                        let old: Option<String> = c.query_row("SELECT state FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, msg], |r| r.get(0)).ok().flatten();
-                        if rank(&state) > old.as_deref().map_or(0, rank) {
-                            c.execute("UPDATE linked_messages SET state = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, state])?;
+                        c.execute(
+                            &format!("UPDATE linked_messages SET state = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3 AND {} > {}", rank_sql("?4"), rank_sql("state")),
+                            rusqlite::params![id, chat, msg, state],
+                        )?;
+                        if c.query_row("SELECT COUNT(*) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, msg], |r| r.get::<_, i64>(0))? == 0 {
+                            early.push(msg.clone());
                         }
                     }
-                    Ok(())
+                    Ok(early)
                 })?;
+                for msg in early {
+                    self.too_early(id, &chat, &msg, Heard::Receipt { chat: chat.clone(), ids: vec![msg.clone()], state: state.clone() });
+                }
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "receipt": state }));
             }
             Heard::Typing { chat, from_id, state } => self.events.tell("linked.typing", Some(id), json!({ "chat": chat, "from_id": from_id, "state": state })),
@@ -1123,13 +1360,14 @@ impl Linked {
             Heard::ReadUpTo { chat, upto } => {
                 self.db.with(|c| {
                     c.execute(
-                        "UPDATE linked_messages SET state = 'read' WHERE account = ?1 AND chat = ?2 AND mine = 1 AND CAST(id AS INTEGER) <= ?3 AND COALESCE(state, '') != 'read'",
+                        "UPDATE linked_messages SET state = 'read' WHERE account = ?1 AND chat = ?2 AND mine = 1 AND CAST(id AS INTEGER) <= ?3 AND COALESCE(state, '') NOT IN ('read', 'played')",
                         rusqlite::params![id, chat, upto],
                     )
                 })?;
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "receipt": "read" }));
             }
             Heard::Reactions { chat, id: msg, reactions } => {
+                self.changed_live(id, &chat, &msg);
                 self.db.with(|c| {
                     c.execute(
                         "UPDATE linked_messages SET reactions = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3",
@@ -1138,19 +1376,57 @@ impl Linked {
                 })?;
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
+            Heard::Reacted { chat, id: msg, who, emoji, on } => {
+                let changed = self.db.with(|c| {
+                    let old: Option<String> =
+                        c.query_row("SELECT reactions FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3 AND deleted = 0", [id, &chat, &msg], |r| r.get(0)).optional()?;
+                    // One that is not kept comes with its reactions when its chat is read.
+                    let Some(old) = old else { return Ok(0) };
+                    let mut all: Vec<serde_json::Value> = serde_json::from_str(&old).unwrap_or_default();
+                    let of = |r: &serde_json::Value| emoji.as_deref().is_none_or(|e| r["emoji"] == e);
+                    match &who {
+                        None => all.retain(|r| !of(r)),
+                        Some(who) => {
+                            let theirs = |r: &serde_json::Value| of(r) && (r["from_id"] == who.id.as_str() || (who.mine && r["mine"] == true));
+                            // One whose giver the service did not name, where it only counted them.
+                            let counted = |r: &serde_json::Value| of(r) && r["mine"] != true && r["from_id"] == "";
+                            match all.iter().position(theirs) {
+                                Some(at) if !on => drop(all.remove(at)),
+                                None if on => all.push(json!({ "from_id": who.id, "from_name": who.name, "mine": who.mine, "emoji": emoji })),
+                                None if !who.mine => {
+                                    if let Some(at) = all.iter().position(counted) {
+                                        all.remove(at);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    c.execute("UPDATE linked_messages SET reactions = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, serde_json::Value::from(all).to_string()])
+                })?;
+                if changed > 0 {
+                    self.changed_live(id, &chat, &msg);
+                    self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
+                }
+            }
             Heard::DeletedAnywhere { ids } => {
                 for msg in ids {
-                    let chats: Vec<String> =
-                        self.db.with(|c| c.prepare("SELECT chat FROM linked_messages WHERE account = ?1 AND id = ?2 AND chat NOT LIKE '-100%'")?.query_map([id, &msg], |r| r.get(0))?.collect())?;
+                    // A channel's and a secret chat's ids are their own: another message may have the same one there.
+                    let chats: Vec<String> = self.db.with(|c| c.prepare("SELECT chat FROM linked_messages WHERE account = ?1 AND id = ?2")?.query_map([id, &msg], |r| r.get(0))?.collect())?;
+                    let chats: Vec<String> = chats.into_iter().filter(|c| !history::is_channel(c) && !c.starts_with("secret:")).collect();
+                    if chats.is_empty() {
+                        self.too_early(id, "", &msg, Heard::Deleted { chat: String::new(), id: msg.clone() });
+                    }
                     for chat in chats {
                         self.heard(id, Heard::Deleted { chat, id: msg.clone() })?;
                     }
                 }
             }
             Heard::Changed { chat, id: msg, media, extra } => {
+                self.changed_live(id, &chat, &msg);
                 self.db.with(|c| {
                     c.execute(
-                        "UPDATE linked_messages SET media = CASE WHEN ?4 IS NULL THEN media WHEN media IS NULL THEN ?4 ELSE json_patch(media, ?4) END,
+                        "UPDATE linked_messages SET media = CASE WHEN ?4 IS NULL OR deleted = 1 THEN media WHEN media IS NULL THEN ?4 ELSE json_patch(media, ?4) END,
                             extra = CASE WHEN ?5 IS NULL THEN extra WHEN extra IS NULL THEN ?5 ELSE json_patch(extra, ?5) END WHERE account = ?1 AND chat = ?2 AND id = ?3",
                         rusqlite::params![id, chat, msg, media.map(|m| m.to_string()), extra.map(|e| e.to_string())],
                     )
@@ -1158,38 +1434,73 @@ impl Linked {
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
             Heard::Pinned { chat, ids, pinned } => {
-                self.db.with(|c| {
-                    for msg in &ids {
-                        c.execute("UPDATE linked_messages SET pinned = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, pinned as i64])?;
+                for msg in &ids {
+                    self.changed_live(id, &chat, msg);
+                    let changed =
+                        self.db.with(|c| c.execute("UPDATE linked_messages SET pinned = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, pinned as i64]))?;
+                    if changed == 0 {
+                        self.too_early(id, &chat, msg, Heard::Pinned { chat: chat.clone(), ids: vec![msg.clone()], pinned });
                     }
-                    Ok(())
-                })?;
+                }
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": ids.first() }));
             }
             Heard::Starred { chat, id: msg, starred } => {
-                self.db.with(|c| c.execute("UPDATE linked_messages SET starred = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, starred as i64]))?;
+                let changed = self.db.with(|c| c.execute("UPDATE linked_messages SET starred = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, starred as i64]))?;
+                if changed == 0 {
+                    self.too_early(id, &chat.clone(), &msg.clone(), Heard::Starred { chat, id: msg, starred });
+                    return Ok(());
+                }
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
             Heard::Faved(f) => self.keep_faved(id, &f)?,
             Heard::Gone4Me { chat, id: msg } => {
+                let Ok(gone) = self.one(id, &chat, &msg) else {
+                    self.too_early(id, &chat.clone(), &msg.clone(), Heard::Gone4Me { chat, id: msg });
+                    return Ok(());
+                };
+                let files = self.files_of(id, &chat, Some(std::slice::from_ref(&msg)))?;
                 self.db.with(|c| c.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, &msg]))?;
+                self.files_gone(id, &files)?;
+                self.relist(id, &chat, Some(gone.at))?;
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
-            Heard::Cleared { chat, delete } => {
-                self.db.with(|c| {
-                    c.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2", [id, &chat])?;
-                    if delete {
-                        c.execute("DELETE FROM linked_chats WHERE account = ?1 AND id = ?2", [id, &chat])?;
-                    } else {
-                        c.execute("UPDATE linked_chats SET last_text = '', unread = 0 WHERE account = ?1 AND id = ?2", [id, &chat])?;
-                    }
-                    Ok(())
+            Heard::Cleared { chat, delete, upto, keep_starred } => {
+                let upto = upto.unwrap_or(i64::MAX);
+                let gone: Vec<files::Gone> = self.db.with(|c| {
+                    let gone = c
+                        .prepare("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2 AND at <= ?3 AND (?4 = 0 OR starred = 0) RETURNING chat, id, file")?
+                        .query_map(rusqlite::params![id, chat, upto, keep_starred], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    c.execute("DELETE FROM linked_gaps WHERE account = ?1 AND chat = ?2 AND before_at <= ?3", rusqlite::params![id, chat, upto])?;
+                    // Its words, in what was sent there and is not known to have arrived, go too.
+                    c.execute("UPDATE linked_sends SET draft = NULL WHERE account = ?1 AND chat = ?2 AND at <= ?3", rusqlite::params![id, chat, upto])?;
+                    Ok(gone)
                 })?;
+                self.files_gone(id, &gone)?;
+                match self.end_of(id, &chat, None, true)? {
+                    // What is left: what came since, or what is starred.
+                    Some(left) => self.db.with(|c| {
+                        c.execute(
+                            "UPDATE linked_chats SET last_text = ?3, unread = MIN(unread, (SELECT COUNT(*) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND mine = 0 AND deleted = 0 AND at > ?4))
+                             WHERE account = ?1 AND id = ?2",
+                            rusqlite::params![id, chat, short(&left), upto],
+                        )
+                    })?,
+                    // A chat whose newest message came after (and is not kept) stays in the list as it is.
+                    None if delete => self.db.with(|c| c.execute("DELETE FROM linked_chats WHERE account = ?1 AND id = ?2 AND COALESCE(last_at, 0) <= ?3", rusqlite::params![id, chat, upto]))?,
+                    None => self.db.with(|c| {
+                        c.execute("UPDATE linked_chats SET last_text = '', unread = 0 WHERE account = ?1 AND id = ?2 AND COALESCE(last_at, 0) <= ?3", rusqlite::params![id, chat, upto])
+                    })?,
+                };
                 self.events.tell("linked.chats", Some(id), json!({}));
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": "all" }));
             }
             Heard::PollVote { chat, poll, vote } => {
                 // The newest vote of each voter is kept; counting them is the helper's (it has the keys).
+                if self.one(id, &chat, &poll).is_err() {
+                    self.too_early(id, &chat.clone(), &poll.clone(), Heard::PollVote { chat, poll, vote });
+                    return Ok(());
+                }
                 self.db.with(|c| {
                     let media: Option<String> = c.query_row("SELECT media FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, &poll], |r| r.get(0)).ok().flatten();
                     let Some(mut media) = media.and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok()) else { return Ok(0) };
@@ -1203,6 +1514,15 @@ impl Linked {
                     }
                     c.execute("UPDATE linked_messages SET media = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, poll, media.to_string()])
                 })?;
+                // Counted beside what hears this: counting asks the helper, whose orders pass through the same loop.
+                if let Some(me) = self.shared() {
+                    let id = id.to_string();
+                    tokio::spawn(async move {
+                        if let Err(e) = me.tally(&id, &chat, &poll).await {
+                            tracing::warn!("a poll's votes could not be counted: {e}");
+                        }
+                    });
+                }
             }
             Heard::Story(story) => {
                 self.keep_story(id, &story)?;
@@ -1241,7 +1561,13 @@ impl Linked {
                 self.events.tell("linked.story", Some(id), json!({ "viewed": ids }));
             }
             Heard::StoryGone { who, id: story } => {
-                self.db.with(|c| c.execute("DELETE FROM linked_stories WHERE account = ?1 AND who = ?2 AND id = ?3", [id, &who, &story]))?;
+                let file: Option<String> = self
+                    .db
+                    .with(|c| c.query_row("DELETE FROM linked_stories WHERE account = ?1 AND who = ?2 AND id = ?3 RETURNING file", [id, &who, &story], |r| r.get::<_, Option<String>>(0)).optional())?
+                    .flatten();
+                if let Some(file) = file {
+                    self.story_file_gone(id, &file);
+                }
                 self.events.tell("linked.story", Some(id), json!({ "who": who }));
             }
             Heard::Call { call, said } => self.call_said(id, &call, said)?,
@@ -1258,8 +1584,23 @@ impl Linked {
                 self.presence.lock().unwrap_or_else(|e| e.into_inner()).insert((id.to_string(), who), said.clone());
                 self.events.tell("linked.presence", Some(id), said);
             }
-            Heard::ReadElsewhere { chat } => {
-                let changed = self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0, marked = 0 WHERE account = ?1 AND id = ?2 AND (unread != 0 OR marked != 0)", [id, &chat]))?;
+            Heard::ReadElsewhere { chat, upto } => {
+                let changed = self.db.with(|c| {
+                    // Those that came since were not read.
+                    let since = "SELECT COUNT(*) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND mine = 0 AND deleted = 0 AND";
+                    let after: i64 = match upto {
+                        ReadTo::Message(msg) => c.query_row(&format!("{since} (length(id), id) > (length(?3), ?3)"), [id, &chat, &msg], |r| r.get(0))?,
+                        ReadTo::Time(at) => c.query_row(&format!("{since} at > ?3"), rusqlite::params![id, chat, at], |r| r.get(0))?,
+                        ReadTo::These(msgs) => c.query_row(
+                            // None of them kept: all there is was there before them.
+                            &format!("{since} at > (SELECT MAX(at) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id IN (SELECT value FROM json_each(?3)))"),
+                            rusqlite::params![id, chat, json!(msgs).to_string()],
+                            |r| r.get(0),
+                        )?,
+                        ReadTo::All => 0,
+                    };
+                    c.execute("UPDATE linked_chats SET unread = MIN(unread, ?3), marked = 0 WHERE account = ?1 AND id = ?2 AND (unread > ?3 OR marked != 0)", rusqlite::params![id, chat, after])
+                })?;
                 if changed > 0 {
                     self.events.tell("linked.chats", Some(id), json!({}));
                 }
@@ -1284,15 +1625,20 @@ impl Linked {
             }
             Heard::Gone(why) => {
                 self.db.with(|c| c.execute("UPDATE linked_accounts SET state = 'gone' WHERE id = ?1", [id]))?;
-                self.lock().problems.insert(id.into(), why.clone());
                 self.events.append("linked.gone", Some(id), json!({ "why": why }))?;
             }
+            // Its connection ends with it (`pass_orders`), which says why.
+            Heard::Refused(_) => {}
         }
         Ok(())
     }
 
     /// Starts every linked account's connection: when the server starts.
     pub fn start_all(self: &Arc<Self>) {
+        let _ = self.me.set(Arc::downgrade(self));
+        self.sends_left_halfway();
+        self.schedules_left_halfway();
+        self.left_files();
         for account in self.all().unwrap_or_default() {
             if account.state == "linked" {
                 self.start(&account.id);
@@ -1304,48 +1650,56 @@ impl Linked {
         self.start_with(id, None);
     }
 
-    /// Starts an account's connection on a task of its own; one that breaks is made again, waiting longer each
-    /// time, and one the service refuses is not.
+    /// Starts an account's connection on a task of its own, and keeps it (`connection`): one that breaks is made again, and
+    /// one the service refuses is not.
     fn start_with(self: &Arc<Self>, id: &str, phone: Option<String>) {
-        let me = self.clone();
-        let id = id.to_string();
-        let (orders, mut inbox) = mpsc::channel::<Order>(16);
+        let _ = self.me.set(Arc::downgrade(self));
+        let service = self.get(id).map_or("The service", |a| orders::service_name(&a.service));
+        let link = Arc::new(Link::said_as(self.events.clone(), "linked", service, id));
+        let (orders, inbox) = mpsc::channel::<Order>(64);
         let task = tokio::spawn({
-            let id = id.clone();
+            let (me, id, link) = (self.clone(), id.to_string(), link.clone());
             async move {
-                let mut wait = Duration::from_secs(5);
-                loop {
-                    let ended = me.run(&id, &mut inbox, phone.clone()).await;
-                    // A sign-in in the locked vault: it waits for the vault to be unlocked, then goes on (U43).
-                    if let Err(Error::Locked(why)) = &ended {
-                        me.lock().problems.insert(id.clone(), why.clone());
-                        let _ = me.events.append("linked.waiting", Some(&id), json!({ "for": "the vault" }));
-                        me.vault.until_unlocked().await;
-                        me.lock().problems.remove(&id);
-                        wait = Duration::from_secs(5);
-                        continue;
-                    }
-                    let (problem, again) = match ended {
-                        Err(Error::Invalid(why)) => (why, false),
-                        Err(e) => (e.to_string(), true),
-                        Ok(()) => ("it stopped".to_string(), false),
-                    };
-                    me.lock().problems.insert(id.clone(), problem.clone());
-                    let _ = me.events.append("linked.stopped", Some(&id), json!({ "problem": problem, "again": again }));
-                    if !again || me.get(&id).is_err() {
-                        return;
-                    }
-                    tokio::time::sleep(wait).await;
-                    wait = (wait * 2).min(Duration::from_secs(300));
-                }
+                let inbox = tokio::sync::Mutex::new(Inbox { orders: inbox, waiting: VecDeque::new() });
+                let session = discord::Before::default();
+                keep_connected(&link, &me.vault, || me.run(&id, &inbox, phone.clone(), session.clone())).await;
+                me.events.tell("linked.changed", Some(&id), json!({}));
             }
         });
         let mut running = self.lock();
-        running.problems.remove(&id);
-        running.orders.insert(id.clone(), orders);
-        if let Some(old) = running.tasks.insert(id, task) {
+        running.links.insert(id.into(), link);
+        running.orders.insert(id.into(), orders);
+        if let Some(old) = running.tasks.insert(id.into(), task) {
             old.abort();
         }
+    }
+
+    /// Connects an account now, as the person asked: one that waits to try again does it at once, and one that was
+    /// refused, or stopped, is tried anew.
+    pub fn connect(self: &Arc<Self>, id: &str) -> Result<Account> {
+        let account = self.get(id)?;
+        let going = {
+            let running = self.lock();
+            running.tasks.get(id).filter(|t| !t.is_finished()).and_then(|_| running.links.get(id).cloned())
+        };
+        match going {
+            Some(link) => {
+                link.try_now();
+                // WhatsApp's helper makes its connection again itself, after pauses of its own.
+                if account.service == "whatsapp" && link.standing().state != State::Connected {
+                    let _ = self.tell_connection(id, json!({ "do": "connect" }));
+                }
+            }
+            None if account.state == "linking" && account.service == "telegram" => {
+                return Err(Error::Invalid("This account is not linked yet. Give the code Telegram sent, or remove it here and link it again.".into()));
+            }
+            // The keys of a link WhatsApp ended open nothing any more.
+            None if account.state == "gone" && account.service == "whatsapp" => {
+                return Err(Error::Invalid("WhatsApp ended this link. Remove the account here, and link it again.".into()));
+            }
+            None => self.start(id),
+        }
+        self.get(id)
     }
 
     /// Ends every connection: when the server stops.
@@ -1357,41 +1711,51 @@ impl Linked {
         }
     }
 
-    async fn run(self: &Arc<Self>, id: &str, inbox: &mut mpsc::Receiver<Order>, phone: Option<String>) -> Result<()> {
+    async fn run(self: &Arc<Self>, id: &str, inbox: &tokio::sync::Mutex<Inbox>, phone: Option<String>, session: discord::Before) -> Result<()> {
         let (account, me) = self.with_me(id)?;
+        let mut inbox = inbox.lock().await;
+        // A call's frames that waited for this connection are of a call that ended.
+        inbox.waiting.retain(|o| !matches!(o, Order::Tell { .. }));
         let (tx, mut rx) = mpsc::channel::<Heard>(256);
         let (to, from_window) = mpsc::channel::<Order>(16);
-        // Each service's connection takes the window's orders as the others do (Discord's by REST: G36).
-        let task = match account.service.as_str() {
-            "discord" => tokio::spawn(discord::run(self.discord_gateway.clone(), self.discord_at.clone(), self.secret(id)?, me, tx, from_window)),
-            "telegram" => tokio::spawn(self.telegram.clone().run(self.secret(id)?, me, tx, from_window)),
+        // Each service's connection takes the window's orders as the others do (Discord's, but its member lists, by REST: G36).
+        let mut task = Ending(match account.service.as_str() {
+            "discord" => tokio::spawn(discord::run(self.discord_gateway.clone(), self.discord_client(id).await?, session, me, tx, from_window)),
+            "telegram" => {
+                let position: Option<String> = self.db.with(|c| c.query_row("SELECT position FROM linked_accounts WHERE id = ?1", [id], |r| r.get(0)))?;
+                let position = position.and_then(|p| serde_json::from_str(&p).ok());
+                tokio::spawn(self.telegram.clone().run(self.secret(id).await?, position, me, tx, from_window))
+            }
             "whatsapp" => tokio::spawn(self.whatsapp.clone().run(self.folder(id), phone, tx, from_window)),
             other => return Err(Error::Invalid(format!("unknown service {other}"))),
-        };
-        if let Some(why) = Self::pass_orders(self, id, inbox, to, &mut rx).await {
-            task.abort();
-            return Err(Error::Invalid(why));
+        });
+        if let Some(why) = Self::pass_orders(self, id, &mut inbox, to, &mut rx).await {
+            return Err(why);
         }
-        task.await.map_err(|e| Error::Other(e.to_string()))?
+        (&mut task.0).await.map_err(|e| Error::Other(e.to_string()))?
     }
 
     /// Keeps what a connection hears, and passes the window's orders on to it, until it ends (`None`: look at how
-    /// it ended) or the service ended the link (why).
-    async fn pass_orders(me: &Arc<Self>, id: &str, inbox: &mut mpsc::Receiver<Order>, to: mpsc::Sender<Order>, rx: &mut mpsc::Receiver<Heard>) -> Option<String> {
+    /// it ended) or something ended it (why).
+    async fn pass_orders(me: &Arc<Self>, id: &str, inbox: &mut Inbox, to: mpsc::Sender<Order>, rx: &mut mpsc::Receiver<Heard>) -> Option<Error> {
         let this = me.as_ref();
         // Orders wait here, not in the connection's own queue: what the service says is always taken in, so the
         // connection never waits to tell something while Demido waits to give it an order (DECISIONS G32).
-        let mut waiting: std::collections::VecDeque<Order> = std::collections::VecDeque::new();
+        let Inbox { orders, waiting } = inbox;
+        // Whether the connection still takes orders. One that ended may have said more, which is taken in first.
+        let mut taking = true;
+        // Whether the service took this connection in. Until then what is asked of it waits here, for the next one if this
+        // one never is: an order it had been given already would end with it.
+        let mut taken_in = false;
         loop {
+            // One given up while it waited is not done any more.
+            waiting.retain(|o| !o.given_up());
+            // To sign out, or to connect at once, is for a connection that is not taken in too.
+            let next = waiting.iter().position(|o| taken_in || matches!(o, Order::SignOut { .. } | Order::Tell { .. }));
             tokio::select! {
                 heard = rx.recv() => match heard {
-                    Some(Heard::Gone(why)) => { let _ = this.heard(id, Heard::Gone(why.clone())); return Some(why); }
-                    // A vote is counted beside the loop: counting asks the helper, whose orders pass through here.
-                    Some(Heard::PollVote { chat, poll, vote }) => {
-                        let _ = this.heard(id, Heard::PollVote { chat: chat.clone(), poll: poll.clone(), vote });
-                        let (me, id) = (me.clone(), id.to_string());
-                        tokio::spawn(async move { let _ = me.tally(&id, &chat, &poll).await; });
-                    }
+                    Some(Heard::Gone(why)) => { this.hear(id, Heard::Gone(why.clone())); return Some(Error::Invalid(why)); }
+                    Some(Heard::Refused(why)) => return Some(Error::Invalid(why)),
                     // A secret chat's news: taken in its order by the account's worker (G45).
                     Some(Heard::Secret(news)) => me.secret_queued(id, news),
                     // A Telegram call that rings here is said to have reached a device, or refused as busy (G49).
@@ -1402,20 +1766,33 @@ impl Linked {
                             tokio::spawn(async move { let _ = me.ask(&id, what, std::time::Duration::from_secs(20)).await; });
                         }
                     }
-                    Some(h) => { let _ = this.heard(id, h); }
+                    Some(h) => {
+                        taken_in |= matches!(h, Heard::Connected);
+                        this.hear(id, h);
+                    }
                     None => return None,
                 },
-                order = inbox.recv(), if waiting.len() < 4096 => match order {
+                order = orders.recv(), if waiting.len() < 4096 => match order {
                     Some(order) => waiting.push_back(order),
-                    None => return Some("The account was removed.".into()),
+                    None => return Some(Error::NotFound("The account was removed.".into())),
                 },
-                permit = to.reserve(), if !waiting.is_empty() => match permit {
-                    Ok(permit) => { if let Some(order) = waiting.pop_front() { permit.send(order); } }
-                    Err(_) => return None,
+                permit = to.reserve(), if taking && next.is_some() => match permit {
+                    Ok(permit) => { if let Some(order) = next.and_then(|n| waiting.remove(n)) { permit.send(order); } }
+                    Err(_) => taking = false,
                 },
             }
         }
     }
+}
+
+/// How far a message got, as a number (a piece of SQL): read is past delivered, played past read.
+fn rank_sql(state: &str) -> String {
+    format!("(CASE {state} WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 WHEN 'read' THEN 3 WHEN 'played' THEN 4 ELSE 0 END)")
+}
+
+/// A message in the chat list, as long as fits there.
+fn short(line: &Line) -> String {
+    preview(line).chars().take(160).collect()
 }
 
 /// A message in a line of the chat list: its words, or what it carries.
@@ -1466,18 +1843,23 @@ fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
         extra: json(16)?,
         starred: r.get::<_, i64>(17)? != 0,
         pinned: r.get::<_, i64>(18)? != 0,
+        gap: false,
     })
 }
 
 pub mod act;
 pub mod calls;
+mod files;
 pub mod gifs;
+pub mod history;
 pub mod members;
 pub mod models;
 pub mod more;
 pub mod ogg;
+pub mod orders;
 pub mod secret;
 pub mod secrets;
+mod sends;
 pub mod social;
 pub mod stream;
 pub mod tg;

@@ -21,6 +21,7 @@ const WAITS_AT_MOST_FOR_STILL: Duration = Duration::from_secs(30);
 
 /// A place's turn, as the window shows it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
+#[schema(as = PlaceTurn)]
 pub struct Turn {
     /// The person took the browser: a model's tools wait until they give it back.
     pub held: bool,

@@ -84,6 +84,7 @@ impl Open {
 
 /// A server, as the model and the window are told of it.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = ServerShown)]
 pub struct Shown {
     /// Its number in the session: 1, 2, 3.
     pub n: u32,

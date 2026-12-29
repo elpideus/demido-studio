@@ -24,13 +24,18 @@ publish = false
 whatsapp-rust = { version = "0.9", default-features = false, features = ["sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "ring", "voip-mlow", "voip-relay-native"] }
 # The audio of a call, frame by frame, as the library takes and gives it: async-channel 2, MIT OR Apache-2.0.
 async-channel = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time"] }
 serde_json = "1"
 # The library's own log, written to the helper's log file (standard error). log 0.4, MIT OR Apache-2.0.
 log = "0.4"
 # A message kept by the core, encoded, as it comes back to fetch its file or answer it: base64 0.23 (MIT OR
 # Apache-2.0). The protocol buffers come with the library itself (whatsapp_rust::protobuf).
 base64 = "0.23"
+# A poll's secret, made from the account's own (as the library's own crates use it): sha2 0.11, MIT OR Apache-2.0.
+sha2 = "0.11"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 lto = "thin"

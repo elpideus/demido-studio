@@ -131,6 +131,7 @@ pub struct Manifest {
 
 /// A package looked at before it is installed.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = ToolChecked)]
 pub struct Checked {
     pub manifest: Manifest,
     /// The publisher's key's id, as minisign shows it: what the person compares with the publisher's own.
@@ -145,6 +146,7 @@ pub struct Checked {
 
 /// A newer version, as a publisher announces it.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = ToolLatest)]
 pub struct Latest {
     pub version: String,
     /// Where the package is.
@@ -155,6 +157,7 @@ pub struct Latest {
 
 /// An installed tool, as the window shows it.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = ToolInstalled)]
 pub struct Installed {
     pub manifest: Manifest,
     pub key_id: String,

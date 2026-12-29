@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AtSign, Copy, MessageCircle, Search, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Glyph, Icon, Menu } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { Picture } from './conversation'

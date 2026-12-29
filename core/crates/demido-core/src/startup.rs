@@ -86,6 +86,7 @@ fn plain(p: PathBuf) -> PathBuf {
 
 /// Where the entry is, and what it starts.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(as = StartupStatus)]
 pub struct Status {
     /// There is an entry, and the system will start it.
     pub on: bool,

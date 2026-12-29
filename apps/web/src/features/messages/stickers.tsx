@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Popover as BasePopover } from '@base-ui/react/popover'
 import { Bookmark, BookmarkMinus, Check, Clock, ImagePlus, Plus, Search, ShoppingBag, Star, StarOff, Sticker as StickerIcon } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
-import { toast } from '@/data/store'
+import { toast } from '@/data/toasts'
 import { Button, Glyph, Icon, Segmented, useLayer } from '@/ui'
 import { api, fileUrl, Sticker, stickerUrl, useSeen } from './carried'
 
@@ -25,7 +25,8 @@ export interface StickerItem { doc?: string; chat?: string; msg?: string; emoji?
 interface StickerSet { id: string; hash?: string; title: string; count?: number; stickers: StickerItem[] | null }
 interface StoreSet { id: string; hash: string; title: string; count: number; installed: boolean; covers: StickerItem[] }
 type GifPick = { via?: string; doc?: string; src?: string; url?: string; width?: number | null; height?: number | null }
-export type Chosen = { sticker?: string; emoji?: string; again?: { chat: string; id: string }; file?: File; gif?: GifPick }
+/** `look`: how it is shown in the chat while it is on its way. */
+export type Chosen = { sticker?: string; emoji?: string; again?: { chat: string; id: string }; file?: File; gif?: GifPick; look?: { src: string; gif: boolean; format?: string | null; emoji?: string | null } }
 
 const enc = encodeURIComponent
 const base = (id: string) => `/linked/${enc(id)}`
@@ -44,6 +45,7 @@ export async function faveSticker(account: string, s: { doc?: string; chat?: str
 const srcOf = (account: string, s: StickerItem) =>
   s.src ? api(`${base(s.via ?? account)}/gifs/tenor?src=${enc(s.src)}`) : s.doc ? stickerUrl(s.via ?? account, s.doc) : fileUrl(account, s.chat!, s.msg!)
 const found = (s: StickerItem) => !!(s.src || s.url || s.via)
+const lookOf = (account: string, s: StickerItem, gif: boolean) => ({ src: srcOf(account, s), gif, format: s.format, emoji: s.emoji })
 const chosenOf = (s: StickerItem): Chosen =>
   found(s) ? { gif: { via: s.via, doc: s.doc, src: s.src, url: s.url, width: s.width, height: s.height } } : s.doc ? { sticker: s.doc } : { again: { chat: s.chat!, id: s.msg! } }
 
@@ -138,7 +140,7 @@ function Gifs({ account, service, onPick }: { account: string; service: string; 
         {!shown && !problem && <p className="app-empty"><Glyph name="task-running" busy /> Reading your GIFs…</p>}
         {shown?.map((g, i) => {
           const saved = !results || !!gifs?.some((x) => x.doc === g.doc)
-          return <GifCell key={`${g.doc ?? g.src ?? g.msg}-${i}`} account={account} item={g} onPick={() => onPick(chosenOf(g))} save={savable(g) ? { saved, onSave: () => void save(g, !saved) } : undefined} />
+          return <GifCell key={`${g.doc ?? g.src ?? g.msg}-${i}`} account={account} item={g} onPick={() => onPick({ ...chosenOf(g), look: lookOf(account, g, true) })} save={savable(g) ? { saved, onSave: () => void save(g, !saved) } : undefined} />
         })}
         {shown?.length === 0 && !problem && <p className="app-empty">{results ? 'No GIF found.' : service === 'whatsapp' ? 'No GIF came in your chats yet. Search for one above.' : service === 'discord' ? 'Search for a GIF above.' : 'You have no saved GIFs. Search for one above.'}</p>}
         {results?.next && <Button size="sm" variant="ghost" className="stk__more" onClick={() => void more()}>More</Button>}
@@ -149,7 +151,7 @@ function Gifs({ account, service, onPick }: { account: string; service: string; 
 
 /** Telegram's sticker store: the sets it features, or those a search finds; each added, taken away, or opened. */
 function Store({ account, onPick, onChanged, emoji = false }: { account: string; onPick: (c: Chosen) => void; onChanged: () => void; emoji?: boolean }) {
-  const pick = (s: StickerItem) => onPick(emoji ? { emoji: s.doc } : chosenOf(s))
+  const pick = (s: StickerItem) => onPick({ ...(emoji ? { emoji: s.doc } : chosenOf(s)), look: lookOf(account, s, false) })
   const yours = emoji ? 'your emoji' : 'your stickers'
   const [q, setQ] = useState('')
   const words = useSettled(q.trim())
@@ -263,7 +265,7 @@ function Emoji({ account, onPick }: { account: string; onPick: (c: Chosen) => vo
       {store ? <Store account={account} emoji onPick={onPick} onChanged={() => setPacks(null)} /> : (
         <div className="stk__grid stk__grid--emoji">
           {!packs && !problem && <p className="app-empty"><Glyph name="task-running" busy /> Reading your emoji…</p>}
-          {set?.stickers?.map((s, i) => <button key={`${s.doc}-${i}`} type="button" className="stk__cell" title={s.emoji ?? undefined} onClick={() => onPick({ emoji: s.doc })}><Sticker src={srcOf(account, s)} format={s.format} emoji={s.emoji} className="stk__pic" hover /></button>)}
+          {set?.stickers?.map((s, i) => <button key={`${s.doc}-${i}`} type="button" className="stk__cell" title={s.emoji ?? undefined} onClick={() => onPick({ emoji: s.doc, look: lookOf(account, s, false) })}><Sticker src={srcOf(account, s)} format={s.format} emoji={s.emoji} className="stk__pic" hover /></button>)}
           {set && !set.stickers && <p className="app-empty"><Glyph name="task-running" busy /> Reading the pack…</p>}
           {packs?.sets.length === 0 && <p className="app-empty">You have no emoji packs. The store has some.</p>}
         </div>
@@ -342,7 +344,7 @@ function Panel({ account, service, onPick }: { account: string; service: string;
                 const faved = set.id === 'faved'
                 return (
                   <div key={`${s.doc ?? s.msg}-${i}`} className="stk__slot">
-                    <button type="button" className="stk__cell" title={s.emoji ?? undefined} onClick={() => onPick(chosenOf(s))}><Sticker src={srcOf(account, s)} format={s.format} emoji={s.emoji} className="stk__pic" hover /></button>
+                    <button type="button" className="stk__cell" title={s.emoji ?? undefined} onClick={() => onPick({ ...chosenOf(s), look: lookOf(account, s, false) })}><Sticker src={srcOf(account, s)} format={s.format} emoji={s.emoji} className="stk__pic" hover /></button>
                     {faveable(s) && (
                       <button type="button" className="stk__fave" aria-label={faved ? 'Take out of favourites' : 'Add to favourites'} title={faved ? 'Take out of favourites' : 'Add to favourites'} onClick={() => void fave(s, !faved)}>
                         <Icon icon={faved ? StarOff : Star} size="sm" />

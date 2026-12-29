@@ -158,6 +158,7 @@ pub struct Seen {
 
 /// The browser as the window shows it.
 #[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = BrowserStatus)]
 pub struct Status {
     /// Whether it is offered on this system at all.
     pub offered: bool,
@@ -364,6 +365,7 @@ pub struct TabFacts {
 /// A place's tabs, as the Browser window lists them (DECISIONS Z21): whose they are (a session's id, or `person:`
 /// and a profile for the person's own), the profile they are in, and which is in front.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = TabGroup)]
 pub struct Group {
     pub owner: String,
     pub profile: String,

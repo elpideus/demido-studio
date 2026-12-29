@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use rusqlite::OptionalExtension as _;
 use serde_json::{Value, json};
+use sha2::Digest as _;
 
+use super::sends::Sending;
 use super::{Chat, Faved, Heard, Line, Linked, NewChat};
 use crate::{Error, Result};
 
@@ -44,6 +46,7 @@ impl Linked {
             let path = self.folder(id).join("thumbs").join(format!("{}-{}.jpg", super::more::safe(chat), super::more::safe(msg)));
             if !path.is_file() {
                 self.ask(id, json!({ "do": "thumb", "raw": line.raw, "path": path }), Duration::from_secs(30)).await?;
+                self.thumb_came(id, chat, msg)?;
             }
             return Ok(Some(Thumb::Kept(path)));
         }
@@ -88,10 +91,14 @@ impl Linked {
                     },
                     _ => false,
                 };
-                if came {
-                    me.events.tell("linked.thumb", Some(&id), json!({ "chat": chat, "id": msg }));
-                } else {
+                if !came {
                     let _ = std::fs::write(&none, b"");
+                }
+                // The message may have gone meanwhile, and its picture with it.
+                match me.thumb_came(&id, &chat, &msg) {
+                    Ok(()) if came => me.events.tell("linked.thumb", Some(&id), json!({ "chat": chat, "id": msg })),
+                    Ok(()) => {}
+                    Err(e) => tracing::info!("a message's small picture is not kept: {e}"),
                 }
                 me.thumbing.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             });
@@ -106,40 +113,100 @@ impl Linked {
         Ok(tiny)
     }
 
-    /// Sends messages on to other chats, as forwarded. How many arrived.
-    pub async fn forward(&self, id: &str, chat: &str, msgs: &[String], to: &[String]) -> Result<usize> {
-        let service = self.full_service(id)?;
+    /// Sends messages on to other chats, as forwarded. How many arrived: all of them, or else the error says how many.
+    /// `key`: the window's own id for this forwarding, the same when it is tried again: what arrived stays, and only the
+    /// rest goes.
+    pub async fn forward(&self, id: &str, chat: &str, msgs: &[String], to: &[String], key: Option<&str>) -> Result<usize> {
+        let (account, me) = self.with_me(id)?;
+        self.full_service(id)?;
         if msgs.is_empty() || to.is_empty() {
             return Err(Error::Invalid("Say what to forward, and to which chats.".into()));
         }
-        let mut lines = Vec::new();
-        if service == "telegram" {
-            let answer = self.ask(id, json!({ "do": "forward", "chat": chat, "ids": msgs, "to": to }), Duration::from_secs(120)).await?;
-            lines.extend(answer["lines"].as_array().cloned().unwrap_or_default());
-        } else {
-            for msg in msgs {
-                let line = self.one(id, chat, msg)?;
-                let raw = line.raw.ok_or_else(|| Error::Invalid("Demido kept no way to forward this message.".into()))?;
-                let answer = self.ask(id, json!({ "do": "forward", "raw": raw, "to": to }), Duration::from_secs(120)).await?;
-                lines.extend(answer["lines"].as_array().cloned().unwrap_or_default());
+        // Telegram forwards several at once (an album stays one); WhatsApp sends each on its own.
+        let telegram = account.service == "telegram";
+        let each: Vec<&[String]> = if telegram { vec![msgs] } else { msgs.chunks(1).collect() };
+        let mut going = Vec::new();
+        for to in to {
+            for msgs in &each {
+                let mut draft = None;
+                let what = if telegram {
+                    json!({ "do": "forward", "chat": chat, "ids": msgs, "to": to })
+                } else {
+                    let line = self.one(id, chat, &msgs[0])?;
+                    let raw = line.raw.clone().ok_or_else(|| Error::Invalid("Demido kept no way to forward this message.".into()))?;
+                    draft = Some(Line {
+                        chat: to.clone(),
+                        from_id: me.clone(),
+                        from_name: String::new(),
+                        mine: true,
+                        at: crate::now_ms(),
+                        forwarded: true,
+                        state: Some("sent".into()),
+                        quote: None,
+                        reactions: Vec::new(),
+                        edited: false,
+                        starred: false,
+                        pinned: false,
+                        ..line
+                    });
+                    json!({ "do": "forward", "raw": raw, "to": to })
+                };
+                let account = id.to_string();
+                // However many are forwarded, the key stays short.
+                let key = key.map(|k| format!("{k}:{}", sha2::Sha256::digest(json!([msgs, to]).to_string().as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()));
+                let sending = Sending::new(to, key, Duration::from_secs(120), what, move |me, _, answer| {
+                    let mut last = None;
+                    for line in Self::lines_of(answer) {
+                        me.keep_line(&account, &line)?;
+                        me.touch(&account, &line.chat, &line, false)?;
+                        last = Some((line.chat, line.id));
+                    }
+                    last.ok_or_else(|| Error::Other("the service answered no message".into()))
+                });
+                going.push((
+                    to,
+                    msgs.len(),
+                    match draft {
+                        Some(line) => sending.draft(line),
+                        None => sending.shown(),
+                    },
+                ));
             }
         }
-        for l in &lines {
-            let line = super::whatsapp::line_from(l);
-            self.keep_line(id, &line)?;
-            self.touch(id, &line.chat, &line, false)?;
-            self.events.tell("linked.message", Some(id), json!({ "chat": line.chat, "mine": true }));
+        let all = msgs.len() * to.len();
+        let (mut arrived, mut problem, mut unsure) = (0, None, false);
+        for (to, count, sending) in going {
+            match self.send_once(id, sending).await {
+                Ok(_) => arrived += count,
+                Err(e) => {
+                    unsure |= matches!(e, Error::Unsure(_));
+                    let stop = matches!(e, Error::Net(_) | Error::TooFast { .. });
+                    problem.get_or_insert((to, e));
+                    // Not connected, or too fast: the others would wait as long, and not go either.
+                    if stop {
+                        break;
+                    }
+                }
+            }
         }
-        self.events.append("linked.forwarded", Some(id), json!({ "messages": msgs.len(), "chats": to.len() }))?;
-        Ok(lines.len())
+        if arrived > 0 {
+            self.events.append("linked.forwarded", Some(id), json!({ "messages": msgs.len(), "chats": to.len() }))?;
+        }
+        let Some((to, e)) = problem else { return Ok(arrived) };
+        if all == 1 {
+            return Err(e);
+        }
+        let name = self.name_of(id, std::slice::from_ref(to))?.unwrap_or_else(|| "one of the chats".into());
+        let said = format!("{arrived} of {all} arrived. {name}: {e}");
+        Err(if unsure { Error::Unsure(said) } else { Error::Net(said) })
     }
 
     /// Pins a message in its chat for everyone, or unpins it.
     pub async fn pin(&self, id: &str, chat: &str, msg: &str, pinned: bool) -> Result<()> {
         self.any_service(id)?;
         let line = self.one(id, chat, msg)?;
-        self.ask(id, json!({ "do": "pin", "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "pinned": pinned }), Duration::from_secs(30)).await?;
-        self.heard(id, Heard::Pinned { chat: chat.into(), ids: vec![msg.into()], pinned })
+        let then = vec![Heard::Pinned { chat: chat.into(), ids: vec![msg.into()], pinned }];
+        self.act(id, json!({ "do": "pin", "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "pinned": pinned }), Duration::from_secs(30), then).await.map(|_| ())
     }
 
     /// A chat's pinned messages, the newest first: Telegram's asked for, WhatsApp's as they came.
@@ -151,8 +218,8 @@ impl Linked {
         if self.any_service(id)? != "whatsapp" {
             let answer = self.ask(id, json!({ "do": "pinned", "chat": chat }), Duration::from_secs(30)).await?;
             let ids: Vec<String> = answer["lines"].as_array().into_iter().flatten().filter_map(|l| l["id"].as_str().map(str::to_string)).collect();
-            for l in answer["lines"].as_array().into_iter().flatten() {
-                self.keep_line(id, &super::whatsapp::line_from(l))?;
+            for line in Self::lines_of(&answer) {
+                self.keep_alone(id, &line)?;
             }
             self.db.with(|c| c.execute("UPDATE linked_messages SET pinned = 0 WHERE account = ?1 AND chat = ?2", [id, chat]))?;
             self.heard(id, Heard::Pinned { chat: chat.into(), ids, pinned: true })?;
@@ -170,14 +237,14 @@ impl Linked {
         let (account, me) = self.with_me(id)?;
         if account.service == "telegram" {
             if starred {
-                self.forward(id, chat, &[msg.to_string()], &[me]).await?;
+                self.forward(id, chat, &[msg.to_string()], &[me], None).await?;
             }
             return self.heard(id, Heard::Starred { chat: chat.into(), id: msg.into(), starred });
         }
         self.full_service(id)?;
         let line = self.one(id, chat, msg)?;
-        self.ask(id, json!({ "do": "star", "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "starred": starred }), Duration::from_secs(30)).await?;
-        self.heard(id, Heard::Starred { chat: chat.into(), id: msg.into(), starred })
+        let then = vec![Heard::Starred { chat: chat.into(), id: msg.into(), starred }];
+        self.act(id, json!({ "do": "star", "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "starred": starred }), Duration::from_secs(30), then).await.map(|_| ())
     }
 
     /// The person's starred messages, in every chat, the newest first.
@@ -198,8 +265,8 @@ impl Linked {
         let service = self.full_service(id)?;
         let line = self.one(id, chat, msg)?;
         let order = if service == "whatsapp" { "delete_for_me" } else { "delete" };
-        self.ask(id, json!({ "do": order, "for_me": true, "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "at": line.at }), Duration::from_secs(30)).await?;
-        self.heard(id, Heard::Gone4Me { chat: chat.into(), id: msg.into() })
+        let then = vec![Heard::Gone4Me { chat: chat.into(), id: msg.into() }];
+        self.act(id, json!({ "do": order, "for_me": true, "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id, "at": line.at }), Duration::from_secs(30), then).await.map(|_| ())
     }
 
     /// Votes in a poll: Telegram's answers by their option, WhatsApp's by their words. None takes the vote back.
@@ -209,13 +276,12 @@ impl Linked {
         let line = self.one(id, chat, msg)?;
         let media = line.media.clone().filter(|m| m["kind"] == "poll").ok_or_else(|| Error::Invalid("This message is not a poll.".into()))?;
         if account.service == "telegram" {
-            let answer = self.ask(id, json!({ "do": "vote", "chat": chat, "id": msg, "options": options }), Duration::from_secs(30)).await?;
+            let answer = self.act(id, json!({ "do": "vote", "chat": chat, "id": msg, "options": options }), Duration::from_secs(30), Vec::new()).await?;
             if answer["line"].is_object() {
                 self.keep_line(id, &super::whatsapp::line_from(&answer["line"]))?;
             }
         } else {
             let creator = if line.mine { me } else { line.from_id.clone() };
-            self.ask(id, json!({ "do": "vote", "chat": chat, "id": msg, "raw": line.raw, "creator": creator, "mine": line.mine, "options": options }), Duration::from_secs(30)).await?;
             // The person's own vote, as it is now; the others' are counted as they come.
             let mut media = media;
             let mut answers = media["answers"].as_array().cloned().unwrap_or_default();
@@ -228,7 +294,13 @@ impl Linked {
             }
             media["answers"] = json!(answers);
             media["voted"] = json!(!options.is_empty());
-            self.heard(id, Heard::Changed { chat: chat.into(), id: msg.into(), media: Some(media), extra: None })?;
+            // The others' votes are not touched: one may come while this one goes.
+            if let Some(media) = media.as_object_mut() {
+                media.remove("votes");
+            }
+            let then = vec![Heard::Changed { chat: chat.into(), id: msg.into(), media: Some(media), extra: None }];
+            let what = json!({ "do": "vote", "chat": chat, "id": msg, "raw": line.raw, "creator": creator, "mine": line.mine, "options": options });
+            self.act(id, what, Duration::from_secs(30), then).await?;
         }
         self.events.append("linked.voted", Some(id), json!({ "chat": chat }))?;
         self.one(id, chat, msg)
@@ -238,7 +310,7 @@ impl Linked {
     pub(crate) async fn tally(&self, id: &str, chat: &str, poll: &str) -> Result<()> {
         let (_, me) = self.with_me(id)?;
         let line = self.one(id, chat, poll)?;
-        let Some(mut media) = line.media.clone() else { return Ok(()) };
+        let Some(media) = line.media.clone() else { return Ok(()) };
         let votes: Vec<Value> = media["votes"].as_object().map(|v| v.values().cloned().collect()).unwrap_or_default();
         let creator = if line.mine { me } else { line.from_id.clone() };
         let answer = self.ask(id, json!({ "do": "tally", "raw": line.raw, "id": poll, "creator": creator, "votes": votes }), Duration::from_secs(30)).await?;
@@ -254,10 +326,12 @@ impl Linked {
                 json!({ "text": a["text"], "voters": by.len(), "chosen": by.iter().any(|b| mine.contains(b)) })
             })
             .collect();
+        // A vote that came while these were counted is not written over: its own count follows, with these in it.
+        let Some(mut media) = self.one(id, chat, poll)?.media.filter(|now| now["votes"] == media["votes"]) else { return Ok(()) };
         media["voted"] = json!(answers.iter().any(|a| a["chosen"] == true));
         media["answers"] = json!(answers);
         media["total"] = json!(voters.len());
-        self.db.with(|c| c.execute("UPDATE linked_messages SET media = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, poll, media.to_string()]))?;
+        self.db.with(|c| c.execute("UPDATE linked_messages SET media = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3 AND deleted = 0", rusqlite::params![id, chat, poll, media.to_string()]))?;
         self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": poll }));
         Ok(())
     }
@@ -267,7 +341,7 @@ impl Linked {
         if self.full_service(id)? != "telegram" {
             return Err(Error::Invalid("WhatsApp's messages have no bot buttons here.".into()));
         }
-        self.ask(id, json!({ "do": "press", "chat": chat, "id": msg, "data": data }), Duration::from_secs(30)).await.map(|mut a| {
+        self.act(id, json!({ "do": "press", "chat": chat, "id": msg, "data": data }), Duration::from_secs(30), Vec::new()).await.map(|mut a| {
             a.as_object_mut().map(|o| {
                 o.remove("event");
                 o.remove("n")
@@ -278,26 +352,30 @@ impl Linked {
 
     /// Clears a chat's messages for the person, or deletes the chat.
     pub async fn clear(&self, id: &str, chat: &str, delete: bool) -> Result<()> {
-        self.full_service(id)?;
+        let whatsapp = self.full_service(id)? == "whatsapp";
         // A secret chat: cleared here only, or ended at Telegram and on both sides (G45).
         if chat.starts_with("secret:") {
             if delete {
                 return self.secret_close(id, chat, true).await;
             }
-            return self.heard(id, Heard::Cleared { chat: chat.into(), delete: false });
+            return self.heard(id, Heard::Cleared { chat: chat.into(), delete: false, upto: None, keep_starred: false });
         }
-        self.ask(id, json!({ "do": "clear", "chat": chat, "delete": delete }), Duration::from_secs(30)).await?;
-        self.heard(id, Heard::Cleared { chat: chat.into(), delete })
+        // What is there now: one that comes while the service clears it stays. (This computer's clock may be behind.)
+        let newest = self.end_of(id, chat, None, true)?.map_or(0, |l| l.at);
+        let listed = self.chats(id)?.into_iter().find(|c| c.id == chat).and_then(|c| c.last_at).unwrap_or(0);
+        let upto = crate::now_ms().max(newest).max(listed);
+        let then = vec![Heard::Cleared { chat: chat.into(), delete, upto: Some(upto), keep_starred: whatsapp && !delete }];
+        self.act(id, json!({ "do": "clear", "chat": chat, "delete": delete }), Duration::from_secs(30), then).await.map(|_| ())
     }
 
     /// Blocks someone, or unblocks them.
     pub async fn block(&self, id: &str, who: &str, blocked: bool) -> Result<()> {
         self.full_service(id)?;
-        self.ask(id, json!({ "do": "block", "id": who, "blocked": blocked }), Duration::from_secs(30)).await?;
         let extra = self.chats(id)?.into_iter().find(|c| c.id == who).and_then(|c| c.extra).unwrap_or_else(|| json!({}));
         let mut extra = extra;
         extra["blocked"] = json!(blocked);
-        self.heard(id, Heard::Chats(vec![NewChat { id: who.into(), extra: Some(extra), ..NewChat::default() }]))
+        let then = vec![Heard::Chats(vec![NewChat { id: who.into(), extra: Some(extra), ..NewChat::default() }])];
+        self.act(id, json!({ "do": "block", "id": who, "blocked": blocked }), Duration::from_secs(30), then).await.map(|_| ())
     }
 
     /// A chat to start: WhatsApp by a phone number, Telegram by a username or a number. Kept, and given back.
