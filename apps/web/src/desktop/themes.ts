@@ -2,13 +2,20 @@
    tokens, for dark, for light or for both; a layout (the dock's side and size, the gap between islands, their radius,
    the title bars, the shadow, the windows a fresh desktop opens with); and, only when the person allowed it, CSS of its
    own. Demido's own themes are here; those the person adds are kept by the core, checked there and again here. */
+import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { coreGet, onCoreEvent } from '@/data/core'
-import { setting, useStore } from '@/data/store'
+import { setting, useSetting, useStore } from '@/data/store'
 import { setGap, type Snap } from './store'
 
 export interface Arranged { path: string; snap?: Snap | null; share?: { x: number; y: number; w: number; h: number } | null }
+/** Where Demido is on the desktop (DECISIONS I27): at the top of the dock, in the middle of a bar along the bottom, or in
+    a panel at the side. */
+export type DemidoAt = 'dock' | 'bar' | 'panel'
+export const LAYOUT = 'appearance.layout'
+
 export interface ThemeLayout {
+  demido?: DemidoAt
   dock?: { side?: 'left' | 'right' | 'bottom' | 'top' | null; size?: number | null }
   gap?: number
   radius?: number
@@ -76,6 +83,7 @@ export function checked(t: Theme): Theme {
   }
   const l = t.layout ?? {}
   const layout: ThemeLayout = {
+    demido: oneOf(l.demido, ['dock', 'bar', 'panel'] as const),
     dock: { side: oneOf(l.dock?.side, ['left', 'right', 'bottom', 'top'] as const), size: within(l.dock?.size, 40, 96) },
     gap: within(l.gap, 0, 32),
     radius: within(l.radius, 0, 28),
@@ -88,6 +96,26 @@ export function checked(t: Theme): Theme {
 }
 
 /* ───────── using one ───────── */
+
+/** Where Demido is now: as the person chose, or as the theme says. */
+export function demidoAt(t: Theme, chosen: string | undefined): DemidoAt {
+  return oneOf(chosen, ['dock', 'bar', 'panel'] as const) ?? t.layout?.demido ?? 'dock'
+}
+/** The side the dock is on: the theme's in the dock layout. The bar and the panel layouts have theirs along the bottom. */
+/** A screen as narrow as a phone's: the dock is along the bottom there whatever the theme says, as a side one would take
+    a sixth of it. */
+const phone = window.matchMedia('(max-width: 40rem)')
+/** Too narrow for the panel beside the windows: there it comes over them, when it is asked for. */
+const slim = window.matchMedia('(max-width: 64rem)')
+const useMedia = (m: MediaQueryList) => useSyncExternalStore((f) => { m.addEventListener('change', f); return () => m.removeEventListener('change', f) }, () => m.matches)
+export const useSlim = () => useMedia(slim)
+export const dockSide = (t: Theme, at: DemidoAt) => (at === 'dock' && !phone.matches ? (t.layout?.dock?.side ?? 'left') : 'bottom')
+export function useLayout(): { at: DemidoAt; side: 'left' | 'right' | 'bottom' | 'top' } {
+  const theme = useLook((s) => s.theme)
+  const at = demidoAt(theme, useSetting<string>(LAYOUT, 'theme'))
+  useMedia(phone)
+  return { at, side: dockSide(theme, at) }
+}
 
 /** The theme in use, for the parts that draw by it (the dock's side, the gap). */
 export const useLook = create<{ theme: Theme; installed: ThemeSummary[] }>(() => ({ theme: BUILT_IN[0], installed: [] }))
@@ -131,7 +159,9 @@ function writeInto(doc: Document, t: Theme) {
   px('--desk-radius', l.radius ?? 12)
   px('--desk-bar', l.bar?.height ?? 36)
   px('--desk-dock', l.dock?.size ?? 56)
-  root.dataset.dock = l.dock?.side ?? 'left'
+  const at = demidoAt(t, setting<string>(LAYOUT, 'theme'))
+  root.dataset.layout = at
+  root.dataset.dock = dockSide(t, at)
   root.dataset.buttons = l.bar?.buttons ?? 'right'
   root.dataset.shadow = l.shadow ?? 'soft'
 }
@@ -173,11 +203,15 @@ export async function readInstalled() {
 }
 
 let using = ''
+let placed: string | undefined
 let first: Promise<void> = Promise.resolve()
 /** Uses the theme the setting names, now and whenever it changes. A theme that cannot be read leaves Islands. */
 export function watchLook() {
   const go = async (force = false) => {
     const id = setting<string>('appearance.look', 'islands') || 'islands'
+    // The layout alone was changed: the theme is written again with it, and the windows stay as they are.
+    const at = setting<string>(LAYOUT, 'theme')
+    if (at !== placed) { placed = at; if (id === using) applyTheme(useLook.getState().theme) }
     if (id === using && !force) return
     using = id
     const t = (await themeById(id)) ?? BUILT_IN[0]
@@ -190,6 +224,7 @@ export function watchLook() {
     if (last?.format === 'demido-theme/1' && last.id === id && !BUILT_IN.some((t) => t.id === id)) { using = id; applyTheme(last) }
   } catch { /* nothing kept */ }
   first = go(true)
+  phone.addEventListener('change', () => applyTheme(useLook.getState().theme))
   // A theme added or removed elsewhere (another window, a model asked to install one): the list is read again, and
   // the theme in use too when it was the one changed. Heard once the core is there.
   let hearing = false

@@ -5,7 +5,9 @@ import type { CoreSetting } from '@/data/core'
 import { setSetting, useSetting, useStore } from '@/data/store'
 import { Button, Icon, NotBuilt, Page, Segmented, Select, SettingRow, Slider, Switch, Empty, Brief } from '@/ui'
 import type { SettingDef, SettingsSection } from './schema'
-import { ThemePicker } from './look'
+import { OTHER_WORDS } from './words'
+import { answers } from '@/data/find'
+import { DockApps, LayoutPicker, ThemePicker } from './look'
 import { WallpaperPicker } from './wallpaper'
 import { readPlaces, usePlaces } from '@/data/places'
 import { readProfiles, useBrowser, watchBrowser } from '@/data/browser'
@@ -146,7 +148,7 @@ function Row({ def, preview }: { def: SettingDef; preview: boolean }) {
 
 // ───────────── settings the core declares: drawn from the core's own description ─────────────
 /** Controls with a shape of their own, by setting id. Everything else is drawn from the setting's kind. */
-const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile, 'appearance.wallpaper': WallpaperPicker, 'apps.model': AppsModel, 'models.describedBy': DescribedBy }
+const OWN_CONTROL: Record<string, ComponentType> = { 'appearance.accent': AccentControl, 'appearance.look': ThemePicker, 'appearance.layout': LayoutPicker, 'appearance.dock': DockApps, 'notes.vault': NotesVault, 'browser.profile': BrowserProfile, 'appearance.wallpaper': WallpaperPicker, 'apps.model': AppsModel, 'models.describedBy': DescribedBy }
 
 /** Which vault models keep notes in (DECISIONS I11): one of the vaults, or none. */
 function NotesVault() {
@@ -199,7 +201,7 @@ function BrowserProfile() {
   return <Select label="Sign-ins for new sessions" value={chosen} onChange={(v) => setSetting('browser.profile', v)} options={options} />
 }
 /** Controls that take the row's whole width, under its words. */
-const FULL = new Set(['appearance.look', 'appearance.wallpaper'])
+const FULL = new Set(['appearance.look', 'appearance.layout', 'appearance.dock', 'appearance.wallpaper'])
 /** What the system's accent is, said under the Accent setting: Automatic follows it. */
 function SystemAccentNote() {
   const seen = useStore((s) => s.systemAccent)
@@ -249,7 +251,7 @@ function CoreRow({ entry }: { entry: CoreSetting }) {
   )
 }
 
-interface Shown { key: string; words: string; core?: CoreSetting; def?: SettingDef }
+interface Shown { key: string; name: string; words: string; core?: CoreSetting; def?: SettingDef }
 interface ShownSection { id: string; title: string; lead?: string; order: number; rows: Shown[] }
 
 function SettingsPage() {
@@ -264,7 +266,7 @@ function SettingsPage() {
     const placed = new Set<string>()
     const row = (title: string, core?: CoreSetting, def?: SettingDef): Shown => {
       const d = core?.def ?? def!
-      return { key: d.id, words: `${d.label} ${d.desc} ${d.details ?? ''} ${title}`.toLowerCase(), core, def }
+      return { key: d.id, name: d.label, words: `${d.desc} ${d.details ?? ''} ${title} ${OTHER_WORDS[d.id] ?? ''}`, core, def }
     }
     const out: ShownSection[] = [...CORE_SECTIONS, ...allFeatures().flatMap((f: Feature) => f.settings ?? [])].map((s) => ({
       id: s.id, title: s.title, lead: s.lead, order: s.order,
@@ -285,8 +287,8 @@ function SettingsPage() {
     }
     return out.sort((a, b) => a.order - b.order)
   }, [core, coreSections, live])
-  const needle = q.trim().toLowerCase()
-  const shown = sections.map((s) => ({ ...s, rows: s.rows.filter((r) => !needle || r.words.includes(needle)) })).filter((s) => s.rows.length)
+  const needle = q.trim()
+  const shown = sections.map((s) => ({ ...s, rows: s.rows.filter((r) => !needle || answers(needle, r.name, r.words)) })).filter((s) => s.rows.length)
   const total = sections.reduce((n, s) => n + s.rows.length, 0)
   return (
     <div className="app-split">

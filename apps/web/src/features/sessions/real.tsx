@@ -80,6 +80,12 @@ const TOOL_SAID: Record<string, [string, string]> = {
   // Everything a program changed in the folder in one turn, undone in one go.
   all_it_changed: ['Changed files in the folder', ''],
 }
+/** What a step does, in one short line, for where there is no room for the step itself. */
+export function stepSaid(step: CoreStep): string {
+  const [words, arg] = TOOL_SAID[step.tool] ?? [step.tool.replaceAll('_', ' '), '']
+  const about = arg ? step.args?.[arg] : undefined
+  return typeof about === 'string' || typeof about === 'number' ? `${words} ${flat(String(about), 60)}` : words
+}
 /** The four levels. One shield each, so the level reads from the icon alone: whole, half, deciding, off. */
 const LEVELS: Record<Level, { label: string; hint: string; text: string; icon: LucideIcon }> = {
   cautious: { label: 'Cautious', icon: ShieldCheck, hint: 'Asks before every tool', text: 'Asks you before every use of a tool that reaches the folder or the internet, reading included.' },
@@ -177,7 +183,7 @@ function AppAsked({ args }: { args: Record<string, unknown> }) {
   )
 }
 
-function Asking({ request }: { request: PermissionRequest }) {
+export function Asking({ request }: { request: PermissionRequest }) {
   const answer = (said: 'once' | 'session' | 'no') => void answerPermission(request.session_id, request.id, said)
   return (
     <section className="d-permission" data-risk={request.reach === 'runs' || request.once_only ? 'high' : request.reach === 'changes' ? 'medium' : 'low'} aria-label={request.what}>
@@ -213,7 +219,7 @@ function Asking({ request }: { request: PermissionRequest }) {
 
 /** A plan shown for the person's yes before it runs (DECISIONS L26): each task a line to reword or cross
     out, a line to add, then Go; Cancel stops the answer with nothing done. */
-function PlanForYes({ proposal }: { proposal: PlanProposal }) {
+export function PlanForYes({ proposal }: { proposal: PlanProposal }) {
   const [steps, setSteps] = useState<string[]>(proposal.steps)
   // The model the person chooses for each task (DECISIONS O20): empty, it is chosen for it.
   const [models, setModels] = useState<string[]>(proposal.steps.map(() => ''))

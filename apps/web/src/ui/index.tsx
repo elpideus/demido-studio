@@ -89,11 +89,13 @@ export function Button({ variant, size, iconOnly, pressed, className, type = 'bu
 /** Which way what the rail or the dock opens goes (its tooltips, its popups): away from the side it is on. The rail is
     at the left; a theme may put the desktop's dock on any side (DECISIONS I7). */
 export const RailSide = createContext<'top' | 'right' | 'bottom' | 'left'>('right')
-export function Tip({ label, children, side = 'top' }: { label: ReactNode; children: React.ReactElement; side?: 'top' | 'right' | 'bottom' | 'left' }) {
+/** A label for what the pointer is on. What another part hands it (a `ContextMenu` around it hands it the right click)
+    goes on to the thing itself. */
+export function Tip({ label, children, side = 'top', ...on }: { label: ReactNode; children: React.ReactElement; side?: 'top' | 'right' | 'bottom' | 'left' }) {
   const layer = useLayer()
   return (
     <BaseTooltip.Root>
-      <BaseTooltip.Trigger render={children} />
+      <BaseTooltip.Trigger {...on} render={children} />
       <BaseTooltip.Portal container={layer}>
         <BaseTooltip.Positioner side={side} sideOffset={6}>
           <BaseTooltip.Popup className="d-tooltip app-pop">{label}</BaseTooltip.Popup>
@@ -126,7 +128,7 @@ function MenuItems({ items }: { items: MenuEntry[] }) {
   )
 }
 
-export function Menu({ trigger, items, align = 'start', side = 'bottom' }: { trigger: React.ReactElement; items: MenuEntry[]; align?: 'start' | 'center' | 'end'; side?: 'top' | 'bottom' }) {
+export function Menu({ trigger, items, align = 'start', side = 'bottom' }: { trigger: React.ReactElement; items: MenuEntry[]; align?: 'start' | 'center' | 'end'; side?: 'top' | 'bottom' | 'left' | 'right' }) {
   const layer = useLayer()
   return (
     <BaseMenu.Root>

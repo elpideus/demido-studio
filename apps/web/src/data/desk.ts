@@ -1,0 +1,78 @@
+/* What the desktop itself shows (DECISIONS I27, I28): what Demido is doing now, what waits for the person, what to go
+   on with; and the quick talk with Demido from anywhere on the desktop, which is a session like any other. */
+import { create } from 'zustand'
+import { coreGet, onCoreEvent } from './core'
+import { firstModel } from './model-choices'
+import { newSession, readSession, say, stopAnswer, useReal, type CoreStep } from './real-sessions'
+import { useStore } from './store'
+
+export interface Working { session: string; title: string; model: string; waits: boolean }
+export interface Need { kind: 'permission' | 'plan' | 'mail' | 'chat'; of: string; chat: string | null; service: string | null; title: string; text: string; count: number; at: number }
+export interface Recent { session: string; title: string; at: number; answering: boolean }
+export interface DeskNow { working: Working[]; needs: Need[]; needs_in_all: number; unread: Record<string, number>; recent: Recent[] }
+
+/** `now`: null until the core has answered. `doing`: what each session being answered does this moment, by its id. */
+export const useNow = create<{ now: DeskNow | null; failed: boolean; doing: Record<string, CoreStep> }>(() => ({ now: null, failed: false, doing: {} }))
+
+async function read() {
+  try {
+    const now = await coreGet<DeskNow>('/desk')
+    const doing = useNow.getState().doing
+    const alive = Object.fromEntries(Object.entries(doing).filter(([id]) => now.working.some((w) => w.session === id)))
+    useNow.setState({ now, failed: false, doing: alive })
+  } catch { useNow.setState({ failed: true }) }
+}
+let later: ReturnType<typeof setTimeout> | null = null
+/** Read again, once for many pieces of news that come together. */
+const again = () => { later ??= setTimeout(() => { later = null; void read() }, 250) }
+
+let watching = false
+export function watchNow() {
+  if (watching) return
+  const start = () => {
+    if (watching || !Object.keys(useStore.getState().core).length) return
+    watching = true
+    void read()
+    for (const kind of [
+      'session.created', 'session.deleted', 'session.changed', 'message.added', 'message.again', 'message.done', 'message.stopped', 'message.failed',
+      'permission.asked', 'permission.answered', 'plan.proposed', 'plan.answered', 'linked.message', 'linked.sent', 'linked.chats', 'linked.changed', 'linked.linked', 'linked.removed', 'email.marked', 'email.moved', 'email.deleted',
+    ]) onCoreEvent(kind, again)
+    onCoreEvent('message.steps', (e) => {
+      const steps = (e.data.steps ?? []) as CoreStep[]
+      const step = [...steps].reverse().find((s) => s.state === 'running' || s.state === 'waiting') ?? steps[steps.length - 1]
+      if (e.subject && step) useNow.setState((s) => ({ doing: { ...s.doing, [e.subject!]: step } }))
+    })
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') again() })
+    // Mail is fetched without news of it: looked at again now and then, from what the core already has.
+    setInterval(() => { if (document.visibilityState === 'visible') again() }, 60_000)
+  }
+  useStore.subscribe(start)
+  start()
+}
+
+/* ───────── the quick talk ───────── */
+
+/** `session`: the session this talk is, once something was said. `open`: whether its answer is shown. `text`: what is
+    being written, the same wherever the box is (the dock's window, the bar, the panel, the home screen). */
+export const useTalk = create<{ session: string | null; open: boolean; text: string; sending: boolean }>(() => ({ session: null, open: false, text: '', sending: false }))
+
+/** Says it to Demido: in the talk that is open, or in a new session. The words stay in the box if they were not sent. */
+export async function ask(words: string): Promise<void> {
+  const text = words.trim()
+  if (!text || useTalk.getState().sending) return
+  useTalk.setState({ sending: true, open: true })
+  try {
+    let id = useTalk.getState().session
+    if (id && !useReal.getState().list?.some((s) => s.id === id)) id = null
+    if (!id) {
+      id = await newSession(firstModel())
+      if (!id) return
+      useTalk.setState({ session: id })
+    }
+    if (!useReal.getState().open[id]) await readSession(id)
+    if (await say(id, text)) useTalk.setState((s) => (s.text.trim() === text ? { text: '' } : {}))
+  } finally { useTalk.setState({ sending: false }) }
+}
+export const stopTalk = () => { const id = useTalk.getState().session; if (id) void stopAnswer(id) }
+/** A talk of its own from here on; the one before stays in Sessions. */
+export const newTalk = () => useTalk.setState({ session: null })

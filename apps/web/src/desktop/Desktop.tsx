@@ -5,39 +5,30 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from 'react-dom'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { create } from 'zustand'
-import { AppWindow, Maximize2, Minimize2, Minus, PanelLeft, Pin, PinOff, SquareDashedMousePointer, Undo2, X } from 'lucide-react'
-import { allFeatures, GROUPS, type Feature } from '@/app/registry'
-import { Fallen, Now, Toasts, useAppManners } from '@/app/App'
+import { AppWindow, Maximize2, Minimize2, Minus, PanelLeft, Pin, PinOff, Undo2, X } from 'lucide-react'
+import { type Feature } from '@/app/registry'
+import { Fallen, Toasts, useAppManners } from '@/app/App'
 import { CallLayer } from '@/features/messages/calls'
 import { coreSend, useCore } from '@/data/core'
 import { ChangeThis, startPointing } from './change-this'
 import { newSession, useReal } from '@/data/real-sessions'
 import { firstModel } from '@/data/model-choices'
-import { Button, ContextMenu, Icon, LayerContext, RailSide, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
-import logo from '@brand/logo/demido-symbol-small.svg?raw'
-import { appOf, arrange, close, focus, fresh, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
-import { awayFromDock, looked, themeInto, useLook } from './themes'
+import { Button, ContextMenu, Icon, LayerContext, Signal, Tip, TooltipProvider, type MenuEntry } from '@/ui'
+import { appOf, arrange, close, focus, fresh, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
+import { looked, themeInto, useLayout, useLook } from './themes'
+import { entries, entryOf, featureOf, titleOf } from './entries'
+import { Dock, TopBar, WIDE } from './Dock'
+import { Carried } from './drag'
+import { showLauncher, useLauncher } from './launcher'
+import { AskWindow, Panel, showPanel, useHasCore, usePanel } from './demido'
+import { Home } from './home'
+import { useTalk, watchNow } from '@/data/desk'
 import { useSetting } from '@/data/store'
 import { drawn, SETTING, wallpaperStyle, useWallpapers, watchWallpapers } from '@/data/wallpaper'
-import { iconOf, useApps, watchApps } from '@/data/apps'
+import { useApps } from '@/data/apps'
 import './desktop.css'
+import './layouts.css'
 import { SignInBox } from '@/features/signin'
-
-const featureOf = (id: string) => allFeatures().find((f) => f.id === id)
-
-/** Where a window's app sits in the dock: a feature, or one of its own entries (WhatsApp, Telegram, Discord). */
-interface Entry { key: string; title: string; icon: Feature['icon']; path: string; app: string; dock?: boolean }
-function entries(): Entry[] {
-  const own = GROUPS.flatMap((g) => allFeatures().filter((f) => f.group === g)).flatMap((f) =>
-    (f.nav ?? [{ title: f.title, icon: f.icon, path: f.path }]).map((n) => ({ key: n.path, title: n.title, icon: n.icon, path: `/${(f.nav ? n.path : (f.home ?? f.path)).replace(/^\/+/, '')}`, app: f.id })),
-  )
-  // The apps a model made or the person added (DECISIONS I14), each with its own icon, after the Apps window.
-  const apps = (useApps.getState().list ?? []).map((a) => ({ key: `apps/${a.id}`, title: a.name, icon: iconOf(a.icon), path: `/apps/${encodeURIComponent(a.id)}`, app: 'apps', dock: a.in_dock }))
-  const at = own.findIndex((e) => e.app === 'apps')
-  return at < 0 ? [...own, ...apps] : [...own.slice(0, at + 1), ...apps, ...own.slice(at + 1)]
-}
-/** The dock entry a window belongs to: the longest entry path its own path starts with. */
-const entryOf = (win: Win, all: Entry[]) => all.filter((e) => e.app === win.app && (win.path === `/${e.key}` || win.path.startsWith(`/${e.key}/`) || !featureOf(e.app)?.nav)).sort((a, b) => b.key.length - a.key.length)[0]
 
 /** A window's icon: its dock entry's (an app's own), or its feature's. */
 function WinIcon({ win, feature }: { win: Win; feature: Feature }) {
@@ -46,15 +37,6 @@ function WinIcon({ win, feature }: { win: Win; feature: Feature }) {
   return <Own />
 }
 
-/** What a window is called: its screen, and for a session the session's own title. */
-function titleOf(win: Win, sessions: { id: string; title: string }[] | null): string {
-  if (win.app === 'sessions') {
-    const id = win.path.split('/')[2]
-    const s = id ? sessions?.find((x) => x.id === id) : undefined
-    if (s) return s.title
-  }
-  return entryOf(win, entries())?.title ?? featureOf(win.app)?.title ?? 'Demido'
-}
 function useTitle(win: Win): string {
   const sessions = useReal((s) => s.list)
   return titleOf(win, sessions)
@@ -479,70 +461,13 @@ function Held() {
 
 /* ───────── the dock ───────── */
 
-function Dock() {
-  const wins = useDesk((s) => s.wins)
-  // What the dock opens goes away from the side the theme puts it on.
-  const away = awayFromDock(useLook((s) => s.theme.layout?.dock?.side))
-  // The apps' own icons come and go with them.
-  useApps((s) => s.list)
-  useEffect(() => watchApps(), [])
-  const all = entries()
-  const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
-  const press = (e: Entry) => {
-    const mine = wins.filter((w) => entryOf(w, all)?.key === e.key).sort((a, b) => b.z - a.z)
-    if (!mine.length) return void open(e.path)
-    const first = mine[0]
-    // The one in front, pressed again, goes down to the dock, as a taskbar's does.
-    if (front && first.id === front.id && !first.minimized) return minimize(first.id)
-    focus(first.id)
-  }
-  const menu = (e: Entry): MenuEntry[] => {
-    const mine = wins.filter((w) => entryOf(w, all)?.key === e.key)
-    return [
-      { label: 'New window', onSelect: () => void open(e.path, { fresh: true }) },
-      ...(mine.length ? [{ kind: 'sep' as const }, ...mine.map((w) => ({ label: w.path, onSelect: () => focus(w.id) })), { kind: 'sep' as const }, { label: mine.length > 1 ? `Close all ${mine.length}` : 'Close', danger: true, onSelect: () => mine.forEach((w) => close(w.id)) }] : []),
-    ]
-  }
-  return (
-    <RailSide.Provider value={away}>
-    <nav className="dock" aria-label="Demido Studio">
-      <span className="dock__brand" aria-hidden="true" dangerouslySetInnerHTML={{ __html: logo }} />
-      <div className="dock__items">
-        {GROUPS.map((g) => {
-          // An app out of the dock is still there while a window of it is open.
-          const items = all.filter((e) => featureOf(e.app)?.group === g && (e.dock !== false || wins.some((w) => entryOf(w, all)?.key === e.key)))
-          if (!items.length) return null
-          return (
-            <div key={g} className="dock__group" data-group={g}>
-              {items.map((e) => {
-                const mine = wins.filter((w) => entryOf(w, all)?.key === e.key)
-                const isFront = front && mine.some((w) => w.id === front.id)
-                return (
-                  <ContextMenu key={e.key} items={menu(e)}>
-                    <Tip side={away} label={mine.length > 1 ? `${e.title} · ${mine.length} windows` : e.title}>
-                      <button type="button" className="dock__item" aria-label={e.title} data-open={mine.length ? '' : undefined} data-front={isFront ? '' : undefined} data-many={mine.length > 1 ? '' : undefined} onClick={() => press(e)}>
-                        <Icon icon={e.icon} size="lg" />
-                      </button>
-                    </Tip>
-                  </ContextMenu>
-                )
-              })}
-            </div>
-          )
-        })}
-      </div>
-      <div className="dock__foot">
-        <Tip side={away} label="Change this · point at a part of the window and say how it should change (Ctrl+Shift+E)">
-          <button type="button" className="dock__item" aria-label="Change this" onClick={startPointing}>
-            <Icon icon={SquareDashedMousePointer} size="lg" />
-          </button>
-        </Tip>
-        <Now />
-        {allFeatures().map((f) => (f.rail ? <f.rail key={f.id} /> : null))}
-      </div>
-    </nav>
-    </RailSide.Provider>
-  )
+/** Ctrl+J, from anywhere: the box to ask Demido in, wherever the layout has it. */
+function askFromAnywhere(at: string) {
+  if (at === 'panel') showPanel(true)
+  const box = () => document.querySelector<HTMLTextAreaElement>(at === 'panel' ? '.me-panel [data-askbox]' : at === 'bar' ? '.dock [data-askbox], .me-askwin [data-askbox]' : '.me-askwin [data-askbox]')
+  if ((at === 'dock' || document.querySelector('.me-askwin [data-askbox]')) && useTalk.getState().open) { useTalk.setState({ open: false }); return }
+  if (!box()) useTalk.setState({ open: true })
+  requestAnimationFrame(() => box()?.focus())
 }
 
 /** A router for the desktop's own parts (the dock's version label, a call's card, a toast's link): wherever they go
@@ -598,6 +523,7 @@ function useTitleOfFront() {
 /** The desktop's keys, as a window manager has them; none while a field or a page in the browser has the keys. */
 function useKeys() {
   const core = useCore()
+  const { at } = useLayout()
   useEffect(() => {
     const keys = async (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
@@ -605,6 +531,9 @@ function useKeys() {
       const mod = e.ctrlKey || e.metaKey
       const front = [...useDesk.getState().wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
       if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); open('/settings') }
+      else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') { e.preventDefault(); askFromAnywhere(at) }
+      else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); showLauncher(!useLauncher.getState().shown) }
+      else if (mod && e.altKey && e.key.toLowerCase() === 'd') { e.preventDefault(); showDesktop() }
       else if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); startPointing() }
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault()
@@ -630,7 +559,7 @@ function useKeys() {
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [core.state])
+  }, [core.state, at])
 }
 
 /** The windows open, told to the core as they change: for a model, what "this window" is (DECISIONS I21). */
@@ -701,13 +630,21 @@ export function Desktop() {
   useTitleOfFront()
   useKeys()
   useTellOpen()
+  useEffect(() => watchNow(), [])
+  const { at } = useLayout()
+  const roomy = useDesk((s) => s.area.w >= WIDE)
+  const hasCore = useHasCore()
+  const panel = usePanel() && at === 'panel' && hasCore
+  const home = useSetting<boolean>('appearance.home', true) && hasCore && core.state !== 'locked'
   const front = [...wins].filter((w) => !w.minimized).sort((a, b) => b.z - a.z)[0]
   return (
     <TooltipProvider delay={500} closeDelay={0}>
-      <div className="desk">
+      <div className="desk" data-panel={panel ? '' : undefined}>
         <Wallpaper />
+        {at === 'panel' && <Bridge><TopBar /></Bridge>}
         <Bridge><Dock /></Bridge>
         <main className="desk__area" ref={area} aria-label="Desktop">
+          {home && <Home box={at === 'dock'} />}
           {core.state === 'locked' && (
             <div className="desk__notice">
               <SignInBox version={core.version} />
@@ -718,6 +655,9 @@ export function Desktop() {
           <Held />
         </main>
         {ready && wins.filter((w) => w.out).map((w) => <OutWindow key={w.id} win={w} />)}
+        {panel && <Bridge><Panel home={home} /></Bridge>}
+        {hasCore && at !== 'panel' && <Bridge><AskWindow layout={at} box={at === 'dock' || !roomy} /></Bridge>}
+        <Carried />
         <Bridge>
           <Toasts />
           <ChangeThis />

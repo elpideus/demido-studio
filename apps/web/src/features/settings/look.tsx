@@ -10,7 +10,11 @@ import { setSetting, toast, useSetting } from '@/data/store'
 import { Button, ContextMenu, Dialog, Glyph, Icon, Select, type MenuEntry } from '@/ui'
 import { arrange } from '@/desktop/store'
 import { AuditShown, type Audit } from '@/desktop/audit'
-import { BUILT_IN, checked, readAgain, readInstalled, themeById, useLook, type Theme, type ThemeSummary } from '@/desktop/themes'
+import { BUILT_IN, checked, readAgain, readInstalled, themeById, useLook, type Theme, type ThemeSummary, demidoAt, LAYOUT, type DemidoAt } from '@/desktop/themes'
+import { entries } from '@/desktop/entries'
+import { useLight } from '@/desktop/tone'
+import { DOCK, pin, pinned, unpin } from '@/desktop/pins'
+import { useApps } from '@/data/apps'
 
 /* ───────── a theme, drawn ───────── */
 
@@ -44,19 +48,6 @@ function drawn(t: Theme) {
     return { x: area.x + b.x, y: area.y + b.y, w: Math.max(40, b.w), h: Math.max(40, b.h) }
   })
   return { dock, upright, wins, radius: l.radius ?? 12, bar: l.bar?.height ?? 36, buttons: l.bar?.buttons ?? 'right', shadow: l.shadow ?? 'soft' }
-}
-
-/** Whether light is the scheme in use: chosen, or the system's. */
-function useLight(): boolean {
-  const chosen = useSetting<string>('appearance.theme', 'system')
-  const [system, setSystem] = useState(() => matchMedia('(prefers-color-scheme: light)').matches)
-  useEffect(() => {
-    const q = matchMedia('(prefers-color-scheme: light)')
-    const on = () => setSystem(q.matches)
-    q.addEventListener('change', on)
-    return () => q.removeEventListener('change', on)
-  }, [])
-  return chosen === 'light' || (chosen === 'system' && system)
 }
 
 function Miniature({ theme, light }: { theme: Theme; light: boolean }) {
@@ -197,6 +188,46 @@ async function add(theme: Theme, allowCss: boolean) {
   } catch (e) {
     toast(`The theme was not added. ${(e as Error).message}`, undefined, 'task-failed')
   }
+}
+
+/** Where Demido is on the desktop (DECISIONS I27): each layout drawn small, chosen with a press. */
+const LAYOUTS: { id: DemidoAt; name: string; text: string }[] = [
+  { id: 'dock', name: 'Dock', text: 'Demido at the top of the dock. A press opens a small window to ask in.' },
+  { id: 'bar', name: 'Bar', text: 'The place to ask in the middle of the bar, the apps at its sides.' },
+  { id: 'panel', name: 'Side panel', text: 'What Demido does and what waits for you, always at the side.' },
+]
+export function LayoutPicker() {
+  const theme = useLook((s) => s.theme)
+  const chosen = useSetting<string>(LAYOUT, 'theme')
+  const now = demidoAt(theme, chosen)
+  const own = demidoAt(theme, undefined)
+  return (
+    <div className="layouts" role="radiogroup" aria-label="Layout">
+      {LAYOUTS.map((l) => (
+        <button key={l.id} type="button" role="radio" aria-checked={now === l.id} className="layouts__one" onClick={() => setSetting(LAYOUT, l.id === own ? undefined : l.id)}>
+          <span className="layouts__pic" data-kind={l.id} aria-hidden="true"><i /><i /><i /><b /></span>
+          <span className="layouts__name">{l.name}{now === l.id && <Icon icon={Check} size="sm" />}</span>
+          <small>{l.text}</small>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** The apps on the dock: pressed, one is pinned. Their order is changed on the dock itself, by dragging. */
+export function DockApps() {
+  useApps((s) => s.list)
+  const said = useSetting<string>(DOCK, '')
+  const all = entries()
+  const on = pinned(all, said)
+  return (
+    <div className="dockapps" role="group" aria-label="Apps on the dock">
+      {all.map((e) => {
+        const is = on.includes(e.key)
+        return <button key={e.key} type="button" aria-pressed={is} onClick={() => (is ? unpin(all, said, e.key) : pin(all, said, e.key))}><Icon icon={e.icon} size="sm" /><span className="dockapps__name">{e.title}</span>{is && <Icon icon={Check} size="sm" />}</button>
+      })}
+    </div>
+  )
 }
 
 export function ThemePicker() {

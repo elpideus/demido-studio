@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import { allFeatures, type Feature } from '@/app/registry'
 import { coreGet, coreSend } from '@/data/core'
+import { setting } from '@/data/store'
 
 export type Snap = 'left' | 'right' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'max'
 export interface Rect { x: number; y: number; w: number; h: number }
@@ -73,10 +74,14 @@ function placeFor(size: { w: number; h: number }): { x: number; y: number } {
   return { x: clamp(x, GAP, Math.max(GAP, area.w - size.w - GAP)), y: clamp(y, GAP, Math.max(GAP, area.h - size.h - GAP)) }
 }
 
+/** Wide enough for a screen's list beside it, at a text of 100% (Settings' has its search in it): under 52rem it hides. */
+const WITH_LIST = 960
+
 /** The size a new window of an app opens at: most of the desktop, never more. */
 function sizeFor(): { w: number; h: number } {
   const { area } = get()
-  return { w: Math.round(clamp(area.w * 0.62, MIN.w, area.w - GAP * 2)), h: Math.round(clamp(area.h * 0.78, MIN.h, area.h - GAP * 2)) }
+  const list = WITH_LIST * (setting('appearance.textSize', 100) / 100)
+  return { w: Math.round(clamp(Math.max(area.w * 0.62, list), MIN.w, area.w - GAP * 2)), h: Math.round(clamp(area.h * 0.78, MIN.h, area.h - GAP * 2)) }
 }
 
 /** Windows opened since the desktop was drawn: they come in on the spring. Those brought back from the kept layout are
@@ -114,6 +119,15 @@ export function focus(winId: string) {
   const w = get().wins.find((x) => x.id === winId)
   if (!w || (w.z === top() && !w.minimized)) return
   change(winId, { z: top() + 1, minimized: false })
+}
+
+/** Puts every window down, to show the desktop; again, brings back those it put down. */
+let putDown: string[] = []
+export function showDesktop() {
+  const up = get().wins.filter((w) => !w.minimized && !w.out).map((w) => w.id)
+  if (up.length) { putDown = up; set({ wins: get().wins.map((w) => (up.includes(w.id) ? { ...w, minimized: true } : w)) }); return }
+  set({ wins: get().wins.map((w) => (putDown.includes(w.id) ? { ...w, minimized: false } : w)) })
+  putDown = []
 }
 
 export const close = (winId: string) => set({ wins: get().wins.filter((w) => w.id !== winId) })

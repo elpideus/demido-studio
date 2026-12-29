@@ -1,0 +1,197 @@
+/* The three layouts (DECISIONS I27) and the home screen (I28). A layout is `data-layout` on the root; the dock's side
+   follows from it (`data-dock`), so the dock's own styles are the same in all three. */
+@layer demido.app {
+  /* ───────── the mark ───────── */
+  .me-orb { position: relative; display: grid; flex: none; place-items: center; inline-size: var(--orb); block-size: var(--orb); border-radius: 999px; background: var(--d-color-bg-raised); color: var(--d-color-text-primary); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default); }
+  .me-orb svg { display: block; inline-size: calc(var(--orb) * 0.62); block-size: calc(var(--orb) * 0.62); }
+  .me-orb i { position: absolute; inset: -3px; border-radius: 999px; background: var(--d-color-accent-base); mask: radial-gradient(closest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); opacity: 0; transition: opacity var(--d-duration-base) var(--d-ease-out); }
+  .me-orb[data-mood='working'] i { background: conic-gradient(from 200deg, transparent 0 45%, var(--d-color-accent-base)); opacity: 1; animation: orb-turn 1.8s linear infinite; }
+  .me-orb[data-mood='waiting'] i { background: var(--d-color-caution-base); opacity: 1; }
+  @keyframes orb-turn { to { rotate: 1turn; } }
+  .dock__me { display: grid; flex: none; place-items: center; margin: 0; padding: 3px; border: 0; border-radius: 999px; background: none; cursor: pointer; transition: scale var(--d-spring-snappy-duration) var(--d-spring-snappy); }
+  .dock__me:active { scale: 0.94; }
+  .dock__me:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: 1px; }
+
+  /* ───────── the box to ask in ───────── */
+  .me-askbox { display: flex; align-items: center; gap: var(--d-space-4); min-width: 0; min-block-size: 2.5rem; padding: var(--d-space-4) var(--d-space-6) var(--d-space-4) var(--d-space-16); border-radius: 1.25rem; background: var(--d-color-fill-control); }
+  .me-askbox:focus-within { box-shadow: inset 0 0 0 1px var(--d-color-border-strong, var(--d-color-border-default)); }
+  .me-askbox textarea { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; line-height: 1.4; resize: none; field-sizing: content; }
+  .me-askbox textarea::placeholder { color: var(--d-color-text-tertiary); opacity: 1; }
+  /* The hint keeps to its one line in a narrow box. */
+  .me-askbox textarea:placeholder-shown { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .me-askbox[data-place='bar'] { flex: 0 1 25rem; min-inline-size: 15rem; max-block-size: 100%; padding-inline-start: var(--d-space-6); gap: var(--d-space-8); background: var(--d-color-bg-raised); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default); }
+  .me-askbox[data-place='bar'] textarea { max-block-size: 1.4em; overflow-y: auto; }
+  .me-askbox[data-place='home'] { inline-size: min(34rem, 100%); min-block-size: 2.75rem; background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 0.25rem 1rem rgb(0 0 0 / 0.1); }
+
+  /* ───────── the answer ───────── */
+  .me-talk { display: grid; gap: var(--d-space-12); min-width: 0; overflow-wrap: anywhere; }
+  .me-talk > * { min-width: 0; margin: 0; }
+  .me-talk__you { justify-self: end; max-inline-size: 85%; padding: var(--d-space-6) var(--d-space-12); border-radius: var(--d-radius-xl); background: var(--d-color-fill-control); white-space: pre-wrap; }
+  .me-talk__step { display: flex; align-items: center; gap: var(--d-space-8); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .me-talk .d-permission { padding-block-end: 0; }
+  /* What is asked is read whole: never cut at the side of a narrow place. */
+  .me-talk :is(.d-permission__what, .d-permission__what code) { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .me-talk .d-permission__actions { position: sticky; inset-block-end: 0; margin-inline: calc(-1 * var(--d-space-16)); padding: var(--d-space-10) var(--d-space-16); border-radius: 0 0 var(--d-radius-lg) var(--d-radius-lg); background: var(--d-color-bg-overlay); }
+  .me-panel .me-talk .d-permission__actions { background: var(--d-color-bg-raised); }
+  .me-askwin { position: fixed; z-index: 250000; display: flex; flex-direction: column; gap: var(--d-space-10); inline-size: min(24rem, calc(100vw - 2rem)); max-block-size: min(36rem, calc(100vh - 7rem)); padding: var(--d-space-10) var(--d-space-12) var(--d-space-12); border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 1.5rem 4rem -0.75rem rgb(0 0 0 / 0.5); animation: askwin-in var(--d-spring-default-duration) var(--d-spring-default) both; }
+  @keyframes askwin-in { from { opacity: 0; scale: 0.97; } }
+  .me-askwin__head { display: flex; align-items: center; margin-inline: var(--d-space-4) calc(-1 * var(--d-space-4)); cursor: default; user-select: none; touch-action: none; }
+  .me-askwin__head b { font-weight: var(--d-font-weight-semibold); }
+  .me-askwin__body { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .me-askwin[data-layout='dock'] { inset-block-start: calc(var(--desk-gap, 8px) + 4px); inset-inline-start: calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); }
+  :root[data-dock='right'] .me-askwin[data-layout='dock']:not([data-moved]) { inset-inline: auto calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); }
+  :root[data-dock='bottom'] .me-askwin:not([data-moved]) { inset-block: auto calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); }
+  :root[data-dock='bottom'] .me-askwin[data-layout='dock']:not([data-moved]) { inset-inline-start: var(--desk-gap, 8px); }
+  :root[data-dock='top'] .me-askwin[data-layout='dock']:not([data-moved]) { inset-block-start: calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); inset-inline-start: var(--desk-gap, 8px); }
+  .me-askwin[data-layout='bar'] { inline-size: min(28rem, calc(100vw - 2rem)); }
+  .me-askwin[data-layout='bar']:not([data-moved]) { inset-inline: 0; margin-inline: auto; }
+
+  /* A phone's width: the small window is as wide as the screen. */
+  @media (max-width: 40rem) { .me-askwin.me-askwin:not([data-moved]) { inset-inline: var(--desk-gap, 8px); inline-size: auto; margin: 0; } }
+
+  /* ───────── what it does, and what waits ───────── */
+  .desk-label { display: flex; align-items: center; justify-content: space-between; margin: 0; padding: var(--d-space-6) var(--d-space-8) var(--d-space-4); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); }
+  .me-doings { display: grid; gap: var(--d-space-4); }
+  .me-doing { display: flex; align-items: center; gap: var(--d-space-4); padding-inline-end: var(--d-space-6); border-radius: var(--d-radius-lg); background: var(--d-color-fill-hover); }
+  .me-doing__open { display: flex; flex: 1; align-items: center; gap: var(--d-space-10); min-width: 0; padding: var(--d-space-8) var(--d-space-10); border: 0; border-radius: inherit; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .me-doing__more { padding: var(--d-space-4) var(--d-space-10); border: 0; background: none; color: var(--d-color-text-secondary); font: inherit; font-size: var(--d-type-caption-size); text-align: start; cursor: pointer; }
+  :is(.me-doing__open > span:last-child, .me-need__text) { display: grid; flex: 1; min-width: 0; }
+  :is(.me-doing, .me-need) :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :is(.me-doing, .me-need) b { font-weight: var(--d-font-weight-medium); }
+  :is(.me-doing, .me-need) small { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .me-need { display: flex; align-items: center; gap: var(--d-space-10); inline-size: 100%; min-block-size: 2.75rem; padding: var(--d-space-4) var(--d-space-8); border: 0; border-radius: var(--d-radius-md); background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .me-need:hover, .me-doing__open:hover { background: var(--d-color-fill-hover); }
+  :is(.me-need, .me-doing__open):focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: -2px; }
+  .me-need__lead { display: grid; flex: none; place-items: center; inline-size: 1.25rem; color: var(--d-color-text-secondary); }
+  .me-need__when { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .me-need__n { flex: none; min-inline-size: 1.25rem; padding-inline: var(--d-space-6); border-radius: 999px; background: var(--d-color-text-primary); color: var(--d-color-bg-canvas); font-size: 0.6875rem; line-height: 1.25rem; text-align: center; font-variant-numeric: tabular-nums; }
+
+  /* ───────── the home screen ───────── */
+  .me-home { position: absolute; inset: 0; z-index: 0; display: flex; flex-direction: column; align-items: center; gap: var(--d-space-20); padding: var(--d-space-24); overflow-y: auto; transition: opacity var(--d-duration-base) var(--d-ease-out); }
+  .me-home::before, .me-home::after { content: ''; flex: 1; }
+  .me-home[data-under] { opacity: 0; visibility: hidden; transition: opacity var(--d-duration-base) var(--d-ease-out), visibility 0s linear var(--d-duration-base); }
+  .me-home > * { flex: none; }
+  .me-home__day { margin: 0; font-size: var(--d-type-title-2-size); font-weight: var(--d-type-title-2-weight); letter-spacing: var(--d-type-title-2-tracking); text-align: center; }
+  /* On a wallpaper of the person's: light or dark by what is behind it, with a little of the other around the letters. */
+  .me-home__day[data-tone='light'] { color: #fff; text-shadow: 0 0 1.25rem rgb(0 0 0 / 0.45), 0 1px 2px rgb(0 0 0 / 0.35); }
+  .me-home__day[data-tone='dark'] { color: #141414; text-shadow: 0 0 1.25rem rgb(255 255 255 / 0.6), 0 1px 2px rgb(255 255 255 / 0.4); }
+  .me-home__cards { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--d-space-16); inline-size: min(50rem, 100%); }
+  /* Solid: `bg-surface` lets what is under it through in the dark, and a picture may be under it. */
+  .me-home__card { flex: 1 1 20rem; align-self: start; min-width: 0; max-inline-size: 26rem; padding: var(--d-space-6); border-radius: var(--d-radius-xl); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline), 0 0.25rem 1rem rgb(0 0 0 / 0.1); }
+
+  /* ───────── bar: the box in the middle of the screen, what Demido does and what is loaded in the corners ───────── */
+  :root[data-layout='bar'] .desk:has(.desk__corner) { grid-template-areas: 'area area area' 'start dock end'; grid-template-columns: minmax(12rem, 1fr) minmax(0, auto) minmax(12rem, 1fr); }
+  :root[data-layout='bar'] .desk:has(.desk__corner) .dock { display: grid; grid-template-columns: minmax(0, 1fr) clamp(15rem, 20vw, 25rem) minmax(0, 1fr); gap: var(--d-space-10); }
+  .dock__side { display: flex; align-items: center; gap: var(--d-space-8); min-inline-size: 0; }
+  .dock__side:first-child { justify-content: flex-end; }
+  .dock__side .dock__items { flex: 0 1 auto; }
+  .desk__corner { z-index: 1; display: flex; align-items: center; min-inline-size: 0; }
+  .desk__corner[data-at='start'] { grid-area: start; justify-self: start; max-inline-size: 100%; }
+  .desk__corner[data-at='end'] { grid-area: end; justify-self: end; }
+  .desk__corner .dock__foot { flex-direction: row; gap: var(--d-space-4); padding: var(--d-space-4) var(--d-space-10); border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-canvas); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
+  .desk__corner .app-rail__now { grid-auto-flow: column; align-items: center; inline-size: auto; padding: var(--d-space-4) var(--d-space-8); white-space: nowrap; }
+  .desk__corner .me-doings { max-inline-size: 18rem; border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-canvas); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
+
+  /* The pages of the dock: two small arrows, as a taskbar has them; a mark on one says there is news on that side. */
+  /* Its marks are beside the apps: room for them inside, so that they are not cut. */
+  .dock__items { overflow: hidden; padding-inline: var(--d-space-6); margin-inline: calc(-1 * var(--d-space-6)); }
+  .dock__items[data-way] { animation: dock-turn var(--d-duration-base) var(--d-ease-out); }
+  .dock__items[data-way='on'] { --from: 10px; } .dock__items[data-way='back'] { --from: -10px; }
+  @keyframes dock-turn { from { opacity: 0; translate: 0 var(--from); } }
+  :root:is([data-dock='bottom'], [data-dock='top']) .dock__items { overflow: hidden; padding: var(--d-space-6) 0; margin: calc(-1 * var(--d-space-6)) 0; }
+  .dock__pager { display: flex; flex: none; inline-size: 100%; block-size: 1.5rem; }
+  .dock__pager button { position: relative; display: grid; flex: 1; place-items: center; min-inline-size: 0; padding: 0; border: 0; border-radius: var(--d-radius-sm); background: none; color: var(--d-color-text-secondary); cursor: pointer; }
+  .dock__pager button:hover:not([aria-disabled='true']) { background: var(--d-color-fill-hover); color: var(--d-color-text-primary); }
+  .dock__pager button[aria-disabled='true'] { opacity: 0.35; cursor: default; }
+  .dock__pager button:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: -1px; }
+  .dock__pager button[data-news]::after { content: ''; position: absolute; inset-block-start: 1px; inset-inline-end: 1px; inline-size: 0.375rem; block-size: 0.375rem; border-radius: 99px; background: var(--d-color-text-primary); }
+  :root:is([data-dock='bottom'], [data-dock='top']) .dock__pager { flex-direction: column; inline-size: 1.5rem; block-size: 100%; max-block-size: 2.75rem; }
+  .dock__item[data-carried] { opacity: 0.35; }
+  .carried { position: fixed; z-index: 400000; display: grid; place-items: center; inline-size: 2.75rem; block-size: 2.75rem; translate: -50% -50%; border-radius: var(--d-radius-md); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 0.75rem 2rem rgb(0 0 0 / 0.35); pointer-events: none; }
+  :root[data-carrying], :root[data-carrying] * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+
+  /* ───────── the launcher ───────── */
+  .launcher { position: fixed; z-index: 260000; display: flex; flex-direction: column; gap: var(--d-space-12); inline-size: min(34rem, calc(100vw - 2 * var(--desk-gap, 8px))); max-block-size: min(38rem, calc(100dvh - 6rem)); padding: var(--d-space-16); border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 1.5rem 4rem -0.75rem rgb(0 0 0 / 0.5); animation: askwin-in var(--d-spring-default-duration) var(--d-spring-default) both; inset-block-start: calc(var(--desk-gap, 8px) + 4px); inset-inline-start: calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); }
+  :root[data-dock='right'] .launcher { inset-inline: auto calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); }
+  :root[data-dock='bottom'] .launcher { inset-block: auto calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); inset-inline: 0; margin-inline: auto; }
+  :root[data-dock='top'] .launcher { inset-block-start: calc(var(--desk-dock, 56px) + 2 * var(--desk-gap, 8px) + 4px); inset-inline: 0; margin-inline: auto; }
+  .launcher__search { display: flex; flex: none; align-items: center; gap: var(--d-space-10); block-size: 2.5rem; padding-inline: var(--d-space-12); border-radius: var(--d-radius-lg); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); }
+  .launcher__search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: var(--d-color-text-primary); font: inherit; }
+  .launcher__search input::placeholder { color: var(--d-color-text-tertiary); opacity: 1; }
+  .launcher__list { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .launcher__apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.75rem, 1fr)); gap: var(--d-space-4); }
+  .launcher__app { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--d-space-8); min-width: 0; padding: var(--d-space-12) var(--d-space-4) var(--d-space-8); border: 0; border-radius: var(--d-radius-lg); background: none; color: inherit; font: inherit; cursor: pointer; }
+  .launcher [aria-selected='true'] { background: var(--d-color-fill-hover); }
+  .launcher__icon { position: relative; display: grid; place-items: center; inline-size: 2.75rem; block-size: 2.75rem; border-radius: var(--d-radius-lg); background: var(--d-color-bg-raised); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
+  .launcher__icon .dock__n { inset-block-start: -0.25rem; inset-inline-end: -0.25rem; }
+  .launcher__name { max-inline-size: 100%; overflow: hidden; font-size: var(--d-type-caption-size); text-overflow: ellipsis; white-space: nowrap; }
+  .launcher__pin { position: absolute; inset-block-start: var(--d-space-6); inset-inline-end: var(--d-space-6); color: var(--d-color-text-tertiary); } .launcher__pin svg { inline-size: 0.75rem; block-size: 0.75rem; }
+  .launcher__foot { flex: none; margin-block-start: auto; padding-block-start: var(--d-space-8); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .launcher__foot .dock__foot { flex-direction: row; justify-content: center; } .launcher__foot .app-rail__now { grid-auto-flow: column; align-items: center; inline-size: auto; white-space: nowrap; }
+  /* On a small screen it takes the desktop. */
+  @media (max-width: 40rem) { .launcher:is(*, :root[data-dock] *) { inset: var(--desk-gap, 8px); margin: 0; inline-size: auto; max-block-size: none; } .launcher__apps { grid-template-columns: repeat(auto-fill, minmax(5rem, 1fr)); } }
+
+  /* How many are not read, on an app. */
+  .dock__n { position: absolute; inset-block-start: 0.125rem; inset-inline-end: 0; min-inline-size: 1rem; padding-inline: 0.25rem; border-radius: 999px; background: var(--d-color-text-primary); color: var(--d-color-bg-canvas); box-shadow: 0 0 0 2px var(--d-color-bg-canvas); font-size: 0.625rem; font-weight: var(--d-font-weight-semibold); line-height: 1rem; text-align: center; font-variant-numeric: tabular-nums; }
+
+  /* ───────── side panel: a bar on top, the dock below, Demido at the right ───────── */
+  :root[data-layout='panel'] .desk { grid-template-areas: 'top' 'area' 'dock'; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+  :root[data-layout='panel'] .desk[data-panel] { grid-template-areas: 'top top' 'area panel' 'dock panel'; grid-template-columns: minmax(0, 1fr) 20rem; }
+  :root[data-layout='panel'] .dock { justify-self: center; max-inline-size: 100%; }
+  :root[data-layout='panel'] .dock__items { flex: 0 1 auto; justify-content: safe center; }
+  .topbar { grid-area: top; z-index: 1; display: flex; align-items: center; gap: var(--d-space-8); block-size: 2.25rem; padding-inline: var(--d-space-6) var(--d-space-10); border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-canvas); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
+  .topbar > b { overflow: hidden; font-weight: var(--d-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+  .topbar .dock__brand svg { inline-size: 1.25rem; block-size: 1.25rem; }
+  .topbar .dock__foot { flex-direction: row; gap: var(--d-space-4); }
+  .topbar .dock__item { inline-size: 1.75rem; block-size: 1.75rem; }
+  .topbar .dock__item svg { inline-size: 1rem; block-size: 1rem; }
+  .topbar .app-rail__now { display: flex; align-items: center; inline-size: auto; gap: var(--d-space-6); padding: var(--d-space-2) var(--d-space-8); }
+  .desk-clock { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .me-panel { grid-area: panel; z-index: 1; display: flex; flex-direction: column; gap: var(--d-space-12); min-block-size: 0; min-inline-size: 0; padding: var(--d-space-12); border-radius: var(--desk-radius, var(--d-radius-lg)); background: var(--d-color-bg-canvas); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline); }
+  .me-panel__head { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--d-space-12); padding-block: var(--d-space-28, 1.75rem) var(--d-space-12); }
+  .me-panel__head b { font-size: var(--d-type-title-3-size); font-weight: var(--d-font-weight-medium); }
+  .me-panel__head[data-small] { flex-direction: row; gap: var(--d-space-10); padding: var(--d-space-4); }
+  .me-panel__acts { position: absolute; inset-block-start: 0; inset-inline-end: 0; display: flex; }
+  .me-panel__body { display: flex; flex: 1; flex-direction: column; gap: var(--d-space-12); min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .me-panel__body > .me-talk { margin-block-start: auto; padding-inline: var(--d-space-4); }
+  /* No room for it beside the windows: it goes over them. */
+  @media (max-width: 64rem) {
+    :root[data-layout='panel'] .desk[data-panel] { grid-template-areas: 'top' 'area' 'dock'; grid-template-columns: minmax(0, 1fr); }
+    .me-panel { grid-area: 2 / 1 / 4 / 2; z-index: 3; justify-self: end; inline-size: min(20rem, 100%); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default), 0 1.5rem 4rem -0.75rem rgb(0 0 0 / 0.5); }
+  }
+  @media (prefers-reduced-motion: reduce) { .me-orb i, .me-askwin, .launcher, .dock__items[data-way] { animation: none; } .me-home { transition: none; } }
+}
+
+/* Settings' layout picker: each a small desktop of its own. */
+@layer demido.app {
+  .layouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: var(--d-space-12); padding-block-start: var(--d-space-8); }
+  .layouts__one { display: grid; align-content: start; gap: var(--d-space-4); padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .layouts__one small { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .layouts__name { display: flex; align-items: center; gap: var(--d-space-6); padding-block-start: var(--d-space-4); font-weight: var(--d-font-weight-medium); }
+  .layouts__pic { position: relative; display: block; block-size: 6rem; border-radius: var(--d-radius-lg); background: var(--d-color-bg-sunken); box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-default); overflow: hidden; }
+  .layouts__one[aria-checked='true'] .layouts__pic { box-shadow: inset 0 0 0 2px var(--d-color-accent-base); }
+  .layouts__one:focus-visible { outline: none; } .layouts__one:focus-visible .layouts__pic { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: 2px; }
+  .layouts__pic > * { position: absolute; border-radius: 4px; }
+  /* Two windows, the dock, and Demido in the accent. */
+  .layouts__pic i:nth-child(1) { inset: 14% 34% 26% 16%; background: var(--d-color-bg-canvas); box-shadow: 0 0 0 1px var(--d-color-border-hairline); }
+  .layouts__pic i:nth-child(2) { inset: 28% 10% 14% 40%; background: var(--d-color-bg-raised); box-shadow: 0 0 0 1px var(--d-color-border-default); }
+  .layouts__pic i:nth-child(3) { background: var(--d-color-text-tertiary); opacity: 0.45; }
+  .layouts__pic b { background: var(--d-color-accent-base); }
+  .layouts__pic[data-kind='dock'] i:nth-child(3) { inset: 8% auto 8% 4%; inline-size: 5%; }
+  .layouts__pic[data-kind='dock'] b { inset: 8% auto auto 4%; inline-size: 5%; aspect-ratio: 1; border-radius: 99px; }
+  .layouts__pic:not([data-kind='dock']) i:nth-child(1) { inset: 12% 40% 34% 8%; } .layouts__pic:not([data-kind='dock']) i:nth-child(2) { inset: 24% 14% 24% 34%; }
+  .layouts__pic[data-kind='bar'] i:nth-child(3) { inset: auto 18% 6% 18%; block-size: 9%; }
+  .layouts__pic[data-kind='bar'] b { inset: auto 38% 6% 38%; block-size: 9%; }
+  .layouts__pic[data-kind='panel'] i:nth-child(2) { inset: 24% 34% 24% 26%; } .layouts__pic[data-kind='panel'] i:nth-child(3) { inset: auto 40% 6% 18%; block-size: 9%; }
+  .layouts__pic[data-kind='panel'] b { inset: 6% 4% 6% auto; inline-size: 20%; opacity: 0.85; }
+}
+
+/* Settings' choice of the apps on the dock. */
+@layer demido.app {
+  .dockapps { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: var(--d-space-4); padding-block-start: var(--d-space-8); }
+  .dockapps button { display: flex; align-items: center; gap: var(--d-space-10); min-width: 0; min-block-size: 2.25rem; padding: var(--d-space-4) var(--d-space-10); border: 0; border-radius: var(--d-radius-md); background: none; color: var(--d-color-text-secondary); font: inherit; text-align: start; cursor: pointer; }
+  .dockapps__name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dockapps button:hover { background: var(--d-color-fill-hover); }
+  .dockapps button[aria-pressed='true'] { background: var(--d-color-fill-control); color: var(--d-color-text-primary); }
+  .dockapps button:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: -1px; }
+}
