@@ -73,8 +73,8 @@ function Shown({ list, seen, newest, quietUntil, onGone }: { list: Notice[]; see
       {problem ? <p className="notices__none">The notices could not be read. {problem}</p> : !list.length ? <p className="notices__none">Nothing here. Questions and plans of models, what your schedules gave, price alerts and missed calls are listed, the last one first.</p> : (
         <List label="The last one first" className="notices__list">
           {list.map((n) => {
-            const { glyph, tone, open } = kindOf(n)
-            return <Row key={n.seq} lead={<Glyph name={glyph} tone={n.waits || tone === 'danger' ? tone : undefined} />} title={n.title} sub={n.text} end={shortTime(n.at)} strong={n.seq > seen} badge={n.waits ? <span className="notices__waits">Waits for you</span> : undefined} opens={false} onSelect={() => show(n)}
+            const { glyph, icon, tone, open } = kindOf(n), said = n.waits || tone === 'danger' ? tone : undefined
+            return <Row key={n.seq} lead={icon ? <Icon icon={icon} size="sm" tone={said} /> : <Glyph name={glyph} tone={said} />} title={n.title} sub={n.text} end={shortTime(n.at)} strong={n.seq > seen} badge={n.waits ? <span className="notices__waits">Waits for you</span> : undefined} opens={false} onSelect={() => show(n)}
               menu={[{ label: open, onSelect: () => show(n) }, { label: 'Take it off this list', lead: <Icon icon={X} size="sm" />, onSelect: () => void changeNotices({ take_off: n.seq }) }]} />
           })}
         </List>

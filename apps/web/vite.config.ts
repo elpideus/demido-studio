@@ -27,6 +27,16 @@ function emojibase(): Plugin {
   }
 }
 
+/** Every style file says first which layer goes over which. The first file the page loads settles that for good, and which
+    one is first is up to how the build is split: with a file of an app before the brand's, the app's own styles would lose
+    to the brand's. `scripts/check-bundle.mjs` looks at what was built. */
+const LAYERS = '@layer demido.base, demido.components, demido.app;'
+const layers = (): Plugin => ({
+  name: 'demido-layers',
+  enforce: 'pre',
+  transform: (code, id) => (/\.css$/.test(id) && code.includes('@layer demido.') ? { code: `${LAYERS}${code}`, map: null } : undefined),
+})
+
 /** The core `pnpm app:dev` talks to: `pnpm core:dev`'s, a throw-away one, unless DEMIDO_DEV_CORE names another. Never the
     default port of a Demido someone uses (7341): a window being worked on must not reach a person's own data unasked. */
 const CORE = process.env.DEMIDO_DEV_CORE || 'http://127.0.0.1:7342'
@@ -50,7 +60,7 @@ const core: ProxyOptions = {
 // routing keep it working from any folder or host.
 export default defineConfig({
   base: './',
-  plugins: [changeable({ root: path('.'), brand: path('../../brand') }), react(), emojibase()],
+  plugins: [changeable({ root: path('.'), brand: path('../../brand') }), react(), emojibase(), layers()],
   resolve: {
     alias: {
       '@': path('./src'),

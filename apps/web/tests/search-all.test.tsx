@@ -418,7 +418,7 @@ describe('the box on the home screen', () => {
     useTold.setState({}, true)
     showLauncher(false)
     core.reply('POST', /^\/sessions$/, () => LATER)
-    render(<TooltipProvider><Home box /></TooltipProvider>)
+    render(<TooltipProvider><Home works box /></TooltipProvider>)
   })
 
   it('shows what is found by name, and Enter still asks', async () => {

@@ -212,9 +212,12 @@ describe('the talk and what a model does with the windows', () => {
 })
 
 describe('what Demido is doing', () => {
+  /** The windows away from the corner where the card is. */
+  const aside = () => useDesk.setState((s) => ({ wins: s.wins.map((w) => ({ ...w, x: 700, y: 0, w: 800, h: 900 })) }))
+
   it('is in sight with its model, its step and a stop that works, several at once', async () => {
     await desktop('dock')
-    act(() => { working(work('a', 'Sort the invoices'), work('b', 'Read the news', true)); useNow.setState({ doing: { a: { tool: 'read_file', args: { path: 'july.pdf' }, state: 'running', result: '' } as never } }) })
+    act(() => { aside(); working(work('a', 'Sort the invoices'), work('b', 'Read the news', true)); useNow.setState({ doing: { a: { tool: 'read_file', args: { path: 'july.pdf' }, state: 'running', result: '' } as never } }) })
     expect(screen.queryByRole('region', { name: 'What Demido is doing' })).toBeNull()
     await settle(900)
     const now = screen.getByRole('region', { name: 'What Demido is doing' })
@@ -230,6 +233,26 @@ describe('what Demido is doing', () => {
     expect(now.textContent).toContain('2 things at work')
     act(() => working())
     expect(screen.queryByRole('region', { name: 'What Demido is doing' })).toBeNull()
+  })
+
+  it('lies over no window: there the mark says how many, and Demido\'s window lists them', async () => {
+    await desktop('dock')
+    act(() => { aside(); working(work('a', 'Sort the invoices'), work('b', 'Read the news', true)) })
+    await settle(900)
+    const card = () => screen.queryByRole('region', { name: 'What Demido is doing' })
+    const mark = () => screen.getByRole('button', { name: /^Ask Demido\. / })
+    expect(card()).toBeTruthy()
+    act(() => { open('/files'); useDesk.setState((s) => ({ wins: s.wins.map((w) => ({ ...w, minimized: false, x: 0, y: 0, w: 1600, h: 900 })) })) })
+    expect(card()).toBeNull()
+    expect(mark().getAttribute('aria-label')).toBe('Ask Demido. 2 things at work')
+    expect(mark().textContent).toContain('2')
+    // Moved out of that corner, it is back.
+    act(aside)
+    expect(card()).toBeTruthy()
+    fireEvent.click(mark())
+    await settle(40)
+    expect(card()).toBeNull()
+    expect(within(screen.getByRole('region', { name: 'Demido' })).getByRole('button', { name: 'Stop Sort the invoices' })).toBeTruthy()
   })
 
   it('is in the bar and in the panel of those layouts, and not said twice', async () => {

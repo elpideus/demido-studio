@@ -3,7 +3,7 @@
    when the window is on the same computer, what it printed, and a way to stop it. */
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Globe, ScrollText, Server, Square } from 'lucide-react'
+import { Globe, ScrollText, Server, CircleStop } from 'lucide-react'
 import { coreSend, onCoreEvent } from '@/data/core'
 import { refresh, useRead } from '@/data/read'
 import { toast } from '@/data/toasts'
@@ -70,7 +70,7 @@ export function ServersBar({ id }: { id: string }) {
             </span>
           ))}
           <Tip label="What it printed"><Button size="sm" variant="ghost" iconOnly aria-label={`What server ${s.n} printed`} onClick={() => log(s)}><Icon icon={ScrollText} size="sm" /></Button></Tip>
-          <Tip label="Stop it"><Button size="sm" variant="ghost" iconOnly aria-label={`Stop server ${s.n}`} onClick={() => stop(s)}><Icon icon={Square} size="sm" /></Button></Tip>
+          <Tip label="Stop it"><Button size="sm" variant="ghost" iconOnly aria-label={`Stop server ${s.n}`} onClick={() => stop(s)}><Icon icon={CircleStop} size="sm" /></Button></Tip>
         </li>
       ))}
     </ul>

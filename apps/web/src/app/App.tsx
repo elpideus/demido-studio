@@ -326,7 +326,7 @@ export function Toasts() {
         {failures.length > 2 && <Button size="sm" className="app-toasts__all" onClick={() => failures.forEach((t) => dismissToast(t.id))}>Close all {failures.length}</Button>}
         {toasts.map((t) => (
           <div key={t.id} className="d-toast app-toast" role={isFailure(t) ? 'alert' : undefined} data-leaving={t.leaving ? '' : undefined}>
-            {t.glyph && <Glyph name={t.glyph} />}
+            {t.icon ? <Icon icon={t.icon} size="sm" /> : t.glyph && <Glyph name={t.glyph} />}
             <span>{t.text}</span>
             {t.action && (
               <Button size="sm" onClick={() => { t.action!.run(); dismissToast(t.id) }}>

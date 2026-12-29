@@ -1,5 +1,6 @@
 /* What Demido tells the person, and the notices that went by (DECISIONS I48). What is worth telling, and where it leads,
    is said by the core; here it is shown once, and the list is kept as the core has it. */
+import { PhoneCall, PhoneMissed, TrendingUp, type LucideIcon } from 'lucide-react'
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { useTalk } from './desk'
@@ -13,16 +14,16 @@ export interface NoticesChange { seen?: number; clear?: number; take_off?: numbe
 
 export const useNotices = create<{ now: NoticesNow | null; problem: string | null }>(() => ({ now: null, problem: null }))
 
-type Kind = { glyph: string; tone?: 'caution' | 'danger'; /** What its button says. */ open: string }
+type Kind = { glyph: string; /** A sign of its own, in place of one of the states of work. */ icon?: LucideIcon; tone?: 'caution' | 'danger'; /** What its button says. */ open: string }
 const KINDS: Record<string, Kind> = {
   question: { glyph: 'task-needs-input', tone: 'caution', open: 'Answer' },
   plan: { glyph: 'task-needs-input', tone: 'caution', open: 'Look at it' },
   schedule: { glyph: 'task-done', open: 'Open' },
   failed: { glyph: 'task-failed', tone: 'danger', open: 'Open' },
   mended: { glyph: 'task-done', open: 'Open' },
-  price: { glyph: 'task-needs-input', open: 'Open the chart' },
-  call: { glyph: 'task-needs-input', tone: 'caution', open: 'Open the chat' },
-  missed_call: { glyph: 'task-needs-input', open: 'Open the chat' },
+  price: { glyph: 'task-done', icon: TrendingUp, open: 'Open the chart' },
+  call: { glyph: 'task-needs-input', icon: PhoneCall, tone: 'caution', open: 'Open the chat' },
+  missed_call: { glyph: 'task-needs-input', icon: PhoneMissed, open: 'Open the chat' },
 }
 /** How a notice is drawn. One of a kind this window does not know yet still says its words and leads somewhere. */
 export const kindOf = (n: Notice): Kind => KINDS[n.kind] ?? { glyph: 'task-done', open: 'Open' }
@@ -41,9 +42,9 @@ function looksAt(path: string): boolean {
     (in the desktop app, the app does that). */
 function show(n: Notice) {
   if (looksAt(n.path)) return
-  const { glyph, open } = kindOf(n)
+  const { glyph, icon, open } = kindOf(n)
   // A call rings in the window already, with its own card.
-  if (n.kind !== 'call') toast(n.title ? `${n.title}: ${n.text}` : n.text, { label: open, run: () => goTo(n.path) }, glyph)
+  if (n.kind !== 'call') toast(n.title ? `${n.title}: ${n.text}` : n.text, { label: open, run: () => goTo(n.path) }, glyph, icon)
   if (desktopNotices() !== 'on' || !document.hidden) return
   try {
     const box = new Notification(n.title || 'Demido', { body: n.text, tag: `demido-${n.kind}-${n.path}` })

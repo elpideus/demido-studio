@@ -749,6 +749,8 @@ export function Desktop() {
   const roomy = useDesk((s) => s.area.w >= WIDE)
   const hasCore = useHasCore()
   const panel = usePanel() && at === 'panel' && hasCore
+  // Whether this layout has no part of its own that always says what Demido does.
+  const nowhere = hasCore && !panel && !(at === 'bar' && roomy)
   const home = useSetting<boolean>('appearance.home', true) && hasCore && core.state !== 'locked'
   // Among those on the desktop: one that is out of Demido is in front, or not, of the system's own windows.
   const front = [...wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
@@ -759,7 +761,7 @@ export function Desktop() {
         {at === 'panel' && <Bridge><TopBar /></Bridge>}
         <Bridge><Dock /></Bridge>
         <main className="desk__area" ref={area} aria-label="Desktop">
-          {home && <Home box={at === 'dock'} />}
+          {home && <Home box={at === 'dock'} works={nowhere} />}
           {core.state === 'locked' && (
             <div className="desk__notice">
               <SignInBox version={core.version} />
@@ -767,7 +769,7 @@ export function Desktop() {
           )}
           {ready && wins.filter((w) => !w.out).map((w) => <Window key={w.id} win={w} front={front?.id === w.id} area={area} />)}
           <SnapPreview />
-          {hasCore && !panel && !(at === 'bar' && roomy) && <Bridge><NowCard /></Bridge>}
+          {nowhere && <Bridge><NowCard home={home} /></Bridge>}
           <Held />
         </main>
         {ready && wins.filter((w) => w.out).map((w) => <OutWindow key={w.id} win={w} />)}

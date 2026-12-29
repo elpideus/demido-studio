@@ -187,7 +187,7 @@ export function Dock() {
   const items = (part: Entry[] | undefined, box: number) => <div key={`${page}-${box}`} className="dock__items" data-way={pages.length > 1 ? way : undefined}>{drawn(part)}</div>
   return (
     <RailSide.Provider value={away}>
-    {wide && <div className="desk__corner" data-at="start"><Doing most={1} /></div>}
+    {wide && <div className="desk__corner" data-at="start"><Doing most={1} line /></div>}
     <nav className="dock" ref={nav} aria-label="Demido Studio" onWheel={onWheel}
       onPointerDown={(e) => { swipe.current = e.pointerType === 'touch' && e.isPrimary !== false && !(e.target as Element).closest('textarea') ? { x: e.clientX, y: e.clientY } : null }}
       onPointerMove={onSwipe} onPointerUp={() => { swipe.current = null }} onPointerCancel={() => { swipe.current = null }}

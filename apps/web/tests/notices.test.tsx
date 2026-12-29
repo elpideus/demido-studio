@@ -12,7 +12,7 @@ import { useAskKey } from '@/data/shell'
 import { useToasts } from '@/data/toasts'
 import { useAsking } from '@/desktop/asking'
 import { Desktop } from '@/desktop/Desktop'
-import { focus, open, useDesk, useViews } from '@/desktop/store'
+import { focus, open, useDesk, useViews, showDesktop } from '@/desktop/store'
 import { useRecent } from '@/features/files/recent'
 import { FakeCore, LATER, settle } from './fake-core'
 
@@ -122,6 +122,7 @@ describe('the notices that went by', () => {
     expect(core.last('PUT', /^\/notices$/).body).toEqual({ seen: 9 })
     expect(bell().getAttribute('aria-label')).toBe('Notices')
     expect(within(list).getByText('Waits for you')).toBeTruthy()
+    expect(list.querySelector('.lucide-phone-missed')).toBeTruthy()
     // The new one is still marked while the list is open.
     expect(list.querySelectorAll('[data-strong]').length).toBe(1)
     const asked: string[] = []
@@ -189,6 +190,16 @@ describe('the home screen', () => {
     expect(front().path).toBe('/vault/v/garden/Beans.md')
     fireEvent.click(within(card).getByText('plan.pdf'))
     expect(front().path).toBe('/files?place=f&open=plan.pdf')
+  })
+
+  it('says what is at work first, with its stop, and no card says it again', async () => {
+    await desktop()
+    act(() => { showDesktop(); useNow.setState({ now: { needs: [], needs_in_all: 0, unread: {}, working: [{ session: 'w', title: 'Sort the invoices', model: 'small', waits: false }], recent: [{ session: 'w', title: 'Sort the invoices', at: 300, answering: true }, { session: 'a', title: 'Trip to Lisbon', at: 200, answering: false }] } }) })
+    await settle(900)
+    const card = document.querySelector<HTMLElement>('.me-home__card[aria-label="Go on with"]')!
+    expect([...card.querySelectorAll('b')].map((b) => b.textContent)).toEqual(['Sort the invoices', 'Trip to Lisbon'])
+    expect(screen.getAllByRole('button', { name: 'Stop Sort the invoices' })).toHaveLength(1)
+    expect(screen.queryByRole('region', { name: 'What Demido is doing' })).toBeNull()
   })
 
   it('shows a few of many, and the rest when asked', async () => {

@@ -1,4 +1,5 @@
 /* The short notices at the edge of the window: what was done, what failed, what wants the person. */
+import type { LucideIcon } from 'lucide-react'
 import { create } from 'zustand'
 import { announce } from './announce'
 
@@ -9,6 +10,8 @@ export interface Toast {
   leaving?: boolean
   action?: { label: string; run: () => void }
   glyph?: string
+  /** A sign of its own, in place of the glyph. */
+  icon?: LucideIcon
 }
 
 export const useToasts = create<{ toasts: Toast[] }>(() => ({ toasts: [] }))
@@ -23,8 +26,8 @@ export const isFailure = (t: Toast) => t.glyph === 'task-failed' || t.glyph === 
 const going = new Map<string, { timer: ReturnType<typeof setTimeout> | null; left: number; since: number }>()
 let held = false
 
-export function toast(text: string, action?: Toast['action'], glyph?: string) {
-  const t: Toast = { id: `toast-${made++}`, text, action, glyph }
+export function toast(text: string, action?: Toast['action'], glyph?: string, icon?: LucideIcon) {
+  const t: Toast = { id: `toast-${made++}`, text, action, glyph, icon }
   if (isFailure(t)) {
     set({ toasts: [...get().toasts.filter((x) => !(isFailure(x) && x.text === text)), t] })
     return

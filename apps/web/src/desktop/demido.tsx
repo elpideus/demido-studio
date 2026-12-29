@@ -4,7 +4,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { create } from 'zustand'
-import { AppWindow, AudioLines, ChartCandlestick, ChevronDown, ChevronUp, CornerDownLeft, FileText, Globe, Mail, MessageCircle, Mic, PanelRightClose, PictureInPicture2, Plus, Square, X } from 'lucide-react'
+import { AppWindow, AudioLines, ChartCandlestick, ChevronDown, ChevronUp, CircleStop, CornerDownLeft, FileText, Globe, Mail, MessageCircle, Mic, PanelRightClose, PictureInPicture2, Plus, X } from 'lucide-react'
 import { useThingIn, type About, type Thing } from '@/data/about'
 import { ask, ASKED, newTalk, stopTalk, useNow, useTalk, type Need, type Working } from '@/data/desk'
 import { setDraft, useDraft } from '@/data/drafts'
@@ -14,7 +14,7 @@ import { useLocal } from '@/data/local-models'
 import { holdsUp, phaseSaid } from '@/data/phase'
 import { modelName, useChosenModels, useProviders } from '@/data/providers'
 import { stopAnswer, useOpenSession, useReal } from '@/data/real-sessions'
-import { useSettings } from '@/data/settings'
+import { useSetting, useSettings } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { Dictation } from '@/data/voice'
 import { Asking, PlanForYes } from '@/features/sessions'
@@ -27,8 +27,8 @@ import { clock } from '@/ui/format'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { CLASSIC } from './asked'
 import { GoContext, hideTalk, pressTalk, showTalk, useAsking } from './asking'
-import { isTalk, open, useDesk } from './store'
-import { useSlim } from './themes'
+import { gap, isTalk, open, useDesk } from './store'
+import { useLayout, useSlim } from './themes'
 import { useCloseHere, useHasWindows } from './views'
 
 /** Whether the panel of the side layout is shown. Kept in this browser. */
@@ -165,7 +165,7 @@ export function AskBox({ lead, focus, place }: { lead?: ReactNode; focus?: boole
           if (isSend(e)) { e.preventDefault(); void ask() }
           if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); if (inWindow) closeHere(); else { hideTalk(); e.currentTarget.blur() } }
         }} />
-      {answering && shown && <Tip label="Stop"><Button variant="ghost" size="sm" iconOnly aria-label="Stop" onClick={stopTalk}><Icon icon={Square} size="sm" /></Button></Tip>}
+      {answering && shown && <Tip label="Stop"><Button variant="ghost" size="sm" iconOnly aria-label="Stop" onClick={stopTalk}><Icon icon={CircleStop} size="sm" /></Button></Tip>}
       {text.trim() && <Tip label={answering && shown ? 'Send after this answer (Enter)' : 'Send (Enter)'}><Button variant="ghost" size="sm" iconOnly type="submit" disabled={sending} aria-label="Send"><Icon icon={CornerDownLeft} size="sm" /></Button></Tip>}
       <Tip label={heard.on ? 'Stop dictating' : 'Dictate'}><Button variant="ghost" size="sm" iconOnly pressed={heard.on} aria-label={heard.on ? 'Stop dictating' : 'Dictate'} onClick={heard.toggle}><Icon icon={Mic} size="sm" /></Button></Tip>
       <Tip label="Talk with Demido"><Button variant="ghost" size="sm" iconOnly aria-label="Talk with Demido" onClick={() => go('/voice/talk')}><Icon icon={AudioLines} size="sm" /></Button></Tip>
@@ -229,7 +229,7 @@ export function TalkActs({ onClose }: { onClose?: () => void }) {
 
 /* ───────── what it is doing ───────── */
 
-function DoingRow({ w }: { w: Working }) {
+export function DoingRow({ w }: { w: Working }) {
   const at = useStanding(w.session, w.model)
   const go = useContext(GoContext)
   const model = useProviders((s) => modelName(w.model, s.providers))
@@ -239,27 +239,28 @@ function DoingRow({ w }: { w: Working }) {
         <Glyph name={at.sign} busy={at.busy} tone={at.tone} />
         <span><b>{w.title}</b><small>{at.said.startsWith(model) ? at.said : `${model} · ${at.said}`}</small></span>
       </button>
-      <Tip label="Stop"><Button variant="ghost" size="sm" iconOnly aria-label={`Stop ${w.title}`} onClick={() => void stopAnswer(w.session)}><Icon icon={Square} size="sm" /></Button></Tip>
+      <Tip label="Stop"><Button variant="ghost" size="sm" iconOnly aria-label={`Stop ${w.title}`} onClick={() => void stopAnswer(w.session)}><Icon icon={CircleStop} size="sm" /></Button></Tip>
     </div>
   )
 }
 /** What Demido does now, but for what is on show already with its own stop: the talk, and the session in front. */
-function useDoing(): Working[] {
+export function useDoing(): Working[] {
   const now = useNow((s) => s.now)
   const talk = useTalk((s) => (s.open ? s.session : null))
   const away = useDesk((s) => s.wins.some((w) => isTalk(w) && w.minimized))
   const front = useDesk((s) => s.wins.filter((w) => !w.minimized && !w.out && !isTalk(w)).sort((a, b) => b.z - a.z)[0]?.path)
   return (now?.working ?? []).filter((w) => (away || w.session !== talk) && front?.split(/[?]/)[0] !== `/sessions/${w.session}`)
 }
-export function Doing({ most = 3 }: { most?: number }) {
+/** `line`: all on one line, for a bar: how many more there are stands at the end of it. */
+export function Doing({ most = 3, line }: { most?: number; line?: boolean }) {
   const list = useDoing()
   if (!list.length) return null
   return (
-    <div className="me-doings">
+    <div className="me-doings" data-line={line ? '' : undefined}>
       {list.slice(0, most).map((w) => <DoingRow key={w.session} w={w} />)}
       {list.length > most && (
         <Popover.Root>
-          <Popover.Trigger className="me-doing__more">And {list.length - most} more</Popover.Trigger>
+          <Popover.Trigger className="me-doing__more" aria-label={line ? `And ${list.length - most} more` : undefined}>{line ? `+${list.length - most}` : `And ${list.length - most} more`}</Popover.Trigger>
           <Popover.Portal><Popover.Positioner side="top" align="start" sideOffset={10} className="app-layer"><Popover.Popup className="d-menu app-pop"><Popover.Title className="desk-label">At work now</Popover.Title><div className="me-doings me-doings--all">{list.map((w) => <DoingRow key={w.session} w={w} />)}</div></Popover.Popup></Popover.Positioner></Popover.Portal>
         </Popover.Root>
       )}
@@ -278,12 +279,20 @@ function useLasts(on: boolean, ms: number) {
   return on && lasts
 }
 const SHUT = 'demido.doing'
-/** What Demido does, in the corner over the windows, for the layouts with no part of their own that always shows it. It can
-    be made small, and stays so: how many things there are is still said. */
-export function NowCard() {
+/** What Demido does, in a corner of the desktop, for the layouts with no part of their own that always shows it. It can be
+    made small, and stays so: how many things there are is still said. It lies over no window: where one is, Demido's mark
+    says how many there are, and its window lists them. That window open, or the home screen in sight, they are there already. */
+export function NowCard({ home }: { home: boolean }) {
   const list = useDoing()
   const [shut, setShut] = useState(() => localStorage.getItem(SHUT) === 'small')
-  if (!useLasts(list.length > 0, 800)) return null
+  const { side } = useLayout()
+  const rem = useSetting<number>('appearance.textSize', 100) / 100 * 16
+  const high = (shut ? 2 : 2.5 + 3.75 * Math.min(list.length, 3) + (list.length > 3 ? 1.75 : 0)) * rem, wide = (shut ? 16 : 20) * rem
+  const under = useDesk((s) => s.wins.some((w) => !w.minimized && !w.out && w.y + w.h > s.area.h - high - 2 * gap() && (side === 'right' ? w.x + w.w > s.area.w - wide - 2 * gap() : w.x < wide + 2 * gap())))
+  const lasts = useLasts(list.length > 0, 800)
+  const talks = useTalk((s) => s.open)
+  const bare = useDeskEmpty()
+  if (!lasts || under || talks || (home && bare)) return null
   const waits = list.some((w) => w.waits)
   const fold = () => { setShut(!shut); localStorage.setItem(SHUT, shut ? '' : 'small') }
   return (
@@ -318,9 +327,11 @@ function NeedRow({ n, account }: { n: Need; account?: string | null }) {
 export function DockMark({ side }: { side: 'top' | 'right' | 'bottom' | 'left' }) {
   const shown = useTalk((s) => s.open)
   const mood = useMood()
+  const doing = useDoing().length, n = useLasts(doing > 0, 800) ? doing : 0
+  const how = n ? `${n === 1 ? 'One thing' : `${n} things`} at work${mood === 'waiting' ? ', waiting for you' : ''}` : MOOD[mood]
   return (
-    <Tip side={side} label={`Ask Demido (Ctrl+J) · ${MOOD[mood]}`}>
-      <button type="button" className="dock__me" aria-label={`Ask Demido. ${MOOD[mood]}`} aria-expanded={shown} onClick={pressTalk}><Orb /></button>
+    <Tip side={side} label={`Ask Demido (Ctrl+J) · ${how}`}>
+      <button type="button" className="dock__me" aria-label={`Ask Demido. ${how}`} aria-expanded={shown} onClick={pressTalk}><Orb />{n > 0 && <span className="dock__n">{n > 99 ? '99+' : n}</span>}</button>
     </Tip>
   )
 }

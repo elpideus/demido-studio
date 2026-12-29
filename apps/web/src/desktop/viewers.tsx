@@ -31,7 +31,7 @@ export function Gallery({ start, all, saves = true }: { start: Seen; all: Seen[]
   const save = saves && !now.src.startsWith('blob:')
   useHead({
     title: called(now),
-    tools: <>{all.length > 1 && at >= 0 && <span className="look__n">{at + 1} of {all.length}</span>}{save && <Tip label="Save it on this computer"><a className="d-button d-button--ghost d-button--sm d-button--icon" href={saveAt(now.src)} download aria-label="Save it on this computer"><Icon icon={Download} size="sm" /></a></Tip>}</>,
+    tools: <>{all.length > 1 && at >= 0 && <span className="viewpic__n">{at + 1} of {all.length}</span>}{save && <Tip label="Save it on this computer"><a className="d-button d-button--ghost d-button--sm d-button--icon" href={saveAt(now.src)} download aria-label="Save it on this computer"><Icon icon={Download} size="sm" /></a></Tip>}</>,
   })
   useKeysHere(box, true, (e) => {
     const to = e.key === 'ArrowLeft' ? before : e.key === 'ArrowRight' ? after : undefined
@@ -39,15 +39,15 @@ export function Gallery({ start, all, saves = true }: { start: Seen; all: Seen[]
     if (to && !((e.target as Element | null)?.tagName === 'VIDEO')) { e.preventDefault(); setNow(to) }
   })
   return (
-    <div className="look" ref={box}>
-      <div className="look__it" data-whole={whole ? '' : undefined}>
+    <div className="viewpic" ref={box}>
+      <div className="viewpic__it" data-whole={whole ? '' : undefined}>
         {now.kind === 'image'
           ? <img key={now.src} src={now.src} alt={now.words || `A picture${now.who ? ` from ${now.who}` : ''}`} onClick={() => setWhole(!whole)} />
           : <video key={now.src} src={now.src} controls autoPlay preload="auto" />}
       </div>
-      {before && <span className="look__go" data-to="before"><Button variant="ghost" iconOnly aria-label="The one before" onClick={() => setNow(before)}><Icon icon={ChevronLeft} /></Button></span>}
-      {after && <span className="look__go" data-to="after"><Button variant="ghost" iconOnly aria-label="The next one" onClick={() => setNow(after)}><Icon icon={ChevronRight} /></Button></span>}
-      {now.words && <p className="look__words" dir="auto">{now.words}</p>}
+      {before && <span className="viewpic__go" data-to="before"><Button variant="ghost" iconOnly aria-label="The one before" onClick={() => setNow(before)}><Icon icon={ChevronLeft} /></Button></span>}
+      {after && <span className="viewpic__go" data-to="after"><Button variant="ghost" iconOnly aria-label="The next one" onClick={() => setNow(after)}><Icon icon={ChevronRight} /></Button></span>}
+      {now.words && <p className="viewpic__words" dir="auto">{now.words}</p>}
     </div>
   )
 }

@@ -67,16 +67,19 @@ export function useLiveList(ms = 400) {
 }
 
 // ───────────── icon and glyph ─────────────
-export function Icon({ icon: I, size, label }: { icon: LucideIcon; size?: 'sm' | 'lg' | 'xl'; label?: string }) {
+type Tone = 'live' | 'caution' | 'danger'
+const toned = (tone?: Tone) => (tone === 'live' ? 'var(--d-color-accent-base)' : tone ? `var(--d-color-${tone}-base)` : undefined)
+
+export function Icon({ icon: I, size, label, tone }: { icon: LucideIcon; size?: 'sm' | 'lg' | 'xl'; label?: string; tone?: Tone }) {
   return (
-    <span className={cx('d-icon', size && `d-icon--${size}`)} role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
+    <span className={cx('d-icon', size && `d-icon--${size}`)} style={tone && { color: toned(tone) }} role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
       <I />
     </span>
   )
 }
 
-export function Glyph({ name, label, busy, tone, size, style }: { name?: string; label?: string; busy?: boolean; tone?: 'live' | 'caution' | 'danger'; size?: string; style?: CSSProperties }) {
-  const color = tone === 'live' ? 'var(--d-color-accent-base)' : tone === 'caution' ? 'var(--d-color-caution-base)' : tone === 'danger' ? 'var(--d-color-danger-base)' : undefined
+export function Glyph({ name, label, busy, tone, size, style }: { name?: string; label?: string; busy?: boolean; tone?: Tone; size?: string; style?: CSSProperties }) {
+  const color = toned(tone)
   return (
     <span
       className="d-glyph"
