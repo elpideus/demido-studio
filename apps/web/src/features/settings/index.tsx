@@ -2,12 +2,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import type { LucideIcon } from 'lucide-react'
-import { SearchX, Settings as SettingsIcon } from 'lucide-react'
+import { ArrowUpRight, SearchX, Settings as SettingsIcon } from 'lucide-react'
 import { allFeatures, type Feature } from '@/app/registry'
 import type { CoreSetting } from '@/data/core'
 import { answers } from '@/data/find'
 import { useSettings } from '@/data/settings'
-import { Button, Empty, SettingRow, Skeleton } from '@/ui'
+import { Button, Empty, Icon, SettingRow, Skeleton } from '@/ui'
 import { Find, Group, List, Place } from '@/ui/list'
 import { useSearched, useThingShown } from '@/ui/searched'
 import { Main, Screen, Side } from '@/ui/screen'
@@ -31,7 +31,7 @@ const SECTIONS: SettingsSection[] = [
 ]
 
 interface Shown { id: string; name: string; about: string; words: string; full: boolean; body: ReactNode }
-interface ShownSection { id: string; title: string; lead?: string; icon: LucideIcon; group: string; parts: Category['parts']; rows: Shown[] }
+interface ShownSection { id: string; title: string; lead?: string; icon: LucideIcon; group: string; parts: Category['parts']; leads?: string; rows: Shown[] }
 
 /** One list from two sources: what the core declares, and what this window keeps for itself. What the core declares and
     nobody names is added under its section, so a new one needs no change here. */
@@ -52,7 +52,7 @@ function useSections(): ShownSection[] {
       })
       const rows = (own?.settings ?? []).flatMap((d) => (typeof d !== 'string' ? [row(d)] : core[d] ? [row(core[d].def, core[d])] : []))
       for (const e of Object.values(core)) if (e.def.section === at.id && !placed.has(e.def.id) && !INSIDE_ANOTHER.has(e.def.id)) rows.push(row(e.def, e))
-      return { id: at.id, title, lead: own?.lead ?? theirs?.lead ?? undefined, icon: at.icon, group, parts: at.parts, rows }
+      return { id: at.id, title, lead: own?.lead ?? theirs?.lead ?? undefined, icon: at.icon, group, parts: at.parts, leads: at.leads, rows }
     }
     const plan = GROUPS.flatMap((g) => g.categories.map((c) => { ids.delete(c.id); return section(c, g.title) }))
     return [...plan, ...[...ids].map((id) => section({ id, icon: OTHER }, 'Demido'))].filter((s) => s.rows.length)
@@ -123,7 +123,7 @@ function SettingsPage() {
             const here = found.filter((s) => s.group === g.title)
             return here.length > 0 && (
               <Group key={g.title} label={g.title}>
-                {here.map((s) => <Place key={s.id} icon={s.icon} name={s.title} count={needle ? s.rows.length : undefined} current={!needle && s.id === at?.id} onSelect={() => open(s.id)} />)}
+                {here.map((s) => <Place key={s.id} icon={s.icon} name={s.title} count={needle ? s.rows.length : undefined} current={!needle && s.id === at?.id} opens={!s.leads} end={s.leads && !needle ? <Icon icon={ArrowUpRight} size="sm" label="Opens in a window of its own" /> : undefined} onSelect={() => (s.leads && !needle ? go(s.leads) : open(s.id))} />)}
               </Group>
             )
           })}

@@ -41,7 +41,7 @@ describe('the Settings screen', () => {
   const show = async () => {
     const { feature } = await import('@/features/settings')
     const { followSettings } = await start()
-    render(<MemoryRouter initialEntries={['/settings']}><Routes><Route path="/settings/*" element={<feature.Page />} /></Routes></MemoryRouter>)
+    render(<MemoryRouter initialEntries={['/settings']}><Routes><Route path="/settings/*" element={<feature.Page />} /><Route path="/signing-in" element={<p>The window for signing in</p>} /></Routes></MemoryRouter>)
     return followSettings
   }
 
@@ -50,12 +50,18 @@ describe('the Settings screen', () => {
     expect(screen.queryAllByRole('switch')).toEqual([])
   })
 
+  it('opens the window for signing in at once, without a page that only holds the way there', async () => {
+    await show()
+    fireEvent.click([...document.querySelectorAll<HTMLElement>('.scr__side .d-place')].find((p) => p.dataset.item === 'Signing in')!)
+    expect(screen.getByText('The window for signing in')).toBeTruthy()
+  })
+
   it('shows what the core declares in its own words, what this window keeps, and nothing else', async () => {
     core.reply('GET', /^\/settings$/, () => ({ sections: [{ id: 'models', title: 'Models', lead: null }, { id: 'extra', title: 'Something new', lead: null }], settings: [declared('extra.one', 'extra', 'A new one'), declared('models.idleUnload', 'models', 'Unload when idle')] }))
     const follow = await show()
     void follow(); await settle(20)
     // Every category in turn, as its place at the left opens it.
-    const places = [...document.querySelectorAll<HTMLElement>('.scr__side .d-place')].map((p) => p.dataset.item!)
+    const places = [...document.querySelectorAll<HTMLElement>('.scr__side .d-place')].map((p) => p.dataset.item!).filter((p) => p !== 'Signing in')
     expect(places).toEqual(expect.arrayContaining(['Models', 'Something new']))
     const names = new Set<string>()
     for (const place of places) {

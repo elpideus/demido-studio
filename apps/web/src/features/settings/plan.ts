@@ -14,6 +14,8 @@ export interface Category {
   icon: LucideIcon
   /** Its name here, where the core's own is longer or in the core's words. */
   title?: string
+  /** All it holds is the way to a window of its own: choosing it opens that window. */
+  leads?: string
   /** What stands together, under a heading of its own. Those left out come first, without one. */
   parts?: { title: string; ids: string[] }[]
 }
@@ -30,7 +32,7 @@ export const GROUPS: { title: string; categories: Category[] }[] = [
         ],
       },
       { id: 'sessions', icon: MessageSquare },
-      { id: 'signin', icon: ShieldCheck },
+      { id: 'signin', icon: ShieldCheck, leads: '/signing-in' },
     ],
   },
   {

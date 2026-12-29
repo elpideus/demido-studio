@@ -7,7 +7,7 @@ import { Command } from '@/app/command'
 import { showSettings } from '@/app/settings-at'
 import { coreSend } from '@/data/core'
 import { toast } from '@/data/toasts'
-import { Button, Dialog, Empty, Icon, Section, SettingRow, Signal, Skeleton } from '@/ui'
+import { Button, Dialog, Empty, Icon, Section, SettingRow, Signal, Skeleton, coded } from '@/ui'
 import { clock, longTime, plural, shortTime } from '@/ui/format'
 import { List, Place } from '@/ui/list'
 import { Main, Screen, Side } from '@/ui/screen'
@@ -186,7 +186,7 @@ function Passkeys({ s, act, read }: Of) {
             </div>
             <Button type="submit" variant="primary" disabled={!s.fresh || busy}><Icon icon={Plus} size="sm" />{busy ? 'Waiting for your device…' : 'Add a passkey'}</Button>
           </form>
-        ) : <p className="sin-note">{s.here.passkeys_possible ? 'This browser has no passkeys.' : s.here.why_no_passkeys} A passkey is made in a browser signed in at the name it is for.</p>}
+        ) : <p className="sin-note">{s.here.passkeys_possible ? 'This browser has no passkeys.' : coded(s.here.why_no_passkeys ?? '')} A passkey is made in a browser signed in at the name it is for.</p>}
       </Section>
       {taking && <Taking title={`Remove the passkey “${taking.name}”?`} text={`That device no longer signs in with it at ${taking.rp_id}.${lastWay(s, 'passkey') ? LAST_WAY : ''}`} verb="Remove" onClose={() => setTaking(null)} onYes={() => act(() => coreSend('DELETE', `/security/passkeys/${encodeURIComponent(taking.id)}`), `${taking.name} is removed.`)} />}
     </Page>

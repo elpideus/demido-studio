@@ -78,6 +78,9 @@ export function Icon({ icon: I, size, label, tone }: { icon: LucideIcon; size?: 
   )
 }
 
+/** A sentence of the core's with the commands in it, written between `backticks`, drawn as commands. */
+export const coded = (text: string) => text.split(/`([^`]+)`/).map((x, i) => (i % 2 ? <code key={i}>{x}</code> : x))
+
 export function Glyph({ name, label, busy, tone, size, style }: { name?: string; label?: string; busy?: boolean; tone?: Tone; size?: string; style?: CSSProperties }) {
   const color = toned(tone)
   return (

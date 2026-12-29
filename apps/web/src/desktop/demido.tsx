@@ -18,6 +18,7 @@ import { useSetting, useSettings } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { Dictation } from '@/data/voice'
 import { Asking, PlanForYes } from '@/features/sessions'
+import { SERVICES } from '@/features/messages/services'
 import { stepSaid } from '@/features/sessions/said'
 import { useStanding } from '@/features/sessions/standing'
 import { Button, Glyph, Icon, Tip } from '@/ui'
@@ -304,18 +305,22 @@ export function NowCard({ home }: { home: boolean }) {
     </section>
   )
 }
-/** What waits for the person, the first few. Two that would read the same say which account each is in. */
+/** What waits for the person, the first few. Two that would read the same say which account each is in, or which app where
+    the accounts are called the same. */
 export function Needs({ of, most }: { of: Need[]; most: number }) {
   const said = (n: Need) => `${n.kind}\n${n.title}\n${n.text}`
-  const all = of.map(said)
-  return of.slice(0, most).map((n, i) => <NeedRow key={`${n.kind}${n.of}${n.chat ?? ''}`} n={n} account={all.indexOf(all[i]!) !== all.lastIndexOf(all[i]!) ? n.account : null} />)
+  return of.slice(0, most).map((n) => {
+    const same = of.filter((x) => said(x) === said(n)), app = SERVICES.find((s) => s.id === n.service)?.name
+    const among = same.length < 2 ? null : same.filter((x) => x.account === n.account).length > 1 && app ? app : n.account
+    return <NeedRow key={`${n.kind}${n.of}${n.chat ?? ''}`} n={n} among={among} />
+  })
 }
-function NeedRow({ n, account }: { n: Need; account?: string | null }) {
-  const lead = n.kind === 'mail' ? <Icon icon={Mail} size="sm" /> : n.kind === 'chat' ? <Icon icon={MessageCircle} size="sm" /> : <Glyph name="task-needs-input" tone="caution" />
+function NeedRow({ n, among }: { n: Need; among?: string | null }) {
+  const lead = n.kind === 'mail' ? <Icon icon={Mail} size="sm" /> : n.kind === 'chat' ? <Icon icon={SERVICES.find((s) => s.id === n.service)?.icon ?? MessageCircle} size="sm" /> : <Glyph name="task-needs-input" tone="caution" />
   return (
     <button type="button" className="me-need" onClick={() => open(pathOf(n))}>
       <span className="me-need__lead">{lead}</span>
-      <span className="me-need__text"><b>{n.title}</b><small>{account && `${account} · `}{n.kind === 'mail' && n.count > 1 ? `${n.text}, and ${n.count - 1} more` : n.text || (n.kind === 'chat' ? 'A message' : '')}</small></span>
+      <span className="me-need__text"><b>{n.title}</b><small>{among && `${among} · `}{n.kind === 'mail' && n.count > 1 ? `${n.text}, and ${n.count - 1} more` : n.text || (n.kind === 'chat' ? 'A message' : '')}</small></span>
       {n.kind === 'chat' && n.count > 1 && <span className="me-need__n">{n.count > 99 ? '99+' : n.count}</span>}
     </button>
   )

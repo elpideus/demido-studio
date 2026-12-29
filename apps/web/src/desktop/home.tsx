@@ -1,7 +1,7 @@
 /* The home screen (DECISIONS I28; the owner, 2026-12-29): on the desktop, over the wallpaper and under every window.
    The date, a place to ask, what waits for the person, what to go on with. A setting turns it off. */
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { CalendarClock, MessageSquare, NotebookPen, Search } from 'lucide-react'
+import { Box, CalendarClock, Mail, MessageCircle, MessageSquare, NotebookPen, Search } from 'lucide-react'
 import { useApps } from '@/data/apps'
 import { ASKED, useNow, type Recent, type Working } from '@/data/desk'
 import { dropDraft, useDraft } from '@/data/drafts'
@@ -10,7 +10,7 @@ import { fileAddress } from '@/features/files/acts'
 import { entryAt, signOf } from '@/features/files/kinds'
 import { useRecent, type Recent as Opened } from '@/features/files/recent'
 import { isNote, noteName, noteUrl } from '@/features/vault/links'
-import { Glyph, Icon } from '@/ui'
+import { Icon } from '@/ui'
 import { namedDay, shortTime } from '@/ui/format'
 import { AskBox, DoingRow, Needs, useDeskEmpty, useDoing } from './demido'
 import { entries } from './entries'
@@ -63,6 +63,14 @@ function AskOrFind() {
     </div>
   )
 }
+
+/** Where to begin, on a desktop with nothing of the person's in it yet. */
+const START = [
+  { path: '/models', icon: Box, title: 'Choose a model', sub: 'One that fits this computer' },
+  { path: '/email', icon: Mail, title: 'Add your mail', sub: 'Read and write it here' },
+  { path: '/messages/whatsapp', icon: MessageCircle, title: 'Connect your chats', sub: 'WhatsApp, Telegram and Discord' },
+  { path: '/schedules', icon: CalendarClock, title: 'Set up a schedule', sub: 'Something Demido does by itself, at a time you choose' },
+]
 
 /** How many of each card are shown before "Show all". */
 const FEW = 4
@@ -129,8 +137,11 @@ export function Home({ box, works }: { box: boolean; works: boolean }) {
         {now && !needs.length && recent?.length === 0 && (
           <section className="me-home__card">
             <h2 className="desk-label">Start with</h2>
-            <button type="button" className="me-need" onClick={() => open('/models')}><span className="me-need__lead"><Glyph name="model-unloaded" /></span><span className="me-need__text"><b>Choose a model</b><small>One that fits this computer</small></span></button>
-            <button type="button" className="me-need" onClick={() => open('/schedules')}><span className="me-need__lead"><Icon icon={CalendarClock} size="sm" /></span><span className="me-need__text"><b>Set up a schedule</b><small>Something Demido does by itself, at a time you choose</small></span></button>
+            {START.map((x) => (
+              <button key={x.path} type="button" className="me-need" onClick={() => open(x.path)}>
+                <span className="me-need__lead"><Icon icon={x.icon} size="sm" /></span><span className="me-need__text"><b>{x.title}</b><small>{x.sub}</small></span>
+              </button>
+            ))}
           </section>
         )}
       </div>

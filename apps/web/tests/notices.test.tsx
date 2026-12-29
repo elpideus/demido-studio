@@ -216,9 +216,10 @@ describe('the home screen', () => {
   it('names the account where two rows would read the same, and only there', async () => {
     const chat = (of: string, account: string, title = 'Charles'): Need => ({ kind: 'chat', of, chat: 'c', service: 'telegram', account, title, text: 'Charles asks for a secret chat', count: 1, at: 1 })
     await desktop()
-    has({ needs: [chat('1', '@mira'), chat('2', '@mira_work'), chat('3', '@mira', 'Anna')] })
+    has({ needs: [chat('1', '@mira'), chat('2', '@mira_work'), chat('3', '@mira', 'Anna'), chat('4', 'Mira', 'Choir'), { ...chat('5', 'Mira', 'Choir'), service: 'whatsapp' }] })
+    fireEvent.click(within(document.querySelector<HTMLElement>('.me-home__card[aria-label="Needs you"]')!).getByText('Show 1 more'))
     const said = [...document.querySelectorAll('.me-home__card[aria-label="Needs you"] small')].map((s) => s.textContent)
-    expect(said).toEqual(['@mira · Charles asks for a secret chat', '@mira_work · Charles asks for a secret chat', 'Charles asks for a secret chat'])
+    expect(said).toEqual(['@mira · Charles asks for a secret chat', '@mira_work · Charles asks for a secret chat', 'Charles asks for a secret chat', 'Telegram · Charles asks for a secret chat', 'WhatsApp · Charles asks for a secret chat'])
   })
 
   it('is shown by a press in the dock, which then brings the windows back', async () => {
