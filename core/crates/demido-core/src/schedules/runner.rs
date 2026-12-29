@@ -10,20 +10,27 @@
 //! several times over (J9). A run that cannot have its model is left out; but one that comes only once stays due, says
 //! since when it waits, and runs when it can (`not_yet`). What a run did is in the schedule's session, and the window is
 //! told (J6).
+//!
+//! A run that is given what is new since the last (J18) is shown it before it begins. A fault in a run ends that run and
+//! no more than that (J24), and a run whose end could not be saved is saved as soon as it can be, never said to be done
+//! before.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
-use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::json;
+use tokio::task::JoinSet;
 
+use super::news::Fresh;
 use super::when::{Price, Watch, When, number};
-use super::{New, Run, Schedule, Schedules, Watched, one_line};
+use super::{Also, New, Run, Schedule, Schedules, Watched, Why, one_line};
 use crate::chat::Chat;
 use crate::events::EventLog;
+use crate::jobs::{kept_running, said_by, tell};
 use crate::sessions::{Session, Sessions};
 use crate::{Error, Result, now_ms};
 
@@ -35,6 +42,8 @@ pub const LATE_AFTER_MS: i64 = 2 * 60_000;
 const AT_MOST: Duration = Duration::from_secs(30 * 60);
 /// The longest a run waits for another answer to be done with its model.
 const WAITS_AT_MOST: Duration = Duration::from_secs(30 * 60);
+/// The longest the reading of what is new may take, all of it together.
+const NEWS_AT_MOST: Duration = Duration::from_secs(5 * 60);
 /// How long one that runs only once waits for its model before it is left out after all: over a weekend, or a week away.
 const ONCE_WAITS_AT_MOST_MS: i64 = 7 * 24 * 60 * 60_000;
 /// How often a server that is off is asked again for one that waits for it.
@@ -43,7 +52,7 @@ const ASKED_AGAIN_AFTER: Duration = Duration::from_secs(60);
 /// What one that runs only once waits for.
 const ITS_SESSION: &str = "Its session is still being answered.";
 const THE_MODELS: &str = "Another session is still being answered by a model on this computer.";
-const ITS_SERVER: &str = "The server its model is on does not answer.";
+pub(super) const ITS_SERVER: &str = "The server its model is on does not answer.";
 
 /// How many monitors are read at once at most.
 const MONITORS_AT_ONCE: usize = 4;
@@ -54,16 +63,38 @@ struct Outcome {
     message: Option<String>,
     note: String,
     watched: Option<Watched>,
+    also: Also,
     /// Nothing was done, and later it may be: what for.
     waits_for: Option<&'static str>,
 }
 
 impl Outcome {
-    fn failed(note: impl Into<String>) -> Self {
-        Self { state: "failed", message: None, note: note.into(), watched: None, waits_for: None }
+    fn new(state: &'static str, note: impl Into<String>) -> Self {
+        Self { state, message: None, note: note.into(), watched: None, also: Also::default(), waits_for: None }
     }
-    fn skipped(note: impl Into<String>) -> Self {
-        Self { state: "skipped", message: None, note: note.into(), watched: None, waits_for: None }
+    fn failed(why: Why, note: impl Into<String>) -> Self {
+        Self { also: Also { why: Some(why), ..Also::default() }, ..Self::new("failed", note) }
+    }
+    fn skipped(why: Why, note: impl Into<String>) -> Self {
+        Self { also: Also { why: Some(why), ..Also::default() }, ..Self::new("skipped", note) }
+    }
+}
+
+/// A run that ended, and whose end could not be saved yet.
+struct Unsaved {
+    run: String,
+    outcome: Outcome,
+}
+
+/// Takes a schedule off the running ones when its run ends, however it ends.
+struct Running<'a> {
+    of: &'a Scheduler,
+    id: &'a str,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.of.running().remove(self.id);
     }
 }
 
@@ -76,6 +107,13 @@ pub struct Scheduler {
     running: Mutex<HashSet<String>>,
     /// The schedules waiting for the vault to be unlocked, said once each (U43).
     waiting: Mutex<HashSet<String>>,
+    /// Runs that ended and could not be saved, by their schedule: it does not run again before they are.
+    unsaved: Mutex<HashMap<String, Unsaved>>,
+    /// What went wrong with the schedules themselves since the last look: a run that could not be begun or saved.
+    trouble: Mutex<Option<String>>,
+    /// Tests only: the next run breaks, as a fault in Demido would break it.
+    #[cfg(test)]
+    pub(crate) breaks: AtomicBool,
     /// When the server of one that waits for it was last asked.
     asked: Mutex<HashMap<String, Instant>>,
     at_most: Duration,
@@ -93,6 +131,10 @@ impl Scheduler {
             events,
             running: Mutex::default(),
             waiting: Mutex::default(),
+            unsaved: Mutex::default(),
+            trouble: Mutex::default(),
+            #[cfg(test)]
+            breaks: AtomicBool::new(false),
             asked: Mutex::default(),
             at_most: AT_MOST,
             waits_at_most: WAITS_AT_MOST,
@@ -116,6 +158,16 @@ impl Scheduler {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn unsaved(&self) -> std::sync::MutexGuard<'_, HashMap<String, Unsaved>> {
+        self.unsaved.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes what went wrong, for the next look to say (`jobs`): a full disk is no fault of one run.
+    fn troubled(&self, what: String) {
+        tracing::warn!("{what}");
+        *self.trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(what);
+    }
+
     /// Whether a schedule is running now.
     pub fn is_running(&self, id: &str) -> bool {
         self.running().contains(id)
@@ -129,41 +181,78 @@ impl Scheduler {
     }
 
     /// Looks for what is due every few seconds, for as long as the server runs. A task may take half an hour, or wait as
-    /// long for its model: the monitors due meanwhile are read all the same.
-    pub async fn keep_looking(&self) {
-        let every = || {
-            let mut every = tokio::time::interval(LOOK_EVERY);
-            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            every
-        };
-        let tasks = async {
-            let mut every = every();
-            loop {
-                every.tick().await;
-                self.run_tasks(now_ms()).await;
+    /// long for its model: the monitors due meanwhile are read all the same. A fault in one round ends neither (J24).
+    pub async fn keep_looking(self: &Arc<Self>) {
+        let this: &Self = self;
+        let tasks = kept_running("schedule tasks", "Your schedules", LOOK_EVERY, self.events.clone(), move || this.tasks_round());
+        let under_way: Mutex<JoinSet<()>> = Mutex::default();
+        let under_way = &under_way;
+        let monitors = kept_running("schedules", "Your schedules", LOOK_EVERY, self.events.clone(), move || std::future::ready(self.monitors_round(under_way)));
+        tokio::join!(tasks, monitors);
+    }
+
+    async fn tasks_round(&self) -> Result<()> {
+        self.run_tasks(now_ms()).await;
+        Ok(())
+    }
+
+    /// Begins the monitors that are due, each on its own, and says what went wrong since the last round. This round is
+    /// never held up, so it also puts right what a moved clock left wrong, and saves what could not be saved.
+    fn monitors_round(self: &Arc<Self>, under_way: &Mutex<JoinSet<()>>) -> Result<()> {
+        self.put_in_order(now_ms());
+        let mut under_way = under_way.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some(ended) = under_way.try_join_next() {
+            if let Err(e) = ended {
+                self.troubled(format!("A monitor broke off: {e}"));
             }
-        };
-        let monitors = async {
-            let mut every = every();
-            let mut under_way = FuturesUnordered::new();
-            loop {
-                tokio::select! {
-                    _ = every.tick() => {
-                        for schedule in self.due(now_ms(), true) {
-                            if under_way.len() < MONITORS_AT_ONCE && !self.is_running(&schedule.id) {
-                                under_way.push(self.run_due(schedule));
-                            }
-                        }
-                    }
-                    Some(()) = under_way.next() => {}
+        }
+        for schedule in self.due(now_ms(), true) {
+            if under_way.len() < MONITORS_AT_ONCE && !self.is_running(&schedule.id) {
+                let this = self.clone();
+                under_way.spawn(async move { this.run_due(schedule).await });
+            }
+        }
+        match self.trouble.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            Some(trouble) => Err(Error::Other(trouble)),
+            None => Ok(()),
+        }
+    }
+
+    /// What is done before each look: the next times are put right after the clock or the time zone moved (J24), runs
+    /// whose end could not be saved are saved, and what was deleted long ago is forgotten.
+    fn put_in_order(&self, now: i64) {
+        self.unsaved().retain(|_, kept| match self.end(&kept.run, &kept.outcome) {
+            Ok(_) => false,
+            Err(e) => {
+                self.troubled(format!("How a run of a schedule ended could not be saved: {e}"));
+                true
+            }
+        });
+        match self.schedules.set_right(now) {
+            Ok(moved) => {
+                for schedule in moved {
+                    tell(&self.events, "schedule.moved", &schedule.id, json!({ "what": schedule.what, "next_at": schedule.next_at }));
                 }
             }
-        };
-        tokio::join!(tasks, monitors);
+            Err(e) => self.troubled(format!("The next times of the schedules could not be looked at: {e}")),
+        }
+        if let Err(e) = self.schedules.forget_deleted(now) {
+            self.troubled(format!("The schedules deleted long ago could not be cleared away: {e}"));
+        }
+    }
+
+    /// Says of each run left unfinished when Demido stopped that it failed, in the log and in the window (J10).
+    pub fn close_unfinished(&self) -> Result<usize> {
+        let runs = self.schedules.close_unfinished()?;
+        for run in &runs {
+            self.say_it_ran(run, &self.schedules.any(&run.schedule_id)?);
+        }
+        Ok(runs.len())
     }
 
     /// Runs whatever is due by `now`, and ends when all of it has run.
     pub async fn look(&self, now: i64) {
+        self.put_in_order(now);
         let monitors = futures_util::stream::iter(self.due(now, true)).for_each_concurrent(MONITORS_AT_ONCE, |schedule| self.run_due(schedule));
         tokio::join!(self.run_tasks(now), monitors);
     }
@@ -180,7 +269,7 @@ impl Scheduler {
         match self.schedules.due(now) {
             Ok(due) => due.into_iter().filter(|s| s.watch.is_some() == monitors).collect(),
             Err(e) => {
-                tracing::warn!("Could not read the schedules: {e}");
+                self.troubled(format!("The schedules could not be read: {e}"));
                 Vec::new()
             }
         }
@@ -208,8 +297,9 @@ impl Scheduler {
         if !self.schedules.get(&schedule.id).is_ok_and(|now| now.state == "on" && now.next_at == schedule.next_at) {
             return;
         }
-        if let Err(e) = self.run(&schedule.id, false).await {
-            tracing::warn!("A run of the schedule {} could not be made: {e}", schedule.id);
+        match self.run(&schedule.id, false).await {
+            Ok(_) | Err(Error::Busy(_)) => {}
+            Err(e) => self.troubled(format!("A run of \"{}\" could not be made: {e}", schedule.what)),
         }
     }
 
@@ -253,28 +343,39 @@ impl Scheduler {
         if !self.running().insert(id.to_string()) {
             return Err(Error::Busy("This schedule is running already.".into()));
         }
-        let out = self.run_once(id, by_hand).await;
-        self.running().remove(id);
-        out
+        let _until_it_ends = Running { of: self, id };
+        self.run_once(id, by_hand).await
     }
 
     async fn run_once(&self, id: &str, by_hand: bool) -> Result<Run> {
+        if self.unsaved().contains_key(id) {
+            return Err(Error::Busy("How its last run ended could not be saved yet. Is the disk full? It runs again once that is saved.".into()));
+        }
         let schedule = self.schedules.get(id)?;
+        if schedule.paused_kind == Some(Why::Rule) {
+            return Err(Error::Invalid(schedule.paused_why.unwrap_or_default()));
+        }
         let now = now_ms();
         let due = if by_hand { now } else { schedule.next_at.unwrap_or(now) };
         let late = !by_hand && now - due > LATE_AFTER_MS;
         let run = self.schedules.start_run(&schedule.id, due, late, by_hand)?;
-        self.events.append("schedule.started", Some(&schedule.id), json!({ "run": run.id, "session": schedule.session_id, "late": late, "by_hand": by_hand }))?;
+        tell(&self.events, "schedule.started", &schedule.id, json!({ "run": run.id, "session": schedule.session_id, "late": late, "by_hand": by_hand }));
         // A model the run loads is unloaded when it ends (J7); one that was loaded already stays.
         let model = self.sessions.get(&schedule.session_id).map(|s| s.model).ok();
         let was_loaded = match &model {
             Some(model) => self.chat.loaded(model).await,
             None => true,
         };
-        let mut outcome = match &schedule.watch {
-            Some(watch) => self.watch(&schedule, watch).await,
-            None => self.task(&schedule).await,
-        };
+        // A fault in it is this run's end, and nothing more: the next comes at its time (J24).
+        let work = AssertUnwindSafe(async {
+            #[cfg(test)]
+            assert!(!self.breaks.swap(false, std::sync::atomic::Ordering::Relaxed), "broken by its test");
+            match &schedule.watch {
+                Some(watch) => self.watch(&schedule, watch).await,
+                None => self.task(&schedule).await,
+            }
+        });
+        let mut outcome = work.catch_unwind().await.unwrap_or_else(|fault| Outcome::failed(Why::Fault, format!("A fault in Demido ended it: {}.", said_by(fault.as_ref()))));
         if let Some(model) = model.filter(|_| !was_loaded) {
             self.chat.unload_after_a_run(&model).await;
         }
@@ -282,38 +383,56 @@ impl Scheduler {
             if may_wait(&schedule) {
                 self.schedules.take_back(&run.id)?;
                 self.put_off(id, why);
-                return Ok(Run { state: outcome.state.into(), note: outcome.note, ..run });
+                return Ok(Run { state: outcome.state.into(), note: outcome.note, why: outcome.also.why, ..run });
             }
             if schedule.waits_since.is_some() {
                 outcome.note = format!("It waited for seven days. {}", outcome.note);
             }
         }
-        let after = self.schedules.end_run(&run.id, outcome.state, outcome.message.as_deref(), &outcome.note, outcome.watched.as_ref())?;
-        let run = self.schedules.run(&run.id)?;
+        match self.end(&run.id, &outcome) {
+            Ok(run) => Ok(run),
+            Err(e) => {
+                // Kept here, and saved at the next look that can: until then it is neither done nor run again.
+                self.unsaved().insert(id.to_string(), Unsaved { run: run.id, outcome });
+                Err(Error::Other(format!("The run ended, but that could not be saved: {e}")))
+            }
+        }
+    }
+
+    /// Saves how a run ended, and says it.
+    fn end(&self, run_id: &str, outcome: &Outcome) -> Result<Run> {
+        let after = self.schedules.end_run(run_id, outcome.state, outcome.message.as_deref(), &outcome.note, outcome.watched.as_ref(), &outcome.also)?;
+        let run = self.schedules.run(run_id)?;
+        self.say_it_ran(&run, &after);
+        Ok(run)
+    }
+
+    /// The window says what a run gave (J6); a monitor that spoke up and a run that failed most of all, and as much of it
+    /// as the person wants told (J22).
+    fn say_it_ran(&self, run: &Run, after: &Schedule) {
         // What it changed, said by Demido whatever its answer says (J15).
-        let made = outcome.message.as_deref().and_then(|m| self.chat.made(&schedule.session_id, m).ok()).unwrap_or_default();
-        // The window says what a run gave (J6); a monitor that spoke up and a run that failed most of all.
-        self.events.append(
+        let made = run.message_id.as_deref().and_then(|m| self.chat.made(&after.session_id, m).ok()).unwrap_or_default();
+        tell(
+            &self.events,
             "schedule.ran",
-            Some(&schedule.id),
+            &after.id,
             json!({
-                "run": run.id, "session": schedule.session_id, "what": schedule.what, "watch": schedule.watch_said,
-                "state": run.state, "note": run.note, "late": late, "by_hand": by_hand, "message": run.message_id,
-                "paused": after.state == "paused", "paused_why": after.paused_why,
+                "run": run.id, "session": after.session_id, "what": after.what, "watch": after.watch_said,
+                "state": run.state, "note": run.note, "why": run.why, "late": run.late, "by_hand": run.by_hand, "message": run.message_id,
+                "paused": after.state == "paused", "paused_why": after.paused_why, "tell": after.tell, "deleted": after.deleted_at.is_some(),
                 "made": made,
             }),
-        )?;
-        Ok(run)
+        );
     }
 
     /// A task: the schedule's words, said in its session, and answered as any request is.
     async fn task(&self, schedule: &Schedule) -> Outcome {
         let session = match self.sessions.get(&schedule.session_id) {
             Ok(session) => session,
-            Err(e) => return Outcome::failed(format!("Its session could not be opened: {e}")),
+            Err(e) => return Outcome::failed(Why::Fault, format!("Its session could not be opened: {e}")),
         };
         if let Err(e) = refuse_a_program(&session.model) {
-            return Outcome::skipped(e.to_string());
+            return Outcome::skipped(Why::Model, e.to_string());
         }
         // A paid provider: only up to the schedule's own limit for the month (J8). The limit for everything
         // is the provider's own, and holds as for any session.
@@ -321,17 +440,29 @@ impl Scheduler {
             let (from, _) = crate::providers::this_month();
             match self.schedules.spent(&session.id, from) {
                 Ok(spent) if spent >= limit => {
-                    return Outcome::skipped(format!("Its limit for this month is spent: ${spent:.2} of ${limit:.2}. It runs again next month, or when the limit is raised."));
+                    return Outcome::skipped(Why::Limit, format!("Its limit for this month is spent: ${spent:.2} of ${limit:.2}. It runs again next month, or when the limit is raised."));
                 }
                 Ok(_) => {}
-                Err(e) => return Outcome::failed(format!("What it spent this month could not be read: {e}")),
+                Err(e) => return Outcome::failed(Why::Fault, format!("What it spent this month could not be read: {e}")),
             }
+        }
+        if let Some(cannot) = self.cannot_be_asked(&session.model).await {
+            return cannot;
         }
         // Schedules have no permission level: they always run autonomously (J2, the owner's direction).
         if session.permission != "autonomous"
             && let Err(e) = self.chat.set_permission(&session.id, "autonomous")
         {
-            return Outcome::failed(format!("Its session could not be set to run on its own: {e}"));
+            return Outcome::failed(Why::Fault, format!("Its session could not be set to run on its own: {e}"));
+        }
+        // Read before it waits for its model: with nothing new, one that runs only for that needs none (J18).
+        let given = match self.news(schedule, &session).await {
+            Ok(given) => given,
+            Err(could_not) => return *could_not,
+        };
+        let seen = (!given.is_empty()).then(|| schedule.gives.iter().zip(&given).map(|(source, fresh)| (source.key(), fresh.mark.clone())).collect());
+        if schedule.only_new && !given.is_empty() && given.iter().all(|fresh| fresh.count == 0) {
+            return Outcome { also: Also { why: None, seen }, ..Outcome::new("quiet", "Nothing was new since the last run, so its model was not asked.") };
         }
         if let Some(gave_up) = self.waits_its_turn(&session).await {
             return gave_up;
@@ -339,9 +470,13 @@ impl Scheduler {
         if let Err(why) = self.chat.its_server_answers(&session.model).await {
             return server_is_off(&why);
         }
-        let turn = match self.chat.say(&session.id, &schedule.what) {
+        let said = match self.shown(schedule, &session, &given) {
+            Ok(said) => said,
+            Err(e) => return Outcome::failed(Why::Fault, format!("What is new could not be kept for it: {e}")),
+        };
+        let turn = match self.chat.say(&session.id, &said) {
             Ok(turn) => turn,
-            Err(e) => return Outcome::failed(format!("It could not be started: {e}")),
+            Err(e) => return Outcome::failed(Why::Answer, format!("It could not be started: {e}")),
         };
         let answer = turn.answer.id;
         let started = std::time::Instant::now();
@@ -350,13 +485,14 @@ impl Scheduler {
                 Ok(m) if m.state != "answering" => {
                     return match m.state.as_str() {
                         "done" => Outcome {
-                            state: "done",
                             message: Some(answer),
-                            note: if m.content.trim().is_empty() { "It answered.".into() } else { one_line(&m.content, 200) },
-                            watched: None,
-                            waits_for: None,
+                            also: Also { why: None, seen },
+                            ..Outcome::new("done", if m.content.trim().is_empty() { "It answered.".into() } else { one_line(&m.content, 200) })
                         },
-                        _ => Outcome { message: Some(answer), ..Outcome::failed(m.problem.unwrap_or_else(|| format!("The answer ended {}.", m.state))) },
+                        ended => {
+                            let why = self.why_it_failed(&session.model, ended).await;
+                            Outcome { message: Some(answer), ..Outcome::failed(why, m.problem.unwrap_or_else(|| format!("The answer ended {}.", m.state))) }
+                        }
                     };
                 }
                 Ok(_) if started.elapsed() > self.at_most => {
@@ -368,12 +504,76 @@ impl Scheduler {
                         }
                         tokio::time::sleep(self.look).await;
                     }
-                    return Outcome { message: Some(answer), ..Outcome::failed(format!("It took longer than {} minutes, so it was stopped.", self.at_most.as_secs() / 60)) };
+                    return Outcome { message: Some(answer), ..Outcome::failed(Why::Time, format!("It took longer than {} minutes, so it was stopped.", self.at_most.as_secs() / 60)) };
                 }
                 Ok(_) => tokio::time::sleep(self.look).await,
-                Err(e) => return Outcome::failed(format!("Its answer could not be read: {e}")),
+                Err(e) => return Outcome::failed(Why::Fault, format!("Its answer could not be read: {e}")),
             }
         }
+    }
+
+    /// What is new in each source a schedule is given (J18), in their order. A source on the other side that does not
+    /// answer leaves the run out; one that cannot be read at all fails it, as nothing it says could be true.
+    async fn news(&self, schedule: &Schedule, session: &Session) -> std::result::Result<Vec<Fresh>, Box<Outcome>> {
+        if schedule.gives.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.chat.tools_told(session).is_none() {
+            return Err(Box::new(Outcome::failed(Why::Tools, "It is given what is new, and a model reads that with a tool; tools are off (Settings, Tools).")));
+        }
+        let seen = self.schedules.seen(&schedule.id).map_err(|e| Outcome::failed(Why::Fault, format!("How far its last run got could not be read: {e}")))?;
+        let all = async {
+            let mut all = Vec::new();
+            for source in &schedule.gives {
+                all.push(source.fresh(&self.chat, &session.id, seen.get(&source.key()), now_ms()).await.map_err(|not| {
+                    let why = not.why.trim_end_matches('.');
+                    match not.away {
+                        true => Outcome::skipped(Why::News, format!("What is new could not be read just now, so this run was left out: {why}.")),
+                        false => Outcome::failed(Why::News, format!("What is new could not be read: {why}.")),
+                    }
+                })?);
+            }
+            Ok(all)
+        };
+        tokio::time::timeout(NEWS_AT_MOST, all).await.unwrap_or_else(|_| Err(Box::new(Outcome::skipped(Why::News, "What is new could not be read within five minutes, so this run was left out."))))
+    }
+
+    /// What a run says in its session: the schedule's words, and the number of each thing that is new. The things
+    /// themselves are shown as others' words, never put among the person's own (J18, as I26 has it).
+    fn shown(&self, schedule: &Schedule, session: &Session, given: &[Fresh]) -> Result<String> {
+        let mut said = schedule.what.clone();
+        for (at, (source, fresh)) in schedule.gives.iter().zip(given).enumerate() {
+            let n = match fresh.count {
+                0 => None,
+                _ => Some(self.sessions.show(&session.id, fresh.kind, &fresh.title, fresh.address.as_deref(), &fresh.text)?),
+            };
+            said.push_str(if at == 0 { "\n\n" } else { "\n" });
+            said.push_str(&source.told(n));
+        }
+        if !given.is_empty() {
+            self.schedules.forget_shown(&session.id)?;
+        }
+        Ok(said)
+    }
+
+    /// What keeps its model from being asked at all, before anything is begun.
+    async fn cannot_be_asked(&self, model: &str) -> Option<Outcome> {
+        match self.chat.cannot_be_asked(model).await? {
+            // Money comes back with the month, and a model that is gone does not.
+            (Why::Limit, said) => Some(Outcome::skipped(Why::Limit, format!("There is nothing left to spend on its model, so this run was left out. {said}"))),
+            (why, said) => Some(Outcome::failed(why, said)),
+        }
+    }
+
+    /// The kind of why an answer failed, from how things stand and not from its words.
+    async fn why_it_failed(&self, model: &str, ended: &str) -> Why {
+        if ended == "stopped" {
+            return Why::Stopped;
+        }
+        if self.chat.its_server_answers(model).await.is_err() {
+            return Why::Server;
+        }
+        self.chat.cannot_be_asked(model).await.map_or(Why::Answer, |(why, _)| why)
     }
 
     /// Waits while a run would take the model from an answer (J7), or its own session is being answered: at most so long.
@@ -390,7 +590,7 @@ impl Scheduler {
                 } else {
                     format!("Another session was still being answered after {minutes} minutes, so this run was left out rather than take the model from it.")
                 };
-                return Some(Outcome { waits_for: Some(why), ..Outcome::skipped(note) });
+                return Some(Outcome { waits_for: Some(why), ..Outcome::skipped(Why::Busy, note) });
             }
             tokio::time::sleep(self.look).await;
         }
@@ -408,7 +608,7 @@ impl Scheduler {
         let stop = AtomicBool::new(false);
         let (offers, address) = match self.chat.offers_at(&watch.url, &stop).await {
             Ok(found) => found,
-            Err(e) => return Outcome::failed(format!("The page could not be read: {e}.")),
+            Err(e) => return Outcome::failed(Why::Page, format!("The page could not be read: {e}.")),
         };
         // The shop's own data where there is one; where there is none, the page's text read for its price by
         // the schedule's model, and the person told so (J5).
@@ -417,6 +617,9 @@ impl Scheduler {
             None => {
                 match self.sessions.get(&schedule.session_id) {
                     Ok(session) => {
+                        if let Some(cannot) = self.cannot_be_asked(&session.model).await {
+                            return cannot;
+                        }
                         if let Some(gave_up) = self.waits_its_turn(&session).await {
                             return gave_up;
                         }
@@ -424,14 +627,15 @@ impl Scheduler {
                             return server_is_off(&why);
                         }
                     }
-                    Err(e) => return Outcome::failed(format!("Its session could not be opened: {e}")),
+                    Err(e) => return Outcome::failed(Why::Fault, format!("Its session could not be opened: {e}")),
                 }
                 match self.chat.price_on_page(&schedule.session_id, &watch.url, &schedule.said, &stop).await {
                     Ok((price, at)) => (price, before_currency(schedule), format!("{} (read from the page's text)", number(price)), at, true),
                     Err(e) => {
-                        return Outcome::failed(format!(
-                            "The page gives no product data of its own (the description shops publish for search engines), and its price could not be read from its text either: {e}."
-                        ));
+                        return Outcome::failed(
+                            Why::Page,
+                            format!("The page gives no product data of its own (the description shops publish for search engines), and its price could not be read from its text either: {e}."),
+                        );
                     }
                 }
             }
@@ -459,11 +663,12 @@ impl Scheduler {
             let text = format!("The price is now {price}: {against}.\n\n{source}");
             let said = match self.sessions.add(&schedule.session_id, "assistant", &text, "done", None) {
                 Ok(m) => m,
-                Err(e) => return Outcome { watched: Some(watched), ..Outcome::failed(format!("It found the price, but could not write it down: {e}")) },
+                // What it saw is not kept either: the next look finds it again, and tells it then.
+                Err(e) => return Outcome::failed(Why::Fault, format!("It found the price, but could not write it down: {e}")),
             };
-            let _ = self.events.append("message.added", Some(&schedule.session_id), json!({ "message": said.id, "answer": said.id, "by": "schedule" }));
+            tell(&self.events, "message.added", &schedule.session_id, json!({ "message": said.id, "answer": said.id, "by": "schedule" }));
             let how = if by_model { " (read from the page's text by the model)" } else { "" };
-            return Outcome { state: "told", message: Some(said.id), note: format!("{price}{how}, {against}: you were told."), watched: Some(watched), waits_for: None };
+            return Outcome { message: Some(said.id), watched: Some(watched), ..Outcome::new("told", format!("{price}{how}, {against}: you were told.")) };
         }
         let note = match (holds, &watch.price) {
             (true, _) => format!("{price}: still {against}. You were told before."),
@@ -472,14 +677,14 @@ impl Scheduler {
             (false, Price::Above { above }) => format!("{price}: not over {}.", number(*above)),
             (false, Price::Drops) => format!("{price}: not lower than the first reading."),
         };
-        Outcome { state: "quiet", message: None, note, watched: Some(watched), waits_for: None }
+        Outcome { watched: Some(watched), ..Outcome::new("quiet", note) }
     }
 }
 
 /// Why a run was left out whose model is on a server of the person's own that is not there now. A computer that is off
 /// at night is nothing wrong with the schedule, so it is not counted as a failure and does not pause it.
 fn server_is_off(why: &str) -> Outcome {
-    Outcome { waits_for: Some(ITS_SERVER), ..Outcome::skipped(format!("The server its model is on did not answer, so this run was left out. {why}")) }
+    Outcome { waits_for: Some(ITS_SERVER), ..Outcome::skipped(Why::Server, format!("The server its model is on did not answer, so this run was left out. {why}")) }
 }
 
 /// Whether one that cannot run now stays due: it runs only once, and has not waited too long yet.

@@ -66,7 +66,8 @@ function useTalk(session: string | undefined, character: string | undefined) {
     return () => { off(); end() }
   }, [known, round]) // eslint-disable-line react-hooks/exhaustive-deps
   const s = useSyncExternalStore(begun?.talk.subscribe ?? never, begun?.talk.getSnapshot ?? (() => NOT_YET))
-  return { ...begun, s, own, answers, again: () => { goesOn.current = s.session ?? goesOn.current; setRound((n) => n + 1) } }
+  // Its own model is gone, and the talk is a new one: who answers in its place is said.
+  return { ...begun, s, own, answers, instead: gone && !session ? set : undefined, again: () => { goesOn.current = s.session ?? goesOn.current; setRound((n) => n + 1) } }
 }
 
 export function VoiceMode() {
@@ -78,7 +79,7 @@ export function VoiceMode() {
 
 function Talk({ session, character }: { session?: string; character?: string }) {
   const navigate = useNavigate()
-  const { talk, voice = FIRST, stops = true, s, own, answers, again } = useTalk(session, character)
+  const { talk, voice = FIRST, stops = true, s, own, answers, instead, again } = useTalk(session, character)
   const called = useCalled()
   const voices = useVoices()
   const web = useWeb()
@@ -93,6 +94,7 @@ function Talk({ session, character }: { session?: string; character?: string }) 
   const setTo = useReal((r) => r.list?.find((x) => x.id === (s.session ?? session))?.character_id) ?? character
   const c = useCharacters((r) => r.list?.find((x) => x.id === setTo))
   const who = c?.name ?? 'Demido'
+  useEffect(() => { if (talk) talk.who = who }, [talk, who])
   // The model in it once the core has said so; before that, the one that will be.
   const its = useReal((r) => r.list?.find((x) => x.id === session)?.model)
   const model = s.model ?? its ?? own ?? answers?.model ?? null
@@ -191,7 +193,8 @@ function Talk({ session, character }: { session?: string; character?: string }) 
       </section>
 
       <section className="talk__you" aria-label="You">
-        {(s.problem || ended) && <Signal level="caution" actions={ended && <Button size="sm" onClick={() => navigate('/voice')}>See what voice needs</Button>}>{s.problem ?? 'The connection was lost. Nothing you say is heard now.'}</Signal>}
+        {(s.problem || ended) && <Signal level="caution" actions={ended && (instead && !s.session ? <Button size="sm" onClick={() => navigate(`/characters/${encodeURIComponent(character!)}`)}>Choose its model</Button> : <Button size="sm" onClick={() => navigate('/voice')}>See what voice needs</Button>)}>{s.problem ?? 'The connection was lost. Nothing you say is heard now.'}</Signal>}
+        {instead && !ended && <Signal level="note" actions={<Button size="sm" onClick={() => navigate(`/characters/${encodeURIComponent(character!)}`)}>Choose its model</Button>}>{who}’s own model, {called(instead)}, is not here any more.{model ? ` ${called(model)} answers in its place.` : ' Another answers in its place.'}</Signal>}
         <p className="talk__heard" data-live={s.phase === 'hearing' ? '' : undefined}>
           {ended ? lastYou?.text : s.muted ? <><Icon icon={MicOff} size="sm" /> The microphone is off.</> : lastYou ? lastYou.text : `Speak. ${who} answers when your sentence is finished, and waits if you stop to think.`}
         </p>

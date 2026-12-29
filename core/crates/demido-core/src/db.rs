@@ -743,6 +743,22 @@ const MIGRATIONS: &[&str] = &[
     // it waits for, in words.
     "ALTER TABLE schedules ADD COLUMN waits_since INTEGER;
      ALTER TABLE schedules ADD COLUMN waits_for TEXT;",
+    // 45: schedules that end, are given what is new (DECISIONS J18 to J24), say less, and can be brought back after they
+    // were deleted; and characters with a greeting, starters and tools of their own (E10, E11).
+    "ALTER TABLE schedules ADD COLUMN ends_at INTEGER;     -- no run after this moment
+     ALTER TABLE schedules ADD COLUMN most_runs INTEGER;   -- it is done after so many
+     ALTER TABLE schedules ADD COLUMN runs_done INTEGER NOT NULL DEFAULT 0;     -- of those, done by its rule
+     ALTER TABLE schedules ADD COLUMN tell TEXT NOT NULL DEFAULT 'all';         -- all, trouble or never
+     ALTER TABLE schedules ADD COLUMN gives TEXT NOT NULL DEFAULT '[]';         -- JSON: where its runs get what is new
+     ALTER TABLE schedules ADD COLUMN only_new INTEGER NOT NULL DEFAULT 0;      -- 1: no run when nothing is new
+     ALTER TABLE schedules ADD COLUMN seen TEXT NOT NULL DEFAULT '{}';          -- JSON: how far the last good run got in each
+     ALTER TABLE schedules ADD COLUMN skipped_at INTEGER;  -- the run to come that the person left out
+     ALTER TABLE schedules ADD COLUMN paused_kind TEXT;    -- why it is paused: you, or a run's kind of failure
+     ALTER TABLE schedules ADD COLUMN deleted_at INTEGER;  -- deleted then, and kept a while to be brought back
+     ALTER TABLE schedule_runs ADD COLUMN why TEXT;        -- the kind of what went wrong: limit, server, model, ...
+     ALTER TABLE characters ADD COLUMN greeting TEXT NOT NULL DEFAULT '';
+     ALTER TABLE characters ADD COLUMN starters TEXT NOT NULL DEFAULT '[]';     -- JSON: what a session can begin with
+     ALTER TABLE characters ADD COLUMN tools TEXT;         -- JSON: the kinds of tools it may use; NULL: all the settings allow",
 ];
 
 pub struct Db {

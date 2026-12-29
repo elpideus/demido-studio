@@ -1,16 +1,44 @@
 /* Voice mode (DECISIONS V7): its files, and one spoken conversation over the core's WebSocket.
    The conversation is a small store the voice screen reads: a phase, what
    was said, and how loud each side is (read straight from here every frame, never through React). */
+import { create } from 'zustand'
 import { coreGet, coreSend } from './core'
 
+/** One part of its files (V18). `state`: `here`, `partly`, `missing`; in a download also `waiting`, `downloading`, `checking`,
+    `unpacking`, or `trying_again` after the line broke. `needed`: there is no talk without it. */
+export interface VoicePart { id: 'hearing' | 'speaking' | 'voices' | 'whisper'; bytes: number; here: number; state: string; needed: boolean; problem: string | null }
 export interface VoiceStatus {
   ready: boolean; missing_bytes: number; whisper: boolean; whisper_bytes: number
   voices: { id: string; present: boolean }[]
-  downloading: { done: number; total: number; file: string } | null
+  parts: VoicePart[]
+  downloading: { done: number; total: number; file: string; stage: string; stopping: boolean } | null
   problem: string | null; folder: string
 }
 export const voiceStatus = () => coreGet<VoiceStatus>('/voice')
 export const downloadVoice = (whisper = false) => coreSend<VoiceStatus>('POST', '/voice/download', { whisper })
+export const stopDownload = () => coreSend<VoiceStatus>('POST', '/voice/download/stop')
+/** Deletes one part of its files, or `all` of them. They can be downloaded again. */
+export const removeVoice = (part: VoicePart['id'] | 'all') => coreSend<VoiceStatus>('DELETE', `/voice/files/${part}`)
+
+/** The microphone and the loudspeaker the person chose (V20). A browser gives each a name of its own, so they are kept in this
+    browser and not by the core. `null`: the one the system uses. `label` is what it is called, for when it is not connected. */
+export interface Device { id: string; label: string }
+const DEVICES_KEY = 'demido.voice.devices'
+const keptDevices = (): { microphone: Device | null; speaker: Device | null } => {
+  try { return { microphone: null, speaker: null, ...JSON.parse(localStorage.getItem(DEVICES_KEY) ?? '{}') as object } } catch { return { microphone: null, speaker: null } }
+}
+export const useDevices = create(keptDevices)
+export function chooseDevice(which: 'microphone' | 'speaker', device: Device | null) {
+  useDevices.setState({ [which]: device })
+  try { localStorage.setItem(DEVICES_KEY, JSON.stringify(useDevices.getState())) } catch { /* no storage: for as long as this window is open */ }
+}
+/** Whether a loudspeaker can be chosen here: not every browser lets a page. */
+export const choosesSpeaker = () => typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype
+/** Plays through the loudspeaker the person chose. One that is not connected now leaves it to the system's. */
+export async function throughSpeaker(what: AudioContext | HTMLAudioElement): Promise<void> {
+  const id = useDevices.getState().speaker?.id
+  if (id && 'setSinkId' in what) await (what as { setSinkId: (id: string) => Promise<void> }).setSinkId(id).catch(() => {})
+}
 
 export type Phase = 'starting' | 'listening' | 'hearing' | 'waiting' | 'thinking' | 'speaking' | 'closed'
 export interface Line { id: string; who: 'you' | 'demido' | 'event'; text: string; live?: boolean; cut?: boolean; message?: string }
@@ -19,9 +47,11 @@ export interface Snapshot { phase: Phase; lines: Line[]; problem: string | null;
 const PLAY_RATE = 24000
 
 /** Opens the microphone, unless it is no longer wanted by the time it is open: the browser asks the person first, and
-    they may have left meanwhile. Without this, it would stay on with nothing to turn it off. Null: not wanted. */
+    they may have left meanwhile. Without this, it would stay on with nothing to turn it off. Null: not wanted.
+    The one the person chose, or the system's while that is not connected. */
 export async function openMicrophone(over: () => boolean): Promise<MediaStream | null> {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+  const mine = useDevices.getState().microphone?.id
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(mine ? { deviceId: { ideal: mine } } : {}), echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
   if (!over()) return stream
   stream.getTracks().forEach((t) => t.stop())
   return null
@@ -45,6 +75,8 @@ export class Conversation {
   private n = 0
   userLevel = 0
   modelLevel = 0
+  /** Who is talked with, as the transcript names them. */
+  who = 'Demido'
 
   /** `model`: for a new conversation; left out, the core takes one that is loaded, or else the first. */
   constructor(private opts: { voice: string; bargeIn: boolean; session?: string; model?: string; character?: string }) {}
@@ -71,6 +103,7 @@ export class Conversation {
     }
     if (!this.stream) return
     this.play = new AudioContext({ sampleRate: PLAY_RATE })
+    void throughSpeaker(this.play)
     this.analyser = this.play.createAnalyser()
     this.analyser.fftSize = 256
     this.analyser.connect(this.play.destination)
@@ -106,7 +139,7 @@ export class Conversation {
       case 'waiting': this.set({ phase: 'waiting' }); break
       case 'finished': this.set({ phase: 'thinking' }); break
       case 'heard': this.line('you', String(e.text)); this.set({ phase: 'thinking' }); break
-      case 'heard_nothing': this.line('event', 'Demido did not catch that.'); this.set({ phase: 'listening' }); break
+      case 'heard_nothing': this.line('event', `${this.who} did not catch that.`); this.set({ phase: 'listening' }); break
       case 'say': {
         const last = [...this.snap.lines].reverse().find((l) => l.who !== 'event')
         if (last?.who === 'demido' && last.live && last.message === e.message) this.lastDemido({ text: `${last.text} ${String(e.text)}` })
@@ -220,7 +253,7 @@ export function getReadyToRead(voice: string) {
   coreSend('POST', `/voice/read/ready?voice=${encodeURIComponent(voice)}`).catch(() => { /* a press starts one anyway */ })
 }
 
-/** Reads one answer aloud with voice mode's voice (DECISIONS V11). One at a time in the whole window: starting
+/** Reads one answer aloud with voice mode's voice (DECISIONS V11), or says a sentence in a voice to be chosen (V19). One at a time in the whole window: starting
     another stops this one. `onState` hears `starting`, `speaking`, `done` and, with the reason, `failed`. */
 export class ReadAloud {
   private static current: ReadAloud | null = null
@@ -230,14 +263,15 @@ export class ReadAloud {
   private nextTime = 0
   private finished = false
 
-  constructor(private message: string, private voice: string, private onState: (state: 'starting' | 'speaking' | 'done' | 'failed', why?: string) => void) {}
+  constructor(private what: { message: string } | { say: string }, private voice: string, private onState: (state: 'starting' | 'speaking' | 'done' | 'failed', why?: string) => void) {}
 
   start() {
     ReadAloud.current?.stop()
     ReadAloud.current = this
     this.onState('starting')
     this.play = new AudioContext({ sampleRate: PLAY_RATE })
-    const socket = socketTo('read', new URLSearchParams({ message: this.message, voice: this.voice }))
+    void throughSpeaker(this.play)
+    const socket = socketTo('read', new URLSearchParams({ ...this.what, voice: this.voice }))
     socket.binaryType = 'arraybuffer'
     this.socket = socket
     socket.onmessage = (m) => {

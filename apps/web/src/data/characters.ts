@@ -2,8 +2,10 @@
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 
-/** `voice`: one of voice mode's voices, its sessions spoken in it (E7). `picture`: what its picture is, when it has one (E6). */
-export interface Character { id: string; name: string; about: string; model: string | null; thinking: string | null; temperature: number | null; instructions: string; voice: string | null; picture: string | null; created_at: number; updated_at: number }
+/** `voice`: one of voice mode's voices, its sessions spoken in it (E7). `picture`: what its picture is, when it has one (E6).
+    `greeting` and `starters`: how a session with it begins (E10). `tools`: the kinds its model may use, `null` for all that the
+    settings allow (E11). */
+export interface Character { id: string; name: string; about: string; model: string | null; thinking: string | null; temperature: number | null; instructions: string; voice: string | null; picture: string | null; greeting: string; starters: string[]; tools: string[] | null; created_at: number; updated_at: number }
 export type NewCharacter = Omit<Character, 'id' | 'created_at' | 'updated_at' | 'picture'>
 
 export const useCharacters = create<{ list: Character[] | null; error: string | null }>(() => ({ list: null, error: null }))

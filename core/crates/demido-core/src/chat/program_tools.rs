@@ -65,6 +65,10 @@ fn schema(tool: &Tool) -> Value {
 impl Chat {
     /// Whether this Demido has what a tool for programs needs, in the turn's session.
     fn has_for_programs(&self, name: &str, live: Option<&Live>) -> bool {
+        // As in Demido's own sessions: none that the session's character was not given (E11).
+        if live.and_then(|l| self.character_of(&l.session)).and_then(|c| c.tools).is_some_and(|kinds| !crate::characters::may_use(&kinds, name)) {
+            return false;
+        }
         match name {
             tools::FIND_IN_WINDOW | tools::READ_WINDOW_FILE | tools::CHANGE_WINDOW => live.is_some_and(|l| l.session.schedule_id.is_none()) && self.adapt().is_some_and(|a| a.source().is_some()),
             tools::MAKE_APP | tools::READ_APP | tools::CHANGE_APP => self.apps.is_some(),

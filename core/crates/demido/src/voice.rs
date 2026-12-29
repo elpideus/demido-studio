@@ -79,8 +79,11 @@ impl Paths {
         self.dir.join(rel).display().to_string()
     }
     fn whisper(&self) -> Option<(String, String, String)> {
-        let enc = self.dir.join("whisper/turbo-encoder.int8.onnx");
-        enc.is_file().then(|| (enc.display().to_string(), self.at("whisper/turbo-decoder.int8.onnx"), self.at("whisper/turbo-tokens.txt")))
+        // All of it, or none: a download that was stopped in the middle leaves some of its files.
+        let all = ["whisper/turbo-encoder.int8.onnx", "whisper/turbo-decoder.int8.onnx", "whisper/turbo-tokens.txt"].map(|f| self.dir.join(f));
+        let there = all.iter().all(|f| f.is_file());
+        let [encoder, decoder, tokens] = all.map(|f| f.display().to_string());
+        there.then_some((encoder, decoder, tokens))
     }
 }
 

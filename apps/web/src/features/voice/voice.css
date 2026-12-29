@@ -13,6 +13,8 @@
   /* Something leaves this computer: said a little louder. */
   .voice-start__goes[data-out] { color: var(--d-color-text-primary); }
 
+  .voice-part { font-variant-numeric: tabular-nums; }
+  .voice-sample { margin-block-start: var(--d-space-12); }
   .voice-level { width: 7rem; }
   .voice-level > span { transition: none; }
   .voice-one__name { display: flex; align-items: center; gap: var(--d-space-12); min-width: 0; min-height: var(--d-size-hit); cursor: pointer; }

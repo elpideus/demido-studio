@@ -555,7 +555,7 @@ enum SchedulesCommand {
         /// Its id, or the first letters of it.
         id: String,
     },
-    /// Delete a schedule and its runs. Its session stays, with what its runs wrote.
+    /// Delete a schedule. Its session stays, with what its runs wrote. For 30 days the Schedules screen can bring it back.
     Delete {
         /// Its id, or the first letters of it.
         id: String,
@@ -2504,6 +2504,12 @@ fn schedules(paths: &Paths, command: Option<SchedulesCommand>) -> Result<()> {
                 None => println!("  What to do: {}", read["what"].as_str().unwrap_or("?")),
             }
             println!("  When: {}", read["when_said"].as_str().unwrap_or("?"));
+            if let Some(end) = read["ends_at"].as_i64() {
+                println!("  Until: {}", local_time(end));
+            }
+            for given in read["gives"].as_array().into_iter().flatten() {
+                println!("  Each run is given what is new in your {}.", if given["kind"] == "mail" { "mail" } else { "chats" });
+            }
             for note in read["notes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 println!("  ({note})");
             }
@@ -2524,7 +2530,11 @@ fn schedules(paths: &Paths, command: Option<SchedulesCommand>) -> Result<()> {
                 }
             }
             let folder = folder.map(|f| if f == "." { std::env::current_dir().map(|d| d.display().to_string()).unwrap_or(f) } else { f });
-            let made = server.send("POST", "/api/v1/schedules", Some(&json!({ "said": said, "what": read["what"], "when": when, "watch": read["watch"], "model": model, "folder": folder })))?;
+            let made = server.send(
+                "POST",
+                "/api/v1/schedules",
+                Some(&json!({ "said": said, "what": read["what"], "when": when, "watch": read["watch"], "model": model, "folder": folder, "ends_at": read["ends_at"], "gives": read["gives"] })),
+            )?;
             println!("Kept. {}", schedule_line(&made));
         }
         Some(SchedulesCommand::Show { id }) => {

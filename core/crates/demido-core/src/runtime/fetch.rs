@@ -15,7 +15,8 @@ use super::RemoteFile;
 use super::catalog::root_cause;
 use crate::{Error, Result};
 
-fn part_of(to: &Path) -> PathBuf {
+/// Where a file's bytes are until all of them came and were checked.
+pub(crate) fn part_of(to: &Path) -> PathBuf {
     let mut name = to.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     to.with_file_name(name)
@@ -77,6 +78,10 @@ pub(crate) async fn download(http: &Client, file: &RemoteFile, to: &Path, stop: 
                         out.write_all(&bytes).await?;
                         done += bytes.len() as u64;
                         progress(done);
+                        // More than was published: not that file, and no reason to fill the disk with it.
+                        if file.size > 0 && done > file.size {
+                            break;
+                        }
                     }
                     Ok(None) => break,
                     Err(e) => {

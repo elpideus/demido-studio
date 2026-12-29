@@ -1,10 +1,24 @@
-/* Characters (index.tsx, page.tsx, answers.tsx, editor.tsx). */
+/* Characters (index.tsx, page.tsx, answers.tsx, tools.tsx, editor.tsx, begin.tsx). */
 @layer demido.app {
   .chr-start { display: flex; align-items: center; gap: var(--d-space-20); min-width: 0; }
   .chr-about { min-width: 0; margin: 0; font-size: var(--d-type-reading-size); line-height: var(--d-type-reading-leading); overflow-wrap: anywhere; text-wrap: pretty; }
   .chr-about[data-none] { color: var(--d-color-text-tertiary); }
   .chr-told { max-height: 24rem; padding: var(--d-space-16); overflow: auto; }
   .chr-told > p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+  .chr-first { display: grid; gap: var(--d-space-12); padding: var(--d-space-16); }
+  .chr-first > p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+  .chr-first > ul { display: grid; gap: var(--d-space-6); margin: 0; padding: 0; color: var(--d-color-text-secondary); list-style: none; }
+  .chr-first li { padding-inline-start: var(--d-space-12); border-inline-start: 2px solid var(--d-color-border-default); overflow-wrap: anywhere; }
+  .chr-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); gap: var(--d-space-4) var(--d-space-24); margin: 0; padding: var(--d-space-8) var(--d-space-16) var(--d-space-12); list-style: none; }
+  .chr-tools > li { display: flex; align-items: center; gap: var(--d-space-10); min-height: var(--d-size-control-md); }
+  .chr-tools > li > .d-icon { flex: none; color: var(--d-color-text-secondary); }
+  .chr-tools > li > span:not(.d-icon) { flex: 1; min-width: 0; }
+
+  /* ───────── a session with it, before anything is said ───────── */
+  .chr-greets { max-width: 60ch; margin: 0; font-size: var(--d-type-reading-size); line-height: var(--d-type-reading-leading); white-space: pre-line; overflow-wrap: anywhere; text-wrap: pretty; }
+  .chr-starters { display: flex; flex-wrap: wrap; gap: var(--d-space-8); }
+  .chr-starters > .d-button { height: auto; min-height: var(--d-size-control-md); padding-block: var(--d-space-6); text-align: start; white-space: normal; }
+
   .chr-talks { padding: var(--d-space-4); }
   .chr-note { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); line-height: var(--d-type-caption-leading); text-wrap: pretty; }
   .chr-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 0.15em; cursor: pointer; }

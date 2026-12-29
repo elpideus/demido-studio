@@ -1,18 +1,19 @@
 //! A character as a file (DECISIONS E9): a character card, the form people share characters in between chat apps.
 //!
 //! - **Out**: a card of the second version (`chara_card_v2`), with Demido's own fields under its extensions
-//!   (`extensions.demido`: what it is, its instructions word for word, its model, thinking, temperature and voice). With
+//!   (`extensions.demido`: what it is, its instructions word for word, its model, thinking, temperature, voice, starters and
+//!   tools), and its greeting where every app has it (`first_mes`). With
 //!   a PNG picture it is that PNG, the card written into it as the apps do (a `tEXt` chunk named `chara`, the card's
 //!   JSON in base64), so the file is its picture too; otherwise the card's JSON, the picture in it as a `data:` address.
 //! - **In**: the same, or any card of the first, second or third version (`chara_card_v3`, read from its `ccv3` chunk
 //!   first), as JSON or as a PNG. A card from another app has no instructions of Demido's: they are made from its
 //!   system prompt, description, personality, scenario and examples, in that order, `{{char}}` and `{{user}}` written out,
-//!   and cut to a page (E1) if longer. Its picture is the PNG it came in.
+//!   and cut to a page (E1) if longer. Its first message is its greeting. Its picture is the PNG it came in.
 
 use base64::Engine;
 use serde_json::{Value, json};
 
-use super::{Character, LARGEST_PICTURE, LONGEST_INSTRUCTIONS, LONGEST_NAME, NewCharacter, picture_kind};
+use super::{Character, LARGEST_PICTURE, LONGEST_GREETING, LONGEST_INSTRUCTIONS, LONGEST_NAME, NewCharacter, TOOL_KINDS, picture_kind};
 use crate::error::{Error, Result};
 
 /// The largest file taken in.
@@ -38,6 +39,8 @@ pub fn card(c: &Character, picture: Option<&(Vec<u8>, String)>) -> Value {
         "thinking": c.thinking,
         "temperature": c.temperature,
         "voice": c.voice,
+        "starters": c.starters,
+        "tools": c.tools,
     });
     // In a JSON card the picture goes inside it; in a PNG card it is the file itself.
     if let Some((bytes, kind)) = picture.filter(|(_, kind)| kind != "image/png") {
@@ -51,7 +54,7 @@ pub fn card(c: &Character, picture: Option<&(Vec<u8>, String)>) -> Value {
             "description": c.instructions,
             "personality": "",
             "scenario": "",
-            "first_mes": "",
+            "first_mes": c.greeting,
             "mes_example": "",
             "creator_notes": c.about,
             "system_prompt": "",
@@ -135,6 +138,10 @@ fn from_card(card: &Value, picture: Option<Vec<u8>>) -> Result<Brought> {
             temperature: demido["temperature"].as_f64(),
             instructions: demido["instructions"].as_str().unwrap_or_default().to_string(),
             voice: demido["voice"].as_str().filter(|v| crate::voice::VOICES.iter().any(|x| x.id == *v)).map(str::to_string),
+            greeting: text("first_mes"),
+            starters: demido["starters"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+            // A kind this Demido does not know is left out: it has fewer tools for it, never more.
+            tools: demido["tools"].as_array().map(|all| all.iter().filter_map(Value::as_str).filter(|k| TOOL_KINDS.contains(k)).map(str::to_string).collect()),
         }
     } else {
         // Another app's: its instructions made from what the card says, in its order; `{{char}}` is its nickname
@@ -144,14 +151,7 @@ fn from_card(card: &Value, picture: Option<Vec<u8>>) -> Result<Brought> {
             s.replace("{{char}}", &called).replace("{{Char}}", &called).replace("{{user}}", "the person").replace("{{User}}", "the person").replace("<USER>", "the person").replace("<BOT>", &called)
         };
         let mut parts = Vec::new();
-        for (key, said) in [
-            ("system_prompt", ""),
-            ("description", ""),
-            ("personality", "Personality: "),
-            ("scenario", "Scenario: "),
-            ("mes_example", "How it talks, for example:\n"),
-            ("first_mes", "It first greeted the person with:\n"),
-        ] {
+        for (key, said) in [("system_prompt", ""), ("description", ""), ("personality", "Personality: "), ("scenario", "Scenario: "), ("mes_example", "How it talks, for example:\n")] {
             let value = text(key);
             if !value.is_empty() {
                 parts.push(format!("{said}{}", fill(&value)));
@@ -167,7 +167,17 @@ fn from_card(card: &Value, picture: Option<Vec<u8>>) -> Result<Brought> {
         if lore > 0 {
             notes.push(format!("Its lore book ({lore} entries) was left out: Demido keeps no lore books."));
         }
-        NewCharacter { name, about, model: None, thinking: None, temperature: None, instructions, voice: None }
+        // Said to the person themselves, so "Hold fast, {{user}}!" has no name for them to say.
+        let mut greeting = fill(&text("first_mes").replace(", {{user}}", "").replace(", {{User}}", "").replace("{{user}}", "you").replace("{{User}}", "You"));
+        if greeting.chars().count() > LONGEST_GREETING {
+            greeting = greeting.chars().take(LONGEST_GREETING).collect();
+            notes.push(format!("Its greeting was cut to {LONGEST_GREETING} characters."));
+        }
+        let others = data["alternate_greetings"].as_array().map_or(0, Vec::len);
+        if others > 0 {
+            notes.push(format!("It has {others} other greetings, which were left out: a character of Demido's has one."));
+        }
+        NewCharacter { name, about, instructions, greeting, ..NewCharacter::default() }
     };
     let picture = picture.filter(|p| picture_kind(p).is_some() && p.len() <= LARGEST_PICTURE);
     Ok(Brought { new, picture, notes })
@@ -252,6 +262,9 @@ mod tests {
             instructions: "Answer with sources.".into(),
             voice: Some(crate::voice::VOICES[1].id.into()),
             picture: Some("image/png".into()),
+            greeting: "What shall we read?".into(),
+            starters: vec!["Summarise a file".into()],
+            tools: Some(vec!["files".into()]),
             created_at: 0,
             updated_at: 0,
         }
@@ -271,6 +284,7 @@ mod tests {
             ("Reads long documents.", "Answer with sources.", Some("qwen3-4b"), Some(0.3))
         );
         assert_eq!(back.new.voice.as_deref(), Some(crate::voice::VOICES[1].id));
+        assert_eq!((back.new.greeting.as_str(), back.new.starters, back.new.tools), ("What shall we read?", vec!["Summarise a file".to_string()], Some(vec!["files".to_string()])));
         assert!(back.picture.is_some() && back.notes.is_empty());
         // Sent out again, the card in it is replaced, not added to.
         let (again, _) = export(&mira(), Some(&(back.picture.unwrap(), "image/png".into()))).unwrap();
@@ -294,16 +308,16 @@ mod tests {
         let v2 = json!({ "spec": "chara_card_v2", "spec_version": "2.0", "data": {
             "name": "Captain Vale", "description": "{{char}} is a ship's captain who talks to {{user}} like crew.",
             "personality": "Gruff, kind.", "scenario": "On deck in a storm.", "first_mes": "Hold fast, {{user}}!",
-            "mes_example": "", "creator_notes": "A sea captain.\nMore notes.", "system_prompt": "Stay in character."
+            "mes_example": "", "creator_notes": "A sea captain.\nMore notes.", "system_prompt": "Stay in character.",
+            "alternate_greetings": ["Ahoy.", "Who goes there?"]
         } });
         let png = with_text(&pixel(), "chara", &b64().encode(v2.to_string())).unwrap();
         let back = import(&png).unwrap();
         assert_eq!(back.new.name, "Captain Vale");
         assert_eq!(back.new.about, "A sea captain.");
-        assert_eq!(
-            back.new.instructions,
-            "Stay in character.\n\nCaptain Vale is a ship's captain who talks to the person like crew.\n\nPersonality: Gruff, kind.\n\nScenario: On deck in a storm.\n\nIt first greeted the person with:\nHold fast, the person!"
-        );
+        assert_eq!(back.new.instructions, "Stay in character.\n\nCaptain Vale is a ship's captain who talks to the person like crew.\n\nPersonality: Gruff, kind.\n\nScenario: On deck in a storm.");
+        assert_eq!((back.new.greeting.as_str(), back.new.tools), ("Hold fast!", None), "its first message is what it greets with");
+        assert!(back.notes.iter().any(|n| n.contains("2 other greetings")), "{:?}", back.notes);
         assert!(back.new.model.is_none() && back.picture.is_some());
         // The third version, read first; and a card of the first version, as plain JSON.
         let v3 = json!({ "spec": "chara_card_v3", "spec_version": "3.0", "data": { "name": "Newer", "description": "From ccv3." } });

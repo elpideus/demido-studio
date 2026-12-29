@@ -15,7 +15,7 @@ import { useGone } from '@/features/voice/where'
 import { Button, Icon, Select, SettingRow, Slider, Switch, Tip } from '@/ui'
 
 /** What of a character is written by hand: all but its id, its picture and its dates. */
-export const partsOf = (c: NewCharacter): NewCharacter => ({ name: c.name, about: c.about, model: c.model, thinking: c.thinking, temperature: c.temperature, instructions: c.instructions, voice: c.voice })
+export const partsOf = (c: NewCharacter): NewCharacter => ({ name: c.name, about: c.about, model: c.model, thinking: c.thinking, temperature: c.temperature, instructions: c.instructions, voice: c.voice, greeting: c.greeting, starters: c.starters, tools: c.tools })
 
 const LEVELS: Record<string, string> = { on: 'On', minimal: 'Very little', low: 'A little', medium: 'Some', high: 'A lot', xhigh: 'Very long', max: 'As long as it can' }
 /** The ways a model can think. Not known of every model, and never of the one a new session will have. */
@@ -32,7 +32,7 @@ export function HowItAnswers({ value: c, onChange }: { value: NewCharacter; onCh
   const gone = useGone(c.model)
   const levels = useLevels(c.model)
   const voices = useVoices()
-  const { playing, hear } = useHear()
+  const { heard, say } = useHear()
   const voice = voices.find((v) => v.id === c.voice)
   const can = levels ?? ['on'], cannot = Boolean(c.thinking && c.thinking !== 'off' && !can.includes(c.thinking))
   const thinks = cannot ? [...can, c.thinking!] : can
@@ -47,7 +47,7 @@ export function HowItAnswers({ value: c, onChange }: { value: NewCharacter; onCh
       </SettingRow>
       <SettingRow wide icon={AudioLines} label="Voice" desc={voice && !voice.present ? <>Not on this computer yet. <button type="button" className="chr-link" onClick={() => navigate('/voice')}>Get it in Voice</button></> : 'What it speaks in, and what its answers are read aloud in.'}>
         <Select label="Its voice" value={c.voice ?? ''} onChange={(v) => onChange({ voice: v || null })} options={[{ value: '', label: 'The one chosen in Voice' }, ...voices.map((v) => ({ value: v.id, label: voiceName(voices, v.id) })), ...(c.voice && !voice ? [{ value: c.voice, label: voiceName(voices, c.voice) }] : [])]} />
-        {voice?.present && <Tip label={playing === voice.id ? 'Stop' : 'Hear its speaker'}><Button variant="ghost" iconOnly aria-label={playing === voice.id ? 'Stop the recording' : 'Hear its speaker'} pressed={playing === voice.id} onClick={() => hear(voice.id)}><Icon icon={playing === voice.id ? Square : Play} /></Button></Tip>}
+        {voice?.present && <Tip label={heard ? 'Stop' : 'Hear it'}><Button variant="ghost" iconOnly aria-label={heard ? 'Stop the voice' : 'Hear it'} pressed={Boolean(heard)} onClick={() => say(voice.id, c.greeting || undefined)}><Icon icon={heard ? Square : Play} /></Button></Tip>}
       </SettingRow>
       <SettingRow wide icon={Thermometer} label="Temperature" desc={c.temperature === null ? 'As its model is set. Turn it on to choose.' : 'Low is steady and plain, high is varied and may wander.'}>
         {c.temperature !== null && <Slider label="Temperature" min={0} max={2} step={0.05} value={c.temperature} onChange={(v) => onChange({ temperature: v })} format={(v) => v.toFixed(2)} />}
@@ -58,8 +58,9 @@ export function HowItAnswers({ value: c, onChange }: { value: NewCharacter; onCh
 }
 
 const REST_MS = 350
-/** The same for one that is there: each change is kept when the hand rests, also when the page is left before that. */
-export function KeptAnswers({ character }: { character: Character }) {
+/** One that is there, changed where it is shown: each change is kept when the hand rests, also when the page is left before
+    that. */
+export function useKeeping(character: Character): { value: NewCharacter; change: (part: Partial<NewCharacter>) => void } {
   const [draft, setDraft] = useState<NewCharacter | null>(null)
   const waiting = useRef<{ timer: ReturnType<typeof setTimeout>; send: () => void } | null>(null)
   useEffect(() => () => { if (waiting.current) { clearTimeout(waiting.current.timer); waiting.current.send() } }, [])
@@ -75,5 +76,5 @@ export function KeptAnswers({ character }: { character: Character }) {
     }
     waiting.current = { timer: setTimeout(send, REST_MS), send }
   }
-  return <HowItAnswers value={draft ?? character} onChange={change} />
+  return { value: draft ?? character, change }
 }

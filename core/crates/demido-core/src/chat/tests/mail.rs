@@ -371,6 +371,46 @@ async fn a_question_about_a_message_says_nothing_of_it_in_the_persons_words() {
     w.end().await;
 }
 
+/// J18: a schedule about the mail is given the new messages, whole, and each of them once.
+#[tokio::test]
+async fn a_schedule_is_given_the_mail_that_came_since_its_last_run() {
+    use crate::schedules::{New, Scheduler, Schedules, Source, When};
+    let (w, box_, _session) = mailing("mail-schedule").await;
+    let schedules = Arc::new(Schedules::new(w.db.clone()).in_zone(jiff::tz::TimeZone::get("Europe/Rome").unwrap()));
+    let s = Scheduler::new(schedules, w.sessions.clone(), w.chat.clone(), w.events.clone()).quicker(Duration::from_secs(10), Duration::from_secs(2));
+    let new = New {
+        said: "Summarise my new mail every morning at 7".into(),
+        what: "Summarise my new mail".into(),
+        when: When::Daily { at: "07:00".into() },
+        model: Some("small".into()),
+        gives: vec![Source::Mail { account: None }],
+        only_new: true,
+        ..New::default()
+    };
+    let made = s.make(&new).await.unwrap();
+    let read = |n: u32| w.stand.decisions.lock().unwrap().extend([format!(r#"{{"tool": "read_shown", "args": {{"number": {n}}}}}"#), NONE.to_string()]);
+    let given = || w.sessions.messages(&made.session_id).unwrap().pop().unwrap().steps.remove(0).result;
+    read(1);
+    assert_eq!(s.run(&made.id, false).await.unwrap().state, "done");
+    let first = given();
+    assert!(first.contains("From Heron Watch <news@herons.example>: Count on Saturday") && first.contains("The count is on Saturday at six."), "{first}");
+    assert!(!first.contains("<|im_start|>"), "{first}");
+    assert_eq!(s.run(&made.id, false).await.unwrap().state, "quiet", "the same message is not given twice");
+    box_.lock().unwrap().inbox.push(Held {
+        uid: 8,
+        seen: true,
+        flagged: false,
+        deleted: false,
+        labels: Vec::new(),
+        raw: stand_in::message("Ada <ada@example.org>", "me@example.org", "Flask", "Wed, 25 Nov 2026 07:30:00 +0000", "Bring a flask."),
+    });
+    read(2);
+    assert_eq!(s.run(&made.id, false).await.unwrap().state, "done");
+    let second = given();
+    assert!(second.contains("Flask") && second.contains("Bring a flask.") && !second.contains("Count on Saturday"), "{second}");
+    w.end().await;
+}
+
 /// Written from one account in answer to a message in another: a UID is a number of its own mailbox, and the same one
 /// elsewhere is somebody else's message.
 #[tokio::test]

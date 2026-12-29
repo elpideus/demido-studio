@@ -1,4 +1,4 @@
-/* Schedules (index.tsx, page.tsx, runs.tsx, make.tsx, when.tsx). */
+/* Schedules (index.tsx, page.tsx, runs.tsx, make.tsx, when.tsx, gives.tsx, examples.tsx). */
 @layer demido.app {
   .sch-start { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
   .sch-start .d-signal p { margin: 0; }
@@ -17,6 +17,21 @@
   .sch-note { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); line-height: var(--d-type-caption-leading); text-wrap: pretty; }
   .sch-none { margin: var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
   .sch-said { overflow-wrap: anywhere; }
+  .sch-given { display: grid; gap: var(--d-space-4); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); line-height: var(--d-type-caption-leading); }
+  .sch-given > ul { display: flex; flex-wrap: wrap; gap: var(--d-space-4) var(--d-space-16); margin: 0; padding: 0; list-style: none; }
+  .sch-given li { display: flex; align-items: center; gap: var(--d-space-6); min-width: 0; }
+  .sch-given li > .d-icon { flex: none; }
+  .sch-given li > span:last-child { overflow-wrap: anywhere; }
+
+  /* ───────── schedules to begin with ───────── */
+  .sch-first { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-24); }
+  .sch-examples { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: var(--d-space-8); }
+  .sch-example { display: flex; align-items: flex-start; gap: var(--d-space-10); min-width: 0; padding: var(--d-space-12); border: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-radius: var(--d-radius-md); background: var(--d-color-bg-surface); color: var(--d-color-text-primary); font: inherit; text-align: start; cursor: pointer; }
+  .sch-example:hover { border-color: var(--d-color-border-strong); }
+  .sch-example > .d-icon { flex: none; margin-block-start: var(--d-space-2); color: var(--d-color-text-secondary); }
+  .sch-example > span:last-child { display: grid; gap: var(--d-space-2); min-width: 0; }
+  .sch-example b { font-weight: var(--d-font-weight-medium); }
+  .sch-example small { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
 
   /* ───────── what came of it ───────── */
   .sch-runs { gap: 0; }
@@ -39,15 +54,18 @@
 
   /* ───────── making and changing one ───────── */
   .sch-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); margin-block-start: var(--d-space-16); }
-  .sch-form__examples { display: flex; flex-wrap: wrap; gap: var(--d-space-6); }
-  .sch-form__examples > .d-button { height: auto; min-height: var(--d-size-control-sm); padding-block: var(--d-space-4); text-align: start; white-space: normal; }
   .sch-form__read { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); padding: var(--d-space-16); border: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-radius: var(--d-radius-lg); background: var(--d-color-bg-surface); }
   .sch-form__read > h3 { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); }
   .sch-when { display: grid; justify-items: start; gap: var(--d-space-10); }
   .sch-when__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); }
   .sch-when__number { width: 6rem; }
+  .sch-when__day { width: 4rem; }
   .sch-when__time { width: 5rem; font-variant-numeric: tabular-nums; }
-  .sch-when__date { width: 10rem; }
+  .sch-when__one { display: inline-flex; align-items: center; }
+  .sch-gives { display: grid; justify-items: start; gap: var(--d-space-8); }
+  .sch-gives__one { display: flex; align-items: center; justify-self: stretch; gap: var(--d-space-8); }
+  .sch-gives__one > .d-icon { flex: none; color: var(--d-color-text-secondary); }
+  .sch-gives__one > .d-input, .sch-gives__one > .d-select { flex: 1; min-width: 0; }
 
   @container page (max-width: 30rem) {
     .sch-run__all { padding-inline-start: var(--d-space-16); }

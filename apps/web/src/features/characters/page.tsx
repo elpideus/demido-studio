@@ -10,8 +10,9 @@ import { Button, Icon, type MenuEntry } from '@/ui'
 import { count, longTime, shortTime } from '@/ui/format'
 import { Face, Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Main, useScreen } from '@/ui/screen'
-import { KeptAnswers } from './answers'
+import { HowItAnswers, useKeeping } from './answers'
 import { MOST } from './editor'
+import { ItsTools } from './tools'
 
 /** What can be done with a character, wherever it is asked for. */
 export interface Acts { talk: (c: Character) => void; aloud: (c: Character) => void; change: (c: Character) => void; copy: (c: Character) => void; remove: (c: Character) => void }
@@ -49,6 +50,7 @@ export function CharacterPage({ character: c, acts }: { character: Character; ac
   const narrow = useScreen().size === 'narrow'
   const sessions = useSessionsWith(c.id)
   const [all, setAll] = useState(false)
+  const { value, change } = useKeeping(c)
   const shown = all ? sessions : sessions?.slice(0, FEW)
   return (
     <Main title={c.name} menu={menuOf(c, acts)} actions={<>
@@ -63,7 +65,16 @@ export function CharacterPage({ character: c, acts }: { character: Character; ac
         <Part title="What it is told" end={<Button size="sm" onClick={() => acts.change(c)}>Change…</Button>}>
           {c.instructions ? <div className="d-card chr-told" tabIndex={0} role="region" aria-label="What it is told"><p dir="auto">{c.instructions}</p></div> : <p className="part__note">Nothing yet: it has only its name. Tell it who it is and how to answer.</p>}
         </Part>
-        <Part title="How it answers" note="A session that has begun keeps its own model. A new one takes what is set here."><KeptAnswers character={c} /></Part>
+        {(c.greeting || c.starters.length > 0) && (
+          <Part title="How a session with it begins" end={<Button size="sm" onClick={() => acts.change(c)}>Change…</Button>}>
+            <div className="d-card chr-first">
+              {c.greeting && <p dir="auto">{c.greeting}</p>}
+              {c.starters.length > 0 && <ul aria-label="What you can begin with">{c.starters.map((s) => <li key={s} dir="auto">{s}</li>)}</ul>}
+            </div>
+          </Part>
+        )}
+        <Part title="How it answers" note="A session that has begun keeps its own model. A new one takes what is set here."><HowItAnswers value={value} onChange={change} /></Part>
+        <Part title="What it may use" note="Never more than your settings allow. A program such as Claude Code, as its model, keeps tools of its own."><ItsTools value={value.tools} onChange={(tools) => change({ tools })} /></Part>
         {sessions && sessions.length > 0 && (
           <Part title="Sessions with it" end={sessions.length > FEW && <Button size="sm" onClick={() => setAll(!all)}>{all ? 'Show the last' : `Show all ${count(sessions.length)}`}</Button>}>
             <div className="d-settings chr-talks"><List label="Sessions with it">

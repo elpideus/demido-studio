@@ -262,6 +262,15 @@ fn said_by_a_run(event: &Value) -> Option<(String, String, String)> {
     let name = [text("watch"), text("what")].into_iter().find(|n| !n.is_empty()).unwrap_or_else(|| "A schedule".into());
     let late = if d["late"] == true { " (late: the computer was asleep or Demido was not running at its time)" } else { "" };
     let note = text("note");
+    // What the person wants told of this one (DECISIONS J22); that it paused itself is told in any case.
+    let wanted = match d["tell"].as_str() {
+        Some("never") => false,
+        Some("trouble") => matches!(d["state"].as_str(), Some("failed" | "skipped")),
+        _ => true,
+    };
+    if d["deleted"] == true || (d["paused"] != true && !wanted) {
+        return None;
+    }
     let body = if d["paused"] == true {
         format!("Paused itself. {}", d["paused_why"].as_str().unwrap_or(&note))
     } else {
@@ -546,6 +555,13 @@ mod tests {
             said_by_a_run(&ran(serde_json::json!({ "state": "done", "paused": true, "paused_why": "It failed three times.", "session": "s3" }))).unwrap().1,
             "Paused itself. It failed three times."
         );
+        // No more than the person wants of it, but always that it paused itself; and nothing of one that was deleted.
+        let of = |state: &str, tell: &str, paused: bool| said_by_a_run(&ran(serde_json::json!({ "state": state, "note": "x", "tell": tell, "paused": paused, "session": "s5" }))).is_some();
+        assert_eq!(
+            [of("done", "all", false), of("done", "trouble", false), of("failed", "trouble", false), of("failed", "never", false), of("failed", "never", true)],
+            [true, false, true, false, true]
+        );
+        assert_eq!(said_by_a_run(&ran(serde_json::json!({ "state": "failed", "deleted": true, "session": "s6" }))), None);
         // A monitor with nothing new, and other news, say nothing.
         assert_eq!(said_by_a_run(&ran(serde_json::json!({ "state": "quiet", "session": "s4" }))), None);
         assert_eq!(said_by_a_run(&serde_json::json!({ "kind": "session.message", "data": {} })), None);

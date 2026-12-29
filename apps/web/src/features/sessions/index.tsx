@@ -40,6 +40,7 @@ import { pictureOf, useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { AuditShown, type Audit } from '@/desktop/audit'
 import { iconOf } from '@/data/apps'
+import { Begin } from '@/features/characters/begin'
 
 
 const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder
@@ -320,7 +321,7 @@ function ReadItAloud({ m }: { m: CoreMessage }) {
   const reading = useRef<ReadAloud | null>(null)
   useEffect(() => () => reading.current?.stop(), [])
   const start = () => {
-    reading.current = new ReadAloud(m.id, voice, (s, why) => {
+    reading.current = new ReadAloud({ message: m.id }, voice, (s, why) => {
       if (s === 'failed') toast(`Not read aloud. ${why ?? ''}`, undefined, 'task-failed')
       setState(s === 'starting' ? 'starting' : s === 'speaking' ? 'speaking' : 'idle')
     })
@@ -641,7 +642,7 @@ function ScheduleStrip({ id }: { id: string }) {
   const key = `schedule-strip/${id}`
   const { data: s, again } = useRead<{ schedule: Schedule; running: boolean }>(key, () => scheduleRuns(id))
   useEffect(() => {
-    const offs = ['schedule.started', 'schedule.ran', 'schedule.waiting', 'schedule.changed'].map((k) => onCoreEvent(k, (e) => { if (e.subject === id) refresh(key) }))
+    const offs = ['schedule.started', 'schedule.ran', 'schedule.waiting', 'schedule.changed', 'schedule.skipped', 'schedule.unskipped'].map((k) => onCoreEvent(k, (e) => { if (e.subject === id) refresh(key) }))
     return () => offs.forEach((off) => off())
   }, [id, key])
   if (!s) return null
@@ -879,8 +880,7 @@ function Chat({ id, beside }: { id: string; beside: Beside }) {
             {session.schedule_id && <ScheduleStrip id={session.schedule_id} />}
             {!messages.length && (
               <div className="chat__welcome">
-                <span dangerouslySetInnerHTML={{ __html: logo }} />
-                <h2 className="d-type-title-2">What do you want to know?</h2>
+                {character ? <Begin character={character} session={session.id} /> : <><span dangerouslySetInnerHTML={{ __html: logo }} /><h2 className="d-type-title-2">What do you want to know?</h2></>}
                 <div className="chat__facts">
                   <Tip label={goesTo(session.model)}><span className="chat__fact"><Glyph name={modelState(session.model) === 'loaded' ? 'model-loaded' : 'model-unloaded'} tone={modelState(session.model) === 'loaded' ? 'live' : undefined} /> {modelLabel}{at ? ` · ${at}` : ''}</span></Tip>
                   <span className="chat__fact" data-off={session.folder ? undefined : ''}><Icon icon={session.folder ? FolderOpen : Folder} size="sm" /> {session.folder ? folderName(session.folder) : 'No folder'}</span>

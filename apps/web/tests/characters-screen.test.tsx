@@ -9,11 +9,13 @@ import { useLocal } from '@/data/local-models'
 import { useProviders } from '@/data/providers'
 import { useReal, type CoreSession } from '@/data/real-sessions'
 import { useToasts } from '@/data/toasts'
+import { useSettings } from '@/data/settings'
 import { feature } from '@/features/characters'
+import { Begin } from '@/features/characters/begin'
 import { TooltipProvider } from '@/ui'
 import { FakeCore, Refusal, settle } from './fake-core'
 
-const one = (id: string, name: string, more: Partial<Character> = {}): Character => ({ id, name, about: '', instructions: '', model: null, thinking: null, temperature: null, voice: null, picture: null, created_at: 1, updated_at: 1, ...more })
+const one = (id: string, name: string, more: Partial<Character> = {}): Character => ({ id, name, about: '', instructions: '', model: null, thinking: null, temperature: null, voice: null, picture: null, greeting: '', starters: [], tools: null, created_at: 1, updated_at: 1, ...more })
 const session = (id: string, more: Partial<CoreSession> = {}) => ({ id, title: `Session ${id}`, model: 'small', thinking: 'off', created_at: 1, updated_at: 1, messages: 1, ...more }) as CoreSession
 /** What the core is told of a character: all of it but its id, its picture and its dates. */
 const told = ({ id: _, picture: __, created_at: ___, updated_at: ____, ...c }: Character) => c
@@ -116,6 +118,37 @@ describe('the Characters screen', () => {
     expect(dialog().textContent).toContain('what you had typed before')
     await press('Cancel', dialog())
     expect(draftNames('character/')).toEqual([])
+  })
+  it('greets, and says what a session with it can begin with', async () => {
+    await show('/characters/t')
+    await press('Change…')
+    write(/^How it greets you/, 'Shall we begin?')
+    write('Beginning 1', 'Test my verbs')
+    write('Beginning 2', 'Correct this letter')
+    await press('Save', dialog())
+    expect(core.last('PUT', /\/t$/).body).toMatchObject({ name: 'Tutor', greeting: 'Shall we begin?', starters: ['Test my verbs', 'Correct this letter'], tools: null })
+    expect(document.querySelector('.chr-first')!.textContent).toBe('Shall we begin?Test my verbsCorrect this letter')
+  })
+  it('is given only the tools chosen for it, and all of them again', async () => {
+    useSettings.setState((s) => ({ core: { ...s.core, 'web.use': { value: false } as never } }))
+    await show('/characters/t')
+    const every = screen.getByRole('switch', { name: 'Every tool your settings allow' })
+    fireEvent.click(every); await settle(20)
+    const kinds = within(screen.getByRole('list', { name: 'Kinds of tools it may use' }))
+    expect(kinds.getAllByRole('switch')).toHaveLength(14)
+    expect(kinds.getByRole('button', { name: 'The internet: off for all. See it in Tools' })).toBeTruthy()
+    fireEvent.click(kinds.getByRole('switch', { name: 'Your mail' })); await settle(420)
+    const sent = core.last('PUT', /\/t$/).body as { tools: string[] }
+    expect([sent.tools.length, sent.tools.includes('mail'), sent.tools.includes('added')]).toEqual([13, false, true])
+    fireEvent.click(screen.getByRole('switch', { name: 'Every tool your settings allow' })); await settle(420)
+    expect(core.last('PUT', /\/t$/).body).toMatchObject({ tools: null })
+  })
+  it('begins a session at the press of one of its beginnings', async () => {
+    core.reply('POST', /^\/sessions\/s1\/messages$/, () => ({ said: { id: 'm1' }, answer: { id: 'm2' } }))
+    render(<TooltipProvider><Begin session="s1" character={one('t', 'Tutor', { greeting: 'Shall we begin?', starters: ['Test my verbs'] })} /></TooltipProvider>)
+    expect(screen.getByText('Shall we begin?')).toBeTruthy()
+    await press('Test my verbs')
+    expect(core.last('POST', /messages$/).body).toMatchObject({ content: 'Test my verbs', plan: false })
   })
   it('makes a new one and opens it', async () => {
     await show()

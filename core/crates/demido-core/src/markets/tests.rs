@@ -291,17 +291,22 @@ async fn an_alert_fires_when_the_price_crosses_its_level_and_once_unless_asked_e
     assert!(alerts::add(&db, &alerts::NewAlert { symbol: "NOPE/EUR".into(), price: 1.0, direction: "up".into(), every_time: false, message: String::new() }).is_err());
     let fired = || events.after(0, 100).unwrap().into_iter().filter(|e| e.kind == "markets.alert").map(|e| e.subject.unwrap_or_default()).collect::<Vec<_>>();
     let rewind = || db.with(|c| c.execute("UPDATE market_alerts SET checked_at = checked_at - 120000", [])).unwrap();
-    m.check_alerts(&events).await;
+    m.check_alerts(&events).await.unwrap();
     assert!(fired().is_empty(), "the first look only learns the price");
     step.store(1, Ordering::SeqCst);
     rewind();
-    m.check_alerts(&events).await;
+    // That it fired cannot be saved: it is not told, it is said why, and the next check finds the crossing again.
+    db.with(|c| c.execute_batch("PRAGMA query_only = 1")).unwrap();
+    assert!(m.check_alerts(&events).await.unwrap_err().to_string().contains("could not be saved"));
+    db.with(|c| c.execute_batch("PRAGMA query_only = 0")).unwrap();
+    assert!(fired().is_empty());
+    m.check_alerts(&events).await.unwrap();
     let got = fired();
     assert!(got.contains(&once.id) && got.contains(&each.id), "the spike to 111 crossed both: {got:?}");
     assert_eq!(alerts::all(&db).unwrap().iter().find(|a| a.id == once.id).unwrap().state, "fired");
     step.store(2, Ordering::SeqCst);
     rewind();
-    m.check_alerts(&events).await;
+    m.check_alerts(&events).await.unwrap();
     let got = fired();
     assert_eq!(got.iter().filter(|x| **x == each.id).count(), 2, "each time: down through 101 again");
     assert_eq!(got.iter().filter(|x| **x == once.id).count(), 1, "once");

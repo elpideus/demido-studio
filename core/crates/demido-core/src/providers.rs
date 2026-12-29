@@ -1669,6 +1669,13 @@ impl Providers {
         Ok((facts, Some(account)))
     }
 
+    /// What is said when the month's limit, or its provider's own, leaves nothing to spend on a model: for work that is
+    /// then left out, not begun and refused (a schedule's run).
+    pub(crate) fn spent_out(&self, model: &str) -> Option<String> {
+        let facts = self.usable(model).ok()?;
+        self.within_limit(&facts, 0).err().map(|e| e.to_string())
+    }
+
     /// Says no when what was counted this month, and what this request costs at least, is past the limit.
     fn within_limit(&self, model: &RemoteModel, tokens_in: u64) -> Result<()> {
         if model.free {

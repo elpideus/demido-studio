@@ -82,6 +82,18 @@ pub(crate) struct What {
     /// one you chose for voice mode.
     #[arg(long)]
     voice: Option<String>,
+    /// What it greets you with in a new session. An empty text: nothing.
+    #[arg(long)]
+    greeting: Option<String>,
+    /// Something a session with it can begin with, a button there. Given again for each; they take the place of those it
+    /// had. One empty text: none.
+    #[arg(long = "starter", value_name = "TEXT")]
+    starters: Vec<String>,
+    /// The kinds of tools it may use, with commas between: files, commands, notes, web, browser, mail, chats, given, sums,
+    /// sessions, schedules, apps, look, added. "none": no tools. "all": every one your settings allow, which it never
+    /// goes beyond.
+    #[arg(long, value_name = "KINDS")]
+    tools: Option<String>,
     /// A picture: a PNG, JPEG, WebP or GIF file.
     #[arg(long, value_name = "FILE")]
     picture: Option<PathBuf>,
@@ -112,6 +124,14 @@ impl What {
             },
             instructions,
             voice: blank(&self.voice, base.voice),
+            greeting: self.greeting.clone().unwrap_or(base.greeting),
+            starters: if self.starters.is_empty() { base.starters } else { self.starters.clone() },
+            tools: match self.tools.as_deref().map(str::trim) {
+                Some("all") => None,
+                Some("none") => Some(Vec::new()),
+                Some(kinds) => Some(kinds.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect()),
+                None => base.tools,
+            },
         })
     }
 }
@@ -125,6 +145,9 @@ fn as_new(c: &Character) -> NewCharacter {
         temperature: c.temperature,
         instructions: c.instructions.clone(),
         voice: c.voice.clone(),
+        greeting: c.greeting.clone(),
+        starters: c.starters.clone(),
+        tools: c.tools.clone(),
     }
 }
 
@@ -275,7 +298,10 @@ impl Place {
 }
 
 fn new_json(new: &NewCharacter) -> Value {
-    json!({ "name": new.name, "about": new.about, "model": new.model, "thinking": new.thinking, "temperature": new.temperature, "instructions": new.instructions, "voice": new.voice })
+    json!({
+        "name": new.name, "about": new.about, "model": new.model, "thinking": new.thinking, "temperature": new.temperature,
+        "instructions": new.instructions, "voice": new.voice, "greeting": new.greeting, "starters": new.starters, "tools": new.tools,
+    })
 }
 
 fn line(c: &Character) -> String {
@@ -291,6 +317,9 @@ fn line(c: &Character) -> String {
     }
     if c.picture.is_some() {
         facts.push("a picture".into());
+    }
+    if let Some(tools) = &c.tools {
+        facts.push(if tools.is_empty() { "no tools".into() } else { format!("tools: {}", tools.join(", ")) });
     }
     format!("{:<24} {}{}", c.name, if c.about.is_empty() { String::new() } else { format!("{} · ", c.about) }, facts.join(", "))
 }
@@ -318,6 +347,12 @@ pub(crate) async fn run(paths: &Paths, command: CharactersCommand) -> Result<()>
             } else {
                 println!("{}\n", line(&c));
                 println!("{}", if c.instructions.is_empty() { "(no instructions of its own)" } else { &c.instructions });
+                if !c.greeting.is_empty() {
+                    println!("\nIt greets you with: {}", c.greeting);
+                }
+                for starter in &c.starters {
+                    println!("You can begin with: {starter}");
+                }
             }
         }
         CharactersCommand::Add { name, what } => {
@@ -372,4 +407,23 @@ pub(crate) async fn run(paths: &Paths, command: CharactersCommand) -> Result<()>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is not named stays as it was, and is sent with the rest: the server puts the whole of a character in its place.
+    #[test]
+    fn a_change_from_the_command_line_loses_nothing_of_a_character() {
+        let had = || NewCharacter { name: "Mira".into(), greeting: "Shall we begin?".into(), starters: vec!["Test my verbs".into()], tools: Some(vec!["web".into()]), ..NewCharacter::default() };
+        let sent = new_json(&What { about: Some("A tutor".into()), ..What::default() }.onto(had()).unwrap());
+        assert_eq!((&sent["about"], &sent["greeting"], &sent["starters"], &sent["tools"]), (&json!("A tutor"), &json!("Shall we begin?"), &json!(["Test my verbs"]), &json!(["web"])));
+        // Every part of a character is sent: one that is forgotten here would be emptied.
+        assert_eq!(serde_json::from_value::<NewCharacter>(sent).unwrap().greeting, "Shall we begin?");
+        let given = What { greeting: Some(String::new()), starters: vec!["Hello".into(), "Bye".into()], tools: Some("files, notes".into()), ..What::default() }.onto(had()).unwrap();
+        assert_eq!((given.greeting.as_str(), given.starters.len(), given.tools), ("", 2, Some(vec!["files".to_string(), "notes".to_string()])));
+        let kinds = |said: &str| What { tools: Some(said.into()), ..What::default() }.onto(had()).unwrap().tools;
+        assert_eq!((kinds("all"), kinds("none")), (None, Some(Vec::new())));
+    }
 }

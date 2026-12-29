@@ -3,28 +3,42 @@
 import { useEffect, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { madeBy, undoMade, type Made } from '@/data/real-sessions'
-import { scheduleRuns, type Run, type Schedule } from '@/data/schedules'
+import { earlierRuns, scheduleRuns, type Run, type Schedule } from '@/data/schedules'
+import { toast } from '@/data/toasts'
 import { wait } from '@/features/models/words'
 import { Button, Glyph, Icon, Signal, Skeleton } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { longTime, plural, shortTime } from '@/ui/format'
+import { clock, longTime, plural, shortTime } from '@/ui/format'
 import { List } from '@/ui/list'
-import { CAME, clock, comes, gathered } from './words'
+import { CAME, comes, gathered } from './words'
 
-/** What the core gives of them at most. */
-const MOST = 50
-
-/** The runs of one schedule, read again when one begins or ends. */
+/** The runs of one schedule, the last ones read again when one begins or ends, and those before them when they are asked for. */
 function useRuns(s: Schedule) {
   const [runs, setRuns] = useState<Run[] | null>(null)
+  const [more, setMore] = useState(false)
+  const [reading, setReading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [tries, setTries] = useState(0)
   useEffect(() => {
     let alive = true
-    scheduleRuns(s.id).then((r) => { if (alive) { setRuns(r.runs); setError(null) } }, (e: Error) => { if (alive) setError(e.message) })
+    scheduleRuns(s.id).then((r) => {
+      if (!alive) return
+      setError(null)
+      // What was read further back stays, joined at the last run of these. A long time away can leave a gap: then it begins anew.
+      setRuns((was) => {
+        const at = was?.findIndex((o) => o.id === r.runs.at(-1)?.id) ?? -1
+        if (at >= 0) return [...r.runs, ...was!.slice(at + 1)]
+        setMore(r.more)
+        return r.runs
+      })
+    }, (e: Error) => { if (alive) setError(e.message) })
     return () => { alive = false }
-  }, [s.id, s.last_run?.id, s.last_run?.state, tries])
-  return { runs, error, again: () => setTries((n) => n + 1) }
+  }, [s.id, s.last_run?.id, s.last_run?.state, s.skipped_at, tries])
+  const earlier = () => {
+    setReading(true)
+    earlierRuns(s.id, runs!.at(-1)!.id).then((r) => { setRuns((was) => [...was!, ...r.runs.filter((n) => !was!.some((o) => o.id === n.id))]); setMore(r.more) }, (e: Error) => toast(`The earlier runs could not be read. ${e.message}`, undefined, 'task-failed')).finally(() => setReading(false))
+  }
+  return { runs, more, reading, earlier, error, again: () => setTries((n) => n + 1) }
 }
 
 /** What a run changed outside its conversation, from its tools' own record (DECISIONS J15). */
@@ -79,7 +93,7 @@ function One({ run: r, session, open, toggle, onOpen }: { run: Run; session: str
 
 /** `onOpen`: its session, at the answer of one run. */
 export function Runs({ schedule: s, onOpen }: { schedule: Schedule; onOpen: (message?: string) => void }) {
-  const { runs, error, again } = useRuns(s)
+  const { runs, more, reading, earlier, error, again } = useRuns(s)
   // The last one is open, and a new one takes its place, until the person opens or shuts one.
   const [open, setOpen] = useState<string | null | undefined>(undefined)
   const [spread, setSpread] = useState<string[]>([])
@@ -107,7 +121,7 @@ export function Runs({ schedule: s, onOpen }: { schedule: Schedule; onOpen: (mes
           )
         })}
       </List></div>
-      {runs.length >= MOST && <p className="sch-note">These are the last {MOST}. What the ones before them wrote is in its session.</p>}
+      {more && <div><Button size="sm" disabled={reading} onClick={earlier}>{reading ? 'Reading them…' : 'Show earlier runs'}</Button></div>}
     </>
   )
 }

@@ -193,10 +193,12 @@ struct Seen {
 }
 
 impl Markets {
-    /// Checks the alerts that are due, and fires the ones crossed. Never fails: a feed that does not answer is asked
-    /// again at the next check.
-    pub async fn check_alerts(&self, events: &crate::events::EventLog) {
-        let Ok(alerts) = all(&self.db) else { return };
+    /// Checks the alerts that are due, and fires the ones crossed. A feed that does not answer is asked again at the next
+    /// check, and is no failure. An alert is told only once that it fired is saved: one that is not is still on, and its
+    /// crossing is found again at the next check, from where the last saved one ended. `Err`: what could not be read or
+    /// saved, with the other alerts done.
+    pub async fn check_alerts(&self, events: &crate::events::EventLog) -> crate::Result<()> {
+        let alerts = all(&self.db)?;
         let now = crate::now_ms();
         let due = |a: &Alert| {
             let every = if CRYPTO.iter().any(|c| c.0 == a.symbol) {
@@ -210,8 +212,9 @@ impl Markets {
         };
         let mine: Vec<Alert> = alerts.into_iter().filter(due).collect();
         if mine.is_empty() {
-            return;
+            return Ok(());
         }
+        let mut went = Ok(());
         let mut symbols: Vec<String> = mine.iter().map(|a| a.symbol.clone()).collect();
         symbols.sort();
         symbols.dedup();
@@ -246,12 +249,16 @@ impl Markets {
             let Some(s) = seen.get(&a.symbol).copied() else { continue };
             let fire = a.last_price.is_some_and(|last| crossed(&a.direction, a.price, last, s.high, s.low));
             let state = if fire && !a.every_time { "fired" } else { "on" };
-            let _ = self.db.with(|c| {
+            let saved = self.db.with(|c| {
                 c.execute(
                     "UPDATE market_alerts SET last_price = ?2, checked_at = ?3, state = ?4, fired_at = CASE WHEN ?5 THEN ?3 ELSE fired_at END, fired = fired + ?5 WHERE id = ?1",
                     rusqlite::params![a.id, s.last, now, state, fire as i64],
                 )
             });
+            if let Err(e) = saved {
+                went = Err(crate::Error::Other(format!("The alert for {} could not be saved, so it is looked at again: {e}", a.symbol)));
+                continue;
+            }
             if fire {
                 let way = match a.direction.as_str() {
                     "up" => "crossed up through",
@@ -263,8 +270,9 @@ impl Markets {
                     "message": a.message, "every_time": a.every_time,
                     "said": format!("{} {way} {}: now {}.{}", a.symbol, a.price, s.last, if a.message.is_empty() { String::new() } else { format!(" {}", a.message) }),
                 });
-                let _ = events.append("markets.alert", Some(&a.id), data);
+                crate::jobs::tell(events, "markets.alert", &a.id, data);
             }
         }
+        went
     }
 }

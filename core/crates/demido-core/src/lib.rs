@@ -53,6 +53,7 @@ pub mod events;
 pub mod files;
 pub mod folder;
 pub mod hub;
+pub mod jobs;
 pub mod kept;
 mod lines;
 pub mod linked;

@@ -138,8 +138,7 @@ async fn a_schedule_leaves_a_run_out_while_its_server_is_off() {
     let schedules = Arc::new(Schedules::new(w.db.clone()).in_zone(jiff::tz::TimeZone::get("Europe/Rome").unwrap()));
     let s = Scheduler::new(schedules, w.sessions.clone(), w.chat.clone(), w.events.clone()).quicker(Duration::from_secs(10), Duration::from_secs(2));
     // A limit in money says nothing about one that costs none.
-    let new =
-        New { said: "news at 7".into(), what: "Give me the news".into(), when: When::Daily { at: "07:00".into() }, watch: None, model: Some(MODEL.into()), folder: None, limit_month_usd: Some(0.0) };
+    let new = New { said: "news at 7".into(), what: "Give me the news".into(), when: When::Daily { at: "07:00".into() }, model: Some(MODEL.into()), limit_month_usd: Some(0.0), ..New::default() };
     let made = s.make(&new).await.unwrap();
     server.will([says("Nothing new.")]);
     let run = s.run(&made.id, true).await.unwrap();
@@ -149,7 +148,7 @@ async fn a_schedule_leaves_a_run_out_while_its_server_is_off() {
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     w.db.with(|c| c.execute("UPDATE own_servers SET address = ?1", [format!("http://{free}/v1")])).unwrap();
     let run = s.run(&made.id, false).await.unwrap();
-    assert_eq!(run.state, "skipped");
+    assert_eq!((run.state.as_str(), json!(run.why)), ("skipped", json!("server")));
     assert!(run.note.contains("did not answer, so this run was left out") && run.note.contains("Nothing answers at"), "{}", run.note);
     let after = s.schedules().get(&made.id).unwrap();
     assert_eq!((after.state.as_str(), after.failures), ("on", 0));
@@ -168,7 +167,7 @@ async fn one_that_runs_once_waits_for_its_server_and_never_runs_twice() {
     let is_at = |address: String| w.db.with(|c| c.execute("UPDATE own_servers SET address = ?1", [format!("{address}/v1")])).unwrap();
     let make = async |what: &str| {
         let when = When::Once { at_ms: crate::now_ms() + 3_600_000 };
-        let made = s.make(&New { said: what.into(), what: what.into(), when, watch: None, model: Some(MODEL.into()), folder: None, limit_month_usd: None }).await.unwrap();
+        let made = s.make(&New { said: what.into(), what: what.into(), when, model: Some(MODEL.into()), ..New::default() }).await.unwrap();
         due_since_an_hour(&w, &made.id);
         made.id
     };
@@ -185,6 +184,7 @@ async fn one_that_runs_once_waits_for_its_server_and_never_runs_twice() {
     let waits = now(&news);
     assert_eq!((waits.state.as_str(), waits.waits_for.as_deref(), ran(&news).len()), ("on", Some("The server its model is on does not answer."), 0));
     assert!(waits.waits_since.is_some_and(|at| crate::now_ms() - at < 60_000));
+    assert_eq!(waits.waits_kind, Some(crate::schedules::Why::Server));
     assert_eq!((told("schedule.waiting"), told("schedule.started")), (1, 0));
     // Paused and turned on, or told in other words, it goes on waiting.
     for state in ["paused", "on"] {

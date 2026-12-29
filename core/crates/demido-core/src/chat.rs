@@ -464,6 +464,21 @@ impl Chat {
         }
     }
 
+    /// What keeps a model from being asked at all, for work with nobody there to see it refused (J19): it is not here any
+    /// more, or the month's money is spent. Anything else is known only by asking.
+    pub(crate) async fn cannot_be_asked(&self, model: &str) -> Option<(crate::schedules::Why, String)> {
+        use crate::schedules::Why;
+        let Some((def, _)) = crate::providers::split(model) else {
+            let models = self.engine.list().await.ok()?.models;
+            return (!models.iter().any(|m| m.id == model)).then(|| (Why::Model, format!("Its model, {model}, is not on this computer any more. Choose another for it.")));
+        };
+        let providers = self.providers.as_ref()?;
+        if providers.chosen_one(model).ok()?.is_none() {
+            return Some((Why::Model, format!("Its model, {model}, is not among those you chose any more. Choose another for it.")));
+        }
+        if def.id == own::OWN { None } else { providers.spent_out(model).map(|said| (Why::Limit, said)) }
+    }
+
     /// The text with every key Demido keeps taken out.
     pub(crate) fn hide(&self, text: &str) -> String {
         match &self.providers {
@@ -862,6 +877,10 @@ impl Chat {
         if let Some(p) = &self.packages {
             all.extend(p.tools_for(has_folder, self.internet()));
         }
+        // A character may have fewer tools than all that, never more (E11).
+        if let Some(kinds) = self.character_of(session).and_then(|c| c.tools) {
+            all.retain(|t| crate::characters::may_use(&kinds, t.name));
+        }
         all
     }
 
@@ -897,8 +916,10 @@ impl Chat {
         // The time from its own words first: then what to do is the model's words for it, with no time left in
         // them ("8:00 AM daily" stayed in a name when both were read as one). A monitor's watch is read from both.
         let (now, tz) = (crate::now_ms(), store.tz());
-        let alone = crate::schedules::when::understand(&when, now, tz);
-        let whole = crate::schedules::when::understand(&said, now, tz);
+        let alone = crate::schedules::when::understand(&when, now, &tz);
+        let whole = crate::schedules::when::understand(&said, now, &tz);
+        // What is new for its runs, as both together ask for it (J18), and only what the person has here.
+        let gives = self.has_news_of(whole.gives.clone());
         let (read, what) = match alone.when.is_some() && whole.watch.is_none() {
             true => (alone, what.trim_end_matches(['.', ',', ';', ':', ' ']).to_string()),
             false => {
@@ -915,8 +936,30 @@ impl Chat {
         // Named as the Schedules screen names one: with a capital.
         let mut letters = what.chars();
         let what = letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
-        let new = crate::schedules::New { said, what, when: rule, watch: read.watch, model: Some(session.model.clone()), folder: None, limit_month_usd: None };
-        Ok((new, when_said))
+        // All of Demido's own reading, for the person who says yes: when, until when, and what it is given of theirs.
+        let mut read_as = when_said;
+        if let Some(end) = read.ends_at.and_then(|end| jiff::Timestamp::from_millisecond(end).ok()) {
+            read_as.push_str(&format!(", until {}", end.to_zoned_datetime(tz).strftime("%-d %B %Y")));
+        }
+        if !gives.is_empty() {
+            read_as.push_str(&format!("; each run is given {}", gives.iter().map(crate::schedules::Source::said).collect::<Vec<_>>().join(" and ")));
+        }
+        let new = crate::schedules::New { said, what, when: rule, watch: read.watch, model: Some(session.model.clone()), ends_at: read.ends_at, gives, ..crate::schedules::New::default() };
+        Ok((new, read_as))
+    }
+
+    /// Of the sources a sentence seems to ask for (J18), those there are: no mail where no account is, or where models
+    /// may not read it.
+    pub(crate) fn has_news_of(&self, sources: Vec<crate::schedules::Source>) -> Vec<crate::schedules::Source> {
+        use crate::schedules::Source;
+        sources
+            .into_iter()
+            .filter(|s| match s {
+                Source::Mail { .. } => self.mail_account().is_some(),
+                Source::Chats { .. } => self.linked().is_some(),
+                Source::Folder { .. } | Source::Page { .. } => true,
+            })
+            .collect()
     }
 
     /// The same, with the person's mail.
@@ -1348,6 +1391,12 @@ impl Chat {
     pub async fn offers_at(&self, url: &str, stop: &AtomicBool) -> std::result::Result<(Vec<crate::web::page::Offer>, String), String> {
         let may_be_local = self.settings.value::<bool>("web.local").unwrap_or(false);
         self.web.offers(url, may_be_local, stop).await
+    }
+
+    /// The whole text of a page the person named, and where it really was, for what is new on it (J18).
+    pub(crate) async fn whole_page(&self, url: &str, stop: &AtomicBool) -> std::result::Result<(String, String), String> {
+        let may_be_local = self.settings.value::<bool>("web.local").unwrap_or(false);
+        self.web.whole(url, may_be_local, stop).await
     }
 
     /// Starts a session. With no model named, it takes one that is loaded, or the one last talked to, or one that fits
