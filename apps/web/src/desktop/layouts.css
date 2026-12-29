@@ -120,7 +120,7 @@
   .launcher__search { display: flex; flex: none; align-items: center; gap: var(--d-space-10); block-size: 2.5rem; padding-inline: var(--d-space-12); border-radius: var(--d-radius-lg); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); }
   .launcher__search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: var(--d-color-text-primary); font: inherit; }
   .launcher__search input::placeholder { color: var(--d-color-text-tertiary); opacity: 1; }
-  .launcher__list { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .launcher__list { min-block-size: 0; overflow-y: auto; overscroll-behavior: contain; }
   .launcher__apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.75rem, 1fr)); gap: var(--d-space-4); }
   .launcher__app { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--d-space-8); min-width: 0; padding: var(--d-space-12) var(--d-space-4) var(--d-space-8); border: 0; border-radius: var(--d-radius-lg); background: none; color: inherit; font: inherit; cursor: pointer; }
   .launcher [aria-selected='true'] { background: var(--d-color-fill-hover); }

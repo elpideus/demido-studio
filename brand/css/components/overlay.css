@@ -47,7 +47,6 @@
     font-size: var(--d-type-micro-size);
     font-weight: var(--d-type-micro-weight);
     letter-spacing: var(--d-type-micro-tracking);
-    text-transform: uppercase;
   }
   .d-menu__item {
     display: flex;
@@ -65,8 +64,10 @@
     cursor: pointer;
   }
   .d-menu__item > :nth-child(2) {
-    flex: 1;
+    flex: 1 1 auto;
+    overflow: hidden;
     min-width: 0;
+    text-overflow: ellipsis;
   }
   /* Menus are used all day: hover is instant, no transition. */
   @media (hover: hover) and (pointer: fine) {
@@ -89,12 +90,22 @@
     opacity: var(--d-opacity-disabled);
     pointer-events: none;
   }
+  /* What stands after the name gives way first when there is no room for both. */
   .d-menu__hint {
-    flex: none;
+    flex: 0 99 auto;
+    overflow: hidden;
+    min-width: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--d-color-text-tertiary);
     font-size: var(--d-type-caption-size);
     font-variant-numeric: tabular-nums;
   }
+  /* An entry that opens a menu of its own, beside this one. */
+  .d-menu__on { display: grid; flex: none; margin-inline: calc(-1 * var(--d-space-4)) calc(-1 * var(--d-space-2)); color: var(--d-color-text-tertiary); }
+  /* The tick of the one that is chosen. Those beside it keep its room, so that what is after their names stays level. */
+  .d-menu__tick { display: grid; flex: none; width: 1rem; margin-inline-end: calc(-1 * var(--d-space-2)); }
+  .d-menu__item[data-popup-open] { background: var(--d-color-fill-hover); }
   .d-menu__sep {
     height: var(--d-stroke-hairline);
     margin: var(--d-space-4) calc(-1 * var(--d-space-4));
@@ -187,11 +198,21 @@
     margin-block-start: var(--d-space-6);
     color: var(--d-color-text-secondary);
   }
+  /* What is asked for stands clear of what is said above it. */
+  :where(.d-dialog) > :where(.d-dialog__title, .d-dialog__text) + :where(:not(.d-dialog__text, .d-dialog__actions)) {
+    margin-block-start: var(--d-space-12);
+  }
+  /* The buttons stay in view however long what is above them is. */
   .d-dialog__actions {
+    position: sticky;
+    z-index: 1;
+    inset-block-end: calc(-1 * var(--d-space-20));
     display: flex;
     justify-content: flex-end;
     gap: var(--d-space-8);
-    margin-block-start: var(--d-space-20);
+    margin: var(--d-space-8) calc(-1 * var(--d-space-20)) calc(-1 * var(--d-space-20));
+    padding: var(--d-space-12) var(--d-space-20) var(--d-space-20);
+    background: var(--d-color-bg-overlay);
   }
   @keyframes d-dialog-in {
     from { opacity: 0; scale: 0.96; }

@@ -43,7 +43,9 @@ export interface CorePicture { id: string; mime: string; size: number; described
 export interface CoreMessage { id: string; session_id: string; seq: number; role: 'user' | 'assistant' | 'session'; content: string; thought: string | null; state: 'done' | 'answering' | 'stopped' | 'failed'; problem: string | null; model: string | null; timings: CoreTimings | null; steps: CoreStep[]; pictures?: CorePicture[]; created_at: number; pinned?: boolean }
 /** `thinking`: off, on, or one of the model's own levels. */
 /** `account`: the account at its model's provider it goes through; null or missing, the provider's default. */
-export interface CoreSession { id: string; title: string; tags?: string[]; group_id?: string | null; title_by?: 'first' | 'model' | 'person' | 'given' | null; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null; agent_model?: string | null }
+export interface CoreSession { id: string; title: string; tags?: string[]; group_id?: string | null; title_by?: 'first' | 'model' | 'person' | 'given' | null; model: string; thinking: string; folder?: string | null; permission?: Level; account?: string | null; created_at: number; updated_at: number; messages: number; artifacts?: number; schedule_id?: string | null; character_id?: string | null; agent_model?: string | null; last?: LastSaid | null }
+/** The last message of a session, in one short line; why it failed, for one that failed before a word of it came. */
+export interface LastSaid { role: CoreMessage['role']; state: CoreMessage['state']; text: string }
 /** A group of the person's (DECISIONS S1). `open`: its sessions are shown under it. */
 export interface CoreGroup { id: string; name: string; open: boolean; position: number }
 /** A session a search found (DECISIONS S12): by its name, tags or group (`by_name`), or by what was said in it. */

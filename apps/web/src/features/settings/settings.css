@@ -1,0 +1,18 @@
+/* Settings (index.tsx): a category's cards under their headings, and a setting shown for a moment when it was asked for. */
+@layer demido.app {
+  .set { gap: var(--d-space-32); }
+  .set__part { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
+  .set__title { margin: 0; font-size: var(--d-type-headline-size); font-weight: var(--d-type-headline-weight); letter-spacing: var(--d-type-headline-tracking); }
+  .set__to { margin: 0 calc(-1 * var(--d-space-6)); padding: var(--d-space-2) var(--d-space-6); border: 0; border-radius: var(--d-radius-sm); background: none; color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; }
+  @media (hover: hover) and (pointer: fine) { .set__to:hover { background: var(--d-color-fill-hover); } }
+  .d-settings > [data-setting] + [data-setting] { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  /* A picker of pictures is a part of the page, not a row in a card. */
+  .set > [data-setting] > .d-setting { padding: 0; row-gap: var(--d-space-16); }
+  .set > [data-setting] .d-setting__label { font-size: var(--d-type-headline-size); font-weight: var(--d-type-headline-weight); }
+  [data-setting] { border-radius: var(--d-radius-md); transition: box-shadow var(--d-duration-slow) var(--d-ease-standard), background-color var(--d-duration-slow) var(--d-ease-standard); }
+  [data-setting][data-shown] { background: var(--d-color-fill-selected); box-shadow: 0 0 0 var(--d-space-4) var(--d-color-fill-selected); }
+  .d-settings > [data-setting] { border-radius: 0; }
+  .d-settings > [data-setting]:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
+  .d-settings > [data-setting]:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
+  .d-settings > [data-setting][data-shown] { box-shadow: none; }
+}

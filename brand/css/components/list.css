@@ -1,0 +1,238 @@
+/* What stands in a list: places, things, groups, the search box, faces.
+   <span class="d-find"><span class="d-icon d-icon--sm">…</span><input type="search" aria-label="Search sessions"></span>
+   <div class="d-items">
+     <a class="d-place" aria-current="page"><span class="d-place__icon">icon</span><span class="d-place__name">Inbox</span><span class="d-count">4</span></a>
+     <div class="d-group"><span class="d-group__name">Today</span></div>
+     <div class="d-item" data-acts><a class="d-row">
+       <span class="d-row__lead">icon, glyph or .d-face</span>
+       <span class="d-row__text"><span class="d-row__title">Sweater price watch</span><span class="d-row__sub">It is €89.00 today</span></span>
+       <span class="d-row__end"><span class="d-row__meta">11:04</span><span class="d-unread">2</span></span>
+     </a><span class="d-item__more">button</span></div>
+   </div>
+   Chosen: aria-current. Not read: data-strong on .d-item. Muted or off: data-quiet. What can be done with a thing shows when the
+   pointer or the keyboard is on it, in the place of its time. */
+
+@layer demido.components {
+  .d-items { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
+
+  /* ───────── the search box ───────── */
+  .d-find {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--d-space-8);
+    min-width: 0;
+    height: var(--d-size-control-md);
+    padding-inline: var(--d-space-8) var(--d-space-2);
+    border-radius: var(--d-radius-md);
+    background: var(--d-color-fill-control);
+    color: var(--d-color-text-tertiary);
+    transition: box-shadow var(--d-duration-fast) var(--d-ease-standard);
+  }
+  .d-find > .d-icon { flex: none; }
+  .d-find > input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--d-color-text-primary);
+    font: inherit;
+    font-size: var(--d-type-body-size);
+    text-overflow: ellipsis;
+    appearance: none;
+  }
+  .d-find > input::placeholder { color: var(--d-color-text-tertiary); opacity: 1; }
+  .d-find > input::-webkit-search-cancel-button { display: none; }
+  .d-find:has(> input:focus-visible) { box-shadow: 0 0 0 var(--d-stroke-focus, 2px) var(--d-color-focus); }
+  .d-find > .d-button { flex: none; }
+  .d-find__some { font-size: var(--d-type-micro-size); font-variant-numeric: tabular-nums; }
+  .d-find > .d-button:has(.d-find__some) { width: auto; padding-inline: var(--d-space-6); }
+
+  /* ───────── a place ───────── */
+  .d-place {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-10);
+    width: 100%;
+    min-width: 0;
+    min-height: var(--d-size-control-md);
+    padding: var(--d-space-4) var(--d-space-8);
+    border: 0;
+    border-radius: var(--d-radius-md);
+    background: none;
+    color: var(--d-color-text-primary);
+    font: inherit;
+    font-size: var(--d-type-body-size);
+    text-align: start;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color var(--d-duration-fast) var(--d-ease-standard);
+  }
+  .d-place[data-sub] { padding-inline-start: var(--d-space-32); }
+  .d-place__icon { display: grid; flex: none; place-items: center; min-width: 1rem; color: var(--d-color-text-secondary); }
+  .d-place__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .d-place:active { background: var(--d-color-fill-pressed); }
+  .d-place[aria-current="page"] { background: var(--d-color-fill-selected); font-weight: var(--d-font-weight-medium); }
+  .d-place[aria-current="page"] .d-place__icon { color: var(--d-color-text-primary); }
+  .d-count { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; font-weight: var(--d-font-weight-regular, 400); }
+  .d-count[data-tone="accent"] { color: var(--d-color-accent-text); }
+  .d-count[data-tone="caution"] { color: var(--d-color-caution-base); }
+  .d-count[data-tone="danger"] { color: var(--d-color-danger-base); }
+
+  /* ───────── a group ───────── */
+  .d-group {
+    display: flex;
+    align-items: center;
+    gap: var(--d-space-8);
+    min-height: 1.5rem;
+    margin-block: var(--d-space-12) var(--d-space-2);
+    padding-inline: var(--d-space-8);
+    color: var(--d-color-text-tertiary);
+    font-size: var(--d-type-caption-size);
+    font-weight: var(--d-font-weight-medium);
+  }
+  .d-items > .d-group:first-child { margin-block-start: 0; }
+  .d-group__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .d-group__end { display: flex; flex: none; align-items: center; gap: var(--d-space-2); font-variant-numeric: tabular-nums; font-weight: var(--d-font-weight-regular, 400); }
+  /* What can be done with a group comes where its count stands, when the pointer or the keyboard is on it. */
+  .d-group { position: relative; }
+  .d-group__more { position: absolute; inset-block-start: 50%; inset-inline-end: var(--d-space-2); display: flex; translate: 0 -50%; opacity: 0; }
+  .d-group:focus-within > .d-group__more, .d-group__more:has([data-popup-open]) { opacity: 1; }
+  .d-group[data-acts]:focus-within > .d-group__end, .d-group[data-acts]:has([data-popup-open]) > .d-group__end { visibility: hidden; }
+  @media (hover: hover) and (pointer: fine) {
+    .d-group:hover > .d-group__more { opacity: 1; }
+    .d-group[data-acts]:hover > .d-group__end { visibility: hidden; }
+  }
+  .d-items__more { display: block; height: 1px; }
+  .d-group__fold {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--d-space-4);
+    min-width: 0;
+    margin-inline-start: calc(-1 * var(--d-space-4));
+    padding: var(--d-space-2) var(--d-space-4);
+    border: 0;
+    border-radius: var(--d-radius-sm);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .d-group__fold > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .d-group__fold > .d-icon, .d-fold__head > button > .d-icon:first-child { transition: rotate var(--d-spring-snappy-duration) var(--d-spring-snappy); }
+  .d-group__fold[aria-expanded="false"] > .d-icon, .d-fold[data-shut] > .d-fold__head > button > .d-icon:first-child { rotate: -90deg; }
+
+  /* ───────── a thing ───────── */
+  .d-item { position: relative; min-width: 0; border-radius: var(--d-radius-md); content-visibility: auto; contain-intrinsic-block-size: auto 3rem; }
+  .d-item > .d-row { gap: var(--d-space-10); font: inherit; font-size: var(--d-type-body-size); }
+  .d-item > .d-row > .d-row__lead { width: auto; min-width: 1rem; }
+  .d-item > .d-row > .d-row__text { gap: 1px; }
+  .d-item .d-row__sub > .d-icon { display: inline-grid; margin-inline-end: var(--d-space-4); vertical-align: -0.15em; }
+  .d-row__end { display: flex; flex: none; align-items: center; gap: var(--d-space-6); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  /* A name is cut at its own end, also one written from right to left, and every name begins at the left of the list. */
+  .d-item :is(.d-row__title, .d-row__sub) { text-align: left; }
+  .d-row__line { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; }
+  .d-row__line > :is(.d-row__title, .d-row__sub) { flex: 1; min-width: 0; }
+  .d-row__line > .d-row__meta { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .d-item[data-strong] .d-row__title { font-weight: var(--d-font-weight-semibold); }
+  .d-item[data-strong] .d-row__sub { color: var(--d-color-text-secondary); }
+  .d-item[data-quiet] .d-row__title { color: var(--d-color-text-secondary); }
+  .d-item__more { position: absolute; inset-block-start: 50%; inset-inline-end: var(--d-space-6); display: flex; translate: 0 -50%; opacity: 0; }
+  .d-item:focus-within .d-item__more, .d-item__more:has([data-popup-open]) { opacity: 1; }
+  .d-item[data-acts]:has(:focus-visible) .d-row__end, .d-item:has([data-popup-open]) .d-row__end { visibility: hidden; }
+  .d-item[data-acts]:is(:has(:focus-visible), :has([data-popup-open])) .d-row__line { padding-inline-end: var(--d-space-32); }
+  .d-item[data-acts]:is(:has(:focus-visible), :has([data-popup-open])) .d-row__line > .d-row__meta { display: none; }
+  .d-item:not(:has(:focus-visible, [data-popup-open], :hover)) .d-item__more { opacity: 0; }
+  @media (hover: hover) and (pointer: fine) {
+    .d-place:hover, .d-group__fold:hover { background: var(--d-color-fill-hover); }
+    .d-place[aria-current="page"]:hover { background: var(--d-color-fill-selected); }
+    .d-group__fold:hover { color: var(--d-color-text-secondary); }
+    .d-item:hover .d-item__more { opacity: 1; }
+    .d-item[data-acts]:hover .d-row__end { visibility: hidden; }
+    .d-item[data-acts]:hover .d-row__line { padding-inline-end: var(--d-space-32); }
+    .d-item[data-acts]:hover .d-row__line > .d-row__meta { display: none; }
+    .d-item:hover > .d-row:not([aria-current="true"]) { background: var(--d-color-fill-hover); }
+  }
+  /* A finger has no "on it": what can be done is always there. */
+  @media (hover: none) {
+    .d-item[data-acts] > .d-row { padding-inline-end: var(--d-space-40); }
+    .d-item[data-acts] .d-item__more { opacity: 1; }
+    .d-item[data-acts] .d-row__end { visibility: visible; }
+  }
+
+  /* ───────── a face, a number not read ───────── */
+  .d-face {
+    --_s: 2.25rem;
+    --_l: 0.5;
+    display: grid;
+    flex: none;
+    place-items: center;
+    overflow: hidden;
+    width: var(--_s);
+    height: var(--_s);
+    border-radius: var(--d-radius-full);
+    background: oklch(var(--_l) 0.07 var(--_hue) / 0.2);
+    color: oklch(var(--_l) 0.09 var(--_hue));
+    font-size: calc(var(--_s) * 0.34);
+    font-weight: var(--d-font-weight-semibold);
+    line-height: 1;
+    user-select: none;
+  }
+  :root[data-theme="dark"] .d-face { --_l: 0.78; }
+  .d-face > img { width: 100%; height: 100%; object-fit: cover; }
+  .d-face[data-size="sm"] { --_s: 1.5rem; }
+  .d-face[data-size="lg"] { --_s: 3rem; }
+  .d-face[data-size="xl"] { --_s: 5.5rem; }
+  .d-unread {
+    min-width: 1.125rem;
+    height: 1.125rem;
+    padding-inline: 0.3125rem;
+    border-radius: var(--d-radius-full);
+    background: var(--d-color-text-primary);
+    color: var(--d-color-bg-canvas);
+    font-size: var(--d-type-micro-size);
+    font-weight: var(--d-font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.125rem;
+    text-align: center;
+  }
+  .d-unread[data-muted] { background: var(--d-color-fill-pressed); color: var(--d-color-text-secondary); }
+
+  /* ───────── the details at the right ───────── */
+  .d-fold { padding-block: var(--d-space-8); }
+  .d-fold + .d-fold { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+  .d-fold__head { display: flex; align-items: center; gap: var(--d-space-8); min-height: 1.5rem; margin: 0; font: inherit; }
+  .d-fold__head > button {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--d-space-6);
+    min-width: 0;
+    padding: var(--d-space-2) var(--d-space-4);
+    border: 0;
+    border-radius: var(--d-radius-sm);
+    background: none;
+    color: var(--d-color-text-primary);
+    font: inherit;
+    font-weight: var(--d-font-weight-medium);
+    text-align: start;
+    cursor: pointer;
+  }
+  .d-fold__head > button > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  .d-fold__head > button > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .d-fold__end { flex: none; padding-inline-end: var(--d-space-4); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
+  .d-fold__in { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-8); padding: var(--d-space-4) var(--d-space-4) var(--d-space-8) 1.5rem; }
+  .d-factlist { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-2); margin: 0; }
+  .d-fact { display: flex; align-items: baseline; justify-content: space-between; gap: var(--d-space-12); min-height: 1.5rem; }
+  .d-fact > dt { flex: none; max-width: 60%; overflow: hidden; color: var(--d-color-text-tertiary); text-overflow: ellipsis; white-space: nowrap; }
+  .d-fact > dd { min-width: 0; margin: 0; overflow: hidden; color: var(--d-color-text-primary); font-variant-numeric: tabular-nums; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .d-group__fold > .d-icon, .d-fold__head > button > .d-icon:first-child { transition: none; }
+  }
+}

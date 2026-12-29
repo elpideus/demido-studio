@@ -19,6 +19,8 @@ export interface Win extends Rect {
   /** Maximized, or snapped to a half or a quarter of the desktop; `restore` is its place before. */
   snap: Snap | null
   restore: Rect | null
+  /** Its place and size as they were left, while the desktop is too small for them: it goes back there once there is room. */
+  want?: Rect | null
   /** Kept above the windows that are not, and held where it is: not moved, resized or snapped by mistake. */
   pinned: boolean
   /** Its place in the stack: higher is in front. */
@@ -59,7 +61,7 @@ export function appOf(path: string): Feature | undefined {
   return allFeatures().find((f) => f.path === first)
 }
 /** Apps that open in one window only; asking for one again brings that window to the front. Sessions may have many. */
-const MANY = new Set(['sessions', 'apps'])
+export const MANY = new Set(['sessions', 'apps'])
 
 const top = () => Math.max(0, ...get().wins.map((w) => w.z))
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
@@ -156,7 +158,7 @@ export function snapRect(where: Snap): Rect {
 }
 
 function snapped(w: Win, where: Snap): Partial<Win> {
-  return { ...snapRect(where), snap: where, restore: w.snap ? w.restore : { x: w.x, y: w.y, w: w.w, h: w.h } }
+  return { ...snapRect(where), snap: where, restore: w.snap ? w.restore : w.want ?? { x: w.x, y: w.y, w: w.w, h: w.h }, want: null }
 }
 
 /** Snaps a window to a half, a quarter, or the whole desktop; again to the same place puts it back. */
@@ -169,7 +171,7 @@ export function snap(winId: string, where: Snap) {
 
 /** Back to its own place and size from a snap. */
 export function unsnap(winId: string) {
-  change(winId, (w) => (w.snap && w.restore ? { ...w.restore, snap: null, restore: null } : { snap: null }))
+  change(winId, (w) => (w.snap && w.restore ? fitted({ ...w, ...w.restore, snap: null, restore: null }, ANY, get().area) : { snap: null }))
 }
 
 export const toggleMax = (winId: string) => snap(winId, 'max')
@@ -198,7 +200,7 @@ export function arrange(list: { path: string; snap?: Snap | null; share?: { x: n
     if (!winId) continue
     used.add(winId)
     const w = get().wins.find((x) => x.id === winId)!
-    const place: Partial<Win> = a.snap ? snapped(w, a.snap) : a.share ? { ...shareRect(a.share), snap: null, restore: null } : {}
+    const place: Partial<Win> = a.snap ? snapped(w, a.snap) : a.share ? { ...shareRect(a.share), snap: null, restore: null, want: null } : {}
     change(winId, { ...place, minimized: false, z: top() + 1 })
   }
 }
@@ -206,25 +208,37 @@ export function arrange(list: { path: string; snap?: Snap | null; share?: { x: n
 /** Moves a window to a place, kept on the desktop: at least its title bar stays in reach. */
 export function moveTo(winId: string, x: number, y: number) {
   const { area } = get()
-  change(winId, (w) => ({ x: Math.round(clamp(x, -w.w + 120, area.w - 120)), y: Math.round(clamp(y, 0, area.h - 40)), snap: null, restore: null }))
+  change(winId, (w) => ({ x: Math.round(clamp(x, -w.w + 120, area.w - 120)), y: Math.round(clamp(y, 0, area.h - 40)), snap: null, restore: null, want: null }))
 }
 
 /** Sets a window's place and size at once (a resize from any edge), no smaller than the smallest. */
 export function reshape(winId: string, r: Rect) {
-  change(winId, { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(Math.max(MIN.w, r.w)), h: Math.round(Math.max(MIN.h, r.h)), snap: null, restore: null })
+  change(winId, { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(Math.max(MIN.w, r.w)), h: Math.round(Math.max(MIN.h, r.h)), snap: null, restore: null, want: null })
 }
 
-/** The desktop's own size changed: snapped windows follow it, the others stay where they can be reached. */
+/** Any desktop: for a place kept from one whose size is not known. */
+const ANY = { w: Infinity, h: Infinity }
+/** A window on a desktop whose size was another: a snapped one follows it, one that was all on the desktop stays all on it
+    (moved in, then made smaller), and is where it was again once there is room. One its person left half over an edge
+    only stays in reach. */
+function fitted(win: Win, was: { w: number; h: number }, { w, h }: { w: number; h: number }): Win {
+  if (win.snap) return { ...win, ...snapRect(win.snap) }
+  const at = win.want ?? { x: win.x, y: win.y, w: win.w, h: win.h }
+  const within = (a: { w: number; h: number }) => at.x >= 0 && at.y >= 0 && at.x + at.w <= a.w && at.y + at.h <= a.h
+  if (within({ w, h })) return { ...win, ...at, want: null }
+  if (win.want || within(was)) {
+    const size = { w: Math.min(at.w, Math.max(MIN.w, w - GAP * 2)), h: Math.min(at.h, Math.max(MIN.h, h - GAP * 2)) }
+    return { ...win, ...size, x: clamp(at.x, 0, Math.max(0, w - size.w - GAP)), y: clamp(at.y, 0, Math.max(0, h - size.h - GAP)), want: at }
+  }
+  return { ...win, x: clamp(win.x, -win.w + 120, Math.max(0, w - 120)), y: clamp(win.y, 0, Math.max(0, h - 40)), w: Math.min(win.w, Math.max(MIN.w, w)), h: Math.min(win.h, Math.max(MIN.h, h)) }
+}
+
+/** The desktop's own size changed: a smaller screen, a smaller window of Demido, a dock on another side. */
 export function setArea(w: number, h: number) {
   const was = get().area
   if (was.w === w && was.h === h) return
   set({ area: { w, h } })
-  set({
-    wins: get().wins.map((win) => {
-      if (win.snap) return { ...win, ...snapRect(win.snap) }
-      return { ...win, x: clamp(win.x, -win.w + 120, Math.max(0, w - 120)), y: clamp(win.y, 0, Math.max(0, h - 40)), w: Math.min(win.w, Math.max(MIN.w, w)), h: Math.min(win.h, Math.max(MIN.h, h)) }
-    }),
-  })
+  set({ wins: get().wins.map((win) => fitted(win, was, { w, h })) })
 }
 
 /* ───────── kept between restarts ───────── */
@@ -241,7 +255,8 @@ export function device(): string {
   }
 }
 
-interface Kept { version: 1; wins: Win[] }
+/** `area`: the desktop's size they were kept on, which may be another by the time they are read. */
+interface Kept { version: 1; wins: Win[]; area?: { w: number; h: number } }
 const LOCAL = 'demido.desktop'
 
 /** Reads the layout: from the core when there is one, else from this browser. Windows of apps no longer there are left out. */
@@ -253,8 +268,8 @@ export async function load(): Promise<void> {
   } catch {
     try { kept = JSON.parse(localStorage.getItem(LOCAL) ?? 'null') as Kept | null } catch { kept = null }
   }
-  // Snapped windows take their snaps on this desktop as it is now (its size, the theme's gap).
-  const wins = (kept?.version === 1 ? kept.wins : []).filter((w) => feature(w.app) && typeof w.x === 'number').map((w) => (w.snap ? { ...w, ...snapRect(w.snap) } : w))
+  // On this desktop as it is now: its size, the theme's gap.
+  const wins = (kept?.version === 1 ? kept.wins : []).filter((w) => feature(w.app) && typeof w.x === 'number').map((w) => fitted(w, kept?.area ?? get().area, get().area))
   set({ wins, ready: true })
 }
 
@@ -265,7 +280,7 @@ export function keepLayout() {
     if (!s.ready || s.wins === before.wins) return
     if (saving) clearTimeout(saving)
     saving = setTimeout(() => {
-      const kept: Kept = { version: 1, wins: get().wins }
+      const kept: Kept = { version: 1, wins: get().wins, area: get().area }
       try { localStorage.setItem(LOCAL, JSON.stringify(kept)) } catch { /* full or off: the core keeps it */ }
       void coreSend('PUT', `/desktop/${encodeURIComponent(device())}`, { layout: kept }).catch(() => {})
     }, 400)

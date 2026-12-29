@@ -1,11 +1,11 @@
 /* The desktop (research note 44, wave A): a dock of islands at the side, and every screen in a window of its own over
    the desktop's ground. A window runs its screen under a router of its own, so a screen works in a window as it did
    on its own; a link from one screen to another opens (or brings forward) the other's window instead. */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { create } from 'zustand'
-import { AppWindow, Maximize2, Minimize2, Minus, PanelLeft, Pin, PinOff, Undo2, X } from 'lucide-react'
+import { AppWindow, Copy, Maximize2, Minimize2, Minus, PanelLeft, PanelRight, Pin, PinOff, Undo2, X } from 'lucide-react'
 import { type Feature } from '@/app/registry'
 import { Fallen, Toasts, useAppManners } from '@/app/App'
 import { OutsideQuestion } from '@/features/browser/outside'
@@ -17,10 +17,11 @@ import { ChangeThis, startPointing } from './change-this'
 import { useKeyboardInFront } from './keyboard'
 import { newSession, useReal } from '@/data/real-sessions'
 import { firstModel } from '@/data/model-choices'
-import { Button, FrontContext, Glyph, Icon, LayerContext, Tip, TooltipProvider } from '@/ui'
+import { Button, ContextMenu, FrontContext, Glyph, Icon, LayerContext, Tip, TooltipProvider, type MenuEntry } from '@/ui'
+import { FrameContext, type Frame } from '@/ui/screen'
 import { usedNow } from '@/ui/clipboard'
 import { pageOpened } from '@/ui/pages'
-import { appOf, arrange, close, focus, fresh, keepLayout, load, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
+import { appOf, arrange, close, focus, fresh, keepLayout, load, MANY, minimize, moveTo, MIN, open, reshape, setArea, setOut, setPath, showDesktop, snap, snapRect, togglePin, toggleMax, unsnap, useDesk, type Rect, type Snap, type Win } from './store'
 import { looked, themeInto, useLayout, useLook } from './themes'
 import { entries, entryOf, featureOf, titleOf } from './entries'
 import { Dock, TopBar, WIDE } from './Dock'
@@ -78,6 +79,21 @@ function SnapPreview() {
 /** A narrow window hides its screen's list, as a narrow page does (DECISIONS I6); its list button brings it back,
     over the content, until something else in the window is pressed or the screen moves on. Shown only when the window
     is that narrow and its screen has a list. */
+/** Whether a press is on what moves the window: its bar, or a head of its screen (`data-moves`), and not on something in it.
+    What a menu or a dialog of the window says bubbles here too, from outside of it: that is no head. */
+function holds(e: { target: EventTarget | null; currentTarget: EventTarget | null }) {
+  const at = e.target as Element
+  return (e.currentTarget as Element).contains(at) && Boolean(at.closest('[data-moves]')) && !at.closest('button, a, input, select, textarea, [role="separator"], [contenteditable="true"]')
+}
+
+/** Screens with heads of their own say so while they are shown (`ui/screen.tsx`): the window then has no bar over them, only
+    its buttons at the end of the heads. Counted, as one screen may come before the other has gone. */
+function useOwnHead() {
+  const [own, setOwn] = useState(0)
+  const claim = useCallback(() => { setOwn((n) => n + 1); return () => setOwn((n) => n - 1) }, [])
+  return [own > 0, claim] as const
+}
+
 function useSideList(body: React.RefObject<HTMLElement | null>, path: string) {
   const [can, setCan] = useState(false)
   const [open, setOpen] = useState(false)
@@ -112,6 +128,26 @@ function ListButton({ list }: { list: ReturnType<typeof useSideList> }) {
 
 /* ───────── a window ───────── */
 
+/** What can be done with a window: behind its app's name, and behind a right click on its bar or its heads. */
+function menuOf(win: Win, area: HTMLElement | null): MenuEntry[] {
+  const key = (k: string) => `Ctrl+Alt+${k}`
+  const close_ = { label: 'Close', lead: <Icon icon={X} />, hint: key('W'), onSelect: () => close(win.id) }
+  const more: MenuEntry[] = MANY.has(win.app) ? [{ label: 'Another window', lead: <Icon icon={Copy} />, onSelect: () => open(`/${featureOf(win.app)?.path ?? ''}`, { fresh: true }) }] : []
+  if (win.out) return [{ label: 'Back in Demido', lead: <Icon icon={Undo2} />, onSelect: () => setOut(win.id, null) }, ...more, { kind: 'sep' }, close_]
+  return [
+    { label: win.snap === 'max' ? 'Back to its own size' : 'Maximize', lead: <Icon icon={win.snap === 'max' ? Minimize2 : Maximize2} />, hint: key('↑'), disabled: win.pinned, onSelect: () => toggleMax(win.id) },
+    { label: win.snap === 'left' ? 'Back from the left half' : 'Left half', lead: <Icon icon={PanelLeft} />, hint: key('←'), disabled: win.pinned, onSelect: () => snap(win.id, 'left') },
+    { label: win.snap === 'right' ? 'Back from the right half' : 'Right half', lead: <Icon icon={PanelRight} />, hint: key('→'), disabled: win.pinned, onSelect: () => snap(win.id, 'right') },
+    { label: 'Minimize', lead: <Icon icon={Minus} />, hint: key('↓'), onSelect: () => minimize(win.id) },
+    { kind: 'sep' },
+    { label: win.pinned ? 'Unpin' : 'Pin above the others', lead: <Icon icon={win.pinned ? PinOff : Pin} />, onSelect: () => togglePin(win.id) },
+    { label: 'Out of Demido, on another screen', lead: <Icon icon={AppWindow} />, onSelect: () => takeOut(win, area) },
+    ...more,
+    { kind: 'sep' },
+    close_,
+  ]
+}
+
 type Edge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
 
 /** After a drag, the window's element is given its place and size as kept: what the drag set on it by hand is then
@@ -133,18 +169,22 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
   const list = useSideList(body, win.path)
   const keyboard = useKeyboardInFront(box, front && !win.minimized)
   const [moving, setMoving] = useState<'move' | 'resize' | null>(null)
+  const [own, claim] = useOwnHead()
+  const menu = menuOf(win, area.current)
+  const frame = useMemo<Frame>(() => ({ claim, menu }), [claim, win.snap, win.pinned, win.id])
 
   /** Moving by the title bar: the window follows the pointer at once, on its own layer; a snap is shown when the pointer
       reaches an edge, and taken when it is let go there. A maximized or snapped window comes off at its own size first,
       under the pointer where it was held. */
   const startMove = (e: ReactPointerEvent<HTMLElement>) => {
-    if (e.button !== 0 || (e.target as Element).closest('button, a, input')) return
+    if (e.button !== 0 || !holds(e)) return
     focus(win.id)
     if (win.pinned) return
     // Nothing is selected on the way: a window dragged over a page is not a selection of its words.
     e.preventDefault()
     window.getSelection()?.removeAllRanges()
-    const bar = e.currentTarget
+    // The head keeps the pointer, not the window: a double press is then still one on the head.
+    const bar = (e.target as Element).closest<HTMLElement>('[data-moves]')!
     bar.setPointerCapture(e.pointerId)
     const desk = area.current!.getBoundingClientRect()
     const from = { x: e.clientX, y: e.clientY }
@@ -255,28 +295,34 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
 
   const style = { translate: `${win.x}px ${win.y}px`, width: win.w, height: win.h, zIndex: (win.pinned ? 100_000 : 0) + win.z } as CSSProperties
   return (
-    <section ref={box} className="win" style={style} aria-label={title} tabIndex={-1} inert={win.minimized} data-front={front ? '' : undefined} data-snap={win.snap ?? undefined} data-pinned={win.pinned ? '' : undefined} data-moving={moving ?? undefined} data-minimized={win.minimized ? '' : undefined} data-new={fresh.has(win.id) ? '' : undefined}
+    <section ref={box} className="win" style={style} aria-label={title} tabIndex={-1} inert={win.minimized} data-front={front ? '' : undefined} data-snap={win.snap ?? undefined} data-pinned={win.pinned ? '' : undefined} data-moving={moving ?? undefined} data-minimized={win.minimized ? '' : undefined} data-own-head={own ? '' : undefined} data-new={fresh.has(win.id) ? '' : undefined}
       onAnimationEnd={(e) => { if (e.target === e.currentTarget) fresh.delete(win.id) }}
       onFocus={keyboard.onFocus}
-      onPointerDownCapture={(e) => { keyboard.onPress(e); focus(win.id) }}>
-      <header className="win__bar" onPointerDown={startMove} onDoubleClick={(e) => { if (!(e.target as Element).closest('button')) toggleMax(win.id) }}>
-        <ListButton list={list} />
-        <span className="win__icon" aria-hidden="true"><WinIcon win={win} feature={f} /></span>
-        <span className="win__title">{title}</span>
-        <span className="win__acts">
-          <Tip label={win.pinned ? 'Unpin: it can be moved again, and goes back among the others' : 'Pin: above the others, and held where it is'}>
-            <Button variant="ghost" size="sm" iconOnly pressed={win.pinned} aria-label={win.pinned ? 'Unpin' : 'Pin'} onClick={() => togglePin(win.id)}><Icon icon={win.pinned ? PinOff : Pin} size="sm" /></Button>
-          </Tip>
-          <Tip label="Out of Demido: a window of its own, for another screen. Dragging it past the edge does the same"><Button variant="ghost" size="sm" iconOnly aria-label="Out of Demido" onClick={() => takeOut(win, area.current)}><Icon icon={AppWindow} size="sm" /></Button></Tip>
-          <Tip label="Minimize to the dock"><Button variant="ghost" size="sm" iconOnly aria-label="Minimize" onClick={() => minimize(win.id)}><Icon icon={Minus} size="sm" /></Button></Tip>
-          <Tip label={win.snap === 'max' ? 'Back to its own size' : 'Maximize'}><Button variant="ghost" size="sm" iconOnly aria-label={win.snap === 'max' ? 'Restore' : 'Maximize'} disabled={win.pinned} onClick={() => toggleMax(win.id)}><Icon icon={win.snap === 'max' ? Minimize2 : Maximize2} size="sm" /></Button></Tip>
-          <Tip label="Close"><Button variant="ghost" size="sm" iconOnly aria-label="Close" className="win__close" onClick={() => close(win.id)}><Icon icon={X} size="sm" /></Button></Tip>
-        </span>
-      </header>
+      onPointerDownCapture={(e) => { keyboard.onPress(e); focus(win.id) }}
+      onPointerDown={startMove}
+      onDoubleClick={(e) => { if (holds(e)) toggleMax(win.id) }}>
+      <ContextMenu items={own ? null : menu}>
+        <header className="win__bar" data-moves={own ? undefined : ''} data-more={win.pinned ? '' : undefined}>
+          {!own && <ListButton list={list} />}
+          <span className="win__icon" aria-hidden="true"><WinIcon win={win} feature={f} /></span>
+          <span className="win__title">{title}</span>
+          <span className="win__acts">
+            {(win.pinned || !own) && (
+              <Tip label={win.pinned ? 'Unpin: it can be moved again, and goes back among the others' : 'Pin: above the others, and held where it is'}>
+                <Button variant="ghost" size="sm" iconOnly pressed={win.pinned} aria-label={win.pinned ? 'Unpin' : 'Pin'} onClick={() => togglePin(win.id)}><Icon icon={win.pinned ? PinOff : Pin} size="sm" /></Button>
+              </Tip>
+            )}
+            {!own && <Tip label="Out of Demido: a window of its own, for another screen. Dragging it past the edge does the same"><Button variant="ghost" size="sm" iconOnly aria-label="Out of Demido" onClick={() => takeOut(win, area.current)}><Icon icon={AppWindow} size="sm" /></Button></Tip>}
+            <Tip label="Minimize to the dock"><Button variant="ghost" size="sm" iconOnly aria-label="Minimize" onClick={() => minimize(win.id)}><Icon icon={Minus} size="sm" /></Button></Tip>
+            <Tip label={win.snap === 'max' ? 'Back to its own size' : 'Maximize'}><Button variant="ghost" size="sm" iconOnly aria-label={win.snap === 'max' ? 'Restore' : 'Maximize'} disabled={win.pinned} onClick={() => toggleMax(win.id)}><Icon icon={win.snap === 'max' ? Minimize2 : Maximize2} size="sm" /></Button></Tip>
+            <Tip label="Close"><Button variant="ghost" size="sm" iconOnly aria-label="Close" className="win__close" onClick={() => close(win.id)}><Icon icon={X} size="sm" /></Button></Tip>
+          </span>
+        </header>
+      </ContextMenu>
       <div ref={body} className="win__body app-main" data-side-open={list.open ? '' : undefined} onPointerDownCapture={list.closeUnlessList}>
         <Fallen at={win.path}>
           <MemoryRouter initialEntries={[win.path]}>
-            <FrontContext.Provider value={front && !win.minimized}><InWindow win={win} feature={f} /></FrontContext.Provider>
+            <FrontContext.Provider value={front && !win.minimized}><FrameContext.Provider value={frame}><InWindow win={win} feature={f} /></FrameContext.Provider></FrontContext.Provider>
           </MemoryRouter>
         </Fallen>
       </div>
@@ -432,14 +478,16 @@ function OutWindow({ win }: { win: Win }) {
   useEffect(() => { if (host) host.pop.document.title = `${title} · Demido Studio` }, [host, title])
   const body = useRef<HTMLDivElement>(null)
   const list = useSideList(body, `${win.path}${host ? '' : '#'}`)
+  const [own, claim] = useOwnHead()
+  const frame = useMemo<Frame>(() => ({ claim, menu: menuOf(win, null) }), [claim, win.id, win.out])
   if (!host) return null
   const f = featureOf(win.app)!
   return createPortal(
     <LayerContext.Provider value={host.root.ownerDocument.body}>
       <TooltipProvider delay={500} closeDelay={0}>
-        <div className="out">
+        <div className="out" data-own-head={own ? '' : undefined}>
           <header className="win__bar out__bar">
-            <ListButton list={list} />
+            {!own && <ListButton list={list} />}
             <span className="win__icon" aria-hidden="true"><WinIcon win={win} feature={f} /></span>
             <span className="win__title">{title}</span>
             <span className="win__acts">
@@ -450,7 +498,7 @@ function OutWindow({ win }: { win: Win }) {
           <div ref={body} className="win__body app-main" data-side-open={list.open ? '' : undefined} onPointerDownCapture={list.closeUnlessList}>
             <Fallen at={win.path}>
               <MemoryRouter initialEntries={[win.path]}>
-                <InWindow win={win} feature={f} />
+                <FrameContext.Provider value={frame}><InWindow win={win} feature={f} /></FrameContext.Provider>
               </MemoryRouter>
             </Fallen>
           </div>

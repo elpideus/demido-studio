@@ -7,7 +7,8 @@ import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'reac
 import { newSession } from '@/data/real-sessions'
 import { firstModel } from '@/data/model-choices'
 import { Popover } from '@base-ui/react/popover'
-import { coreGet, useConnection, useCore, type CoreSystem } from '@/data/core'
+import { useCard } from '@/data/card'
+import { useConnection, useCore } from '@/data/core'
 import { useSaid } from '@/data/announce'
 import { unloadLocal, useLocal, type ModelList } from '@/data/local-models'
 import { applyAppearance } from '@/data/settings'
@@ -200,18 +201,8 @@ export function Now() {
 }
 function Loaded({ list }: { list: ModelList }) {
   const side = useContext(RailSide)
-  const readAt = useLocal((s) => s.readAt)
   const waiting = useLocal((s) => s.waiting)
-  // The graphics card as the core reads it. Read again whenever the list of models changed: that is when it moved.
-  const [card, setCard] = useState<{ name: string; total: number; used: number } | null>(null)
-  useEffect(() => {
-    let alive = true
-    coreGet<CoreSystem>('/system?fresh=true').then((sys) => {
-      const g = sys.gpus.find((x) => x.vram_gb !== null && x.vram_used_gb !== null)
-      if (alive) setCard(g ? { name: g.name, total: g.vram_gb!, used: g.vram_used_gb! } : null)
-    }, () => {})
-    return () => { alive = false }
-  }, [readAt])
+  const card = useCard()
   const loaded = list.models.filter((m) => m.state === 'loaded')
   const loading = list.models.filter((m) => m.state === 'loading' || waiting[m.id] === 'loading')
   const glyph = loading.length ? 'model-loading' : loaded.length ? 'model-loaded' : 'model-unloaded'

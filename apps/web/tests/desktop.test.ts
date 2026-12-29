@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { pagesOf, pinned, placed } from '@/desktop/pins'
 import { answers } from '@/data/find'
 import { OTHER_WORDS } from '@/features/settings/words'
+import { moveTo, open, reshape, setArea, snap, useDesk } from '@/desktop/store'
 import { luminance } from '@/desktop/tone'
 
 const all = [
@@ -82,4 +83,45 @@ it('knows a bright wallpaper from a dark one', () => {
   expect(luminance(255, 255, 255)).toBeCloseTo(1)
   expect(luminance(0, 0, 0)).toBe(0)
   expect(luminance(0, 255, 0)).toBeGreaterThan(luminance(0, 0, 255))
+})
+
+describe('a desktop that gets another size', () => {
+  const at = (id: string) => { const w = useDesk.getState().wins.find((x) => x.id === id)!; return [w.x, w.y, w.w, w.h] }
+  const start = (r: { x: number; y: number; w: number; h: number }) => {
+    useDesk.setState({ wins: [], area: { w: 1600, h: 1000 }, ready: false })
+    const id = open('/settings')!
+    reshape(id, r)
+    return id
+  }
+  it('keeps a window whole, moved in before it is made smaller, and puts it back once there is room', () => {
+    const id = start({ x: 700, y: 200, w: 800, h: 600 })
+    setArea(1200, 900)
+    expect(at(id)).toEqual([392, 200, 800, 600])
+    setArea(1200, 500)
+    expect(at(id)).toEqual([392, 8, 800, 484])
+    setArea(1600, 1000)
+    expect(at(id)).toEqual([700, 200, 800, 600])
+  })
+  it('leaves one moved meanwhile where it was put', () => {
+    const id = start({ x: 700, y: 200, w: 800, h: 600 })
+    setArea(1200, 900)
+    moveTo(id, 40, 50)
+    setArea(1600, 1000)
+    expect(at(id)).toEqual([40, 50, 800, 600])
+  })
+  it('only keeps in reach one that was left over an edge', () => {
+    const id = start({ x: 1300, y: 200, w: 800, h: 600 })
+    setArea(1200, 900)
+    expect(at(id)).toEqual([1080, 200, 800, 600])
+  })
+  it('takes one off its snap at a size that fits, with its own size still to come', () => {
+    const id = start({ x: 20, y: 20, w: 1400, h: 900 })
+    snap(id, 'max')
+    setArea(1000, 700)
+    expect(at(id)).toEqual([0, 0, 1000, 700])
+    snap(id, 'max')
+    expect(at(id)).toEqual([8, 8, 984, 684])
+    setArea(1600, 1000)
+    expect(at(id)).toEqual([20, 20, 1400, 900])
+  })
 })

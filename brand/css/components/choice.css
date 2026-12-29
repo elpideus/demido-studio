@@ -1,0 +1,31 @@
+/* One of a few, where each needs a line to say what it means: how much a model may do, how a desktop is laid out.
+   <div class="d-choices" role="radiogroup" aria-label="New sessions start at">
+     <label class="d-choice"><input class="d-radio" type="radio" name="x" checked>
+       <span class="d-choice__icon">icon</span>
+       <span class="d-choice__text"><b>Balanced</b><small>Reads and changes files. Asks before every program.</small></span></label>
+   </div>
+   A few short words that need no line are a .d-segmented instead. */
+@layer demido.components {
+  .d-choices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-8); }
+  .d-choice {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    align-items: start;
+    column-gap: var(--d-space-12);
+    padding: var(--d-space-12) var(--d-space-16);
+    border: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+    border-radius: var(--d-radius-lg);
+    cursor: pointer;
+    transition: background-color var(--d-duration-fast) var(--d-ease-standard), border-color var(--d-duration-fast) var(--d-ease-standard);
+  }
+  .d-choice > .d-radio { margin-block-start: 0.125rem; }
+  .d-choice__icon { display: grid; place-items: center; height: 1.25rem; color: var(--d-color-text-secondary); }
+  .d-choice__text { display: grid; gap: var(--d-space-2); min-width: 0; }
+  .d-choice__text > b { font-weight: var(--d-font-weight-medium); }
+  .d-choice__text > small { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); line-height: var(--d-type-caption-leading); text-wrap: pretty; }
+  .d-choice:has(> .d-radio:checked) { border-color: var(--d-color-border-strong); background: var(--d-color-fill-selected); }
+  .d-choice:has(> .d-radio:checked) > .d-choice__icon { color: var(--d-color-text-primary); }
+  @media (hover: hover) and (pointer: fine) {
+    .d-choice:hover:not(:has(> .d-radio:checked)) { background: var(--d-color-fill-hover); }
+  }
+}

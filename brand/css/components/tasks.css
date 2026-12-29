@@ -12,6 +12,7 @@
 @layer demido.components {
   .d-tasks {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -26,6 +27,7 @@
 
   .d-task {
     --_fg: var(--d-color-text-tertiary);
+    min-width: 0;
     color: var(--_fg);
   }
 

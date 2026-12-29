@@ -109,7 +109,9 @@ fn world_where(name: &str, idle_after: Option<Duration>) -> World {
 impl World {
     /// Waits until the session is no longer being answered, and gives back its last message.
     async fn answered(&self, session_id: &str) -> Message {
-        for _ in 0..1000 {
+        // Long: the stand-in waits a tick of the clock between two words, and on Windows a tick is 15 ms.
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < until {
             if !self.chat.answering(session_id) {
                 return self.sessions.messages(session_id).unwrap().pop().unwrap();
             }

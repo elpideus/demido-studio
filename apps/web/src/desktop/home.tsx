@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { CalendarClock, MessageSquare } from 'lucide-react'
 import { useNow } from '@/data/desk'
 import { Glyph, Icon } from '@/ui'
+import { shortTime } from '@/ui/format'
 import { AskBox, NeedRow, useDeskEmpty } from './demido'
 import { open } from './store'
 import { useToneOnWallpaper } from './tone'
@@ -13,11 +14,6 @@ function useToday() {
   const [day, setDay] = useState(() => new Date())
   useEffect(() => { const t = window.setInterval(() => setDay((d) => (new Date().toDateString() === d.toDateString() ? d : new Date())), 30_000); return () => window.clearInterval(t) }, [])
   return day.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })
-}
-function when(at: number): string {
-  const d = new Date(at), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000)
-  if (days <= 0) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  return days < 7 ? d.toLocaleDateString('en-GB', { weekday: 'short' }) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 }
 
 export function Home({ box }: { box: boolean }) {
@@ -41,7 +37,7 @@ export function Home({ box }: { box: boolean }) {
               <button key={r.session} type="button" className="me-need" onClick={() => open(`/sessions/${r.session}`)}>
                 <span className="me-need__lead">{r.answering ? <Glyph name="task-running" busy tone="live" /> : <Icon icon={MessageSquare} size="sm" />}</span>
                 <span className="me-need__text"><b>{r.title}</b></span>
-                <span className="me-need__when">{r.answering ? 'now' : when(r.at)}</span>
+                <span className="me-need__when">{r.answering ? 'now' : shortTime(r.at)}</span>
               </button>
             ))}
           </section>

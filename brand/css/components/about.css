@@ -13,8 +13,9 @@
     --_h: 1.25rem;
     margin-block: calc(-1 * var(--d-space-4));
   }
-  .d-about {
-    max-width: 22rem;
+  .d-menu.d-about {
+    display: block;
+    max-width: 28rem;
     padding: var(--d-space-12) var(--d-space-16);
     color: var(--d-color-text-secondary);
     font-size: var(--d-type-caption-size);

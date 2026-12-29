@@ -13,7 +13,9 @@ import { stopAnswer, useOpenSession, useReal } from '@/data/real-sessions'
 import { useSettings } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { Dictation } from '@/data/voice'
-import { Asking, PlanForYes, stepSaid } from '@/features/sessions'
+import { Asking, PlanForYes } from '@/features/sessions'
+import { stepSaid } from '@/features/sessions/said'
+import { useStanding } from '@/features/sessions/standing'
 import { Button, Glyph, Icon, Tip } from '@/ui'
 import { isSend } from '@/ui/keys'
 import { Prose } from '@/ui/prose'
@@ -162,14 +164,12 @@ function TalkActs({ onClose }: { onClose?: () => void }) {
 /* ───────── what it is doing ───────── */
 
 function DoingRow({ w }: { w: Working }) {
-  const step = useNow((s) => s.doing[w.session])
-  const phase = useNow((s) => s.phase[w.session])
-  const name = useProviders((s) => modelName(w.model, s.providers))
+  const at = useStanding(w.session, w.model)
   return (
     <div className="me-doing">
       <button type="button" className="me-doing__open" onClick={() => open(`/sessions/${w.session}`)}>
-        <Glyph name={w.waits ? 'task-needs-input' : 'task-running'} busy={!w.waits} tone={w.waits ? 'caution' : 'live'} />
-        <span><b>{w.title}</b><small>{w.waits ? 'Waits for your answer' : phase && (holdsUp(phase) || (!step && phase.phase !== 'asking')) ? phaseSaid(phase, name) : step ? stepSaid(step) : `${name} is answering`}</small></span>
+        <Glyph name={at.sign} busy={at.busy} tone={at.tone} />
+        <span><b>{w.title}</b><small>{at.said}</small></span>
       </button>
       <Tip label="Stop"><Button variant="ghost" size="sm" iconOnly aria-label={`Stop ${w.title}`} onClick={() => void stopAnswer(w.session)}><Icon icon={Square} size="sm" /></Button></Tip>
     </div>

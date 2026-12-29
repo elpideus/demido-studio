@@ -88,7 +88,7 @@
   font-size: var(--d-type-micro-size);
   font-weight: var(--d-type-micro-weight);
   letter-spacing: var(--d-type-micro-tracking);
-  text-transform: uppercase;
+ 
 }
 .kit-nav a {
   display: flex;

@@ -1,7 +1,7 @@
 /* The person's settings: those of this window alone, kept in this browser, and those the core keeps, on one screen. */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router'
 import { FakeCore, settle } from './fake-core'
 
 let core: FakeCore
@@ -41,7 +41,7 @@ describe('the Settings screen', () => {
   const show = async () => {
     const { feature } = await import('@/features/settings')
     const { followSettings } = await start()
-    render(<MemoryRouter><feature.Page /></MemoryRouter>)
+    render(<MemoryRouter initialEntries={['/settings']}><Routes><Route path="/settings/*" element={<feature.Page />} /></Routes></MemoryRouter>)
     return followSettings
   }
 
@@ -54,10 +54,17 @@ describe('the Settings screen', () => {
     core.reply('GET', /^\/settings$/, () => ({ sections: [{ id: 'models', title: 'Models', lead: null }, { id: 'extra', title: 'Something new', lead: null }], settings: [declared('extra.one', 'extra', 'A new one'), declared('models.idleUnload', 'models', 'Unload when idle')] }))
     const follow = await show()
     void follow(); await settle(20)
-    const names = screen.getAllByRole('switch').map((s) => s.getAttribute('aria-label'))
-    expect(names).toEqual(expect.arrayContaining(['Unload when idle', 'A new one', 'Desktop of windows', 'Stop when I speak']))
+    // Every category in turn, as its place at the left opens it.
+    const places = [...document.querySelectorAll<HTMLElement>('.scr__side .d-place')].map((p) => p.dataset.item!)
+    expect(places).toEqual(expect.arrayContaining(['Models', 'Something new']))
+    const names = new Set<string>()
+    for (const place of places) {
+      act(() => { fireEvent.click([...document.querySelectorAll<HTMLElement>('.scr__side .d-place')].find((p) => p.dataset.item === place)!) })
+      await settle(5)
+      for (const s of screen.queryAllByRole('switch')) names.add(s.getAttribute('aria-label')!)
+    }
     // Those the core did not name are not shown, though a section has a place for them.
-    expect(names).toHaveLength(5)
+    expect([...names].sort()).toEqual(['A new one', 'Desktop of windows', 'Mark a message read when I open it', 'Stop when I speak', 'Unload when idle'])
     expect(screen.queryByText('Not built yet')).toBeNull()
   })
 })

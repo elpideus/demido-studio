@@ -83,6 +83,10 @@
   }
   .d-step__meta {
     flex: none;
+    overflow: hidden;
+    max-width: 45%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--d-color-text-tertiary);
     font-size: var(--d-type-caption-size);
     font-variant-numeric: tabular-nums;
@@ -109,7 +113,6 @@
     font-size: var(--d-type-micro-size);
     font-weight: var(--d-type-micro-weight);
     letter-spacing: var(--d-type-micro-tracking);
-    text-transform: uppercase;
   }
 
   .d-untrusted {

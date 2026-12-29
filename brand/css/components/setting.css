@@ -2,6 +2,7 @@
    <section class="d-settings">
      <h3 class="d-settings__title">Model loading</h3>
      <div class="d-setting">
+       <span class="d-setting__icon">icon, where the row has one</span>
        <div class="d-setting__text">
          <span class="d-setting__label">Idle unload</span>
          <span class="d-setting__desc">Unloads the model after this long without use.</span>
@@ -22,11 +23,9 @@
   }
   .d-settings__title {
     padding: var(--d-space-12) var(--d-space-16) var(--d-space-8);
-    color: var(--d-color-text-tertiary);
-    font-size: var(--d-type-micro-size);
-    font-weight: var(--d-type-micro-weight);
-    letter-spacing: var(--d-type-micro-tracking);
-    text-transform: uppercase;
+    font-size: var(--d-type-headline-size);
+    font-weight: var(--d-type-headline-weight);
+    letter-spacing: var(--d-type-headline-tracking);
   }
 
   .d-setting {
@@ -44,11 +43,29 @@
     gap: var(--d-space-2);
     min-width: 0;
   }
+  /* What it is about, at a glance: before the words, on the label's line. */
+  .d-setting:has(> .d-setting__icon) {
+    grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+    column-gap: var(--d-space-12);
+  }
+  .d-setting__icon {
+    display: grid;
+    place-items: center;
+    align-self: start;
+    height: 1.25rem;
+    color: var(--d-color-text-tertiary);
+  }
+  .d-setting:has(> .d-setting__icon) > .d-setting__more { grid-column: 2 / -1; }
   .d-setting__label {
     display: flex;
     align-items: center;
     gap: var(--d-space-8);
     font-weight: var(--d-font-weight-medium);
+  }
+  .d-setting__label .d-about__button {
+    --_h: 1.25rem;
+    margin-inline-start: var(--d-space-4);
+    vertical-align: -0.3em;
   }
   .d-setting__desc {
     color: var(--d-color-text-secondary);
@@ -87,11 +104,13 @@
   }
 
   @container (max-width: 28rem) {
-    .d-setting {
+    /* A switch or one button has room beside the words still; anything wider goes under them. */
+    .d-setting:not(:has(> .d-setting__control > :is(.d-switch, .d-button):only-child)) {
       grid-template-columns: minmax(0, 1fr);
+      &:has(> .d-setting__icon) { grid-template-columns: 1.25rem minmax(0, 1fr); }
+      > .d-setting__icon ~ .d-setting__control { grid-column: 2; }
+      > .d-setting__control { justify-content: flex-start; }
     }
-    .d-setting__control {
-      justify-content: flex-start;
-    }
+    .d-setting { column-gap: var(--d-space-12); }
   }
 }

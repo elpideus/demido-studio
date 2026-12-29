@@ -68,6 +68,8 @@
     letter-spacing: var(--d-type-reading-tracking);
     overflow-wrap: anywhere;
   }
+  /* Each part reads in the direction of its own first letter. */
+  .d-prose :is(p, li, h1, h2, h3, h4, td, th) { unicode-bidi: plaintext; }
   .d-prose > * + * {
     margin-block-start: 0.75em;
   }
@@ -168,7 +170,8 @@
     tab-size: 2;
   }
   .d-codeblock {
-    margin: 0;
+    margin-inline: 0;
+    margin-block-end: 0;
     border-radius: var(--d-radius-md);
     background: var(--d-color-bg-sunken);
     box-shadow: inset 0 0 0 var(--d-stroke-hairline) var(--d-color-border-hairline);

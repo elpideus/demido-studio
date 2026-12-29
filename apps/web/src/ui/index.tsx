@@ -6,7 +6,7 @@ import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu'
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
 import { Popover as BasePopover } from '@base-ui/react/popover'
-import { Info, PanelRight, PanelRightClose } from 'lucide-react'
+import { Check, ChevronRight, Info, PanelRight, PanelRightClose } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { setSetting, useSetting } from '@/data/settings'
 
@@ -130,9 +130,11 @@ export const TooltipProvider = BaseTooltip.Provider
 
 // ───────────── menu ─────────────
 export type MenuEntry =
-  | { kind?: 'item'; label: ReactNode; hint?: ReactNode; lead?: ReactNode; onSelect?: () => void; checked?: boolean; danger?: boolean; disabled?: boolean }
+  | { kind?: 'item'; label: ReactNode; hint?: ReactNode; lead?: ReactNode; onSelect?: () => void; checked?: boolean; danger?: boolean; disabled?: boolean; /** Pressing it does not close the menu: one of several to choose. */ stays?: boolean }
   | { kind: 'label'; label: string }
   | { kind: 'sep' }
+  /** Opens a menu of its own, beside this one. `hint`: what is chosen in it. */
+  | { kind: 'more'; label: string; hint?: ReactNode; lead?: ReactNode; items: MenuEntry[]; disabled?: boolean }
 function MenuItem({ it }: { it: Extract<MenuEntry, { onSelect?: () => void }> }) {
   const parts = <>
     {it.lead ?? <span style={{ width: 0 }} />}
@@ -141,8 +143,27 @@ function MenuItem({ it }: { it: Extract<MenuEntry, { onSelect?: () => void }> })
   </>
   const how = { className: 'd-menu__item', onClick: it.onSelect, disabled: it.disabled, 'data-tone': it.danger ? 'danger' : undefined }
   // One that is chosen or not is an entry of another kind: only then is it read out as chosen.
-  if (it.checked !== undefined) return <BaseMenu.CheckboxItem {...how} checked={it.checked} closeOnClick>{parts}</BaseMenu.CheckboxItem>
+  if (it.checked !== undefined) return <BaseMenu.CheckboxItem {...how} checked={it.checked} closeOnClick={!it.stays}>{parts}<span className="d-menu__tick" aria-hidden="true">{it.checked && <Icon icon={Check} size="sm" />}</span></BaseMenu.CheckboxItem>
   return <BaseMenu.Item {...how}>{parts}</BaseMenu.Item>
+}
+
+function MenuMore({ it }: { it: Extract<MenuEntry, { kind: 'more' }> }) {
+  const layer = useLayer()
+  return (
+    <BaseMenu.SubmenuRoot disabled={it.disabled}>
+      <BaseMenu.SubmenuTrigger className="d-menu__item" disabled={it.disabled}>
+        {it.lead ?? <span style={{ width: 0 }} />}
+        <span>{it.label}</span>
+        {it.hint && <span className="d-menu__hint">{it.hint}</span>}
+        <span className="d-menu__on"><Icon icon={ChevronRight} size="sm" /></span>
+      </BaseMenu.SubmenuTrigger>
+      <BaseMenu.Portal container={layer}>
+        <BaseMenu.Positioner side="inline-end" align="start" sideOffset={2} alignOffset={-6} className="app-layer">
+          <BaseMenu.Popup className="d-menu app-pop"><MenuItems items={it.items} /></BaseMenu.Popup>
+        </BaseMenu.Positioner>
+      </BaseMenu.Portal>
+    </BaseMenu.SubmenuRoot>
+  )
 }
 
 /** The entries of a menu, as one menu or another draws them (both share Base UI's menu parts). */
@@ -152,6 +173,8 @@ function MenuItems({ items }: { items: MenuEntry[] }) {
       <hr key={i} className="d-menu__sep" />
     ) : it.kind === 'label' ? (
       <p key={i} className="d-menu__label">{it.label}</p>
+    ) : it.kind === 'more' ? (
+      <MenuMore key={i} it={it} />
     ) : (
       <MenuItem key={i} it={it} />
     ),
@@ -457,7 +480,7 @@ export function Section({ title, hint, about, action, children }: { title: strin
   return (
     <section className="app-section">
       <header className="app-section__head">
-        <h2 className="d-type-micro d-text-tertiary app-section__title">{title}{about && <About label={`About ${title.toLowerCase()}`}>{about}</About>}</h2>
+        <h2 className="d-type-headline app-section__title">{title}{about && <About label={`About ${title.toLowerCase()}`}>{about}</About>}</h2>
         {hint && <span className="d-type-caption d-text-tertiary">{hint}</span>}
         {action && <span className="app-section__action">{action}</span>}
       </header>
@@ -475,27 +498,36 @@ export function Facts({ rows }: { rows: ([string, ReactNode] | [string, ReactNod
     </dl>
   )
 }
-/** `full`: the control takes the row's whole width, under its words (the theme picker). */
-export function SettingRow({ label, desc, details, changed, onReset, children, wide, full }: { label: string; desc?: ReactNode; details?: ReactNode; changed?: boolean; onReset?: () => void; children?: ReactNode; wide?: boolean; full?: boolean }) {
+/** One of a few, each with a line that says what it means. For a few short words that need none: `Segmented`. */
+export function Choices<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: string; text: string; icon?: LucideIcon }[]; label: string }) {
+  const name = useId()
+  return (
+    <div className="d-choices" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <label key={o.value} className="d-choice">
+          <input className="d-radio" type="radio" name={name} aria-label={o.label} aria-describedby={`${name}-${o.value}`} checked={o.value === value} onChange={() => onChange(o.value)} />
+          <span className="d-choice__icon">{o.icon && <Icon icon={o.icon} />}</span>
+          <span className="d-choice__text"><b>{o.label}</b><small id={`${name}-${o.value}`}>{o.text}</small></span>
+        </label>
+      ))}
+    </div>
+  )
+}
+/** One setting: its sign, its name, what it does and its control. `details`, behind an ⓘ beside the name: its default, its
+    range and what it costs. `full`: the control takes the whole width, under the words (the theme picker). */
+export function SettingRow({ icon, label, desc, details, changed, onReset, children, wide, full }: { icon?: LucideIcon; label: string; desc?: ReactNode; details?: ReactNode; changed?: boolean; onReset?: () => void; children?: ReactNode; wide?: boolean; full?: boolean }) {
   return (
     <ContextMenu items={onReset ? [{ label: 'Reset to the default', disabled: !changed, onSelect: onReset }] : null}>
     <div className={cx('d-setting', full && 'd-setting--full')}>
+      {icon && <span className="d-setting__icon"><Icon icon={icon} /></span>}
       <div className="d-setting__text">
         <span className="d-setting__label">
-          {label}
-          {changed && (
-            <button type="button" className="d-setting__changed app-reset" onClick={onReset} title="Reset to default">Changed · Reset</button>
-          )}
+          <span>{label}{details && <About label={`More about ${label}`}>{details}</About>}</span>
+          {changed && <button type="button" className="d-setting__changed app-reset" onClick={onReset} title="Reset to default">Changed · Reset</button>}
         </span>
         {desc && <span className="d-setting__desc">{desc}</span>}
       </div>
       {children && <div className="d-setting__control" style={wide ? { width: '15rem' } : undefined}>{children}</div>}
-      {details && (
-        <details className="d-disclosure d-setting__more">
-          <summary>Details</summary>
-          <div className="d-disclosure__body">{details}</div>
-        </details>
-      )}
     </div>
     </ContextMenu>
   )

@@ -1,35 +1,22 @@
 /* The list of sessions (DECISIONS S1, S12, S13): the person's groups first, then the rest by when they were last
-   used; a search over it, and the tags to narrow it by.
+   used; one search box over it, with the tags to narrow it by behind its button.
 
-   What a search finds is the core's to say, one way for the window and the command line. Titles, tags and groups are
-   searched as you type. What was said is searched only when asked, because every message is read for it. */
+   A row says where its session stands (standing.tsx) and the last thing said in it. What a search finds is the core's to
+   say, one way for the window and the command line. Titles, tags and groups are searched as you type. What was said is
+   searched only when asked, because every message is read for it. */
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { CalendarClock, ChevronRight, Copy, Ellipsis, FolderMinus, FolderPlus, MessageSquare, Pencil, Plus, Search, SearchX, Sparkles, Tags, Trash2, X } from 'lucide-react'
-import { Button, ContextMenu, Dialog, Empty, Icon, Menu, Skeleton, Switch, Tip, useLiveList, type MenuEntry } from '@/ui'
+import { CalendarClock, Copy, Ellipsis, Folder, FolderMinus, FolderPlus, MessageSquare, Pencil, Plus, SearchX, Sparkles, SquarePen, Tag, Tags, TextSearch, Trash2, X } from 'lucide-react'
+import { Button, Dialog, Empty, Glyph, Icon, Menu, Skeleton, Tip, useLiveList, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { isSend } from '@/ui/keys'
-import { chosenModels, useProviders } from '@/data/providers'
-import { useCharacters } from '@/data/characters'
+import { dayGroup, longTime, plural, shortTime } from '@/ui/format'
+import { Face, Find, Group, List as Items, Place, Row, Some } from '@/ui/list'
+import { Side } from '@/ui/screen'
+import { pictureOf, useCharacters, type Character } from '@/data/characters'
 import { firstModel } from '@/data/model-choices'
 import { changeGroup, changeSession, deleteGroup, deleteSession, findSessions, nameOlder, nameSession, newGroup, newSession, stopNamingOlder, useReal, type CoreGroup, type CoreSession, type FoundSession } from '@/data/real-sessions'
 import { toast } from '@/data/toasts'
-
-/** How long ago, short: "now", "5 min", "3 h", "2 d". */
-function ago(at: number): string {
-  const min = Math.max(0, Math.round((Date.now() - at) / 60_000))
-  return min < 1 ? 'now' : min < 60 ? `${min} min` : min < 60 * 48 ? `${Math.round(min / 60)} h` : `${Math.round(min / 60 / 24)} d`
-}
-
-/** Which part of the list a session sits in, by when it was last used: Today, Yesterday, This week, Earlier. */
-function when(at: number): string {
-  const day = new Date(); day.setHours(0, 0, 0, 0)
-  const start = day.getTime()
-  if (at >= start) return 'Today'
-  if (at >= start - 86_400_000) return 'Yesterday'
-  if (at >= start - 6 * 86_400_000) return 'This week'
-  return 'Earlier'
-}
+import { useStanding } from './standing'
 
 export const copy = (text: string) => void copyText(text)
 
@@ -83,13 +70,13 @@ export function TagsDialog({ session, onClose }: { session: CoreSession; onClose
     <Dialog open onOpenChange={(o) => !o && onClose()} title="Tags" text="A word or two each. Once you change them, a model does not."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={() => void save()}>Save</Button></>}>
       <form className="sess__tagging" onSubmit={(e) => { e.preventDefault(); if (typed.trim()) add(typed); else void save() }}>
-        {tags.length > 0 && <div className="sess__tags">
+        {tags.length > 0 && <div className="sess__tag-set">
           {tags.map((t) => <span key={t} className="d-badge">{t}<button type="button" className="sess__untag" aria-label={`Take “${t}” away`} onClick={() => setTags(tags.filter((x) => x !== t))}><Icon icon={X} size="sm" /></button></span>)}
         </div>}
         <input className="d-input" aria-label="Add a tag" autoFocus placeholder={tags.length >= 8 ? 'Eight at most' : 'Add a tag, then Enter'} disabled={tags.length >= 8} maxLength={60} value={typed}
           onChange={(e) => (e.target.value.endsWith(',') ? add(e.target.value) : setTyped(e.target.value))}
           onKeyDown={(e) => { if (e.key === 'Backspace' && !typed && tags.length) setTags(tags.slice(0, -1)) }} />
-        {offered.length > 0 && tags.length < 8 && <div className="sess__tags" role="group" aria-label="Tags in use">
+        {offered.length > 0 && tags.length < 8 && <div className="sess__tag-set" role="group" aria-label="Tags in use">
           {offered.map(([t, n]) => <button key={t} type="button" className="d-badge d-badge--outline" title={`${n} session${n === 1 ? '' : 's'}`} onClick={() => add(t)}>{t}</button>)}
         </div>}
       </form>
@@ -100,6 +87,23 @@ export function TagsDialog({ session, onClose }: { session: CoreSession; onClose
 /** What a session that is dragged is called, so that only a session is taken where one is dropped. */
 const DRAGGED_SESSION = 'application/x-demido-session'
 
+/** One session: where it stands, its name, the last thing said, when. */
+function SessionRow({ s, character, current, menu, children, to }: { s: CoreSession; character?: Character; current: boolean; menu: MenuEntry[]; children?: React.ReactNode; to: string }) {
+  const at = useStanding(s.id, s.model, s.last)
+  const quiet = !at.busy && !at.tone
+  return (
+    <div draggable onDragStart={(e) => { e.dataTransfer.setData(DRAGGED_SESSION, s.id); e.dataTransfer.effectAllowed = 'move' }}>
+      <Row to={to} current={current} menu={menu} menuLabel={`More for ${s.title}`} title={s.title}
+        lead={quiet && character ? <Face size="sm" name={character.name} seed={character.id} picture={pictureOf(character)} /> : <Glyph name={at.sign} busy={at.busy} tone={at.tone} />}
+        // Under a session found by what was said in it, what was found says it better.
+        sub={(!children || !quiet ? at.said : '') || s.tags?.join(' · ') || undefined}
+        end={<time dateTime={new Date(s.updated_at).toISOString()} title={longTime(s.updated_at)}>{shortTime(s.updated_at)}</time>}
+        badge={s.schedule_id ? <Icon icon={CalendarClock} size="sm" label="A schedule's session: it runs on its own" /> : undefined} />
+      {children}
+    </div>
+  )
+}
+
 export function List() {
   const list = useReal((s) => s.list)
   const groups = useReal((s) => s.groups)
@@ -108,11 +112,8 @@ export function List() {
   const current = rest?.split('/')[0]
   const navigate = useNavigate()
   const live = useLiveList()
-  const providers = useProviders((p) => p.providers)
-  const remote = chosenModels(providers)
-  const named = (model: string | null | undefined) => (model ? remote.find((r) => r.id === model)?.name ?? model : '')
   const allCharacters = useCharacters((c) => c.list)
-  const characterNames = new Map((allCharacters ?? []).map((c) => [c.id, c.name]))
+  const characters = useMemo(() => new Map((allCharacters ?? []).map((c) => [c.id, c])), [allCharacters])
   const tags = useTags()
   const [renaming, setRenaming] = useState<CoreSession | null>(null)
   const [tagging, setTagging] = useState<CoreSession | null>(null)
@@ -154,39 +155,26 @@ export function List() {
     { label: 'Copy the title', lead: <Icon icon={Copy} size="sm" />, onSelect: () => copy(s.title) },
     { kind: 'sep' },
     { kind: 'label', label: 'Group' },
-    ...groups.map((g) => ({ label: g.name, checked: s.group_id === g.id, onSelect: () => void changeSession(s.id, { group: s.group_id === g.id ? '' : g.id }) })),
+    ...groups.map((g) => ({ label: g.name, lead: <Icon icon={Folder} size="sm" />, checked: s.group_id === g.id, onSelect: () => void changeSession(s.id, { group: s.group_id === g.id ? '' : g.id }) })),
     { label: 'New group…', lead: <Icon icon={FolderPlus} size="sm" />, onSelect: () => setGrouping({ session: s.id }) },
     ...(s.group_id ? [{ label: 'Take out of its group', lead: <Icon icon={FolderMinus} size="sm" />, onSelect: () => void changeSession(s.id, { group: '' }) }] : []),
     { kind: 'sep' },
     { label: 'Delete…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setDeleting(s) },
   ]
-  const row = (s: CoreSession, hit?: FoundSession) => {
-    const menu = entries(s)
-    return (
-      <li key={s.id}>
-        <ContextMenu items={menu}>
-          <div className="sess__row" draggable onDragStart={(e) => { e.dataTransfer.setData(DRAGGED_SESSION, s.id); e.dataTransfer.effectAllowed = 'move' }}>
-            <button type="button" className="d-row" aria-current={s.id === current ? 'true' : undefined} onClick={() => navigate(`/sessions/${s.id}`)}>
-              {s.schedule_id && <span className="d-row__lead"><Icon icon={CalendarClock} size="sm" label="A schedule's session" /></span>}
-              <span className="d-row__text"><span className="d-row__title">{s.title}</span><span className="d-row__sub">{[characterNames.get(s.character_id ?? ''), ...(s.tags?.length ? s.tags : [named(s.model)])].filter(Boolean).join(' · ')}</span></span>
-              <span className="d-row__meta">{ago(s.updated_at)}</span>
+  const row = (s: CoreSession, hit?: FoundSession) => (
+    <SessionRow key={s.id} s={s} to={`/sessions/${s.id}`} character={characters.get(s.character_id ?? '')} current={s.id === current} menu={entries(s)}>
+      {hit && hit.said.length > 0 && (
+        <div className="sess__said">
+          {hit.said.map((b) => (
+            <button key={b.message} type="button" className="sess__bit" onClick={() => navigate(`/sessions/${s.id}`, { state: { at: b.message, hit: b.hit, asked: Date.now() } })}>
+              <span className="d-text-tertiary">{b.role === 'user' ? 'You: ' : ''}</span>{b.before}<mark>{b.hit}</mark>{b.after}
             </button>
-            <Menu align="end" trigger={<button type="button" className="sess__more" aria-label={`More for ${s.title}`}><Icon icon={Ellipsis} size="sm" /></button>} items={menu} />
-          </div>
-        </ContextMenu>
-        {hit && hit.said.length > 0 && (
-          <div className="sess__said">
-            {hit.said.map((b) => (
-              <button key={b.message} type="button" className="sess__bit" onClick={() => navigate(`/sessions/${s.id}`, { state: { at: b.message, hit: b.hit, asked: Date.now() } })}>
-                <span className="d-text-tertiary">{b.role === 'user' ? 'You: ' : ''}</span>{b.before}<mark>{b.hit}</mark>{b.after}
-              </button>
-            ))}
-            {hit.messages > hit.said.length && <p className="sess__bits-more">and {hit.messages - hit.said.length} more message{hit.messages - hit.said.length === 1 ? '' : 's'}</p>}
-          </div>
-        )}
-      </li>
-    )
-  }
+          ))}
+          {hit.messages > hit.said.length && <p className="sess__bits-more">and {plural(hit.messages - hit.said.length, 'more message')}</p>}
+        </div>
+      )}
+    </SessionRow>
+  )
   const onto = (group: string) => ({
     'data-over': over === group ? '' : undefined,
     onDragOver: (e: React.DragEvent) => { if (!e.dataTransfer.types.includes(DRAGGED_SESSION)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== group) setOver(group) },
@@ -203,13 +191,12 @@ export function List() {
   const shown = (list ?? []).filter(byTag)
   const loose = shown.filter((s) => !s.group_id || !groups.some((g) => g.id === s.group_id))
   const results = looking && found ? found.all.flatMap((f) => { const s = list?.find((x) => x.id === f.session); return s && byTag(s) ? [[s, f] as const] : [] }) : []
-  // A tag that only one session has narrows the list to what a look at it shows: those are behind the dots.
-  const chips = tags.filter(([, n]) => n > 1).slice(0, 7)
+  const searched = found && found.typed === looking && found.inside === inside
+  const days = Map.groupBy(loose, (s) => dayGroup(s.updated_at))
+  const empty = list && !list.length
   return (
-    <aside className="app-side" aria-label="Sessions">
-      <div className="app-side__head">
-        <span className="d-type-headline">Sessions</span>
-        <span className="app-spacer" />
+    <Side icon={MessageSquare} title="Sessions"
+      actions={<>
         {list && list.length > 0 && (
           <Menu align="end" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="More for the list"><Icon icon={Ellipsis} /></Button>} items={[
             { label: 'New group…', lead: <Icon icon={FolderPlus} size="sm" />, onSelect: () => setGrouping({}) },
@@ -218,48 +205,25 @@ export function List() {
               : { label: 'Name and tag the older ones', lead: <Icon icon={Sparkles} size="sm" />, hint: naming.of ? String(naming.of) : 'all done', disabled: !naming.of, onSelect: () => void nameOlder() },
           ]} />
         )}
-        <Tip label="New session"><Button size="sm" variant="ghost" iconOnly aria-label="New session" onClick={() => void start()}><Icon icon={Plus} /></Button></Tip>
-      </div>
-      {list && list.length > 0 && <>
-        <div className="d-input-wrap">
-          <Icon icon={Search} />
-          <input className="d-input" type="search" placeholder="Search" aria-label="Search the sessions" value={typed} onChange={(e) => setTyped(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && typed) { e.preventDefault(); e.stopPropagation(); setTyped('') }
-              if (isSend(e) && results.length) navigate(`/sessions/${results[0][0].id}`)
-            }} />
-          {typed && <Button variant="ghost" size="sm" iconOnly aria-label="Clear the search" onClick={() => setTyped('')}><Icon icon={X} size="sm" /></Button>}
-        </div>
-        {looking && (
-          <label className="d-check sess__inside">
-            <Switch checked={inside} onChange={setInside} label="Search inside the sessions" />
-            <span className="d-check__text">Search inside<small>Slower. Keep it off unless you need it.</small></span>
-          </label>
-        )}
-        {tags.length > 0 && (
-          <div className="sess__tags sess__filter" role="group" aria-label="Only those with a tag">
-            {(tag && !chips.some(([t]) => t === tag) ? [[tag, 0] as [string, number], ...chips] : chips).map(([t, n]) => (
-              <button key={t} type="button" className={tag === t ? 'd-badge' : 'd-badge d-badge--outline'} aria-pressed={tag === t} title={n ? `${n} session${n === 1 ? '' : 's'}` : undefined} onClick={() => setTag(tag === t ? null : t)}>{t}</button>
-            ))}
-            {tags.length > chips.length && (
-              <Menu align="start" trigger={<button type="button" className="d-badge d-badge--outline" aria-label={chips.length ? 'More tags' : 'Tags'}>{chips.length ? <Icon icon={Ellipsis} size="sm" /> : <><Icon icon={Tags} size="sm" />Tags</>}</button>}
-                items={tags.slice(0, 60).map(([t, n]) => ({ label: t, hint: String(n), checked: tag === t, onSelect: () => setTag(tag === t ? null : t) }))} />
-            )}
-          </div>
-        )}
+        <Tip label="New session" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="New session" onClick={() => void start()}><Icon icon={SquarePen} /></Button></Tip>
       </>}
-      <div className="app-side__scroll">
-        {!list && <Skeleton rows={5} />}
-        {list && !list.length && <Empty icon={MessageSquare} title="No sessions yet" />}
-        {looking ? (
-          <div aria-live="polite" aria-busy={found?.typed !== looking || found.inside !== inside}>
-            {results.length > 0 && <ul className="d-list">{results.map(([s, f]) => row(s, f))}</ul>}
-            {found && found.typed === looking && found.inside === inside && !results.length && (
-              <Empty icon={SearchX} title="Nothing found" text={inside ? undefined : 'Titles, tags and groups were searched, not what was said.'}
-                action={inside ? undefined : <Button size="sm" onClick={() => setInside(true)}>Search inside</Button>} />
-            )}
-          </div>
-        ) : <>
+      find={list && list.length > 0 && <Find value={typed} onChange={setTyped} label="Search sessions" busy={Boolean(looking) && !searched} onEnter={() => { if (results.length) navigate(`/sessions/${results[0][0].id}`) }}
+        onClear={() => setTag(null)}
+        filters={tags.length ? [{ heading: 'Only those with a tag' }, ...tags.slice(0, 60).map(([t]) => ({ id: t, label: t, icon: Tag, on: tag === t, toggle: () => setTag(tag === t ? null : t) }))] : undefined} />}>
+      {tag && <p className="sess__only"><span>Only</span><button type="button" className="d-badge" aria-label={`Only those tagged ${tag}. Show everything`} onClick={() => setTag(null)}>{tag}<Icon icon={X} size="sm" /></button></p>}
+      {!list && <Skeleton rows={6} lead />}
+      {empty && <Empty compact icon={MessageSquare} title="No sessions yet" text="What you ask Demido is kept here." />}
+      {looking ? (
+        <div aria-live="polite" aria-busy={!searched}>
+          {results.length > 0 && <Items label="Found"><Some of={results}>{([s, f]) => row(s, f)}</Some></Items>}
+          {searched && !results.length && (
+            <Empty compact icon={SearchX} title="Nothing found" text={inside ? 'Titles, tags, groups and what was said were searched.' : 'Titles, tags and groups were searched, not what was said.'}
+              action={inside ? undefined : <Button size="sm" onClick={() => setInside(true)}>Search what was said</Button>} />
+          )}
+          {searched && results.length > 0 && !inside && <Items><Place icon={TextSearch} name="Search what was said too" opens={false} onSelect={() => setInside(true)} /></Items>}
+        </div>
+      ) : list && list.length > 0 && (
+        <Items label="Sessions">
           {groups.map((g, i) => {
             const its = shown.filter((s) => s.group_id === g.id)
             if (tag && !its.length) return null
@@ -274,28 +238,17 @@ export function List() {
             ]
             return (
               <div key={g.id} className="sess__group" {...onto(g.id)}>
-                <ContextMenu items={menu}>
-                  <div className="sess__group-head">
-                    <button type="button" className="sess__group-toggle" aria-expanded={g.open} onClick={() => void changeGroup(g.id, { open: !g.open })}>
-                      <Icon icon={ChevronRight} size="sm" /><span>{g.name}</span><span className="d-text-tertiary">{its.length}</span>
-                    </button>
-                    <Menu align="end" trigger={<button type="button" className="sess__more" aria-label={`More for the group ${g.name}`}><Icon icon={Ellipsis} size="sm" /></button>} items={menu} />
-                  </div>
-                </ContextMenu>
-                {g.open && (its.length ? <ul className="d-list">{its.map((s) => row(s))}</ul> : <p className="sess__empty">Empty. Drag a session here.</p>)}
+                <Group label={g.name} end={its.length} open={g.open} onToggle={() => void changeGroup(g.id, { open: !g.open })} menu={menu}>
+                  {its.length ? <Some of={its}>{(s) => row(s)}</Some> : <p className="sess__empty">Empty. Drag a session here.</p>}
+                </Group>
               </div>
             )
           })}
-          <div className="sess__loose" {...onto('')}>
-            <ul className="d-list" ref={live}>
-              {loose.flatMap((s, i) => [
-                ...(i === 0 || when(loose[i - 1].updated_at) !== when(s.updated_at) ? [<li key={`when-${when(s.updated_at)}`} className="d-list__label">{when(s.updated_at)}</li>] : []),
-                row(s),
-              ])}
-            </ul>
+          <div className="sess__group" ref={live} {...onto('')}>
+            {[...days].map(([day, its]) => <Group key={day} label={day}><Some of={its}>{(s) => row(s)}</Some></Group>)}
           </div>
-        </>}
-      </div>
+        </Items>
+      )}
       {renaming && <RenameSession id={renaming.id} title={renaming.title} onClose={() => setRenaming(null)} />}
       {tagging && <TagsDialog session={tagging} onClose={() => setTagging(null)} />}
       {grouping && <NameDialog title={grouping.group ? 'Rename the group' : 'New group'} name={grouping.group?.name ?? ''} hint="For example: Work" action={grouping.group ? 'Rename' : 'Create'} onClose={() => setGrouping(null)}
@@ -306,6 +259,6 @@ export function List() {
         }} />}
       {deleting && <Dialog open onOpenChange={(o) => !o && setDeleting(null)} title={`Delete “${deleting.title}”?`} text="Everything said in it goes. Files in its folder stay."
         actions={<><Button onClick={() => setDeleting(null)}>Keep</Button><Button variant="danger" onClick={async () => { const gone = deleting.id; setDeleting(null); await deleteSession(gone); if (gone === current) navigate('/sessions') }}>Delete</Button></>} />}
-    </aside>
+    </Side>
   )
 }

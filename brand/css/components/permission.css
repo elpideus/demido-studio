@@ -41,7 +41,6 @@
     font-size: var(--d-type-micro-size);
     font-weight: var(--d-font-weight-semibold);
     letter-spacing: var(--d-type-micro-tracking);
-    text-transform: uppercase;
   }
   .d-permission__risk::before {
     content: "";

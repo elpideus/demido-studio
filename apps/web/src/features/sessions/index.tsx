@@ -5,102 +5,44 @@
    conversation (panels.tsx), from the header and from the card of each page the model opened. Each message has
    its own actions under it: copy, and for the person's own, edit and send again. */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Popover } from '@base-ui/react/popover'
 import { Prose } from '@/ui/prose'
-import { Tags, AppWindow, FilePen, FolderCog, Image as ImageIcon, KeyRound, Mail, MousePointerClick, NotebookPen, Palette, PanelsTopLeft, UserRound, Network, Pin, PinOff, ArrowDown, ArrowUp, AudioLines, Brain, ImagePlus, X, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Mic, MicOff, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldEllipsis, ShieldHalf, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon, Sparkles } from 'lucide-react'
+import { Tags, ScrollText, AppWindow, FilePen, FolderCog, Image as ImageIcon, ImageOff, KeyRound, Mail, MousePointerClick, NotebookPen, Palette, PanelsTopLeft, Pin, PinOff, ArrowDown, CalendarClock, MessageSquare, ChevronDown, Copy, FilePlus, Folder, FolderOpen, Globe, Info, ListChecks, Loader, Pencil, Plus, RotateCcw, ShieldCheck, ShieldOff, Square, Trash2, Volume2, Wifi, WifiOff, type LucideIcon, Sparkles } from 'lucide-react'
 import type { Feature } from '@/app/registry'
-import { Dictation, ReadAloud, getReadyToRead, type Dictated } from '@/data/voice'
-import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
+import { ReadAloud, getReadyToRead } from '@/data/voice'
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router'
 import { useLocal } from '@/data/local-models'
-import { getSeer, lendSight, readSeers, readSight, seerName, seesOf, size, useSight, type Seers, type SightState } from '@/data/sight'
-import { useDownloads } from '@/data/hub'
 import { holdsUp, phaseSaid } from '@/data/phase'
 import { chosenModels, dollars, modelName, useProviders } from '@/data/providers'
-import { answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, useOpenSession, answerPlan, keepPicture, pictureUrl, changeDiff, changeSession, deleteSession, makeShorter, newSession, queueMessage, readSession, say, sayAgain, sendNow, setUpSandbox, stopAnswer, takeBack, undoChange, useReal, type ContextUse, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type Level, type PermissionRequest, type PlanProposal, type CorePicture, agentRoster, type AgentMember } from '@/data/real-sessions'
-import { Button, Dialog, Glyph, Icon, Menu, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin, useLayer } from '@/ui'
-import { inField, inFront, isSend, useKeysHere } from '@/ui/keys'
+import { answerNow, answerPermission, madeBy, undoMade, type Made, nameSession, pinMessage, taskAgain, useOpenSession, answerPlan, pictureUrl, changeDiff, deleteSession, newSession, readSession, sayAgain, undoChange, useReal, type CoreChange, type CoreMessage, type CoreStep, type CoreTask, type PermissionRequest, type PlanProposal, agentRoster, type AgentMember } from '@/data/real-sessions'
+import { Button, Dialog, Glyph, Icon, Signal, StepRow, Tip, type MenuEntry, useLeaving, useLiveList, ContextMenu, selectedWithin } from '@/ui'
+import { plural } from '@/ui/format'
+import { Face } from '@/ui/list'
+import { Main, Screen } from '@/ui/screen'
+import { inField, isSend, useKeysHere } from '@/ui/keys'
 import { asAFile, keepAsFile, openArtifact, useFilesFocus } from '@/data/artifacts'
-import { showSettings } from '@/app/settings-at'
 import { onCoreEvent } from '@/data/core'
-import { back, draftOf, dropDraft, setDraft, under, useDraft } from '@/data/drafts'
+import { dropDraft, useDraft } from '@/data/drafts'
 import { refresh, useRead } from '@/data/read'
 import { useSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { runSchedule, scheduleRuns, whenFromNow, type Schedule } from '@/data/schedules'
 import { BrowserCard, FolderPanel, shotsOf, type Shot } from './panels'
 import { List, RenameSession, TagsDialog, copy } from './list'
-import { ServersBar } from './servers'
+import { Composer, FolderForm } from './composer'
+import { byProgram, elsewhere } from './controls'
+import { SessionDetails } from './details'
+import { flat, shownPath, stepsSaid, told } from './said'
 import { LiveBrowser } from './live-browser'
 import { firstModel } from '@/data/model-choices'
-import { NOTHING, placeOf, useInserted, type Said } from './draft'
 import { GettingStarted, useSetupPlan } from './start'
 import { pictureOf, useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { AuditShown, type Audit } from '@/desktop/audit'
 import { iconOf } from '@/data/apps'
-import { DRAGGED, moveTo, usePlaces, type Dragged } from '@/data/places'
 
-/** A changed file as the person knows it: a note of a vault (`vault:<id>/<path>`, DECISIONS I11) by its name and
-    its vault's, a file of the session's folder by its path. */
-function shownPath(path: string): string {
-  const m = /^vault:([^/]+)\/(.+)$/.exec(path)
-  if (!m) return path
-  const vault = usePlaces.getState().places?.find((p) => p.id === m[1])?.name ?? 'your vault'
-  return `your note ${m[2].replace(/\.md$/i, '')} (${vault})`
-}
-import { fileUrl } from '@/data/session-files'
-
-/** The provider a session's model runs at, by name. `null` for a model on this computer. */
-function elsewhere(model: string | null | undefined): string | null {
-  if (!model || !model.includes('/')) return null
-  const id = model.split('/')[0]
-  return useProviders.getState().providers?.find((p) => p.id === id)?.name ?? id
-}
-
-/** Whether a session's model is run by a program on this computer (Claude Code, OpenCode). */
-function byProgram(model: string | null | undefined): boolean {
-  return Boolean(model && ['claude-code/', 'opencode/'].some((p) => model.startsWith(p)))
-}
 
 const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder
 
-/** What a tool is called when it is used, in plain words, and which of its arguments says what it was used on. */
-const TOOL_SAID: Record<string, [string, string]> = {
-  time: ['Read the clock', ''], calculate: ['Calculated', 'expression'], list_files: ['Listed the files', ''], read_file: ['Read', 'path'], search_files: ['Searched the files for', 'text'],
-  add_to_file: ['Added to', 'path'], write_file: ['Wrote', 'path'], edit_file: ['Changed', 'path'], run_command: ['Ran', 'command'], start_server: ['Started the server', 'command'], server_log: ['Read what the server printed', 'server'], stop_server: ['Stopped the server', 'server'],
-  message_session: ['Told another session', 'to'], make_schedule: ['Made a schedule:', 'what'], install_theme: ['Installed the theme', 'name'], set_wallpaper: ['Changed the wallpaper to', 'wallpaper'],
-  make_app: ['Made the app', 'name'], change_app: ['Changed the app', 'app'], read_app: ['Read the app', 'app'],
-  // Demido's own window, changed when the person asks (DECISIONS I21).
-  find_in_window: ['Looked in Demido\'s window for', 'words'], read_window_file: ['Read', 'path'], change_window: ['Changed Demido\'s window:', 'path'],
-  list_mail: ['Listed your mail', 'folder'], search_mail: ['Searched your mail for', 'words'], read_mail: ['Read message', 'number'], send_mail: ['Sent an email to', 'to'],
-  reply_mail: ['Answered', 'to'], save_mail_file: ['Saved from your mail', 'file'],
-  search_web: ['Searched for', 'query'], give_file: ['Gave you', 'file_name'], read_page: ['Read', 'url'], read_output: ['Read more of the output, from line', 'from_line'],
-  // Demido's browser (DECISIONS Z).
-  open_page: ['Opened', 'url'], press: ['Pressed', 'number'], type_text: ['Typed', 'text'],
-  // Claude Code's own tools, by their names in its stream.
-  Read: ['Read', 'file_path'], Write: ['Wrote', 'file_path'], Edit: ['Changed', 'file_path'], MultiEdit: ['Changed', 'file_path'], NotebookEdit: ['Changed', 'notebook_path'],
-  Bash: ['Ran', 'command'], Glob: ['Looked for files', 'pattern'], Grep: ['Searched the files for', 'pattern'], WebFetch: ['Read', 'url'], WebSearch: ['Searched for', 'query'],
-  TodoWrite: ['Wrote its to-do list', ''], Task: ['Gave part of it to a helper', 'description'], Agent: ['Gave part of it to a helper', 'description'],
-  // OpenCode's own tools, by their names in its updates.
-  read: ['Read', 'path'], write: ['Wrote', 'path'], edit: ['Changed', 'path'], shell: ['Ran', 'command'], bash: ['Ran', 'command'], glob: ['Looked for files', 'pattern'],
-  grep: ['Searched the files for', 'pattern'], list: ['Listed the files', 'path'], webfetch: ['Read', 'url'], websearch: ['Searched for', 'query'], todowrite: ['Wrote its to-do list', ''],
-  // Everything a program changed in the folder in one turn, undone in one go.
-  all_it_changed: ['Changed files in the folder', ''],
-}
-/** What a step does, in one short line, for where there is no room for the step itself. */
-export function stepSaid(step: CoreStep): string {
-  const [words, arg] = TOOL_SAID[step.tool] ?? [step.tool.replaceAll('_', ' '), '']
-  const about = arg ? step.args?.[arg] : undefined
-  return typeof about === 'string' || typeof about === 'number' ? `${words} ${flat(String(about), 60)}` : words
-}
-/** The four levels. One shield each, so the level reads from the icon alone: whole, half, deciding, off. */
-const LEVELS: Record<Level, { label: string; hint: string; text: string; icon: LucideIcon }> = {
-  cautious: { label: 'Cautious', icon: ShieldCheck, hint: 'Asks before every tool', text: 'Asks you before every use of a tool that reaches the folder or the internet, reading included.' },
-  balanced: { label: 'Balanced', icon: ShieldHalf, hint: 'Asks before programs', text: 'Reads and changes files in the folder without asking: a change can be undone. Asks before every program, before an address the model wrote itself, and, once the session read the internet, before a change to a file.' },
-  smart: { label: 'Smart', icon: ShieldEllipsis, hint: 'The model decides', text: 'The model decides when to ask you, wherever Balanced would ask. A page or a file can talk a small model into going ahead; the folder, the sandbox and Undo hold as at Balanced.' },
-  autonomous: { label: 'Autonomous', icon: ShieldOff, hint: 'Hardly ever asks', text: 'Asks only before what reaches further than this session: a change to Demido itself, or to a file that other programs obey. A model that obeys something it read can then send what it has read to any address.' },
-}
-const flat = (text: string, most: number) => { const one = text.replace(/\s+/g, ' ').trim(); return one.length > most ? `${one.slice(0, most)}…` : one }
 
 /** What a change changed, fetched when it is opened: the lines that went, and the lines that came. */
 function ChangeShown({ change }: { change: CoreChange }) {
@@ -131,18 +73,44 @@ function ChangeShown({ change }: { change: CoreChange }) {
 function glance(step: CoreStep): string {
   if (step.page?.address) { try { return new URL(step.page.address).host } catch { return '' } }
   const said = (step.result ?? '').trim()
-  if (!said) return ''
+  // What a file that was given is called is said already, and it opens beside.
+  if (!said || step.artifact) return ''
+  // "Changed recipes/cake.md." after "Changed recipes/cake.md" says nothing.
+  const { words, about } = told(step)
+  if (about && said.replace(/\.$/, '') === `${words} ${about}`) return ''
   if (!said.includes('\n') && said.length <= 48) return said
   const lines = said.split('\n').length
   return lines > 1 ? `${lines.toLocaleString()} lines` : flat(said, 40)
 }
 
+/** The steps of an answer. A long run of them is one line that opens: what was done, how many, how long. What changed a file
+    or gave one stays in view, with its Undo; while the answer is being written so do the last few. */
+function Steps({ steps, m, changes, writing }: { steps: CoreStep[]; m: CoreMessage; changes: CoreChange[]; writing: boolean }) {
+  const [open, setOpen] = useState(false)
+  const all = steps.map((step, i) => ({ step, i }))
+  const row = ({ step, i }: { step: CoreStep; i: number }) => <ToolUse key={i} step={step} at={`${m.id}-${i}`} change={changes.find((c) => c.id === step.change)} session={m.session_id} program={byProgram(m.model)} />
+  const stays = ({ step, i }: { step: CoreStep; i: number }) => Boolean(step.change || step.artifact) || step.state === 'running' || step.state === 'waiting' || (writing && i >= steps.length - 3)
+  const folded = all.filter((s) => !stays(s))
+  if (folded.length < 3) return all.map(row)
+  const took = folded.reduce((ms, { step }) => ms + (step.took_ms || 0), 0) / 1000
+  const failed = folded.filter(({ step }) => step.state === 'failed' || step.state === 'refused').length
+  return (
+    <>
+      <details className="d-step chat__steps" data-state="done" open={open} onToggle={(e) => { if (e.target === e.currentTarget) setOpen(e.currentTarget.open) }}>
+        <summary>
+          <span className="d-glyph" role="img" aria-label="Done" />
+          <span className="d-step__what">{stepsSaid(folded.map((s) => s.step))}</span>
+          <span className="d-step__meta">{plural(folded.length, 'step')}{took >= 1 ? ` · ${took < 90 ? `${Math.round(took)} s` : `${Math.round(took / 60)} min`}` : ''}{failed ? ` · ${failed} failed` : ''}</span>
+        </summary>
+        {open && <div className="chat__steps-in">{folded.map(row)}</div>}
+      </details>
+      {all.filter(stays).map(row)}
+    </>
+  )
+}
+
 function ToolUse({ step, at, change, session, program }: { step: CoreStep; at: string; change?: CoreChange; session: string; program?: boolean }) {
-  // Demido's own tools used by a program come under the program's name for them (DECISIONS U40): said as Demido's.
-  const own = step.tool.replace(/^mcp__demido__|^demido_/, '')
-  const [said, on] = TOOL_SAID[own] ?? [step.tool, '']
-  const value = (name: string) => { const v = (step.args ?? {})[name]; return typeof v === 'string' ? v : v === undefined ? '' : JSON.stringify(v) }
-  const shown = on ? value(on) : Object.keys(step.args ?? {}).map(value).join(', ')
+  const { words, about } = told(step)
   const denied = step.state === 'refused' && step.result === 'the person said no'
   const refused = step.state === 'refused' && !denied
   return (
@@ -151,9 +119,9 @@ function ToolUse({ step, at, change, session, program }: { step: CoreStep; at: s
         <StepRow step={{
           id: at,
           state: step.state === 'running' ? 'running' : step.state === 'waiting' ? 'needs-input' : step.state === 'done' ? 'done' : 'failed',
-          what: refused ? (program ? `${said}: not allowed` : `Asked for ${step.tool} in a way that cannot be used`) : denied ? `${said}: you said no` : said,
-          code: refused ? undefined : flat(shown, 80) || undefined,
-          meta: step.state === 'done' ? glance(step) : step.state === 'running' ? '' : step.state === 'waiting' ? 'waiting for you' : step.state === 'refused' ? 'not run' : 'could not',
+          what: refused ? (program ? `Not allowed: ${words}` : `Asked for ${step.tool} in a way that cannot be used`) : denied ? `You said no to ${words}` : words,
+          code: refused && !program ? undefined : flat(about, 80) || undefined,
+          meta: step.state === 'done' ? glance(step) : step.state === 'running' ? '' : step.state === 'waiting' ? 'waiting for you' : step.state === 'refused' ? 'not run' : glance(step) || 'failed',
           request: JSON.stringify({ tool: step.tool, args: step.args }, null, 1),
           output: step.state === 'running' || step.state === 'waiting' ? undefined : step.result,
         }} />
@@ -168,12 +136,6 @@ function ToolUse({ step, at, change, session, program }: { step: CoreStep; at: s
       {change?.diff_stat && <ChangeShown change={change} />}
     </div>
   )
-}
-
-/** The sandbox, set up from here where the core's computer allows it (Windows, DECISIONS T27). */
-function SetUpSandbox({ id }: { id: string }) {
-  const [busy, setBusy] = useState(false)
-  return <Tip label="Windows asks for an administrator once. Programs then run as a user of Demido's own, with no network."><Button size="sm" disabled={busy} onClick={() => { setBusy(true); void setUpSandbox(id).finally(() => setBusy(false)) }}>{busy ? 'Windows asks first…' : 'Set up the sandbox'}</Button></Tip>
 }
 
 /** What the person is shown of an app a model would make or change: what it would be granted, its page, the review. */
@@ -428,6 +390,13 @@ interface MessageProps {
   run?: boolean
 }
 
+/** A picture that was given. One that cannot be shown says so. */
+function SentPicture({ src }: { src: string }) {
+  const [broken, setBroken] = useState(false)
+  if (broken) return <span className="chat__picture" data-broken=""><Icon icon={ImageOff} /><span className="d-type-caption">Cannot be shown</span></span>
+  return <a className="chat__picture" href={src} target="_blank" rel="noreferrer"><img src={src} alt="A picture you gave" loading="lazy" onError={() => setBroken(true)} /></a>
+}
+
 function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; after: number }) {
   const [editing, setEditing] = useState(false)
   // What was changed in it and not sent is kept, as what is typed in the box is.
@@ -470,11 +439,11 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
     <article className="d-message" data-from="user" data-pinned={m.pinned ? '' : undefined} ref={mine}>
       {m.pictures && m.pictures.length > 0 && (
         <div className="chat__pictures chat__pictures--sent">
-          {m.pictures.map((p) => <a key={p.id} className="chat__picture" href={pictureUrl(m.session_id, p.id)} target="_blank" rel="noreferrer"><img src={pictureUrl(m.session_id, p.id)} alt="A picture you gave" loading="lazy" /></a>)}
+          {m.pictures.map((p) => <SentPicture key={p.id} src={pictureUrl(m.session_id, p.id)} />)}
         </div>
       )}
       <Described m={m} />
-      <div className="d-message__body">{m.content}</div>
+      <div className="d-message__body" dir="auto">{m.content}</div>
       <div className="d-message__actions">
         <Tip label="Copy"><Button variant="ghost" size="sm" iconOnly aria-label="Copy" onClick={() => copy(m.content)}><Icon icon={Copy} size="sm" /></Button></Tip>
         <PinButton m={m} />
@@ -559,7 +528,7 @@ const MessageView = memo(function MessageView({ m, tasks, changes, asking, propo
     <article className="d-message" data-from="assistant" data-pinned={m.pinned ? '' : undefined} ref={article}>
       <div className="d-message__body chat__blocks">
         {writing && !text && !thought && !busy && <p className="d-text-secondary"><Glyph name="model-loading" busy /> {phase ? phaseSaid(phase, modelName(m.model ?? '')) : at ? at : loading ? m.model : ''}</p>}
-        {steps.map((step, i) => <ToolUse key={i} step={step} at={`${m.id}-${i}`} change={changes.find((c) => c.id === step.change)} session={m.session_id} program={byProgram(m.model)} />)}
+        <Steps steps={steps} m={m} changes={changes} writing={writing} />
         {page && <BrowserCard session={m.session_id} shot={page} onOpen={() => onPage(page)} />}
         {split.length > 0 && <TaskList tasks={split} changes={changes} again={!writing && !answering && after === 0 ? (t, said) => void taskAgain(m.session_id, t.id, said) : undefined} />}
         {writing && proposal && <PlanForYes key={proposal.asked_at} proposal={proposal} />}
@@ -645,272 +614,6 @@ function Cut({ account }: { account: { content: string; why: string; tokens_befo
   )
 }
 
-/** A control of the session under the message box: an icon, a short value, and a menu. */
-function Chip({ icon, label, title, tone, items, disabled }: { icon: LucideIcon; label: string; title: string; tone?: string; items: MenuEntry[]; disabled?: boolean }) {
-  return (
-    <Menu side="top" items={items} trigger={
-      <button type="button" className="chat__chip" data-tone={tone} aria-label={`${title}: ${label}`} title={title} disabled={disabled}>
-        <Icon icon={icon} size="sm" /><span className="chat__chip-label">{label}</span><Icon icon={ChevronDown} size="sm" />
-      </button>
-    } />
-  )
-}
-
-/** The folder this session may work in, typed as a path: a folder on the computer the core runs on. */
-export function FolderForm({ id, folder, sandbox, onDone }: { id: string; folder: string | null; sandbox?: { kind: string; why_not?: string | null; can_set_up?: boolean } | null; onDone?: () => void }) {
-  const [path, setPath] = useState(folder ?? '')
-  const shut = Boolean(sandbox && sandbox.kind !== 'none')
-  return (
-    <form className="chat__where" onSubmit={(e) => { e.preventDefault(); void changeSession(id, { folder: path.trim() }).then(() => onDone?.()) }}>
-      <div className="app-row" style={{ gap: 'var(--d-space-6)' }}>
-        <input className="d-input d-mono" style={{ flex: 1, minWidth: 0 }} aria-label="The folder, as a full path" placeholder="/home/you/project" value={path} onChange={(e) => setPath(e.target.value)} autoFocus spellCheck={false} />
-        <Button variant="primary" size="sm" type="submit" disabled={!path.trim() || path.trim() === folder}>Use</Button>
-        {folder && <Button size="sm" type="button" onClick={() => void changeSession(id, { folder: '' }).then(() => onDone?.())}>None</Button>}
-      </div>
-      <p className="chat__where-facts">
-        <span><Icon icon={shut ? ShieldCheck : ShieldOff} size="sm" /> {shut ? `Programs in a sandbox (${sandbox?.kind})` : 'No sandbox: programs ask first'}</span>
-        <span><Icon icon={RotateCcw} size="sm" /> Changes can be undone, but not in folders that programs fill again, such as node_modules</span>
-      </p>
-      {sandbox?.can_set_up && !shut && <SetUpSandbox id={id} />}
-    </form>
-  )
-}
-
-function FolderChip({ id, folder, sandbox, disabled }: { id: string; folder: string | null; sandbox?: { kind: string; why_not?: string | null; can_set_up?: boolean } | null; disabled?: boolean }) {
-  const layer = useLayer()
-  const [open, setOpen] = useState(false)
-  return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger render={<button type="button" className="chat__chip" data-tone={folder ? 'set' : undefined} disabled={disabled} title="The session's folder" aria-label={`Folder: ${folder ?? 'none'}`} />}>
-        <Icon icon={folder ? FolderOpen : Folder} size="sm" /><span className="chat__chip-label">{folder ? folderName(folder) : 'No folder'}</span><Icon icon={ChevronDown} size="sm" />
-      </Popover.Trigger>
-      <Popover.Portal container={layer}>
-        <Popover.Positioner side="top" align="start" sideOffset={8} className="app-layer">
-          <Popover.Popup className="d-menu app-pop chat__folder-pop">
-            <FolderForm id={id} folder={folder} sandbox={sandbox} onDone={() => setOpen(false)} />
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
-  )
-}
-
-/** How full the session is, as a ring, and the way to make it shorter. */
-function Room({ id, context, busy, canShorten }: { id: string; context: ContextUse; busy: boolean; canShorten: boolean }) {
-  const shortening = useReal((s) => Boolean(s.shortening[id]))
-  const full = Math.min(100, Math.round((context.used / context.limit) * 100))
-  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
-  if (shortening) return <Tip label="Making it shorter"><span className="chat__ring"><Glyph name="task-running" busy /></span></Tip>
-  return (
-    <Menu side="top" align="end" items={[
-      { kind: 'label', label: `${k(context.used)} of ${k(context.limit)} tokens` },
-      { label: 'Make shorter', hint: context.auto ? `by itself at ${k(context.compact_at)}` : undefined, disabled: busy || !canShorten, onSelect: () => void makeShorter(id) },
-    ]} trigger={
-      <button type="button" className="chat__ring" aria-label={`${full}% full`} title={`${full}% full`} style={{ '--ring': `${full * 3.6}deg` } as React.CSSProperties} data-full={full > 80 ? '' : undefined} />
-    } />
-  )
-}
-
-/** The message box of one session. What is in it (the words, the pictures, "Plan first") is kept under the session's
-    name (data/drafts.ts), so it is there again after another session, a failed send or a page read again. */
-function Composer({ id, model, answering, tools, program, children }: { id: string; model: string; answering: boolean; tools: boolean; program?: boolean; children: React.ReactNode }) {
-  const [{ text, plan, pictures }, setSaid] = useDraft<Said>(placeOf(id), NOTHING)
-  const setText = (next: string | ((was: string) => string)) => setSaid((s) => ({ ...s, text: typeof next === 'function' ? next(s.text) : next }))
-  const setPictures = (next: (was: CorePicture[]) => CorePicture[]) => setSaid((s) => ({ ...s, pictures: next(s.pictures) }))
-  const setPlan = (on: boolean) => setSaid((s) => ({ ...s, plan: on }))
-  const input = useRef<HTMLTextAreaElement>(null)
-  // Ready to be typed in, unless the person is in another window of the desktop.
-  useEffect(() => { if (inFront(input.current)) input.current?.focus() }, [])
-  // What the browser's marks put here was added to the words: the box is where the person goes on.
-  const inserted = useInserted((s) => s[id])
-  useEffect(() => { if (inserted) input.current?.focus() }, [inserted])
-  // Dictation (DECISIONS V11): each finished sentence is put at the end of what is in the box; nothing is sent by it.
-  const [dictating, setDictating] = useState<'off' | 'starting' | 'listening' | 'hearing' | 'waiting'>('off')
-  const dictation = useRef<Dictation | null>(null)
-  // The last sentence dictated, when tidying took words out of it (V16): "As said" puts it back word for word.
-  const [tidied, setTidied] = useState<Dictated | null>(null)
-  const asSaid = () => {
-    if (!tidied) return
-    setText((t) => { const at = t.lastIndexOf(tidied.text); return at < 0 ? t : t.slice(0, at) + tidied.said + t.slice(at + tidied.text.length) })
-    setTidied(null)
-  }
-  useEffect(() => () => dictation.current?.stop(), [])
-  const dictate = () => {
-    if (dictation.current) { dictation.current.stop(); dictation.current = null; setDictating('off'); return }
-    dictation.current = new Dictation(
-      (heard) => {
-        setText((t) => (t.trim() ? `${t.trimEnd()} ${heard.text}` : heard.text))
-        setTidied(heard.cut.length > 0 ? heard : null)
-      },
-      (state, why) => {
-        if (state === 'closed') { dictation.current = null; setDictating('off'); if (why) toast(`Dictation stopped. ${why}`, undefined, 'task-failed') } else setDictating(state)
-      },
-      id,
-    )
-    void dictation.current.start()
-  }
-  // Pictures for the next message (DECISIONS L27): kept in the core as they are added, sent with the message.
-  const [adding, setAdding] = useState(0)
-  const picker = useRef<HTMLInputElement>(null)
-  const addPictures = async (files: File[]) => {
-    for (const file of files.filter((f) => f.type.startsWith('image/'))) {
-      setAdding((n) => n + 1)
-      try { const kept = await keepPicture(id, file); setPictures((p) => [...p, kept]) } catch (e) { toast(`The picture was not added. ${(e as Error).message}`, undefined, 'task-failed') }
-      setAdding((n) => n - 1)
-    }
-  }
-  // What was sent while the model worked, waiting to be said (DECISIONS L25).
-  const queued = useReal((s) => s.open[id]?.queued) ?? []
-  const send = async () => {
-    // As it is this moment, not as it was last drawn: a second press finds an empty box.
-    const said = draftOf(placeOf(id), NOTHING)
-    const mine = said.text.trim()
-    if (!mine || adding) return
-    dropDraft(placeOf(id))
-    setTidied(null)
-    // "Plan first" is for the one message it was pressed for. While the model works, the message waits for its answer.
-    const sent = await (answering ? queueMessage : say)(id, mine, said.plan && tools, said.pictures.map((p) => p.id))
-    // Back under this session's name, wherever the person is by now, before what they typed since.
-    if (!sent) setDraft<Said>(placeOf(id), NOTHING, (now) => ({ text: back(said.text, now.text), plan: said.plan || now.plan, pictures: [...said.pictures, ...now.pictures] }))
-  }
-  // Taken back, unsent: its words, pictures and "Plan first" go back in the box.
-  const takeOut = async (q: string) => {
-    const taken = await takeBack(id, q)
-    if (!taken) return
-    setSaid((s) => ({ text: under(s.text, taken.content), plan: s.plan || taken.plan, pictures: [...s.pictures, ...taken.pictures.filter((x) => !s.pictures.some((y) => y.id === x)).map((x) => ({ id: x, mime: '', size: 0 }))] }))
-    input.current?.focus()
-  }
-  return (
-    <div className="chat__input">
-      {queued.length > 0 && (
-        <ul className="chat__queued" aria-label="Waiting to be sent">
-          {queued.map((q) => (
-            <li key={q.id} className="chat__queued-item" data-held={q.held || undefined}>
-              <span className="chat__queued-text">{q.content}</span>
-              <span className="chat__queued-when">
-                {q.now ? 'Sending now…' : q.held ? 'Waiting for you' : answering ? 'After this answer' : 'Next'}
-                {q.pictures.length > 0 ? ` · ${q.pictures.length === 1 ? '1 picture' : `${q.pictures.length} pictures`}` : ''}
-              </span>
-              {!q.now && <Tip label={answering ? 'Stop the answer where it is, and send this' : 'Send it'}><Button size="sm" variant="ghost" onClick={() => void sendNow(id, q.id)}>Send now</Button></Tip>}
-              {!q.now && <Tip label="Put it back in the box, unsent"><Button size="sm" variant="ghost" onClick={() => void takeOut(q.id)}>Take back</Button></Tip>}
-            </li>
-          ))}
-        </ul>
-      )}
-      <ServersBar id={id} />
-      {pictures.length > 0 && <SightNotice model={model} count={pictures.length} />}
-      <form className="d-composer" onSubmit={(e) => { e.preventDefault(); void send() }}
-        onDragOver={(e) => { if ([...e.dataTransfer.types].some((t) => t === 'Files' || t === DRAGGED)) e.preventDefault() }}
-        onDrop={(e) => {
-          // A file of Files (DECISIONS I8): a picture is given with the message; any other goes into the session's
-          // folder, and the message names it (not for a program, which keeps its own).
-          if ([...e.dataTransfer.types].includes(DRAGGED)) {
-            e.preventDefault()
-            let what: Dragged
-            try { what = JSON.parse(e.dataTransfer.getData(DRAGGED)) as Dragged } catch { return }
-            if (what.kind === 'file' && what.shown_as === 'image') {
-              void fetch(fileUrl(what.where, what.path)).then((r) => r.blob()).then((b) => addPictures([new File([b], what.name, { type: b.type })]), () => toast(`${what.name} could not be read.`, undefined, 'task-failed'))
-              return
-            }
-            if (program) return
-            const session = useReal.getState().list?.find((s) => s.id === id)
-            if (!session?.folder) { toast('This session has no folder: give it one in its header, and files dropped here go into it.', undefined, 'task-failed'); return }
-            void moveTo(what, id, what.name, true).then(
-              (moved) => { setText((t) => `${t.trimEnd()}${t.trim() ? ' ' : ''}${moved.entry.path}`); toast(`${what.name} put in the session's folder.`, undefined, 'task-done') },
-              (err: Error) => toast(`${what.name} was not put in the session's folder. ${err.message}`, undefined, 'task-failed'),
-            )
-            return
-          }
-          const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'))
-          if (files.length) { e.preventDefault(); void addPictures(files) }
-        }}>
-        {(pictures.length > 0 || adding > 0) && (
-          <div className="chat__pictures" aria-label="Pictures to send">
-            {pictures.map((p) => (
-              <span key={p.id} className="chat__picture">
-                <img src={pictureUrl(id, p.id)} alt="A picture to send" />
-                <Tip label="Take it away"><Button variant="ghost" size="sm" iconOnly aria-label="Take the picture away" onClick={() => setPictures((all) => all.filter((x) => x.id !== p.id))}><Icon icon={X} size="sm" /></Button></Tip>
-              </span>
-            ))}
-            {adding > 0 && <span className="chat__picture chat__picture--adding"><Glyph name="task-running" busy /></span>}
-          </div>
-        )}
-        <textarea ref={input} className="d-composer__input" rows={1} placeholder="Ask something" aria-label="Message" value={text} onChange={(e) => setText(e.target.value)}
-          onPaste={(e) => { const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/')); if (files.length) { if (!e.clipboardData.getData('text/plain').trim()) e.preventDefault(); void addPictures(files) } }}
-          onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); void send() } }} />
-        <div className="d-composer__bar">
-          {/* A program keeps its own conversation and plans its own way. */}
-          {!program && (
-            <Tip label={tools ? 'Plan first: the steps, then one at a time' : 'Tools are off'}>
-              <Button variant="ghost" size="sm" iconOnly aria-label="Plan first" pressed={plan && tools} disabled={!tools} onClick={() => setPlan(!plan)}><Icon icon={ListChecks} size="sm" /></Button>
-            </Tip>
-          )}
-          {/* Pictures go with the message, to a program too: Claude Code and OpenCode take them (DECISIONS L31). */}
-          <Tip label="Add a picture: or paste or drop one here">
-            <Button variant="ghost" size="sm" iconOnly aria-label="Add a picture" onClick={() => picker.current?.click()}><Icon icon={ImagePlus} size="sm" /></Button>
-          </Tip>
-          <input ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => { void addPictures([...(e.target.files ?? [])]); e.target.value = '' }} />
-          <span className="d-composer__spacer" />
-          {tidied && text.includes(tidied.text) && <Tip label={`Taken out: ${tidied.cut.join(', ')}${tidied.by && tidied.by !== 'words' ? ` (tidied by ${tidied.by})` : ''}. Put the last sentence back as it was said.`}><Button variant="ghost" size="sm" onClick={asSaid}>As said</Button></Tip>}
-          {dictating === 'waiting' && <Tip label="Write it down now"><Button variant="ghost" size="sm" onClick={() => dictation.current?.done()}>Done</Button></Tip>}
-          <Tip label={dictating === 'off' ? 'Dictate' : 'Stop dictating'}>
-            <Button variant="ghost" iconOnly pressed={dictating !== 'off'} aria-label={dictating === 'off' ? 'Dictate' : 'Stop dictating'} onClick={dictate}><Icon icon={dictating === 'off' ? Mic : dictating === 'starting' ? Loader : MicOff} size="sm" /></Button>
-          </Tip>
-          {answering && text.trim() && <Tip label="Send when this answer ends"><Button variant="ghost" iconOnly aria-label="Send when this answer ends" type="submit" disabled={adding > 0}><Icon icon={ArrowUp} /></Button></Tip>}
-          {answering
-            ? <Tip label="Stop"><Button variant="primary" iconOnly aria-label="Stop" onClick={() => void stopAnswer(id)}><Icon icon={Square} size="sm" /></Button></Tip>
-            : <Tip label="Send"><Button variant="primary" iconOnly aria-label="Send" type="submit" disabled={!text.trim() || adding > 0}><Icon icon={ArrowUp} /></Button></Tip>}
-        </div>
-      </form>
-      <div className="chat__controls">{children}</div>
-    </div>
-  )
-}
-
-/** Above the box, while pictures wait in it for a model that cannot see (DECISIONS L37): what will happen to them. A
-    model that sees describes them and the session's model is given its words; the vision part made for the model is
-    offered where there is one; with no model here that sees, the one Demido suggests is offered. */
-function SightNotice({ model, count }: { model: string; count: number }) {
-  const local = useLocal((s) => s.list?.models)
-  const providers = useProviders((s) => s.providers)
-  const changed = useSight((s) => s.changed)
-  const lending = useSight((s) => s.lending[model])
-  const downloads = useDownloads((s) => s.list)
-  const navigate = useNavigate()
-  const sees = seesOf(model, local)
-  const [seers, setSeers] = useState<Seers | null>(null)
-  const [offer, setOffer] = useState<SightState | null>(null)
-  useEffect(() => {
-    if (sees !== false) return
-    let alive = true
-    readSeers(model).then((r) => { if (alive) setSeers(r) }, () => {})
-    if (!model.includes('/')) readSight(model).then((r) => { if (alive) setOffer(r) }, () => {})
-    return () => { alive = false }
-  }, [model, sees, changed, providers])
-  if (sees !== false || !seers) return null
-  const name = useProviders.getState().providers?.flatMap((p) => p.chosen).find((m) => m.id === model)?.name ?? model
-  const seer = seers.chosen ?? seers.seers[0]?.id
-  const part = offer?.offer && offer.found?.part
-  const getting = seers.offer && downloads.find((d) => d.repo === seers.offer![0] && (d.state === 'waiting' || d.state === 'downloading'))
-  const going = lending && (lending.state === 'downloading' || lending.state === 'trying')
-  return (
-    <div className="chat__sight" role="status">
-      <Icon icon={ImageIcon} size="sm" />
-      <span className="chat__sight-text">
-        {seer
-          ? <>{name} cannot see. <strong>{seer}</strong> looks at {count > 1 ? 'the pictures' : 'the picture'} first and writes what it sees, every text in it copied; {name} is given its words.</>
-          : getting
-            ? <>{name} cannot see. Downloading {seerName(seers.offer![0])} to describe pictures: {getting.total ? `${Math.round((getting.done / getting.total) * 100)}%` : 'starting'}. Until it is here, {name} is only told a picture is there.</>
-            : <>{name} cannot see, and no model on this computer does: it is only told a picture is there.{seers.offer ? <> {seerName(seers.offer[0])} ({size(seers.offer[3])}) describes pictures well for models that cannot see.</> : null}</>}
-        {going ? <> Its vision part is being {lending.state === 'trying' ? 'tried' : 'downloaded'}.</> : part ? <> Or {name} can see by itself, with the vision part made for {part.base.split('/').pop()} ({size(part.file.size)}).</> : null}
-      </span>
-      {!going && part && <Button size="sm" variant="ghost" onClick={() => navigate(`/models?model=${encodeURIComponent(model)}`)}>See it…</Button>}
-      {!going && part && <Button size="sm" onClick={() => void lendSight(model)}>Lend it</Button>}
-      {!seer && !getting && seers.offer && <Button size="sm" onClick={() => void getSeer(seers.offer!)}>Download it</Button>}
-    </div>
-  )
-}
-
 /** The pages shown to the person (show_page) already told of, by event. */
 const toldShown = new Set<string>()
 
@@ -980,16 +683,26 @@ function Told({ detail, onClose }: { detail: NonNullable<ReturnType<typeof useRe
 const NO_TASKS: CoreTask[] = []
 const NO_CHANGES: CoreChange[] = []
 
-function Chat() {
-  const { id = '' } = useParams()
+/** What is open beside a conversation, and what is asked about it: known to the conversation and to its details. */
+interface Beside {
+  panel: 'browser' | 'files' | null
+  show: (panel: 'browser' | 'files' | null) => void
+  /** The page to go back to when the browser opens on nothing: the one a card was opened from, or the last. */
+  page: string | undefined
+  open: (shot: Shot) => void
+  asked: 'rename' | 'tags' | 'told' | 'folder' | 'delete' | null
+  ask: (what: Beside['asked']) => void
+}
+
+function Chat({ id, beside }: { id: string; beside: Beside }) {
+  const { panel, show: setPanel, page: resumeAt, open: openPage, asked: asking, ask } = beside
   const known = useReal((s) => s.list?.some((x) => x.id === id))
   // Only a session the list knows is asked for: the address may still name one that is gone.
   const detail = useOpenSession(known ? id : null)
   const listed = useReal((s) => s.list !== null)
+  const listedAs = useReal((s) => s.list?.find((x) => x.id === id)?.title)
   const unread = useReal((s) => s.unread[id])
   const models = useLocal((s) => s.list?.models) ?? []
-  const providers = useProviders((s) => s.providers)
-  const remote = chosenModels(providers)
   const navigate = useNavigate()
   const thread = useRef<HTMLDivElement>(null)
   const stuck = useRef(true)
@@ -1011,13 +724,7 @@ function Chat() {
     if (away !== left) setAway(left)
   }
   const toLatest = () => { const el = thread.current; if (el) { stuck.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }) } }
-  const [told, setTold] = useState(false)
-  const [sure, setSure] = useState(false)
-  const [renamingThis, setRenamingThis] = useState(false)
-  const [tagging, setTagging] = useState(false)
   useEffect(() => { const t = detail?.session.title; if (t) document.title = `${t} · Demido Studio` }, [detail?.session.title])
-  // What is open beside the conversation, whether it takes the whole view, and the page chosen in the browser.
-  const [panel, setPanel] = useState<'browser' | 'files' | null>(null)
   // A panel leaves the way it came: it stays a moment, sliding out, before the conversation takes its place.
   const [shownPanel, panelLeaving] = useLeaving(panel, 180)
   // Escape closes the panel beside the conversation, when nothing else (a menu, a dialog, a field) wants it.
@@ -1027,12 +734,7 @@ function Chat() {
     e.preventDefault()
     setPanel(null)
   })
-  // The page to go back to when the browser opens on nothing: the one a card was opened from, or the last.
-  const [resumeAt, setResumeAt] = useState<string | undefined>(undefined)
   const characters = useCharacters((s) => s.list)
-  // The models a plan's tasks may be given to (DECISIONS O18), for the session's own choice of one (O20).
-  const [roster, setRoster] = useState<AgentMember[]>([])
-  useEffect(() => { agentRoster().then(setRoster, () => {}) }, [])
   useEffect(() => watchCharacters(), [])
   const liveThread = useLiveList()
   const [wide, setWide] = useState(false)
@@ -1041,8 +743,8 @@ function Chat() {
   const [artifact, setArtifact] = useState<{ id: string; n: number } | null>(null)
   useEffect(() => {
     if (focus && focus.session === id) { setArtifact({ id: focus.artifact, n: focus.n }); setPanel('files'); useFilesFocus.getState().clear() }
-  }, [focus, id])
-  useEffect(() => { setTold(false); setSure(false); setPanel(null); setWide(false); setArtifact(null); setResumeAt(undefined) }, [id])
+  }, [focus, id, setPanel])
+  useEffect(() => { setWide(false); setArtifact(null) }, [id])
   // A page the model opened for the person (show_page, DECISIONS Z21) is put in front of them, beside the conversation.
   useEffect(() => onCoreEvent('browser.shown', (e) => {
     if (e.subject !== id) return
@@ -1053,7 +755,7 @@ function Chat() {
     if (toldShown.has(e.id)) return
     toldShown.add(e.id)
     toast(`The model opened ${host || 'a page'} for you, in this session's browser.`, undefined, 'task-done')
-  }), [id])
+  }), [id, setPanel])
   // A page the model met asks the person to sign in (DECISIONS Z19): Demido puts it in front of them, beside the
   // conversation, and says why, whatever the model then writes.
   useEffect(() => onCoreEvent('browser.sign_in_asked', (e) => {
@@ -1068,7 +770,7 @@ function Chat() {
       ? `${site} asks you to sign in. Its page is open beside the conversation: sign in there, for this session only, then tell the model.`
       : `${site} asks you to sign in. Its page is open beside the conversation: sign in there, then tell the model. It is kept in "${set}" for next time.`,
     { label: 'Show it', run: () => setPanel('browser') }, 'task-done')
-  }), [id])
+  }), [id, setPanel])
   const count = detail?.messages.length ?? 0
   // Followed only while the person is at the bottom: scrolled up to read, they stay where they are, and a pill
   // takes them back down.
@@ -1097,7 +799,6 @@ function Chat() {
     setAway(true)
     return showFound(el, at, asked.hit ?? '')
   }, [asked?.at, asked?.asked, asked?.hit, loaded, id])
-  const openPage = useCallback((shot: Shot) => { setResumeAt(shot.address || undefined); setPanel('browser') }, [])
   const said = detail?.messages
   const [tasks, changes] = [detail?.tasks, detail?.changes ?? NO_CHANGES]
   // What each message is given, worked out once for a reading, so that a message whose part did not change is left as it is.
@@ -1114,63 +815,49 @@ function Chat() {
   if (listed && !known && !detail) return <Navigate to="/sessions" replace />
   if (!detail) {
     return (
-      <section className="chat" aria-label="Conversation">
-        {unread && <div className="chat__thread"><div className="chat__col"><Signal level="caution" actions={<Button size="sm" onClick={() => void readSession(id)}>Try again</Button>}>This conversation could not be read. {unread}</Signal></div></div>}
-      </section>
+      <Main title={listedAs ?? 'Sessions'} flush>
+        <section className="chat" aria-label="Conversation">
+          {unread && <div className="chat__thread"><div className="chat__col"><Signal level="caution" actions={<Button size="sm" onClick={() => void readSession(id)}>Try again</Button>}>This conversation could not be read. {unread}</Signal></div></div>}
+        </section>
+      </Main>
     )
   }
   const { session, messages } = detail
   const character = characters?.find((c) => c.id === session.character_id) ?? null
   const answering = messages.some((m) => m.state === 'answering')
-  const level: Level = session.permission ?? 'balanced'
   // The account in force, and the last message it stands for.
   const account = detail.summaries.at(-1)
   const covered = account?.upto_seq ?? 0
   const at = elsewhere(session.model)
-  // A model that always thinks cannot be told not to: "off" asks for the least.
-  const always = remote.find((r) => r.id === session.model)?.always_thinks ?? false
   const program = byProgram(session.model)
-  // The accounts at its model's provider: with more than one, the session picks which it goes through.
-  const accounts = (at && providers?.find((p) => p.id === session.model.split('/')[0])?.accounts) || []
-  const inUse = accounts.find((a) => a.id === session.account) ?? accounts.find((a) => a.is_default)
-  const offLabel = program ? 'Default' : always ? 'Least' : 'Off'
   const internet = Boolean(detail.tools_told?.includes('search_web'))
   const shots = shotsOf(messages)
   const toggle = (p: 'browser' | 'files') => { setPanel(panel === p ? null : p); setWide(false) }
+  const shut = () => ask(null)
 
   const modelState = (m: string) => models.find((x) => x.id === m)?.state
-  const modelItems: MenuEntry[] = [
-    ...(models.length ? [{ kind: 'label' as const, label: 'On this computer' }] : []),
-    ...models.map((m) => ({ label: m.id, lead: <Glyph name={m.state === 'loaded' ? 'model-loaded' : m.state === 'loading' ? 'model-loading' : 'model-unloaded'} busy={m.state === 'loading'} tone={m.state === 'loaded' ? 'live' as const : undefined} />, checked: m.id === session.model, onSelect: () => void changeSession(id, { model: m.id }) })),
-    ...(remote.length ? [{ kind: 'label' as const, label: 'Elsewhere' }] : []),
-    ...remote.map((r) => ({ label: r.name, hint: `${elsewhere(r.id)}${r.free ? ' · free' : ''}`, checked: r.id === session.model, onSelect: () => void changeSession(id, { model: r.id }) })),
-    ...(accounts.length > 1 ? [{ kind: 'sep' as const }, { kind: 'label' as const, label: 'Account' }, ...accounts.map((a) => ({ label: a.label, hint: a.is_default ? 'default' : undefined, checked: a.id === inUse?.id, onSelect: () => void changeSession(id, { account: a.id }) }))] : []),
-  ]
-  const modelLabel = remote.find((r) => r.id === session.model)?.name ?? session.model
-  const thinking = detail.thinking_choices ?? []
-  const thinkLabel = session.thinking === 'off' ? offLabel : session.thinking === 'on' ? 'On' : session.thinking
+  const modelLabel = useProviders.getState().providers?.flatMap((p) => p.chosen).find((r) => r.id === session.model)?.name ?? session.model
+  const canShorten = messages.filter((m) => m.seq > covered).length >= 4
 
   return (
+    <Main title={session.title} flush
+      menu={[
+        { label: 'Rename…', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => ask('rename') },
+        { label: 'Tags…', lead: <Icon icon={Tags} size="sm" />, onSelect: () => ask('tags') },
+        ...(messages.length >= 2 && !session.schedule_id ? [{ label: 'Let a model name it', lead: <Icon icon={Sparkles} size="sm" />, disabled: answering, onSelect: () => void nameSession(session.id) }] : []),
+        { label: 'What the model is told', lead: <Icon icon={ScrollText} size="sm" />, onSelect: () => ask('told') },
+        { kind: 'sep' },
+        { label: 'Delete the session…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => ask('delete') },
+      ]}
+      lead={character && <Tip label={`${character.name}${character.about ? `: ${character.about}` : ''}`} side="bottom"><span className="sess__who"><Face size="sm" name={character.name} seed={character.id} picture={pictureOf(character)} /></span></Tip>}
+      sub={session.schedule_id ? 'Runs on its own, by a schedule'
+        : session.tags?.length ? <button type="button" className="sess__tags" aria-label={`Tags: ${session.tags.join(', ')}. Change them`} onClick={() => ask('tags')}>{session.tags.join(' · ')}</button> : undefined}
+      actions={<>
+        <Tip label={panel === 'browser' ? 'Close the browser' : 'Browser, beside the conversation'} side="bottom"><Button variant="ghost" size="sm" iconOnly aria-label="Browser" pressed={panel === 'browser'} onClick={() => toggle('browser')}><Icon icon={Globe} />{shots.length > 0 && panel !== 'browser' && <span className="chat__dot" />}</Button></Tip>
+        <Tip label={session.folder ?? 'Files, beside the conversation'} side="bottom"><Button variant="ghost" size="sm" iconOnly={!session.folder} className="sess__folder" aria-label={session.folder ? `Files: ${folderName(session.folder)}` : 'Files'} pressed={panel === 'files'} onClick={() => toggle('files')}><Icon icon={session.folder ? FolderOpen : Folder} />{session.folder && <span className="sess__folder-name">{folderName(session.folder)}</span>}</Button></Tip>
+      </>}>
     <div className="sess" ref={whole} data-panel={shownPanel ?? undefined} data-wide={shownPanel && wide ? '' : undefined}>
       <section className="chat" aria-label="Conversation">
-        <header className="chat__head">
-          <h1 className="chat__title" onDoubleClick={() => setRenamingThis(true)} title="Double-click to rename">{session.title}</h1>
-          {character && <Tip label={character.about || 'The character this session is'}><span className="d-badge d-badge--outline">{character.picture ? <span className="d-avatar d-avatar--sm" style={{ '--_s': '1rem' } as React.CSSProperties}><img src={pictureOf(character) ?? ''} alt="" /></span> : <Icon icon={UserRound} size="sm" />} {character.name}</span></Tip>}
-          {!session.schedule_id && (session.tags?.length ?? 0) > 0 && <Tip label="Tags"><button type="button" className="sess__tags chat__tags" aria-label={`Tags: ${session.tags!.join(', ')}. Change them`} onClick={() => setTagging(true)}>{session.tags!.slice(0, 3).map((t) => <span key={t} className="d-badge d-badge--outline">{t}</span>)}</button></Tip>}
-          {session.schedule_id && <Tip label="A schedule's session: it runs on its own, with every tool, and asks nothing."><span className="d-badge d-badge--outline"><Icon icon={CalendarClock} size="sm" /> Runs on its own</span></Tip>}
-          <span className="app-spacer" />
-          {!session.schedule_id && <Tip label="Voice mode, in this session"><Button variant="ghost" size="sm" iconOnly aria-label="Voice mode" onClick={() => navigate(`/voice/talk?session=${encodeURIComponent(session.id)}`)}><Icon icon={AudioLines} size="sm" /></Button></Tip>}
-          <Tip label="Browser"><Button variant="ghost" size="sm" iconOnly aria-label="Browser" pressed={panel === 'browser'} onClick={() => toggle('browser')}><Icon icon={Globe} size="sm" />{shots.length > 0 && <span className="chat__dot" />}</Button></Tip>
-          <Tip label={session.folder ? folderName(session.folder) : 'Files'}><Button variant="ghost" size="sm" iconOnly aria-label="Files" pressed={panel === 'files'} onClick={() => toggle('files')}><Icon icon={session.folder ? FolderOpen : Folder} size="sm" /></Button></Tip>
-          <Menu align="end" trigger={<Button variant="ghost" size="sm" iconOnly aria-label="More"><Icon icon={MoreHorizontal} size="sm" /></Button>} items={[
-            { label: 'Rename…', lead: <Icon icon={Pencil} size="sm" />, onSelect: () => setRenamingThis(true) },
-            { label: 'Tags…', lead: <Icon icon={Tags} size="sm" />, onSelect: () => setTagging(true) },
-            ...(messages.length >= 2 && !session.schedule_id ? [{ label: 'Let a model name it', lead: <Icon icon={Sparkles} size="sm" />, disabled: answering, onSelect: () => void nameSession(session.id) }] : []),
-            { label: 'What the model is told', lead: <Icon icon={Brain} size="sm" />, onSelect: () => setTold(true) },
-            { kind: 'sep' },
-            { label: 'Delete the session', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => setSure(true) },
-          ]} />
-        </header>
         <div className="chat__thread" ref={thread} onScroll={onScroll} onWheel={means} onTouchMove={means} onKeyDown={means} onPointerDown={() => { meant.current = Infinity }} onPointerUp={means} onPointerCancel={means}>
           <div className="chat__col" ref={liveThread}>
             {session.schedule_id && <ScheduleStrip id={session.schedule_id} />}
@@ -1202,39 +889,19 @@ function Chat() {
             </div>
           </div>
         </div>
-        <Composer key={id} id={id} model={session.model} answering={answering} tools={Boolean(detail.tools_told)} program={program}>
-          <FolderChip id={id} folder={session.folder ?? null} sandbox={detail.sandbox} disabled={answering} />
-          <Chip icon={at ? Globe : Brain} title="Model" label={modelLabel} items={modelItems} tone={modelState(session.model) === 'loaded' ? 'live' : undefined} />
-          {!session.schedule_id && <Chip icon={UserRound} title="Character" label={character?.name ?? 'No character'} tone={character ? 'set' : undefined} items={[
-            { label: 'None', checked: !character, onSelect: () => void changeSession(id, { character: '' }) },
-            ...(characters ?? []).map((c) => ({ label: c.name, hint: c.about ? c.about.slice(0, 40) : undefined, checked: c.id === character?.id, onSelect: () => void changeSession(id, { character: c.id }) })),
-            { kind: 'sep' as const },
-            { label: characters?.length ? 'Characters…' : 'Make a character…', lead: <Icon icon={UserRound} size="sm" />, onSelect: () => navigate('/characters') },
-          ]} />}
-          {!session.schedule_id && !program && roster.length > 1 && <Chip icon={Network} title="Agents: the model for this session's tasks done apart" label={session.agent_model ? `Agents: ${session.agent_model}` : 'Agents'} tone={session.agent_model ? 'set' : undefined} items={[
-            { kind: 'label' as const, label: 'Tasks done apart' },
-            { label: 'Chosen for each task', checked: !session.agent_model, onSelect: () => void changeSession(id, { agent_model: '' }) },
-            ...roster.map((m) => ({ label: m.id, hint: m.label.split('.')[0], checked: m.id === session.agent_model, onSelect: () => void changeSession(id, { agent_model: m.id }) })),
-            { kind: 'sep' as const },
-            { label: 'Agents in Settings…', onSelect: () => showSettings(navigate, 'agents') },
-          ]} />}
-          {thinking.length > 0 && <Chip icon={Brain} title={always ? 'Thinking (it always thinks)' : 'Thinking'} label={`Think: ${thinkLabel}`} tone={session.thinking !== 'off' ? 'set' : undefined}
-            items={[{ label: offLabel, checked: session.thinking === 'off', onSelect: () => void changeSession(id, { thinking: 'off' }) }, ...thinking.map((c) => ({ label: c === 'on' ? 'On' : c, checked: session.thinking === c, onSelect: () => void changeSession(id, { thinking: c }) }))]} />}
-          {!session.schedule_id && <Chip icon={LEVELS[level].icon} title={LEVELS[level].text} label={LEVELS[level].label} tone={`level-${level}`}
-            items={(Object.keys(LEVELS) as Level[]).map((l) => ({ label: LEVELS[l].label, hint: LEVELS[l].hint, lead: <Icon icon={LEVELS[l].icon} size="sm" />, checked: l === level, onSelect: () => void changeSession(id, { permission: l }) }))} />}
-          <span className="app-spacer" />
-          {!program && <Room id={id} context={detail.context} busy={answering} canShorten={messages.filter((m) => m.seq > covered).length >= 4} />}
-        </Composer>
+        <Composer key={id} detail={detail} answering={answering} canShorten={canShorten} onFolder={() => ask('folder')} />
       </section>
       {shownPanel === 'browser' && <LiveBrowser leaving={panelLeaving} resume={resumeAt ?? shots.at(-1)?.address} session={id} wide={wide} onWide={() => setWide(!wide)} onClose={() => setPanel(null)} />}
       {shownPanel === 'files' && <FolderPanel leaving={panelLeaving} session={id} folder={session.folder ?? null} focus={artifact} wide={wide} onWide={() => setWide(!wide)} onClose={() => setPanel(null)}
         empty={<><p>No folder.</p><FolderForm id={id} folder={null} sandbox={detail.sandbox} /></>} />}
-      {told && <Told detail={detail} onClose={() => setTold(false)} />}
-      {tagging && <TagsDialog session={session} onClose={() => setTagging(false)} />}
-      {renamingThis && <RenameSession id={id} title={session.title} onClose={() => setRenamingThis(false)} />}
-      {sure && <Dialog open onOpenChange={(o) => !o && setSure(false)} title="Delete this session?" text="Everything said in it goes. Files in its folder stay."
-        actions={<><Button onClick={() => setSure(false)}>Keep</Button><Button variant="danger" onClick={async () => { setSure(false); await deleteSession(id); navigate('/sessions') }}>Delete</Button></>} />}
+      {asking === 'told' && <Told detail={detail} onClose={shut} />}
+      {asking === 'tags' && <TagsDialog session={session} onClose={shut} />}
+      {asking === 'rename' && <RenameSession id={id} title={session.title} onClose={shut} />}
+      {asking === 'folder' && <Dialog open onOpenChange={(o) => !o && shut()} title="The session's folder" text="The model may read and change files in it, and run programs there." actions={<Button onClick={shut}>Close</Button>}><FolderForm id={id} folder={session.folder ?? null} sandbox={detail.sandbox} onDone={shut} /></Dialog>}
+      {asking === 'delete' && <Dialog open onOpenChange={(o) => !o && shut()} title="Delete this session?" text="Everything said in it goes. Files in its folder stay."
+        actions={<><Button onClick={shut}>Keep</Button><Button variant="danger" onClick={async () => { shut(); await deleteSession(id); navigate('/sessions') }}>Delete</Button></>} />}
     </div>
+    </Main>
   )
 }
 
@@ -1243,26 +910,27 @@ function NoSession() {
   const navigate = useNavigate()
   const { plan, error, again } = useSetupPlan()
   const elsewhere = chosenModels(useProviders((s) => s.providers)).length > 0
-  if (list?.length) return <Navigate to={`/sessions/${list[0].id}`} replace />
+  // The first is opened by itself: a narrow window still shows the list (`FIRST`).
+  if (list?.length) return <Navigate to={`/sessions/${list[0].id}`} replace state={FIRST} />
   // Until the plan is read (it asks Hugging Face for the first model's sizes), a quiet line, not "No session yet"
   // for a second before Getting started. If it cannot be read, the usual empty screen.
   if (!plan && !error && !elsewhere) {
     return (
-      <section className="chat" aria-label="Getting started">
+      <Main title="Getting started" flush><section className="chat" aria-label="Getting started">
         <div className="chat__thread"><div className="chat__col"><div className="start"><p className="start__looking">Looking at this computer…</p></div></div></div>
-      </section>
+      </section></Main>
     )
   }
   // A first run: nothing can answer yet, so what is missing comes first (F31). A model elsewhere answers too.
   if (plan && !plan.ready && !elsewhere) {
     return (
-      <section className="chat" aria-label="Getting started">
+      <Main title="Getting started" flush><section className="chat" aria-label="Getting started">
         <div className="chat__thread"><div className="chat__col"><GettingStarted plan={plan} again={again} /></div></div>
-      </section>
+      </section></Main>
     )
   }
   return (
-    <section className="chat" aria-label="Conversation">
+    <Main title="Sessions" flush><section className="chat" aria-label="Conversation">
       <div className="chat__thread"><div className="chat__col">
         <div className="chat__welcome">
           <span dangerouslySetInnerHTML={{ __html: logo }} />
@@ -1270,21 +938,30 @@ function NoSession() {
           <div className="chat__ideas"><Button variant="primary" disabled={!list} onClick={async () => { const id = await newSession(firstModel()); if (id) navigate(`/sessions/${id}`) }}><Icon icon={Plus} size="sm" />New session</Button></div>
         </div>
       </div></div>
-    </section>
+    </section></Main>
   )
 }
 
+const FIRST = { first: true }
+
 export function Sessions() {
+  const { '*': rest = '' } = useParams()
+  const id = rest.split('/')[0] || null
+  const byItself = Boolean((useLocation().state as { first?: boolean } | null)?.first)
+  // What stands beside the conversation belongs to one session: with another, nothing of it is left.
+  const [now, setNow] = useState<{ of: string | null } & Pick<Beside, 'panel' | 'page' | 'asked'>>({ of: id, panel: null, page: undefined, asked: null })
+  const here = now.of === id ? now : { of: id, panel: null, page: undefined, asked: null }
+  const put = useCallback((what: Partial<Pick<Beside, 'panel' | 'page' | 'asked'>>) => setNow((was) => ({ ...(was.of === id ? was : { of: id, panel: null, page: undefined, asked: null }), ...what })), [id])
+  const show = useCallback<Beside['show']>((panel) => put({ panel }), [put])
+  const open = useCallback<Beside['open']>((shot) => put({ panel: 'browser', page: shot.address || undefined }), [put])
+  const ask = useCallback<Beside['ask']>((asked) => put({ asked }), [put])
+  const known = useReal((s) => Boolean(id && s.open[id]))
   return (
-    <div className="app-split">
-      <Routes>
-        <Route path="*" element={<List />} />
-      </Routes>
-      <Routes>
-        <Route path=":id" element={<Chat />} />
-        <Route path="*" element={<NoSession />} />
-      </Routes>
-    </div>
+    <Screen name="sessions" place={byItself ? undefined : id ?? undefined} start={id && !byItself ? 'main' : 'list'}
+      details={id && known && !here.panel ? <SessionDetails id={id} onFiles={() => show('files')} onFolder={() => ask('folder')} onPage={open} onTold={() => ask('told')} /> : undefined}>
+      <List />
+      {id ? <Chat id={id} beside={{ panel: here.panel, page: here.page, asked: here.asked, show, open, ask }} /> : <NoSession />}
+    </Screen>
   )
 }
 

@@ -87,10 +87,8 @@
   .d-list__label {
     padding: var(--d-space-12) var(--d-space-8) var(--d-space-4);
     color: var(--d-color-text-tertiary);
-    font-size: var(--d-type-micro-size);
-    font-weight: var(--d-type-micro-weight);
-    letter-spacing: var(--d-type-micro-tracking);
-    text-transform: uppercase;
+    font-size: var(--d-type-caption-size);
+    font-weight: var(--d-font-weight-medium);
   }
 
   .d-row {

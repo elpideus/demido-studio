@@ -63,6 +63,20 @@ pub struct Session {
     /// made the session for something). `null`: it is older than Demido keeping this.
     #[serde(default)]
     pub title_by: Option<String>,
+    /// The last thing said in it, for a list of sessions. `null`: nothing was said yet.
+    #[serde(default)]
+    pub last: Option<LastSaid>,
+}
+
+/// The last message of a session, in one short line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LastSaid {
+    /// Whose it is: `user`, `assistant`, or `session` (sent from another session).
+    pub role: String,
+    /// How it stands: `done`, `answering`, `stopped`, `failed`.
+    pub state: String,
+    /// Its first words without Markdown's marks; for an answer that failed before a word of it came, why it did.
+    pub text: String,
 }
 
 /// A change a tool made to a file in a session's folder. What the file held before is kept with it, so the
@@ -281,7 +295,14 @@ fn session_from(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         tags: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or_default(),
         group_id: r.get(15)?,
         title_by: r.get(16)?,
+        last: r.get::<_, Option<String>>(17)?.and_then(|l| serde_json::from_str::<(String, String, String)>(&l).ok()).map(|(role, state, text)| LastSaid { role, state, text: in_a_line(&text) }),
     })
+}
+
+/// A message as a list shows it: its first words on one line, as they would be spoken. One that is only code is that code.
+fn in_a_line(text: &str) -> String {
+    let spoken = crate::voice::as_spoken(text);
+    crate::schedules::one_line(if spoken.trim().is_empty() { text.trim_matches(|c: char| c == '`' || c.is_whitespace()) } else { &spoken }, 160)
 }
 
 /// Takes a session back to before message `from_seq`: that message and every one after it go, with their
@@ -350,7 +371,7 @@ fn task_from(r: &rusqlite::Row) -> rusqlite::Result<Task> {
     })
 }
 
-const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id, s.agent_model, (SELECT json_group_array(t.tag ORDER BY t.n) FROM session_tags t WHERE t.session_id = s.id), s.group_id, s.title_by FROM sessions s";
+const SESSION: &str = "SELECT s.id, s.title, s.model, s.created_at, s.updated_at, (SELECT count(*) FROM messages m WHERE m.session_id = s.id), s.thinking, s.folder, s.permission, s.account, (SELECT count(*) FROM artifacts a WHERE a.session_id = s.id), (SELECT id FROM schedules h WHERE h.session_id = s.id), s.character_id, s.agent_model, (SELECT json_group_array(t.tag ORDER BY t.n) FROM session_tags t WHERE t.session_id = s.id), s.group_id, s.title_by, (SELECT json_array(m.role, m.state, CASE WHEN trim(m.content) = '' THEN coalesce(m.problem, '') ELSE substr(m.content, 1, 600) END) FROM messages m WHERE m.session_id = s.id ORDER BY m.seq DESC LIMIT 1) FROM sessions s";
 const MESSAGE: &str = "SELECT id, session_id, seq, role, content, thought, state, problem, model, timings, created_at, steps, pictures, pinned FROM messages";
 const TASK: &str = "SELECT id, session_id, message_id, parent_id, position, title, state, result, steps, created_at, updated_at, kind, model, chosen_by, fresh, note FROM tasks";
 
@@ -959,6 +980,30 @@ mod tests {
 
     fn fresh() -> Sessions {
         Sessions::new(Arc::new(Db::memory().unwrap()))
+    }
+
+    #[test]
+    fn a_list_says_the_last_thing_said_in_each() {
+        let s = fresh();
+        let a = s.create(None, "small").unwrap();
+        assert_eq!(a.last, None);
+        let last = || s.list().unwrap()[0].last.clone().map(|l| (l.role, l.state, l.text)).unwrap();
+        let of = |role: &str, state: &str, text: &str| (role.to_string(), state.to_string(), text.to_string());
+        s.add(&a.id, "user", "Name\nthree   colours.", "done", None).unwrap();
+        assert_eq!(last(), of("user", "done", "Name three colours."));
+        let answer = s.add(&a.id, "assistant", "", "answering", Some("small")).unwrap();
+        assert_eq!(last(), of("assistant", "answering", ""));
+        s.finish(&answer.id, "## Three\n\n- **Red**, as in [paint](https://paint.example/red)\n", None, "done", None, None).unwrap();
+        let (_, state, text) = last();
+        assert_eq!(state, "done");
+        assert!(text.contains("Red") && text.contains("paint") && !text.contains(['*', '#', '[', '\n']) && !text.contains("https"), "{text}");
+        let failed = s.add(&a.id, "assistant", "", "answering", Some("small")).unwrap();
+        s.finish(&failed.id, "", None, "failed", Some("The disk is full."), None).unwrap();
+        assert_eq!(last(), of("assistant", "failed", "The disk is full."));
+        let code = s.add(&a.id, "assistant", "```\nls -l\n```", "done", Some("small")).unwrap();
+        assert_eq!((last().2.contains("ls -l"), code.seq), (true, 4));
+        s.add(&a.id, "user", &"word ".repeat(400), "done", None).unwrap();
+        assert!(last().2.chars().count() <= 161);
     }
 
     #[test]

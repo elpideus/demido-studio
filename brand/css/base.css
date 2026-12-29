@@ -20,8 +20,16 @@
     background: var(--d-color-bg-canvas);
     color: var(--d-color-text-primary);
     accent-color: var(--d-color-accent-base);
-    scrollbar-color: var(--d-color-border-strong) transparent;
-    scrollbar-width: thin;
+  }
+
+  /* One quiet bar for whatever scrolls: no arrows, no groove, thicker under the pointer. An element that sets
+     `scrollbar-width` itself gets the system's bar instead of this one, so only `none` is ever set there. */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { min-height: 2rem; min-width: 2rem; border: 2px solid transparent; border-radius: var(--d-radius-full); background: var(--d-color-border-default) content-box; }
+  ::-webkit-scrollbar-thumb:hover { border-width: 1px; background-color: var(--d-color-border-strong); }
+  @supports not selector(::-webkit-scrollbar) {
+    html { scrollbar-width: thin; scrollbar-color: var(--d-color-border-strong) transparent; }
   }
 
   body {
@@ -131,7 +139,7 @@
   .d-type-reading { font-size: var(--d-type-reading-size); line-height: var(--d-type-reading-leading); letter-spacing: var(--d-type-reading-tracking); font-weight: var(--d-type-reading-weight); }
   .d-type-body { font-size: var(--d-type-body-size); line-height: var(--d-type-body-leading); letter-spacing: var(--d-type-body-tracking); font-weight: var(--d-type-body-weight); }
   .d-type-caption { font-size: var(--d-type-caption-size); line-height: var(--d-type-caption-leading); letter-spacing: var(--d-type-caption-tracking); font-weight: var(--d-type-caption-weight); }
-  .d-type-micro { font-size: var(--d-type-micro-size); line-height: var(--d-type-micro-leading); letter-spacing: var(--d-type-micro-tracking); font-weight: var(--d-type-micro-weight); text-transform: uppercase; }
+  .d-type-micro { font-size: var(--d-type-micro-size); line-height: var(--d-type-micro-leading); letter-spacing: var(--d-type-micro-tracking); font-weight: var(--d-type-micro-weight); }
 
   .d-text-secondary { color: var(--d-color-text-secondary); }
   .d-text-tertiary { color: var(--d-color-text-tertiary); }
