@@ -120,6 +120,9 @@ function opened(path: string, opts: { fresh?: boolean; maximized?: boolean }): s
   // What an address asks for once is gone from it by now (`ui/searched.ts`): the window that was asked is at the plain one.
   const there = same.find((w) => w.path === path) ?? same.find((w) => w.path === path.split('?')[0])
   const reuse = !opts.fresh && (!MANY.has(app.id) || there) ? (there ?? same.sort((a, b) => b.z - a.z)[0]) : undefined
+  // An app of many windows, asked for by its name alone: the one used last, as it is.
+  const last = !opts.fresh && !reuse && path === `/${app.path}` ? same.sort((a, b) => b.z - a.z)[0] : undefined
+  if (last) { focus(last.id); return last.id }
   if (reuse) {
     set({ wins: wins.map((w) => (w.id === reuse.id ? { ...w, path, minimized: false, z: top() + 1 } : w)) })
     return reuse.id

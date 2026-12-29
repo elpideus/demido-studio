@@ -152,4 +152,9 @@ it('asks the same window again for something else, though its address is the pla
   expect(open('/sessions?q=porto&inside=1')).toBe(id)
   expect(useDesk.getState().wins.map((w) => w.path)).toEqual(['/sessions?q=porto&inside=1'])
   expect(open('/sessions/a'), 'a session has a window of its own').not.toBe(id)
+  // By its name alone, the app is brought forward as it was left, and a new window comes only when one is asked for.
+  const b = open('/sessions/b')!
+  expect(open('/sessions'), 'the one used last').toBe(b)
+  expect(useDesk.getState().wins.find((w) => w.id === b)?.path).toBe('/sessions/b')
+  expect(open('/sessions', { fresh: true })).not.toBe(b)
 })
