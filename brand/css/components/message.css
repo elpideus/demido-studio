@@ -12,6 +12,8 @@
 @layer demido.components {
   .d-message {
     display: grid;
+    /* Never wider than the page, whatever is in it: a table or code scrolls in its own box. */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--d-space-6);
     min-width: 0;
   }
@@ -27,6 +29,7 @@
     font-size: var(--d-type-reading-size);
     line-height: var(--d-type-reading-leading);
     white-space: pre-wrap;
+    overflow-wrap: anywhere; /* a long address, or a word without an end */
   }
   .d-message[data-from="assistant"] > .d-message__body {
     max-width: var(--d-size-measure);
