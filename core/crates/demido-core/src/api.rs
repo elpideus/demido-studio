@@ -6544,7 +6544,8 @@ mod tests {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = vec![src.join("api.rs")];
         files.extend(std::fs::read_dir(src.join("api")).unwrap().flatten().map(|e| e.path()));
-        let code: String = files.iter().map(|f| std::fs::read_to_string(f).unwrap().split("#[cfg(test)]").next().unwrap().to_string()).collect();
+        // With one kind of line end: Windows has the other in its copy of the source.
+        let code: String = files.iter().map(|f| std::fs::read_to_string(f).unwrap().replace("\r\n", "\n").split("#[cfg(test)]").next().unwrap().to_string()).collect();
         let mut found: Vec<(&str, &str)> = Vec::new();
         for handler in code.split("async fn ").skip(1) {
             let (name, rest) = handler.split_once('(').unwrap();
