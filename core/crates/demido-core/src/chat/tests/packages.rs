@@ -51,6 +51,29 @@ async fn an_installed_tool_is_offered_chosen_and_run_on_the_folder() {
 }
 
 #[tokio::test]
+async fn a_tool_that_uses_files_and_the_internet_is_offered_only_where_it_may_have_both() {
+    let mut w = world("tool-of-both");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let packages = Arc::new(crate::packages::Packages::new(&w.home, w.events.clone()));
+    let by = Publisher::new();
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_packages(packages.clone()));
+    let folder = w.home.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let without = w.chat.start(None, Some("small")).await.unwrap();
+    let with = w.chat.start(None, Some("small")).await.unwrap();
+    let with = w.chat.set_folder(&with.id, Some(folder.to_str().unwrap())).unwrap();
+    for (n, files) in ["read", "write"].into_iter().enumerate() {
+        let (archive, sig) = by.package(&format!("0.{}.0", n + 1), crate::packages::Asks { folder: files.into(), network: vec!["example.org".into()] }, None);
+        packages.install(&archive, &sig, true).unwrap();
+        for (online, session, offered) in [(true, &with, true), (true, &without, false), (false, &with, false), (false, &without, false)] {
+            w.settings.set("web.use", json!(online)).unwrap();
+            assert_eq!(w.chat.tools_told(session).unwrap().contains("word_count"), offered, "files: {files}, internet: {online}, folder: {:?}", session.folder);
+        }
+    }
+    w.end().await;
+}
+
+#[tokio::test]
 async fn a_skill_is_followed_as_someone_elses_text_and_an_mcp_tool_asks_as_a_program_does() {
     let mut w = world("external-tools");
     w.settings.set("tools.use", json!(true)).unwrap();

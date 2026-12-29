@@ -3643,6 +3643,7 @@ pub struct ListNamed {
 #[utoipa::path(delete, path = "/api/v1/tools/lists", tag = "tools", params(ListNamed), responses((status = 200, body = bool), (status = 404, body = Problem)))]
 async fn tools_list_remove(State(app): State<App>, Query(named): Query<ListNamed>) -> Result<Json<bool>> {
     app.packages.lists.remove(&named.url)?;
+    app.events.append("tool.list_removed", None, serde_json::json!({ "url": named.url }))?;
     Ok(Json(true))
 }
 

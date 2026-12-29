@@ -509,6 +509,7 @@ impl Packages {
         let all: Vec<external::Server> = self.servers()?.into_iter().filter(|s| s.name != name).collect();
         files::write(&self.servers_file(), serde_json::to_vec_pretty(&all)?)?;
         self.reload_external();
+        let _ = self.events.append("mcp.removed", Some(name), json!({}));
         Ok(())
     }
 
@@ -529,6 +530,7 @@ impl Packages {
         let all: Vec<external::Skill> = self.skills()?.into_iter().filter(|s| s.name != name).collect();
         files::write(&self.skills_file(), serde_json::to_vec_pretty(&all)?)?;
         self.reload_external();
+        let _ = self.events.append("skill.removed", None, json!({ "name": name }));
         Ok(())
     }
 
@@ -552,6 +554,22 @@ impl Packages {
         let mut all: Vec<&'static Tool> = self.installed.read().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, t)| *t).collect();
         all.extend(self.external.read().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, t)| *t));
         all
+    }
+
+    /// Those of them a session may be offered: one that uses files needs the session's folder, one that reads from the
+    /// internet needs it to be on for models. A package may ask for both, and its `reach` tells only the further.
+    pub fn tools_for(&self, folder: bool, internet: bool) -> Vec<&'static Tool> {
+        let asks = |t: &Tool| match self.get(t.name) {
+            Some(i) => (i.manifest.asks.folder != "none", !i.manifest.asks.network.is_empty()),
+            None => (matches!(t.reach, Reach::Reads | Reach::Changes), t.reach == Reach::Network),
+        };
+        self.tools()
+            .into_iter()
+            .filter(|t| {
+                let (files, online) = asks(t);
+                (folder || !files) && (internet || !online)
+            })
+            .collect()
     }
 
     pub fn tool(&self, name: &str) -> Option<&'static Tool> {

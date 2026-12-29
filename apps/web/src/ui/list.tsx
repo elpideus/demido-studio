@@ -155,10 +155,13 @@ export function Group({ label, end, fold, open, onToggle, menu, children }: { la
   )
 }
 
-/** A long list, drawn as far as it has been scrolled: the first `first`, then as many again each time its end comes near. */
-export function Some<T>({ of, first = 100, children }: { of: readonly T[]; first?: number; children: (item: T, i: number) => ReactNode }) {
+/** A long list, drawn as far as it has been scrolled: the first `first`, then as many again each time its end comes near.
+    `open`: whether this one is open. It is drawn wherever it stands, so that its row can come into view. */
+export function Some<T>({ of, first = 100, open, children }: { of: readonly T[]; first?: number; open?: (item: T) => boolean; children: (item: T, i: number) => ReactNode }) {
   const [n, setN] = useState(first)
   const end = useRef<HTMLSpanElement>(null)
+  const at = open && of.length > n ? of.findIndex(open) : -1
+  if (at >= n) setN(at + first)
   const more = of.length > n
   useEffect(() => {
     if (!more || !end.current || typeof IntersectionObserver === 'undefined') return

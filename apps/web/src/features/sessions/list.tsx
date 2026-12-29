@@ -233,7 +233,7 @@ export function List() {
         </div>
       ) : list && list.length > 0 && (
         <Items label="Sessions">
-          {pinned.length > 0 && <div className="sess__group" {...onto(PINNED)}><Group label="Pinned"><Some of={pinned}>{(s) => row(s)}</Some></Group></div>}
+          {pinned.length > 0 && <div className="sess__group" {...onto(PINNED)}><Group label="Pinned"><Some of={pinned} open={(s) => s.id === current}>{(s) => row(s)}</Some></Group></div>}
           {groups.map((g, i) => {
             const all = shown.filter((s) => s.group_id === g.id)
             const its = all.filter((s) => !s.pinned)
@@ -250,13 +250,13 @@ export function List() {
             return (
               <div key={g.id} className="sess__group" {...onto(g.id)}>
                 <Group label={g.name} end={its.length} open={g.open} onToggle={() => void changeGroup(g.id, { open: !g.open })} menu={menu}>
-                  {its.length ? <Some of={its}>{(s) => row(s)}</Some> : <p className="sess__empty">{all.length ? 'Its sessions are pinned, at the top.' : 'Empty. Drag a session here.'}</p>}
+                  {its.length ? <Some of={its} open={(s) => s.id === current}>{(s) => row(s)}</Some> : <p className="sess__empty">{all.length ? 'Its sessions are pinned, at the top.' : 'Empty. Drag a session here.'}</p>}
                 </Group>
               </div>
             )
           })}
           <div className="sess__group" ref={live} {...onto('')}>
-            {[...days].map(([day, its]) => <Group key={day} label={day}><Some of={its}>{(s) => row(s)}</Some></Group>)}
+            {[...days].map(([day, its]) => <Group key={day} label={day}><Some of={its} open={(s) => s.id === current}>{(s) => row(s)}</Some></Group>)}
           </div>
         </Items>
       )}

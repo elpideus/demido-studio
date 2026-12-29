@@ -1,0 +1,36 @@
+/* Apps (index.tsx, ask.tsx, frame.tsx): the library, an app's page, and the frame it runs in. */
+@layer demido.app {
+  .appf { display: block; inline-size: 100%; block-size: 100%; min-block-size: 0; border: 0; background: var(--d-color-bg-canvas); color-scheme: normal; }
+
+  .apps__tile-icon { --_s: 1.75rem; display: grid; flex: none; place-items: center; inline-size: var(--_s); block-size: var(--_s); border-radius: 28%; background: color-mix(in oklab, var(--d-color-accent-base) 14%, var(--d-color-fill-control)); color: var(--d-color-accent-text); }
+  .apps__tile-icon > .d-icon { --d-icon-size: calc(var(--_s) * 0.52); }
+  .apps__tile-icon[data-size="md"] { --_s: 2.75rem; }
+  .apps__tile-icon[data-size="lg"] { --_s: 4rem; }
+  .apps__line { margin: var(--d-space-6) var(--d-space-8); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
+
+  /* ───────── all of them ───────── */
+  .apps__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: var(--d-space-12); margin: 0; padding: 0; list-style: none; }
+  .apps__tile { position: relative; min-width: 0; border: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-radius: var(--d-radius-lg); background: var(--d-color-bg-raised); content-visibility: auto; contain-intrinsic-block-size: auto 9rem; }
+  .apps__tile-what { display: grid; align-content: start; justify-items: start; gap: var(--d-space-4); width: 100%; height: 100%; min-height: 9rem; padding: var(--d-space-16); border: 0; border-radius: inherit; background: none; color: var(--d-color-text-primary); font: inherit; text-align: start; cursor: pointer; transition: background-color var(--d-duration-fast) var(--d-ease-standard); }
+  .apps__tile-what > .apps__tile-icon { margin-block-end: var(--d-space-8); }
+  .apps__tile-what > strong { max-width: 100%; overflow: hidden; font-weight: var(--d-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+  .apps__tile-what > span:last-child { display: -webkit-box; max-width: 100%; overflow: hidden; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); line-height: var(--d-type-caption-leading); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+  @media (hover: hover) and (pointer: fine) { .apps__tile-what:hover { background: var(--d-color-fill-hover); } }
+  .apps__tile-open { position: absolute; inset-block-start: var(--d-space-16); inset-inline-end: var(--d-space-16); }
+
+  /* ───────── one app ───────── */
+  .apps__about { display: flex; align-items: center; gap: var(--d-space-12); min-width: 0; }
+  .apps__about--big { gap: var(--d-space-20); }
+  .apps__about > p { min-width: 0; margin: 0; color: var(--d-color-text-secondary); overflow-wrap: anywhere; text-wrap: pretty; }
+  .apps__about > p > strong { display: block; color: var(--d-color-text-primary); }
+  .apps__small { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-wrap: pretty; }
+  .apps__two { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--d-space-8); }
+  .apps__keys { overflow-wrap: anywhere; }
+
+  /* ───────── the dialogs ───────── */
+  .apps__adding { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); margin-block-start: var(--d-space-16); }
+  .apps__grants { display: grid; justify-items: start; gap: var(--d-space-8); margin: 0; padding: var(--d-space-10) var(--d-space-12); border: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-radius: var(--d-radius-md); }
+  .apps__grants > legend { padding-inline: var(--d-space-4); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .apps__more { display: grid; justify-items: start; gap: var(--d-space-8); }
+  .apps__more > .d-disclosure { width: 100%; }
+}

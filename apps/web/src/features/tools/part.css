@@ -1,0 +1,8 @@
+/* The parts of a page (part.tsx): a heading over a card, a table or a few lines. */
+@layer demido.app {
+  .parts { grid-template-columns: minmax(0, 1fr); gap: var(--d-space-32); overflow-wrap: anywhere; }
+  .part { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
+  .part__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--d-space-8) var(--d-space-16); min-width: 0; }
+  .part__title { margin: 0; font-size: var(--d-type-headline-size); font-weight: var(--d-type-headline-weight); letter-spacing: var(--d-type-headline-tracking); }
+  .part__note { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-wrap: pretty; }
+}

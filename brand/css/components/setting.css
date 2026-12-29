@@ -42,6 +42,7 @@
     display: grid;
     gap: var(--d-space-2);
     min-width: 0;
+    overflow-wrap: anywhere;
   }
   /* What it is about, at a glance: before the words, on the label's line. */
   .d-setting:has(> .d-setting__icon) {

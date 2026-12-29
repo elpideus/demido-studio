@@ -838,11 +838,7 @@ impl Chat {
             all.splice(0..0, tools::named(tools::READ_SHOWN));
         }
         if let Some(p) = &self.packages {
-            all.extend(p.tools().into_iter().filter(|t| match t.reach {
-                tools::Reach::Reads | tools::Reach::Changes => has_folder,
-                tools::Reach::Network => self.internet(),
-                _ => true,
-            }));
+            all.extend(p.tools_for(has_folder, self.internet()));
         }
         all
     }

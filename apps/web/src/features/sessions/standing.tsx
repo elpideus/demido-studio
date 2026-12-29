@@ -5,6 +5,7 @@ import { useNow, watchNow } from '@/data/desk'
 import { holdsUp, phaseSaid } from '@/data/phase'
 import { modelName, useProviders } from '@/data/providers'
 import { useReal, type LastSaid } from '@/data/real-sessions'
+import { ownWords } from '@/data/own-words'
 import { stepSaid } from './said'
 
 export interface Standing { sign: string; busy?: boolean; tone?: 'live' | 'caution' | 'danger'; said: string }
@@ -23,5 +24,5 @@ export function useStanding(id: string, model: string, last?: LastSaid | null): 
   if (working) return { sign: 'task-running', busy: true, tone: 'live', said: phase && (holdsUp(phase) || (!step && phase.phase !== 'asking')) ? phaseSaid(phase, name) : step ? stepSaid(step) : `${name} is answering` }
   // Nothing said yet; or a core older than this window, which does not tell.
   if (!last) return { sign: last === null ? 'task-pending' : 'task-done', said: '' }
-  return { ...(ENDED[last.state] ?? { sign: last.role === 'user' ? 'task-pending' : 'task-done' }), said: last.role === 'user' && last.text ? `You: ${last.text}` : last.text }
+  return { ...(ENDED[last.state] ?? { sign: last.role === 'user' ? 'task-pending' : 'task-done' }), said: last.role === 'user' && last.text ? `You: ${ownWords(last.text)}` : last.text }
 }

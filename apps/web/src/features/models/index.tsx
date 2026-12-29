@@ -129,7 +129,7 @@ function ModelsScreen() {
     <Group label={list ? `${plural(list.models.length, 'model')} · ${shortSize(list.models.reduce((n, m) => n + m.size, 0))}` : 'Reading them…'} end={list && list.models.length > 1 ? <SortMenu value={localSort} options={LOCAL_SORTS} onChange={(v) => setSetting('ui.models.sort', v === 'measured' ? undefined : v)} /> : undefined}>
       {!list ? <Skeleton rows={4} lead /> : (
         <>
-          <Some of={mine}>{(m) => <LocalRow key={m.id} m={m} current={m.id === chosen?.id} menu={menuOf(m)} onOpen={() => open('here', m.id)} />}</Some>
+          <Some of={mine} open={(m) => m.id === chosen?.id}>{(m) => <LocalRow key={m.id} m={m} current={m.id === chosen?.id} menu={menuOf(m)} onOpen={() => open('here', m.id)} />}</Some>
           {!mine.length && <p className="mdl-none">None here matches.</p>}
         </>
       )}

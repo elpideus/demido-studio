@@ -14,7 +14,13 @@ const TOOL_SAID: Record<string, [string, string]> = {
   list_mail: ['Listed your mail', 'folder'], search_mail: ['Searched your mail for', 'words'], read_mail: ['Read message', 'number'], send_mail: ['Sent an email to', 'to'],
   reply_mail: ['Answered', 'to'], save_mail_file: ['Saved from your mail', 'file'],
   search_web: ['Searched for', 'query'], give_file: ['Gave you', 'file_name'], read_page: ['Read', 'url'], read_output: ['Read more of the output, from line', 'from_line'],
+  // The chats linked to Demido, and the vault.
+  list_chats: ['Looked at your chats', ''], read_chat: ['Read the chat', 'chat'], search_chats: ['Searched your chats for', 'words'], find_in_chats: ['Searched your chats for', 'words'], save_chat_file: ['Saved from the chat', 'chat'],
+  send_chat: ['Sent a message to', 'chat'], react_chat: ['Reacted in', 'chat'], mark_chat_read: ['Marked as read', 'chat'],
+  search_notes: ['Searched your notes for', 'words'], read_note: ['Read the note', 'note'], write_note: ['Wrote the note', 'note'], add_to_note: ['Added to the note', 'note'],
+  read_shown: ['Read what you showed it', ''], plan: ['Made a plan', ''],
   // Demido's browser (DECISIONS Z).
+  run_script: ['Ran a script on the page', ''], page_log: ['Looked at what the page did', ''], show_page: ['Showed you', 'url'], use_sign_ins: ['Used your sign-ins', 'name'],
   open_page: ['Opened', 'url'], press: ['Pressed', 'number'], type_text: ['Typed', 'text'],
   // Claude Code's own tools, by their names in its stream.
   Read: ['Read', 'file_path'], Write: ['Wrote', 'file_path'], Edit: ['Changed', 'file_path'], MultiEdit: ['Changed', 'file_path'], NotebookEdit: ['Changed', 'notebook_path'],
@@ -30,7 +36,7 @@ const TOOL_SAID: Record<string, [string, string]> = {
 const VERB: Record<string, [string, string]> = {
   Read: ['Reading', 'read'], Calculated: ['Calculating', 'calculate'], Listed: ['Listing', 'list'], Searched: ['Searching', 'search'], Added: ['Adding', 'add'], Wrote: ['Writing', 'write'],
   Changed: ['Changing', 'change'], Ran: ['Running', 'run'], Started: ['Starting', 'start'], Stopped: ['Stopping', 'stop'], Told: ['Telling', 'tell'], Made: ['Making', 'make'], Installed: ['Installing', 'install'],
-  Looked: ['Looking', 'look'], Sent: ['Sending', 'send'], Answered: ['Answering', 'answer'], Saved: ['Saving', 'save'], Gave: ['Giving', 'give'], Opened: ['Opening', 'open'], Pressed: ['Pressing', 'press'], Typed: ['Typing', 'type'],
+  Looked: ['Looking', 'look'], Reacted: ['Reacting', 'react'], Marked: ['Marking', 'mark'], Showed: ['Showing', 'show'], Used: ['Using', 'use'], Sent: ['Sending', 'send'], Answered: ['Answering', 'answer'], Saved: ['Saving', 'save'], Gave: ['Giving', 'give'], Opened: ['Opening', 'open'], Pressed: ['Pressing', 'press'], Typed: ['Typing', 'type'],
 }
 /** Demido's own tools used by a program come under the program's name for them (DECISIONS U40): said as Demido's. */
 const ownName = (tool: string) => tool.replace(/^mcp__demido__|^demido_/, '')
@@ -68,6 +74,8 @@ const KIND: [RegExp, (n: number) => string][] = [
   [/^(read_page|open_page|WebFetch|webfetch)$/, (n) => `read ${plural(n, 'web page')}`],
   [/^(press|type_text)$/, () => 'used a page'],
   [/^(list_mail|search_mail|read_mail)$/, () => 'looked through your mail'],
+  [/^(list_chats|read_chat|search_chats|find_in_chats)$/, () => 'looked through your chats'],
+  [/^(search_notes|read_note)$/, () => 'looked through your notes'],
   [/^(start_server|server_log|stop_server)$/, () => 'ran a server'],
   [/^calculate$/, () => 'calculated'],
 ]

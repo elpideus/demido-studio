@@ -31,6 +31,7 @@ import { List, RenameSession, TagsDialog, copy } from './list'
 import { Composer, FolderForm } from './composer'
 import { byProgram, elsewhere } from './controls'
 import { SessionDetails } from './details'
+import { parted } from '@/data/own-words'
 import { flat, shownPath, stepsSaid, told } from './said'
 import { LiveBrowser } from './live-browser'
 import { firstModel } from '@/data/model-choices'
@@ -401,7 +402,9 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
   const [editing, setEditing] = useState(false)
   // What was changed in it and not sent is kept, as what is typed in the box is.
   const place = `edit/${m.session_id}/${m.id}`
-  const [text, setText] = useDraft(place, m.content)
+  // What Demido put round the words (which file they are about, what was pointed at) is not the person's: said apart.
+  const { before, own, after: added } = useMemo(() => parted(m.content), [m.content])
+  const [text, setText] = useDraft(place, own)
   const [asking, setAsking] = useState<string | null | undefined>(undefined)
   const mine = useRef<HTMLElement>(null)
   // Said again with its text (null: as it was), once the person agreed when later messages go with it.
@@ -409,7 +412,7 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
     if (after > 1 && asking === undefined) return setAsking(content)
     setAsking(undefined)
     setEditing(false)
-    void sayAgain(m.session_id, m.id, content ?? undefined).then((sent) => {
+    void sayAgain(m.session_id, m.id, content === null ? undefined : before + content + added).then((sent) => {
       if (content === null) return
       if (sent) dropDraft(place)
       else setEditing(true)
@@ -431,7 +434,7 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
     )
   return (
     <ContextMenu items={[
-      { label: 'Copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => copy(selectedWithin(mine.current) || m.content) },
+      { label: 'Copy', lead: <Icon icon={Copy} size="sm" />, onSelect: () => copy(selectedWithin(mine.current) || own) },
       { label: m.pinned ? 'Let go' : 'Pin: kept word for word', lead: <Icon icon={m.pinned ? PinOff : Pin} size="sm" />, onSelect: () => void pinMessage(m.session_id, m.id, !m.pinned) },
       { label: 'Edit', lead: <Icon icon={Pencil} size="sm" />, disabled: answering, onSelect: () => setEditing(true) },
       { label: 'Send again', lead: <Icon icon={RotateCcw} size="sm" />, disabled: answering, onSelect: () => go(null) },
@@ -443,9 +446,10 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
         </div>
       )}
       <Described m={m} />
-      <div className="d-message__body" dir="auto">{m.content}</div>
+      <Added words={[before, added]} />
+      <div className="d-message__body" dir="auto">{own}</div>
       <div className="d-message__actions">
-        <Tip label="Copy"><Button variant="ghost" size="sm" iconOnly aria-label="Copy" onClick={() => copy(m.content)}><Icon icon={Copy} size="sm" /></Button></Tip>
+        <Tip label="Copy"><Button variant="ghost" size="sm" iconOnly aria-label="Copy" onClick={() => copy(own)}><Icon icon={Copy} size="sm" /></Button></Tip>
         <PinButton m={m} />
         <Tip label="Edit"><Button variant="ghost" size="sm" iconOnly aria-label="Edit" disabled={answering} onClick={() => setEditing(true)}><Icon icon={Pencil} size="sm" /></Button></Tip>
         <Tip label="Send again"><Button variant="ghost" size="sm" iconOnly aria-label="Send again" disabled={answering} onClick={() => go(null)}><Icon icon={RotateCcw} size="sm" /></Button></Tip>
@@ -453,6 +457,21 @@ function Mine({ m, answering, after }: { m: CoreMessage; answering: boolean; aft
       {asking !== undefined && <AgainConfirm count={after} onYes={() => go(asking)} onNo={() => setAsking(undefined)} />}
     </article>
     </ContextMenu>
+  )
+}
+
+/** Above a message, what Demido told the model with the person's words: it can always be read, and is not in the way. */
+function Added({ words }: { words: string[] }) {
+  const [open, setOpen] = useState(false)
+  const said = words.map((w) => w.trim().replace(/^\((?:Demido's note: )?|\)$/g, '')).filter(Boolean)
+  if (!said.length) return null
+  return (
+    <div className="chat__described">
+      <button type="button" className="d-type-caption d-text-secondary chat__described-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        What Demido added for the model<span className="chat__described-chevron" data-open={open ? '' : undefined}><Icon icon={ChevronDown} size="sm" /></span>
+      </button>
+      {open && <div className="app-stack chat__described-text">{said.map((s) => <p key={s} className="d-type-caption chat__added" dir="auto">{s}</p>)}</div>}
+    </div>
   )
 }
 

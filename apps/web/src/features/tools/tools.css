@@ -1,0 +1,28 @@
+/* Tools (index.tsx, pages.tsx, dialogs.tsx): whether models may use a thing, when they ask first, and what they are told. */
+@layer demido.app {
+  .tools__start { display: grid; gap: var(--d-space-12); }
+  .tools__start > .app-page__lead { max-width: none; margin: 0; overflow-wrap: anywhere; }
+  .tools__gate { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); min-height: var(--d-size-control-sm); margin: 0; color: var(--d-color-text-secondary); }
+  .tools__gate > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  .tools__gate[data-may="yes"] > .d-icon { color: var(--d-color-success-base); }
+  .tools__gate[data-may="waits"] > .d-icon { color: var(--d-color-caution-base); }
+  .tools__gate > span { max-width: calc(100% - var(--d-space-32)); }
+  .tools__gate > .d-button { margin-inline-start: var(--d-space-4); }
+  .tools__word { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); white-space: nowrap; }
+  .tools__word[data-word="Asks you"] { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-medium); }
+  .tools__word:is([data-word="Sometimes asks"], [data-word="The model decides"]) { color: var(--d-color-text-secondary); }
+  .tools__link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 0.15em; cursor: pointer; }
+  .tools__link:hover { color: var(--d-color-text-primary); }
+  .tools__notes { display: grid; gap: var(--d-space-6); margin: 0; padding-inline-start: var(--d-space-20); list-style: disc; color: var(--d-color-text-secondary); }
+  .tools__notes ::marker { color: var(--d-color-text-tertiary); }
+  .tools__level { width: 9rem; }
+  .tools__ends { display: flex; align-items: center; gap: var(--d-space-8); }
+  .tools__told { gap: var(--d-space-12); padding: var(--d-space-16); }
+  .tools__told > * { margin: 0; overflow-wrap: anywhere; }
+  .tools__told > code { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .tools :is(.tools__told > pre, .tools__text, .tools__command) { max-height: 24rem; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .tools__none { margin: var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .tools__form { margin-block-start: var(--d-space-16); }
+  .tools__small { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-wrap: pretty; }
+  .tools .scr__mid .d-signal { margin: 0 var(--d-space-8) var(--d-space-8) 0; }
+}

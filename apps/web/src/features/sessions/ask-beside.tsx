@@ -5,6 +5,7 @@
    is open, goes on in the same session. */
 import { useEffect, useRef, useState } from 'react'
 import { back, draftOf, dropDraft, setDraft, useDraft } from '@/data/drafts'
+import { ownWords } from '@/data/own-words'
 import { useNavigate } from 'react-router'
 import { MessageSquareText, SendHorizontal, Square, X } from 'lucide-react'
 import { Button, Glyph, Icon, Select, Signal, Tip } from '@/ui'
@@ -36,9 +37,6 @@ function useAskModel(): [{ id: string; label: string }[], string | undefined, (i
   }
   return [choices, (choices.find((m) => m.id === model) ?? choices[0])?.id, choose]
 }
-
-/** The person's own words: what the core added to say how to read the thing is not theirs to see again. */
-const ownWords = (content: string) => content.replace(/\n\n\(This is about [\s\S]*\)\s*$/, '')
 
 /** One answer. The words of one being written are read here, so that they draw nothing else again. */
 function Answer({ m }: { m: CoreMessage }) {

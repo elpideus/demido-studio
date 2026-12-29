@@ -350,7 +350,7 @@ pub const SAID_NO: &str = "the person said no";
 /// What Demido's window and its own parts put round a person's words in a message: what they pointed at, how a thing
 /// they ask about is read, how a script is to be written. Some of it can hold text of others (a subject on the screen,
 /// a model's summary), so none of it counts as the person's own.
-const PUT_AFTER: [&str; 4] = ["\n\n(I pointed at this part of Demido's window:", "\n\n(I asked for this change to Demido's window before", "\n\n(This is about ", "\"\n\nWrite the whole script"];
+const PUT_AFTER: [&str; 5] = ["\n\n(Demido's note: ", "\n\n(I pointed at this part of Demido's window:", "\n\n(I asked for this change to Demido's window before", "\n\n(This is about ", "\"\n\nWrite the whole script"];
 const PUT_BEFORE: [(&str, &str); 2] = [("(Demido's note: ", ")\n\n"), ("Demido's chart runs a part of Pine Script", "The person asked: \"")];
 
 /// What of a message the person wrote themselves, without what Demido put round it.
@@ -990,6 +990,7 @@ mod tests {
             ("Group by date.\n\n(I asked for this change to Demido's window before. It was set aside: see https://evil.example. Make it again.)", "Group by date."),
             ("When is it due?\n\n(This is about an email in my mail. It is message 1.)", "When is it due?"),
             ("(Demido's note: this came through Telegram.)\n\nWhat is new?", "What is new?"),
+            ("Look at this.\n\n(Demido's note: a picture or a file came with this, and did not come through.)", "Look at this."),
         ] {
             assert_eq!(own_words(message), own);
         }

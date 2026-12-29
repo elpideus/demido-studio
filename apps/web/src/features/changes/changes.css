@@ -1,0 +1,35 @@
+/* Changes (index.tsx, diff.tsx): a change's state, the person's words, and its lines. */
+@layer demido.app {
+  .chg__lead-icon { display: grid; place-items: center; color: var(--d-color-text-tertiary); }
+  .chg__lead-icon[data-tone="success"], .chg__state[data-tone="success"] > .d-icon { color: var(--d-color-success-base); }
+  .chg__lead-icon[data-tone="caution"], .chg__state[data-tone="caution"] > .d-icon { color: var(--d-color-caution-base); }
+  .chg__lead-icon[data-tone="danger"], .chg__state[data-tone="danger"] > .d-icon { color: var(--d-color-danger-base); }
+  .chg__start { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
+  .chg__state { display: flex; align-items: center; gap: var(--d-space-8); margin: 0; color: var(--d-color-text-secondary); }
+  .chg__state > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
+  .chg__said { margin: 0; font-size: var(--d-type-title-3-size); font-weight: var(--d-type-title-3-weight); letter-spacing: var(--d-type-title-3-tracking); line-height: var(--d-type-title-3-leading); overflow-wrap: anywhere; text-wrap: pretty; }
+  .chg__summary { margin: 0; color: var(--d-color-text-secondary); overflow-wrap: anywhere; text-wrap: pretty; white-space: pre-wrap; }
+  .chg__lead { max-width: none; margin: 0; }
+  .chg__none { margin: 0; padding: var(--d-space-10) var(--d-space-12); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+
+  /* ───────── a file of it ───────── */
+  .chg__file { min-width: 0; overflow: hidden; border: var(--d-stroke-hairline) solid var(--d-color-border-hairline); border-radius: var(--d-radius-lg); }
+  .chg__file > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--d-space-4) var(--d-space-12); padding: var(--d-space-8) var(--d-space-12); border-block-end: var(--d-stroke-hairline) solid var(--d-color-border-hairline); background: var(--d-color-bg-raised); font-size: var(--d-type-caption-size); }
+  .chg__file > header > code { min-width: 0; overflow-wrap: anywhere; }
+  .chg__file > header > span { color: var(--d-color-text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .chg__file b { font-weight: var(--d-font-weight-medium); }
+  .chg__file b[data-kind="add"] { color: var(--d-color-success-base); }
+  .chg__file b[data-kind="take"] { color: var(--d-color-danger-base); }
+  .chg__diff { max-block-size: 32rem; overflow: auto; background: var(--d-color-bg-sunken); font-family: var(--d-font-family-mono); font-size: var(--d-type-caption-size); line-height: 1.6; }
+  .chg__diff:focus-visible { outline-offset: -2px; }
+  .chg__lines { inline-size: max-content; min-inline-size: 100%; padding-block: var(--d-space-4); direction: ltr; }
+  .chg__hunk + .chg__hunk { margin-block-start: var(--d-space-6); padding-block-start: var(--d-space-6); border-block-start: 1px dashed var(--d-color-border-default); }
+  .chg__line { display: grid; grid-template-columns: 3.5em 1.5em auto; }
+  .chg__line > code { font: inherit; white-space: pre; }
+  .chg__no { padding-inline-end: var(--d-space-8); color: var(--d-color-text-tertiary); text-align: end; user-select: none; }
+  .chg__sign { text-align: center; user-select: none; }
+  .chg__line[data-kind="add"] { background: color-mix(in oklab, var(--d-color-success-base) 16%, transparent); }
+  .chg__line[data-kind="take"] { background: color-mix(in oklab, var(--d-color-danger-base) 16%, transparent); }
+  .chg__line[data-kind="note"] { color: var(--d-color-text-tertiary); }
+  .chg__cut { margin: var(--d-space-8) var(--d-space-12); color: var(--d-color-text-tertiary); }
+}

@@ -52,7 +52,7 @@ function Bar({ className, children }: { className?: string; children: ReactNode 
 const remOf = (el: Element) => parseFloat(getComputedStyle(el.ownerDocument.documentElement).fontSize) || 16
 
 /** `name`: what its columns' widths are remembered under. `place`: what is open; when it changes, a narrow window shows it
-    instead of the list. `start`: what a narrow window shows first. `list`: false where nothing is chosen from a list. */
+    instead of the list, and the list again once nothing is open (it was deleted) where that is what it shows first. `start`: what a narrow window shows first. `list`: false where nothing is chosen from a list. */
 export function Screen({ name, place, start = 'main', list: hasList = true, details, detailsTitle = 'Details', className, children }: {
   name: string
   place?: string
@@ -81,8 +81,8 @@ export function Screen({ name, place, start = 'main', list: hasList = true, deta
   useEffect(() => {
     if (was.current === place) return
     was.current = place
-    showList(false)
-  }, [place])
+    showList(place === undefined && start === 'list')
+  }, [place, start])
 
   // Beside the page they stay as the person left them; over it they come when asked for, and go again.
   const beside = useSetting(`ui.inspector.${name}`, true)
