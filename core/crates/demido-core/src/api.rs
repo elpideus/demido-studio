@@ -13,6 +13,7 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
 use axum::extract::{Path, Query, Request, State};
@@ -21,13 +22,13 @@ use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_stream::{Stream, StreamExt};
 use utoipa::{OpenApi, ToSchema};
 
-use crate::auth::{Auth, LINK_LIFETIME, cookie_name};
+use crate::auth::{Auth, By, Guest, LINK_LIFETIME, cookie_name};
 use crate::chat::{Chat, ContextUse, Turn};
 use crate::db::Db;
 use crate::desktop::Appearance;
@@ -52,12 +53,14 @@ mod places;
 mod schedules;
 mod search_all;
 mod setup;
+pub mod stop;
 mod voice;
 mod wallpaper;
 mod window;
 use crate::ui::Ui;
 use crate::vault::{Vault, VaultView};
 use crate::{Error, Result, VERSION, now_ms};
+use stop::Why;
 
 /// The parts of the core that work without a server: what the command line uses directly.
 pub struct Core {
@@ -261,8 +264,9 @@ pub struct App {
     pub hosts: Arc<Vec<String>>,
     /// Where the files a person deletes in the window are kept for 30 days, a folder for each session.
     pub deleted_in: PathBuf,
-    /// Asked to stop from the API (the desktop shell's Stop, `demido stop`): the same as the system's stop signal.
-    pub stop: Arc<tokio::sync::Notify>,
+    /// Asked to stop from the API (the desktop shell's Stop, `demido stop`, an update): the same as the system's stop
+    /// signal, and why.
+    pub stop: Arc<stop::Stop>,
     /// Demido's own folder.
     pub home: PathBuf,
 }
@@ -279,10 +283,13 @@ pub struct ProblemDetail {
     pub code: String,
     /// What went wrong and what to do, for a person.
     pub message: String,
+    /// Asked again before this many seconds went by, the answer is the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_s: Option<u64>,
 }
 
 fn problem(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
-    (status, Json(Problem { error: ProblemDetail { code: code.into(), message: message.into() } })).into_response()
+    (status, Json(Problem { error: ProblemDetail { code: code.into(), message: message.into(), retry_after_s: None } })).into_response()
 }
 
 impl IntoResponse for Error {
@@ -306,6 +313,11 @@ impl IntoResponse for Error {
         if status.is_server_error() {
             tracing::error!("{self}");
         }
+        if let Error::TooFast { wait, .. } = &self {
+            let seconds = wait.as_secs_f64().ceil() as u64;
+            let said = Problem { error: ProblemDetail { code: code.into(), message: self.to_string(), retry_after_s: Some(seconds) } };
+            return (status, [(header::RETRY_AFTER, seconds.to_string())], Json(said)).into_response();
+        }
         problem(status, code, self.to_string())
     }
 }
@@ -315,6 +327,45 @@ impl IntoResponse for Error {
 /// The name a request was sent to: its `Host` header, or in HTTP/2 (which HTTPS speaks) its `:authority`.
 fn host_of<'a>(headers: &'a HeaderMap, uri: &'a axum::http::Uri) -> Option<&'a str> {
     headers.get(header::HOST).and_then(|h| h.to_str().ok()).or_else(|| uri.authority().map(|a| a.as_str()))
+}
+
+/// Who a request was let in as.
+#[derive(Clone, Debug)]
+enum LetIn {
+    Key,
+    /// A paired device, by its id.
+    Device(String),
+    /// A browser, by the fingerprints of the sessions it brought.
+    Browser(Vec<String>),
+}
+
+impl LetIn {
+    /// Comes back once it is let in no more: the browser signed out, the device let go.
+    async fn gone(self, app: App) {
+        // A session also ends by its age, which nobody says.
+        const LOOKED_AT_LEAST_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+        let mut changes = app.auth.changes();
+        loop {
+            let still = match &self {
+                LetIn::Key => true,
+                LetIn::Device(id) => app.signin.is_paired(id),
+                LetIn::Browser(prints) => app.auth.any_in(prints),
+            };
+            if !still {
+                return;
+            }
+            let _ = tokio::time::timeout(LOOKED_AT_LEAST_EVERY, changes.changed()).await;
+        }
+    }
+
+    /// Does this for as long as it is let in: what a browser holds open is asked for once, and would go on after it was
+    /// signed out. Whether it was done to its end; if not, it is dropped where it was.
+    async fn for_as_long(self, app: App, what: impl Future<Output = ()>) -> bool {
+        tokio::select! {
+            () = what => true,
+            () = self.gone(app) => false,
+        }
+    }
 }
 
 async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response {
@@ -332,6 +383,7 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
     let headers = req.headers();
     let text = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
     let host = host_of(headers, req.uri()).unwrap_or("");
+    let api = req.uri().path().starts_with("/api/");
     if !app.hosts.is_empty() && !app.hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
         return problem(StatusCode::FORBIDDEN, "wrong_host", format!("This server does not answer to \"{host}\". Use {}.", app.hosts[0]));
     }
@@ -341,26 +393,31 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         matches!(path, "/api/v1/sign-in" | "/api/v1/sign-in/passkey/start" | "/api/v1/sign-in/passkey/finish" | "/api/v1/sign-in/password") || (path == "/api/v1/pair" && req.method() == Method::POST);
     let needs_key = path.starts_with("/api/") && path != "/api/v1/health" && path != "/api/v1/openapi.json" && !signing_in;
     if needs_key {
-        // The key, or a paired device's token (F26).
-        let by_key = app.auth.bearer_ok(text(header::AUTHORIZATION)) || text(header::AUTHORIZATION).and_then(|h| h.strip_prefix("Bearer ")).is_some_and(|t| app.signin.device(t.trim()).is_some());
-        let by_cookie = !by_key && signed_in;
-        if !by_key && !by_cookie {
+        // The key, or a paired device's token (F26), or a browser's session.
+        let device = || text(header::AUTHORIZATION).and_then(|h| h.strip_prefix("Bearer ")).and_then(|t| app.signin.device(t.trim()));
+        let who = if app.auth.bearer_ok(text(header::AUTHORIZATION)) {
+            LetIn::Key
+        } else if let Some(id) = device() {
+            LetIn::Device(id)
+        } else if signed_in {
+            LetIn::Browser(app.auth.prints(text(header::COOKIE)))
+        } else {
             return problem(StatusCode::UNAUTHORIZED, "no_key", "This needs the key. Programs on this computer read it from Demido's data folder; a browser gets in with `demido open`.");
-        }
+        };
         // A browser sends cookies along with requests that other sites trigger. A change must come from our own pages. So
         // must a WebSocket: it is asked for with a GET, and any page may open one here and read all that comes. A page
         // of another program on this computer brings our cookie too: to a browser, another port is the same site.
         let changes = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
         let socket = headers.contains_key(header::UPGRADE);
-        if by_cookie && (changes || socket) {
+        if matches!(who, LetIn::Browser(_)) && (changes || socket) {
             let own = text(header::ORIGIN).and_then(|o| o.split("://").nth(1)).is_some_and(|o| o.eq_ignore_ascii_case(host));
             if !own {
                 let what = if changes { "change" } else { "connection" };
                 return problem(StatusCode::FORBIDDEN, "wrong_origin", format!("This {what} did not come from Demido's own pages, so it was refused."));
             }
         }
+        req.extensions_mut().insert(who);
     }
-    let api = path.starts_with("/api/");
     let mut res = next.run(req).await;
     // What the API says is true now and may not be a second later. A browser must not keep it.
     // (Keeping answers is done on purpose, in the core and in the UI's own store, never by accident in between.)
@@ -385,7 +442,7 @@ pub struct Health {
 #[utoipa::path(post, path = "/api/v1/server/stop", tag = "server", responses((status = 202, body = bool)))]
 async fn server_stop(State(app): State<App>) -> (StatusCode, Json<bool>) {
     let _ = app.events.append("server.stop_asked", None, json!({}));
-    app.stop.notify_one();
+    app.stop.now(Why::Asked);
     (StatusCode::ACCEPTED, Json(true))
 }
 
@@ -412,14 +469,47 @@ async fn server_restart(State(app): State<App>) -> Result<(StatusCode, Json<bool
     listening_plan(&app.home, &app.settings, &app.events, &address, &remote, true)
         .map_err(|e| Error::Invalid(format!("The server was not started again: it would not start as the settings are now. {e}")))?;
     let _ = app.events.append("server.restart_asked", None, json!({}));
-    if app.updates.restart(&args)? {
-        let stop = app.stop.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            stop.notify_one();
-        });
-    }
+    crate::updates::Server::start_again(&app, Why::Restart).inspect_err(|e| {
+        let _ = app.events.append("server.restart_failed", None, json!({ "problem": e.to_string() }));
+    })?;
     Ok((StatusCode::ACCEPTED, Json(true)))
+}
+
+impl crate::updates::Server for App {
+    fn shut_when_idle(&self) -> bool {
+        self.chat.shut_when_idle()
+    }
+
+    fn open_again(&self) {
+        self.stop.no_more();
+        self.chat.open_again();
+    }
+
+    fn start_again(&self, why: Why) -> Result<()> {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        // Said before the service manager is asked: its signal may come before its answer.
+        self.stop.expect(why);
+        match self.updates.restart(&args, why) {
+            // A moment later, so that whoever asked for it hears that it was heard.
+            Ok(true) => {
+                let stop = self.stop.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    stop.now(why);
+                });
+                Ok(())
+            }
+            Ok(false) => Ok(()),
+            Err(e) => {
+                self.stop.no_more();
+                Err(e)
+            }
+        }
+    }
+
+    fn stopping(&self) -> bool {
+        self.stop.has_begun()
+    }
 }
 
 /// Demido's own updates (DECISIONS F21 to F23): this version, the channel, what is offered, and how this Demido is
@@ -436,31 +526,40 @@ async fn updates_check(State(app): State<App>) -> Result<Json<crate::updates::Up
     Ok(Json(crate::updates::UpdatesNow { answering: app.chat.anyone_answering(), ..now }))
 }
 
-/// Starts installing the version offered, in the background: downloaded, checked against the project's key, put in
-/// place, and the server started again as it was started. How it goes is in `GET /updates` (`installing`, then
-/// `problem` if it failed). Never while a session is being answered: an update does not interrupt one.
-#[utoipa::path(post, path = "/api/v1/updates/install", tag = "server", responses((status = 202, body = crate::updates::UpdatesNow), (status = 422, body = Problem)))]
-async fn updates_install(State(app): State<App>) -> Result<(StatusCode, Json<crate::updates::UpdatesNow>)> {
-    if app.chat.anyone_answering() {
-        return Err(Error::Invalid("A session is being answered: install the update when it is done, or stop it first.".into()));
+#[derive(Deserialize, ToSchema)]
+struct UpdateWhen {
+    /// Do not wait for what is being answered: it is stopped, and what was written of it is kept.
+    #[serde(default)]
+    now: bool,
+}
+
+/// Starts installing the version offered, in the background: downloaded, checked against the project's key, tried on a
+/// copy of the database, put in place, and the server started again as it was started. How it goes is in `GET /updates`
+/// (`installing`, then `problem` if it failed). What is being answered when it is ready is waited for; `now` does not
+/// wait, also when sent while it waits already.
+#[utoipa::path(post, path = "/api/v1/updates/install", tag = "server", request_body = Option<UpdateWhen>, responses((status = 202, body = crate::updates::UpdatesNow), (status = 422, body = Problem)))]
+async fn updates_install(State(app): State<App>, when: Option<Json<UpdateWhen>>) -> Result<(StatusCode, Json<crate::updates::UpdatesNow>)> {
+    let now = when.is_some_and(|Json(w)| w.now);
+    if !(now && app.updates.hurry()) {
+        // What would refuse it is said now; what goes wrong later is in its state.
+        app.updates.can_install()?;
+        let app = app.clone();
+        tokio::spawn(async move { app.updates.install(&app, now).await });
     }
-    // What would refuse it is said now; what goes wrong later is in its state.
-    app.updates.can_install()?;
-    let (updates, stop) = (app.updates.clone(), app.stop.clone());
-    tokio::spawn(async move {
-        if updates.install().await.is_err() {
-            return;
-        }
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        match updates.restart(&args) {
-            Ok(true) => {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                stop.notify_one();
-            }
-            Ok(false) => {}
-            Err(e) => tracing::warn!("The update was installed, and the server could not be started again: {e}"),
-        }
-    });
+    Ok((StatusCode::ACCEPTED, Json(app.updates.now())))
+}
+
+/// Goes back to the version before the last update, which is kept until the next (`before` in `GET /updates`): the
+/// server stops, and starts again as that version. When that one cannot read the database as it is now, it gets the copy
+/// made before the update, and the newer one is kept beside it. Waits as an install does.
+#[utoipa::path(post, path = "/api/v1/updates/back", tag = "server", request_body = Option<UpdateWhen>, responses((status = 202, body = crate::updates::UpdatesNow), (status = 422, body = Problem)))]
+async fn updates_back(State(app): State<App>, when: Option<Json<UpdateWhen>>) -> Result<(StatusCode, Json<crate::updates::UpdatesNow>)> {
+    let now = when.is_some_and(|Json(w)| w.now);
+    if !(now && app.updates.hurry()) {
+        app.updates.can_go_back()?;
+        let app = app.clone();
+        tokio::spawn(async move { app.updates.go_back(&app, now).await });
+    }
     Ok((StatusCode::ACCEPTED, Json(app.updates.now())))
 }
 
@@ -1969,12 +2068,14 @@ fn place_owner(app: &App, owner: &str) -> Result<()> {
 
 /// The window's view of a place of Demido's browser, as a session's (`/sessions/{id}/browser/live`): the person's
 /// own tabs (`person:` and a profile) or a session's.
-async fn browser_place_live(State(app): State<App>, Path(owner): Path<String>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn browser_place_live(State(app): State<App>, Extension(who): Extension<LetIn>, Path(owner): Path<String>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     if let Err(e) = place_owner(&app, &owner) {
         return e.into_response();
     }
     let browser = app.browser.clone();
-    upgrade.on_upgrade(move |socket| crate::browser::live::serve(socket, browser, owner))
+    upgrade.on_upgrade(async move |socket| {
+        who.for_as_long(app, crate::browser::live::serve(socket, browser, owner)).await;
+    })
 }
 
 /// Closes a session's page in the browser, and forgets its cookies.
@@ -2881,9 +2982,11 @@ async fn linked_call_seen(State(app): State<App>, Path((id, call)): Path<(String
 
 /// A Telegram call's signaling, over a WebSocket: the window's packets out, the other side's in, each already
 /// encrypted with the call's key.
-async fn linked_call_signaling(State(app): State<App>, Path((id, call)): Path<(String, String)>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn linked_call_signaling(State(app): State<App>, Extension(who): Extension<LetIn>, Path((id, call)): Path<(String, String)>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     let linked = app.linked.clone();
-    upgrade.on_upgrade(move |socket| async move { linked.call_signaling(socket, id, call).await })
+    upgrade.on_upgrade(async move |socket| {
+        who.for_as_long(app, linked.call_signaling(socket, id, call)).await;
+    })
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -2936,15 +3039,19 @@ async fn linked_call_camera(State(app): State<App>, Path((id, call)): Path<(Stri
 }
 
 /// A video call's pictures, over a WebSocket: the person's camera in, the other side's out, as H.264.
-async fn linked_call_pictures(State(app): State<App>, Path((id, call)): Path<(String, String)>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn linked_call_pictures(State(app): State<App>, Extension(who): Extension<LetIn>, Path((id, call)): Path<(String, String)>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     let linked = app.linked.clone();
-    upgrade.on_upgrade(move |socket| async move { linked.call_pictures(socket, id, call).await })
+    upgrade.on_upgrade(async move |socket| {
+        who.for_as_long(app, linked.call_pictures(socket, id, call)).await;
+    })
 }
 
 /// A call's voices, over a WebSocket: the person's microphone in, the other side out, 16 kHz mono 16-bit PCM.
-async fn linked_call_voice(State(app): State<App>, Path((id, call)): Path<(String, String)>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn linked_call_voice(State(app): State<App>, Extension(who): Extension<LetIn>, Path((id, call)): Path<(String, String)>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     let linked = app.linked.clone();
-    upgrade.on_upgrade(move |socket| async move { linked.call_voice(socket, id, call).await })
+    upgrade.on_upgrade(async move |socket| {
+        who.for_as_long(app, linked.call_voice(socket, id, call)).await;
+    })
 }
 
 /// The person's GIFs: Telegram's saved ones, or those of their chats (WhatsApp).
@@ -4058,22 +4165,30 @@ async fn vault_change(app: &App, kind: &str, change: impl FnOnce(&crate::vault::
     Ok(Json(app.providers.vault().view()))
 }
 
-/// Unlocks the vault's locked file with its passphrase (U41): its keys can be read, and what waited for one goes on
-/// (U43). Wrong passphrases are held back as wrong sign-ins are (F27).
-#[utoipa::path(post, path = "/api/v1/vault/unlock", tag = "providers", request_body = Passphrase, responses((status = 200, body = VaultView), (status = 409, body = Problem), (status = 422, body = Problem)))]
-async fn vault_unlock(State(app): State<App>, connected: Connected, Json(body): Json<Passphrase>) -> Result<Json<VaultView>> {
+/// A vault change that looks at the passphrase it has now: wrong ones are held back as wrong sign-ins are (F27).
+async fn vault_try(app: &App, connected: Connected, kind: &str, change: impl FnOnce(&crate::vault::Vault) -> Result<crate::vault::LockFacts> + Send + 'static) -> Result<Json<VaultView>> {
     let who = caller(connected);
     app.signin.may_try(&who)?;
-    match vault_change(&app, "vault.unlocked", move |v| v.unlock(&body.passphrase)).await {
-        Err(Error::Invalid(why)) => {
-            app.signin.wrong(&who, "the vault's passphrase");
-            Err(Error::Invalid(why))
-        }
-        done => {
-            app.signin.right(&who);
-            done
-        }
+    let room = app.signin.room().await;
+    app.signin.begin_try(&who)?;
+    let changed = vault_change(app, kind, move |v| {
+        let _room = room;
+        change(v)
+    });
+    let changed = changed.await;
+    match &changed {
+        Ok(_) => app.signin.right(&who),
+        Err(Error::Invalid(_)) => app.signin.wrong(&who, "the vault's passphrase"),
+        Err(_) => {}
     }
+    changed
+}
+
+/// Unlocks the vault's locked file with its passphrase (U41): its keys can be read, and what waited for one goes on
+/// (U43).
+#[utoipa::path(post, path = "/api/v1/vault/unlock", tag = "providers", request_body = Passphrase, responses((status = 200, body = VaultView), (status = 422, body = Problem), (status = 429, body = Problem)))]
+async fn vault_unlock(State(app): State<App>, connected: Connected, Json(body): Json<Passphrase>) -> Result<Json<VaultView>> {
+    vault_try(&app, connected, "vault.unlocked", move |v| v.unlock(&body.passphrase)).await
 }
 
 /// Locks it again: its key and the values read from it are let go, until it is unlocked.
@@ -4084,17 +4199,19 @@ async fn vault_lock(State(app): State<App>) -> Result<Json<VaultView>> {
 
 /// Locks the keys kept in a file with a passphrase, or changes it (U41): needs a recent sign-in, and to change it,
 /// the passphrase it has now.
-#[utoipa::path(put, path = "/api/v1/vault/passphrase", tag = "providers", request_body = Passphrase, responses((status = 200, body = VaultView), (status = 422, body = Problem), (status = 423, body = Problem)))]
-async fn vault_passphrase_set(State(app): State<App>, headers: HeaderMap, Json(body): Json<Passphrase>) -> Result<Json<VaultView>> {
+#[utoipa::path(put, path = "/api/v1/vault/passphrase", tag = "providers", request_body = Passphrase, responses((status = 200, body = VaultView), (status = 422, body = Problem), (status = 423, body = Problem), (status = 429, body = Problem)))]
+async fn vault_passphrase_set(State(app): State<App>, headers: HeaderMap, connected: Connected, Json(body): Json<Passphrase>) -> Result<Json<VaultView>> {
     fresh_enough(&app, &headers)?;
-    vault_change(&app, "vault.passphrase_set", move |v| v.set_passphrase(&body.passphrase, body.now.as_deref())).await
+    let guesses = body.now.is_some();
+    let set = move |v: &crate::vault::Vault| v.set_passphrase(&body.passphrase, body.now.as_deref());
+    if guesses { vault_try(&app, connected, "vault.passphrase_set", set).await } else { vault_change(&app, "vault.passphrase_set", set).await }
 }
 
 /// Takes the lock away, with its passphrase: the keys go back to the plain file only this user can read.
-#[utoipa::path(delete, path = "/api/v1/vault/passphrase", tag = "providers", request_body = Passphrase, responses((status = 200, body = VaultView), (status = 422, body = Problem)))]
-async fn vault_passphrase_remove(State(app): State<App>, headers: HeaderMap, Json(body): Json<Passphrase>) -> Result<Json<VaultView>> {
+#[utoipa::path(delete, path = "/api/v1/vault/passphrase", tag = "providers", request_body = Passphrase, responses((status = 200, body = VaultView), (status = 422, body = Problem), (status = 429, body = Problem)))]
+async fn vault_passphrase_remove(State(app): State<App>, headers: HeaderMap, connected: Connected, Json(body): Json<Passphrase>) -> Result<Json<VaultView>> {
     fresh_enough(&app, &headers)?;
-    vault_change(&app, "vault.passphrase_removed", move |v| v.remove_lock(&body.passphrase)).await
+    vault_try(&app, connected, "vault.passphrase_removed", move |v| v.remove_lock(&body.passphrase)).await
 }
 
 /// Lets systemd unlock the vault when the server starts (U42), with a credential sealed to this computer; or not.
@@ -4511,9 +4628,10 @@ async fn events_list(State(app): State<App>, Query(q): Query<EventsQuery>) -> Re
 /// `events.here` comes at once and every 15 seconds: the connection is alive. The same news over a WebSocket, which a
 /// browser does not count among its six connections to one address: `/events/socket`.
 #[utoipa::path(get, path = "/api/v1/events/stream", tag = "events", responses((status = 200, description = "A stream of events. Each one's id is its number in the log. `events.missed` (no id) says that some were not sent.", content_type = "text/event-stream")))]
-async fn events_stream(State(app): State<App>, headers: HeaderMap) -> Sse<impl Stream<Item = std::result::Result<SseEvent, Infallible>>> {
+async fn events_stream(State(app): State<App>, Extension(who): Extension<LetIn>, headers: HeaderMap) -> Sse<impl Stream<Item = std::result::Result<SseEvent, Infallible>>> {
     let seen = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
-    Sse::new(news::news(&app.events, seen, news::BEAT).map(|e| {
+    let news = futures_util::StreamExt::take_until(news::news(&app.events, seen, news::BEAT), who.gone(app));
+    Sse::new(news.map(|e| {
         let line = SseEvent::default().event(e.kind.clone()).data(serde_json::to_string(&e).unwrap_or_default());
         // Number 0 is news that is told and not kept. It has no place in the log, so it carries no id.
         Ok(if e.seq > 0 { line.id(e.seq.to_string()) } else { line })
@@ -4528,15 +4646,42 @@ pub struct Link {
     pub expires_in_s: u64,
 }
 
-/// Makes a one-use link that lets a browser in without the key ever appearing in an address.
-#[utoipa::path(post, path = "/api/v1/session/link", tag = "server", responses((status = 200, body = Link), (status = 401, body = Problem)))]
-async fn link_new(State(app): State<App>) -> Json<Link> {
-    Json(Link { path: format!("/enter?code={}", app.auth.new_link()), expires_in_s: LINK_LIFETIME.as_secs() })
+#[derive(Default, Deserialize, ToSchema)]
+#[schema(as = SignInLinkFor)]
+pub struct LinkFor {
+    /// For Demido's desktop app, which lets itself in with the key.
+    #[serde(default)]
+    pub app: bool,
+}
+
+/// Makes a one-use link that lets a browser in without the key ever appearing in an address. It needs the key, or a
+/// browser whose sign-in is recent; the one it lets in is then no more recent than that (F24).
+#[utoipa::path(post, path = "/api/v1/session/link", tag = "server", request_body(content = Option<LinkFor>), responses((status = 200, body = Link), (status = 401, body = Problem), (status = 422, body = Problem)))]
+async fn link_new(State(app): State<App>, Extension(who): Extension<LetIn>, headers: HeaderMap, body: Option<Json<LinkFor>>) -> Result<Json<Link>> {
+    fresh_enough(&app, &headers)?;
+    let of_the_app = body.is_some_and(|Json(b)| b.app);
+    let code = match who {
+        LetIn::Key => Some(app.auth.new_link(if of_the_app { By::App } else { By::Link })),
+        LetIn::Browser(_) => app.auth.new_link_from(cookies_of(&headers)),
+        LetIn::Device(_) => None,
+    };
+    let code = code.ok_or_else(|| Error::Invalid("Only the key, or a browser signed in, lets another browser in.".into()))?;
+    Ok(Json(Link { path: format!("/enter?code={code}"), expires_in_s: LINK_LIFETIME.as_secs() }))
 }
 
 #[derive(Deserialize)]
 struct EnterQuery {
     code: String,
+}
+
+/// The sessions a browser brought that are good where it is: all that the guard left of its cookies.
+fn cookies_of(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::COOKIE).and_then(|v| v.to_str().ok())
+}
+
+/// A browser that comes in, at the address its session will be good at.
+fn guest<'a>(headers: &'a HeaderMap, at: &'a str) -> Guest<'a> {
+    Guest { at, agent: headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()), cookies: cookies_of(headers) }
 }
 
 /// The cookie a session is given in. Beyond this computer a request came over HTTPS (F14), and its cookie is never
@@ -4580,10 +4725,10 @@ fn over_https(https: Option<axum::Extension<OverHttps>>, host: &str) -> bool {
     https.is_some() || !crate::signin::this_computer(host)
 }
 
-/// Who a request came from, for holding back guesses (F27): the address it came from. Behind a proxy every request
-/// comes from the proxy (F16: forwarded headers are never read).
+/// Who a request came from, for holding back guesses (F27): the address it came from, or an IPv6 one's network. Behind a
+/// proxy every request comes from the proxy (F16: forwarded headers are never read).
 fn caller(connected: Connected) -> String {
-    connected.map_or_else(|| "this computer".to_string(), |c| c.0.0.0.ip().to_string())
+    connected.map_or_else(|| "this computer".to_string(), |c| crate::signin::guesser(c.0.0.0.ip()))
 }
 
 /// How one can sign in at the address this browser is at. Needs no sign-in.
@@ -4603,7 +4748,7 @@ pub struct Ceremony {
 }
 
 /// Starts signing in with a passkey. Needs no sign-in.
-#[utoipa::path(post, path = "/api/v1/sign-in/passkey/start", tag = "server", responses((status = 200, body = Ceremony), (status = 422, body = Problem), (status = 409, body = Problem)))]
+#[utoipa::path(post, path = "/api/v1/sign-in/passkey/start", tag = "server", responses((status = 200, body = Ceremony), (status = 422, body = Problem), (status = 429, body = Problem)))]
 async fn sign_in_passkey_start(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>, connected: Connected) -> Result<Json<Ceremony>> {
     let host = host_of(&headers, &uri).unwrap_or("");
     let (id, asked) = app.signin.sign_in_start(host, over_https(https, host), &caller(connected))?;
@@ -4619,7 +4764,7 @@ pub struct Signed {
 }
 
 /// Finishes signing in with a passkey: the browser gets its session. Needs no sign-in.
-#[utoipa::path(post, path = "/api/v1/sign-in/passkey/finish", tag = "server", request_body = Signed, responses((status = 200, body = bool), (status = 422, body = Problem)))]
+#[utoipa::path(post, path = "/api/v1/sign-in/passkey/finish", tag = "server", request_body = Signed, responses((status = 200, body = bool), (status = 422, body = Problem), (status = 429, body = Problem)))]
 async fn sign_in_passkey_finish(
     State(app): State<App>,
     headers: HeaderMap,
@@ -4632,7 +4777,7 @@ async fn sign_in_passkey_finish(
     let host = host_of(&headers, &uri).unwrap_or("");
     let at = crate::auth::signed_in_at(host, https.is_some());
     app.signin.sign_in_finish(&body.id, &signed, over_https(https, host), &caller(connected))?;
-    let session = app.auth.new_session(&at);
+    let session = app.auth.new_session(By::Passkey, &guest(&headers, &at));
     Ok(([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Json(true)).into_response())
 }
 
@@ -4644,7 +4789,7 @@ pub struct PasswordAndCode {
 }
 
 /// Signs in with the password and a code (F25): the browser gets its session. Needs no sign-in.
-#[utoipa::path(post, path = "/api/v1/sign-in/password", tag = "server", request_body = PasswordAndCode, responses((status = 200, body = bool), (status = 422, body = Problem), (status = 409, body = Problem)))]
+#[utoipa::path(post, path = "/api/v1/sign-in/password", tag = "server", request_body = PasswordAndCode, responses((status = 200, body = bool), (status = 422, body = Problem), (status = 429, body = Problem)))]
 async fn sign_in_password(
     State(app): State<App>,
     headers: HeaderMap,
@@ -4657,9 +4802,16 @@ async fn sign_in_password(
     let at = crate::auth::signed_in_at(&host, https.is_some());
     let signin = app.signin.clone();
     let who = caller(connected);
+    // One that waits already is told so without waiting for room.
+    signin.may_try(&who)?;
+    let room = signin.room().await;
     // Argon2 takes a moment of the processor's own: not on the server's threads that answer.
-    tokio::task::spawn_blocking(move || signin.sign_in_with_password(&body.password, &body.code, &host, &who)).await.map_err(|e| Error::Other(e.to_string()))??;
-    let session = app.auth.new_session(&at);
+    let checked = tokio::task::spawn_blocking(move || {
+        let _room = room;
+        signin.sign_in_with_password(&body.password, &body.code, &host, &who)
+    });
+    checked.await.map_err(|e| Error::Other(e.to_string()))??;
+    let session = app.auth.new_session(By::Password, &guest(&headers, &at));
     Ok(([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Json(true)).into_response())
 }
 
@@ -4678,7 +4830,7 @@ pub struct Paired {
 }
 
 /// Pairs a device with a code made in Settings (F26). Needs no sign-in.
-#[utoipa::path(post, path = "/api/v1/pair", tag = "server", request_body = Pairing, responses((status = 200, body = Paired), (status = 422, body = Problem), (status = 409, body = Problem)))]
+#[utoipa::path(post, path = "/api/v1/pair", tag = "server", request_body = Pairing, responses((status = 200, body = Paired), (status = 422, body = Problem), (status = 429, body = Problem)))]
 async fn pair(State(app): State<App>, connected: Connected, Json(body): Json<Pairing>) -> Result<Json<Paired>> {
     let (device, token) = app.signin.pair(&body.code, &body.name, &caller(connected))?;
     Ok(Json(Paired { device, token }))
@@ -4689,10 +4841,12 @@ async fn pair(State(app): State<App>, connected: Connected, Json(body): Json<Pai
 async fn unpair(State(app): State<App>, headers: HeaderMap) -> Result<Json<bool>> {
     let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).unwrap_or_default().trim();
     let Some(id) = app.signin.device(token) else { return Err(Error::Invalid("Only a paired device lets itself go: this request did not come from one.".into())) };
-    Ok(Json(app.signin.forget_device(&id)?))
+    let gone = app.signin.forget_device(&id)?;
+    app.auth.changed();
+    Ok(Json(gone))
 }
 
-/// Changing how one signs in needs the key, or a browser that signed in in the last fifteen minutes; never a paired
+/// Changing how one signs in, or letting another browser in, needs the key, or a browser that signed in in the last fifteen minutes; never a paired
 /// device's token (F24).
 fn fresh_enough(app: &App, headers: &HeaderMap) -> Result<()> {
     let text = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
@@ -4702,10 +4856,10 @@ fn fresh_enough(app: &App, headers: &HeaderMap) -> Result<()> {
     match app.auth.session_age(text(header::COOKIE)) {
         Some(age) if age < crate::signin::FRESH => Ok(()),
         Some(_) => Err(Error::Invalid(
-            "Changing how you sign in needs a recent sign-in: sign in again (on this computer `demido open`; elsewhere with a passkey or the password and a code), then do it within fifteen minutes."
+            "Changing how you sign in, or letting another browser in, needs a recent sign-in: sign in again (on this computer `demido open`; elsewhere with a passkey or the password and a code), then do it within fifteen minutes."
                 .into(),
         )),
-        None => Err(Error::Invalid("Changing how you sign in needs a browser signed in, or the key: a paired device cannot.".into())),
+        None => Err(Error::Invalid("Changing how you sign in, or letting a browser in, needs a browser signed in, or the key: a paired device cannot.".into())),
     }
 }
 
@@ -4718,7 +4872,7 @@ async fn security(State(app): State<App>, headers: HeaderMap, uri: axum::http::U
         password: app.signin.password_set()?,
         code: app.signin.code_set()?,
         devices: app.signin.devices()?,
-        browsers: app.auth.browsers(),
+        browsers: app.auth.browsers(cookies_of(&headers)),
         fresh: fresh_enough(&app, &headers).is_ok(),
         certificate: match app.settings.value::<String>("server.tls").unwrap_or_default().as_str() {
             "lan" => crate::listening::certificate_fingerprint(&app.home.join("tls").join("server.pem").to_string_lossy()),
@@ -4840,13 +4994,26 @@ async fn pairing_code(State(app): State<App>, headers: HeaderMap) -> Result<Json
 /// Takes a paired device's token back.
 #[utoipa::path(delete, path = "/api/v1/security/devices/{id}", tag = "server", params(("id" = String, Path, description = "The device's id")), responses((status = 200, body = bool)))]
 async fn device_forget(State(app): State<App>, Path(id): Path<String>) -> Result<Json<bool>> {
-    Ok(Json(app.signin.forget_device(&id)?))
+    let gone = app.signin.forget_device(&id)?;
+    app.auth.changed();
+    Ok(Json(gone))
+}
+
+/// Signs one browser out: what it holds open ends at once, and it is asked to sign in again. `false`: it was not
+/// signed in.
+#[utoipa::path(delete, path = "/api/v1/security/browsers/{id}", tag = "server", params(("id" = String, Path, description = "The browser's id")), responses((status = 200, body = bool)))]
+async fn browser_sign_out(State(app): State<App>, Path(id): Path<String>) -> Json<bool> {
+    let gone = app.auth.sign_out(&id);
+    if let Some(browser) = &gone {
+        let _ = app.events.append("signin.browser_signed_out", None, json!({ "id": browser.id, "name": browser.name, "at": browser.at }));
+    }
+    Json(gone.is_some())
 }
 
 /// Signs every other browser out: how many were.
 #[utoipa::path(post, path = "/api/v1/security/browsers/sign-out", tag = "server", responses((status = 200, body = usize)))]
 async fn browsers_sign_out(State(app): State<App>, headers: HeaderMap) -> Json<usize> {
-    let signed_out = app.auth.sign_out_others(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()));
+    let signed_out = app.auth.sign_out_others(cookies_of(&headers));
     let _ = app.events.append("signin.browsers_signed_out", None, json!({ "count": signed_out }));
     Json(signed_out)
 }
@@ -4870,7 +5037,7 @@ async fn authority(State(app): State<App>, uri: axum::http::Uri) -> Response {
 /// Where a one-use link lands: it is traded for a session cookie, then the UI opens.
 async fn enter(State(app): State<App>, headers: HeaderMap, uri: axum::http::Uri, https: Option<axum::Extension<OverHttps>>, Query(q): Query<EnterQuery>) -> Response {
     let at = crate::auth::signed_in_at(host_of(&headers, &uri).unwrap_or(""), https.is_some());
-    match app.auth.redeem(&q.code, &at) {
+    match app.auth.redeem(&q.code, &guest(&headers, &at)) {
         Some(session) => ([(header::SET_COOKIE, session_cookie(host_of(&headers, &uri), &session))], Redirect::to("/")).into_response(),
         None => (StatusCode::FORBIDDEN, "This link was already used, or is older than a minute. Run `demido open` again.\n").into_response(),
     }
@@ -4991,7 +5158,7 @@ fn character_voice(app: &App, session: &str) -> Option<String> {
     app.characters.get(&character).ok()?.voice
 }
 
-async fn voice_talk(State(app): State<App>, Query(mut opened): Query<crate::voice::talk::Opened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn voice_talk(State(app): State<App>, Extension(who): Extension<LetIn>, Query(mut opened): Query<crate::voice::talk::Opened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     // A talk begun with a character is a new session set to it (E7), or none at all: without it, nobody is there to talk to.
     let mut refused = None;
     if opened.session.is_none()
@@ -5008,36 +5175,45 @@ async fn voice_talk(State(app): State<App>, Query(mut opened): Query<crate::voic
     let (voice, chat, sessions, events) = (app.voice.clone(), app.chat.clone(), app.sessions.clone(), app.events.clone());
     upgrade.on_upgrade(async move |socket| match refused {
         Some(why) => crate::voice::talk::refuse(socket, why).await,
-        None => crate::voice::talk::run(socket, voice, chat, sessions, events, opened).await,
+        None => who.for_as_long(app, crate::voice::talk::run(socket, voice, chat, sessions, events, opened)).await,
     })
 }
 
 /// Reads one answer aloud with voice mode's voice (DECISIONS V11), over a WebSocket: the sound comes as binary
 /// messages, a sentence at a time; `{"type":"stop"}` stops it.
-async fn voice_read(State(app): State<App>, Query(mut opened): Query<crate::voice::talk::ReadOpened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn voice_read(State(app): State<App>, Extension(who): Extension<LetIn>, Query(mut opened): Query<crate::voice::talk::ReadOpened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     // An answer of a session with a character is read in its voice (E7).
     if let Some(voice) = opened.message.as_deref().and_then(|m| app.sessions.message(m).ok()).and_then(|m| character_voice(&app, &m.session_id)) {
         opened.voice = Some(voice);
     }
     let (voice, sessions, events) = (app.voice.clone(), app.sessions.clone(), app.events.clone());
-    upgrade.on_upgrade(move |socket| crate::voice::talk::read_aloud(socket, voice, sessions, events, opened))
+    upgrade.on_upgrade(async move |socket| {
+        if !who.for_as_long(app, crate::voice::talk::read_aloud(socket, voice.clone(), sessions, events, opened)).await {
+            // Cut short, it did not say that its speaker is back, and each read after it would wait a moment for it.
+            let _ = voice.speakers_out.try_update(Relaxed, Relaxed, |n| n.checked_sub(1));
+        }
+    })
 }
 
 /// A session's browser in the window, over a WebSocket (DECISIONS Z12): the tab in front as it is drawn, and the
 /// person's mouse, keys, addresses and tabs.
-async fn session_browser_live(State(app): State<App>, Path(id): Path<String>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn session_browser_live(State(app): State<App>, Extension(who): Extension<LetIn>, Path(id): Path<String>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     if let Err(e) = app.sessions.get(&id) {
         return e.into_response();
     }
     let browser = app.browser.clone();
-    upgrade.on_upgrade(move |socket| crate::browser::live::serve(socket, browser, id))
+    upgrade.on_upgrade(async move |socket| {
+        who.for_as_long(app, crate::browser::live::serve(socket, browser, id)).await;
+    })
 }
 
 /// Dictation into the message box with voice mode's ears (DECISIONS V11), over a WebSocket: the microphone's sound
 /// in, each finished sentence out as `heard`. Nothing is said in a session by it.
-async fn voice_dictate(State(app): State<App>, Query(opened): Query<crate::voice::talk::ReadOpened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn voice_dictate(State(app): State<App>, Extension(who): Extension<LetIn>, Query(opened): Query<crate::voice::talk::ReadOpened>, upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     let (voice, events, chat) = (app.voice.clone(), app.events.clone(), app.chat.clone());
-    upgrade.on_upgrade(move |socket| crate::voice::talk::dictate(socket, voice, events, chat, opened))
+    upgrade.on_upgrade(async move |socket| {
+        who.for_as_long(app, crate::voice::talk::dictate(socket, voice, events, chat, opened)).await;
+    })
 }
 
 /// What dictation heard, tidied (DECISIONS V16, V17): by Demido's rules, and by a model on this computer when asked.
@@ -5168,7 +5344,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, desk::desk_now, search_all::search_all, server_stop, server_restart, updates_now, updates_check, updates_install, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, own_servers::own_servers_list, own_servers::own_server_add, own_servers::own_server_where, own_servers::own_server_change, own_servers::own_server_remove, own_servers::own_server_look, own_servers::own_server_model, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice::voice_download_stop, voice::voice_remove, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, schedules::schedule_runs, schedules::schedule_skip, schedules::schedule_unskip, schedules::schedules_deleted, schedules::schedule_restore, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, news::events_socket, link_new),
+    paths(health, desk::desk_now, search_all::search_all, server_stop, server_restart, updates_now, updates_check, updates_install, updates_back, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browser_sign_out, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, own_servers::own_servers_list, own_servers::own_server_add, own_servers::own_server_where, own_servers::own_server_change, own_servers::own_server_remove, own_servers::own_server_look, own_servers::own_server_model, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice::voice_download_stop, voice::voice_remove, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, schedules::schedule_runs, schedules::schedule_skip, schedules::schedule_unskip, schedules::schedules_deleted, schedules::schedule_restore, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, news::events_socket, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -5461,9 +5637,11 @@ pub fn router(app: App) -> Router {
         .route("/security/pairing", post(pairing_code))
         .route("/security/devices/{id}", axum::routing::delete(device_forget))
         .route("/security/browsers/sign-out", post(browsers_sign_out))
+        .route("/security/browsers/{id}", axum::routing::delete(browser_sign_out))
         .route("/updates", get(updates_now))
         .route("/updates/check", post(updates_check))
         .route("/updates/install", post(updates_install))
+        .route("/updates/back", post(updates_back))
         .route("/sessions/{id}/answer-now", post(session_answer_now))
         .route("/sessions/{id}/servers", get(session_servers))
         .route("/sessions/{id}/servers/{n}", axum::routing::delete(session_server_stop))
@@ -5601,8 +5779,36 @@ pub fn listening_plan(home: &std::path::Path, settings: &Settings, events: &Arc<
     }
 }
 
-/// Runs the server until it is told to stop (Ctrl+C, or the system's stop signal).
+/// Runs the server until it is told to stop (Ctrl+C, or the system's stop signal). A change of version that is under way
+/// comes first, before the database is opened (DECISIONS F41 to F43): a new version is on trial until it has answered,
+/// and one that is to go gives its place back and starts the one before.
 pub async fn serve(opts: Options) -> Result<()> {
+    use crate::updates::change::AtStart;
+    let place = crate::updates::here(opts.paths.home());
+    let found = match &place {
+        Some(place) => crate::updates::begins(place).await?,
+        None => AtStart::Usual,
+    };
+    match (place, found) {
+        (Some(place), AtStart::WentBack) => crate::updates::hand_over(&place, &std::env::args().skip(1).collect::<Vec<_>>()),
+        (Some(place), AtStart::OnTrial(within_s)) => {
+            crate::updates::give_up_after(&place, within_s);
+            // A crash that says nothing, for the trial of the way back (core/dev/server-update-trial.sh).
+            #[cfg(debug_assertions)]
+            if std::env::var("DEMIDO_DEV_CRASHES_AS").is_ok_and(|v| v == VERSION) {
+                std::process::abort();
+            }
+            serve_from_here(opts).await.inspect_err(|e| {
+                place.failed(&e.to_string());
+                // Whoever watches over it does that: the service manager, or the version before.
+                tracing::error!("Version {VERSION} did not come up. Started again, it gives its place back to the version before.");
+            })
+        }
+        _ => serve_from_here(opts).await,
+    }
+}
+
+async fn serve_from_here(opts: Options) -> Result<()> {
     let core = Core::open(&opts.paths)?;
     let keep: u32 = core.settings.value("events.keepDays")?;
     let forgotten = core.events.forget_older_than(keep)?;
@@ -5617,7 +5823,7 @@ pub async fn serve(opts: Options) -> Result<()> {
     // What may listen where (DECISIONS F14 to F18): refused here, before anything listens.
     crate::listening::not_as_root()?;
     let plan = listening_plan(opts.paths.home(), &core.settings, &core.events, &address, &remote, false)?;
-    let listener = tokio::net::TcpListener::bind(plan.local).await.map_err(|e| Error::Other(format!("Could not listen on {address}: {e}. If another Demido is running, `demido status` shows it.")))?;
+    let listener = tokio::net::TcpListener::bind(plan.local).await.map_err(|e| crate::listening::cannot_listen(plan.local, &e))?;
     let local = listener.local_addr()?;
     let remote = match plan.remote {
         Some((at, config)) => Some(crate::listening::TlsListener::bind(at, config).await?),
@@ -5685,10 +5891,11 @@ pub async fn serve(opts: Options) -> Result<()> {
 
     // Demido's own updates (DECISIONS F21 to F23): what an update left behind is tidied, then the project's releases
     // are asked a while after the start and once a day, while the person lets it; an update is installed by itself
-    // only when they said so and nothing is being answered.
+    // only when they said so, and once nothing is being answered.
     app.updates.tidy();
+    app.updates.say_how_it_ended();
     {
-        let (updates, chat, stop) = (app.updates.clone(), app.chat.clone(), app.stop.clone());
+        let (updates, app) = (app.updates.clone(), app.clone());
         #[allow(unused_mut)]
         let mut first = crate::updates::FIRST_LOOK_AFTER;
         #[cfg(debug_assertions)]
@@ -5701,20 +5908,21 @@ pub async fn serve(opts: Options) -> Result<()> {
                 if updates.now().check {
                     let _ = updates.check().await;
                 }
-                if updates.would_install_by_itself(chat.anyone_answering()) && updates.install().await.is_ok() {
-                    let args: Vec<String> = std::env::args().skip(1).collect();
-                    match updates.restart(&args) {
-                        Ok(true) => stop.notify_one(),
-                        Ok(false) => {}
-                        Err(e) => tracing::warn!("The update was installed, and the server could not be started again: {e}"),
-                    }
+                if updates.would_install_by_itself()
+                    && let Err(e) = updates.install(&app, false).await
+                {
+                    tracing::warn!("An update was not installed: {e}");
                 }
                 tokio::time::sleep(crate::updates::LOOK_EVERY).await;
             }
         });
     }
     let remote_url = remote_at.map(|r| crate::listening::remote_url(r, &plan.names));
-    crate::files::write(&opts.paths.running(), json!({ "address": local.to_string(), "remote": remote_url, "pid": std::process::id(), "started_at": now_ms(), "version": VERSION }).to_string())?;
+    crate::files::write(
+        &opts.paths.running(),
+        json!({ "address": local.to_string(), "remote": remote_url, "pid": std::process::id(), "started_at": now_ms(), "version": VERSION, "program": program.display().to_string() }).to_string(),
+    )?;
+    crate::log::runs(opts.paths.home());
     core.events.append("server.started", None, json!({ "address": local.to_string(), "version": VERSION }))?;
     // Starting with the computer (DECISIONS F20): the entry is written again for this program when the setting is on,
     // and one this Demido folder made is taken out when it is off.
@@ -5841,10 +6049,20 @@ pub async fn serve(opts: Options) -> Result<()> {
             }
         });
     }
+    // Everything is up: a new version on trial stays once it has answered.
+    let comes_up = {
+        let updates = app.updates.clone();
+        tokio::spawn(async move { updates.comes_up(reach_at).await })
+    };
     let (stop, chat) = (app.stop.clone(), app.chat.clone());
+    let (updates, stopped_for) = (app.updates.clone(), app.stop.clone());
+    let becomes = app.updates.clone();
     let asked_to_stop = async move {
-        tokio::select! { _ = stop_signal() => {}, _ = stop.notified() => {} }
+        tokio::select! { _ = stop_signal() => {}, _ = stop.asked() => {} }
+        let why = stop.begins();
+        let said = json!({ "kind": why, "version": becomes.coming() });
         tracing::info!("Stopping.");
+        comes_up.abort();
         caretaker.abort();
         schedules_kept.abort();
         alerts_kept.abort();
@@ -5852,14 +6070,14 @@ pub async fn serve(opts: Options) -> Result<()> {
         trying.abort();
         following.abort();
         chat.close(ANSWERS_END_WITHIN).await; // answers being written are stopped, and what was written of them is stored
-        events.tell(STOPPING, None, json!({})); // the windows know, and end their event streams, before what may take seconds
+        events.tell(STOPPING, None, said.clone()); // the windows know, and end their event streams, before what may take seconds
         browser.end().await; // the browser ends with its pages and their cookies
         bots.end();
         linked.end();
         providers.end().await; // OpenCode's server, if it was started to sign it in (U46)
         runtimes.stop(); // a download under way keeps what it has, and says so in the log
         engine.shutdown().await; // loaded models are unloaded and the model runtime ends
-        events.tell(STOPPING, None, json!({})); // ends every open event stream and socket
+        events.tell(STOPPING, None, said); // ends every open event stream and socket
         let _ = stopping.send(true);
     };
     // Beyond this computer, over HTTPS: the same API and pages, ended with the rest.
@@ -5883,7 +6101,11 @@ pub async fn serve(opts: Options) -> Result<()> {
         remote.abort();
     }
     std::fs::remove_file(opts.paths.running()).ok();
-    core.events.append("server.stopped", None, json!({}))?;
+    core.events.append("server.stopped", None, json!({ "kind": stopped_for.begins() }))?;
+    if served.is_ok() {
+        // Stopped as it was told to, so it had come up, also when it was not asked yet.
+        updates.came_up();
+    }
     tracing::info!("Stopped.");
     Ok(served?)
 }
@@ -6172,7 +6394,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         events.append("test.kept", Some("a"), json!({})).unwrap();
         events.tell("test.told", Some("b"), json!({ "done": 1 }));
-        events.tell(STOPPING, None, json!({}));
+        events.tell(STOPPING, None, json!({ "kind": "restart" }));
         events.append("test.after", None, json!({})).unwrap();
         // The body ends by itself: reading it to the end would hang forever if the stream stayed open.
         let body = tokio::time::timeout(std::time::Duration::from_secs(5), axum::body::to_bytes(res.into_body(), 1 << 20)).await.expect("the stream ended").unwrap();
@@ -6181,6 +6403,8 @@ mod tests {
         // News that is told and not kept has no number to come back to.
         let told = text.split("\n\n").find(|block| block.contains("event: test.told")).expect("the told event arrived");
         assert!(!told.contains("id:"), "{told}");
+        let last = text.split("\n\n").find(|block| block.contains("event: server.stopping")).expect("it is said that it stops");
+        assert!(last.contains(r#""kind":"restart""#), "and why: {last}");
         assert!(!text.contains("test.after"), "nothing is sent after the stop");
     }
 
@@ -6522,7 +6746,7 @@ mod tests {
     #[tokio::test]
     async fn a_browser_gets_in_with_a_one_use_link_and_may_only_change_things_from_our_own_pages() {
         let (r, auth) = app();
-        let session = auth.redeem(&auth.new_link(), "").unwrap();
+        let session = auth.a_session();
         let cookie = format!("{COOKIE}={session}");
         let (status, _) = send(&r, request("GET", "/api/v1/settings").header("cookie", &cookie).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::OK);
@@ -6549,7 +6773,7 @@ mod tests {
     #[tokio::test]
     async fn a_page_of_another_program_opens_no_socket_with_the_persons_cookie() {
         let (r, auth) = app();
-        let cookie = format!("{COOKIE}={}", auth.redeem(&auth.new_link(), "").unwrap());
+        let cookie = format!("{COOKIE}={}", auth.a_session());
         let asked = |at: &str| {
             let at = at.replace(['{', '}'], "");
             request("GET", &format!("/api/v1{at}"))
@@ -6594,8 +6818,9 @@ mod tests {
         }
         found.sort();
         assert_eq!(found, SOCKETS);
-        // None is made another way than by a handler of its own.
+        // None is made another way than by a handler of its own, and each ends when who opened it is let in no more.
         assert_eq!(code.matches(".on_upgrade(").count(), SOCKETS.len());
+        assert_eq!(code.matches("who.for_as_long(app, ").count() + code.matches("who.gone(app)))").count(), SOCKETS.len());
     }
 
     /// The window's way to the news, through the guard and over a real connection.
@@ -6603,7 +6828,7 @@ mod tests {
     async fn a_window_with_the_cookie_follows_the_news_over_a_socket() {
         use tokio_tungstenite::tungstenite::{Message as Heard, client::IntoClientRequest};
         let (r, auth, events) = app_and_log();
-        let cookie = format!("{COOKIE}={}", auth.redeem(&auth.new_link(), "").unwrap());
+        let cookie = format!("{COOKIE}={}", auth.a_session());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, r).await });
@@ -6623,6 +6848,112 @@ mod tests {
         events.append("setting.changed", Some("look.theme"), json!({ "to": "dark" })).unwrap();
         let e = next().await.unwrap();
         assert_eq!((e.kind.as_str(), e.seq, &e.data["to"]), ("setting.changed", 1, &json!("dark")));
+    }
+
+    /// A session is asked for when a stream or a socket is opened, and never again: each must end when it is taken back.
+    #[tokio::test]
+    async fn a_browser_that_is_signed_out_hears_nothing_more_and_the_others_do() {
+        use tokio_tungstenite::tungstenite::{Message as Heard, client::IntoClientRequest};
+        let (r, auth, events) = app_and_log();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let served = r.clone();
+        tokio::spawn(async move { axum::serve(listener, served).await });
+        let open = async |cookie: &str| {
+            let mut ask = "ws://127.0.0.1:7341/api/v1/events/socket".into_client_request().unwrap();
+            ask.headers_mut().insert("cookie", cookie.parse().unwrap());
+            ask.headers_mut().insert("origin", "http://127.0.0.1:7341".parse().unwrap());
+            tokio_tungstenite::client_async(ask, tokio::net::TcpStream::connect(at).await.unwrap()).await.unwrap().0
+        };
+        let cookie = |session: String| format!("{COOKIE}={session}");
+        let (stays, goes) = (cookie(auth.a_session()), cookie(auth.a_session()));
+        let (mut stays_open, mut ends) = (open(&stays).await, open(&goes).await);
+        let stream = r.clone().oneshot(request("GET", "/api/v1/events/stream").header("cookie", &goes).body(Body::empty()).unwrap()).await.unwrap();
+
+        let (_, security) = send(&r, request("GET", "/api/v1/security").header("cookie", &stays).body(Body::empty()).unwrap()).await;
+        let browsers = security["browsers"].as_array().unwrap();
+        assert_eq!((browsers.len(), &browsers[0]["this"], &browsers[1]["this"]), (2, &json!(true), &json!(false)));
+        let out = |id: &str| request("DELETE", &format!("/api/v1/security/browsers/{id}")).header("cookie", &stays).header("origin", "http://127.0.0.1:7341").body(Body::empty()).unwrap();
+        let id = browsers[1]["id"].as_str().unwrap();
+        assert_eq!(send(&r, out(id)).await, (StatusCode::OK, json!(true)));
+        assert_eq!(send(&r, out(id)).await, (StatusCode::OK, json!(false)));
+        assert_eq!(send(&r, request("GET", "/api/v1/settings").header("cookie", &goes).body(Body::empty()).unwrap()).await.0, StatusCode::UNAUTHORIZED);
+
+        let soon = std::time::Duration::from_secs(10);
+        let why = tokio::time::timeout(soon, async {
+            loop {
+                match ends.next().await {
+                    Some(Ok(Heard::Close(why))) => break why.map(|w| u16::from(w.code)),
+                    Some(Ok(_)) => {}
+                    _ => break None,
+                }
+            }
+        });
+        assert_eq!(why.await.expect("it ends"), Some(1008));
+        tokio::time::timeout(soon, axum::body::to_bytes(stream.into_body(), 1 << 20)).await.expect("the stream ends too").unwrap();
+        events.append("setting.changed", Some("look.theme"), json!({ "to": "dark" })).unwrap();
+        let heard = tokio::time::timeout(soon, async {
+            while let Some(Ok(said)) = stays_open.next().await {
+                if let Heard::Text(text) = said
+                    && text.contains("setting.changed")
+                {
+                    return true;
+                }
+            }
+            false
+        });
+        assert!(heard.await.expect("the other is still told"));
+    }
+
+    #[tokio::test]
+    async fn a_link_for_another_browser_needs_a_recent_sign_in_and_a_device_makes_none() {
+        let (r, auth, _) = app_and_log();
+        let own = |cookie: &str| request("POST", "/api/v1/session/link").header("cookie", cookie).header("origin", "http://127.0.0.1:7341").body(Body::empty()).unwrap();
+        let cookie = format!("{COOKIE}={}", auth.a_session());
+        let (status, link) = send(&r, own(&cookie)).await;
+        assert_eq!(status, StatusCode::OK, "{link}");
+        // Its session comes as a cookie of its own, and is as old as the one it was made with.
+        let entered = r
+            .clone()
+            .oneshot(request("GET", link["path"].as_str().unwrap()).header("user-agent", "Mozilla/5.0 (X11; Linux x86_64; rv:147.0) Gecko/20100101 Firefox/147.0").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(entered.status(), StatusCode::SEE_OTHER);
+        let theirs = entered.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+        assert_eq!(auth.browsers(Some(&theirs))[0].name, "Firefox on Linux");
+        auth.later(crate::signin::FRESH);
+        for old in [&cookie, &theirs] {
+            let (status, said) = send(&r, own(old)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+            assert!(said["error"]["message"].as_str().unwrap().contains("recent sign-in"), "{said}");
+        }
+        // The key makes one whenever it is asked; a paired device's token never does.
+        let key = |b: axum::http::request::Builder| b.header("authorization", format!("Bearer {KEY}")).header("content-type", "application/json");
+        assert_eq!(send(&r, key(request("POST", "/api/v1/session/link")).body(Body::from(r#"{"app":true}"#)).unwrap()).await.0, StatusCode::OK);
+        let (_, made) = send(&r, key(request("POST", "/api/v1/security/pairing")).body(Body::empty()).unwrap()).await;
+        let pair = Body::from(json!({ "code": made["code"], "name": "The laptop" }).to_string());
+        let (_, paired) = send(&r, request("POST", "/api/v1/pair").header("content-type", "application/json").body(pair).unwrap()).await;
+        let device = format!("Bearer {}", paired["token"].as_str().unwrap());
+        let (status, said) = send(&r, request("POST", "/api/v1/session/link").header("authorization", &device).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "or a lost laptop would let itself in as a browser, for thirty days: {said}");
+    }
+
+    #[tokio::test]
+    async fn too_many_wrong_tries_say_how_long_to_wait() {
+        let (r, _, _) = app_and_log();
+        let try_one = || request("POST", "/api/v1/pair").header("content-type", "application/json").body(Body::from(r#"{"code":"AAAA-BBBB-CCCC","name":"x"}"#)).unwrap();
+        for _ in 0..5 {
+            assert_eq!(send(&r, try_one()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let held = r.clone().oneshot(try_one()).await.unwrap();
+        assert_eq!(held.status(), StatusCode::TOO_MANY_REQUESTS);
+        let after: u64 = held.headers()[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
+        let said: Value = serde_json::from_slice(&axum::body::to_bytes(held.into_body(), 1 << 20).await.unwrap()).unwrap();
+        assert_eq!((said["error"]["code"].as_str(), said["error"]["retry_after_s"].as_u64()), (Some("too_fast"), Some(after)));
+        assert!((890..=900).contains(&after), "{after}");
+        // Any other problem says nothing of waiting.
+        let (_, other) = send(&r, request("GET", "/api/v1/settings").body(Body::empty()).unwrap()).await;
+        assert!(other["error"].get("retry_after_s").is_none(), "{other}");
     }
 
     #[tokio::test]

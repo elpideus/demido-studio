@@ -1,12 +1,12 @@
 /* That Demido is away, and why, as far as that is known. The connection itself (data/core.ts) only knows that nothing
-   answers. The core says beforehand when it was asked to stop or to start again, and when an update takes its place:
-   that is kept here for as long as it is away, so that the card (away.tsx) can say what is going on. */
+   answers. The core says why as it stops (`server.stopping`, DECISIONS F44): that is kept here for as long as it is away, so
+   that the card (away.tsx) can say what is going on. */
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import { connectNow, look, onCoreEvent, onMissed, useConnection, useCore } from '@/data/core'
 import { reloadWindow } from './reload'
 
-export type Reason = 'stopped' | 'restarting' | 'updating'
+export type Reason = 'stopped' | 'ended' | 'restarting' | 'updating' | 'back'
 /** `waiting`: it has not answered since this window opened. `lost`: it did, and does not any more. `newer`: it is back
     as another version than this window. */
 export type Away = { is: 'waiting' } | { is: 'lost'; reason: Reason | null; version: string | null } | { is: 'newer'; version: string }
@@ -20,6 +20,8 @@ const HOLDS_MS = 20_000
 /** Asked this often whether it is back, for a minute; then less. The connection's own pauses grow to half a minute. */
 const ASK_MS = 2000
 const ASK_LATER_MS = 10_000
+
+const WHY: Record<string, Reason> = { asked: 'stopped', system: 'ended', restart: 'restarting', update: 'updating', back: 'back' }
 
 let holding: ReturnType<typeof setTimeout> | null = null
 function because(reason: Reason, version: string | null = null) {
@@ -64,15 +66,13 @@ let following = false
 function follow() {
   if (following) return
   following = true
-  onCoreEvent('server.stop_asked', () => because('stopped'))
-  onCoreEvent('server.restart_asked', () => because('restarting'))
-  onCoreEvent('updates.installed', (e) => because('updating', typeof e.data.to === 'string' ? e.data.to : null))
+  onCoreEvent('server.stopping', (e) => because(WHY[String(e.data.kind)] ?? 'stopped', typeof e.data.version === 'string' ? e.data.version : null))
   onMissed(() => void back())
   useConnection.subscribe((now, before) => { if (now.lost && !before.lost) askUntilBack() })
 }
 
 /** How long it may be away before it is said what to do. One that was stopped comes back only when somebody starts it. */
-const PATIENCE_MS: Record<Reason | 'unknown', number> = { stopped: 0, unknown: 30_000, restarting: 60_000, updating: 120_000 }
+const PATIENCE_MS: Record<Reason | 'unknown', number> = { stopped: 0, ended: 0, unknown: 30_000, restarting: 60_000, updating: 180_000, back: 120_000 }
 
 /** Whether Demido is away, and whether that has taken longer than it should. */
 export function useAway(): { away: Away | null; long: boolean } {

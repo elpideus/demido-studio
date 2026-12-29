@@ -58,6 +58,7 @@ pub mod kept;
 mod lines;
 pub mod linked;
 pub mod listening;
+pub mod log;
 pub mod markets;
 pub mod obeyed;
 pub mod packages;

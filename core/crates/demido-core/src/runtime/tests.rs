@@ -273,11 +273,15 @@ async fn a_download_that_breaks_goes_on_from_where_it_stopped() {
     let kept = std::fs::metadata(&part).unwrap().len();
     assert!(kept > 0, "what arrived before the break is kept");
     assert!(w.runtimes.installed().is_empty());
+    // Why is still known to whoever looks later, also after a restart.
+    let restarted = Runtimes::new(&w.home, w.events.clone(), w.source.clone()).unwrap().status();
+    assert_eq!(restarted.failed.map(|f| (f.backend, f.problem)), Some(("cuda-13.5".into(), err.to_string())));
 
     let done = w.runtimes.install(&w.advice, "cuda-13.5", false).await.unwrap();
     assert_eq!(done.version.as_deref(), Some("version: 777 (stand-in)"));
     assert!(done.checked);
     assert_eq!(*w.stand.ranges_seen.lock().unwrap(), [format!("bytes={kept}-")], "the second try asked only for the rest");
+    assert_eq!(w.runtimes.status().failed, None, "it is past");
     assert_eq!(kinds(&w.events), ["runtime.install.started", "runtime.install.failed", "runtime.install.started", "runtime.installed"]);
     std::fs::remove_dir_all(&w.home).ok();
 }
@@ -326,6 +330,7 @@ async fn it_can_be_stopped_and_only_one_runs_at_a_time() {
     let err = running.await.unwrap().unwrap_err();
     assert!(matches!(err, Error::Stopped(_)), "{err}");
     assert!(w.runtimes.status().installing.is_none());
+    assert_eq!(w.runtimes.status().failed, None, "the person stopped it: nothing failed");
     assert!(!w.runtimes.stop(), "nothing left to stop");
     assert!(std::fs::metadata(w.home.join("runtimes/llama.cpp/downloads").join(format!("{MAIN}.part"))).unwrap().len() > 0, "what was downloaded is kept");
     assert_eq!(kinds(&w.events), ["runtime.install.started", "runtime.install.stopped"]);
@@ -339,6 +344,36 @@ async fn asking_for_a_build_that_is_not_offered_says_what_is() {
     assert!(matches!(err, Error::NotFound(_)));
     assert!(err.to_string().contains("Offered: cuda-13.5"), "{err}");
     std::fs::remove_dir_all(&w.home).ok();
+}
+
+#[test]
+fn after_a_build_that_does_not_work_here_the_next_one_is_offered() {
+    let file = RemoteFile { name: "x".into(), url: "x".into(), size: 1, sha256: None };
+    let offer = |id: &str, recommended| Offer { id: id.into(), name: id.into(), why: String::new(), recommended, file: file.clone(), extra: vec![], size: 1, extra_size: 0, needs_extra: false };
+    let offers = [offer("vulkan", false), offer("cuda-13.5", true), offer("cpu", false)];
+    let has = |backend: &str, version: Option<&str>, caution: Option<&str>| Installed {
+        id: format!("llama.cpp-b1-{backend}"),
+        runtime: RUNTIME.into(),
+        build: "b1".into(),
+        backend: backend.into(),
+        name: backend.into(),
+        files: vec![],
+        checked: true,
+        server: None,
+        lib_dirs: vec![],
+        version: version.map(str::to_string),
+        problem: version.is_none().then(|| "A library is missing.".into()),
+        devices: vec![],
+        caution: caution.map(str::to_string),
+        installed_at: 1,
+        size: 1,
+    };
+    let next = |installed: &[Installed]| next_offer(&offers, installed).map(|o| o.id.clone());
+    assert_eq!(next(&[]).as_deref(), Some("cuda-13.5"), "the recommended one, wherever it is in the list");
+    assert_eq!(next(&[has("cuda-13.5", None, None)]).as_deref(), Some("vulkan"));
+    assert_eq!(next(&[has("cuda-13.5", Some("1"), Some("It sees no graphics card."))]).as_deref(), Some("vulkan"));
+    assert_eq!(next(&[has("cuda-13.5", None, None), has("vulkan", None, None)]).as_deref(), Some("cpu"));
+    assert_eq!(next(&[has("cuda-13.5", None, None), has("vulkan", None, None), has("cpu", None, None)]), None);
 }
 
 #[test]

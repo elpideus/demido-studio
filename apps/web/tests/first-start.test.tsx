@@ -7,12 +7,12 @@ import { FakeCore, Refusal, settle } from './fake-core'
 
 const GB = 1024 ** 3
 const plan = (more: Partial<SetupPlan> = {}): SetupPlan => ({
-  runtime: { installed: false, installing: null, offer: { id: 'vulkan', name: 'llama.cpp (Vulkan)', why: '', size: 0.1 * GB }, problem: null },
+  runtime: { installed: false, installing: null, offer: { id: 'vulkan', name: 'llama.cpp (Vulkan)', why: '', size: 0.1 * GB }, problem: null, broken: null, caution: null, failed: null },
   models: 0, first_model: { repo: 'someone/Little-4B-GGUF', quant: 'Q4_K_M', local_id: 'Little-4B-Q4_K_M', size: 2.4 * GB, why: 'The largest that fits this graphics card whole.' },
   first_model_problem: null, downloading: null, ready: false, ...more,
 })
 const there = { ...plan().runtime, installed: true, offer: null }
-const runtime = (problem: string | null) => ({ runtime: 'llama.cpp', folder: '/x', installed: [{ id: 'a', name: 'llama.cpp b1', problem }], installing: null })
+const cannot = { ...plan().runtime, broken: { id: 'a', name: 'llama.cpp (CUDA)', problem: 'A library is missing.' } }
 const coming = { id: 'd1', repo: 'someone/Little-4B-GGUF', quant: 'Q4_K_M', local_id: 'Little-4B-Q4_K_M', files: [], total: 2.4 * GB, done: 0.6 * GB, state: 'downloading' as const, problem: null, started_at: 1 }
 
 let core: FakeCore, now: SetupPlan, where = ''
@@ -21,7 +21,6 @@ beforeEach(() => {
   vi.resetModules()
   core = new FakeCore()
   core.reply('GET', /^\/setup$/, () => now)
-  core.reply('GET', /^\/runtime$/, () => runtime(null))
   core.reply('GET', /^\/system$/, () => ({ os: { name: 'Linux', version: '1', kernel: '1', arch: 'x86_64' }, cpu: { model: 'A processor', threads: 8, features: [] }, memory: { total_gb: 31.2, available_gb: 20 }, gpus: [{ name: 'A graphics card', vram_gb: 12, shares_memory: false }] }))
 })
 async function show(p: SetupPlan, inSetup = false) {
@@ -89,13 +88,33 @@ describe('the first start', () => {
     expect(screen.getByText('The disk is full.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
   })
-  it('does not take a runtime that does not start for a ready one', async () => {
-    core.reply('GET', /^\/runtime$/, () => runtime('A library is missing.'))
-    await show(plan({ runtime: there, models: 1, first_model: null, ready: true }))
+  it('does not take a runtime that does not start for a ready one, and offers the next', async () => {
+    core.reply('POST', /^\/setup$/, () => now)
+    await show(plan({ runtime: cannot, models: 1, first_model: null }))
     expect(screen.getByRole('heading', { name: 'Demido cannot run models yet' })).toBeTruthy()
     expect(screen.getByText('A library is missing.')).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'On this computer' }).textContent).toContain('The next one to try is llama.cpp (Vulkan).')
+    await press('Get it')
+    expect(core.all('POST', /^\/setup$/)).toHaveLength(1)
+  })
+  it('says where every runtime was tried, with the way to what can be done', async () => {
+    await show(plan({ runtime: { ...cannot, offer: null, problem: 'Every build was tried.' }, models: 1, first_model: null }))
+    expect(screen.getByText('Every build was tried.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Get it' })).toBeNull()
     await press('See what can be done')
     expect(where).toBe('/setup/runtime')
+  })
+  it('still says why an installation failed when the window is loaded again', async () => {
+    await show(plan({ runtime: { ...plan().runtime, failed: { backend: 'vulkan', problem: 'The disk is full.', at: 1 } } }))
+    expect(screen.getByText('The disk is full.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+  })
+  it('says that a runtime sees no graphics card, and gets another one on its own', async () => {
+    core.reply('POST', /^\/setup$/, () => now)
+    await show(plan({ runtime: { ...plan().runtime, installed: true, caution: 'It sees no graphics card.' } }))
+    expect(screen.getByText('It sees no graphics card.')).toBeTruthy()
+    await press('Try llama.cpp (Vulkan)')
+    expect(core.last('POST', /^\/setup$/).body).toEqual({ runtime: true, model: false })
   })
   it('is without its welcome and without “Later” in Setup', async () => {
     await show(plan(), true)

@@ -13,7 +13,7 @@
 //! - `--permission-mode` from the session's level, and `--permission-prompt-tool` pointing at Demido's own
 //!   tool (served by the Demido server for this turn only), so that what Claude Code would ask, the person
 //!   is asked in Demido's window. Without the server, `--permission-prompts none`: nothing can ask, and
-//!   Claude Code is told so.
+//!   Claude Code is told so. Where the tool is stands in a file (`Asks`), not on the command line.
 //! - `--append-system-prompt` with Demido's way of answering (chat::INSTRUCTIONS). Claude Code's own prompt
 //!   stays as it is.
 //!
@@ -21,6 +21,7 @@
 //! it uses. Its own report of that (`apiKeySource`) is shown, so a key in the environment that bills per
 //! token is not missed.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
@@ -46,10 +47,35 @@ pub(crate) struct Options<'a> {
     /// The Claude Code session to go on in, or the id a new one is to have.
     pub session: &'a str,
     pub resume: bool,
-    /// Where Demido's approval tool is for this turn. `None`: nobody can be asked.
-    pub approve_at: Option<&'a str>,
+    /// The file that says where Demido's approval tool is for this turn (`Asks`). `None`: nobody can be asked.
+    pub asks: Option<&'a Path>,
     /// Added to Claude Code's own instructions.
     pub append: &'a str,
+}
+
+/// Where Claude Code asks during one turn: a file of servers that only this user can read. Every user of a computer can
+/// read what stands on a command line, and this address is all it takes to ask, and to use Demido's tools, in the turn's
+/// name. It goes with the turn.
+pub(crate) struct Asks(PathBuf);
+
+impl Asks {
+    pub fn at(folder: &Path, url: &str) -> Result<Self> {
+        std::fs::create_dir_all(folder)?;
+        // Its name is on the command line: it says nothing.
+        let file = folder.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
+        crate::files::write_private(&file, json!({ "mcpServers": { "demido": { "type": "http", "url": url } } }).to_string())?;
+        Ok(Self(file))
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Asks {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 pub(super) fn args(o: &Options) -> Vec<String> {
@@ -62,11 +88,8 @@ pub(super) fn args(o: &Options) -> Vec<String> {
         a.extend(["--effort".into(), effort.into()]);
     }
     a.extend(["--permission-mode".into(), o.mode.into(), "--setting-sources".into(), "user".into(), "--strict-mcp-config".into()]);
-    match o.approve_at {
-        Some(url) => {
-            let servers = json!({ "mcpServers": { "demido": { "type": "http", "url": url } } });
-            a.extend(["--mcp-config".into(), servers.to_string(), "--permission-prompt-tool".into(), "mcp__demido__approve".into()]);
-        }
+    match o.asks {
+        Some(file) => a.extend(["--mcp-config".into(), file.display().to_string(), "--permission-prompt-tool".into(), "mcp__demido__approve".into()]),
         None => a.extend(["--permission-prompts".into(), "none".into()]),
     }
     a.extend(["--append-system-prompt".into(), o.append.into()]);

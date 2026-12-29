@@ -7,9 +7,11 @@
 //!   WhatsApp's helper, the window's files), and only once it is checked: its signature against the public half of
 //!   the project's key built into Demido (minisign, as Tauri signs the desktop app's), and the version written in
 //!   that signature against the version announced, so that an older release cannot pass for a newer one.
-//! - **How:** the new files are unpacked beside the old, then put in their place, the old kept in a folder of their
-//!   own; anything that fails puts the old back. Then the server starts again as it was started: by the person's
-//!   service manager when it started it (systemd, launchd), or by itself.
+//! - **How:** the new files are unpacked beside the old, and the new program is tried on a copy of the database. Then
+//!   it waits until nothing is being answered. Only then are the files put in place of the old, which are kept
+//!   (`change`), and the server starts again as it was started: by the person's service manager when it started it
+//!   (systemd, launchd), or by the version before, which follows it (`watch`). A new version that does not answer
+//!   gives its place back, with the database as it was (DECISIONS F41 to F43).
 //! - **Who:** only a server running from such a folder. The desktop app's core is replaced with the app, by the app
 //!   (F12); a build from the source is updated with git; a build made without the project's key cannot check what
 //!   it would install, so it installs nothing.
@@ -18,13 +20,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
 
+use crate::api::stop::Why;
 use crate::events::EventLog;
 use crate::settings::Settings;
 use crate::{Error, Result, VERSION};
+
+pub mod change;
+pub mod watch;
+
+use change::{AtStart, Last, Place, STAGED};
 
 /// Where the project's releases are.
 pub const RELEASES: &str = "https://github.com/elpideus/demido-studio/releases";
@@ -39,9 +48,14 @@ const PACKAGE_AT_MOST: u64 = 400 * 1024 * 1024;
 /// When the server looks by itself: a while after it starts, then once a day.
 pub const FIRST_LOOK_AFTER: Duration = Duration::from_secs(10 * 60);
 pub const LOOK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-/// Where the new files are unpacked, and where the old ones are kept, inside the folder Demido runs from.
-const STAGED: &str = ".demido-update";
-const BEFORE: &str = ".demido-before";
+/// How long a new version may take to try itself on a copy of the database.
+const TRIAL_AT_MOST: Duration = Duration::from_secs(10 * 60);
+/// How long a new version gets to answer after it was started: at least this, and ten times what its trial took.
+const COMES_UP_WITHIN: Duration = Duration::from_secs(120);
+/// How often it is asked whether anything is still being answered, before the server goes down.
+const ASK_EVERY: Duration = Duration::from_secs(1);
+/// How long a server that was asked to start again may go on before that counts as failed.
+const STOPS_WITHIN: Duration = Duration::from_secs(60);
 
 /// This system, as the release names its packages (`linux-x64`) and as the updater names them (`linux-x86_64`).
 pub fn platform() -> Option<(&'static str, &'static str)> {
@@ -115,14 +129,25 @@ pub struct Offer {
     package: Option<(String, String)>,
 }
 
-/// An install under way.
+/// An install under way, or the way back to the version before.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct Installing {
     pub version: String,
-    /// `downloading`, `checking`, `unpacking`, `replacing` or `restarting`.
+    /// `downloading`, `checking`, `unpacking`, `trying` (the new version, on a copy of the database), `waiting` (for
+    /// what is being answered), `replacing` or `restarting`.
     pub step: String,
     pub done: u64,
     pub total: u64,
+}
+
+/// The version before, that this Demido can go back to.
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = VersionBefore)]
+pub struct Before {
+    pub version: String,
+    /// Going back, what was written since then is not in the database any more, in milliseconds since 1970: the version
+    /// before cannot read it as it is now, and gets the copy made before the update. `null`: nothing is lost.
+    pub loses_since: Option<i64>,
 }
 
 /// Demido's own updates, as the window shows them.
@@ -145,10 +170,12 @@ pub struct UpdatesNow {
     pub checked_at: Option<i64>,
     pub offered: Option<Offer>,
     pub installing: Option<Installing>,
-    /// What went wrong the last time it asked or installed.
+    /// What went wrong the last time it asked or installed. That a version could not be installed or did not come up
+    /// stays until another is installed.
     pub problem: Option<String>,
-    /// The version that was here before this one, kept in the folder until the next update.
-    pub before: Option<String>,
+    /// The version that was here before this one, kept in the folder until the next update. `null` when there is none
+    /// to go back to.
+    pub before: Option<Before>,
     /// Whether a session is being answered now: an update waits for it.
     pub answering: bool,
 }
@@ -159,6 +186,8 @@ struct State {
     checked_at: Option<i64>,
     offered: Option<Offer>,
     installing: Option<Installing>,
+    /// The person would rather not wait for what is being answered.
+    now: bool,
     problem: Option<String>,
 }
 
@@ -208,8 +237,79 @@ const NOTHING_ANNOUNCED: &str = "no release announces an update yet";
 pub enum Restart {
     /// The person's service manager started it: it is asked to start it again (systemd's unit, launchd's agent).
     Manager(Vec<String>),
-    /// It started itself: the new program is started, waiting for this one to stop.
+    /// It started itself: the program is started again, waiting for this one to stop.
     Itself,
+}
+
+/// What an update needs of the server it runs in.
+pub trait Server: Send + Sync {
+    /// Lets no answer begin any more when none is being written now. Whether that is so.
+    fn shut_when_idle(&self) -> bool;
+    /// The server goes on after all: answers may begin again.
+    fn open_again(&self);
+    /// Has the server started again, for this reason. It stops soon after.
+    fn start_again(&self, why: Why) -> Result<()>;
+    /// Whether it stops by now.
+    fn stopping(&self) -> bool;
+}
+
+/// No server runs: `demido update` on its own. Whoever starts Demido next starts the new version.
+pub struct NoServer;
+
+impl Server for NoServer {
+    fn shut_when_idle(&self) -> bool {
+        true
+    }
+    fn open_again(&self) {}
+    fn start_again(&self, _: Why) -> Result<()> {
+        Ok(())
+    }
+    fn stopping(&self) -> bool {
+        true
+    }
+}
+
+/// What a version says of itself when it is tried. An interface between versions: every later Demido answers `update
+/// --trial` with it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tried {
+    pub version: String,
+    /// How many changes the database has had with it.
+    pub database: i64,
+}
+
+/// `demido update --trial <copy>`: this version tried on a copy of the database, which is thrown away after.
+pub fn tried_on(copy: &Path) -> Result<Tried> {
+    Ok(Tried { version: VERSION.to_string(), database: crate::db::try_on(copy)? })
+}
+
+/// How a program just unpacked is asked to try itself.
+type Asks = Arc<dyn Fn(PathBuf, PathBuf) -> BoxFuture<'static, Result<Tried>> + Send + Sync>;
+
+async fn ask_to_try(program: PathBuf, copy: PathBuf) -> Result<Tried> {
+    let mut command = tokio::process::Command::new(&program);
+    command.args(["update", "--trial"]).arg(&copy).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let ended = tokio::time::timeout(TRIAL_AT_MOST, crate::spawn::output_when_free(&mut command))
+        .await
+        .map_err(|_| Error::Other(format!("it was not done after {} minutes.", TRIAL_AT_MOST.as_secs() / 60)))?
+        .map_err(|e| Error::Other(format!("it could not be started ({e}).")))?;
+    if !ended.status.success() {
+        let said = String::from_utf8_lossy(&ended.stderr);
+        let said = said.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("it said nothing").trim_start_matches("demido: ").to_string();
+        return Err(Error::Other(format!("{said} ({}).", ended.status)));
+    }
+    serde_json::from_slice(&ended.stdout).map_err(|_| Error::Other("it did not say which version it is.".into()))
+}
+
+/// Why a version was not installed.
+struct NotInstalled {
+    why: Error,
+    /// How things are now, in words.
+    now: String,
+    /// Whether it would be the same tomorrow: such a version is not tried again by itself.
+    lasting: bool,
 }
 
 pub struct Updates {
@@ -221,8 +321,9 @@ pub struct Updates {
     api: String,
     /// The program running now.
     program: PathBuf,
-    /// Where packages are downloaded to.
-    downloads: PathBuf,
+    /// Demido's data folder.
+    home: PathBuf,
+    asks: Asks,
     state: Mutex<State>,
 }
 
@@ -243,7 +344,18 @@ impl Updates {
             }
         }
         let program = std::env::current_exe().unwrap_or_default();
-        Self { settings, events, http, key: key.filter(|k| !k.trim().is_empty()), releases, api, program, downloads: home.join("updates"), state: Mutex::default() }
+        Self {
+            settings,
+            events,
+            http,
+            key: key.filter(|k| !k.trim().is_empty()),
+            releases,
+            api,
+            program,
+            home: home.to_path_buf(),
+            asks: Arc::new(|program, copy| Box::pin(ask_to_try(program, copy))),
+            state: Mutex::default(),
+        }
     }
 
     /// The same, for a test: its program, its key and a stand-in of the releases.
@@ -251,6 +363,25 @@ impl Updates {
     pub(crate) fn for_a_test(mut self, program: PathBuf, key: &str, at: &str) -> Self {
         (self.program, self.key, self.releases, self.api) = (program, Some(key.to_string()), format!("{at}/releases"), format!("{at}/api/releases"));
         self
+    }
+
+    /// The same, for a test whose new programs are no programs: what one says when it is tried.
+    #[cfg(test)]
+    pub(crate) fn trying(mut self, says: impl Fn(&Path, &Path) -> Result<Tried> + Send + Sync + 'static) -> Self {
+        self.asks = Arc::new(move |program, copy| {
+            let said = says(&program, &copy);
+            Box::pin(async move { said })
+        });
+        self
+    }
+
+    fn place(&self) -> Result<Place> {
+        Place::new(&self.program, &self.home).ok_or_else(|| Error::Other("Demido cannot tell where it runs from.".into()))
+    }
+
+    /// Where packages are downloaded to, and the copy of the database a new version is tried on.
+    fn downloads(&self) -> PathBuf {
+        self.home.join("updates").join("download")
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -287,13 +418,23 @@ impl Updates {
         ("itself", None)
     }
 
-    /// The version kept from before the last update.
-    fn before(&self) -> Option<String> {
-        std::fs::read_to_string(self.folder()?.join(BEFORE).join("version")).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    /// The version kept from before the last update, when this Demido can go back to it.
+    fn before(&self) -> Option<Before> {
+        let place = self.place().ok()?;
+        let kept = place.before()?;
+        // It reads the database as it is, or gets the copy made before the update: without one there is no way back.
+        let loses_since = if crate::db::known() > kept.database { Some(crate::db::copy_for(&place.database, kept.database)?.1) } else { None };
+        Some(Before { version: kept.from, loses_since })
+    }
+
+    /// How the last change ended, when it ended with the version before.
+    fn last(&self) -> Option<Last> {
+        self.place().ok()?.last()
     }
 
     pub fn now(&self) -> UpdatesNow {
         let (how, why_not) = self.how();
+        let (before, last) = (self.before(), self.last().and_then(|l| l.problem));
         let s = self.state();
         UpdatesNow {
             version: VERSION.to_string(),
@@ -306,8 +447,8 @@ impl Updates {
             checked_at: s.checked_at,
             offered: s.offered.clone(),
             installing: s.installing.clone(),
-            problem: s.problem.clone(),
-            before: self.before(),
+            problem: last.or_else(|| s.problem.clone()),
+            before,
             answering: false,
         }
     }
@@ -417,48 +558,187 @@ impl Updates {
         self.events.tell("updates.changed", None, json!({}));
     }
 
-    /// Installs the version offered: downloaded, checked against the project's key and the version it was signed
-    /// for, unpacked, and put in place of the files Demido runs from, the old ones kept. Nothing is replaced before
-    /// the download is checked; a failure while replacing puts the old files back. The server is not started again
-    /// here: `restart` does that.
-    pub async fn install(&self) -> Result<String> {
+    /// Installs the version offered and has the server started again with it: downloaded, checked against the project's
+    /// key and the version it was signed for, unpacked, and tried on a copy of the database. Then it waits until
+    /// nothing is being answered, unless the person said `now`, here or since (`hurry`). Only then are the files put in
+    /// place of those Demido runs from. A failure at any step leaves this version in its place, and the server going on.
+    pub async fn install(&self, server: &dyn Server, now: bool) -> Result<String> {
         self.can_install()?;
+        let place = self.place()?;
         let offer = {
             let mut s = self.state();
             if s.installing.is_some() {
                 return Err(Error::Invalid("An update is being installed already.".into()));
             }
             let offer = s.offered.clone().ok_or_else(|| Error::Invalid("No newer version is offered: look for one first.".into()))?;
-            if offer.package.is_none() {
-                return Err(Error::Invalid(format!("Version {} has no package for this system that Demido can install by itself. Its release page: {}", offer.version, offer.page)));
-            }
             s.installing = Some(Installing { version: offer.version.clone(), step: "downloading".into(), done: 0, total: 0 });
+            (s.now, s.problem) = (now, None);
             offer
         };
-        let done = self.install_offer(&offer).await;
+        place.keep_last(None);
+        let done = self.install_offer(&offer, &place, server).await;
         let mut s = self.state();
-        s.installing = None;
         match &done {
-            Ok(()) => {
-                s.offered = None;
-                s.problem = None;
-                let _ = self.events.append("updates.installed", None, json!({ "from": VERSION, "to": offer.version }));
-            }
-            Err(e) => {
-                s.problem = Some(format!("Version {} was not installed: {e} Nothing was replaced.", offer.version));
-                let _ = self.events.append("updates.install_failed", None, json!({ "version": offer.version, "problem": e.to_string() }));
+            // The rest is said by the new version: `came_up`, or the one before, back in its place.
+            Ok(()) => s.offered = None,
+            Err(NotInstalled { why, now, lasting }) => {
+                let _ = std::fs::remove_dir_all(place.folder.join(STAGED));
+                let problem = format!("Version {} was not installed: {} {now}", offer.version, sentence(why));
+                s.installing = None;
+                let _ = self.events.append("updates.install_failed", None, json!({ "version": offer.version, "problem": why.to_string() }));
+                if *lasting {
+                    place.keep_last(Some(&Last { version: offer.version.clone(), problem: Some(problem.clone()), kept: None, at: crate::now_ms(), went_back: false, told: true }));
+                }
+                s.problem = Some(problem);
             }
         }
         drop(s);
         self.events.tell("updates.changed", None, json!({}));
-        done.map(|()| offer.version)
+        done.map(|()| offer.version).map_err(|e| e.why)
     }
 
-    async fn install_offer(&self, offer: &Offer) -> Result<()> {
-        let (url, signature) = offer.package.clone().expect("checked before");
-        let folder = self.folder().ok_or_else(|| Error::Other("Demido cannot tell where it runs from.".into()))?.to_path_buf();
-        std::fs::create_dir_all(&self.downloads)?;
-        let file = self.downloads.join(url.rsplit('/').next().filter(|n| !n.is_empty() && !n.contains("..")).unwrap_or("package"));
+    async fn install_offer(&self, offer: &Offer, place: &Place, server: &dyn Server) -> std::result::Result<(), NotInstalled> {
+        let failed = |lasting: bool| move |why: Error| NotInstalled { why, now: "Nothing was replaced.".into(), lasting };
+        let new = self.fetch(offer, &place.folder).await.map_err(failed(false))?;
+        let within = self.try_out(&new, &offer.version, place).await.map_err(failed(true))?;
+        self.until_idle(&offer.version, server).await;
+        self.step(&offer.version, "replacing", 0, 0);
+        let put = {
+            let (place, version) = (place.clone(), offer.version.clone());
+            tokio::task::spawn_blocking(move || place.put(&new, VERSION, &version, within.as_secs())).await.unwrap_or_else(|e| Err(Error::Other(e.to_string())))
+        };
+        let _ = std::fs::remove_dir_all(place.folder.join(STAGED));
+        let started = match put {
+            Ok(()) => self.start_again(&offer.version, server, Why::Update).await.inspect_err(|_| {
+                if let Some(note) = place.note()
+                    && let Err(e) = place.undo(&note)
+                {
+                    tracing::error!("The files of this version could not be put back: {e} That is done when Demido starts next.");
+                }
+            }),
+            put => put,
+        };
+        started.map_err(|why| {
+            server.open_again();
+            NotInstalled { why, now: format!("Version {VERSION} goes on, in its place."), lasting: true }
+        })
+    }
+
+    /// Goes back to the version before, as the person asked: written down, and done at the next start, by the version
+    /// that leaves, before it opens the database. Waits for what is being answered, as an install does.
+    pub async fn go_back(&self, server: &dyn Server, now: bool) -> Result<String> {
+        let to = self.can_go_back()?;
+        let place = self.place()?;
+        let kept = place.before().ok_or_else(|| Error::Invalid("The version before is not kept any more.".into()))?;
+        {
+            let mut s = self.state();
+            if s.installing.is_some() {
+                return Err(Error::Invalid("An update is being installed already.".into()));
+            }
+            s.installing = Some(Installing { version: to.clone(), step: "waiting".into(), done: 0, total: 0 });
+            (s.now, s.problem) = (now, None);
+        }
+        self.until_idle(&to, server).await;
+        let done = match place.ask_back(kept, VERSION) {
+            Ok(()) => self.start_again(&to, server, Why::Back).await.inspect_err(|_| place.stay()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = &done {
+            server.open_again();
+            let mut s = self.state();
+            s.installing = None;
+            s.problem = Some(format!("Demido did not go back to version {to}: {} Version {VERSION} goes on.", sentence(e)));
+            drop(s);
+            self.events.tell("updates.changed", None, json!({}));
+        }
+        done.map(|()| to)
+    }
+
+    /// Whether this Demido can go back to the version before, and to which.
+    pub fn can_go_back(&self) -> Result<String> {
+        let (how, why_not) = self.how();
+        if how != "itself" || why_not.is_some() {
+            return Err(Error::Invalid(why_not.unwrap_or_else(|| "This Demido does not update itself.".into())));
+        }
+        if self.state().installing.is_some() {
+            return Err(Error::Invalid("An update is being installed already.".into()));
+        }
+        self.before().map(|b| b.version).ok_or_else(|| Error::Invalid("There is no version to go back to: the one before is kept from one update to the next.".into()))
+    }
+
+    /// The version being put in this one's place.
+    pub fn coming(&self) -> Option<String> {
+        self.state().installing.as_ref().map(|i| i.version.clone())
+    }
+
+    /// The person would rather not wait. Whether something was under way that now goes on at once.
+    pub fn hurry(&self) -> bool {
+        let mut s = self.state();
+        s.now |= s.installing.is_some();
+        s.installing.is_some()
+    }
+
+    /// Waits until nothing is being answered, and from then on lets nothing begin. Cut short when the person says so:
+    /// what is being answered then is stopped with the server, and what was written of it is kept.
+    async fn until_idle(&self, version: &str, server: &dyn Server) {
+        let mut told = false;
+        while !server.shut_when_idle() && !self.state().now {
+            if !std::mem::replace(&mut told, true) {
+                self.step(version, "waiting", 0, 0);
+            }
+            tokio::time::sleep(ASK_EVERY).await;
+        }
+    }
+
+    /// Has the server started again and waits until it stops: whoever was asked may say yes and then not do it.
+    async fn start_again(&self, version: &str, server: &dyn Server, why: Why) -> Result<()> {
+        self.step(version, "restarting", 0, 0);
+        server.start_again(why)?;
+        let asked = std::time::Instant::now();
+        while !server.stopping() {
+            if asked.elapsed() > STOPS_WITHIN {
+                return Err(Error::Other(format!("The server was to be started again, and was not within {} seconds.", STOPS_WITHIN.as_secs())));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
+    /// Asks the new version to try itself on a copy of the database, before anything is replaced: that it runs on this
+    /// computer at all, is the version announced, and can go on with what the person has. How long it may take to come
+    /// up afterwards, by how long that took.
+    async fn try_out(&self, new: &Path, version: &str, place: &Place) -> Result<Duration> {
+        self.step(version, "trying", 0, 0);
+        let copy = self.downloads().join("trial.db");
+        let began = std::time::Instant::now();
+        let said = async {
+            let (from, to) = (place.database.clone(), copy.clone());
+            tokio::task::spawn_blocking(move || match crate::db::version_of(&from)? {
+                Some(has) => crate::db::copy_whole(&from, &to, has),
+                None => Ok(()),
+            })
+            .await
+            .unwrap_or_else(|e| Err(Error::Other(e.to_string())))
+            .map_err(|e| Error::Other(format!("The database could not be copied to try the new version on it: {e}")))?;
+            (self.asks)(new.join(&place.program), copy.clone()).await.map_err(|e| Error::Other(format!("It was tried on a copy of the database first, and did not work: {e}")))
+        }
+        .await;
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(copy.with_file_name(format!("trial.db{end}")));
+        }
+        let said = said?;
+        if said.version != version {
+            return Err(Error::Invalid(format!("The program in the package says it is version {}.", said.version)));
+        }
+        Ok(COMES_UP_WITHIN.max(began.elapsed() * 10))
+    }
+
+    /// Downloads the package of a version, checks it and unpacks it: the folder with its files.
+    async fn fetch(&self, offer: &Offer, folder: &Path) -> Result<PathBuf> {
+        let (url, signature) = offer.package.clone().ok_or_else(|| Error::Invalid("Its release has no package for this system.".into()))?;
+        let downloads = self.downloads();
+        std::fs::create_dir_all(&downloads)?;
+        let file = downloads.join(url.rsplit('/').next().filter(|n| !n.is_empty() && !n.contains("..")).unwrap_or("package"));
         // Downloaded, a piece at a time, to a file.
         {
             use tokio::io::AsyncWriteExt;
@@ -502,18 +782,7 @@ impl Updates {
             tokio::task::spawn_blocking(move || unpack(&file, &staged, zip)).await.map_err(|e| Error::Other(e.to_string()))?
         };
         let _ = std::fs::remove_file(&file);
-        let inside = match unpacked {
-            Ok(inside) => inside,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&staged);
-                return Err(e);
-            }
-        };
-        self.step(&offer.version, "replacing", 0, 0);
-        let program = self.program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "demido".into());
-        let replaced = replace(&folder, &inside, &program);
-        let _ = std::fs::remove_dir_all(&staged);
-        replaced
+        unpacked.inspect_err(|_| drop(std::fs::remove_dir_all(&staged)))
     }
 
     /// Whether this Demido would install the version offered now, and why not in words.
@@ -567,58 +836,155 @@ impl Updates {
         Restart::Itself
     }
 
-    /// Starts the server again, after an update or when asked (F30): the service manager is asked, or the program
-    /// started, waiting for this one to stop (`serve --after-update`). `Ok(true)`: this server should stop now.
-    pub fn restart(&self, args: &[String]) -> Result<bool> {
-        match self.restart_plan() {
-            Restart::Manager(command) => {
-                std::process::Command::new(&command[0])
-                    .args(&command[1..])
-                    .stdin(std::process::Stdio::null())
-                    .spawn()
-                    .map_err(|e| Error::Other(format!("{} could not be asked to start Demido again ({e}).", command[0])))?;
-                Ok(false)
-            }
+    /// Starts the server again, for an update, the way back, or when asked (F30): the service manager is asked, or a
+    /// program started that waits for this one to stop. After an update that is the version before, which follows the
+    /// new one (`watch`). `Ok(true)`: this server should stop now. `Ok(false)`: the service manager stops it.
+    pub fn restart(&self, args: &[String], why: Why) -> Result<bool> {
+        let manager = match self.restart_plan() {
+            Restart::Manager(command) => command,
             Restart::Itself => {
-                let mut again = std::process::Command::new(&self.program);
-                again
-                    .args(args.iter().filter(|a| *a != "--after-update"))
-                    .arg("--after-update")
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt;
-                    again.process_group(0);
+                let as_before = args.iter().filter(|a| *a != "--after-update").cloned().chain(["--after-update".to_string()]);
+                let (program, args): (PathBuf, Vec<String>) = if why == Why::Update {
+                    let watch = ["update".to_string(), "--watch".into(), std::process::id().to_string(), "--".into()];
+                    (self.place()?.program_before(), watch.into_iter().chain(as_before).collect())
+                } else {
+                    (self.program.clone(), as_before.collect())
+                };
+                crate::spawn::when_free(&mut watch::on_its_own(&program, &args)).map_err(|e| Error::Other(format!("Demido could not be started again ({e}).")))?;
+                return Ok(true);
+            }
+        };
+        let refused = |why: String| Error::Other(format!("{} could not have Demido started again ({why}).", manager[0]));
+        let mut asked = std::process::Command::new(&manager[0])
+            .args(&manager[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| refused(e.to_string()))?;
+        // A refusal comes at once. launchctl may take as long as this server does to stop: it is not waited for.
+        for _ in 0..40 {
+            match asked.try_wait()? {
+                Some(done) if done.success() => return Ok(false),
+                Some(done) => {
+                    let mut said = String::new();
+                    if let Some(mut from) = asked.stderr.take() {
+                        let _ = std::io::Read::read_to_string(&mut from, &mut said);
+                    }
+                    return Err(refused(if said.trim().is_empty() { done.to_string() } else { said.trim().to_string() }));
                 }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-                    again.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
-                }
-                again.spawn().map_err(|e| Error::Other(format!("Demido could not be started again ({e}).")))?;
-                Ok(true)
+                None => std::thread::sleep(Duration::from_millis(50)),
             }
         }
+        Ok(false)
     }
 
-    /// Whether this Demido would install an offered update by itself now: the person lets it, it can, one is
-    /// offered with a package for this system, and nothing is being answered.
-    pub fn would_install_by_itself(&self, busy: bool) -> bool {
-        let now = self.now();
-        now.auto && now.how == "itself" && now.why_not.is_none() && now.installing.is_none() && now.offered.as_ref().is_some_and(|o| o.installable) && !busy
+    /// Whether this Demido would install an offered update by itself: the person lets it, it can, and one is offered
+    /// with a package for this system. Not one that did not work here, or that the person went back from.
+    pub fn would_install_by_itself(&self) -> bool {
+        let (now, left) = (self.now(), self.last().map(|l| l.version));
+        now.auto && now.how == "itself" && now.why_not.is_none() && now.installing.is_none() && now.offered.is_some_and(|o| o.installable && left.as_ref() != Some(&o.version))
     }
 
-    /// Forgets the old files kept from before the last update, once the new version has started: called when the
-    /// server starts. They stay one start, so that a version that does not start leaves the old one to go back to.
+    /// Takes away what an install that did not end left behind: called when the server starts.
     pub fn tidy(&self) {
         if let Some(folder) = self.folder() {
             let _ = std::fs::remove_dir_all(folder.join(STAGED));
         }
-        let _ = std::fs::remove_dir_all(&self.downloads);
+        let _ = std::fs::remove_dir_all(self.downloads());
     }
+
+    /// Asks this server whether it answers, as anyone would, until it does: then this version stays (F42).
+    pub async fn comes_up(&self, at: std::net::SocketAddr) {
+        // Without the proxy the environment may name: this never leaves the computer.
+        let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().expect("a client can be made");
+        loop {
+            // First after a moment: what goes wrong right after a start has gone wrong by then.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if let Ok(said) = http.get(format!("http://{at}/api/v1/health")).send().await
+                && let Ok(said) = said.bytes().await
+                && serde_json::from_slice::<serde_json::Value>(&said).is_ok_and(|h| h["version"] == VERSION)
+            {
+                return self.came_up();
+            }
+        }
+    }
+
+    /// This version answers: when it was on trial, it stays, and the one before is kept to go back to.
+    pub fn came_up(&self) {
+        let Ok(place) = self.place() else { return };
+        let Some(note) = place.note().filter(|n| n.to == VERSION && !n.back) else { return };
+        place.came_up();
+        let _ = self.events.append("updates.installed", None, json!({ "from": note.from, "to": note.to }));
+        self.events.tell("updates.changed", None, json!({}));
+    }
+
+    /// Says in the log, once, how a change ended that ended while no server ran.
+    pub fn say_how_it_ended(&self) {
+        let Ok(place) = self.place() else { return };
+        let Some(last) = place.last().filter(|l| !l.told) else { return };
+        if let Some(problem) = &last.problem {
+            tracing::warn!("{problem}");
+        }
+        let kind = if last.went_back { "updates.went_back" } else { "updates.install_failed" };
+        let _ = self.events.append(kind, None, json!({ "version": last.version, "problem": last.problem, "kept": last.kept }));
+        place.keep_last(Some(&Last { told: true, ..last }));
+    }
+}
+
+/// Where this program runs from. Asked for before anything is moved: the system names a program by where it was.
+pub fn here(home: &Path) -> Option<Place> {
+    Place::new(&std::env::current_exe().ok()?, home)
+}
+
+/// What a server that starts finds of a change of version, before it opens the database. Whoever still has that open
+/// gets a minute to end.
+pub async fn begins(place: &Place) -> Result<AtStart> {
+    let asked = std::time::Instant::now();
+    loop {
+        match place.at_start(VERSION) {
+            Err(Error::Busy(_)) if asked.elapsed() < Duration::from_secs(60) => tokio::time::sleep(Duration::from_millis(500)).await,
+            found => return found,
+        }
+    }
+}
+
+/// Ends this server when it has not answered in time: a new version on trial that hangs. Whoever started it starts it
+/// again, or the version before, and that gives the place back.
+pub fn give_up_after(place: &Place, within_s: u64) {
+    let place = place.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(within_s));
+        // Not one that is about another version by now.
+        if place.note().is_some_and(|n| n.to == VERSION && !n.back) {
+            place.failed(&format!("It did not answer within {within_s} seconds."));
+            tracing::error!("Version {VERSION} did not answer within {within_s} seconds: the version before comes back.");
+            std::process::exit(1);
+        }
+    });
+}
+
+/// This version gave its place back: the one before goes on from here, with the same options. As this very process where
+/// the system can do that, so that whoever started it still has it.
+pub fn hand_over(place: &Place, args: &[String]) -> Result<()> {
+    let program = place.program();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = std::process::Command::new(&program).args(args).exec();
+        Err(Error::Other(format!("The version before is back in its place and could not be started ({e}): start it with \"{}\" serve", program.display())))
+    }
+    #[cfg(not(unix))]
+    {
+        watch::on_its_own(&program, args).spawn().map_err(|e| Error::Other(format!("The version before is back in its place and could not be started ({e}).")))?;
+        Ok(())
+    }
+}
+
+/// What went wrong, so that another sentence can follow it.
+fn sentence(e: &Error) -> String {
+    let said = e.to_string();
+    if said.ends_with(['.', '!', '?']) { said } else { format!("{said}.") }
 }
 
 fn host(url: &str) -> String {
@@ -657,43 +1023,22 @@ fn unpack(file: &Path, into: &Path, zip: bool) -> Result<PathBuf> {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
         }
     }
+    // Put in place by moving them: what a power cut leaves then are these files, and not empty ones by their names.
+    on_the_disk(inside)?;
     Ok(inside.clone())
 }
 
-/// Puts the new files in place of the old: each old one moved into a folder of its own (`.demido-before`), then the
-/// new one moved in. A failure puts back what was moved. The program running now can be moved on every system: it
-/// goes on running from its new name until it stops.
-fn replace(folder: &Path, new: &Path, program: &str) -> Result<()> {
-    let before = folder.join(BEFORE);
-    let _ = std::fs::remove_dir_all(&before);
-    std::fs::create_dir_all(&before)?;
-    std::fs::write(before.join("version"), VERSION)?;
-    let helper = if cfg!(windows) { "demido-whatsapp.exe" } else { "demido-whatsapp" };
-    let names: Vec<&str> = [program, helper, "ui", "README.txt", "LICENSE.txt"].into_iter().filter(|n| new.join(n).exists()).collect();
-    let mut moved_out: Vec<&str> = Vec::new();
-    let mut moved_in: Vec<&str> = Vec::new();
-    let undo = |moved_out: &[&str], moved_in: &[&str]| {
-        for n in moved_in {
-            let _ = std::fs::rename(folder.join(n), new.join(n));
+fn on_the_disk(folder: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            on_the_disk(&path)?;
+        } else {
+            // Windows flushes only a file that is open to be written.
+            std::fs::OpenOptions::new().read(true).write(cfg!(windows)).open(&path)?.sync_all()?;
         }
-        for n in moved_out {
-            let _ = std::fs::rename(before.join(n), folder.join(n));
-        }
-    };
-    for n in &names {
-        if folder.join(n).exists() {
-            if let Err(e) = std::fs::rename(folder.join(n), before.join(n)) {
-                undo(&moved_out, &moved_in);
-                return Err(Error::Other(format!("{n} could not be moved aside ({e}).")));
-            }
-            moved_out.push(n);
-        }
-        if let Err(e) = std::fs::rename(new.join(n), folder.join(n)) {
-            undo(&moved_out, &moved_in);
-            return Err(Error::Other(format!("The new {n} could not be put in place ({e}).")));
-        }
-        moved_in.push(n);
     }
+    crate::files::settle(&folder.join("all of it"));
     Ok(())
 }
 

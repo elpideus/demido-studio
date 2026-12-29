@@ -10,6 +10,7 @@ import { useConnection } from '@/data/core'
 import { meshCss, wallpaperStyle, type Mesh } from '@/data/wallpaper'
 import { Button, Signal } from '@/ui'
 import { clock, namedDay } from '@/ui/format'
+import { eachPage } from '@/ui/pages'
 import { reloadWindow } from './reload'
 import './gate.css'
 
@@ -32,6 +33,25 @@ function Clock() {
   )
 }
 
+/** Covers a window that was taken out of Demido, and all that is put into it later: seen, pressed and read out it is none
+    of it. What it is for is said on the window itself. */
+function cover(doc: Document): () => void {
+  const over = doc.createElement('div')
+  over.className = 'gate gate--out'
+  over.textContent = 'Demido is locked in this browser. Its own window says why.'
+  doc.documentElement.append(over)
+  doc.body.setAttribute('inert', '')
+  doc.body.style.visibility = 'hidden'
+  const keys = (e: Event) => e.stopImmediatePropagation()
+  doc.defaultView?.addEventListener('keydown', keys, true)
+  return () => {
+    over.remove()
+    doc.body.removeAttribute('inert')
+    doc.body.style.visibility = ''
+    doc.defaultView?.removeEventListener('keydown', keys, true)
+  }
+}
+
 export function Gate({ title, sub, children }: { title: string; sub?: ReactNode; children: ReactNode }) {
   const box = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
@@ -43,7 +63,11 @@ export function Gate({ title, sub, children }: { title: string; sub?: ReactNode;
     // The window's own keys (the search, the windows) are for what is under it. What the browser does with a key stays.
     const keys = (e: KeyboardEvent) => { if (!own.contains(e.target as Node) || e.ctrlKey || e.metaKey || e.altKey || /^F\d/.test(e.key)) e.stopPropagation() }
     window.addEventListener('keydown', keys, true)
+    const uncover: (() => void)[] = []
+    const noMore = eachPage((doc) => { if (doc !== document) uncover.push(cover(doc)) })
     return () => {
+      noMore()
+      uncover.forEach((u) => u())
       window.removeEventListener('keydown', keys, true)
       under.forEach((e) => e.removeAttribute('inert'))
       was?.focus?.({ preventScroll: true })

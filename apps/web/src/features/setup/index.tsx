@@ -4,9 +4,10 @@ import { useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { AudioLines, Box, Cpu, Globe, HardDrive, MemoryStick, MonitorCog, RefreshCw, Server, Zap } from 'lucide-react'
 import type { Feature } from '@/app/registry'
-import { useCore, type CoreRuntimeStatus, type CoreSystem } from '@/data/core'
+import { coreSend, useCore, type CoreSystem } from '@/data/core'
 import { useCoreData } from '@/data/read'
-import { GettingStarted, useSetupPlan } from '@/features/sessions/start'
+import { toast } from '@/data/toasts'
+import { GettingStarted, useSetupPlan, type SetupPlan } from '@/features/sessions/start'
 import { Button, Glyph, Icon, Section, SettingRow, Signal, Skeleton } from '@/ui'
 import { plural } from '@/ui/format'
 import { Fact, FactList, Fold, List, Place } from '@/ui/list'
@@ -64,6 +65,28 @@ function Part({ title, what, state, meta, to, label }: { title: string; what: st
   )
 }
 
+/** After a runtime that does not work here, or not as it could: the next one, with one button. And how the last installation
+    failed, as long as nothing newer was tried. */
+function Next({ plan: { runtime: r }, again }: { plan: SetupPlan; again: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const get = async () => {
+    setBusy(true)
+    try { await coreSend('POST', '/setup', { runtime: true, model: false }) } catch (e) { toast(`Not begun. ${(e as Error).message}`, undefined, 'task-failed') }
+    setBusy(false)
+    again()
+  }
+  if (r.installing) return null
+  const failed = !r.installed && r.failed && r.failed.problem !== r.broken?.problem ? r.failed.problem : null
+  return (
+    <>
+      {failed && <Signal level="caution">The last installation failed. {failed}</Signal>}
+      {(r.broken || r.caution) && (r.offer
+        ? <Signal level="caution" actions={<Button size="sm" variant="primary" disabled={busy} onClick={() => void get()}>Try {r.offer.name}</Button>}>{r.broken ? `${r.broken.name} does not start on this computer.` : r.caution} Another build may do better: {r.offer.name}. {r.offer.why}</Signal>
+        : r.broken && r.problem && <Signal level="caution">{r.problem}</Signal>)}
+    </>
+  )
+}
+
 function SetupPage() {
   const go = useNavigate()
   const core = useCore()
@@ -72,14 +95,9 @@ function SetupPage() {
   const voice = useCoreData<VoiceState>('/voice', on).data
   const browser = useCoreData<BrowserState>('/browser', on).data
   const { plan, error, again } = useSetupPlan()
-  // The plan says a runtime is installed; whether one of them starts, only the runtimes themselves do.
-  const first = useCoreData<CoreRuntimeStatus>('/runtime', on).data
-  const [newer, setNewer] = useState<CoreRuntimeStatus | null>(null)
-  const installed = (newer ?? first)?.installed ?? []
-  const broken = installed.length > 0 && installed.every((r) => r.problem)
   const state: Record<At, State> = {
     computer: system.data ? 'done' : 'unknown',
-    runtime: !plan ? 'unknown' : plan.runtime.installing ? 'busy' : broken ? 'broken' : plan.runtime.installed ? 'done' : 'missing',
+    runtime: !plan ? 'unknown' : plan.runtime.installing ? 'busy' : plan.runtime.broken ? 'broken' : plan.runtime.installed ? 'done' : 'missing',
     model: !plan ? 'unknown' : plan.models > 0 ? 'done' : plan.downloading ? 'busy' : 'missing',
     voice: !voice ? 'unknown' : voice.downloading ? 'busy' : voice.ready ? 'done' : 'missing',
     browser: !browser ? 'unknown' : browser.downloading ? 'busy' : browser.kept ? 'done' : 'missing',
@@ -110,7 +128,7 @@ function SetupPage() {
         </List>
       </Side>
       {at === 'computer' && <Computer data={system.data} error={system.error} again={system.again} />}
-      {at === 'runtime' && <Page title="Model runtime" sub={state.runtime === 'done' ? 'Installed' : state.runtime === 'broken' ? 'Does not start' : 'The program that runs models'}><Runtime onStatus={setNewer} /></Page>}
+      {at === 'runtime' && <Page title="Model runtime" sub={state.runtime === 'done' ? 'Installed' : state.runtime === 'broken' ? 'Does not start' : 'The program that runs models'}>{plan && <Next plan={plan} again={again} />}<Runtime onRead={again} /></Page>}
       {at === 'model' && (
         <Page title="A model" sub={plan && plan.models > 0 ? `${plural(plan.models, 'model')} on this computer` : 'None on this computer yet'} actions={plan && plan.models > 0 ? <Button size="sm" onClick={() => go('/models')}>Open Models</Button> : undefined}>
           {error && <Signal level="caution" actions={<Button size="sm" onClick={again}>Try again</Button>}>What is missing could not be read. {error}</Signal>}

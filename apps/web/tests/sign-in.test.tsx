@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router'
 import { CoreProblem } from '@/data/core'
 import { useToasts } from '@/data/toasts'
 import { heldUntil, SignInBox } from '@/features/signin/box'
+import { FIXED } from '../fixed'
 import { feature } from '@/features/signin'
 import type { Here, Security } from '@/features/signin/security'
 import { FakeCore, Refusal, settle } from './fake-core'
@@ -93,7 +94,7 @@ describe('the password and the code', () => {
   })
   it('wait where there were too many tries, and say until when', async () => {
     await box(here())
-    core.reply('POST', /^\/sign-in\/password$/, () => new Refusal(409, 'busy', 'Too many wrong tries from here: try again in 15 minutes.'))
+    core.reply('POST', /^\/sign-in\/password$/, () => new Refusal(429, 'too_fast', 'Too many wrong tries from here: try again in 15 minutes.', 900))
     type(field(), 'made up for a test'); type(code(), '123456')
     await submit()
     expect(screen.getByRole('alert').textContent).toMatch(/Too many wrong tries from here\. You can try again at \d\d:\d\d/)
@@ -101,15 +102,35 @@ describe('the password and the code', () => {
     await submit()
     expect(core.all('POST', /password/)).toHaveLength(1)
   })
-  it('read the time to wait from what the core says, and from nothing else', () => {
-    expect(heldUntil(new CoreProblem('Too many wrong tries from here: try again in 1 minute.', 'busy', 409), 0)).toBe(60_000)
-    expect(heldUntil(new CoreProblem('Wait 5 minutes.', 'invalid', 422), 0)).toBeNull()
+  it('take the time to wait from the core’s number, never from its words', () => {
+    expect(heldUntil(new CoreProblem('Too many wrong tries from here.', 'too_fast', 429, 61), 0)).toBe(61_000)
+    expect(heldUntil(new CoreProblem('Wait 5 minutes.', 'too_fast', 429), 0)).toBeNull()
     expect(heldUntil(new Error('5 minutes'), 0)).toBeNull()
+  })
+  it('say a wait of seconds in the core’s words, and are open again after it', async () => {
+    vi.useFakeTimers()
+    try {
+      core.reply('GET', /^\/sign-in$/, () => here())
+      render(<SignInBox version="0.1.0" />)
+      await act(() => vi.advanceTimersByTimeAsync(50))
+      core.reply('POST', /^\/sign-in\/password$/, () => new Refusal(429, 'too_fast', 'Wait a moment.', 2))
+      type(field(), 'made up for a test'); type(code(), '123456')
+      fireEvent.submit(field().form!)
+      await act(() => vi.advanceTimersByTimeAsync(50))
+      expect(screen.getByRole('alert').textContent).toContain('Wait a moment.')
+      await act(() => vi.advanceTimersByTimeAsync(2100))
+      type(code(), '654321')
+      fireEvent.submit(field().form!)
+      await act(() => vi.advanceTimersByTimeAsync(50))
+      expect(core.all('POST', /password/)).toHaveLength(2)
+    } finally { vi.useRealTimers() }
   })
 })
 
 describe('the screen', () => {
-  const state = (more: Partial<Security> = {}): Security => ({ here: here(), passkeys: [], password: false, code: false, devices: [], browsers: 1, fresh: true, certificate: null, authority: null, beyond: null, tls: 'lan', ...more })
+  const mine: Security['browsers'][number] = { id: 'b1', name: 'Firefox on Linux', by: 'link', at: '', signed_in_at: 1, used_at: 2, this: true }
+  const theirs = (id: string, name: string) => ({ ...mine, id, name, by: 'password' as const, at: 'demido.example.test', this: false })
+  const state = (more: Partial<Security> = {}): Security => ({ here: here(), passkeys: [], password: false, code: false, devices: [], browsers: [mine], fresh: true, certificate: null, authority: null, beyond: null, tls: 'lan', ...more })
   const show = async (at: string, s: Security) => {
     core.reply('GET', /^\/security$/, () => s)
     render(<MemoryRouter initialEntries={[`/signing-in${at}`]}><feature.Page /></MemoryRouter>)
@@ -119,10 +140,28 @@ describe('the screen', () => {
   const passkey = { id: 'k1', name: 'My phone', rp_id: 'demido.example.test', created_at: 1, used_at: null }
 
   it('has each way in as a place, with what is set up', async () => {
-    await show('', state({ passkeys: [passkey], browsers: 3 }))
+    await show('', state({ passkeys: [passkey], browsers: [mine, theirs('b2', 'Safari on iPhone')] }))
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('From elsewhere')
     await press(document.querySelector<HTMLElement>('[data-item="Passkeys"]')!)
     expect(screen.getByText('My phone')).toBeTruthy()
+  })
+  it('names each browser signed in, says which is this one, and signs one of them out', async () => {
+    core.reply('DELETE', /^\/security\/browsers\/b2$/, () => true)
+    await show('/browsers', state({ browsers: [mine, theirs('b2', 'Safari on iPhone')] }))
+    expect(screen.getByText('Firefox on Linux, this one')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Sign out Firefox on Linux…' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Sign the others out…' })).toBeNull()
+    await press(screen.getByRole('button', { name: 'Sign out Safari on iPhone…' }))
+    expect(core.all('DELETE', /browsers/)).toHaveLength(0)
+    await press(within(screen.getByRole('dialog')).getByRole('button', { name: 'Sign it out' }))
+    expect(core.all('DELETE', /browsers\/b2/)).toHaveLength(1)
+  })
+  it('signs all the others out at once where there are more', async () => {
+    core.reply('POST', /^\/security\/browsers\/sign-out$/, () => 2)
+    await show('/browsers', state({ browsers: [mine, theirs('b2', 'Safari on iPhone'), theirs('b3', 'Chrome on Android')] }))
+    await press(screen.getByRole('button', { name: 'Sign the others out…' }))
+    await press(within(screen.getByRole('dialog')).getByRole('button', { name: 'Sign them out' }))
+    expect(core.all('POST', /sign-out/)).toHaveLength(1)
   })
   it('asks before the only way in is removed, and says that it is', async () => {
     core.reply('DELETE', /^\/security\/passkeys\/k1$/, () => true)
@@ -158,4 +197,13 @@ describe('the screen', () => {
     await press(screen.getByRole('button', { name: 'Set it up…' }))
     expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Copy the secret' })).toBeTruthy()
   })
+})
+
+it('is no part of the window that a change made by a model may touch, nor is what covers it', () => {
+  const files = Object.keys(import.meta.glob(['../src/features/signin/*', '../src/app/{gate,away,command}.*'])).map((f) => f.replace('../', ''))
+  expect(files.length).toBeGreaterThan(10)
+  expect(files.filter((f) => !FIXED.includes(f))).toEqual([])
+  // What the build does not have, the list does not name.
+  const all = new Set(Object.keys(import.meta.glob('../src/**/*')).map((f) => f.replace('../', '')))
+  expect(FIXED.filter((f) => !all.has(f))).toEqual([])
 })

@@ -49,7 +49,7 @@ export function SignInPage() {
   }
   const end: Record<At, string | null> = {
     elsewhere: s && (s.beyond ? 'On' : 'Off'), passkeys: s && String(s.passkeys.length || ''), password: s && (s.password && s.code ? 'On' : s.password || s.code ? 'Half' : ''),
-    computers: s && String(s.devices.length || ''), browsers: s && String(s.browsers || ''),
+    computers: s && String(s.devices.length || ''), browsers: s && String(s.browsers.length || ''),
   }
   const of = s && { s, act, read }
   return (
@@ -317,17 +317,28 @@ function Computers({ s, act, read }: Of) {
 
 /* ───────── browsers ───────── */
 
+/** What it signed in with. */
+const WITH: Record<Security['browsers'][number]['by'], string> = { unknown: '', link: 'with a link from the terminal', app: 'by itself', browser: 'with a link from another browser', passkey: 'with a passkey', password: 'with the password and a code' }
+const nameOf = (b: Security['browsers'][number]) => (b.by === 'app' ? 'The Demido app' : b.name || 'A browser')
+
 function Browsers({ s, act }: Of) {
   const [asking, setAsking] = useState(false)
-  const others = s.browsers - 1
+  const [taking, setTaking] = useState<Security['browsers'][number] | null>(null)
+  const others = s.browsers.filter((b) => !b.this).length
   return (
-    <Page title="Browsers" sub={others > 0 ? `${s.browsers} signed in` : 'Only this one'}>
+    <Page title="Browsers" sub={others > 0 ? `${s.browsers.length} signed in` : 'Only this one'}
+      actions={others > 1 ? <Button size="sm" onClick={() => setAsking(true)}><Icon icon={LogOut} size="sm" />Sign the others out…</Button> : undefined}>
+      <p className="sin-note">{others > 0 ? 'Not one you know, or a device you lost? Sign it out: what it shows is covered at once.' : 'A browser on another device is added here when it signs in.'}</p>
       <div className="d-settings">
-        <SettingRow icon={Globe} label={others > 0 ? `This browser and ${plural(others, 'other')}` : 'Only this browser is signed in'} desc={others > 0 ? 'Not one you know, or a device you lost? Sign the others out.' : 'A browser on another device is added here when it signs in.'}>
-          {others > 0 && <Button size="sm" onClick={() => setAsking(true)}><Icon icon={LogOut} size="sm" />Sign the others out…</Button>}
-        </SettingRow>
+        {s.browsers.map((b) => (
+          <SettingRow key={b.id} icon={Globe} label={b.this ? `${nameOf(b)}, this one` : nameOf(b)}
+            desc={<><span title={longTime(b.signed_in_at)}>Signed in {shortTime(b.signed_in_at)}{WITH[b.by] && ` ${WITH[b.by]}`}</span>{b.at && ` at ${b.at}`}{!b.this && <span title={longTime(b.used_at)}> · last used {shortTime(b.used_at)}</span>}</>}>
+            {!b.this && <Button size="sm" variant="ghost" aria-label={`Sign out ${nameOf(b)}…`} onClick={() => setTaking(b)}>Sign out…</Button>}
+          </SettingRow>
+        ))}
       </div>
-      {asking && <Taking title={`Sign out ${plural(others, 'other browser')}?`} text="Each has to sign in again. This one stays signed in." verb="Sign them out" onClose={() => setAsking(false)} onYes={() => act(() => coreSend<number>('POST', '/security/browsers/sign-out'), others === 1 ? 'The other browser is signed out.' : 'The other browsers are signed out.')} />}
+      {taking && <Taking title={`Sign out ${nameOf(taking)}?`} text="It has to sign in again. What is not sent there stays in that browser." verb="Sign it out" onClose={() => setTaking(null)} onYes={() => act(() => coreSend('DELETE', `/security/browsers/${encodeURIComponent(taking.id)}`), `${nameOf(taking)} is signed out.`)} />}
+      {asking && <Taking title={`Sign out ${plural(others, 'other browser')}?`} text="Each has to sign in again. This one stays signed in." verb="Sign them out" onClose={() => setAsking(false)} onYes={() => act(() => coreSend<number>('POST', '/security/browsers/sign-out'), 'The other browsers are signed out.')} />}
     </Page>
   )
 }

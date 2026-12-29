@@ -12,7 +12,8 @@
 //! - **Paired devices** (F26): the command line of another computer, with a token of its own the person can take
 //!   back. A pairing code is made here, good once for ten minutes.
 //! - **Guesses held back** (F27): five wrong tries from one address in fifteen minutes, and that address waits
-//!   fifteen minutes, twice as long each time after.
+//!   fifteen minutes, twice as long each time after. A try counts from the moment it is begun, so that many at once
+//!   are no way round it, and an IPv6 address counts as the whole network it is of: whoever has one has them all.
 //!
 //! What changes how one signs in (a passkey, the password, the code, a pairing) needs a sign-in from the last
 //! fifteen minutes, or the key: a browser left signed in cannot add a way back in for someone else.
@@ -37,6 +38,11 @@ const PAIRING: Duration = Duration::from_secs(10 * 60);
 const TRIES: usize = 5;
 const TRIES_WITHIN: Duration = Duration::from_secs(15 * 60);
 const WAITS: Duration = Duration::from_secs(15 * 60);
+/// How long an address that tried is remembered, and how many are at most.
+const TRIES_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
+const MOST_TRIED: usize = 2_000;
+/// How many passwords are looked at at once, whoever asks: each takes memory and a moment of a processor.
+const PASSWORDS_AT_ONCE: usize = 2;
 /// How recent a sign-in must be to change how one signs in.
 pub const FRESH: Duration = Duration::from_secs(15 * 60);
 /// The shortest password taken.
@@ -89,8 +95,8 @@ pub struct Security {
     pub password: bool,
     pub code: bool,
     pub devices: Vec<Device>,
-    /// How many browsers are signed in.
-    pub browsers: usize,
+    /// The browsers that are signed in: this one first, then the one used last.
+    pub browsers: Vec<crate::auth::Browser>,
     /// Whether this sign-in is recent enough to change these.
     pub fresh: bool,
     /// The SHA-256 fingerprint of the certificate this server shows beyond this computer, if it has one: what a device
@@ -125,11 +131,26 @@ struct Pending {
     pairing: HashMap<String, Instant>,
 }
 
-#[derive(Default)]
+/// The tries of one address. Those not known to be right, which one being looked at is not yet.
 struct Tries {
-    wrong: Vec<Instant>,
+    begun: Vec<Instant>,
+    last: Instant,
     until: Option<Instant>,
+    /// How often it was made to wait, and whether the log says so of the last time.
     times: u32,
+    told: bool,
+}
+
+/// What a request is counted under when it guesses: the address it came from, or the network of an IPv6 one, of which a
+/// guesser has as many as it likes.
+pub fn guesser(ip: std::net::IpAddr) -> String {
+    match ip.to_canonical() {
+        std::net::IpAddr::V6(v6) if !v6.is_loopback() => {
+            let s = v6.segments();
+            format!("{}/64", std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+        ip => ip.to_string(),
+    }
 }
 
 pub struct SignIn {
@@ -137,6 +158,9 @@ pub struct SignIn {
     events: Arc<EventLog>,
     pending: Mutex<Pending>,
     tries: Mutex<HashMap<String, Tries>>,
+    /// Held while a code is looked at and its use written down: one code, used twice at the same moment, works once.
+    codes: Mutex<()>,
+    passwords: Arc<tokio::sync::Semaphore>,
 }
 
 fn random_text(bytes: usize) -> String {
@@ -165,7 +189,12 @@ pub fn this_computer(host: &str) -> bool {
 
 impl SignIn {
     pub fn new(db: Arc<Db>, events: Arc<EventLog>) -> Self {
-        Self { db, events, pending: Mutex::default(), tries: Mutex::default() }
+        Self { db, events, pending: Mutex::default(), tries: Mutex::default(), codes: Mutex::default(), passwords: Arc::new(tokio::sync::Semaphore::new(PASSWORDS_AT_ONCE)) }
+    }
+
+    /// Room to look at a password, for as long as it is held.
+    pub async fn room(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.passwords.clone().acquire_owned().await.expect("never closed")
     }
 
     fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
@@ -210,31 +239,56 @@ impl SignIn {
 
     // ───────── guesses held back (F27) ─────────
 
-    /// Whether `who` (an address) may try now; `Err` says how long it waits.
+    fn tries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Tries>> {
+        self.tries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn held(tries: Option<&Tries>) -> Result<()> {
+        let Some(wait) = tries.and_then(|t| t.until).and_then(|until| until.checked_duration_since(Instant::now())).filter(|w| !w.is_zero()) else { return Ok(()) };
+        let minutes = wait.as_secs().div_ceil(60).max(1);
+        Err(Error::TooFast { why: format!("Too many wrong tries from here: try again in {minutes} minute{}.", if minutes == 1 { "" } else { "s" }), wait })
+    }
+
+    /// Whether `who` (`guesser`) may try now; `Err` says how long it waits.
     pub fn may_try(&self, who: &str) -> Result<()> {
-        let tries = self.tries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(until) = tries.get(who).and_then(|t| t.until).filter(|u| *u > Instant::now()) {
-            let minutes = (until - Instant::now()).as_secs().div_ceil(60);
-            return Err(Error::Busy(format!("Too many wrong tries from here: try again in {minutes} minute{}.", if minutes == 1 { "" } else { "s" })));
+        Self::held(self.tries().get(who))
+    }
+
+    /// Begins a try of `who`, which counts as a wrong one until `right` is said: asked and counted in one step, before
+    /// it is looked at.
+    pub fn begin_try(&self, who: &str) -> Result<()> {
+        let mut all = self.tries();
+        Self::held(all.get(who))?;
+        let now = Instant::now();
+        all.retain(|_, t| t.last.elapsed() < TRIES_KEPT);
+        if all.len() >= MOST_TRIED && !all.contains_key(who) {
+            // Those that wait go last: forgotten, they could go on.
+            let longest_ago = all.iter().min_by_key(|(_, t)| (t.until.is_some_and(|until| until > now), t.last)).map(|(who, _)| who.clone()).expect("not empty");
+            all.remove(&longest_ago);
+        }
+        let t = all.entry(who.to_string()).or_insert(Tries { begun: Vec::new(), last: now, until: None, times: 0, told: false });
+        t.last = now;
+        t.begun.retain(|at| at.elapsed() < TRIES_WITHIN);
+        t.begun.push(now);
+        if t.begun.len() >= TRIES {
+            t.begun.clear();
+            (t.until, t.told) = (Some(now + WAITS * 2u32.pow(t.times.min(6))), false);
+            t.times += 1;
         }
         Ok(())
     }
 
+    /// The try was wrong: the log says it when `who` now waits.
     pub(crate) fn wrong(&self, who: &str, what: &str) {
-        let mut all = self.tries.lock().unwrap_or_else(|e| e.into_inner());
-        let t = all.entry(who.to_string()).or_default();
-        t.wrong.retain(|at| at.elapsed() < TRIES_WITHIN);
-        t.wrong.push(Instant::now());
-        if t.wrong.len() >= TRIES {
-            t.wrong.clear();
-            t.until = Some(Instant::now() + WAITS * 2u32.pow(t.times.min(6)));
-            t.times += 1;
+        let waits = self.tries().get_mut(who).is_some_and(|t| t.until.is_some() && !std::mem::replace(&mut t.told, true));
+        if waits {
             let _ = self.events.append("signin.held_back", None, json!({ "from": who, "what": what }));
         }
     }
 
+    /// It is the person: what was counted against `who` is forgotten.
     pub(crate) fn right(&self, who: &str) {
-        self.tries.lock().unwrap_or_else(|e| e.into_inner()).remove(who);
+        self.tries().remove(who);
     }
 
     // ───────── passkeys (F24) ─────────
@@ -327,6 +381,7 @@ impl SignIn {
         self.may_try(who)?;
         let (_, host, state) = self.pending().authentications.remove(id).ok_or_else(|| Error::Invalid("That sign-in was not started, or took too long: start again.".into()))?;
         let party = Self::party(&host, secure).map_err(Error::Invalid)?;
+        self.begin_try(who)?;
         let checked = match party.finish_passkey_authentication(signed, &state) {
             Ok(c) => c,
             Err(e) => {
@@ -424,16 +479,23 @@ impl SignIn {
         let (Some(hash), Some(secret)) = (self.secret("password")?, self.secret("code")?) else {
             return Err(Error::Invalid("Signing in with a password needs a password and a code, both set in Settings.".into()));
         };
+        self.begin_try(who)?;
         use argon2::password_hash::PasswordVerifier;
         let hash = argon2::password_hash::phc::PasswordHash::new(&hash).map_err(|e| Error::Other(e.to_string()))?;
         let password_right = argon2::Argon2::default().verify_password(password.as_bytes(), &hash).is_ok();
         use base64::Engine as _;
         let secret = base64::engine::general_purpose::STANDARD.decode(secret).map_err(|e| Error::Other(e.to_string()))?;
-        let last: u64 = self.secret("code_step")?.and_then(|s| s.parse().ok()).unwrap_or(0);
-        let step = Self::totp(&secret, host)?.check(code.trim(), now_ms() as u64 / 1000).filter(|s| *s > last);
-        match (password_right, step) {
-            (true, Some(step)) => {
+        let code_right = {
+            let _one_at_a_time = self.codes.lock().unwrap_or_else(|e| e.into_inner());
+            let last: u64 = self.secret("code_step")?.and_then(|s| s.parse().ok()).unwrap_or(0);
+            let step = Self::totp(&secret, host)?.check(code.trim(), now_ms() as u64 / 1000).filter(|s| *s > last);
+            if let Some(step) = step.filter(|_| password_right) {
                 self.keep_secret("code_step", Some(&step.to_string()))?;
+            }
+            step.is_some()
+        };
+        match (password_right, code_right) {
+            (true, true) => {
                 self.right(who);
                 self.events.append("signin.password", None, json!({ "at": name_of(host), "from": who }))?;
                 Ok(())
@@ -460,7 +522,7 @@ impl SignIn {
 
     /// Pairs a device with a code: its token, which is kept only as a fingerprint here.
     pub fn pair(&self, code: &str, name: &str, who: &str) -> Result<(Device, String)> {
-        self.may_try(who)?;
+        self.begin_try(who)?;
         let code = code.trim().to_uppercase();
         if self.pending().pairing.remove(&code).is_none() {
             self.wrong(who, "pairing");
@@ -484,6 +546,11 @@ impl SignIn {
         let id: String = self.db.with(|c| c.query_row("SELECT id FROM devices WHERE token = ?1", [&print], |r| r.get(0))).ok()?;
         let _ = self.db.with(|c| c.execute("UPDATE devices SET used_at = ?2 WHERE id = ?1", rusqlite::params![id, now_ms()]));
         Some(id)
+    }
+
+    /// Whether a device is still paired.
+    pub fn is_paired(&self, id: &str) -> bool {
+        self.db.with(|c| c.query_row("SELECT count(*) FROM devices WHERE id = ?1", [id], |r| r.get::<_, i64>(0))).is_ok_and(|n| n > 0)
     }
 
     pub fn devices(&self) -> Result<Vec<Device>> {

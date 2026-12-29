@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Query, State};
 use axum::response::Response;
@@ -15,7 +16,7 @@ use serde_json::json;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 use tokio_stream::{Stream, StreamExt};
 
-use super::{App, STOPPING};
+use super::{App, LetIn, STOPPING};
 use crate::events::{Event, EventLog, HERE};
 use crate::now_ms;
 
@@ -28,15 +29,17 @@ const BEATS_UNANSWERED: u32 = 3;
 const MOST_SAID_BACK: usize = 4096;
 
 /// Everything that happens from now on, or since `seen`, the number of the last event the listener was given; with
-/// `events.here` at once and every `beat`. It ends when the server stops: left open, it would keep the server from it.
+/// `events.here` at once and every `beat`. It ends when the server stops, with the event that says why (F44): left open,
+/// it would keep the server from it.
 pub(super) fn news(events: &Arc<EventLog>, seen: Option<i64>, beat: Duration) -> impl Stream<Item = Event> + Send + use<> {
     // From where the log is now, so that the listener knows its place in it before anything is stored.
     let start = seen.or_else(|| events.newest().ok());
-    let told = Box::pin(events.follow(start).take_while(|e| e.kind != STOPPING));
+    let told = Box::pin(events.follow(start));
     let mut beats = interval_at(Instant::now() + beat, beat);
     beats.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let upto = start.unwrap_or(0);
-    tokio_stream::once(here(upto)).chain(futures_util::stream::unfold((told, beats, upto), async |(mut told, mut beats, mut upto)| {
+    tokio_stream::once(here(upto)).chain(futures_util::stream::unfold(Some((told, beats, upto)), async |on| {
+        let (mut told, mut beats, mut upto) = on?;
         let event = tokio::select! {
             biased;
             _ = beats.tick() => here(upto),
@@ -45,7 +48,8 @@ pub(super) fn news(events: &Arc<EventLog>, seen: Option<i64>, beat: Duration) ->
         if event.seq > 0 {
             upto = event.seq;
         }
-        Some((event, (told, beats, upto)))
+        let goes_on = event.kind != STOPPING;
+        Some((event, goes_on.then_some((told, beats, upto))))
     }))
 }
 
@@ -62,19 +66,21 @@ pub(super) struct Since {
 /// true here too; a client that reconnects gives the number of the last event it was given as `after`. Nothing is read
 /// from the client but its answers to pings, which a browser gives by itself.
 #[utoipa::path(get, path = "/api/v1/events/socket", tag = "events", params(("after" = Option<i64>, Query, description = "The number of the last event it was given: what was stored since comes first")), responses((status = 101, description = "A WebSocket of events. `events.here` comes at once and every 15 seconds, and says in `data.upto` up to which number everything was sent.")))]
-pub(super) async fn events_socket(State(app): State<App>, Query(since): Query<Since>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.max_message_size(MOST_SAID_BACK).max_frame_size(MOST_SAID_BACK).on_upgrade(move |socket| tell(socket, app.events, since.after, BEAT))
+pub(super) async fn events_socket(State(app): State<App>, Extension(who): Extension<LetIn>, Query(since): Query<Since>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.max_message_size(MOST_SAID_BACK).max_frame_size(MOST_SAID_BACK).on_upgrade(move |socket| tell(socket, app.events.clone(), since.after, BEAT, who.gone(app)))
 }
 
-/// Tells one listener the news until it goes, or the server stops.
-async fn tell(mut socket: WebSocket, events: Arc<EventLog>, seen: Option<i64>, beat: Duration) {
+/// Tells one listener the news until it goes, it is let in no more (`gone`), or the server stops.
+async fn tell(mut socket: WebSocket, events: Arc<EventLog>, seen: Option<i64>, beat: Duration, gone: impl Future<Output = ()>) {
     let gone_after = beat * BEATS_UNANSWERED;
     let mut news = Box::pin(news(&events, seen, beat));
     let mut heard = Instant::now();
-    loop {
+    let mut gone = std::pin::pin!(gone);
+    let goodbye = loop {
         let event = tokio::select! {
-            // Its answers first: one that was slow to take what it was sent is not taken for one that is gone.
+            // Its answers before the news: one that was slow to take what it was sent is not taken for one that is gone.
             biased;
+            () = &mut gone => break CloseFrame { code: close_code::POLICY, reason: "This browser was signed out.".into() },
             said = socket.recv() => match said {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                 Some(Ok(_)) => {
@@ -84,7 +90,7 @@ async fn tell(mut socket: WebSocket, events: Arc<EventLog>, seen: Option<i64>, b
             },
             event = news.next() => event,
         };
-        let Some(event) = event else { break };
+        let Some(event) = event else { break CloseFrame { code: close_code::AWAY, reason: "Demido is stopping.".into() } };
         let is_beat = event.kind == HERE;
         if is_beat && heard.elapsed() > gone_after {
             return;
@@ -99,11 +105,10 @@ async fn tell(mut socket: WebSocket, events: Arc<EventLog>, seen: Option<i64>, b
         if !matches!(timeout(gone_after, sent).await, Ok(Ok(()))) {
             return;
         }
-    }
-    let goodbye = Message::Close(Some(CloseFrame { code: close_code::AWAY, reason: "Demido is stopping.".into() }));
+    };
     // Until it says goodbye too: a connection dropped with something of its unread is cut, and it would not hear why.
     let _ = timeout(Duration::from_secs(1), async {
-        if socket.send(goodbye).await.is_ok() {
+        if socket.send(Message::Close(Some(goodbye))).await.is_ok() {
             while let Some(Ok(_)) = socket.recv().await {}
         }
     })
@@ -140,7 +145,7 @@ mod tests {
             "/",
             get(move |Query(since): Query<Since>, upgrade: WebSocketUpgrade| async move {
                 upgrade.on_upgrade(async move |socket| {
-                    tell(socket, log, since.after, beat).await;
+                    tell(socket, log, since.after, beat, std::future::pending()).await;
                     let _ = tell_done.send(());
                 })
             }),
@@ -265,15 +270,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_open_socket_is_closed_when_the_server_stops_and_does_not_keep_it() {
+    async fn an_open_socket_is_told_why_the_server_stops_and_closed_and_does_not_keep_it() {
         let mut s = serve(BEAT).await;
         let (mut reads, asleep) = (s.window(None).await, s.window(None).await);
         begun(&mut reads).await;
         s.events.append("test.last", None, json!({})).unwrap();
-        s.events.tell(STOPPING, None, json!({}));
+        s.events.tell(STOPPING, None, json!({ "kind": "update" }));
         s.events.append("test.after", None, json!({})).unwrap();
         s.stop.notify_one();
-        assert_eq!(heard(&mut reads, 1).await[0].kind, "test.last");
+        let last = heard(&mut reads, 2).await;
+        assert_eq!((last[0].kind.as_str(), last[1].kind.as_str(), &last[1].data["kind"]), ("test.last", STOPPING, &json!("update")));
         assert_eq!(next(&mut reads).await.unwrap_err(), Some(1001), "nothing more, and why");
         timeout(Duration::from_secs(3), &mut s.server).await.expect("the server stopped").unwrap();
         for _ in 0..2 {

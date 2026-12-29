@@ -19,9 +19,8 @@ import type { Plugin } from 'vite'
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
+import { FIXED } from './fixed.ts'
 
-/** Files a change does not take: what swaps changes in, the entry, and the registry the build fills in. */
-export const FIXED = ['src/app/swap.tsx', 'src/main.tsx', 'src/app/registry.ts']
 /** Elements too small or too many to mark: what is inside a drawing, and what is never pointed at. */
 const UNMARKED = new Set(['path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse', 'g', 'defs', 'linearGradient', 'radialGradient', 'stop', 'use', 'clipPath', 'mask', 'symbol', 'title', 'desc', 'tspan', 'br', 'wbr', 'style', 'script', 'option', 'col'])
 const PART = 'virtual:demido-parts'

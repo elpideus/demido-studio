@@ -19,8 +19,6 @@
   .away__title { margin: 0; font-weight: var(--d-font-weight-semibold); overflow-wrap: anywhere; }
   .away__more { margin: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); line-height: var(--d-type-body-leading); text-wrap: pretty; }
   .away__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-8); padding-block-start: var(--d-space-4); }
-  /* The desktop's own line for the same, where no window is open: the card says it there too. */
-  .desk .desk__notice[data-silent] { display: none; }
 
   /* A call's card (features/messages/calls.css) is at the top too, and grows with what it says: the notices stand under
      its real edge, wherever that is. */

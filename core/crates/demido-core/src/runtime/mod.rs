@@ -18,6 +18,7 @@
 //!     demido-runtime.json           what it is, where it came from, whether it starts
 //!     …                             the files as published
 //!   downloads/                      unfinished downloads (`*.part`), kept so a new try goes on
+//!   failed.json                     how the last installation failed, until the next one begins
 //! ```
 //!
 //! The folder is the truth: an installed runtime is a folder with its note in it. Nothing about it is in
@@ -55,6 +56,8 @@ const NOTE: &str = "demido-runtime.json";
 const ANSWER_KEEPS_MS: i64 = 3_600_000;
 /// The publisher's last answer, kept beside the runtimes so that a restart does not ask again.
 const KEPT_ANSWER: &str = "published.json";
+/// How the last installation failed: whoever looks later has not heard the event.
+const KEPT_FAILURE: &str = "failed.json";
 
 /// Where the runtime's files come from. One fixed place in the real program; a test names a stand-in.
 #[derive(Clone, Debug)]
@@ -182,6 +185,17 @@ pub struct Progress {
     pub total: u64,
 }
 
+/// An installation that failed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = RuntimeFailed)]
+pub struct Failed {
+    /// The build that was asked for, for example `vulkan`.
+    pub backend: String,
+    /// Why, in words.
+    pub problem: String,
+    pub at: i64,
+}
+
 #[derive(Clone, Debug, Serialize, ToSchema)]
 #[schema(as = RuntimeStatus)]
 pub struct Status {
@@ -190,6 +204,16 @@ pub struct Status {
     pub folder: String,
     pub installed: Vec<Installed>,
     pub installing: Option<Progress>,
+    /// The last installation, when it failed. Until the next one begins.
+    pub failed: Option<Failed>,
+}
+
+/// The build to install next on a computer that has these: the recommended one, and after one that was tried here and
+/// does not start, or starts and sees no graphics card, the next that was not. `None`: every one was.
+pub fn next_offer<'a>(offers: &'a [Offer], installed: &[Installed]) -> Option<&'a Offer> {
+    let disappointed = |o: &&Offer| installed.iter().any(|i| i.backend == o.id && (i.version.is_none() || i.caution.is_some()));
+    let (first, others): (Vec<&Offer>, Vec<&Offer>) = offers.iter().partition(|o| o.recommended);
+    first.into_iter().chain(others).find(|o| !disappointed(o))
 }
 
 #[derive(Default)]
@@ -248,7 +272,23 @@ impl Runtimes {
     }
 
     pub fn status(&self) -> Status {
-        Status { runtime: RUNTIME.into(), folder: self.dir.display().to_string(), installed: self.installed(), installing: self.state().installing.clone() }
+        Status { runtime: RUNTIME.into(), folder: self.dir.display().to_string(), installed: self.installed(), installing: self.state().installing.clone(), failed: self.failed() }
+    }
+
+    fn failed(&self) -> Option<Failed> {
+        crate::files::read_json(&self.dir.join(KEPT_FAILURE)).ok().flatten()
+    }
+
+    fn keep_failure(&self, failed: Option<&Failed>) {
+        let at = self.dir.join(KEPT_FAILURE);
+        let kept = match failed {
+            Some(failed) => std::fs::create_dir_all(&self.dir).and_then(|()| crate::files::write(&at, serde_json::to_vec(failed).unwrap_or_default())),
+            None if at.exists() => std::fs::remove_file(&at),
+            None => Ok(()),
+        };
+        if let Err(e) = kept {
+            tracing::warn!("How an installation of the runtime ended could not be written down: {e}");
+        }
     }
 
     /// The publisher's last answer, from memory, or from disk the first time.
@@ -318,8 +358,15 @@ impl Runtimes {
             state.installing = Some(Progress { id: backend.into(), name: format!("{RUNTIME} · {backend}"), step: "looking".into(), file: None, done: 0, total: 0 });
             state.stop = Some(stop.clone());
         }
+        self.keep_failure(None);
         let mut id = backend.to_string();
         let outcome = self.install_steps(advice, backend, with_extra, &stop, &mut id).await;
+        // Kept before it is no longer under way: whoever looks in between sees the one or the other.
+        if let Err(why) = outcome.as_ref()
+            && !matches!(why, Error::Stopped(_))
+        {
+            self.keep_failure(Some(&Failed { backend: backend.into(), problem: why.to_string(), at: now_ms() }));
+        }
         {
             let mut state = self.state();
             state.installing = None;

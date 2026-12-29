@@ -18,7 +18,16 @@
   @media (prefers-reduced-motion: reduce) { body[data-busy] svg { animation: none; } }
   h1 { margin: 0; font-size: 20px; font-weight: 600; }
   p { margin: 0; max-width: 34em; color: var(--dim); overflow-wrap: anywhere; text-wrap: pretty; }
-  body[data-busy] #then { display: none; }
+  #trouble { display: grid; justify-items: center; gap: 16px; width: min(44rem, 100%); }
+  #trouble[hidden] { display: none; }
+  #acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid color-mix(in oklab, currentColor 24%, transparent); background: color-mix(in oklab, var(--bg) 70%, transparent); color: var(--fg); cursor: pointer; }
+  button:hover { background: var(--bg); }
+  button:focus-visible, pre:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  #again { background: var(--fg); border-color: var(--fg); color: var(--bg); font-weight: 600; }
+  figure { margin: 0; width: 100%; text-align: left; }
+  figcaption { color: var(--dim); font-size: 13px; margin-bottom: 4px; }
+  pre { margin: 0; max-height: 32vh; overflow: auto; padding: 10px 12px; border-radius: 8px; background: color-mix(in oklab, var(--bg) 80%, transparent); font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 </style>
 </head>
 <body data-busy>
@@ -33,15 +42,26 @@
   </svg>
   <h1>Demido Studio</h1>
   <p id="said" role="status">Looking for Demido on this computer…</p>
-  <p id="then">To try again, close the app with its sign in the system tray, and open it again.</p>
+  <div id="trouble" hidden>
+    <div id="acts"><button id="again" type="button">Try again</button><button id="log" type="button">Open the log’s folder</button></div>
+    <figure id="end"><figcaption>The end of its log</figcaption><pre id="lines" tabindex="0" aria-label="The end of its log"></pre></figure>
+  </div>
 </main>
 <script>
-  // The shell says here what it is doing while there is no core to show (src-tauri/src/main.rs, `say`). What it is still
-  // doing ends in "…"; anything else is why it could not.
-  window.say = (text) => {
-    document.getElementById('said').textContent = text
-    document.body.toggleAttribute('data-busy', text.endsWith('…'))
+  // The shell says here what it is doing while there is no core to show, or why there is none, with the end of the log
+  // (src-tauri/src/joining.rs, `say`). The buttons go to addresses of the shell's own: it hears that, and goes nowhere.
+  const at = (id) => document.getElementById(id)
+  window.say = ({ text, again = false, log = false, lines = [] }) => {
+    at('said').textContent = text
+    document.body.toggleAttribute('data-busy', !again)
+    at('trouble').hidden = !again
+    at('log').hidden = !log
+    at('end').hidden = lines.length === 0
+    at('lines').textContent = lines.join('\n')
+    at('lines').scrollTop = at('lines').scrollHeight
   }
+  at('again').onclick = () => { location.href = 'demido-shell:again' }
+  at('log').onclick = () => { location.href = 'demido-shell:log' }
 </script>
 </body>
 </html>

@@ -27,7 +27,10 @@ That opens the UI in your browser, signed in. The Setup screen now shows this co
 | Command | What it does |
 |---|---|
 | `demido serve` | Runs the server. `--listen 127.0.0.1:7341`, `--ui-dir <folder>`. |
-| `demido status` | Says whether a server is running, and where. |
+| `demido status` | Says whether a server is running, and where; when none is, why the last one ended. `--json`. |
+| `demido log` | The end of the server's log and why it did not start, without keys. Needs no server. `--lines <n>`, `--json`. |
+| `demido restart` · `stop [--when-idle]` | Starts the server again as it was started, once nothing is being answered; or stops it. |
+| `demido update` | Installs a newer version, tried first (DECISIONS F41). `--check` only looks; `--back` goes back to the version before; `--without-waiting` does not let an answer finish. |
 | `demido system` | This computer: processor, memory, graphics cards, and which model runtime suits it. `--json`. |
 | `demido settings list` | Every setting with its value. Also `get <id>`, `set <id> <value>`, `reset <id>`. |
 | `demido events` | The log of what happened. `--after <n>`, `--limit <n>`, `--json`. |
@@ -50,8 +53,8 @@ The first lines of each file say what it does and why. All of these are in `crat
 
 | Part | Files |
 |---|---|
-| **The ground** | `paths.rs` where files are kept (`DEMIDO_HOME` overrides it) · `db.rs` the one SQLite file and its numbered migrations · `files.rs` writing a file whole · `events.rs` the log and its live stream · `settings.rs` every setting: add one here and it appears everywhere · `vault.rs` keys and passwords · `kept.rs` an answer kept a few seconds |
-| **The server** | `api.rs` the API, its guard, its description · `ui.rs` the window's files · `auth.rs`, `signin.rs` who may come in · `listening.rs`, `certificates.rs`, `remote.rs` use from elsewhere · `startup.rs` starting with the computer · `updates.rs` |
+| **The ground** | `paths.rs` where files are kept (`DEMIDO_HOME` overrides it) · `db.rs` the one SQLite file and its numbered migrations · `files.rs` writing a file whole · `events.rs` the log and its live stream · `settings.rs` every setting: add one here and it appears everywhere · `vault.rs` keys and passwords · `kept.rs` an answer kept a few seconds · `log.rs` the server's log, and what is taken out of it before it is shown |
+| **The server** | `api.rs` the API, its guard, its description · `ui.rs` the window's files · `auth.rs`, `signin.rs` who may come in · `listening.rs`, `certificates.rs`, `remote.rs` use from elsewhere · `startup.rs` starting with the computer · `api/stop.rs` why it stops · `updates.rs` a newer version; `updates/change.rs` putting it in place and the way back, `updates/watch.rs` following it until it answers |
 | **The computer** | `system.rs` the hardware and what suits it · `desktop.rs`, `wallpaper.rs`, `themes.rs` how it looks · `spawn.rs` starting programs |
 | **Models** | `runtime/` llama.cpp, downloaded and checked · `engine/` running models, and what is learned of each · `hub.rs` finding and downloading them · `providers.rs` models elsewhere, with the person's key · `programs.rs` Claude Code and OpenCode · `sight.rs` pictures for a model that does not see · `voice.rs` |
 | **Conversations** | `sessions.rs` what was said · `chat.rs` a turn, from what was said to the answer; `chat/turn.rs` what comes before the answer; `chat/agents.rs` work given to other models · `characters.rs` · `schedules.rs` work done with nobody there · `charts.rs` |

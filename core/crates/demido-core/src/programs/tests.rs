@@ -51,15 +51,24 @@ fn stand() -> (Arc<StandSpawner>, tokio::sync::mpsc::UnboundedReceiver<Side>, Ar
     (Arc::new(StandSpawner(tx, env.clone())), rx, env)
 }
 
+/// Where the turn's approval tool is, as the file named on the command line says.
+fn asks_at(args: &[String]) -> (std::path::PathBuf, Value) {
+    let file = std::path::PathBuf::from(&args[args.iter().position(|x| x == "--mcp-config").unwrap() + 1]);
+    let servers: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    (file, servers["mcpServers"]["demido"].clone())
+}
+
 #[test]
 fn claude_code_is_run_as_documented_and_keeps_a_folders_own_settings_out() {
+    let dir = crate::testing::TempDir::new("demido-claude-code-asks");
+    let asks = claude_code::Asks::at(&dir.join("asking"), "http://127.0.0.1:7341/programs/approve/t0k").unwrap();
     let options = claude_code::Options {
         model: "opus",
         effort: Some("high"),
         mode: "acceptEdits",
         session: "11111111-2222-3333-4444-555555555555",
         resume: false,
-        approve_at: Some("http://127.0.0.1:7341/programs/approve/t0k"),
+        asks: Some(asks.file()),
         append: "Answer first.",
     };
     let a = claude_code::args(&options);
@@ -68,14 +77,23 @@ fn claude_code_is_run_as_documented_and_keeps_a_folders_own_settings_out() {
     assert!(has(["--session-id", "11111111-2222-3333-4444-555555555555"]) && has(["--model", "opus"]) && has(["--effort", "high"]) && has(["--permission-mode", "acceptEdits"]));
     // A folder's own hooks and servers are not loaded; Demido's approval tool is the one server.
     assert!(has(["--setting-sources", "user"]) && a.contains(&"--strict-mcp-config".into()) && has(["--permission-prompt-tool", "mcp__demido__approve"]));
-    let servers: Value = serde_json::from_str(&a[a.iter().position(|x| x == "--mcp-config").unwrap() + 1]).unwrap();
-    assert_eq!(servers["mcpServers"]["demido"], json!({ "type": "http", "url": "http://127.0.0.1:7341/programs/approve/t0k" }));
+    let (file, server) = asks_at(&a);
+    assert_eq!(server, json!({ "type": "http", "url": "http://127.0.0.1:7341/programs/approve/t0k" }));
+    // Every user of the computer can read a command line, and this address is all it takes to ask in the turn's name.
+    assert!(!a.iter().any(|x| x.contains("t0k") || x.contains("/programs/approve/")), "{a:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     assert!(!a.iter().any(|x| x == "--bare"), "bare mode would not use the person's own login");
     // Going on, at its own default model and effort, with nobody to ask.
-    let later = claude_code::args(&claude_code::Options { model: "default", effort: None, resume: true, approve_at: None, ..options });
+    let later = claude_code::args(&claude_code::Options { model: "default", effort: None, resume: true, asks: None, ..options });
     let has = |pair: [&str; 2]| later.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]);
     assert!(has(["--resume", "11111111-2222-3333-4444-555555555555"]) && has(["--permission-prompts", "none"]));
     assert!(!later.contains(&"--model".into()) && !later.contains(&"--effort".into()) && !later.contains(&"--permission-prompt-tool".into()));
+    drop(asks);
+    assert!(!file.exists(), "it goes with the turn");
     // A person's yes may take longer than Claude Code waits for a tool by itself.
     assert!(claude_code::env().iter().any(|(name, value)| *name == "MCP_TOOL_TIMEOUT" && value.parse::<u64>().unwrap() >= 600_000));
 }
@@ -543,11 +561,8 @@ async fn a_session_on_claude_code_asks_the_person_through_demido_and_its_changes
 
     let mut side = sides.recv().await.unwrap();
     assert_eq!(side.cwd, folder.canonicalize().unwrap());
-    let url = {
-        let a = &side.args;
-        let servers: Value = serde_json::from_str(&a[a.iter().position(|x| x == "--mcp-config").unwrap() + 1]).unwrap();
-        servers["mcpServers"]["demido"]["url"].as_str().unwrap().to_string()
-    };
+    let (asks_in, server) = asks_at(&side.args);
+    let url = server["url"].as_str().unwrap().to_string();
     assert!(url.starts_with("http://127.0.0.1:7341/programs/approve/"));
     assert!(side.args.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "acceptEdits"), "Balanced: changes go on, the folder is saved first");
     assert!(env.lock().unwrap().iter().any(|name| name == "MCP_TOOL_TIMEOUT"));
@@ -576,6 +591,7 @@ async fn a_session_on_claude_code_asks_the_person_through_demido_and_its_changes
 
     let answer = w.answered(&session.id).await;
     assert_eq!((answer.state.as_str(), answer.content.as_str()), ("done", "Added milk."), "{:?}", answer.problem);
+    assert!(!asks_in.exists(), "where it asked goes with the turn");
     assert_eq!(answer.steps.iter().map(|s| (s.tool.as_str(), s.state.as_str())).collect::<Vec<_>>(), [("Bash", "done"), (crate::tools::ALL_IT_CHANGED, "done")]);
     assert_eq!(answer.steps[0].args, json!({ "command": "echo Milk. >> todo.txt" }), "what the person was asked, not the model's first wording");
     // What it cost, as Claude Code said it: shown, and not counted against the month's limit.

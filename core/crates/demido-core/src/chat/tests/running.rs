@@ -173,6 +173,23 @@ async fn closing_demido_stores_what_was_written() {
 }
 
 #[tokio::test]
+async fn the_door_is_shut_for_an_update_only_when_nobody_is_answered_and_opens_again() {
+    let w = world("door");
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    let place = w.chat.take_place(&session.id).unwrap();
+    assert!(!w.chat.shut_when_idle(), "it is being answered");
+    drop(place);
+    // A look that found somebody shut nothing.
+    assert_eq!(turn(&w, &session.id, "A question").await.state, "done");
+    assert!(w.chat.shut_when_idle());
+    assert!(matches!(w.chat.say(&session.id, "Another"), Err(Error::Busy(_))), "nothing begins any more");
+    // The server could not be started again: it goes on.
+    w.chat.open_again();
+    assert_eq!(turn(&w, &session.id, "Another").await.state, "done");
+    w.end().await;
+}
+
+#[tokio::test]
 async fn what_was_written_so_far_is_stored_now_and_then() {
     let w = world("so-far");
     let session = w.chat.start(None, Some("small")).await.unwrap();

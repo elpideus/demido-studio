@@ -10,14 +10,14 @@ import { type Feature } from '@/app/registry'
 import { Fallen, Toasts, useAppManners } from '@/app/App'
 import { OutsideQuestion } from '@/features/browser/outside'
 import { watchLinks } from '@/data/outside'
-import { Known, NOT_ANSWERING } from '@/app/known'
+import { Known } from '@/app/known'
 import { CallLayer } from '@/features/messages/calls'
 import { coreSend, useCore } from '@/data/core'
 import { ChangeThis, startPointing } from './change-this'
 import { useKeyboardInFront } from './keyboard'
 import { newSession, useReal } from '@/data/real-sessions'
 import { firstModel } from '@/data/model-choices'
-import { Button, ContextMenu, FrontContext, Glyph, Icon, LayerContext, Tip, TooltipProvider, type MenuEntry } from '@/ui'
+import { Button, ContextMenu, FrontContext, Icon, LayerContext, Tip, TooltipProvider, type MenuEntry } from '@/ui'
 import { FrameContext, type Frame } from '@/ui/screen'
 import { usedNow } from '@/ui/clipboard'
 import { pageOpened } from '@/ui/pages'
@@ -728,8 +728,6 @@ export function Desktop() {
               <SignInBox version={core.version} />
             </div>
           )}
-          {/* A window says it itself (known.tsx); with none open, the desktop does. */}
-          {core.state === 'looking' && core.slow && ready && !front && <div className="desk__notice" data-silent role="status"><p className="d-toast app-toast"><Glyph name="task-running" busy /><span>{NOT_ANSWERING}</span></p></div>}
           {ready && wins.filter((w) => !w.out).map((w) => <Window key={w.id} win={w} front={front?.id === w.id} area={area} />)}
           <SnapPreview />
           <Held />

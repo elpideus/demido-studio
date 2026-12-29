@@ -33,6 +33,15 @@ impl Paths {
         Ok(self)
     }
 
+    /// Whether Demido can write in its folder: without that, nothing of it works. Why not is said in words.
+    pub fn writable(&self) -> Result<()> {
+        let tried = self.home.join(".demido-tried");
+        std::fs::create_dir_all(&self.home)
+            .and_then(|()| std::fs::write(&tried, b""))
+            .and_then(|()| std::fs::remove_file(&tried))
+            .map_err(|e| Error::Other(format!("Demido cannot write in its folder, {}: {e}. The folder has to be yours, on a disk with room. DEMIDO_HOME names another one.", self.home.display())))
+    }
+
     pub fn db(&self) -> PathBuf {
         self.home.join("demido.db")
     }
@@ -46,5 +55,20 @@ impl Paths {
     }
     pub fn home(&self) -> &Path {
         &self.home
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_be_written_is_said_by_its_name() {
+        let home = crate::testing::TempDir::new("paths");
+        Paths::at(home.join("new")).writable().unwrap();
+        assert_eq!(std::fs::read_dir(home.join("new")).unwrap().count(), 0, "nothing is left of the try");
+        std::fs::write(home.join("a file"), b"").unwrap();
+        let why = Paths::at(home.join("a file")).writable().unwrap_err().to_string();
+        assert!(why.contains("a file") && why.contains("DEMIDO_HOME"), "{why}");
     }
 }

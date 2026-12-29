@@ -15,10 +15,7 @@ import { hasPasskeys, passkeyIn, passkeyProblem } from './webauthn'
 import './signin.css'
 
 /** Until when the core takes no more tries from here, where it says so. */
-export function heldUntil(e: unknown, now = Date.now()): number | null {
-  const minutes = e instanceof CoreProblem && e.code === 'busy' ? Number(/(\d+) minutes?\b/.exec(e.message)?.[1]) : NaN
-  return minutes > 0 ? now + minutes * 60_000 : null
-}
+export const heldUntil = (e: unknown, now = Date.now()): number | null => (e instanceof CoreProblem && e.retryAfterS ? now + e.retryAfterS * 1000 : null)
 
 export function SignInBox({ version }: { version: string }) {
   const [here, setHere] = useState<Here | null>(null)
@@ -102,7 +99,8 @@ export function Ways({ here, onIn }: { here: Here; onIn: () => Promise<boolean> 
     } catch (e) {
       const until = heldUntil(e)
       setHeld(until)
-      setProblem({ of: how, text: until ? `Too many wrong tries from here. You can try again at ${shortTime(until)}.` : how === 'passkey' ? passkeyProblem(e) : (e as Error).message })
+      // Of a wait of minutes, when it is over; of one of seconds, the core's own words.
+      setProblem({ of: how, text: until && until - Date.now() >= 60_000 ? `Too many wrong tries from here. You can try again at ${shortTime(until)}.` : until || how === 'password' ? (e as Error).message : passkeyProblem(e) })
       // A code works once: the next try needs the next one.
       if (how === 'password') { setCode(''); codeBox.current?.focus() }
     }

@@ -16,13 +16,14 @@
 
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tauri::{AppHandle, Url};
-use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::{Shell, command, start_core, ui_folder};
+use crate::joining::{done, lock, tell};
+use crate::{Shell, command};
 
 /// The public half of the project's release key, given when the release is built.
 pub const KEY: Option<&str> = option_env!("DEMIDO_UPDATE_KEY");
@@ -30,6 +31,8 @@ pub const KEY: Option<&str> = option_env!("DEMIDO_UPDATE_KEY");
 const AT: &str = "https://github.com/elpideus/demido-studio/releases/latest/download/latest.json";
 const FIRST_LOOK_AFTER: Duration = Duration::from_secs(60);
 const LOOK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often it is asked whether a session is still being answered, while an update waits for that.
+const ASK_EVERY: Duration = Duration::from_secs(3);
 
 fn key() -> Option<&'static str> {
     KEY.map(str::trim).filter(|k| !k.is_empty())
@@ -125,11 +128,8 @@ async fn offer(app: &AppHandle, shell: &Arc<Shell>, update: tauri_plugin_updater
         }
         return;
     }
-    if let Some(item) = shell.update_item.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        let _ = item.set_text(format!("Install Demido Studio {version} and restart"));
-        let _ = item.set_enabled(true);
-    }
-    *shell.offered.lock().unwrap_or_else(|e| e.into_inner()) = Some(update);
+    in_the_tray(shell, &format!("Install Demido Studio {version} and restart"), true);
+    *lock(&shell.offered) = Some(update);
     // Installed by itself when the person said so (F23): once no session is being answered, looking every few
     // minutes for a day; otherwise offered, as before.
     if standing(shell).is_some_and(|(auto, _)| auto) {
@@ -150,27 +150,50 @@ async fn offer(app: &AppHandle, shell: &Arc<Shell>, update: tauri_plugin_updater
     tell(app, &format!("Demido Studio {version} can be installed"), "From the tray: Install. It is checked against the project's key before anything is replaced.");
 }
 
-fn tell(app: &AppHandle, title: &str, body: &str) {
-    let _ = app.notification().builder().title(title).body(body).show();
+fn in_the_tray(shell: &Shell, text: &str, enabled: bool) {
+    if let Some(item) = lock(&shell.update_item).clone() {
+        let _ = item.set_text(text);
+        let _ = item.set_enabled(enabled);
+    }
 }
 
 /// Installs the update offered, from the tray: downloaded, checked, the core stopped (it is inside the app and
-/// is replaced with it), installed, and the app started again, which starts the new core.
+/// is replaced with it), installed, and the app started again, which starts the new core. An answer begun while it was
+/// downloaded is let finish; pressed again meanwhile, it is not. What fails leaves Demido as it was, and the update offered.
 pub fn install(app: AppHandle, shell: Arc<Shell>) {
-    let Some(update) = shell.offered.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    if shell.installing.swap(true, Ordering::SeqCst) {
+        shell.hurry.store(true, Ordering::SeqCst);
+        return;
+    }
+    let Some(update) = lock(&shell.offered).clone() else { return shell.installing.store(false, Ordering::SeqCst) };
     tauri::async_runtime::spawn(async move {
         let version = update.version.clone();
-        let bytes = match update.download(|_, _| {}, || {}).await {
-            Ok(bytes) => bytes,
-            Err(e) => return tell(&app, "The update was not installed", &format!("Demido Studio {version}: {e}. Nothing was replaced.")),
-        };
-        let _ = command(&shell.core).arg("stop").stdout(Stdio::null()).stderr(Stdio::null()).status();
-        match update.install(bytes) {
-            Ok(()) => app.restart(),
-            Err(e) => {
-                tell(&app, "The update was not installed", &format!("Demido Studio {version}: {e}. Demido is started again as it was."));
-                let _ = start_core(&shell.core, ui_folder(&app));
-            }
+        if let Err(why) = install_steps(&app, &shell, update).await {
+            tell(&app, "The update was not installed", &format!("Demido Studio {version}: {why}"));
         }
+        in_the_tray(&shell, &format!("Install Demido Studio {version} and restart"), true);
+        shell.hurry.store(false, Ordering::SeqCst);
+        shell.installing.store(false, Ordering::SeqCst);
     });
+}
+
+/// Ends only when it was not installed: the app starts again otherwise.
+async fn install_steps(app: &AppHandle, shell: &Shell, update: tauri_plugin_updater::Update) -> Result<(), String> {
+    let version = &update.version;
+    in_the_tray(shell, &format!("Downloading {version}…"), false);
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| format!("{e}. Nothing was replaced."))?;
+    while !shell.hurry.load(Ordering::SeqCst) && standing(shell).is_some_and(|(_, answering)| answering) {
+        in_the_tray(shell, &format!("Demido is answering. Install {version} now all the same"), true);
+        tokio::time::sleep(ASK_EVERY).await;
+    }
+    in_the_tray(shell, &format!("Installing {version}…"), false);
+    // A core that goes on running would have its files replaced under it, or keep them from being replaced.
+    done(command(&shell.core).arg("stop")).map_err(|e| format!("Demido could not be stopped for it: {e} Nothing was replaced."))?;
+    match update.install(bytes) {
+        Ok(()) => app.restart(),
+        Err(e) => {
+            shell.joining.start();
+            Err(format!("{e}. Demido is started again as it was."))
+        }
+    }
 }

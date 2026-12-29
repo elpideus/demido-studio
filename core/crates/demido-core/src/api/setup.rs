@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::hub::{Download, HubQuant};
+use crate::runtime::{Failed, next_offer};
 
 /// The first models, best first, each with the size of it Demido measured: the four test models' line of research
 /// notes 13 to 66 (tools, charts, strategies, naming, dictation, sight) was measured on these, and Qwen3 4B did best
@@ -15,14 +16,32 @@ const FIRST: [(&str, &str, &str); 3] = [
 
 #[derive(Serialize, ToSchema)]
 pub(super) struct RuntimeStep {
-    /// A build of the runtime is installed.
+    /// A build of the runtime is installed, and starts.
     installed: bool,
     /// The installation under way.
     installing: Option<Progress>,
-    /// What would be installed: the recommended build, by its id, name and size in bytes.
+    /// What would be installed next: the recommended build, or the next one when that does not work here. Also beside
+    /// one that starts and has a `caution`, when another may do better.
     offer: Option<OfferFacts>,
-    /// Why nothing can be offered (no network, the publisher not answering).
+    /// Why nothing can be offered (no network, the publisher not answering, every build was tried).
     problem: Option<String>,
+    /// The newest one installed, when none of them starts.
+    broken: Option<Broken>,
+    /// The one in use starts, and something is not as it should be: a build for a graphics card that sees none, so that
+    /// models run on the processor.
+    caution: Option<String>,
+    /// The last installation, when it failed.
+    failed: Option<Failed>,
+}
+
+/// A runtime that is installed and does not start.
+#[derive(Serialize, ToSchema)]
+#[schema(as = RuntimeBroken)]
+pub(super) struct Broken {
+    id: String,
+    name: String,
+    /// Why, in the program's own words.
+    problem: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -88,21 +107,14 @@ fn pick<'a>(quants: &'a [HubQuant], wanted: &str) -> Option<&'a HubQuant> {
 async fn plan(app: &App) -> Result<Plan> {
     let runtimes = app.runtimes.clone();
     let status = tokio::task::spawn_blocking(move || runtimes.status()).await.expect("listing a folder does not panic");
-    let installed = !status.installed.is_empty();
-    let (offer, problem) = if installed || status.installing.is_some() {
+    let had = Had::of(&status.installed);
+    let (offer, problem) = if had.works() || status.installing.is_some() {
         (None, None)
     } else {
         match app.runtimes.available(app.advice().await, false).await {
-            Ok(a) => (
-                a.offers.iter().find(|o| o.recommended).or(a.offers.first()).map(|o| OfferFacts {
-                    id: o.id.clone(),
-                    name: o.name.clone(),
-                    why: o.why.clone(),
-                    size: o.size + if o.needs_extra { o.extra_size } else { 0 },
-                }),
-                None,
-            ),
-            Err(e) => (None, Some(e.to_string())),
+            Ok(a) => had.next(&a.offers, &status.installed),
+            // One that starts is not made worse by not knowing of another.
+            Err(e) => (None, (!had.installed).then(|| e.to_string())),
         }
     };
     let models = app.engine.list().await?.models.len();
@@ -115,7 +127,40 @@ async fn plan(app: &App) -> Result<Plan> {
             Err(e) => (None, Some(e)),
         }
     };
-    Ok(Plan { ready: installed && models > 0, runtime: RuntimeStep { installed, installing: status.installing, offer, problem }, models, first_model, first_model_problem, downloading })
+    let runtime = RuntimeStep { installed: had.installed, installing: status.installing, offer, problem, broken: had.broken, caution: had.caution, failed: status.failed };
+    Ok(Plan { ready: runtime.installed && models > 0, runtime, models, first_model, first_model_problem, downloading })
+}
+
+/// What the runtimes on this computer come to. The engine takes the newest that starts.
+struct Had {
+    installed: bool,
+    broken: Option<Broken>,
+    caution: Option<String>,
+}
+
+impl Had {
+    fn of(installed: &[Installed]) -> Self {
+        let starts = installed.iter().find(|i| i.version.is_some());
+        let broken = installed.first().filter(|_| starts.is_none()).map(|i| Broken {
+            id: i.id.clone(),
+            name: i.name.clone(),
+            problem: i.problem.clone().unwrap_or_else(|| "It said nothing when it was started.".into()),
+        });
+        Self { installed: starts.is_some(), broken, caution: starts.and_then(|i| i.caution.clone()) }
+    }
+
+    fn works(&self) -> bool {
+        self.installed && self.caution.is_none()
+    }
+
+    /// What to install next, or why there is nothing.
+    fn next(&self, offers: &[crate::runtime::Offer], installed: &[Installed]) -> (Option<OfferFacts>, Option<String>) {
+        // One that starts already runs models on the processor: the build for that would do no better.
+        let next = next_offer(offers, installed).filter(|o| !self.installed || o.id != "cpu");
+        let problem = (next.is_none() && !self.installed)
+            .then(|| if installed.is_empty() { "The publisher offers no build for this computer.".into() } else { "Every build for this computer was tried, and none of them starts.".into() });
+        (next.map(|o| OfferFacts { id: o.id.clone(), name: o.name.clone(), why: o.why.clone(), size: o.size + if o.needs_extra { o.extra_size } else { 0 } }), problem)
+    }
 }
 
 /// What a first run still needs before a model can answer here: the model runtime, a model, and which first model
@@ -127,22 +172,24 @@ pub(super) async fn setup_plan(State(app): State<App>) -> Result<Json<Plan>> {
 
 #[derive(Deserialize, ToSchema, Default)]
 pub(super) struct SetupAsked {
-    /// Install the recommended runtime when none is installed. Left out: yes.
+    /// Install the runtime offered. Left out: when none that starts is installed.
     runtime: Option<bool>,
     /// Download the first model when the models folder is empty. Left out: yes.
     model: Option<bool>,
 }
 
-/// Starts what is missing: the recommended runtime, the first model, or both at once. Answers at once with the plan;
+/// Starts what is missing: the runtime offered, the first model, or both at once. Answers at once with the plan;
 /// progress comes on the event stream as each one's own does (`runtime.install.progress`, the download's).
 #[utoipa::path(post, path = "/api/v1/setup", tag = "system", request_body = SetupAsked, responses((status = 202, body = Plan), (status = 401, body = Problem)))]
 pub(super) async fn setup_start(State(app): State<App>, body: Option<Json<SetupAsked>>) -> Result<(StatusCode, Json<Plan>)> {
     let asked = body.map(|Json(b)| b).unwrap_or_default();
     let now = plan(&app).await?;
-    if asked.runtime.unwrap_or(true) && !now.runtime.installed && now.runtime.installing.is_none() {
+    if asked.runtime.unwrap_or(!now.runtime.installed)
+        && let Some(next) = &now.runtime.offer
+    {
         let advice = app.advice().await.clone();
         let available = app.runtimes.available(&advice, false).await?;
-        if let Some(offer) = available.offers.iter().find(|o| o.recommended).or(available.offers.first()).cloned() {
+        if let Some(offer) = available.offers.into_iter().find(|o| o.id == next.id) {
             let runtimes = app.runtimes.clone();
             tokio::spawn(async move {
                 // The outcome is written to the log by `install` itself.
@@ -168,6 +215,54 @@ mod tests {
 
     fn quant(name: &str, fits: &str, recommended: bool) -> HubQuant {
         HubQuant { name: name.into(), files: vec![], size: 1, needs_mb: 1, fits: fits.into(), recommended, on_disk: false, local_id: name.into() }
+    }
+
+    /// A build as it is found on this computer: that starts or not, with what it says.
+    fn has(backend: &str, version: Option<&str>, problem: Option<&str>, caution: Option<&str>) -> Installed {
+        serde_json::from_value(
+            json!({ "id": format!("llama.cpp-b1-{backend}"), "runtime": "llama.cpp", "build": "b1", "backend": backend, "name": format!("llama.cpp · {backend}"), "files": [], "checked": true,
+            "server": null, "lib_dirs": [], "version": version, "problem": problem, "caution": caution, "installed_at": 1, "size": 1 }),
+        )
+        .unwrap()
+    }
+
+    fn offered(id: &str, recommended: bool) -> crate::runtime::Offer {
+        let file = crate::runtime::RemoteFile { name: "x".into(), url: "x".into(), size: 10, sha256: None };
+        crate::runtime::Offer { id: id.into(), name: format!("llama.cpp · {id}"), why: "why".into(), recommended, file, extra: vec![], size: 10, extra_size: 5, needs_extra: id.starts_with("cuda") }
+    }
+
+    #[test]
+    fn a_runtime_that_does_not_start_is_not_installed_and_the_next_one_is_offered() {
+        let offers = [offered("cuda-13.5", true), offered("vulkan", false), offered("cpu", false)];
+        let next = |installed: &[Installed]| {
+            let (offer, problem) = Had::of(installed).next(&offers, installed);
+            (offer.map(|o| (o.id, o.size)), problem)
+        };
+        assert_eq!(next(&[]), (Some(("cuda-13.5".into(), 15)), None), "with the libraries it needs");
+
+        let broken = [has("cuda-13.5", None, Some("libcuda.so.1 is missing."), None)];
+        let had = Had::of(&broken);
+        assert!(!had.installed && !had.works());
+        assert_eq!(had.broken.as_ref().map(|b| (b.name.as_str(), b.problem.as_str())), Some(("llama.cpp · cuda-13.5", "libcuda.so.1 is missing.")));
+        assert_eq!(next(&broken), (Some(("vulkan".into(), 10)), None));
+
+        let none = [has("cpu", None, None, None), has("vulkan", None, Some("no"), None), has("cuda-13.5", None, Some("no"), None)];
+        assert!(next(&none).0.is_none() && next(&none).1.is_some_and(|p| p.contains("Every build")));
+
+        // One of two that starts is one that is installed.
+        let one = [has("vulkan", Some("version: 1"), None, None), broken[0].clone()];
+        assert!(Had::of(&one).works() && Had::of(&one).broken.is_none());
+    }
+
+    #[test]
+    fn a_runtime_that_sees_no_graphics_card_is_said_and_another_offered_unless_that_is_no_better() {
+        let blind = [has("cuda-13.5", Some("version: 1"), None, Some("It sees no graphics card."))];
+        let had = Had::of(&blind);
+        assert!(had.installed && !had.works() && had.broken.is_none());
+        assert_eq!(had.caution.as_deref(), Some("It sees no graphics card."));
+        assert_eq!(had.next(&[offered("cuda-13.5", true), offered("vulkan", false)], &blind).0.map(|o| o.id).as_deref(), Some("vulkan"));
+        let (offer, problem) = had.next(&[offered("cuda-13.5", true), offered("cpu", false)], &blind);
+        assert!(offer.is_none() && problem.is_none(), "it runs models on the processor as it is");
     }
 
     #[test]

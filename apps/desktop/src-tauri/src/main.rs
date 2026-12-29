@@ -2,34 +2,30 @@
 //! computer runs, the core started when none is; a tray; notices on the desktop for what schedules did (J6) and for price alerts (M29).
 //!
 //! It holds no product logic and links nothing of the core. It speaks to the core through the `demido` program
-//! beside it (`open --print` for a sign-in link, `serve` to start one, `events --follow` for its news, `stop`),
+//! beside it (`open --print` for a sign-in link, `serve` to start one, `events --follow` for its news, `log`, `stop`),
 //! and the window shows the core's own page, as a browser would. No command of the shell can be called from
-//! that page: no capability grants the core's address anything (F3). Updates are `updates.rs`.
+//! that page: no capability grants the core's address anything (F3). Reaching the core, and what comes when it goes, is
+//! `joining.rs`; updates are `updates.rs`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod joining;
 mod updates;
 
 use std::collections::HashMap;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 const MAIN: &str = "main";
-/// How long a core that was just started has to answer.
-const CORE_STARTS_WITHIN: Duration = Duration::from_secs(40);
-/// How long to wait before listening again when the core's news stopped (it was restarted, or stopped).
-const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 /// Set on every page of the window, so that the page knows it is in the shell: the shell shows the desktop
 /// notices (the page then does not offer its own), and WebRTC is off (IDEAS 142).
@@ -40,13 +36,16 @@ struct Shell {
     core: PathBuf,
     /// `host:port` of the core the window shows, once it is joined.
     address: Mutex<Option<String>>,
-    /// The session each notice opens when it is clicked.
     /// Each notice shown, and where its click goes in the window (`#/sessions/…`, `#/markets?symbol=…`).
     notices: Mutex<HashMap<i32, String>>,
     next_notice: AtomicI32,
     /// A newer version, once one is offered, and the tray's line for it.
     offered: Mutex<Option<tauri_plugin_updater::Update>>,
     update_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    /// An update is being installed; and it is to be now, whoever is being answered.
+    installing: AtomicBool,
+    hurry: AtomicBool,
+    joining: joining::Joining,
     /// `demido events --follow`, while it runs. Its input is a pipe held here: when the shell ends, however it ends,
     /// the pipe closes and so does it. Else it would outlive the shell until the core's next news (it ends on writing
     /// to a reader gone), one more each time the app was opened.
@@ -55,7 +54,18 @@ struct Shell {
 
 impl Shell {
     fn new(core: PathBuf) -> Self {
-        Self { core, address: Mutex::default(), notices: Mutex::default(), next_notice: AtomicI32::new(1), offered: Mutex::default(), update_item: Mutex::default(), follower: Mutex::default() }
+        Self {
+            core,
+            address: Mutex::default(),
+            notices: Mutex::default(),
+            next_notice: AtomicI32::new(1),
+            offered: Mutex::default(),
+            update_item: Mutex::default(),
+            installing: AtomicBool::default(),
+            hurry: AtomicBool::default(),
+            joining: joining::Joining::default(),
+            follower: Mutex::default(),
+        }
     }
 }
 
@@ -84,46 +94,9 @@ pub(crate) fn command(program: &Path) -> Command {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// A one-time sign-in link to the running core, or none when no core answers.
-fn sign_in_link(core: &Path) -> Option<Url> {
-    let out = command(core).args(["open", "--print"]).stderr(Stdio::null()).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout).lines().find(|l| l.starts_with("http://") || l.starts_with("https://")).and_then(|l| Url::parse(l.trim()).ok())
-}
-
 /// The installer's copy of the window's files, if this is an installed app.
 fn ui_folder(app: &AppHandle) -> Option<PathBuf> {
     app.path().resource_dir().ok().map(|d| d.join("ui")).filter(|d| d.join("index.html").is_file())
-}
-
-/// Starts a core that outlives the shell: schedules and bots go on when the window is closed (F5).
-pub(crate) fn start_core(core: &Path, ui: Option<PathBuf>) -> std::io::Result<()> {
-    let mut c = command(core);
-    c.arg("serve");
-    if let Some(ui) = ui {
-        c.arg("--ui-dir").arg(ui);
-    }
-    c.stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Its own process group: a signal to the shell's is not one to the core.
-        c.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        c.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-    }
-    let mut child = c.spawn()?;
-    // Waited for, so that it leaves nothing behind if it ends while the shell runs.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
 }
 
 fn host_port(url: &Url) -> String {
@@ -143,52 +116,6 @@ fn may_show(shell: &Shell, url: &Url) -> bool {
         "blob" => Url::parse(url.path()).is_ok_and(|inner| may_show(shell, &inner)),
         _ => false,
     }
-}
-
-/// Says something on the shell's own page, while there is no core to show.
-fn say(app: &AppHandle, text: &str) {
-    if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.eval(format!("window.say && window.say({})", serde_json::to_string(text).unwrap_or_default()));
-    }
-}
-
-/// Joins the core that runs, or starts one and joins it, then listens to its news. On a thread of its own.
-fn join_the_core(app: AppHandle, shell: Arc<Shell>) {
-    std::thread::spawn(move || {
-        let link = match sign_in_link(&shell.core) {
-            Some(link) => Ok(link),
-            None => {
-                say(&app, "Starting Demido…");
-                match start_core(&shell.core, ui_folder(&app)) {
-                    Err(e) => Err(format!("Demido's core could not be started ({}): {e}", shell.core.display())),
-                    Ok(()) => {
-                        let started = Instant::now();
-                        loop {
-                            std::thread::sleep(Duration::from_millis(400));
-                            if let Some(link) = sign_in_link(&shell.core) {
-                                break Ok(link);
-                            }
-                            if started.elapsed() > CORE_STARTS_WITHIN {
-                                break Err("Demido's core was started and did not answer within 40 seconds. In a terminal, `demido serve` shows why.".to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        match link {
-            Ok(url) => {
-                *shell.address.lock().unwrap_or_else(|e| e.into_inner()) = Some(host_port(&url));
-                if let Some(w) = app.get_webview_window(MAIN) {
-                    let _ = w.navigate(url);
-                }
-                // The core answers: whether the app starts with the computer is its setting.
-                start_with_computer(&app, &shell);
-                follow_the_news(&app, &shell);
-            }
-            Err(why) => say(&app, &why),
-        }
-    });
 }
 
 /// The setting that has the app start with the computer (DECISIONS F19).
@@ -213,30 +140,6 @@ fn start_with_computer(app: &AppHandle, shell: &Shell) {
             }
         }
         _ => {}
-    }
-}
-
-/// The core's news, as `demido events --follow` prints it, for the notices. Listens again when it stops.
-fn follow_the_news(app: &AppHandle, shell: &Arc<Shell>) {
-    loop {
-        if let Ok(mut child) = command(&shell.core).args(["events", "--follow", "--until-input-closes"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
-            let out = child.stdout.take();
-            *shell.follower.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-            if let Some(out) = out {
-                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                    if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                        if event["kind"] == "setting.changed" && event["subject"] == START_WITH_COMPUTER {
-                            start_with_computer(app, shell);
-                        }
-                        notice(app, shell, &event);
-                    }
-                }
-            }
-            if let Some(mut child) = shell.follower.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let _ = child.wait();
-            }
-        }
-        std::thread::sleep(LISTEN_AGAIN_AFTER);
     }
 }
 
@@ -296,6 +199,12 @@ fn notice(app: &AppHandle, shell: &Shell, event: &Value) {
     let id = shell.next_notice.fetch_add(1, Ordering::Relaxed);
     shell.notices.lock().unwrap_or_else(|e| e.into_inner()).insert(id, route);
     let _ = app.notification().builder().id(id).title(title).body(body.chars().take(300).collect::<String>()).show();
+}
+
+/// The person opens Demido: the window, and a core when none runs.
+fn open_demido(app: &AppHandle, shell: &Shell) {
+    show_window(app);
+    shell.joining.start_if_down();
 }
 
 fn show_window(app: &AppHandle) {
@@ -362,7 +271,10 @@ fn main() {
     }
     app
         // A second start shows the window that is there.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
+        .plugin(tauri_plugin_single_instance::init({
+            let shell = shell.clone();
+            move |app, _, _| open_demido(app, &shell)
+        }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         // Started with the computer, it opens in the tray only (`--hidden`, as below).
@@ -385,12 +297,24 @@ fn main() {
                     })?;
                 }
                 let (guard, opener, asks, out) = (shell.clone(), handle.clone(), shell.clone(), handle.clone());
+                let (page, loaded) = (handle.clone(), shell.clone());
                 let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
                     .title("Demido Studio")
                     .inner_size(1280.0, 840.0)
                     .min_inner_size(720.0, 480.0)
                     .initialization_script(IN_THE_SHELL)
-                    .on_navigation(move |url| may_show(&guard, url))
+                    .on_navigation(move |url| {
+                        if url.scheme() == joining::SCHEME {
+                            joining::asked_by_the_page(&page, &guard, url.path());
+                            return false;
+                        }
+                        may_show(&guard, url)
+                    })
+                    .on_page_load(move |window, load| {
+                        if load.event() == PageLoadEvent::Finished {
+                            joining::say_again(window.app_handle(), &loaded);
+                        }
+                    })
                     // A link to elsewhere opens in the person's own browser. The one window the shell opens is a
                     // window of Demido's own taken out of its desktop (DECISIONS I5): an empty one, tied to the page
                     // that asked for it (it shares the page's scripts, and the page draws into it), at the place and
@@ -459,30 +383,33 @@ fn main() {
                 let update = MenuItem::with_id(app, "update", updates::tray_text(), false, None::<&str>)?;
                 *shell.update_item.lock().unwrap_or_else(|e| e.into_inner()) = Some(update.clone());
                 let menu = Menu::with_items(app, &[&open, &PredefinedMenuItem::separator(app)?, &update, &PredefinedMenuItem::separator(app)?, &quit, &stop])?;
-                let (core, installs) = (shell.core.clone(), shell.clone());
+                let (of_the_tray, clicked) = (shell.clone(), shell.clone());
                 TrayIconBuilder::with_id("demido")
                     .icon(app.default_window_icon().cloned().ok_or("the app has no icon")?)
                     .tooltip("Demido Studio")
                     .menu(&menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(move |app, event| match event.id().as_ref() {
-                        "open" => show_window(app),
-                        "update" => updates::install(app.clone(), installs.clone()),
+                        "open" => open_demido(app, &of_the_tray),
+                        "update" => updates::install(app.clone(), of_the_tray.clone()),
                         "quit" => app.exit(0),
                         "stop" => {
-                            let _ = command(&core).arg("stop").stdout(Stdio::null()).stderr(Stdio::null()).status();
-                            app.exit(0);
+                            let (app, core) = (app.clone(), of_the_tray.core.clone());
+                            std::thread::spawn(move || match joining::done(command(&core).arg("stop")) {
+                                Ok(()) => app.exit(0),
+                                Err(why) => joining::tell(&app, "Demido was not stopped", &why),
+                            });
                         }
                         _ => {}
                     })
-                    .on_tray_icon_event(|tray, event| {
+                    .on_tray_icon_event(move |tray, event| {
                         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                            show_window(tray.app_handle());
+                            open_demido(tray.app_handle(), &clicked);
                         }
                     })
                     .build(app)?;
                 updates::look_from_time_to_time(handle.clone(), shell.clone());
-                join_the_core(handle, shell.clone());
+                joining::join_the_core(handle, shell.clone());
                 Ok(())
             }
         })
@@ -535,6 +462,8 @@ mod tests {
         let ok = |u: &str| may_show(&s, &Url::parse(u).unwrap());
         assert!(ok("tauri://localhost/index.html") && ok("http://tauri.localhost/index.html"));
         assert!(ok("http://127.0.0.1:7341/#/sessions") && ok("http://127.0.0.1:7341/page-frame") && ok("about:srcdoc") && ok("blob:http://127.0.0.1:7341/2c1f"));
+        // An address of the shell's own asks something of it, and is never gone to.
+        assert!(!ok("demido-shell:again"));
         assert!(!ok("http://127.0.0.1:7342/") && !ok("https://example.com/?q=secret") && !ok("blob:https://example.com/2c1f") && !ok("file:///etc/passwd") && !ok("javascript:alert(1)"));
         // Before the core is joined, only the shell's own page.
         assert!(!may_show(&shell(None), &Url::parse("http://127.0.0.1:7341/").unwrap()));

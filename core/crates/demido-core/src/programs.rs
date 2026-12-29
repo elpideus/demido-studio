@@ -36,7 +36,7 @@ use crate::providers::prices;
 use crate::{Error, Result};
 
 pub(crate) use acp::{Approval, Approver, Choice};
-pub(crate) use claude_code::Options as ClaudeCodeOptions;
+pub(crate) use claude_code::{Asks as ClaudeCodeAsks, Options as ClaudeCodeOptions};
 pub use opencode_server::{Attempt, AttemptState, Connection, Integration, SignInWay};
 
 /// What a program said during a turn, as it happened.

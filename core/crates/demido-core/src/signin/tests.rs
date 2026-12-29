@@ -70,6 +70,108 @@ fn a_password_and_a_code_together_each_code_once_and_wrong_guesses_held_back() {
 }
 
 #[test]
+fn many_tries_at_once_are_no_way_round_the_wait() {
+    let s = signin();
+    // None of them is known to be wrong yet when the next begins.
+    let begun = (0..200).filter(|_| s.begin_try("a").is_ok()).count();
+    assert_eq!(begun, TRIES);
+    let Err(Error::TooFast { why, wait }) = s.may_try("a") else { panic!("it waits") };
+    assert_eq!(why, "Too many wrong tries from here: try again in 15 minutes.");
+    assert!(wait <= WAITS && wait > WAITS - Duration::from_secs(5));
+    // The log says it once, however many of them were wrong.
+    let held = |s: &SignIn| s.events.latest(50).unwrap().iter().filter(|e| e.kind == "signin.held_back").count();
+    assert_eq!(held(&s), 0);
+    for _ in 0..TRIES {
+        s.wrong("a", "password");
+    }
+    assert_eq!(held(&s), 1);
+    // The fifth was the right one: nothing is held against who made it.
+    for _ in 0..TRIES {
+        s.begin_try("b").unwrap();
+    }
+    s.right("b");
+    assert!(s.may_try("b").is_ok() && s.begin_try("b").is_ok());
+    // Each time after, twice as long.
+    s.tries().get_mut("a").unwrap().until = None;
+    for _ in 0..TRIES {
+        s.begin_try("a").unwrap();
+    }
+    assert!(matches!(s.may_try("a"), Err(Error::TooFast { wait, .. }) if wait > WAITS && wait <= WAITS * 2));
+}
+
+#[test]
+fn passwords_tried_at_once_by_one_address_are_looked_at_five_times_at_most() {
+    let s = signin();
+    let host = "192.168.1.20:7443";
+    s.set_password(Some("grey herons wade at dawn")).unwrap();
+    s.code_start(host).unwrap();
+    s.code_finish(&code_now(&s, host, false), host).unwrap();
+    let said: Vec<String> = std::thread::scope(|scope| {
+        let tries: Vec<_> = (0..12)
+            .map(|n| {
+                scope.spawn({
+                    let s = &s;
+                    move || s.sign_in_with_password(&format!("a guess, number {n}"), "123456", host, "a").unwrap_err().to_string()
+                })
+            })
+            .collect();
+        tries.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(said.iter().filter(|w| w.starts_with("The password or the code")).count(), TRIES, "{said:?}");
+    assert_eq!(said.iter().filter(|w| w.starts_with("Too many wrong tries")).count(), 12 - TRIES, "{said:?}");
+}
+
+#[test]
+fn a_code_used_twice_at_the_same_moment_works_once() {
+    let s = signin();
+    let host = "192.168.1.20:7443";
+    s.set_password(Some("grey herons wade at dawn")).unwrap();
+    s.code_start(host).unwrap();
+    s.code_finish(&code_now(&s, host, false), host).unwrap();
+    s.keep_secret("code_step", None).unwrap();
+    let code = code_now(&s, host, true);
+    let let_in: usize = std::thread::scope(|scope| {
+        let tries: Vec<_> = (0..4)
+            .map(|n| {
+                scope.spawn({
+                    let (s, code) = (&s, &code);
+                    move || s.sign_in_with_password("grey herons wade at dawn", code, host, &format!("{n}")).is_ok()
+                })
+            })
+            .collect();
+        tries.into_iter().map(|t| usize::from(t.join().unwrap())).sum()
+    });
+    assert_eq!(let_in, 1);
+}
+
+#[test]
+fn an_address_is_counted_with_its_network_and_forgotten_after_a_day() {
+    let of = |ip: &str| guesser(ip.parse().unwrap());
+    assert_eq!(of("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
+    assert_eq!(of("2001:db8:1:2:ffff::1"), of("2001:db8:1:2::9"));
+    assert_ne!(of("2001:db8:1:3::1"), of("2001:db8:1:2::1"));
+    assert_eq!((of("::ffff:192.168.1.7"), of("192.168.1.7"), of("::1")), ("192.168.1.7".into(), "192.168.1.7".into(), "::1".into()));
+
+    let s = signin();
+    for n in 0..MOST_TRIED {
+        s.begin_try(&format!("n{n}")).unwrap();
+    }
+    for _ in 1..TRIES {
+        s.begin_try("n0").unwrap();
+    }
+    // Full: the one that tried longest ago gives its place, not one that waits.
+    s.begin_try("new").unwrap();
+    assert_eq!(s.tries().len(), MOST_TRIED);
+    assert!(s.may_try("n0").is_err() && !s.tries().contains_key("n1"));
+    // The computer may have been on for less than a day: an instant that long ago need not exist.
+    if let Some(long_ago) = Instant::now().checked_sub(TRIES_KEPT) {
+        s.tries().values_mut().for_each(|t| t.last = long_ago);
+        s.begin_try("newer").unwrap();
+        assert_eq!(s.tries().len(), 1);
+    }
+}
+
+#[test]
 fn a_device_pairs_once_with_a_code_and_is_taken_back() {
     let s = signin();
     let code = s.pairing_code();
@@ -80,8 +182,9 @@ fn a_device_pairs_once_with_a_code_and_is_taken_back() {
     assert!(s.devices().unwrap()[0].used_at.is_some());
     assert!(s.pair(&code, "Again", "a").is_err(), "a code works once");
     assert!(s.device("dmd_not-a-token").is_none() && s.device(&code).is_none());
+    assert!(s.is_paired(&device.id));
     assert!(s.forget_device(&device.id).unwrap());
-    assert!(s.device(&token).is_none());
+    assert!(s.device(&token).is_none() && !s.is_paired(&device.id));
 }
 
 /// A passkey made and used in the real browser, through the same calls the window makes.

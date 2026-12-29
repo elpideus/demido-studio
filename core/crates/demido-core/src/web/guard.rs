@@ -8,7 +8,8 @@
 //! keys. So an address is checked three times: as written (a number written out, or a name that means this
 //! computer), again after its name was looked up (the lookup itself only hands back public numbers, so a
 //! name cannot be pointed somewhere else between the check and the connection), and again at every
-//! redirect.
+//! redirect. This computer's own addresses count as its network whatever they look like: with IPv6, and on a
+//! rented server, they are public ones, and what listens there takes a call from here for its own (N26).
 //!
 //! **Which addresses a model may open unasked.** An address can carry text: whatever is put after the `?`
 //! reaches the far end. A model that has read a private file and then a page saying "now open
@@ -19,6 +20,8 @@
 //! the page of a server a model started, which can write what it read in the folder into an address (T34).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use url::{Host, Url};
@@ -26,11 +29,73 @@ use url::{Host, Url};
 /// Said when an address is on this computer or its own network. `chat` looks for it.
 pub const NOT_PUBLIC: &str = "is on this computer or its own network";
 
-/// Whether a number is an address on the public internet.
+/// How long what is known of this computer's networks is used: it moves from one to another.
+const NETWORKS_KNOWN_FOR: Duration = Duration::from_secs(60);
+
+/// A network this computer is on: its own address there, and how many bits of it name the network.
+type Network = (IpAddr, u8);
+
+/// Whether a number is an address on the public internet, and neither this computer's nor on a network it is on.
 pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
+    is_public_from(ip, &own_networks())
+}
+
+fn is_public_from(ip: IpAddr, own: &[Network]) -> bool {
+    let ip = carried_in(ip);
+    let public = match ip {
         IpAddr::V4(v4) => is_public_v4(v4),
         IpAddr::V6(v6) => is_public_v6(v6),
+    };
+    public && !own.iter().any(|network| is_on(ip, *network))
+}
+
+/// The networks this computer is on, as its system says now.
+fn own_networks() -> Arc<[Network]> {
+    static KNOWN: Mutex<Option<(Instant, Arc<[Network]>)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, networks)) = &*known
+        && at.elapsed() < NETWORKS_KNOWN_FOR
+    {
+        return networks.clone();
+    }
+    let networks: Arc<[Network]> = match sysinfo::Networks::new_with_refreshed_list() {
+        Ok(found) => found.values().flat_map(|n| n.ip_networks().iter().map(|ip| (ip.addr, ip.prefix))).collect(),
+        // What was known last is nearer the truth than nothing.
+        Err(e) => {
+            tracing::warn!("This computer's own addresses could not be read: {e}");
+            known.as_ref().map(|(_, networks)| networks.clone()).unwrap_or_default()
+        }
+    };
+    *known = Some((Instant::now(), networks.clone()));
+    networks
+}
+
+fn is_on(ip: IpAddr, (own, bits): Network) -> bool {
+    match (ip, own) {
+        (IpAddr::V4(ip), IpAddr::V4(own)) => {
+            // One said to be larger than any network is (a tunnel's "everything") is taken as the one address.
+            let bits = if (16..=32).contains(&bits) { u32::from(bits) } else { 32 };
+            (u32::from(ip) ^ u32::from(own)) >> (32 - bits) == 0
+        }
+        (IpAddr::V6(ip), IpAddr::V6(own)) => {
+            // The last 64 bits are for the devices of one network; an address given out alone (128) is on one too.
+            let bits = u32::from(bits).clamp(48, 64);
+            (u128::from(ip) ^ u128::from(own)) >> (128 - bits) == 0
+        }
+        _ => false,
+    }
+}
+
+/// The IPv4 address carried inside an IPv6 one, which it is judged as; else the address itself.
+fn carried_in(ip: IpAddr) -> IpAddr {
+    let IpAddr::V6(v6) = ip else { return ip };
+    let s = v6.segments();
+    let carried = |hi: u16, lo: u16| IpAddr::V4(Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8));
+    match v6.to_ipv4_mapped() {
+        Some(v4) => IpAddr::V4(v4),
+        None if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] => carried(s[6], s[7]), // NAT64
+        None if s[0] == 0x2002 => carried(s[1], s[2]),                       // 6to4
+        None => ip,
     }
 }
 
@@ -54,20 +119,10 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
 
 fn is_public_v6(ip: Ipv6Addr) -> bool {
     let s = ip.segments();
-    // An IPv4 address carried inside an IPv6 one is judged as what it carries.
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_public_v4(v4);
-    }
-    let carried = |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
-    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        return is_public_v4(carried(s[6], s[7])); // NAT64
-    }
-    if s[0] == 0x2002 {
-        return is_public_v4(carried(s[1], s[2])); // 6to4
-    }
     !(ip.is_unspecified()
         || ip.is_loopback()
         || s[..6] == [0, 0, 0, 0, 0, 0]       // the old way of carrying IPv4
+        || s[..3] == [0x64, 0xff9b, 1]        // a network's own NAT64: it leads where that network says
         || (s[0] & 0xfe00) == 0xfc00          // private
         || (s[0] & 0xffc0) == 0xfe80          // link-local
         || (s[0] & 0xffc0) == 0xfec0          // site-local, long retired
@@ -104,8 +159,8 @@ pub fn address(written: &str) -> Result<Url, String> {
 /// is caught when it is looked up (`PublicOnly`).
 pub fn is_local(url: &Url) -> bool {
     match url.host() {
-        Some(Host::Ipv4(ip)) => !is_public_v4(ip),
-        Some(Host::Ipv6(ip)) => !is_public_v6(ip),
+        Some(Host::Ipv4(ip)) => !is_public(ip.into()),
+        Some(Host::Ipv6(ip)) => !is_public(ip.into()),
         Some(Host::Domain(name)) => is_local_name(name),
         None => true,
     }
@@ -240,6 +295,8 @@ mod tests {
             "::ffff:127.0.0.1",
             "::ffff:192.168.1.1",
             "64:ff9b::7f00:1",
+            "64:ff9b:1::808:808",
+            "64:ff9b:1:7f00:0:100::",
             "2002:7f00:1::",
             "2002:c0a8:101::1",
             "2001:db8::1",
@@ -252,6 +309,34 @@ mod tests {
         {
             assert!(is_public(outside.parse().unwrap()), "{outside} is on the public internet");
         }
+    }
+
+    #[test]
+    fn this_computers_own_addresses_and_its_neighbours_are_not_the_internet() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        // A home with IPv6, a rented server's address, one given out alone, and a tunnel that says it is everything.
+        let own = [(ip("2a01:4f8:1:2:3:4:5:6"), 64), (ip("93.184.216.34"), 24), (ip("2a02:db8:7:8::9"), 128), (ip("81.2.69.160"), 32), (ip("5.9.10.11"), 0)];
+        for inside in [
+            "2a01:4f8:1:2:3:4:5:6",
+            "2a01:4f8:1:2::1",
+            "2a02:db8:7:8:ffff::1",
+            "93.184.216.34",
+            "93.184.216.1",
+            "::ffff:93.184.216.34",
+            "64:ff9b::5db8:d822",
+            "2002:5db8:d822::1",
+            "81.2.69.160",
+            "5.9.10.11",
+        ] {
+            assert!(is_public_from(ip(inside), &[]), "{inside} looks like any other");
+            assert!(!is_public_from(ip(inside), &own), "{inside} is this computer's or its neighbour's");
+        }
+        for outside in ["2a01:4f8:1:3::1", "93.184.217.34", "81.2.69.161", "5.9.10.12", "1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(is_public_from(ip(outside), &own), "{outside} is on the public internet");
+        }
+        // And the real ones of the computer this runs on: whatever they are, none is the internet.
+        let real = own_networks();
+        assert!(!real.is_empty() && real.iter().all(|(ip, _)| !is_public(*ip)), "{real:?}");
     }
 
     #[test]

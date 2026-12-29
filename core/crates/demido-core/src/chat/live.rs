@@ -422,6 +422,21 @@ impl Chat {
         }
     }
 
+    /// Lets no answer begin any more when none is being written now: before the server goes down for an update, which
+    /// waits for that. Whether that is so. The list is held while both are looked at: nobody slips in between.
+    pub fn shut_when_idle(&self) -> bool {
+        let turns = self.turns();
+        if turns.is_empty() {
+            self.closing.store(true, Ordering::SeqCst);
+        }
+        turns.is_empty()
+    }
+
+    /// The server goes on after all: answers may begin again.
+    pub fn open_again(&self) {
+        self.closing.store(false, Ordering::SeqCst);
+    }
+
     /// Stops every answer being written and waits for what they wrote to be stored, `within` this long: before the
     /// server ends, and before the models are unloaded under them. Nothing new is begun from here on.
     pub async fn close(&self, within: Duration) {

@@ -2,14 +2,23 @@
 //!
 //! WAL mode, so the command line can read while the server writes. Migrations are numbered and only ever
 //! added to: the file remembers how many it has had (`user_version`).
+//!
+//! What a person has in it is never put at risk by a new version (DECISIONS F39): before a file is changed it is
+//! copied beside itself, checked, or it is not changed; a file changed by a newer Demido than this one is left as it
+//! is; and an older Demido can be given its copy back, with what the newer one wrote kept beside.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
-use crate::Result;
+use crate::{Error, Result, files};
+
+/// How many of the copies made before a change are kept: the newest.
+pub const COPIES_KEPT: usize = 2;
+/// What must stay free on the disk beside a copy.
+const SPARE: u64 = 64 * 1024 * 1024;
 
 /// Each entry runs once, in order. Never edit one that has shipped: add a new one.
 const MIGRATIONS: &[&str] = &[
@@ -767,8 +776,190 @@ pub struct Db {
     file: Option<PathBuf>,
 }
 
+/// How many changes this Demido knows: the number its own database carries.
+pub fn known() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
+fn reader(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+fn number(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// How many changes a database file has had, read without changing it. `None`: there is no file yet, or nothing in it.
+pub fn version_of(path: &Path) -> Result<Option<i64>> {
+    match std::fs::metadata(path) {
+        Ok(file) if file.len() == 0 => return Ok(None),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let read = |conn: Connection| -> Result<(i64, i64)> { Ok((number(&conn)?, conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?)) };
+    let (version, things) = reader(path).and_then(read).map_err(|e| damaged(path, e))?;
+    Ok((version > 0 || things > 0).then_some(version))
+}
+
+/// A file that is no database any more, said so that a person knows what to do.
+fn damaged(path: &Path, e: Error) -> Error {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    match &e {
+        Error::Db(rusqlite::Error::SqliteFailure(f, _)) if matches!(f.code, NotADatabase | DatabaseCorrupt) => {
+            let copies = copies(path).into_iter().map(|(_, copy)| copy.display().to_string()).collect::<Vec<_>>().join(", ");
+            let copies = if copies.is_empty() { "There is no copy of it.".to_string() } else { format!("Copies made before updates: {copies}.") };
+            Error::Other(format!("Demido's database, {}, is damaged and cannot be read ({e}). It was left as it is. {copies}", path.display()))
+        }
+        _ => e,
+    }
+}
+
+/// The copies made before a change, the newest first, each with how many changes it has had: `demido.db.v43`.
+fn copies(path: &Path) -> Vec<(i64, PathBuf)> {
+    let Some(start) = path.file_name().and_then(|n| n.to_str()).map(|n| format!("{n}.v")) else { return Vec::new() };
+    let number = |p: &PathBuf| p.file_name()?.to_str()?.strip_prefix(&start)?.parse::<i64>().ok();
+    let mut found: Vec<(i64, PathBuf)> = path.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter_map(|p| number(&p).map(|n| (n, p))).collect();
+    found.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    found
+}
+
+/// The copy a Demido that knows `knows` changes can read, and when it was made (milliseconds since 1970).
+pub fn copy_for(path: &Path, knows: i64) -> Option<(PathBuf, i64)> {
+    let (_, copy) = copies(path).into_iter().find(|(n, _)| *n <= knows)?;
+    let made = std::fs::metadata(&copy).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((copy, made.as_millis() as i64))
+}
+
+/// When a copy was made, as a person reads it.
+pub fn made_on(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms).map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%-d %B %Y at %H:%M").to_string()).unwrap_or_default()
+}
+
+/// Whether a disk with so much free takes a copy. One that does not say how much it has is tried.
+fn fits(free: Option<u64>, needs: u64) -> Result<()> {
+    let mb = |bytes: u64| bytes.div_ceil(1024 * 1024);
+    match free {
+        Some(free) if free < needs + SPARE => Err(Error::Other(format!("The disk has {} MB free, and it needs {} MB.", mb(free), mb(needs + SPARE)))),
+        _ => Ok(()),
+    }
+}
+
+/// Copies a database that has had `version` changes, as it is at this moment, also while it is written to, to a file
+/// only this user may read: whole and checked, or not at all.
+pub fn copy_whole(from: &Path, to: &Path, version: i64) -> Result<()> {
+    let needs = [from.to_path_buf(), beside(from, "-wal")].iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
+    fits(to.parent().and_then(crate::system::free_bytes), needs)?;
+    let new = to.with_file_name(format!(".demido-{}.new", uuid::Uuid::new_v4().simple()));
+    let made = (|| -> Result<()> {
+        // SQLite writes into an empty file that is there: made here, so that nobody else can read it at any moment.
+        files::write_private(&new, "")?;
+        let name = new.to_str().ok_or_else(|| Error::Other("Its folder has a name SQLite cannot take.".into()))?;
+        reader(from)?.execute("VACUUM INTO ?1", [name])?;
+        // SQLite leaves it to the system when this reaches the disk: a copy that a power cut can empty is none.
+        std::fs::OpenOptions::new().write(true).open(&new)?.sync_all()?;
+        sound(&new, version)?;
+        files::replace(&new, to)?;
+        files::settle(to);
+        Ok(())
+    })();
+    if made.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    made
+}
+
+/// Whether a copy is a whole database with so many changes.
+fn sound(copy: &Path, version: i64) -> Result<()> {
+    let conn = reader(copy)?;
+    let said: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    if said != "ok" || number(&conn)? != version {
+        return Err(Error::Other(format!("The copy {} is not whole ({said}).", copy.display())));
+    }
+    Ok(())
+}
+
+/// `demido.db-wal` for `demido.db`.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
+}
+
+/// Copies the database before this Demido changes it, and forgets the oldest copies.
+fn copy_before(path: &Path, from: i64) -> Result<()> {
+    if let Err(e) = copy_whole(path, &beside(path, &format!(".v{from}")), from) {
+        // Another Demido (the command line beside the server) was first: it copied it, and changed it.
+        if version_of(path)? != Some(from) {
+            return Ok(());
+        }
+        return Err(Error::Other(format!("This version of Demido changes the database, and copies it first. The copy could not be made: {e} Nothing was changed.")));
+    }
+    for (_, old) in copies(path).into_iter().skip(COPIES_KEPT) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
+}
+
+/// Gives a Demido that knows `knows` changes a database it can read. When the one that is there has had more, the copy
+/// made before those takes its place, and the newer one, with all that was written since, is kept beside: where, is
+/// given back. Nobody may have it open. A power cut leaves the one or the other in place, whole, and never none.
+pub fn put_back(path: &Path, knows: i64) -> Result<Option<PathBuf>> {
+    let Some(now) = version_of(path)?.filter(|now| *now > knows) else { return Ok(None) };
+    let (copy, _) = copy_for(path, knows).ok_or_else(|| Error::Other(format!("There is no copy of the database that version can read, so {} was left as it is.", path.display())))?;
+    sound(&copy, version_of(&copy)?.unwrap_or_default())?;
+    // What is not in the file itself yet (`-wal`) is brought into it: it would be lost to the one that is kept, and
+    // read as a part of the one that takes its place.
+    let alone = {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get::<_, String>(0)).is_ok_and(|mode| mode == "delete")
+    };
+    if !alone || beside(path, "-wal").exists() {
+        return Err(Error::Busy("The database is open in another Demido: stop that one first.".into()));
+    }
+    let kept = (1..).map(|n| beside(path, &format!(".kept-v{now}{}", if n == 1 { String::new() } else { format!("-{n}") }))).find(|p| p.symlink_metadata().is_err()).expect("a free name");
+    // The same file by a second name where the disk can, which takes no room and no time; else a copy of it.
+    std::fs::hard_link(path, &kept).or_else(|_| files::copy(path, &kept).map(|_| ()))?;
+    files::settle(&kept);
+    files::copy(&copy, path)?;
+    Ok(Some(kept))
+}
+
+/// Makes the changes this Demido knows to a copy of a database that is thrown away after: whether it could go on with
+/// it. How many changes it has had then.
+pub fn try_on(copy: &Path) -> Result<i64> {
+    if let Some(version) = version_of(copy)?.filter(|v| *v > known()) {
+        return Err(Error::Other(too_new(copy, version)));
+    }
+    Db::prepare(Connection::open(copy)?)?;
+    sound(copy, known())?;
+    Ok(known())
+}
+
+/// Said of a database that a newer Demido changed.
+fn too_new(path: &Path, version: i64) -> String {
+    let program = std::env::current_exe().map_or_else(|_| "demido".to_string(), |p| format!("\"{}\"", p.display()));
+    let back =
+        copy_for(path, known()).map_or_else(String::new, |(_, made)| format!(" Or go on with this version from the copy made before that update, on {}: {program} update --back", made_on(made)));
+    format!(
+        "A newer Demido has used the database in {} (it has had {version} changes, and this Demido, {}, knows {}). It was left as it is. Install the newest Demido: {}.{back}",
+        path.parent().unwrap_or(path).display(),
+        crate::VERSION,
+        known(),
+        crate::updates::RELEASES
+    )
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
+        match version_of(path)? {
+            Some(version) if version > known() => return Err(Error::Other(too_new(path, version))),
+            Some(version) if version < known() => copy_before(path, version)?,
+            _ => {}
+        }
         Ok(Self { file: Some(path.to_path_buf()), ..Self::prepare(Connection::open(path)?)? })
     }
 
@@ -781,10 +972,15 @@ impl Db {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
-        let done: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(done as usize) {
-            // On a line of its own: a migration that ends in a comment must not swallow the COMMIT.
-            conn.execute_batch(&format!("BEGIN; {sql}\n; PRAGMA user_version = {}; COMMIT;", i + 1))?;
+        while number(&conn)? < known() {
+            // Asked again with the file in hand: the command line and the server may both have found it to be changed.
+            let change = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+            let done = number(&change)?;
+            if let Some(sql) = MIGRATIONS.get(done as usize) {
+                // On a line of its own: a migration that ends in a comment must not swallow what comes after it.
+                change.execute_batch(&format!("{sql}\n; PRAGMA user_version = {};", done + 1))?;
+            }
+            change.commit()?;
         }
         Ok(Self { conn: Mutex::new(conn), file: None })
     }
@@ -799,9 +995,7 @@ impl Db {
     /// read: nobody waits for it. In memory there is only the one.
     pub fn reading<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         let Some(file) = &self.file else { return self.with(f) };
-        let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        Ok(f(&conn)?)
+        Ok(f(&reader(file)?)?)
     }
 }
 
@@ -817,6 +1011,153 @@ mod tests {
         let tables: i64 =
             db.with(|c| c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('settings', 'events', 'sessions', 'messages', 'summaries')", [], |r| r.get(0))).unwrap();
         assert_eq!(tables, 5);
+    }
+
+    /// A database as an earlier Demido left it, `behind` changes ago, with one setting in it. Its connection, so that what
+    /// was written last is not in the file itself yet.
+    fn earlier(path: &Path, behind: usize) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).unwrap();
+        for (i, sql) in MIGRATIONS[..MIGRATIONS.len() - behind].iter().enumerate() {
+            conn.execute_batch(&format!("{sql}\n; PRAGMA user_version = {};", i + 1)).unwrap();
+        }
+        conn.execute("INSERT INTO settings (key, value, updated_at) VALUES ('a', '1', 1)", []).unwrap();
+        conn
+    }
+
+    fn settings_in(path: &Path) -> Vec<String> {
+        let conn = reader(path).unwrap();
+        let mut read = conn.prepare("SELECT key FROM settings ORDER BY key").unwrap();
+        read.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut all: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn a_database_is_copied_whole_before_it_is_changed_and_the_two_newest_copies_stay() {
+        let dir = crate::testing::TempDir::new("demido-db-copy");
+        let path = dir.join("demido.db");
+        let before = known() - 1;
+        for old in [1, 2] {
+            std::fs::write(dir.join(format!("demido.db.v{old}")), "a copy made long ago").unwrap();
+        }
+        let open_still = earlier(&path, 1);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.with(number).unwrap(), known());
+        let copy = dir.join(format!("demido.db.v{before}"));
+        assert_eq!((version_of(&copy).unwrap(), settings_in(&copy)), (Some(before), vec!["a".to_string()]), "as it was, with what was written last");
+        assert_eq!(copies(&path).into_iter().map(|(n, _)| n).collect::<Vec<_>>(), [before, 2]);
+        assert!(!names(&dir).iter().any(|n| n.ends_with(".new")), "{:?}", names(&dir));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        drop((open_still, db));
+        // Nothing to change: nothing is copied. Nor is a new database.
+        std::fs::remove_file(&copy).unwrap();
+        drop(Db::open(&path).unwrap());
+        assert!(!copy.exists());
+        let fresh = crate::testing::TempDir::new("demido-db-copy");
+        drop(Db::open(&fresh.join("demido.db")).unwrap());
+        assert_eq!(names(&fresh), ["demido.db"]);
+    }
+
+    #[test]
+    fn a_copy_is_tried_on_without_another_copy_of_it() {
+        let dir = crate::testing::TempDir::new("demido-db-try");
+        let path = dir.join("trial.db");
+        drop(earlier(&path, 2));
+        assert_eq!(try_on(&path).unwrap(), known());
+        assert_eq!(settings_in(&path), ["a"]);
+        assert!(copies(&path).is_empty());
+        // One that this Demido cannot use is said to be so.
+        Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA user_version = {};", known() + 1)).unwrap();
+        assert!(try_on(&path).is_err());
+    }
+
+    #[test]
+    fn without_a_copy_a_database_is_not_changed() {
+        let dir = crate::testing::TempDir::new("demido-db-copy");
+        let path = dir.join("demido.db");
+        drop(earlier(&path, 1));
+        // The copy cannot take its place: a folder has its name.
+        std::fs::create_dir(dir.join(format!("demido.db.v{}", known() - 1))).unwrap();
+        let said = Db::open(&path).err().expect("refused").to_string();
+        assert!(said.contains("The copy could not be made") && said.ends_with("Nothing was changed."), "{said}");
+        assert_eq!(version_of(&path).unwrap(), Some(known() - 1));
+        assert!(!names(&dir).iter().any(|n| n.ends_with(".new")), "{:?}", names(&dir));
+        // A disk that is too full.
+        let said = fits(Some(70 * 1024 * 1024), 10 * 1024 * 1024).unwrap_err().to_string();
+        assert_eq!(said, "The disk has 70 MB free, and it needs 74 MB.");
+        assert!(fits(Some(75 * 1024 * 1024), 10 * 1024 * 1024).is_ok() && fits(None, u64::MAX / 2).is_ok());
+    }
+
+    #[test]
+    fn a_database_of_a_newer_demido_is_refused_with_a_sentence_and_not_touched() {
+        let dir = crate::testing::TempDir::new("demido-db-newer");
+        let path = dir.join("demido.db");
+        drop(Db::open(&path).unwrap());
+        Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA user_version = {};", known() + 1)).unwrap();
+        let was = std::fs::read(&path).unwrap();
+        let said = Db::open(&path).err().expect("refused").to_string();
+        assert!(said.starts_with("A newer Demido has used the database in") && said.contains("It was left as it is.") && !said.contains("--back"), "{said}");
+        assert_eq!(std::fs::read(&path).unwrap(), was);
+        // With a copy it can read, it says how to go on with that one.
+        drop(earlier(&dir.join(format!("demido.db.v{}", known() - 1)), 1));
+        let said = Db::open(&path).err().expect("refused").to_string();
+        assert!(said.contains("the copy made before that update") && said.ends_with("update --back"), "{said}");
+        // What is no database is not written over either.
+        std::fs::write(&path, "x".repeat(4096)).unwrap();
+        let said = Db::open(&path).err().expect("refused").to_string();
+        assert!(said.contains("is damaged and cannot be read") && said.contains(&format!("demido.db.v{}", known() - 1)), "{said}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x".repeat(4096));
+    }
+
+    #[test]
+    fn an_older_demido_gets_its_copy_back_and_what_was_written_since_is_kept() {
+        let dir = crate::testing::TempDir::new("demido-db-back");
+        let path = dir.join("demido.db");
+        drop(earlier(&path, 1));
+        let db = Db::open(&path).unwrap();
+        db.with(|c| c.execute("INSERT INTO settings (key, value, updated_at) VALUES ('b', '2', 2)", [])).unwrap();
+        // Still open: nothing is moved under it.
+        assert!(matches!(put_back(&path, known() - 1), Err(Error::Busy(_))));
+        assert_eq!(version_of(&path).unwrap(), Some(known()));
+        drop(db);
+        // One that can read it as it is keeps it.
+        assert_eq!(put_back(&path, known()).unwrap(), None);
+        let kept = put_back(&path, known() - 1).unwrap().expect("a copy took its place");
+        assert_eq!((version_of(&path).unwrap(), settings_in(&path)), (Some(known() - 1), vec!["a".to_string()]));
+        assert_eq!((version_of(&kept).unwrap(), settings_in(&kept)), (Some(known()), vec!["a".to_string(), "b".to_string()]));
+        // Done again, after a power cut say: it is done already.
+        assert_eq!(put_back(&path, known() - 1).unwrap(), None);
+        // Without a copy nothing is moved.
+        drop(Db::open(&path).unwrap());
+        for (_, copy) in copies(&path) {
+            std::fs::remove_file(copy).unwrap();
+        }
+        assert!(put_back(&path, known() - 1).unwrap_err().to_string().contains("There is no copy"));
+        assert_eq!(version_of(&path).unwrap(), Some(known()));
+    }
+
+    #[test]
+    fn two_that_find_a_database_to_change_change_it_once() {
+        let dir = crate::testing::TempDir::new("demido-db-two");
+        let path = dir.join("demido.db");
+        drop(earlier(&path, 2));
+        std::thread::scope(|s| {
+            let both = [(); 2].map(|()| s.spawn(|| Db::open(&path).map(drop)));
+            for opened in both {
+                opened.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(version_of(&path).unwrap(), Some(known()));
+        assert_eq!(version_of(&dir.join(format!("demido.db.v{}", known() - 2))).unwrap(), Some(known() - 2), "the copy is of before, whoever came second");
     }
 
     #[test]

@@ -2,20 +2,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { wordsOf, type AwayWords } from '@/app/away'
-import type { Away } from '@/app/absence'
+import type { Away, Reason } from '@/app/absence'
 import { BREAKS, FakeCore, FakeSocket, Refusal } from './fake-core'
 
-const lost = (reason: 'stopped' | 'restarting' | 'updating' | null, version: string | null = null): Away => ({ is: 'lost', reason, version })
+const lost = (reason: Reason | null, version: string | null = null): Away => ({ is: 'lost', reason, version })
 const all = (w: AwayWords) => `${w.title} ${w.text}`
 
 describe('the words', () => {
   it('say that what was typed and answered is safe, only where there was something', () => {
-    for (const reason of ['stopped', 'restarting', 'updating', null] as const) expect(all(wordsOf(lost(reason), false, false))).toContain('What you typed stays here')
+    for (const reason of ['stopped', 'ended', 'restarting', 'updating', 'back', null] as const) expect(all(wordsOf(lost(reason), false, false))).toContain('What you typed stays here')
     expect(all(wordsOf({ is: 'waiting' }, false, false))).not.toContain('What you typed')
   })
   it('say how to start it at once where it was stopped, and else after a while', () => {
-    expect(wordsOf(lost('stopped'), false, false).start).toBe(true)
-    for (const away of [lost('restarting'), lost('updating'), lost(null), { is: 'waiting' } as const]) {
+    for (const reason of ['stopped', 'ended'] as const) expect(wordsOf(lost(reason), false, false).start).toBe(true)
+    for (const away of [lost('restarting'), lost('updating'), lost('back'), lost(null), { is: 'waiting' } as const]) {
       expect(wordsOf(away, false, false).start).toBeFalsy()
       expect(wordsOf(away, true, false).start).toBe(true)
     }
@@ -52,7 +52,7 @@ describe('the card', () => {
   it('says that it was stopped and how it is started, and goes when it answers again', () => inTime(async () => {
     await connected()
     expect(cards()).toEqual([])
-    act(() => core.news.tells('server.stop_asked', null, {}, 1))
+    act(() => core.news.tells('server.stopping', null, { kind: 'asked', version: null }, 1))
     await gone()
     expect(cards()).toEqual(['Demido was stopped'])
     expect(document.querySelector('.away')!.textContent).toContain('demido serve')
@@ -66,16 +66,37 @@ describe('the card', () => {
 
   it('says that it is starting again, and after a minute what to do', () => inTime(async () => {
     await connected()
-    act(() => core.news.tells('server.restart_asked', null, {}, 1))
+    act(() => core.news.tells('server.stopping', null, { kind: 'restart', version: null }, 1))
     await gone()
     expect(cards()).toEqual(['Demido is starting again…'])
     await pass(60_000)
     expect(cards()).toEqual(['Demido has not come back'])
   }))
 
+  it('says that the computer ended it, and that it goes back to the version before', () => inTime(async () => {
+    await connected()
+    act(() => core.news.tells('server.stopping', null, { kind: 'system', version: null }, 1))
+    await gone()
+    expect(cards()).toEqual(['Demido has ended'])
+    act(() => core.news.tells('server.stopping', null, { kind: 'back', version: '0.0.9' }, 2))
+    await pass(1000)
+    expect(cards()).toEqual(['Demido is going back to version 0.0.9…'])
+  }))
+
+  it('has a button that starts it in the desktop app, in place of what to type', () => inTime(async () => {
+    vi.stubGlobal('__DEMIDO_DESKTOP__', { notices: true })
+    try {
+      await connected()
+      act(() => core.news.tells('server.stopping', null, { kind: 'asked', version: null }, 1))
+      await gone()
+      expect(screen.getByRole('button', { name: 'Start Demido' })).toBeTruthy()
+      expect(document.querySelector('.away')!.textContent).not.toContain('demido serve')
+    } finally { vi.unstubAllGlobals() }
+  }))
+
   it('offers to load the window again when Demido is another version than before, and leaves it to the person', () => inTime(async () => {
     await connected()
-    act(() => core.news.tells('updates.installed', null, { from: '0.0.0', to: '0.2.0' }, 1))
+    act(() => core.news.tells('server.stopping', null, { kind: 'update', version: '0.2.0+4f1c2aa' }, 1))
     await gone()
     expect(cards()).toEqual(['Demido is changing to version 0.2.0…'])
     core.reply('GET', /^\/health$/, () => ({ status: 'ok', version: '0.2.0' }))
@@ -97,4 +118,24 @@ describe('the card', () => {
     expect(cards()).toEqual([])
     expect([...document.body.children].filter((e) => !e.classList.contains('gate')).every((e) => e.hasAttribute('inert'))).toBe(true)
   }))
+
+  it('covers the windows taken out of Demido too, those taken out later with them, until it is let in again', async () => {
+    const { Gate } = await import('@/app/gate')
+    const { pageOpened } = await import('@/ui/pages')
+    const page = () => { const f = document.createElement('iframe'); document.body.append(f); const d = f.contentDocument!; d.body.innerHTML = '<p>A private line</p>'; return d }
+    const before = page(), later = page()
+    const closed = pageOpened(before)
+    const { unmount } = render(<Gate title="Signed out"><button>Sign in</button></Gate>)
+    const closedLater = pageOpened(later)
+    for (const d of [before, later]) {
+      expect([d.body.hasAttribute('inert'), d.body.style.visibility, d.querySelectorAll('.gate--out').length]).toEqual([true, 'hidden', 1])
+      const pressed = vi.fn()
+      d.defaultView!.addEventListener('keydown', pressed)
+      d.body.dispatchEvent(new (d.defaultView as unknown as typeof globalThis).KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+      expect(pressed).not.toHaveBeenCalled()
+    }
+    unmount()
+    for (const d of [before, later]) expect([d.body.hasAttribute('inert'), d.body.style.visibility, d.querySelectorAll('.gate--out').length]).toEqual([false, '', 0])
+    closed(); closedLater()
+  })
 })

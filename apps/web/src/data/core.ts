@@ -45,9 +45,10 @@ export interface CoreAppearance { accent: string | null; source: string | null; 
 export interface CoreEvent { seq: number; id: string; at: number; kind: string; subject: string | null; data: Record<string, unknown> }
 
 /** A problem the core named: `code` is its word for it (`changed`: the file was written since it was opened;
-    `not_found`: it is not there). `status` 0 and `unreachable`: the core did not answer at all. */
+    `not_found`: it is not there). `status` 0 and `unreachable`: the core did not answer at all. `retryAfterS`: asked
+    again before that many seconds went by, it answers the same. */
 export class CoreProblem extends Error {
-  constructor(message: string, readonly code: string | null, readonly status: number) {
+  constructor(message: string, readonly code: string | null, readonly status: number, readonly retryAfterS: number | null = null) {
     super(message)
   }
 }
@@ -56,8 +57,8 @@ export const isGone = (e: unknown) => e instanceof CoreProblem && e.status === 4
 
 /** What the core said when it refused. */
 export async function problemOf(res: Response): Promise<CoreProblem> {
-  const said = (await res.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null
-  return new CoreProblem(said?.error?.message ?? `The core answered ${res.status}.`, said?.error?.code ?? null, res.status)
+  const said = (await res.json().catch(() => null)) as { error?: { message?: string; code?: string; retry_after_s?: number } } | null
+  return new CoreProblem(said?.error?.message ?? `The core answered ${res.status}.`, said?.error?.code ?? null, res.status, said?.error?.retry_after_s ?? null)
 }
 
 async function ask<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {

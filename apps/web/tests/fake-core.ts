@@ -46,7 +46,7 @@ export class FakeCore {
         const said = reply.how(body, path)
         if (said instanceof TextFile) resolve(new Response(said.text, { headers: { etag: said.version } }))
         else if (said instanceof ReadableStream) resolve(new Response(said))
-        else if (said instanceof Refusal) give({ error: { code: said.code, message: said.message } }, said.status)
+        else if (said instanceof Refusal) give({ error: { code: said.code, message: said.message, retry_after_s: said.retryAfterS } }, said.status)
         else if (said === BREAKS) reject(new TypeError('Failed to fetch'))
         else if (said !== LATER) give(said)
       }),
@@ -73,6 +73,6 @@ export class FakeCore {
 export const LATER = Symbol('later')
 /** The network breaks. */
 export const BREAKS = Symbol('breaks')
-export class Refusal { constructor(readonly status: number, readonly code: string, readonly message: string) {} }
+export class Refusal { constructor(readonly status: number, readonly code: string, readonly message: string, readonly retryAfterS?: number) {} }
 /** A file's own words, at the version they are. */
 export class TextFile { constructor(readonly text: string, readonly version: string) {} }

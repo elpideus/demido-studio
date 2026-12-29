@@ -86,6 +86,16 @@ pub fn plan_with(listen: &str, remote: &str, names: &str, make: impl FnOnce(Sock
     Ok(Plan { local: local[0], remote, names })
 }
 
+/// Why the server cannot listen at its own address, with what to do about it.
+pub fn cannot_listen(at: SocketAddr, why: &std::io::Error) -> Error {
+    let another = format!("Or choose another address: demido settings set server.address {}", SocketAddr::new(at.ip(), if at.port() == 7342 { 7343 } else { 7342 }));
+    Error::Other(match why.kind() {
+        std::io::ErrorKind::AddrInUse => format!("Another program uses the address {at}, so Demido cannot listen there. Close that program and start Demido again. {another}"),
+        std::io::ErrorKind::PermissionDenied => format!("This system does not let Demido listen at {at}: addresses below 1024 are kept for the system. {another}"),
+        _ => format!("Demido cannot listen at {at}: {why}. {another}"),
+    })
+}
+
 /// The `Host` values the server answers to: this computer's three spellings of its own address, the remote
 /// address when it is one, and each name given, with the port of each listener (and bare on 443).
 pub fn hosts(local: SocketAddr, remote: Option<SocketAddr>, names: &[String]) -> Vec<String> {
@@ -235,6 +245,14 @@ mod tests {
         assert!(plan("127.0.0.1:7341", "0.0.0.0:7443", "/c.pem", "/k.pem", "").err().unwrap().to_string().contains("server.names"));
         assert!(plan("127.0.0.1:7341", "192.168.1.20:7443", "/no/such/cert.pem", "/no/such/key.pem", "").err().unwrap().to_string().contains("cannot be read"));
         assert!(plan("127.0.0.1:7341", "", "", "", "demido.example.com, bad/name").is_err());
+    }
+
+    #[test]
+    fn an_address_that_is_taken_is_said_with_what_to_do() {
+        let held = std::net::TcpListener::bind("[::1]:0").or_else(|_| std::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let at = held.local_addr().unwrap();
+        let why = cannot_listen(at, &std::net::TcpListener::bind(at).unwrap_err()).to_string();
+        assert!(why.contains(&format!("Another program uses the address {at}")) && why.contains(&format!("demido settings set server.address {}", SocketAddr::new(at.ip(), 7342))), "{why}");
     }
 
     #[test]

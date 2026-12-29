@@ -167,7 +167,7 @@ enum Command {
         /// uses, so that it never fights a server started by hand or by the desktop app.
         #[arg(long)]
         if_not_running: bool,
-        /// Started again (by an update, or when asked): wait up to a minute for the server before it to stop, then start (F21, F30).
+        /// Started again (by an update, or when asked): wait for the server before it to end, then start (F21, F30).
         #[arg(long, hide = true)]
         after_update: bool,
         /// Demido's folder for this run, as DEMIDO_HOME says it: how Windows's Run key, which carries no
@@ -175,8 +175,21 @@ enum Command {
         #[arg(long)]
         home: Option<PathBuf>,
     },
-    /// Say whether a server is running, and where.
-    Status,
+    /// Say whether a server is running, and where; when none is, why the last one ended.
+    Status {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the end of the server's log, and why it did not start. Needs no server. Keys are not in it.
+    Log {
+        /// How many lines.
+        #[arg(long, default_value_t = 40)]
+        lines: usize,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Whether this server starts with the computer (DECISIONS F20): `on` puts an entry that starts it where the
     /// system starts things when you sign in, `off` takes it out, nothing says how it is. The same as the setting
     /// "Start the server with the computer"; the desktop app has its own.
@@ -196,7 +209,14 @@ enum Command {
         json: bool,
     },
     /// Stop the running server, as the system's stop signal would, and wait until it has.
-    Stop,
+    Stop {
+        /// Wait first until nothing is being answered.
+        #[arg(long)]
+        when_idle: bool,
+    },
+    /// Start the running server again, as it was started, once nothing is being answered. After its program was
+    /// replaced, that is how the new one comes to run.
+    Restart,
     /// How this server is reached: on this computer, beyond it, its certificate, the names it answers to. `expose` lets
     /// other devices reach it, `close` keeps it to this computer (DECISIONS F30).
     Server {
@@ -222,6 +242,25 @@ enum Command {
         /// Install without asking.
         #[arg(long)]
         yes: bool,
+        /// Go back to the version before the last update, which is kept until the next (DECISIONS F43). When it cannot
+        /// read the database as it is now, it gets the copy made before the update: what was written since is not in
+        /// it, and is kept in a file beside it.
+        #[arg(long, conflicts_with = "check")]
+        back: bool,
+        /// Do not wait for what is being answered: it is stopped, and what was written of it is kept.
+        #[arg(long)]
+        without_waiting: bool,
+        /// Try this version on a copy of the database, change that copy, and say which version this is, as JSON: what
+        /// the version before asks of a new one before it puts it in its place. An interface between versions: it stays
+        /// as it is.
+        #[arg(long, hide = true, value_name = "COPY", exclusive = true)]
+        trial: Option<PathBuf>,
+        /// The version before follows the new one (DECISIONS F42): wait for this process, the old server, to end, start
+        /// the new one with the arguments after `--`, and put this version back when it does not come up.
+        #[arg(long, hide = true, value_name = "PROCESS", requires = "serve")]
+        watch: Option<u32>,
+        #[arg(last = true, hide = true)]
+        serve: Vec<String>,
         /// Print the address of the update channel's announcement and stop: what the desktop app's updater reads.
         #[arg(long, hide = true)]
         announcement: bool,
@@ -397,6 +436,9 @@ enum Command {
     },
     /// Open the web UI in your browser, signed in.
     Open {
+        /// The link is for Demido's desktop app, which is then called so among the browsers signed in.
+        #[arg(long, hide = true)]
+        app: bool,
         /// Only print the link; do not start a browser.
         #[arg(long)]
         print: bool,
@@ -852,6 +894,8 @@ enum SettingsCommand {
 /// `RUST_BACKTRACE`. A panic seen once on a server's stop (2026-12-20, "Cannot start a runtime from within a
 /// runtime") left only tokio's own line, which names no caller. `RUST_BACKTRACE` itself is not set for this: it would
 /// make every error value capture a backtrace too.
+///
+/// The server's go into its log, and one that ends it is kept as why it ended (DECISIONS F45).
 fn on_panic() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -859,11 +903,39 @@ fn on_panic() {
         if said.starts_with("failed printing to stdout") {
             std::process::exit(0);
         }
+        if let Some(home) = SERVES.get() {
+            tracing::error!("{info}\nBacktrace:\n{}", std::backtrace::Backtrace::force_capture());
+            // The server runs on the main thread. What panics elsewhere ends a task, not the server.
+            if std::thread::current().name() == Some("main") {
+                demido_core::log::keep_problem(home, &format!("Demido made a mistake and ended: {said}"));
+            }
+            return;
+        }
         usual(info);
         if std::env::var_os("RUST_BACKTRACE").is_none() {
             eprintln!("Backtrace:\n{}", std::backtrace::Backtrace::force_capture());
         }
     }));
+}
+
+/// Demido's folder, once this process is its server and has a log.
+static SERVES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Where the server says what it does: on its output, and in its log.
+fn begin_the_log(paths: &Paths) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    let (kept, why_not) = match demido_core::log::Log::open(paths.home()) {
+        Ok(log) => (Some(tracing_subscriber::fmt::layer().with_target(false).with_ansi(false).with_writer(std::sync::Mutex::new(log))), None),
+        Err(e) => (None, Some(e)),
+    };
+    tracing_subscriber::registry().with(filter).with(kept).with(tracing_subscriber::fmt::layer().with_target(false)).init();
+    if let Some(e) = why_not {
+        tracing::warn!("The log cannot be kept in {}: {e}", demido_core::log::folder(paths.home()).display());
+    }
+    let _ = SERVES.set(paths.home().to_path_buf());
+    tracing::info!("Demido {} starts.", demido_core::VERSION);
 }
 
 fn main() -> ExitCode {
@@ -959,7 +1031,7 @@ async fn run(cli: Cli) -> Result<()> {
     let paths = Paths::resolve()?;
     // A Demido elsewhere (F26): every command that asks a server asks it; one that works on this computer refuses.
     if let Some(name) = &cli.at {
-        if matches!(cli.command, Command::Serve { .. } | Command::StartWithComputer { .. } | Command::Remote { .. } | Command::Open { .. } | Command::Server { .. }) {
+        if matches!(cli.command, Command::Serve { .. } | Command::StartWithComputer { .. } | Command::Remote { .. } | Command::Open { .. } | Command::Server { .. } | Command::Log { .. }) {
             bail!("--at is for a command that asks a server; this one works on this computer itself.");
         }
         let remotes = demido_core::remote::all(paths.home())?;
@@ -974,13 +1046,18 @@ async fn run(cli: Cli) -> Result<()> {
         #[cfg(unix)]
         Command::ServerBridge { .. } => {}
         Command::Serve { listen, remote, ui_dir, if_not_running, after_update, home: _ } => {
-            let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-            tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
-            // The version before stops once it has answered; this one waits for it.
-            if after_update {
-                let asked = std::time::Instant::now();
-                while Server::find(&paths).is_some() && asked.elapsed() < Duration::from_secs(60) {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
+            paths.writable()?;
+            let kept = |why: String| {
+                demido_core::log::keep_problem(paths.home(), &why);
+                tracing::error!("Demido ended: {why}");
+                anyhow!("{why}\nIts log: {}", demido_core::log::file(paths.home()).display())
+            };
+            // Two never run side by side on one database. The one before is waited for until its process has ended, and
+            // not only until it answers no more: it still puts its things away then.
+            if after_update && let Some(pid) = process_running(&paths) {
+                let ended = tokio::task::spawn_blocking(move || demido_core::updates::watch::ended(pid, demido_core::updates::watch::OLD_ENDS_WITHIN)).await?;
+                if !ended {
+                    return Err(kept(format!("The Demido server before this one (process {pid}) does not end, so this one was not started.")));
                 }
             }
             if let Some(server) = Server::find(&paths) {
@@ -990,9 +1067,13 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 bail!("A Demido server is already running on {}. Stop it first, or use it as it is.", server.address);
             }
-            api::serve(api::Options { paths, listen, remote, ui_dir }).await?;
+            // The log is one server's: begun only once no other writes in it.
+            begin_the_log(&paths);
+            api::serve(api::Options { paths: paths.clone(), listen, remote, ui_dir }).await.map_err(|e| kept(e.to_string()))?;
         }
-        Command::Status => match Server::find(&paths) {
+        Command::Status { json: true } => println!("{}", standing(&paths)?),
+        Command::Log { lines, json } => show_log(&paths, lines, json)?,
+        Command::Status { json: false } => match Server::find(&paths) {
             Some(s) => {
                 let health = s.get("/api/v1/health")?;
                 println!("Demido {} is running on {}.", health["version"].as_str().unwrap_or("?"), s.shown());
@@ -1002,7 +1083,12 @@ async fn run(cli: Cli) -> Result<()> {
                     println!("Up for {}. Files: {}", ago(health["uptime_s"].as_u64().unwrap_or(0)), paths.home().display());
                 }
             }
-            None => println!("No Demido server is running. Start one with: demido serve\nFiles: {}", paths.home().display()),
+            None => {
+                println!("No Demido server is running. Start one with: demido serve\nFiles: {}", paths.home().display());
+                if let Some(ended) = demido_core::log::problem(paths.home()) {
+                    println!("The last one ended by itself, on {}: {}\nThe end of its log: demido log", demido_core::db::made_on(ended.at), ended.problem);
+                }
+            }
         },
         Command::StartWithComputer { what, ui_dir, before_sign_in, json } => start_with_computer(&paths, what.as_deref(), ui_dir, before_sign_in, json)?,
         Command::System { json } => {
@@ -1181,7 +1267,10 @@ async fn run(cli: Cli) -> Result<()> {
             Some(ServerCommand::Expose { how, names, port, email, yes }) => exposing::expose(&paths, exposing::Asked { how, names, port, email, yes })?,
             Some(ServerCommand::Close { yes }) => exposing::close(&paths, yes)?,
         },
-        Command::Update { check, yes, announcement, now, json } => {
+        Command::Update { trial: Some(copy), .. } => println!("{}", serde_json::to_string(&demido_core::updates::tried_on(&copy)?)?),
+        Command::Update { watch: Some(old), serve, .. } => follow_the_new_version(&paths, old, serve).await?,
+        Command::Update { back: true, yes, without_waiting, .. } => back_to_the_version_before(&paths, yes, without_waiting).await?,
+        Command::Update { check, yes, without_waiting, announcement, now, json, .. } => {
             if now {
                 let state = match Server::find(&paths) {
                     Some(s) => s.get("/api/v1/updates")?,
@@ -1194,25 +1283,34 @@ async fn run(cli: Cli) -> Result<()> {
                 };
                 println!("{state}");
             } else {
-                update(&paths, check, yes, announcement, json).await?;
+                update(&paths, check, yes, without_waiting, announcement, json).await?;
             }
         }
-        Command::Stop => {
+        Command::Restart => start_again(&paths)?,
+        Command::Stop { when_idle } => {
             let Some(s) = Server::find(&paths) else {
                 println!("No Demido server is running.");
                 return Ok(());
             };
+            if when_idle {
+                until_nobody_is_answered(&s)?;
+            }
+            // Its process, when it is on this computer: it answers no more a moment before it has put its things away.
+            let process = process_running(&paths).filter(|_| s.elsewhere.is_none());
             s.send("POST", "/api/v1/server/stop", None)?;
             let asked = std::time::Instant::now();
             while s.get("/api/v1/health").is_ok() {
-                if asked.elapsed() > Duration::from_secs(20) {
-                    bail!("The server was asked to stop, and still answers after 20 seconds.");
+                if asked.elapsed() > Duration::from_secs(60) {
+                    bail!("The server was asked to stop, and still answers after a minute.");
                 }
                 std::thread::sleep(Duration::from_millis(200));
             }
+            if process.is_some_and(|pid| !demido_core::updates::watch::ended(pid, Duration::from_secs(60))) {
+                bail!("The server was asked to stop and does not answer any more, and its process still runs after a minute.");
+            }
             println!("Stopped.");
         }
-        Command::Open { print, remote } => {
+        Command::Open { print, remote, app } => {
             let s = Server::find(&paths).ok_or_else(|| anyhow!("No Demido server is running. Start one first: demido serve"))?;
             let base = if remote {
                 let note: Value = serde_json::from_str(&std::fs::read_to_string(paths.running())?)?;
@@ -1220,7 +1318,7 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 format!("http://{}", s.address)
             };
-            let link = s.send("POST", "/api/v1/session/link", None)?;
+            let link = s.send("POST", "/api/v1/session/link", Some(&json!({ "app": app })))?;
             let url = format!("{base}{}", link["path"].as_str().context("the server sent no link")?);
             if print || remote || !open_in_browser(&url) {
                 println!("{url}");
@@ -1357,11 +1455,223 @@ fn remote(paths: &Paths, what: RemoteCommand) -> Result<()> {
     Ok(())
 }
 
+// ───────── how the server is, and its log ─────────
+
+/// How Demido stands on this computer, for the desktop app: whether a server runs, as which version and from which
+/// program, and how this program compares.
+fn standing(paths: &Paths) -> Result<Value> {
+    let Some(server) = Server::find(paths) else { return Ok(json!({ "running": false, "program_version": demido_core::VERSION })) };
+    let version = server.get("/api/v1/health")?["version"].as_str().unwrap_or_default().to_string();
+    let note: Value = std::fs::read_to_string(paths.running()).ok().and_then(|n| serde_json::from_str(&n).ok()).unwrap_or_default();
+    let this = std::env::current_exe().ok().map(|p| p.display().to_string());
+    Ok(json!({
+        "running": true,
+        "version": version,
+        "address": server.address,
+        "program_version": demido_core::VERSION,
+        "older": demido_core::updates::newer(demido_core::VERSION, &version),
+        "from_here": server.elsewhere.is_none() && this.is_some() && note["program"].as_str() == this.as_deref(),
+    }))
+}
+
+/// `demido log`: also what the desktop app shows when the server does not start.
+fn show_log(paths: &Paths, lines: usize, json: bool) -> Result<()> {
+    use demido_core::log;
+    // One that cannot write in its folder could not write that down either.
+    let ended = paths.writable().err().map(|e| log::Problem { problem: e.to_string(), at: demido_core::now_ms() }).or_else(|| log::problem(paths.home()));
+    let (file, end) = (log::file(paths.home()), log::end_of(paths.home(), lines));
+    if json {
+        println!(
+            "{}",
+            json!({ "folder": log::folder(paths.home()).display().to_string(), "file": file.display().to_string(), "problem": ended.as_ref().map(|p| &p.problem), "at": ended.as_ref().map(|p| p.at), "lines": end })
+        );
+        return Ok(());
+    }
+    if end.is_empty() {
+        println!("Nothing is in the log yet.");
+    }
+    for line in end {
+        println!("{line}");
+    }
+    if let Some(ended) = ended {
+        println!("\nThe server ended by itself: {}", ended.problem);
+    }
+    println!("\nThe whole log: {}", file.display());
+    Ok(())
+}
+
+/// Waits until no session is being answered. What runs on its own (a schedule, a bot) counts too.
+fn until_nobody_is_answered(server: &Server) -> Result<()> {
+    let mut said = false;
+    while server.get("/api/v1/updates")?["answering"] == true {
+        if !said {
+            println!("Waiting for what is being answered…");
+            said = true;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Ok(())
+}
+
+/// `demido restart` (DECISIONS F30): the server starts itself again, or whatever started it does.
+fn start_again(paths: &Paths) -> Result<()> {
+    let server = Server::find(paths).ok_or_else(|| anyhow!("No Demido server is running. Start one with: demido serve"))?;
+    until_nobody_is_answered(&server)?;
+    server.send("POST", "/api/v1/server/restart", None)?;
+    let asked = std::time::Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        if let Some(health) = Server::find(paths).and_then(|s| s.get("/api/v1/health").ok())
+            && health["uptime_s"].as_u64().is_some_and(|up| up <= asked.elapsed().as_secs())
+        {
+            println!("Demido {} runs.", health["version"].as_str().unwrap_or("?"));
+            return Ok(());
+        }
+        if asked.elapsed() > Duration::from_secs(180) {
+            bail!("The server was asked to start again and has not in three minutes. Why: demido log");
+        }
+    }
+}
+
 // ───────── updates ─────────
+
+/// The process of the server that runs on this computer, as it wrote it down.
+fn process_running(paths: &Paths) -> Option<u32> {
+    let note: Value = serde_json::from_str(&std::fs::read_to_string(paths.running()).ok()?).ok()?;
+    let pid = u32::try_from(note["pid"].as_u64()?).ok()?;
+    demido_core::updates::watch::runs(pid, note["started_at"].as_i64()?).then_some(pid)
+}
+
+/// `demido update --watch`, which only an update starts (DECISIONS F42): this program is the version before, kept in
+/// `.demido-before` inside the folder where the new one is.
+async fn follow_the_new_version(paths: &Paths, old: u32, serve: Vec<String>) -> Result<()> {
+    use demido_core::updates::{change::Place, watch};
+    let kept = std::env::current_exe()?;
+    let place = kept
+        .parent()
+        .and_then(std::path::Path::parent)
+        .zip(kept.file_name())
+        .and_then(|(folder, name)| Place::new(&folder.join(name), paths.home()))
+        .context("This program is not one an update kept.")?;
+    tokio::task::spawn_blocking(move || watch::watch(&place, old, |program| demido_core::spawn::when_free(&mut watch::on_its_own(program, &serve)))).await??;
+    Ok(())
+}
+
+/// Asks the person on the terminal. Without one, only `--yes` says so.
+fn sure(question: &str, yes: bool, otherwise: &str) -> Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("{otherwise} To do it without being asked, add --yes.");
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    let sure = matches!(answer.trim().to_lowercase().as_str(), "y" | "yes");
+    if !sure {
+        println!("{otherwise}");
+    }
+    Ok(sure)
+}
+
+/// `demido update --back` (DECISIONS F43): through the running server, which starts again as the version before; on its
+/// own otherwise. Also the way on for a Demido whose database a newer one has changed: then only the database goes back.
+async fn back_to_the_version_before(paths: &Paths, yes: bool, without_waiting: bool) -> Result<()> {
+    use demido_core::{db, updates};
+    let loses = |since: Option<i64>| {
+        since
+            .map(|made| {
+                format!(" It cannot read the database as it is now and gets the copy of {}: what was written since is kept in a file beside it, and is not in Demido any more.", db::made_on(made))
+            })
+            .unwrap_or_default()
+    };
+    let nothing = "Nothing was changed.";
+    if let Some(server) = Server::find(paths) {
+        let now = server.get("/api/v1/updates")?;
+        let version = now["before"]["version"].as_str().context("There is no version to go back to: the one before is kept from one update to the next.")?;
+        println!("Demido goes back from version {} to {version}.{}", now["version"].as_str().unwrap_or("?"), loses(now["before"]["loses_since"].as_i64()));
+        if !sure("Go back now? The server stops and starts again.", yes, nothing)? {
+            return Ok(());
+        }
+        server.send("POST", "/api/v1/updates/back", Some(&json!({ "now": without_waiting })))?;
+        return until_it_runs(paths, version, "The version before").await;
+    }
+    let place = updates::here(paths.home()).context("Demido cannot tell where it runs from.")?;
+    let has = db::version_of(&place.database)?.unwrap_or_default();
+    let copy_for =
+        |knows: i64| if has > knows { db::copy_for(&place.database, knows).map(|(_, made)| Some(made)).context("There is no copy of the database that version can read.") } else { Ok(None) };
+    if let Some(before) = place.before() {
+        println!("Demido goes back from version {} to {}.{}", demido_core::VERSION, before.from, loses(copy_for(before.database)?));
+        if sure("Go back now?", yes, nothing)? {
+            let version = before.from.clone();
+            place.ask_back(before, demido_core::VERSION)?;
+            // Nothing is moved while the database is open elsewhere; what stops later is done when Demido starts next.
+            place.at_start(demido_core::VERSION).inspect_err(|e| {
+                if matches!(e, demido_core::Error::Busy(_)) {
+                    place.stay();
+                }
+            })?;
+            println!("Demido {version} is back. Start it as before: demido serve");
+        }
+        return Ok(());
+    }
+    if has <= db::known() {
+        bail!("There is no version to go back to: the one before is kept from one update to the next.");
+    }
+    println!("A newer Demido has changed the database. This one, {}, can go on.{}", demido_core::VERSION, loses(copy_for(db::known())?));
+    if sure("Put the copy in its place?", yes, nothing)?
+        && let Some(kept) = db::put_back(&place.database, db::known())?
+    {
+        println!("Done. The newer database is kept in {}.", kept.display());
+    }
+    Ok(())
+}
+
+/// Follows the server as it is installed or goes back, until it runs as `next`. Each step is said as it comes.
+async fn until_it_runs(paths: &Paths, next: &str, what: &str) -> Result<()> {
+    let mut heard = std::time::Instant::now();
+    let mut said = String::new();
+    loop {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if heard.elapsed() > Duration::from_secs(600) {
+            bail!("The server has not answered as {next} in ten minutes: `demido status` says whether it runs, and the Updates screen how the update went.");
+        }
+        let Some(server) = Server::find(paths) else { continue };
+        if server.get("/api/v1/health").is_ok_and(|h| h["version"] == next) {
+            println!("Demido {next} runs.");
+            return Ok(());
+        }
+        let Ok(state) = server.get("/api/v1/updates") else { continue };
+        if state["installing"].is_null() {
+            if let Some(problem) = state["problem"].as_str() {
+                bail!("{problem}");
+            }
+            continue;
+        }
+        // An answer that is waited for may take all night.
+        heard = std::time::Instant::now();
+        let step = state["installing"]["step"].as_str().unwrap_or_default();
+        if step != said {
+            match step {
+                "downloading" => println!("Downloading {next}…"),
+                "checking" => println!("Checking it against the project's key…"),
+                "unpacking" => println!("Unpacking it…"),
+                "trying" => println!("Trying it on a copy of the database…"),
+                "waiting" => println!("Waiting for what is being answered. Not to wait, run the same again with --without-waiting."),
+                "replacing" => println!("Putting it in place…"),
+                "restarting" => println!("{what} starts…"),
+                other => println!("{other}…"),
+            }
+            said = step.to_string();
+        }
+    }
+}
 
 /// `demido update` (DECISIONS F21 to F23): through the running server when there is one, which starts itself again
 /// after; on its own otherwise.
-async fn update(paths: &Paths, only_check: bool, yes: bool, announcement: bool, json: bool) -> Result<()> {
+async fn update(paths: &Paths, only_check: bool, yes: bool, without_waiting: bool, announcement: bool, json: bool) -> Result<()> {
     use demido_core::updates::Updates;
     let local = || -> Result<Updates> {
         let core_db = std::sync::Arc::new(demido_core::db::Db::open(&paths.db())?);
@@ -1383,14 +1693,18 @@ async fn update(paths: &Paths, only_check: bool, yes: bool, announcement: bool, 
         return Ok(());
     }
     let version = now["version"].as_str().unwrap_or("?");
-    if let Some(problem) = now["problem"].as_str() {
-        bail!("{problem}");
-    }
+    let problem = now["problem"].as_str();
     let Some(offered) = now["offered"].as_object() else {
+        if let Some(problem) = problem {
+            bail!("{problem}");
+        }
         println!("Demido {version} is the newest version on the {} channel.", now["channel"].as_str().unwrap_or("stable"));
         return Ok(());
     };
     let next = offered["version"].as_str().unwrap_or("?");
+    if let Some(problem) = problem {
+        println!("{problem}");
+    }
     println!("Demido {next} is offered (you have {version}).");
     if let Some(notes) = offered["notes"].as_str().filter(|n| !n.trim().is_empty()) {
         println!("\n{}\n", notes.trim());
@@ -1407,66 +1721,19 @@ async fn update(paths: &Paths, only_check: bool, yes: bool, announcement: bool, 
         println!("To install it: demido update");
         return Ok(());
     }
-    if !yes {
-        if !std::io::stdin().is_terminal() {
-            bail!("Not installed. To install it without being asked, add --yes.");
-        }
-        eprint!("Install it now?{} [y/N] ", if server.is_some() { " The server stops and starts again." } else { "" });
-        std::io::stderr().flush()?;
-        let mut answer = String::new();
-        std::io::stdin().read_line(&mut answer)?;
-        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-            println!("Not installed.");
-            return Ok(());
-        }
+    if !sure(if server.is_some() { "Install it now? The server stops and starts again." } else { "Install it now?" }, yes, "Not installed.")? {
+        return Ok(());
     }
     match &server {
         Some(s) => {
-            s.send("POST", "/api/v1/updates/install", None)?;
-            // The server installs it in the background, then stops and starts again; the new one answers with the new
-            // version. Each step is said as it comes.
-            let asked = std::time::Instant::now();
-            let mut said = String::new();
-            loop {
-                tokio::time::sleep(Duration::from_millis(400)).await;
-                let Some(again) = Server::find(paths) else { continue };
-                if let Ok(health) = again.get("/api/v1/health")
-                    && health["version"] == next
-                {
-                    println!("Demido {next} is installed and running.");
-                    return Ok(());
-                }
-                if let Ok(state) = again.get("/api/v1/updates") {
-                    let step = state["installing"]["step"].as_str().unwrap_or_default();
-                    if !step.is_empty() && step != said {
-                        println!(
-                            "{}…",
-                            match step {
-                                "downloading" => format!("Downloading {next}"),
-                                "checking" => "Checking it against the project's key".into(),
-                                "unpacking" => "Unpacking it".into(),
-                                "replacing" => "Putting it in place".into(),
-                                other => other.to_string(),
-                            }
-                        );
-                        said = step.to_string();
-                    }
-                    if state["installing"].is_null()
-                        && let Some(problem) = state["problem"].as_str()
-                    {
-                        bail!("{problem}");
-                    }
-                }
-                if asked.elapsed() > Duration::from_secs(600) {
-                    bail!("The server has not answered as {next} in ten minutes: `demido status` says whether it runs, and the Updates screen how the update went.");
-                }
-            }
+            s.send("POST", "/api/v1/updates/install", Some(&json!({ "now": without_waiting })))?;
+            until_it_runs(paths, next, "The new version").await?;
         }
         None => {
             let updates = local()?;
             updates.check().await?;
-            println!("Downloading and checking {next}…");
-            let installed = updates.install().await?;
+            println!("Downloading {next}, checking it and trying it on a copy of the database…");
+            let installed = updates.install(&demido_core::updates::NoServer, false).await?;
             println!("Demido {installed} is installed. Start it as before: demido serve");
         }
     }
@@ -3607,13 +3874,26 @@ fn progress_words(p: &Value) -> String {
 /// Shows progress on one line that rewrites itself, when there is a terminal to rewrite.
 /// A first run, in the terminal: what is missing, asked once, then started and followed to the end.
 async fn setup(paths: &Paths, yes: bool) -> Result<()> {
+    // A runtime that was installed and does not start is followed by the next that may: each is tried once.
+    while !setup_once(paths, yes).await? {}
+    Ok(())
+}
+
+/// One round of it. Whether it is over: not when what was installed does not start and there is another to try.
+async fn setup_once(paths: &Paths, yes: bool) -> Result<bool> {
     let server = Server::find(paths).ok_or_else(|| anyhow!("No Demido server is running. Start one first: demido serve"))?;
     let plan = server.get("/api/v1/setup")?;
     let runtime = &plan["runtime"];
     let first = &plan["first_model"];
     if plan["ready"] == true {
         println!("Demido is ready: a runtime is installed and {} model(s) are in the models folder. Ask with: demido ask \"…\"", plan["models"]);
-        return Ok(());
+        if let Some(caution) = runtime["caution"].as_str() {
+            println!("The runtime starts, but: {caution}");
+        }
+        return Ok(true);
+    }
+    if let Some(broken) = runtime["broken"].as_object() {
+        println!("{} is installed and does not start here: {}", broken["name"].as_str().unwrap_or("The runtime"), broken["problem"].as_str().unwrap_or("it said nothing."));
     }
     let mut steps = Vec::new();
     if runtime["installed"] != true && runtime["installing"].is_null() {
@@ -3646,7 +3926,7 @@ async fn setup(paths: &Paths, yes: bool) -> Result<()> {
             std::io::stdin().read_line(&mut answer)?;
             if matches!(answer.trim().to_lowercase().as_str(), "n" | "no") {
                 println!("Nothing was started.");
-                return Ok(());
+                return Ok(true);
             }
         }
         server.send("POST", "/api/v1/setup", Some(&json!({})))?;
@@ -3662,7 +3942,14 @@ async fn setup(paths: &Paths, yes: bool) -> Result<()> {
             println!();
             if now["ready"] == true {
                 println!("Demido is ready. Ask with: demido ask \"…\", or open the window with: demido open");
-                return Ok(());
+                return Ok(true);
+            }
+            let runtime = &now["runtime"];
+            if let Some(problem) = runtime["failed"]["problem"].as_str() {
+                bail!("{problem}");
+            }
+            if runtime["broken"].is_object() && (runtime["offer"].is_object() || runtime["problem"].is_string()) {
+                return Ok(false);
             }
             let log = server.get("/api/v1/events?limit=30")?;
             let failed = log.as_array().into_iter().flatten().rev().find(|e| e["kind"].as_str().is_some_and(|k| k.ends_with(".failed") || k.ends_with(".stopped")));

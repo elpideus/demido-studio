@@ -88,8 +88,8 @@ function OfferRow({ o, installed, busy, onInstall }: { o: CoreOffer; installed: 
   )
 }
 
-/** `onStatus`: told what is installed each time it is read, by whoever shows whether there is one that starts. */
-export function Runtime({ onStatus }: { onStatus?: (now: CoreRuntimeStatus) => void }) {
+/** `onRead`: called each time what is installed was read, for whoever shows more of it. */
+export function Runtime({ onRead }: { onRead?: () => void }) {
   const [status, setStatus] = useState<CoreRuntimeStatus | null>(null)
   const [offered, setOffered] = useState<CoreAvailable | null>(null)
   const [asking, setAsking] = useState(false)
@@ -97,14 +97,13 @@ export function Runtime({ onStatus }: { onStatus?: (now: CoreRuntimeStatus) => v
   /** Progress as the core tells it, several times a second. Newer than `status.installing`. */
   const [told, setTold] = useState<CoreProgress | null>(null)
 
-  const onRead = useRef(onStatus)
-  onRead.current = onStatus
+  const wasRead = useRef(onRead)
+  wasRead.current = onRead
 
   const read = useCallback(async () => {
     try {
-      const now = await coreGet<CoreRuntimeStatus>('/runtime')
-      setStatus(now)
-      onRead.current?.(now)
+      setStatus(await coreGet<CoreRuntimeStatus>('/runtime'))
+      wasRead.current?.()
     } catch (e) {
       setProblem((e as Error).message)
     }

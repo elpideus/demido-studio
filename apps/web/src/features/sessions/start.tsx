@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { Clock, Cloud, Cpu, Server } from 'lucide-react'
-import { coreGet, coreSend, onCoreEvent, onMissed, type CoreRuntimeStatus, type CoreSystem } from '@/data/core'
+import { coreGet, coreSend, onCoreEvent, onMissed, type CoreSystem } from '@/data/core'
 import { stopDownload, useDownloads, type Download } from '@/data/hub'
 import { nameOf } from '@/data/model-names'
 import { useChosenModels } from '@/data/providers'
@@ -20,8 +20,13 @@ import './start.css'
 
 interface Progress { name: string; step: string; done: number; total: number }
 export interface SetupPlan {
-  /** `broken`: one is installed and none starts; why. */
-  runtime: { installed: boolean; installing: Progress | null; offer: { id: string; name: string; why: string; size: number } | null; problem: string | null; broken?: string | null }
+  /** `installed`: one that starts. `broken`: one is there and none starts. `caution`: the one there runs, and not as it
+      could. `offer`: what to get next, which is another one after one that did not work here. `failed`: the last
+      installation, until the next begins. */
+  runtime: {
+    installed: boolean; installing: Progress | null; offer: { id: string; name: string; why: string; size: number } | null; problem: string | null
+    broken: { id: string; name: string; problem: string } | null; caution: string | null; failed: { backend: string; problem: string; at: number } | null
+  }
   models: number
   first_model: { repo: string; quant: string; local_id: string; size: number; why: string } | null
   first_model_problem: string | null
@@ -29,16 +34,9 @@ export interface SetupPlan {
   ready: boolean
 }
 
-/** The core's plan counts a runtime as there when it is installed. Whether one of them starts, only they say. */
-async function whyBroken(): Promise<string | null> {
-  const { installed } = await coreGet<CoreRuntimeStatus>('/runtime')
-  return installed.length > 0 && installed.every((r) => r.problem) ? installed[0]!.problem : null
-}
-
 /** The plan, read again every second while something is being installed or downloaded, and on the core's events. */
 export function useSetupPlan(): { plan: SetupPlan | null; error: string | null; again: () => void } {
   const [plan, setPlan] = useState<SetupPlan | null>(null)
-  const [broken, setBroken] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const page = useOwnDocument()
   const [tick, setTick] = useState(0)
@@ -48,15 +46,6 @@ export function useSetupPlan(): { plan: SetupPlan | null; error: string | null; 
     return () => { gone = true }
   }, [tick])
   const busy = !!(plan?.runtime.installing || plan?.downloading)
-  // While something comes the plan is read every second; the runtimes, only when they may be others than before.
-  const installed = plan?.runtime.installed ?? false
-  const [others, setOthers] = useState(0)
-  useEffect(() => {
-    if (!installed) { setBroken(null); return }
-    let gone = false
-    whyBroken().then((why) => { if (!gone) setBroken(why) }, () => {})
-    return () => { gone = true }
-  }, [installed, others])
   useEffect(() => {
     if (!busy) return
     const t = setInterval(() => setTick((n) => n + 1), 1000)
@@ -64,8 +53,8 @@ export function useSetupPlan(): { plan: SetupPlan | null; error: string | null; 
   }, [busy])
   useEffect(() => {
     const ends = ['runtime.installed', 'runtime.install.failed', 'runtime.install.stopped', 'runtime.removed', 'model.downloaded', 'model.download.failed', 'model.download.stopped']
-    const offs = ends.map((kind) => onCoreEvent(kind, () => { setTick((n) => n + 1); if (kind.startsWith('runtime.')) setOthers((n) => n + 1) }))
-    offs.push(onMissed(() => { setTick((n) => n + 1); setOthers((n) => n + 1) }))
+    const offs = ends.map((kind) => onCoreEvent(kind, () => setTick((n) => n + 1)))
+    offs.push(onMissed(() => setTick((n) => n + 1)))
     // A model put in the folder by hand sends no event: looked at again when the window comes back to the front.
     const look = () => { if (page.visibilityState === 'visible') setTick((n) => n + 1) }
     const w = page.defaultView
@@ -74,8 +63,7 @@ export function useSetupPlan(): { plan: SetupPlan | null; error: string | null; 
     return () => { offs.forEach((off) => off()); w?.removeEventListener('focus', look); page.removeEventListener('visibilitychange', look) }
   }, [page])
   const again = useCallback(() => setTick((n) => n + 1), [])
-  const whole = useMemo(() => (plan && broken ? { ...plan, ready: false, runtime: { ...plan.runtime, broken } } : plan), [plan, broken])
-  return { plan: whole, error, again }
+  return { plan, error, again }
 }
 
 /** How long a download takes on a line of 50 Mbit/s: an example that can be checked, not a promise. */
@@ -104,32 +92,32 @@ export function GettingStarted({ plan, again, inSetup }: { plan: SetupPlan; agai
   const coming = plan.downloading && (downloads.find((d) => d.id === plan.downloading!.id) ?? plan.downloading)
   // What was begun before and did not come to its end.
   const left = plan.models === 0 && !coming ? downloads.findLast((d) => d.local_id === m?.local_id && (d.state === 'failed' || d.state === 'stopped')) : undefined
-  const get = async () => {
+  const get = async (what: { runtime?: boolean; model?: boolean } = {}) => {
     setStarting(true)
     setProblem(null)
-    try { await coreSend('POST', '/setup', {}) } catch (e) { setProblem((e as Error).message); setStarting(false) }
+    try { await coreSend('POST', '/setup', what) } catch (e) { setProblem((e as Error).message); setStarting(false) }
     again()
   }
   // Begun: the button waits until the plan says so too, instead of offering it a second time for a moment.
   useEffect(() => setStarting(false), [plan])
   const stopRuntime = () => coreSend('DELETE', '/runtime/install').catch((e: Error) => setProblem(e.message)).then(again)
 
-  if (r.broken && !inSetup) {
-    return (
-      <Start title="Demido cannot run models yet">
-        <Signal level="caution" actions={<><Button size="sm" variant="primary" onClick={() => go('/setup/runtime')}>See what can be done</Button>{!elsewhere && <Button size="sm" onClick={() => go('/providers')}>Use a model elsewhere</Button>}</>}>
-          The program that runs models is on this computer, but it does not start. <span className="start__says">{r.broken}</span>
-        </Signal>
-      </Start>
-    )
-  }
+  // Why the last installation came to nothing, also after the window was loaded again. What a program that does not start
+  // says is said of that one.
+  const failed = problem ?? (!r.installed && r.failed && r.failed.problem !== r.broken?.problem ? r.failed.problem : null)
 
   if (coming || r.installing) {
     return (
       <Start title={inSetup ? null : 'Demido is getting ready'} lead="This goes on if you close the window. Everything else can be used meanwhile.">
         <ol className="start__steps">
-          <Step state={r.installed ? 'done' : r.installing ? 'running' : problem ? 'failed' : 'pending'} name="The program that runs models" end={r.installed ? 'Installed' : undefined}>
-            {!r.installed && !r.installing && <>{(problem ?? r.problem) && <span className="start__far">{problem ?? r.problem}</span>}<Button size="sm" disabled={starting} onClick={() => void get()}>{problem ? 'Try again' : 'Get it'}</Button></>}
+          <Step state={r.installed ? 'done' : r.installing ? 'running' : failed || r.broken ? 'failed' : 'pending'} name="The program that runs models" end={r.installed ? 'Installed' : undefined}>
+            {!r.installed && !r.installing && (
+              <>
+                {r.broken && <span className="start__end"><Broken of={r.broken} /></span>}
+                {(failed ?? r.problem) && <span className="start__far">{failed ?? r.problem}</span>}
+                {r.offer ? <Button size="sm" disabled={starting} onClick={() => void get()}>{r.broken ? `Try ${r.offer.name}` : failed ? 'Try again' : 'Get it'}</Button> : <Button size="sm" onClick={() => go('/setup/runtime')}>See what can be done</Button>}
+              </>
+            )}
             {r.installing && <Coming name={r.installing.name} done={r.installing.done} total={r.installing.total} words={r.installing.step === 'downloading' ? null : 'Being put in place…'} onStop={() => void stopRuntime()} />}
           </Step>
           <Step state={plan.models > 0 ? 'done' : coming ? 'running' : left ? 'failed' : 'pending'} name={coming ? nameOf(coming.local_id).name : m ? nameOf(m.local_id).name : 'A model'} end={plan.models > 0 ? 'On this computer' : undefined}>
@@ -155,22 +143,25 @@ export function GettingStarted({ plan, again, inSetup }: { plan: SetupPlan; agai
   const size = (r.installed ? 0 : (r.offer?.size ?? 0)) + (needsModel ? Math.max(0, (m?.size ?? 0) - (left?.done ?? 0)) : 0)
   const stuck = (!r.installed && !r.offer && (r.problem ?? 'Nothing is offered for this computer.')) || (needsModel && !m && (plan.first_model_problem ?? 'No first model is offered for this computer.')) || null
   return (
-    <Start title={inSetup ? null : 'Welcome to Demido'} lead={inSetup ? undefined : 'Demido answers questions and works for you with a model: a program that reads and writes text. It can run on this computer, and then what you write stays here.'}>
+    <Start title={inSetup ? null : r.broken ? 'Demido cannot run models yet' : 'Welcome to Demido'} lead={inSetup ? undefined : r.broken ? 'The program that runs models is on this computer, but it does not start here. There are other builds of it for other computers.' : 'Demido answers questions and works for you with a model: a program that reads and writes text. It can run on this computer, and then what you write stays here.'}>
       <section className="start__best" aria-label="On this computer">
         <header className="start__head">
-          <h3 className="d-type-title-3">{needsModel && m ? nameOf(m.local_id).name : needsModel ? 'A model on this computer' : 'The program that runs models'}</h3>
-          <span className="d-badge">Recommended</span>
+          <h3 className="d-type-title-3">{needsModel && m ? nameOf(m.local_id).name : needsModel ? 'A model on this computer' : r.offer?.name ?? 'The program that runs models'}</h3>
+          {!r.broken && <span className="d-badge">Recommended</span>}
         </header>
+        {r.broken && <Signal level="caution"><Broken of={r.broken} />{r.offer && ` The next one to try is ${r.offer.name}.`}</Signal>}
         {needsModel && m && <p>{m.why}</p>}
+        {!needsModel && r.offer && <p>{r.offer.why}</p>}
         <Computer />
+        {r.installed && r.caution && <Signal level="caution" actions={r.offer && <Button size="sm" disabled={starting} onClick={() => void get({ runtime: true, model: false })}>Try {r.offer.name}</Button>}>{r.caution}</Signal>}
         {!stuck && (
           <p>{shortSize(size)} to download{left ? ', the rest of it' : ''}: about {minutesAt50(size)} min at 50 Mbit/s. {!needsModel ? 'It comes from llama.cpp’s releases on GitHub.' : r.installed ? 'The model comes from Hugging Face.' : 'That is the model, from Hugging Face, and the program that runs it, from GitHub.'} It costs nothing, and needs no account.</p>
         )}
         {left && <Signal level={left.state === 'failed' ? 'caution' : 'note'}>{left.state === 'failed' ? `The download did not finish. ${left.problem ?? ''}` : `Stopped at ${shortSize(left.done)} of ${shortSize(left.total)}. It goes on from there.`}</Signal>}
-        {stuck && <Signal level="caution" actions={<Button size="sm" onClick={again}>Try again</Button>}>{stuck}</Signal>}
-        {problem && <Signal level="caution">{problem}</Signal>}
+        {stuck && <Signal level="caution" actions={<><Button size="sm" onClick={again}>Try again</Button>{r.broken && !inSetup && <Button size="sm" onClick={() => go('/setup/runtime')}>See what can be done</Button>}</>}>{stuck}</Signal>}
+        {failed && <Signal level="caution">{failed}</Signal>}
         <div className="start__acts">
-          {!stuck && <Button variant="primary" size="lg" disabled={starting} onClick={() => void get()}>{starting ? 'Starting…' : left?.state === 'stopped' ? 'Go on' : left || problem ? 'Try again' : 'Get it'}</Button>}
+          {!stuck && <Button variant="primary" size="lg" disabled={starting} onClick={() => void get()}>{starting ? 'Starting…' : left?.state === 'stopped' ? 'Go on' : left || failed ? 'Try again' : 'Get it'}</Button>}
           <Button size="lg" onClick={() => go('/models')}>Choose another model</Button>
           {!inSetup && <Button size="lg" variant="ghost" onClick={() => go('/setup')}>Setup</Button>}
         </div>
@@ -195,6 +186,9 @@ function Start({ title, lead, children }: { title: string | null; lead?: string;
     </div>
   )
 }
+
+/** A runtime that does not start here, and what it says of it. */
+const Broken = ({ of }: { of: NonNullable<SetupPlan['runtime']['broken']> }) => <>{of.name} does not start. <span className="start__says">{of.problem}</span></>
 
 /** What this computer has, in a sentence. Nothing until it is read: the choice stands without it. */
 function Computer() {

@@ -28,6 +28,8 @@ use crate::{Error, Result};
 
 /// What a tool's result is cut to, in what is kept and shown. The program has the whole of it.
 const RESULT_KEPT: usize = 20_000;
+/// The folder, among those of programs, for where Claude Code asks (`programs::ClaudeCodeAsks`).
+pub(super) const ASKING: &str = "asking";
 
 /// A turn a program is running, as Demido's approval tool finds it by the turn's token.
 #[derive(Clone)]
@@ -372,11 +374,11 @@ impl Chat {
                     None => (uuid::Uuid::new_v4().to_string(), false),
                 };
                 let token = uuid::Uuid::new_v4().simple().to_string();
-                let approve_at = self.address.get().map(|a| format!("{a}/programs/approve/{token}"));
+                let asks = self.address.get().map(|a| programs::ClaudeCodeAsks::at(&self.programs_in.join(ASKING), &format!("{a}/programs/approve/{token}"))).transpose()?;
                 self.live().insert(token.clone(), live.clone());
                 let effort = (session.thinking != "off").then_some(session.thinking.as_str());
                 let told = if self.program_tools(None).is_empty() { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}") } else { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{}", super::program_tools::TOLD) };
-                let options = programs::ClaudeCodeOptions { model: name, effort, mode: claude_code_mode(level), session: &external, resume, approve_at: approve_at.as_deref(), append: &told };
+                let options = programs::ClaudeCodeOptions { model: name, effort, mode: claude_code_mode(level), session: &external, resume, asks: asks.as_ref().map(|a| a.file()), append: &told };
                 // Demido's own copy runs with the account's own profile, and no self-update.
                 let env: Vec<(&str, String)> = programs::claude_code_env().into_iter().chain(providers.program_env(def.id, account.as_deref())).collect();
                 let started = providers.spawner().spawn(&program, &programs::claude_code_args(&options), &cwd, &env);
@@ -385,6 +387,7 @@ impl Chat {
                     Err(e) => Err(e),
                 };
                 self.live().remove(&token);
+                drop(asks);
                 (turn, external)
             }
             _ => {

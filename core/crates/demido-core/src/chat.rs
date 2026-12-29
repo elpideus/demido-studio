@@ -428,6 +428,8 @@ impl Chat {
 
     /// The same, giving a program a folder under `place` for each session that has none.
     pub fn keeping_programs_in(mut self, place: std::path::PathBuf) -> Self {
+        // What turns that a crash ended left behind: the addresses in it lead nowhere any more.
+        let _ = std::fs::remove_dir_all(place.join(program::ASKING));
         self.programs_in = place;
         self
     }
