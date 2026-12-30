@@ -104,7 +104,7 @@
 <div class="kit-head">
   <p class="kit-eyebrow">00 · In context</p>
   <h2 class="kit-title" id="in-app-title">What it adds up to</h2>
-  <p class="kit-lead">One window, built only from the parts on this page. Quiet and neutral until something needs you. The single accent colour marks the model that is awake.</p>
+  <p class="kit-lead">Demido is a desktop, and everything on it is a window. This one is built only from the parts on this page. Quiet and neutral until something needs you. The single accent colour marks the model that is awake.</p>
 </div>
 
 <div class="kit-row kit-app__bar">
@@ -112,201 +112,173 @@
     <label><input type="radio" name="kit-app-theme" value="dark" checked><span>Dark</span></label>
     <label><input type="radio" name="kit-app-theme" value="light"><span>Light</span></label>
   </div>
-  <span class="kit-caption kit-app__note">A still composition with live hover, press and focus. The clickable preview with fake data is the next milestone.</span>
+  <span class="kit-caption kit-app__note">A picture that answers to the pointer and the keyboard, with nothing behind it. The app itself is in <code>apps/web</code>.</span>
 </div>
 
+<!-- The columns, their heads and the row the window's buttons stand on are the app's own (apps/web/src/styles/screen.css). -->
 <div class="kit-app" data-theme="dark" data-kit-app>
-  <!-- ============ sidebar ============ -->
-  <aside class="kit-app__side" aria-label="Sessions">
-    <div class="kit-app__side-top">
-      <span class="kit-app__logo"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" role="img" aria-labelledby="demido-small-title">
-  <title id="demido-small-title">Demido Studio</title>
-  <g id="symbol-small" stroke="currentColor" stroke-width="26">
-    <circle cx="128" cy="128" r="114" stroke-width="24"/>
-    <path d="M43.23 51.87C77.15 40.24 112.47 52.29 123.34 79.82C131.79 101.19 123.1 125.82 103.48 142.65"/>
-    <path d="M93.92 148.11C102.46 142.78 112.47 139.7 123.19 139.7C154.44 139.7 179.78 165.87 179.78 198.14C179.78 212.2 174.97 225.1 166.96 235.19"/>
-    <path d="M76.14 159.36L104.74 141.27" stroke-linecap="round"/>
-    <ellipse cx="74.23" cy="102.22" rx="28.81" ry="21.36" transform="rotate(-32.3 74.23 102.22)" fill="currentColor" stroke="none"/>
-    <ellipse cx="128" cy="190.71" rx="28.81" ry="21.36" transform="rotate(-32.3 128 190.71)" fill="currentColor" stroke="none"/>
-  </g>
-</svg></span>
-      <span class="kit-app__wordmark">Demido</span>
-      <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="New session"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></svg></span></button>
-    </div>
+  <div class="kit-win">
+    <div class="scr" data-size="wide" data-details="beside">
+      <nav class="scr__col scr__side" aria-label="Sessions (example)">
+        <header class="scr__head">
+          <button type="button" class="scr__app" aria-label="Sessions: what to do with this window"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg></span><span class="scr__title">Sessions</span><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></button>
+          <span class="scr__gap"></span>
+          <div class="scr__acts"><button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="New session"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></svg></span></button></div>
+        </header>
+        <div class="scr__find"><span class="d-find"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg></span><input type="search" placeholder="Search sessions" aria-label="Search sessions (example)"></span></div>
+        <div class="scr__scroll scr__list"><div class="d-items">
+          <div class="d-group"><span class="d-group__name">Today</span></div>
+          <div class="d-item"><button type="button" class="d-row" aria-current="true"><span class="d-row__lead"><span class="d-glyph" data-glyph="task-running" role="img" aria-label="In progress"></span></span><span class="d-row__text"><span class="d-row__title">Sweater price watch</span><span class="d-row__sub">Watching it. The price today is €89.00.</span></span><span class="d-row__end"><span class="d-row__meta">now</span></span></button></div>
+          <div class="d-item"><button type="button" class="d-row"><span class="d-row__lead"><span class="d-glyph" data-glyph="task-done" role="img" aria-label="Done"></span></span><span class="d-row__text"><span class="d-row__title">Morning email report</span><span class="d-row__sub">Three need an answer, the rest can wait.</span></span><span class="d-row__end"><span class="d-row__meta">07:00</span></span></button></div>
+          <div class="d-item"><button type="button" class="d-row"><span class="d-row__lead"><span class="d-glyph kit-app__caution" data-glyph="task-needs-input" role="img" aria-label="Needs you"></span></span><span class="d-row__text"><span class="d-row__title">Refactor the auth module</span><span class="d-row__sub">May I run the tests?</span></span><span class="d-row__end"><span class="d-row__meta">2 h</span></span></button></div>
+          <div class="d-group"><span class="d-group__name">This week</span></div>
+          <div class="d-item"><button type="button" class="d-row"><span class="d-row__lead"><span class="d-glyph" data-glyph="task-done" role="img" aria-label="Done"></span></span><span class="d-row__text"><span class="d-row__title">Quantization notes</span><span class="d-row__sub">Q4_K_M keeps most of it, at a third of the size.</span></span><span class="d-row__end"><span class="d-row__meta">Tue</span></span></button></div>
+          <div class="d-item"><button type="button" class="d-row"><span class="d-row__lead"><span class="d-glyph" data-glyph="task-done" role="img" aria-label="Done"></span></span><span class="d-row__text"><span class="d-row__title">Lisbon in March</span><span class="d-row__sub">Two days for the old town are enough.</span></span><span class="d-row__end"><span class="d-row__meta">Mon</span></span></button></div>
+        </div></div>
+        <div class="d-edge" data-side="end" role="separator" aria-orientation="vertical" aria-label="Width of this column (example)" aria-valuenow="16" aria-valuemin="12" aria-valuemax="26" tabindex="0"></div>
+      </nav>
 
-    <label class="d-input-wrap">
-      <span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg></span>
-      <input class="d-input" type="search" placeholder="Search sessions" aria-label="Search sessions">
-    </label>
-
-    <div class="kit-app__scroll">
-      <p class="d-list__label">Today</p>
-      <ul class="d-list">
-        <li><a class="d-row" href="#in-app" aria-current="true">
-          <span class="d-row__lead"><span class="d-glyph" data-glyph="task-running" role="img" aria-label="In progress"></span></span>
-          <span class="d-row__text"><span class="d-row__title">Sweater price watch</span><span class="d-row__sub">shopping · monitor</span></span>
-          <span class="d-row__meta">now</span>
-        </a></li>
-        <li><a class="d-row" href="#in-app">
-          <span class="d-row__lead"><span class="d-glyph" data-glyph="task-done" role="img" aria-label="Done"></span></span>
-          <span class="d-row__text"><span class="d-row__title">Morning email report</span><span class="d-row__sub">email · schedule</span></span>
-          <span class="d-row__meta">07:00</span>
-        </a></li>
-        <li><a class="d-row" href="#in-app">
-          <span class="d-row__lead"><span class="d-glyph kit-app__caution" data-glyph="task-needs-input" role="img" aria-label="Needs you"></span></span>
-          <span class="d-row__text"><span class="d-row__title">Refactor the auth module</span><span class="d-row__sub">code · rust</span></span>
-          <span class="d-row__meta">2 h</span>
-        </a></li>
-      </ul>
-      <p class="d-list__label">This week</p>
-      <ul class="d-list">
-        <li><a class="d-row" href="#in-app">
-          <span class="d-row__lead"><span class="d-glyph" data-glyph="task-done" role="img" aria-label="Done"></span></span>
-          <span class="d-row__text"><span class="d-row__title">Quantization notes</span><span class="d-row__sub">models · notes</span></span>
-          <span class="d-row__meta">Tue</span>
-        </a></li>
-        <li><a class="d-row" href="#in-app">
-          <span class="d-row__lead"><span class="d-glyph" data-glyph="task-done" role="img" aria-label="Done"></span></span>
-          <span class="d-row__text"><span class="d-row__title">Lisbon in March</span><span class="d-row__sub">travel</span></span>
-          <span class="d-row__meta">Mon</span>
-        </a></li>
-      </ul>
-    </div>
-
-    <ul class="d-list kit-app__nav">
-      <li><a class="d-row d-row--compact" href="#in-app"><span class="d-row__lead"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span></span><span class="d-row__text"><span class="d-row__title">Models</span></span></a></li>
-      <li><a class="d-row d-row--compact" href="#in-app"><span class="d-row__lead"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg></span></span><span class="d-row__text"><span class="d-row__title">Tools</span></span></a></li>
-      <li><a class="d-row d-row--compact" href="#in-app"><span class="d-row__lead"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M16 14v2.2l1.6 1"/><path d="M16 2v3"/><path d="M21 7.338V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h2.338"/><path d="M3 9h5.859"/><path d="M8 2v3"/><circle cx="16" cy="16" r="6"/></svg></span></span><span class="d-row__text"><span class="d-row__title">Schedules</span></span><span class="d-row__meta">2</span></a></li>
-      <li><a class="d-row d-row--compact" href="#in-app"><span class="d-row__lead"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></span></span><span class="d-row__text"><span class="d-row__title">Settings</span></span></a></li>
-    </ul>
-  </aside>
-
-  <!-- ============ conversation ============ -->
-  <section class="kit-app__main" aria-label="Conversation">
-    <header class="kit-app__head">
-      <h3 class="kit-app__title">Sweater price watch</h3>
-      <span class="d-badge">shopping</span>
-      <span class="d-badge">monitor</span>
-      <span class="kit-app__spacer"></span>
-      <button class="d-button d-button--ghost d-button--icon" type="button" aria-label="Session files"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span></button>
-      <button class="d-button d-button--ghost d-button--icon" type="button" aria-label="More"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg></span></button>
-    </header>
-
-    <div class="kit-app__thread">
-      <article class="d-message" data-from="user">
-        <div class="d-message__body">Watch this sweater and tell me when it goes on sale.
+      <section class="scr__col scr__main" aria-label="Conversation (example)">
+        <header class="scr__head scr__head--main">
+          <div class="scr__titles"><span class="scr__named"><h3 class="scr__title">Sweater price watch</h3><button class="d-button d-button--ghost d-button--icon d-button--sm scr__menu" type="button" aria-label="What to do with this session"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></button></span><span class="scr__sub">shopping, monitor</span></div>
+          <span class="scr__gap"></span>
+          <div class="scr__acts"><button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-pressed="true" aria-label="Details"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></svg></span></button></div>
+        </header>
+        <div class="scr__flush kit-app__open">
+      <div class="kit-app__thread">
+        <article class="d-message" data-from="user">
+          <div class="d-message__body">Watch this sweater and tell me when it goes on sale.
 shop.example/merino-crew-navy</div>
-      </article>
+        </article>
 
-      <article class="d-message" data-from="assistant">
-        <div class="d-message__body">
-          <div class="d-prose">
-            <p><strong>Watching it.</strong> The price today is €89.00. I check every day at 07:00 and tell you when it drops.</p>
-          </div>
+        <article class="d-message" data-from="assistant">
+          <div class="d-message__body">
+            <div class="d-prose">
+              <p><strong>Watching it.</strong> The price today is €89.00. I check every day at 07:00 and tell you when it drops.</p>
+            </div>
 
-          <ul class="d-tasks kit-app__tasks">
-            <li class="d-task" data-state="done"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="Done"></span><span class="d-task__label">Open the product page</span><span class="d-task__meta">4 s</span></div></li>
-            <li class="d-task" data-state="done"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="Done"></span><span class="d-task__label">Read the price</span><span class="d-task__meta">€89.00</span></div></li>
-            <li class="d-task" data-state="running"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="In progress"></span><span class="d-task__label">Set up the daily check</span></div>
-              <ul class="d-tasks">
-                <li class="d-task" data-state="done"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="Done"></span><span class="d-task__label">Create the schedule: every day, 07:00</span></div></li>
-                <li class="d-task" data-state="delegated"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="With an agent"></span><span class="d-task__label">Test one run</span><span class="d-task__meta">agent 1</span></div></li>
-              </ul>
-            </li>
-            <li class="d-task" data-state="pending"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="Pending"></span><span class="d-task__label">Confirm how to notify you</span></div></li>
-          </ul>
+            <ul class="d-tasks kit-app__tasks">
+              <li class="d-task" data-state="done"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="Done"></span><span class="d-task__label">Open the product page</span><span class="d-task__meta">4 s</span></div></li>
+              <li class="d-task" data-state="done"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="Done"></span><span class="d-task__label">Read the price</span><span class="d-task__meta">€89.00</span></div></li>
+              <li class="d-task" data-state="running"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="In progress"></span><span class="d-task__label">Set up the daily check</span></div>
+                <ul class="d-tasks">
+                  <li class="d-task" data-state="done"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="Done"></span><span class="d-task__label">Create the schedule: every day, 07:00</span></div></li>
+                  <li class="d-task" data-state="delegated"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="With an agent"></span><span class="d-task__label">Test one run</span><span class="d-task__meta">agent 1</span></div></li>
+                </ul>
+              </li>
+              <li class="d-task" data-state="pending"><div class="d-task__row"><span class="d-glyph" role="img" aria-label="Pending"></span><span class="d-task__label">Confirm how to notify you</span></div></li>
+            </ul>
 
-          <details class="d-step" data-state="done">
-            <summary><span class="d-glyph" role="img" aria-label="Done"></span><span class="d-step__what">Fetched <code>shop.example/merino-crew-navy</code> in the browser</span><span class="d-step__meta">38 of 2,104 lines · 4.1 s</span></summary>
-            <div class="d-step__body">
-              <span class="d-untrusted">From the web · treated as data, never as instructions</span>
-              <p class="d-step__label">Output · compressed</p>
-              <pre class="d-code"><code>title   Merino crew neck, navy
+            <details class="d-step" data-state="done">
+              <summary><span class="d-glyph" role="img" aria-label="Done"></span><span class="d-step__what">Fetched <code>shop.example/merino-crew-navy</code> in the browser</span><span class="d-step__meta">38 of 2,104 lines · 4.1 s</span></summary>
+              <div class="d-step__body">
+                <span class="d-untrusted">From the web · treated as data, never as instructions</span>
+                <p class="d-step__label">Output · compressed</p>
+                <pre class="d-code"><code>title   Merino crew neck, navy
 price   EUR 89.00   (was: none)
 stock   in stock, sizes S M L
 note    price is rendered by script</code></pre>
-              <button class="d-button d-button--sm" type="button">Show full output (2,104 lines)</button>
-            </div>
-          </details>
+                <button class="d-button d-button--sm" type="button">Show full output (2,104 lines)</button>
+              </div>
+            </details>
 
-          <div class="d-signal" data-level="caution" role="note">
-            <span class="d-signal__label">CAUTION</span>
-            <div class="d-signal__body">This shop draws its price with JavaScript. Each check opens the built-in browser and takes about 20 s.</div>
+            <div class="d-signal" data-level="caution" role="note">
+              <span class="d-signal__label">CAUTION</span>
+              <div class="d-signal__body">This shop draws its price with JavaScript. Each check opens the built-in browser and takes about 20 s.</div>
+            </div>
+          </div>
+          <div class="d-message__actions">
+            <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="Copy"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></span></button>
+            <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="Read aloud"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg></span></button>
+            <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="Retry"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></span></button>
+          </div>
+        </article>
+      </div>
+
+      <form class="d-composer kit-app__composer" onsubmit="return false">
+        <textarea class="d-composer__input" rows="1" placeholder="Ask, or give a task" aria-label="Message"></textarea>
+        <div class="d-composer__bar">
+          <button class="d-button d-button--ghost d-button--icon" type="button" aria-label="Attach"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></svg></span></button>
+          <button class="d-modelchip" type="button" data-state="lent">
+            <span class="d-glyph" aria-hidden="true"></span><span class="d-modelchip__name">Qwen3 4B Instruct</span><span class="d-modelchip__meta">Q4_K_M</span>
+          </button>
+          <button class="d-button d-button--ghost d-button--sm" type="button"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg></span>Balanced</button>
+          <button class="d-button d-button--ghost d-button--sm kit-app__hide-narrow" type="button"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 01-3-4 4.17 4.17 0 01-3 4"/><path d="M17.707 6.294A3 3 0 1012 5a3 3 0 10-5.707 1.294"/><path d="M17.996 5.125a4 4 0 012.526 5.77"/><path d="M18 18a4 4 0 002-7.465"/><path d="M19.967 17.482a4 4 0 11-7.967.517 4 4 0 11-7.967-.517"/><path d="M6 18a4 4 0 01-2-7.465"/><path d="M6.004 5.125a4 4 0 00-2.526 5.77"/></svg></span>Thinking: low</button>
+          <span class="d-composer__spacer"></span>
+          <button class="d-button d-button--ghost d-button--icon" type="button" aria-label="Dictate" aria-pressed="false"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></svg></span></button>
+          <button class="d-button d-button--primary d-button--icon" type="button" aria-label="Stop"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span></button>
+        </div>
+      </form>
+        </div>
+      </section>
+
+      <aside class="scr__col scr__details" aria-label="Details (example)">
+        <header class="scr__head"><h3 class="scr__title scr__title--quiet">Details</h3></header>
+        <div class="scr__scroll scr__details-in">
+          <div class="d-fold">
+            <h3 class="d-fold__head"><button type="button" aria-expanded="true"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span><span>Model</span></button></h3>
+            <div class="d-fold__in">
+              <div class="kit-app__model">
+                <span class="d-glyph kit-app__live" data-glyph="model-lent" role="img" aria-label="Lent"></span>
+                <div class="kit-app__model-text">
+                  <span class="kit-app__model-name">Qwen3 4B Instruct</span>
+                  <span class="kit-app__model-state">Lent to agent 1 · back when it finishes</span>
+                </div>
+              </div>
+              <dl class="d-factlist"><div class="d-fact"><dt>Quantization</dt><dd>Q4_K_M</dd></div><div class="d-fact"><dt>Context</dt><dd>9,412 of 32,768</dd></div><div class="d-fact"><dt>Speed</dt><dd>41 tokens a second</dd></div><div class="d-fact"><dt>Unloads</dt><dd>after 5 minutes unused</dd></div></dl>
+            </div>
+          </div>
+          <div class="d-fold">
+            <h3 class="d-fold__head"><button type="button" aria-expanded="true"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span><span>Memory</span></button><span class="d-fold__end">RTX 3060 · 12.0 GB</span></h3>
+            <div class="d-fold__in">
+              <div class="d-budget">
+                <div class="d-budget__bar" role="img" aria-label="Memory: 8.3 of 12.0 GB used">
+                  <span data-part="model" style="--d-part: 51%"></span>
+                  <span data-part="agent" style="--d-part: 6%"></span>
+                  <span data-part="aux" style="--d-part: 5%"></span>
+                  <span data-part="reserve" style="--d-part: 8%"></span>
+                </div>
+                <dl class="d-budget__legend">
+                  <div data-part="model"><dt>Model, shared with agent 1</dt><dd>6.1 GB</dd></div>
+                  <div data-part="agent"><dt>Agent 1 context</dt><dd>0.7 GB</dd></div>
+                  <div data-part="aux"><dt>Embedding</dt><dd>0.6 GB</dd></div>
+                  <div data-part="reserve"><dt>Kept free</dt><dd>0.9 GB</dd></div>
+                  <div><dt>Free</dt><dd>3.7 GB</dd></div>
+                </dl>
+              </div>
+            </div>
+          </div>
+          <div class="d-fold">
+            <h3 class="d-fold__head"><button type="button" aria-expanded="true"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span><span>Permission level</span></button></h3>
+            <div class="d-fold__in">
+              <div class="d-segmented d-segmented--sm d-segmented--fill" role="radiogroup" aria-label="Permission level">
+                <label><input type="radio" name="kit-app-perm"><span>Cautious</span></label>
+                <label><input type="radio" name="kit-app-perm" checked><span>Balanced</span></label>
+                <label><input type="radio" name="kit-app-perm"><span>Auto</span></label>
+                <label><input type="radio" name="kit-app-perm"><span>Smart</span></label>
+              </div>
+              <p class="kit-app__hint">Asks only before things that could cause damage.</p>
+            </div>
           </div>
         </div>
-        <div class="d-message__actions">
-          <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="Copy"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></span></button>
-          <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="Read aloud"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg></span></button>
-          <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="Retry"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></span></button>
-        </div>
-      </article>
+      </aside>
     </div>
-
-    <form class="d-composer kit-app__composer" onsubmit="return false">
-      <textarea class="d-composer__input" rows="1" placeholder="Ask, or give a task" aria-label="Message"></textarea>
-      <div class="d-composer__bar">
-        <button class="d-button d-button--ghost d-button--icon" type="button" aria-label="Attach"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></svg></span></button>
-        <button class="d-modelchip" type="button" data-state="lent">
-          <span class="d-glyph" aria-hidden="true"></span><span class="d-modelchip__name">Qwen3 4B Instruct</span><span class="d-modelchip__meta">Q4_K_M</span>
-        </button>
-        <button class="d-button d-button--ghost d-button--sm" type="button"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg></span>Balanced</button>
-        <button class="d-button d-button--ghost d-button--sm kit-app__hide-narrow" type="button"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 01-3-4 4.17 4.17 0 01-3 4"/><path d="M17.707 6.294A3 3 0 1012 5a3 3 0 10-5.707 1.294"/><path d="M17.996 5.125a4 4 0 012.526 5.77"/><path d="M18 18a4 4 0 002-7.465"/><path d="M19.967 17.482a4 4 0 11-7.967.517 4 4 0 11-7.967-.517"/><path d="M6 18a4 4 0 01-2-7.465"/><path d="M6.004 5.125a4 4 0 00-2.526 5.77"/></svg></span>Thinking: low</button>
-        <span class="d-composer__spacer"></span>
-        <button class="d-button d-button--ghost d-button--icon" type="button" aria-label="Dictate" aria-pressed="false"><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></svg></span></button>
-        <button class="d-button d-button--primary d-button--icon" type="button" aria-label="Stop"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span></button>
-      </div>
-    </form>
-  </section>
-
-  <!-- ============ inspector ============ -->
-  <aside class="kit-app__insp" aria-label="Session details">
-    <section class="kit-app__panel">
-      <h4 class="kit-app__panel-title">Model</h4>
-      <div class="kit-app__model">
-        <span class="d-glyph kit-app__live" data-glyph="model-lent" role="img" aria-label="Lent"></span>
-        <div class="kit-app__model-text">
-          <span class="kit-app__model-name">Qwen3 4B Instruct</span>
-          <span class="kit-app__model-state">Lent to agent 1 · back when it finishes</span>
-        </div>
-      </div>
-      <dl class="kit-app__facts">
-        <div><dt>Quantization</dt><dd>Q4_K_M</dd></div>
-        <div><dt>Context</dt><dd>9,412 / 32,768</dd></div>
-        <div><dt>Speed</dt><dd>41 tokens/s</dd></div>
-        <div><dt>Unloads after</dt><dd>5 min idle</dd></div>
-      </dl>
-    </section>
-
-    <section class="kit-app__panel">
-      <h4 class="kit-app__panel-title">Memory <span class="kit-app__panel-meta">RTX 3060 · 12.0 GB</span></h4>
-      <div class="d-budget">
-        <div class="d-budget__bar" role="img" aria-label="Memory: 8.3 of 12.0 GB used">
-          <span data-part="model" style="--d-part: 51%"></span>
-          <span data-part="agent" style="--d-part: 6%"></span>
-          <span data-part="aux" style="--d-part: 5%"></span>
-          <span data-part="reserve" style="--d-part: 8%"></span>
-        </div>
-        <dl class="d-budget__legend">
-          <div data-part="model"><dt>Model, shared with agent 1</dt><dd>6.1 GB</dd></div>
-          <div data-part="agent"><dt>Agent 1 context</dt><dd>0.7 GB</dd></div>
-          <div data-part="aux"><dt>Embedding</dt><dd>0.6 GB</dd></div>
-          <div data-part="reserve"><dt>Kept free</dt><dd>0.9 GB</dd></div>
-          <div><dt>Free</dt><dd>3.7 GB</dd></div>
-        </dl>
-      </div>
-    </section>
-
-    <section class="kit-app__panel">
-      <h4 class="kit-app__panel-title">Permission level</h4>
-      <div class="d-segmented d-segmented--sm d-segmented--fill" role="radiogroup" aria-label="Permission level">
-        <label><input type="radio" name="kit-app-perm"><span>Cautious</span></label>
-        <label><input type="radio" name="kit-app-perm" checked><span>Balanced</span></label>
-        <label><input type="radio" name="kit-app-perm"><span>Auto</span></label>
-        <label><input type="radio" name="kit-app-perm"><span>Smart</span></label>
-      </div>
-      <p class="kit-app__hint">Asks only before things that could cause damage.</p>
-    </section>
-  </aside>
+    <div class="kit-win__acts">
+      <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="Put the window away"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></span></button>
+      <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="Fill the screen"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span></button>
+      <button class="d-button d-button--ghost d-button--icon d-button--sm" type="button" aria-label="Close the window"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span></button>
+    </div>
+  </div>
+  <div class="kit-dock" role="group" aria-label="The dock (example)">
+    <button type="button" class="kit-dock__item" data-front aria-label="Sessions"><span class="d-icon d-icon--lg" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg></span></button>
+    <button type="button" class="kit-dock__item" aria-label="Models"><span class="d-icon d-icon--lg" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span></button>
+    <button type="button" class="kit-dock__item" aria-label="Email"><span class="d-icon d-icon--lg" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/></svg></span></button>
+    <button type="button" class="kit-dock__item" aria-label="Markets"><span class="d-icon d-icon--lg" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/><path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/></svg></span></button>
+    <button type="button" class="kit-dock__item" aria-label="Files"><span class="d-icon d-icon--lg" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span></button>
+    <button type="button" class="kit-dock__item" aria-label="Browser"><span class="d-icon d-icon--lg" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg></span></button>
+    <button type="button" class="kit-dock__item" aria-label="Schedules"><span class="d-icon d-icon--lg" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M16 14v2.2l1.6 1"/><path d="M16 2v3"/><path d="M21 7.338V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h2.338"/><path d="M3 9h5.859"/><path d="M8 2v3"/><circle cx="16" cy="16" r="6"/></svg></span></button>
+    <button type="button" class="kit-dock__item" aria-label="Settings"><span class="d-icon d-icon--lg" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg></span></button>
+  </div>
 </div>
 </section>
 
@@ -1361,6 +1333,31 @@ Exact units. No filler.</textarea>
 </div>
 
 <div class="kit-sub">
+  <h3 class="kit-sub__title">A day and a time</h3>
+  <p class="kit-sub__text">Typed or picked, and the same everywhere. A date is written so that nobody can read it the wrong way round: the month as a word, never as a number.</p>
+</div>
+<div class="kit-frame kit-row" style="align-items: flex-start; gap: var(--d-space-24)">
+  <span class="d-date" role="group" aria-label="Day and time (example)" style="width: 18rem">
+    <span class="d-input-wrap d-date__day"><input class="d-input" aria-label="Day" value="26 Dec 2026"><button class="d-button d-button--ghost d-button--sm d-button--icon" type="button" aria-label="Choose the day"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg></span></button></span>
+    <span class="d-date__time"><input class="d-input" aria-label="Time" value="14:05"></span>
+  </span>
+  <div class="d-menu d-month" role="group" aria-label="Choose the day (example)">
+    <div class="d-month__head"><button class="d-button d-button--ghost d-button--sm d-button--icon" type="button" aria-label="The year before"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg></span></button><button class="d-button d-button--ghost d-button--sm d-button--icon" type="button" aria-label="The month before"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></span></button><span class="d-month__name">December 2026</span><button class="d-button d-button--ghost d-button--sm d-button--icon" type="button" aria-label="The month after"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></span></button><button class="d-button d-button--ghost d-button--sm d-button--icon" type="button" aria-label="The year after"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m6 17 5-5-5-5"/><path d="m13 17 5-5-5-5"/></svg></span></button></div>
+    <table role="grid" aria-label="December 2026">
+        <thead><tr><th scope="col">Mon</th><th scope="col">Tue</th><th scope="col">Wed</th><th scope="col">Thu</th><th scope="col">Fri</th><th scope="col">Sat</th><th scope="col">Sun</th></tr></thead>
+        <tbody>
+          <tr><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>30</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">1</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">2</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">3</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">4</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">5</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">6</button></td></tr>
+          <tr><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">7</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">8</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">9</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">10</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">11</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">12</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">13</button></td></tr>
+          <tr><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">14</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">15</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">16</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">17</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">18</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">19</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">20</button></td></tr>
+          <tr><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">21</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">22</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">23</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">24</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">25</button></td><td role="gridcell" aria-selected="true"><button type="button" tabindex="0">26</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">27</button></td></tr>
+          <tr><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">28</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">29</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" aria-current="date">30</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1">31</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>1</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>2</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>3</button></td></tr>
+          <tr><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>4</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>5</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>6</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>7</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>8</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>9</button></td><td role="gridcell" aria-selected="false"><button type="button" tabindex="-1" data-beside>10</button></td></tr>
+        </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="kit-sub">
   <h3 class="kit-sub__title">Switches, checkboxes, radios</h3>
   <p class="kit-sub__text">A switch acts at once. A checkbox belongs to a form that is applied later.</p>
 </div>
@@ -1589,7 +1586,7 @@ Exact units. No filler.</textarea>
 
 <div class="kit-sub">
   <h3 class="kit-sub__title">Not built yet</h3>
-  <p class="kit-sub__text">The brief's rule: no silent stubs. Anything planned but unfinished wears this marker, in the preview and in the app, and never looks like a live control.</p>
+  <p class="kit-sub__text">The brief's rule: no silent stubs. Anything planned but unfinished wears this marker, and never looks like a live control.</p>
 </div>
 <div class="kit-grid kit-grid--2">
   <div class="d-notbuilt d-notbuilt--block">
@@ -1597,7 +1594,7 @@ Exact units. No filler.</textarea>
     <span>Voice cloning. You will record or load audio here; Demido cleans it and makes a voice you can name.</span>
   </div>
   <div class="kit-frame kit-row">
-    <button class="d-button" type="button" disabled><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/><path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/></svg></span>Backtest</button>
+    <button class="d-button" type="button" disabled><span class="d-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></svg></span>Clone a voice</button>
     <span class="d-notbuilt"><span class="d-glyph" data-glyph="task-pending" aria-hidden="true"></span>Not built yet</span>
     <span class="kit-caption" style="margin: 0; flex-basis: 100%">Beside a control: the control is disabled and the marker says why.</span>
   </div>
@@ -1626,6 +1623,16 @@ Exact units. No filler.</textarea>
       <h4 class="d-fold__head"><button type="button" aria-expanded="true"><span class="d-icon d-icon--sm" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span><span>Facts</span></button><span class="d-fold__end">14 sessions</span></h4>
       <div class="d-fold__in"><dl class="d-factlist"><div class="d-fact"><dt>Parameters</dt><dd>4.0 billion</dd></div><div class="d-fact"><dt>Context</dt><dd>32,768 tokens</dd></div><div class="d-fact"><dt>Folder</dt><dd>/home/you/models/a-folder-with-a-long-name</dd></div></dl></div>
     </div></div>
+</div>
+
+<div class="kit-sub">
+  <h3 class="kit-sub__title">A screen: places, a list, what is open, more about it</h3>
+  <p class="kit-sub__text">Every app is a window with the same columns, from the left: its places, a list where there is one, what is open, and its details. One row of heads runs across them and is the window's title bar, so nothing is said twice. The line between two columns is dragged (or moved with the arrow keys). Which columns show follows from the window's own width, never the screen's: wide shows all, medium keeps the places as icons, narrow shows one column at a time. See it whole <a href="#in-app">in the app</a>.</p>
+</div>
+<div class="kit-shapes">
+  <figure class="kit-shape"><div class="kit-shape__win" style="grid-template-columns: 2fr 3fr 5fr 2.5fr"><span>Places</span><span>List</span><span data-open>What is open</span><span>Details</span></div><figcaption class="kit-caption">Wide: from 68 rem</figcaption></figure>
+  <figure class="kit-shape" style="--_w: 72%"><div class="kit-shape__win" style="grid-template-columns: 1.75rem 3fr 5fr"><span aria-label="Places, as icons"></span><span>List</span><span data-open>What is open</span></div><figcaption class="kit-caption">Medium: from 44 rem. The details come over the page.</figcaption></figure>
+  <figure class="kit-shape" style="--_w: 40%"><div class="kit-shape__win"><span>List, then what is open</span></div><figcaption class="kit-caption">Narrow: with a way back</figcaption></figure>
 </div>
 
 <div class="kit-sub">
@@ -2128,18 +2135,17 @@ Path unknown → list_dir. Never guess path.</pre>
     <li><span class="d-glyph" data-glyph="task-done" aria-hidden="true"></span><span><strong>Three signal words:</strong> NOTE, CAUTION, WARNING, each with its own glyph.</span></li>
     <li><span class="d-glyph" data-glyph="task-done" aria-hidden="true"></span><span><strong>Lucide icons</strong> (ISC licence) at a 1.5 px stroke with round caps, to sit with the mark.</span></li>
     <li><span class="d-glyph" data-glyph="task-done" aria-hidden="true"></span><span><strong>Every setting is one row with a Details line.</strong> Changed values are marked.</span></li>
-    <li><span class="d-glyph" data-glyph="task-done" aria-hidden="true"></span><span><strong>"Not built yet"</strong> on anything unfinished, starting with the interactive preview.</span></li>
+    <li><span class="d-glyph" data-glyph="task-done" aria-hidden="true"></span><span><strong>"Not built yet"</strong> on anything unfinished, so that nothing looks like it works and does not.</span></li>
   </ul>
 </div>
 
 <div class="kit-sub">
-  <h3 class="kit-sub__title">Not done in this draft</h3>
+  <h3 class="kit-sub__title">Not done yet</h3>
 </div>
 <div class="kit-stack" style="gap: var(--d-space-8)">
-  <div class="d-signal" data-level="note" role="note"><span class="d-signal__label">NOTE</span><div class="d-signal__body">The typeface is decided (Geologica). Final lockup files with outlined letters are still to be made; the lockups shown are live text.</div></div>
-  <div class="d-signal" data-level="note" role="note"><span class="d-signal__label">NOTE</span><div class="d-signal__body">Checked on Linux in Chromium only. Windows, macOS and the desktop shell's own web view are not checked yet.</div></div>
-  <div class="d-signal" data-level="note" role="note"><span class="d-signal__label">NOTE</span><div class="d-signal__body">A chart palette for Markets, sound, and haptics are not designed yet. They are not needed for the interactive preview.</div></div>
-  <div class="d-signal" data-level="note" role="note"><span class="d-signal__label">NOTE</span><div class="d-signal__body">The components here are the reference look in plain CSS. The app re-implements or reuses them once the stack is fixed; names, states and tokens stay the same.</div></div>
+  <div class="d-signal" data-level="note" role="note"><span class="d-signal__label">NOTE</span><div class="d-signal__body">How it looks was checked on Linux. Windows and macOS are not looked at yet.</div></div>
+  <div class="d-signal" data-level="note" role="note"><span class="d-signal__label">NOTE</span><div class="d-signal__body">Demido makes a sound only when a call comes in and when you try your speakers. Sounds of its own for what it tells you are not designed yet.</div></div>
+  <div class="d-signal" data-level="note" role="note"><span class="d-signal__label">NOTE</span><div class="d-signal__body">The styles on this page are the ones the app is drawn with (<code>brand/css</code>): what is changed here is changed there.</div></div>
 </div>
 </section>
 

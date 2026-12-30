@@ -118,7 +118,7 @@
 
 <div class="kit-sub">
   <h3 class="kit-sub__title">Not built yet</h3>
-  <p class="kit-sub__text">The brief's rule: no silent stubs. Anything planned but unfinished wears this marker, in the preview and in the app, and never looks like a live control.</p>
+  <p class="kit-sub__text">The brief's rule: no silent stubs. Anything planned but unfinished wears this marker, and never looks like a live control.</p>
 </div>
 <div class="kit-grid kit-grid--2">
   <div class="d-notbuilt d-notbuilt--block">
@@ -126,7 +126,7 @@
     <span>Voice cloning. You will record or load audio here; Demido cleans it and makes a voice you can name.</span>
   </div>
   <div class="kit-frame kit-row">
-    <button class="d-button" type="button" disabled><!--@icon chart-candlestick-->Backtest</button>
+    <button class="d-button" type="button" disabled><!--@icon mic-->Clone a voice</button>
     <span class="d-notbuilt"><span class="d-glyph" data-glyph="task-pending" aria-hidden="true"></span>Not built yet</span>
     <span class="kit-caption" style="margin: 0; flex-basis: 100%">Beside a control: the control is disabled and the marker says why.</span>
   </div>
@@ -155,6 +155,16 @@
       <h4 class="d-fold__head"><button type="button" aria-expanded="true"><!--@icon chevron-down sm--><span>Facts</span></button><span class="d-fold__end">14 sessions</span></h4>
       <div class="d-fold__in"><dl class="d-factlist"><div class="d-fact"><dt>Parameters</dt><dd>4.0 billion</dd></div><div class="d-fact"><dt>Context</dt><dd>32,768 tokens</dd></div><div class="d-fact"><dt>Folder</dt><dd>/home/you/models/a-folder-with-a-long-name</dd></div></dl></div>
     </div></div>
+</div>
+
+<div class="kit-sub">
+  <h3 class="kit-sub__title">A screen: places, a list, what is open, more about it</h3>
+  <p class="kit-sub__text">Every app is a window with the same columns, from the left: its places, a list where there is one, what is open, and its details. One row of heads runs across them and is the window's title bar, so nothing is said twice. The line between two columns is dragged (or moved with the arrow keys). Which columns show follows from the window's own width, never the screen's: wide shows all, medium keeps the places as icons, narrow shows one column at a time. See it whole <a href="#in-app">in the app</a>.</p>
+</div>
+<div class="kit-shapes">
+  <figure class="kit-shape"><div class="kit-shape__win" style="grid-template-columns: 2fr 3fr 5fr 2.5fr"><span>Places</span><span>List</span><span data-open>What is open</span><span>Details</span></div><figcaption class="kit-caption">Wide: from 68 rem</figcaption></figure>
+  <figure class="kit-shape" style="--_w: 72%"><div class="kit-shape__win" style="grid-template-columns: 1.75rem 3fr 5fr"><span aria-label="Places, as icons"></span><span>List</span><span data-open>What is open</span></div><figcaption class="kit-caption">Medium: from 44 rem. The details come over the page.</figcaption></figure>
+  <figure class="kit-shape" style="--_w: 40%"><div class="kit-shape__win"><span>List, then what is open</span></div><figcaption class="kit-caption">Narrow: with a way back</figcaption></figure>
 </div>
 
 <div class="kit-sub">

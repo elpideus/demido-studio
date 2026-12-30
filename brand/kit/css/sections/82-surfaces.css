@@ -23,3 +23,37 @@
   margin-block-start: 0.125rem;
   color: var(--d-color-text-secondary);
 }
+
+/* The columns of a screen, by how wide its window is. */
+.kit-shapes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--d-space-16);
+  align-items: start;
+}
+.kit-shape {
+  margin: 0;
+}
+.kit-shape__win {
+  display: grid;
+  width: var(--_w, 100%);
+  height: 7.5rem;
+  border: var(--d-stroke-hairline) solid var(--d-color-border-default);
+  border-radius: var(--d-radius-md);
+  background: var(--d-color-bg-canvas);
+  overflow: hidden;
+}
+.kit-shape__win > span {
+  min-width: 0;
+  padding: var(--d-space-8);
+  overflow: hidden;
+  color: var(--d-color-text-secondary);
+  font-size: var(--d-type-micro-size);
+}
+.kit-shape__win > span + span {
+  border-inline-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline);
+}
+.kit-shape__win > [data-open] {
+  background: var(--d-color-bg-surface);
+  color: var(--d-color-text-primary);
+}
