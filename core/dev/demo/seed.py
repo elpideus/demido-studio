@@ -384,6 +384,11 @@ def api_linked(api):
     ids = {"whatsapp": api("POST", "/linked", {"service": "whatsapp", "understood": True})["id"], "telegram": telegram("+15550100"),
            "discord": api("POST", "/linked", {"service": "discord", "understood": True, "token": "person-token"})["id"]}
     if not SOME:
+        # The stand-in knows one person, and Demido links nobody twice: the first account becomes someone else's.
+        db = sqlite3.connect(HOME / "demido.db", timeout=20)
+        db.execute("UPDATE linked_accounts SET me = '43' WHERE id = ?", (ids["telegram"],))
+        db.commit()
+        db.close()
         ids["telegram2"] = telegram("+15550101")
     for name, account in ids.items():
         api.until(f"{name}'s chats", lambda: api("GET", f"/linked/{account}/chats", must=False))
