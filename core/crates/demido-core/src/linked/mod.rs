@@ -1117,7 +1117,8 @@ impl Linked {
         Ok(account)
     }
 
-    /// An account's chats: pinned first, then the newest.
+    /// An account's chats: pinned first, then the newest. Each with its last message, which is looked up by its time first:
+    /// only messages of the same moment are put in order, not all of the chat's.
     pub fn chats(&self, id: &str) -> Result<Vec<Chat>> {
         self.get(id)?;
         let now = crate::now_ms();
@@ -1127,7 +1128,9 @@ impl Linked {
                         c.mentions, c.favourite, c.lasting, COALESCE(m.mine, 0), CASE WHEN m.mine = 1 AND m.deleted = 0 THEN m.state END,
                         CASE WHEN m.mine = 0 AND json_extract(m.extra, '$.service') IS NULL THEN m.from_name END, m.from_id, c.read_to
                      FROM linked_chats c LEFT JOIN linked_messages m ON m.rowid =
-                        (SELECT rowid FROM linked_messages WHERE account = c.account AND chat = c.id ORDER BY at DESC, {} DESC, {} DESC, rowid DESC LIMIT 1) AND m.at >= COALESCE(c.last_at, 0)
+                        (SELECT rowid FROM linked_messages WHERE account = c.account AND chat = c.id
+                            AND at = (SELECT MAX(at) FROM linked_messages WHERE account = c.account AND chat = c.id)
+                            ORDER BY {} DESC, {} DESC, rowid DESC LIMIT 1) AND m.at >= COALESCE(c.last_at, 0)
                      WHERE c.account = ?1 ORDER BY c.pinned DESC, c.last_at IS NULL, c.last_at DESC, c.place, c.name COLLATE NOCASE",
                 history::LONG,
                 history::NAMED
