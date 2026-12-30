@@ -6,7 +6,8 @@
      <p class="d-empty__text">Make one from a sentence.</p>
      <div class="d-empty__action"><button class="d-button">New schedule</button></div>
    </div>
-   .d-empty--compact: one row inside a section, the action beside it, in a dashed frame. */
+   .d-empty--compact: one row inside a section, the action beside it, in a dashed frame. What is in it lies in a
+   .d-empty__row, so that the action goes below the words where the frame is narrow, as in a window's list. */
 @layer demido.components {
   .d-empty {
     display: grid;
@@ -46,27 +47,41 @@
     margin-block-start: var(--d-space-8);
   }
   .d-empty--compact {
+    display: block;
+    width: 100%;
+    padding: var(--d-space-12) var(--d-space-16);
+    border: var(--d-stroke-hairline) dashed var(--d-color-border-default);
+    border-radius: var(--d-radius-lg);
+    text-align: start;
+    container-type: inline-size;
+  }
+  .d-empty__row {
+    display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "art title action" "art text action";
     align-items: center;
     justify-items: start;
     column-gap: var(--d-space-12);
     row-gap: var(--d-space-2);
-    padding: var(--d-space-12) var(--d-space-16);
-    border: var(--d-stroke-hairline) dashed var(--d-color-border-default);
-    border-radius: var(--d-radius-lg);
-    text-align: start;
   }
-  .d-empty--compact .d-empty__art {
+  .d-empty__row .d-empty__art {
     grid-area: art;
     width: 2.5rem;
     height: 2.5rem;
     margin: 0;
   }
-  .d-empty--compact .d-empty__art .d-icon {
+  .d-empty__row .d-empty__art .d-icon {
     --d-icon-size: var(--d-size-icon-lg);
   }
-  .d-empty--compact .d-empty__title { grid-area: title; align-self: end; }
-  .d-empty--compact .d-empty__text { grid-area: text; align-self: start; max-width: none; }
-  .d-empty--compact .d-empty__action { grid-area: action; margin: 0; }
+  .d-empty__row .d-empty__title { grid-area: title; align-self: end; overflow-wrap: anywhere; }
+  .d-empty__row .d-empty__text { grid-area: text; align-self: start; max-width: none; }
+  .d-empty__row .d-empty__action { grid-area: action; margin: 0; }
+  @container (max-width: 24rem) {
+    .d-empty__row {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "title" "text" "action";
+    }
+    .d-empty__row .d-empty__art { display: none; }
+    .d-empty__row .d-empty__action { justify-content: start; margin-block-start: var(--d-space-8); }
+  }
 }

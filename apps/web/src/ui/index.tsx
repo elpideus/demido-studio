@@ -1,6 +1,6 @@
 /* Thin React wrappers around the brand components (brand/css/components). They add no styles of their own:
    the look lives in the brand kit, so the kit page and the app cannot drift apart. */
-import { Children, createContext, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useContext, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { Children, createContext, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useContext, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu'
@@ -97,7 +97,7 @@ export function Glyph({ name, label, busy, tone, size, style }: { name?: string;
 }
 
 // ───────────── button ─────────────
-type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+type ButtonProps = ComponentProps<'button'> & {
   variant?: 'primary' | 'ghost' | 'danger'
   size?: 'sm' | 'lg'
   iconOnly?: boolean
@@ -536,14 +536,15 @@ export function Skeleton({ rows = 4, lead = false }: { rows?: number; lead?: boo
 
 /** Nothing here yet: a picture of what would be here, what it is in a few words, and the way to make one. */
 export function Empty({ icon, title, text, action, compact }: { icon: LucideIcon; title: string; text?: ReactNode; action?: ReactNode; compact?: boolean }) {
-  return (
-    <div className={cx('d-empty', compact && 'd-empty--compact')}>
+  const inside = (
+    <>
       <span className="d-empty__art" aria-hidden="true"><Icon icon={icon} size="xl" /></span>
       <p className="d-empty__title">{title}</p>
       {text && <p className="d-empty__text">{text}</p>}
       {action && <div className="d-empty__action">{action}</div>}
-    </div>
+    </>
   )
+  return compact ? <div className="d-empty d-empty--compact"><div className="d-empty__row">{inside}</div></div> : <div className="d-empty">{inside}</div>
 }
 
 /** A text's first sentence, with the rest one press away behind an ⓘ: for the notes cards carry. */

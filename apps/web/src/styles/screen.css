@@ -124,6 +124,8 @@
     .d-place__name, .d-group > * { display: none; }
     .d-group { min-height: 0; margin: var(--d-space-6) var(--d-space-8); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
     .d-group:first-child { display: none; }
+    /* How many there are is said where its name is; beside an icon alone, only what is new. */
+    .d-count:not([data-tone]) { display: none; }
     .d-count { position: absolute; inset-block-start: 0.125rem; inset-inline-end: 0.125rem; padding-inline: 0.1875rem; border-radius: var(--d-radius-full); background: var(--d-color-bg-canvas); font-size: 0.625rem; line-height: 0.875rem; }
   }
   /* The details come over the page. */

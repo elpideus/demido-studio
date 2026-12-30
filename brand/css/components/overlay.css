@@ -218,6 +218,8 @@
     padding: var(--d-space-12) var(--d-space-20) var(--d-space-20);
     background: var(--d-color-bg-overlay);
   }
+  /* What the keyboard goes to stops above them, not behind them: their height, and room for its ring. */
+  .d-dialog:has(> .d-dialog__actions) { scroll-padding-block: var(--d-space-16) calc(var(--d-size-control-md, 2rem) + var(--d-space-48)); }
   @keyframes d-dialog-in {
     from { opacity: 0; scale: 0.96; }
   }
