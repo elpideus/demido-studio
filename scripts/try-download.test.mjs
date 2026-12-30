@@ -2,14 +2,14 @@
 // the release workflow, on machines that are thrown away.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { check, publicKey } from './minisign.mjs'
-import { parts, until } from './try-download.mjs'
+import { marked, parts, until } from './try-download.mjs'
 import { useTool } from './try-tool.mjs'
 
 const script = fileURLToPath(new URL('./try-download.mjs', import.meta.url))
@@ -29,6 +29,24 @@ test('it waits for what comes, and not for ever', async () => {
   let asked = 0
   assert.equal(await until(5, () => ++asked === 2 && 'there'), 'there')
   assert.equal(await until(0, () => false), null)
+})
+
+test('a program that still runs for a moment is waited for before it is written to, and not for ever', { skip: process.platform !== 'linux' }, async (t) => {
+  const app = join(folder(t), 'Some.AppImage')
+  copyFileSync(process.execPath, app)
+  chmodSync(app, 0o755)
+  const runs = async (seconds) => {
+    const child = spawn(app, ['-e', `console.log('runs'); setTimeout(() => {}, ${seconds * 1000})`])
+    t.after(() => child.kill('SIGKILL'))
+    await new Promise((there) => child.stdout.once('data', there))
+    return child
+  }
+  await runs(1.5)
+  const mark = await marked({ app }, 20)
+  assert.match(readFileSync(app).subarray(-22).toString(), /marked by try-download$/)
+  assert.equal(mark.gone(), false)
+  await runs(60)
+  await assert.rejects(marked({ app }, 1), /still runs, 1 seconds after/)
 })
 
 test("the window's program, the core and the page are found among what was installed, and nothing that is only named like them", { skip: process.platform === 'win32' }, (t) => {

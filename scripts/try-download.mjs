@@ -255,8 +255,9 @@ async function takeOffWindows({ see, env, home }, folder, core) {
 // ───────── an update ─────────
 
 /** What tells the installed files from those an update puts there, though both are the same: something is added to the old
-    ones that changes nothing in them. `gone()` says whether it went with them. */
-function marked(got) {
+    ones that changes nothing in them. `gone()` says whether it went with them. What starts an AppImage runs a moment longer
+    than what was in it, and nobody can write to a program that runs: `patience` is how many seconds that may take. */
+export async function marked(got, patience = 30) {
   if (got.bundle) {
     // A file that lies in the app and is not of it: nothing in the programs' own seals is touched.
     const mark = join(got.bundle, 'Contents', 'Resources', 'marked by try-download')
@@ -264,7 +265,17 @@ function marked(got) {
     return { gone: () => existsSync(got.bundle) && !existsSync(mark), what: 'the app' }
   }
   const files = [got.app, got.core].filter(Boolean).map((file) => ({ file, whole: sum(file) }))
-  for (const { file } of files) appendFileSync(file, 'marked by try-download')
+  for (const { file } of files) {
+    const written = await until(patience, () => {
+      try {
+        appendFileSync(file, 'marked by try-download')
+        return true
+      } catch (e) {
+        if (e.code !== 'ETXTBSY' && e.code !== 'EBUSY') throw e
+      }
+    })
+    if (!written) throw new Error(`${file} still runs, ${patience} seconds after Demido was stopped`)
+  }
   return { gone: () => files.every(({ file, whole }) => isFile(file) && sum(file) === whole), what: files.map(({ file }) => file).join(' and ') }
 }
 
@@ -272,7 +283,7 @@ function marked(got) {
 async function updateItself({ see, env, home }, got, { file, signature, platform, kind }, said) {
   const command = got.core ?? got.sample
   run(command, ['settings', 'set', 'updates.auto', 'true'], { env })
-  const mark = marked(got)
+  const mark = await marked(got)
   const from = await announce({ file, signature, platform, kind })
   const more = { DEMIDO_DESKTOP_UPDATES_AT: from.at, DEMIDO_DESKTOP_UPDATE_AFTER: '5' }
   const [program, words] = got.bundle ? ['open', ['-n', ...Object.entries({ DEMIDO_HOME: home, ...more }).flatMap(([k, v]) => ['--env', `${k}=${v}`]), got.bundle]] : [got.app, []]
