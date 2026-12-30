@@ -50,6 +50,8 @@ struct Shell {
     /// An update is being installed; and it is to be now, whoever is being answered.
     installing: AtomicBool,
     hurry: AtomicBool,
+    /// The app was replaced by its update and is to start again as an AppImage does (`updates::start_again`).
+    again: AtomicBool,
     joining: joining::Joining,
     /// `demido events --follow`, while it runs. Its input is a pipe held here: when the shell ends, however it ends,
     /// the pipe closes and so does it. Else it would outlive the shell until the core's next news (it ends on writing
@@ -68,6 +70,7 @@ impl Shell {
             update_item: Mutex::default(),
             installing: AtomicBool::default(),
             hurry: AtomicBool::default(),
+            again: AtomicBool::default(),
             joining: joining::Joining::default(),
             follower: Mutex::default(),
         }
@@ -118,6 +121,19 @@ pub(crate) fn command(program: &Path) -> Command {
         c.creation_flags(CREATE_NO_WINDOW);
     }
     c
+}
+
+/// Opens a page in the person's own browser. From an AppImage without the image's folders in the environment: with its
+/// libraries before the system's, `xdg-open` or the browser itself may not start.
+fn open_outside(app: &AppHandle, url: &Url) {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some()
+        && let Ok(mut opens) = command(Path::new("xdg-open")).arg(url.as_str()).spawn()
+    {
+        std::thread::spawn(move || opens.wait());
+        return;
+    }
+    let _ = app.opener().open_url(url.as_str(), None::<&str>);
 }
 
 #[cfg(windows)]
@@ -364,7 +380,7 @@ fn main() {
                             };
                         }
                         if matches!(url.scheme(), "http" | "https") {
-                            let _ = opener.opener().open_url(url.as_str(), None::<&str>);
+                            open_outside(&opener, &url);
                         }
                         NewWindowResponse::Deny
                     })
@@ -448,13 +464,24 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("the desktop shell could not start")
-        .run(move |_, event| {
+        .run(move |app, event| {
             // The core goes on (F5); what listened to it for the shell does not.
             if let tauri::RunEvent::Exit = event
                 && let Some(mut follower) = shell.follower.lock().unwrap_or_else(|e| e.into_inner()).take()
             {
                 let _ = follower.kill();
                 let _ = follower.wait();
+            }
+            // The new AppImage after an update (`updates::start_again`). This one lets go of being the only one first: the
+            // new one would hand over to it and end.
+            if let tauri::RunEvent::Exit = event
+                && shell.again.load(Ordering::SeqCst)
+                && let Some(image) = std::env::var_os("APPIMAGE")
+            {
+                tauri_plugin_single_instance::destroy(app);
+                if let Err(e) = command(Path::new(&image)).args(std::env::args_os().skip(1)).spawn() {
+                    eprintln!("Demido was updated, and could not be started again: {e}");
+                }
             }
         });
 }
@@ -477,6 +504,10 @@ mod tests {
         assert_eq!(without_the_image(image, "/tmp/.mount_DemidoX/usr/lib/gtk-3.0"), None);
         assert_eq!(without_the_image(image, "/tmp/.mount_DemidoX/usr/share:"), None);
         assert_eq!(without_the_image(image, "/home/me/bin").as_deref(), Some("/home/me/bin"));
+        // As the image's own starter sets it: with these before the system's, the image after an update did not start.
+        let libraries = ["usr/lib/", "usr/lib/x86_64-linux-gnu/", "usr/lib64/", "lib/"].map(|at| format!("{image}/{at}")).join(":");
+        assert_eq!(without_the_image(image, &format!("{libraries}:")), None);
+        assert_eq!(without_the_image(image, &format!("{libraries}:/opt/own/lib")).as_deref(), Some("/opt/own/lib"));
     }
 
     #[test]

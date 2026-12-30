@@ -194,6 +194,20 @@ pub fn install(app: AppHandle, shell: Arc<Shell>) {
     });
 }
 
+/// Ends the app and starts it anew. Tauri would start an AppImage with the environment of the one that ends, which puts
+/// that one's libraries before the system's: on Ubuntu 26.04 not even `readlink` starts with them, and the new image,
+/// which begins with a script that needs it, never came. So the shell starts that one itself, once it has ended (`main.rs`).
+fn start_again(app: &AppHandle, shell: &Shell) -> ! {
+    if std::env::var_os("APPIMAGE").is_none() {
+        app.restart()
+    }
+    shell.again.store(true, Ordering::SeqCst);
+    app.exit(0);
+    loop {
+        std::thread::sleep(Duration::MAX);
+    }
+}
+
 /// Ends only when it was not installed: the app starts again otherwise.
 async fn install_steps(app: &AppHandle, shell: &Shell, update: tauri_plugin_updater::Update) -> Result<(), String> {
     let version = &update.version;
@@ -210,7 +224,7 @@ async fn install_steps(app: &AppHandle, shell: &Shell, update: tauri_plugin_upda
         // It waits as long as the person looks for the password.
         let ended = tauri::async_runtime::spawn_blocking(move || crate::packaged::install(kind, &version, &signature, &bytes, || done(command(&core).arg("stop")))).await;
         return match ended.map_err(|e| format!("{e}. Nothing was replaced."))? {
-            Ok(()) => app.restart(),
+            Ok(()) => start_again(app, shell),
             Err(e) if e.stopped => {
                 shell.joining.start();
                 Err(format!("{} Demido is started again as it was.", e.why))
@@ -222,7 +236,7 @@ async fn install_steps(app: &AppHandle, shell: &Shell, update: tauri_plugin_upda
     // A core that goes on running would have its files replaced under it, or keep them from being replaced.
     done(command(&shell.core).arg("stop")).map_err(|e| format!("Demido could not be stopped for it: {e} Nothing was replaced."))?;
     match update.install(bytes) {
-        Ok(()) => app.restart(),
+        Ok(()) => start_again(app, shell),
         Err(e) => {
             shell.joining.start();
             Err(format!("{e}. Demido is started again as it was."))
