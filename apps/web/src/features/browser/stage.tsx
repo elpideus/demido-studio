@@ -8,6 +8,7 @@ import { toast } from '@/data/toasts'
 import { flat } from '@/features/sessions/said'
 import { Button, Empty, Glyph, Icon, MenuAt, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
+import { isDesktops } from '@/ui/keys'
 import { shortSize } from '@/ui/format'
 import { BoxOver } from './box'
 import type { Live, Point, There } from './live'
@@ -69,7 +70,7 @@ export function Stage({ live, press, profile, start }: { live: Live; press: (e: 
     // Words an input method is putting together: the box below hears them, and they go as they are written.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
     // F6 leaves the page for the next column, as everywhere in Demido.
-    if (e.key === 'F6') return
+    if (e.key === 'F6' || isDesktops(e)) return
     if (!up && press(e)) return e.preventDefault()
     if (!using) return
     const k = e.key.toLowerCase(), command = e.ctrlKey || e.metaKey

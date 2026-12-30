@@ -1,5 +1,5 @@
 /* The keys of a browser, as every browser has them. Those Demido's desktop has for itself (Ctrl+J, Ctrl+K, Ctrl+comma,
-   Ctrl+Shift+E and O) and AltGr's letters are not among them. */
+   Ctrl+Shift+E and O) and AltGr's letters are not among them (`isDesktops`): they stay Demido's while a page has the keyboard. */
 
 type Act = 'new' | 'close' | 'reopen' | 'address' | 'reload' | 'reload-fresh' | 'print' | 'find' | 'found-next' | 'found-before' | 'tab-next' | 'tab-before' | 'tab-last' | `tab-${number}`
   | 'bookmark' | 'history' | 'larger' | 'smaller' | 'as-made' | 'back' | 'forward' | 'stop'

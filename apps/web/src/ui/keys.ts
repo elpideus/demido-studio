@@ -44,6 +44,16 @@ export function useKeysHere(here: RefObject<Element | null>, on: boolean, press:
   }, [here, on])
 }
 
+/** Whether a key is Demido's own wherever the keyboard is: the search, asking, Settings, what is pointed at, the windows
+    (`Desktop.tsx` has what each does). What takes every key for itself, as a web page does, leaves these. */
+export function isDesktops(e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; getModifierState?: (key: 'AltGraph') => boolean }): boolean {
+  // AltGr is said as Ctrl and Alt, and writes a letter.
+  if (!(e.ctrlKey || e.metaKey) || e.getModifierState?.('AltGraph')) return false
+  const key = e.key.toLowerCase()
+  if (e.altKey) return ['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'd', 'p', 'w', '`', 'tab'].includes(key)
+  return (e.shiftKey ? ['j', 'e', 'o'] : ['j', 'k', ',']).includes(key)
+}
+
 /** Whether a key press was made in a field: a letter typed, not a command. (Not by `instanceof`: a window taken out of
     Demido has elements of its own kind.) */
 export const inField = (e: { target: EventTarget | null }) => Boolean((e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable="true"], .lb__view'))

@@ -346,6 +346,22 @@ describe('a page', () => {
     press('a')
     expect(sent('key')).toMatchObject([{ event: 'keyDown', text: 'a' }])
   })
+  it('with the keyboard leaves the keys that are Demido\'s own to the desktop', async () => {
+    await shown()
+    screen.getByRole('textbox', { name: 'Type into the page' }).focus()
+    const heard: string[] = [], hears = (e: KeyboardEvent) => { if (!e.defaultPrevented) heard.push(e.key) }
+    window.addEventListener('keydown', hears)
+    try {
+      for (const [key, more] of [['k', {}], ['j', {}], [',', {}], ['E', { shiftKey: true }], ['ArrowLeft', { altKey: true }], ['d', { altKey: true }]] as const) press(key, { ctrlKey: true, ...more })
+      expect(heard).toEqual(['k', 'j', ',', 'E', 'ArrowLeft', 'd'])
+      expect(sent('key')).toEqual([])
+      // AltGr is said as Ctrl and Alt, and what it writes is the page's.
+      press('p', { ctrlKey: true, altKey: true, modifierAltGraph: true })
+      press('m', { ctrlKey: true })
+      expect(sent('key').map((k) => (k as { key: string }).key)).toEqual(['p', 'm'])
+      expect(heard).toHaveLength(6)
+    } finally { window.removeEventListener('keydown', hears) }
+  })
   it('that stopped with its browser is opened again', async () => {
     await shown()
     await breaks()
