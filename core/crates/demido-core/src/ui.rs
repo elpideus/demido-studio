@@ -112,13 +112,14 @@ pub const NO_CONNECTION: (&str, &str) = ("connection-allowlist", "()");
 
 /// The frame's document: it holds nothing of its own. The window hands it the page's text once it has
 /// loaded, and it becomes that page; it takes the text from the window that holds it and from nowhere else,
-/// and only once. The keys that are Demido's own, which the window names with it, go back to the window.
-const PAGE_FRAME: &str = "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>A page a model gave</title></head><body><script>\n\"use strict\";\naddEventListener(\"message\", function take(e) {\n  if (e.source !== parent || typeof e.data?.page !== \"string\") return;\n  removeEventListener(\"message\", take);\n  document.open();\n  document.write(e.data.page);\n  document.close();\n  addEventListener(\"keydown\", (k) => {\n    if (!k.isTrusted || !(k.ctrlKey || k.metaKey) || k.getModifierState(\"AltGraph\") || !(e.data.keys?.[k.altKey ? \"alt\" : k.shiftKey ? \"shift\" : \"alone\"] || []).includes(k.key.toLowerCase())) return;\n    k.preventDefault(); k.stopImmediatePropagation();\n    parent.postMessage({ demidoKey: { key: k.key, ctrlKey: k.ctrlKey, metaKey: k.metaKey, altKey: k.altKey, shiftKey: k.shiftKey } }, \"*\");\n  }, true);\n});\n</script></body></html>\n";
+/// and only once. The keys that are Demido's own, which the window names with it, go back to the window. What the page
+/// puts into its `localStorage` is there while it is open, and forgotten with it (DECISIONS I64).
+const PAGE_FRAME: &str = "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>A page a model gave</title></head><body><script>\n\"use strict\";\n__BOX__\nfor (const name of [\"localStorage\", \"sessionStorage\"]) Object.defineProperty(window, name, { value: box([], () => {}) });\naddEventListener(\"message\", function take(e) {\n  if (e.source !== parent || typeof e.data?.page !== \"string\") return;\n  removeEventListener(\"message\", take);\n  document.open();\n  document.write(e.data.page);\n  document.close();\n  addEventListener(\"keydown\", (k) => {\n    if (!k.isTrusted || !(k.ctrlKey || k.metaKey) || k.getModifierState(\"AltGraph\") || !(e.data.keys?.[k.altKey ? \"alt\" : k.shiftKey ? \"shift\" : \"alone\"] || []).includes(k.key.toLowerCase())) return;\n    k.preventDefault(); k.stopImmediatePropagation();\n    parent.postMessage({ demidoKey: { key: k.key, ctrlKey: k.ctrlKey, metaKey: k.metaKey, altKey: k.altKey, shiftKey: k.shiftKey } }, \"*\");\n  }, true);\n});\n</script></body></html>\n";
 
 /// The frame a page a model gave runs in (`/page-frame`), with its own policy. Open: it holds nothing, and
 /// the window that frames it is the one that is signed in.
 pub fn page_frame() -> Response {
-    let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], PAGE_FRAME).into_response();
+    let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], PAGE_FRAME.replacen("__BOX__", crate::apps::BOX, 1)).into_response();
     let headers = res.headers_mut();
     headers.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(PAGE_FRAME_POLICY));
     headers.insert(NO_CONNECTION.0, header::HeaderValue::from_static(NO_CONNECTION.1));
@@ -156,6 +157,14 @@ mod tests {
 
     fn head(res: &Response, name: header::HeaderName) -> String {
         res.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string()
+    }
+
+    #[tokio::test]
+    async fn a_page_a_model_gave_has_a_store_of_its_own_before_it_runs() {
+        let page = axum::body::to_bytes(page_frame().into_body(), 100_000).await.unwrap();
+        let page = std::str::from_utf8(&page).unwrap();
+        assert!(!page.contains("__BOX__") && page.find("const box = ").unwrap() < page.find("document.write").unwrap());
+        assert_eq!((page.matches("<script").count(), page.matches("</script").count()), (1, 1), "nothing in it ends the script early");
     }
 
     #[test]

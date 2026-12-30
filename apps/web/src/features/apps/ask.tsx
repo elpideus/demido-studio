@@ -9,8 +9,9 @@ import { openSession, rememberedChoice, useChoices } from '@/desktop/change-this
 import { Button, Dialog, Select, Signal } from '@/ui'
 import { useNavigate } from 'react-router'
 
-export function Asking({ app, onClose }: { app?: AppSummary; onClose: () => void }) {
-  const [words, setWords] = useState('')
+/** `begin`: words that are there at first, for the person to send or change. */
+export function Asking({ app, begin = '', onClose }: { app?: AppSummary; begin?: string; onClose: () => void }) {
+  const [words, setWords] = useState(begin)
   const [model, setModel] = useState(() => rememberedChoice().model ?? '')
   const [busy, setBusy] = useState(false)
   const choices = useChoices()

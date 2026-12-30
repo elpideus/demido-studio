@@ -167,14 +167,14 @@ pub const APP_POLICY: &str = "sandbox allow-scripts allow-forms; default-src 'no
 /// An app's page, as its frame loads it: Demido's bridge first, under the app's policy.
 #[utoipa::path(get, path = "/api/v1/apps/{id}/page", tag = "apps", params(("id" = String, Path, description = "The app's id")), responses((status = 200, description = "The page"), (status = 404, body = Problem)))]
 pub(super) async fn app_page(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
-    let page = app.apps.get(&id)?["page"].as_str().unwrap_or_default().to_string();
+    let page = blocking(move || app.apps.page(&id)).await?;
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header("x-content-type-options", "nosniff")
         .header("content-security-policy", APP_POLICY)
         .header(crate::ui::NO_CONNECTION.0, crate::ui::NO_CONNECTION.1)
         .header(header::CACHE_CONTROL, "no-cache")
-        .body(axum::body::Body::from(apps::served(&page)))
+        .body(axum::body::Body::from(page))
         .expect("a response can be made"))
 }
 

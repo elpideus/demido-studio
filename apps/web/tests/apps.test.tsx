@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { FakeCore, Refusal, settle } from './fake-core'
+import source from '../../../core/crates/demido-core/src/apps.rs?raw'
 
 let core: FakeCore
 beforeEach(() => { core = new FakeCore(); localStorage.clear(); vi.resetModules() })
@@ -168,6 +169,30 @@ describe('an app that asks without end', () => {
   })
 })
 
+describe('an app that writes one thing again and again', () => {
+  it('leaves the newest, also when it is closed at once, and answers all of them', async () => {
+    const { AppFrame } = await import('@/features/apps/frame')
+    const { unmount } = render(<MemoryRouter><AppFrame app={APP('tally') as never} /></MemoryRouter>)
+    const frame = document.querySelector('iframe')!
+    const answered: number[] = []
+    vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(((m: { id: number; error?: string }) => { if (!m.error) answered.push(m.id) }) as never)
+    const says = (id: number, method: string, value?: string) => window.dispatchEvent(new MessageEvent('message', { data: { demido: 1, id, method, params: { key: 'at', value } }, source: frame.contentWindow }))
+    for (let i = 1; i <= 500; i++) says(i, 'storage.set', `${i}`)
+    await settle()
+    const saved = () => core.all('PUT', /^\/apps\/tally\/data\/at$/)
+    expect(saved().map((a) => a.body)).toEqual([{ value: '1' }])
+    await act(async () => { await saved()[0]!.answer(true) }); await settle()
+    expect(saved().map((a) => a.body)).toEqual([{ value: '1' }, { value: '500' }])
+    await act(async () => { await saved()[1]!.answer(true) }); await settle()
+    expect(answered, 'each write is answered').toHaveLength(500)
+    // Written, then taken away while that is under way, and the window closed at once.
+    says(501, 'storage.set', 'x'); says(502, 'storage.remove')
+    unmount()
+    await act(async () => { await saved()[2]!.answer(true) }); await settle()
+    expect(core.all('DELETE', /^\/apps\/tally\/data\/at$/)).toHaveLength(1)
+  })
+})
+
 describe('an app that may start sessions', () => {
   it('starts one for each press of the person’s, and none by itself', async () => {
     core.reply('POST', /^\/sessions$/, () => ({ id: 's1', title: '' })); core.reply('GET', /^\/sessions$/, () => [])
@@ -182,5 +207,62 @@ describe('an app that may start sessions', () => {
       press(true); await starts(); press(false); await starts(); await starts()
       expect(core.all('POST', /^\/sessions$/)).toHaveLength(1)
     } finally { Reflect.deleteProperty(navigator, 'userActivation') }
+  })
+})
+
+describe('an app with a fault in it', () => {
+  it('says so in its window, and a model can be asked to mend it, with what it said', async () => {
+    const { AppFrame } = await import('@/features/apps/frame')
+    const { rerender } = render(<MemoryRouter><AppFrame app={APP('tally') as never} /></MemoryRouter>)
+    const frame = document.querySelector('iframe')!
+    const says = (source: unknown) => act(async () => { window.dispatchEvent(new MessageEvent('message', { data: { demido: 1, fault: 'count is not defined' }, source: source as Window })) })
+    await says(window)
+    expect(screen.queryByText(/does not work/), 'another page said it').toBeNull()
+    await says(frame.contentWindow)
+    expect(screen.getByText(/does not work/).textContent).toContain('“count is not defined”')
+    await press(screen.getByRole('button', { name: 'Mend it…' }))
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'What should be different' }).value).toContain('“count is not defined”')
+    await press(screen.getByRole('button', { name: 'Cancel' }))
+    // Another version may be well.
+    rerender(<MemoryRouter><AppFrame app={APP('tally', { version: 9 }) as never} /></MemoryRouter>)
+    expect(screen.queryByText(/does not work/)).toBeNull()
+  })
+})
+
+/** Demido's bridge as the core gives it to an app (`apps.rs`), in a page of its own. */
+function pageOf(kept: unknown) {
+  const [bridge, box] = ['BRIDGE', 'BOX'].map((name) => new RegExp(`pub const ${name}: &str = r#"([\\s\\S]*?)"#;`).exec(source)![1]!)
+  const asked: { id: number; method?: string; params?: Record<string, unknown>; fault?: string }[] = [], hears: Record<string, ((e: object) => void)[]> = {}
+  const parent = { postMessage: (m: (typeof asked)[number]) => { asked.push(m) } }
+  const page: Record<string, unknown> = { parent, addEventListener: (kind: string, act: (e: object) => void) => { (hears[kind] ??= []).push(act) } }
+  new Function('window', 'parent', 'addEventListener', bridge.replace('__BOX__', box).replace('__KEPT__', JSON.stringify(kept)))(page, parent, page.addEventListener)
+  return {
+    asked: () => asked.splice(0).filter((m) => m.method !== 'hello'),
+    answer: async (id: number) => { hears.message!.forEach((act) => act({ source: parent, data: { demido: 1, id } })); await new Promise((r) => setTimeout(r)) },
+    tell: (kind: string, e: object) => hears[kind]!.forEach((act) => act(e)),
+    run: (code: string) => JSON.parse(new Function('localStorage', 'sessionStorage', `return JSON.stringify(${code})`)(page.localStorage, page.sessionStorage) as string) as unknown,
+  }
+}
+
+describe('what an app keeps the browser’s way', () => {
+  it('is there at first, and is used as in any browser', () => {
+    const p = pageOf([['count', '3']])
+    expect(p.run(`[localStorage.getItem('count'), localStorage.count, localStorage.none, localStorage.getItem('none'), localStorage.length, 'count' in localStorage, Object.keys(localStorage)]`)).toEqual(['3', '3', null, null, 1, true, ['count']])
+    expect(p.run(`(() => { localStorage.a = 1; localStorage['b'] = { }; delete localStorage.count; return [localStorage.a, localStorage.b, localStorage.key(0), localStorage.length, sessionStorage.length, String(localStorage), localStorage.hasOwnProperty('a')] })()`)).toEqual(['1', '[object Object]', 'a', 2, 0, '[object Object]', true])
+    expect(p.asked().map((m) => [m.method, m.params])).toEqual([['storage.set', { key: 'a', value: '1' }], ['storage.set', { key: 'b', value: '[object Object]' }], ['storage.remove', { key: 'count' }]])
+  })
+
+  it('works, and is not kept, where the person did not allow it', () => {
+    const p = pageOf(null)
+    expect(p.run(`(() => { localStorage.setItem('a', 'x'); return localStorage.getItem('a') })()`)).toBe('x')
+    expect(p.asked()).toEqual([])
+  })
+
+  it('and what a page does not catch is told, a few times and no more', () => {
+    const p = pageOf([])
+    p.tell('error', { message: 'ResizeObserver loop completed with undelivered notifications.' })
+    p.tell('unhandledrejection', { reason: { message: 'There is no model to ask' } })
+    for (let i = 0; i < 50; i++) p.tell('error', { message: 'Uncaught TypeError: x is null' })
+    expect(p.asked().map((m) => m.fault)).toEqual(['There is no model to ask', ...Array(4).fill('TypeError: x is null')])
   })
 })

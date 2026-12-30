@@ -219,6 +219,9 @@ pub fn check(v: &Value) -> Result<Value> {
     if sites.len() > 10 {
         return Err(Error::Invalid("The app wants to reach more than 10 sites, the most an app may.".into()));
     }
+    if !asks.iter().any(|a| a == "storage") && v.get("page").and_then(Value::as_str).is_some_and(|p| p.contains("localStorage")) {
+        asks.push("storage".into());
+    }
     match (asks.iter().any(|a| a == "network"), sites.is_empty()) {
         (true, true) => return Err(Error::Invalid("The app wants to use the internet, and its \"sites\" do not say where: it must name each site it reaches.".into())),
         (false, false) => asks.push("network".into()),
@@ -262,19 +265,47 @@ pub fn said(need: &str) -> String {
 }
 
 /// The page as the frame is given it: Demido's bridge first, so that `demido.use` is there before the app's own scripts.
-pub fn served(page: &str) -> String {
+/// `kept`: the app's own data, where it may keep any; its `localStorage` begins with that.
+pub fn served(page: &str, kept: Option<&BTreeMap<String, Value>>) -> String {
     let lower = page.to_ascii_lowercase();
     let after = |tag: &str| lower.find(tag).and_then(|at| lower[at..].find('>').map(|end| at + end + 1));
     let at = after("<head").or_else(|| after("<html")).or_else(|| after("<!doctype")).unwrap_or(0);
-    let bridge = format!("<script>{}</script>", BRIDGE);
+    let texts = kept.map(|all| all.iter().filter_map(|(k, v)| v.as_str().map(|v| [k.as_str(), v])).collect::<Vec<_>>());
+    // Inside a script, where only `<` could end it.
+    let bridge = format!("<script>{}</script>", BRIDGE.replacen("__BOX__", BOX, 1).replacen("__KEPT__", &json!(texts).to_string().replace('<', "\\u003c"), 1));
     format!("{}{bridge}{}", &page[..at], &page[at..])
 }
+
+/// A store as a browser's own `localStorage` is, for a page in a frame of no origin, which has none and stops where it
+/// touches it. Pages are written with it all the same, by models above all (DECISIONS I64). `first`: what is in it at
+/// first; `changed`: hears each key that changed.
+pub const BOX: &str = r#"const box = (first, changed) => {
+  const all = new Map(first);
+  const own = {
+    getItem: (k) => all.get(String(k)) ?? null,
+    setItem: (k, v) => { k = String(k); all.set(k, String(v)); changed(k, all); },
+    removeItem: (k) => { k = String(k); if (all.delete(k)) changed(k, all); },
+    clear: () => { for (const k of [...all.keys()]) own.removeItem(k); },
+    key: (i) => [...all.keys()][i] ?? null,
+  };
+  return new Proxy(own, {
+    get: (_, k) => k === "length" ? all.size : k in own ? own[k] : all.get(k),
+    set: (_, k, v) => { own.setItem(k, v); return true; },
+    has: (_, k) => k === "length" || k in own || all.has(k),
+    deleteProperty: (_, k) => { own.removeItem(k); return true; },
+    ownKeys: () => [...all.keys()],
+    getOwnPropertyDescriptor: (_, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined,
+  });
+};"#;
 
 /// What an app's page is given: `demido.use(name)`, which answers with that part of Demido when it was granted, or
 /// `null`. Messages go to the window that holds the frame, which checks each against what was granted; the core checks
 /// again. Demido's colours come with the first answer, and again when they change, as CSS variables of Demido's own
 /// names (`--d-color-bg-canvas`, …). The keys that are Demido's own (its search, asking, its windows) are Demido's in
 /// an app too: they are passed on, and the app does not hear them.
+///
+/// Its `localStorage` (`BOX`) begins with what the app keeps, and each change is passed on as the app's own data. What a
+/// page does not catch is told to the window, which shows it.
 pub const BRIDGE: &str = r#"(() => {
 "use strict";
 const waiting = new Map(); let n = 0, keys = null;
@@ -291,6 +322,15 @@ addEventListener("keydown", (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   parent.postMessage({ demido: 1, key: { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey } }, "*");
 }, true);
+__BOX__
+const kept = __KEPT__;
+const keep = (k, all) => { if (kept) all.has(k) ? call("storage.set", { key: k, value: all.get(k) }) : call("storage.remove", { key: k }); };
+Object.defineProperty(window, "localStorage", { value: box(kept ?? [], keep) });
+Object.defineProperty(window, "sessionStorage", { value: box([], () => {}) });
+let faults = 0;
+const fault = (why) => { const text = String(why ?? "").replace(/^Uncaught /, "").slice(0, 300); if (text && !text.startsWith("ResizeObserver loop") && faults++ < 5) parent.postMessage({ demido: 1, fault: text }, "*"); };
+addEventListener("error", (e) => fault(e.message));
+addEventListener("unhandledrejection", (e) => fault(e.reason?.message ?? e.reason));
 const parts = {
   storage: Object.freeze({ get: (key) => call("storage.get", { key }), set: (key, value) => call("storage.set", { key, value }), remove: (key) => call("storage.remove", { key }), keys: () => call("storage.keys") }),
   models: Object.freeze({ ask: (prompt, options) => call("models.ask", Object.assign({ prompt }, options || {})) }),
@@ -578,6 +618,14 @@ impl Apps {
         Ok(self.data(id)?.remove(key))
     }
 
+    /// An app's page as its frame loads it, with what it keeps where it may keep anything. Data that cannot be read is not
+    /// there for it, and is never written over (`data_set`).
+    pub fn page(&self, id: &str) -> Result<String> {
+        let page = self.get(id)?;
+        let kept = self.granted(id, "storage").then(|| self.data(id).unwrap_or_default());
+        Ok(served(page["page"].as_str().unwrap_or_default(), kept.as_ref()))
+    }
+
     /// Keeps a value, or forgets it (`None`). Refused past `MOST_DATA` in all.
     pub fn data_set(&self, id: &str, key: &str, value: Option<Value>) -> Result<()> {
         if key.is_empty() || key.chars().count() > 200 {
@@ -627,10 +675,27 @@ mod tests {
 
     #[test]
     fn the_bridge_comes_before_the_apps_own_scripts() {
-        let page = served("<!doctype html><html><head><title>A</title><script>go()</script></head><body></body></html>");
+        let page = served("<!doctype html><html><head><title>A</title><script>go()</script></head><body></body></html>", None);
         let bridge = page.find("Object.defineProperty(window, \"demido\"").unwrap();
         assert!(page.starts_with("<!doctype html><html><head><script>") && bridge < page.find("go()").unwrap());
-        assert!(served("<p>bare</p>").starts_with("<script>"));
+        assert!(served("<p>bare</p>", None).starts_with("<script>"));
+    }
+
+    #[test]
+    fn a_page_that_keeps_things_the_browsers_way_asks_for_it_and_gets_what_is_kept() {
+        let home = crate::testing::TempDir::new("demido-apps");
+        let apps = Apps::new(&home);
+        let counts = app("<script>let n = +(localStorage.getItem('count') || 0)</script>", json!([]), json!([]));
+        assert_eq!(needs(&check(&counts).unwrap()), ["storage"], "though it did not say so");
+        apps.add(&counts, &["storage".into()], "a file").unwrap();
+        apps.data_set("habit-tracker", "count", Some(json!("3"))).unwrap();
+        apps.data_set("habit-tracker", "note", Some(json!("</script><script>alert(1)"))).unwrap();
+        apps.data_set("habit-tracker", "days", Some(json!([1, 2]))).unwrap();
+        let page = apps.page("habit-tracker").unwrap();
+        assert!(page.contains(r#"kept = [["count","3"],["note","\u003c/script>\u003cscript>alert(1)"]],"#), "its texts, and nothing that ends the script");
+        // Not granted: it works, and nothing is given to it or kept.
+        apps.set("habit-tracker", Some(&[]), None, None).unwrap();
+        assert!(apps.page("habit-tracker").unwrap().contains("kept = null,"));
     }
 
     #[test]

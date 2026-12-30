@@ -40,7 +40,8 @@ import { pictureOf, useCharacters, watchCharacters } from '@/data/characters'
 import logo from '@brand/logo/demido-symbol-small.svg?raw'
 import { AuditShown, type Audit } from '@/desktop/audit'
 import { useShow } from '@/desktop/views'
-import { iconOf } from '@/data/apps'
+import { iconOf, useApps, watchApps } from '@/data/apps'
+import { useOpenApp } from '@/features/apps/open'
 import { Begin } from '@/features/characters/begin'
 
 
@@ -69,6 +70,17 @@ function ChangeShown({ change }: { change: CoreChange }) {
   )
 }
 
+/** The app a step made or changed, by the name it has. */
+const appOf = (step: CoreStep) => { const name = step.tool.endsWith('make_app') || step.tool.endsWith('change_app') ? step.args?.app_name ?? step.args?.name ?? step.args?.app : null; return typeof name === 'string' && step.state === 'done' ? name : null }
+
+/** Opens the app a step made, where it is still there: the newest of that name. */
+function OpenApp({ name }: { name: string }) {
+  useEffect(() => watchApps(), [])
+  const app = useApps((s) => s.list)?.filter((a) => a.name === name || a.own_name === name || a.id === name).sort((a, b) => b.added_at - a.added_at)[0]
+  const { open } = useOpenApp()
+  return app ? <Button variant="ghost" size="sm" aria-label={`Open ${app.name}`} onClick={() => open(app)}>Open</Button> : null
+}
+
 /** One use of a tool: what was asked for and what came back. Opened, it shows the request as the model made it.
     A use that changed a file can be undone from here, and shows what it changed. */
 /** What a finished step gave, at a glance: a page's site, a short answer as it is, or how long a long one is. The
@@ -76,8 +88,8 @@ function ChangeShown({ change }: { change: CoreChange }) {
 function glance(step: CoreStep): string {
   if (step.page?.address) { try { return new URL(step.page.address).host } catch { return '' } }
   const said = (step.result ?? '').trim()
-  // What a file that was given is called is said already, and it opens beside.
-  if (!said || step.artifact) return ''
+  // What a file that was given, or an app that was made, is called is said already, and it opens beside.
+  if (!said || step.artifact || appOf(step)) return ''
   // "Changed recipes/cake.md." after "Changed recipes/cake.md" says nothing.
   const { words, about } = told(step)
   if (about && said.replace(/\.$/, '') === `${words} ${about}`) return ''
@@ -129,6 +141,7 @@ function ToolUse({ step, at, change, session, program }: { step: CoreStep; at: s
           output: step.state === 'running' || step.state === 'waiting' ? undefined : step.result,
         }} />
         {step.artifact && step.state === 'done' && <Button variant="ghost" size="sm" onClick={() => { if (step.artifact) openArtifact(session, step.artifact.id, step.artifact.n) }}>Open</Button>}
+        {appOf(step) && <OpenApp name={appOf(step)!} />}
         {step.tool === 'make_schedule' && step.state === 'done' && <Button variant="ghost" size="sm" onClick={() => { window.location.hash = '#/schedules' }}>Schedules</Button>}
         {step.output && <Tip label="Everything it printed"><a className="d-button d-button--ghost d-button--sm" href={`/api/v1/sessions/${session}/outputs/${step.output}`} target="_blank" rel="noopener">Output</a></Tip>}
         {step.model_chose === 'go' && <Tip label="At Smart the model chose not to ask you, both ways round."><span className="d-type-caption d-text-tertiary">model's call</span></Tip>}

@@ -6,7 +6,9 @@ import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 
 import { look } from '@/data/core'
 import { draftNames, draftOf, dropDraft } from '@/data/drafts'
 import { startSessions, useReal, type CoreMessage, type SessionDetail } from '@/data/real-sessions'
+import { useSettings } from '@/data/settings'
 import { useToasts } from '@/data/toasts'
+import { useDesk } from '@/desktop/store'
 import { Sessions } from '@/features/sessions'
 import { BREAKS, FakeCore, LATER, Refusal, settle } from './fake-core'
 
@@ -153,5 +155,21 @@ describe('what a session shows', () => {
     drawn.length = 0
     act(() => news().tells('session.message', 'a')); await settle(20)
     expect(drawn).not.toContain('Answered in a')
+  })
+})
+
+describe('a step that made an app', () => {
+  it('says so once, and opens it where it is still there', async () => {
+    const step = (name: string) => ({ tool: 'make_app', args: { name, app_name: name }, state: 'done', result: `Made the app "${name}" (version 1): it is in the dock.`, took_ms: 5 })
+    said.a = [message('a1', 'user', 'A counter, please'), message('a2', 'assistant', 'It is ready.', { steps: [step('Counter'), step('Gone')] as never })]
+    core.reply('GET', /^\/apps$/, () => [{ id: 'counter-2', name: 'Counts', own_name: 'Counter', icon: 'leaf', version: 1, versions: 1, needs: [], granted: [], added_at: 2 }, { id: 'counter', name: 'Counter', icon: 'leaf', version: 1, versions: 1, needs: [], granted: [], added_at: 1 }])
+    useSettings.setState((s) => ({ core: { ...s.core, 'appearance.desktop': { key: 'appearance.desktop', value: true } as never } }))
+    show('/sessions/a'); await settle(20)
+    const line = screen.getAllByText('Made the app')[0]!.closest('summary')!
+    expect(line.textContent, 'what was made is said once').toBe('Made the app Counter')
+    // The newest of that name, by the name the person gave it; and nothing to press for one that was deleted.
+    expect(screen.getAllByRole('button', { name: /^Open Count/ }).map((b) => b.getAttribute('aria-label'))).toEqual(['Open Counts'])
+    act(() => { fireEvent.click(screen.getByRole('button', { name: 'Open Counts' })) })
+    expect(useDesk.getState().wins.map((w) => w.path)).toContain('/apps/counter-2')
   })
 })

@@ -12,10 +12,8 @@ import { addApp, appFile, changeApp, checkApp, iconOf, modelForApps, readAppFile
 import { coreGet, coreSend } from '@/data/core'
 import { answers } from '@/data/find'
 import { refresh, useRead } from '@/data/read'
-import { useSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { AuditShown, type Audit } from '@/desktop/audit'
-import { open as openWindow } from '@/desktop/store'
 import { FromTop, Inside, OnlyNarrow, Part, StayInList } from '@/features/tools/part'
 import { Button, ContextMenu, Dialog, Empty, Glyph, Icon, SettingRow, Signal, Skeleton, Switch, Tip, Toggle, type MenuEntry } from '@/ui'
 import { longTime, plural, shortSize, shortTime } from '@/ui/format'
@@ -24,6 +22,7 @@ import { Main, Screen, Side } from '@/ui/screen'
 import { useSearched } from '@/ui/searched'
 import { Asking } from './ask'
 import { AppFrame } from './frame'
+import { useOpenApp } from './open'
 import './apps.css'
 
 /** What is done with an app from more than one place: each says when it did not work. */
@@ -34,13 +33,6 @@ const saveAs = (app: AppSummary) => appFile(app.id).then((data) => {
   Object.assign(document.createElement('a'), { href: url, download: `${app.id}.demido-app.json` }).click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }, failed('Not saved.'))
-
-/** Opens an app: on the desktop in a window of its own, so that this one stays; else in place of this screen. */
-function useOpenApp() {
-  const desktop = useSetting<boolean>('appearance.desktop', true)
-  const navigate = useNavigate()
-  return { desktop, open: (app: AppSummary, fresh = false) => { const path = `/apps/${encodeURIComponent(app.id)}`; if (desktop) openWindow(path, { fresh }); else navigate(path) } }
-}
 
 /** What an app may ask to use, in words short enough for a row. The core's own words where there are none here. */
 const NEEDS: Record<string, { icon: LucideIcon; label: string; desc: string }> = {

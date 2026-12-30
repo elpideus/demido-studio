@@ -1,6 +1,8 @@
 /* Apps (index.tsx, ask.tsx, frame.tsx): the library, an app's page, and the frame it runs in. */
 @layer demido.app {
-  .appf { display: block; inline-size: 100%; block-size: 100%; min-block-size: 0; border: 0; background: var(--d-color-bg-canvas); color-scheme: normal; }
+  .appf-in { display: flex; flex-direction: column; inline-size: 100%; block-size: 100%; min-block-size: 0; }
+  .appf-in > .d-signal { flex: none; margin: var(--d-space-8); }
+  .appf { display: block; flex: 1; inline-size: 100%; min-block-size: 0; border: 0; background: var(--d-color-bg-canvas); color-scheme: normal; }
 
   .apps__tile-icon { --_s: 1.75rem; display: grid; flex: none; place-items: center; inline-size: var(--_s); block-size: var(--_s); border-radius: 28%; background: color-mix(in oklab, var(--d-color-accent-base) 14%, var(--d-color-fill-control)); color: var(--d-color-accent-text); }
   .apps__tile-icon > .d-icon { --d-icon-size: calc(var(--_s) * 0.52); }

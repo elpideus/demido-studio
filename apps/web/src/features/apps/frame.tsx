@@ -2,7 +2,7 @@
    app's policy, Demido's bridge first), and what it asks of Demido answered here. Every message from the frame is
    checked to come from it, and against what the person granted; the core checks again what reaches it. Demido's
    colours go to the page as CSS variables of Demido's own names, at once and whenever they change. */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { coreGet, coreSend } from '@/data/core'
 import { modelForApps, type AppSummary } from '@/data/apps'
@@ -12,7 +12,9 @@ import { toast } from '@/data/toasts'
 import { useLook } from '@/desktop/themes'
 import { insert } from '@/features/sessions/draft'
 import { firstModel } from '@/data/model-choices'
+import { Button, Signal } from '@/ui'
 import { DESKTOPS, pressedIn } from '@/ui/keys'
+import { Asking } from './ask'
 
 /** Demido's own tokens an app is given, so that it can look as Demido does. */
 const TOKENS = [
@@ -53,6 +55,26 @@ function turns() {
   }
 }
 
+/** What an app writes under one key: one at a time, so that the newest is the one that stays, and of those that wait only the
+    newest is written, for all of them. */
+function newest() {
+  type Key = { going: Promise<unknown>; next?: () => Promise<unknown>; then?: Promise<unknown> }
+  const keys = new Map<string, Key>()
+  const begin = (key: string, act: () => Promise<unknown>) => {
+    const k: Key = { going: act() }
+    keys.set(key, k)
+    const end = () => { if (!k.next) keys.delete(key) }
+    k.going.then(end, end)
+    return k.going
+  }
+  return (key: string, act: () => Promise<unknown>) => {
+    const k = keys.get(key)
+    if (!k) return begin(key, act)
+    k.next = act
+    return k.then ??= k.going.catch(() => {}).then(() => begin(key, k.next!))
+  }
+}
+
 export function AppFrame({ app }: { app: AppSummary }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const navigate = useNavigate()
@@ -60,6 +82,12 @@ export function AppFrame({ app }: { app: AppSummary }) {
   const theme = useLook((s) => s.theme.id)
   const mode = useSetting<string>('appearance.theme', 'system')
   const accent = useSetting<string>('appearance.accent', 'auto')
+  // What the page said last of what does not work in it, and of which version: another one may be well.
+  const src = `/api/v1/apps/${enc(app.id)}/page?v=${app.version}&g=${app.granted.length}`
+  const [fault, setFault] = useState<{ of: string; text: string } | null>(null)
+  const [mending, setMending] = useState(false)
+  const now = useRef(src)
+  now.current = src
   const own = useRef(app)
   own.current = app
 
@@ -67,7 +95,7 @@ export function AppFrame({ app }: { app: AppSummary }) {
     const el = frame.current
     const win = el?.ownerDocument.defaultView
     if (!el || !win) return
-    const inTurn = turns()
+    const inTurn = turns(), inOrder = newest()
     // One press of the person's is good for one session opened or started, also when the app has to ask a model first: an
     // app that does it by itself could fill the list with them, and take the window from under the person's hands.
     let pressed = false
@@ -77,9 +105,10 @@ export function AppFrame({ app }: { app: AppSummary }) {
     }
     const onMessage = async (e: MessageEvent) => {
       if (e.source !== el.contentWindow) return
-      const d = e.data as { demido?: number; id?: number; method?: string; params?: Record<string, unknown>; key?: unknown } | null
+      const d = e.data as { demido?: number; id?: number; method?: string; params?: Record<string, unknown>; key?: unknown; fault?: unknown } | null
       if (!d || d.demido !== 1) return
       if (d.key) return pressedIn(el, d.key)
+      if (typeof d.fault === 'string') return setFault({ of: now.current, text: d.fault.slice(0, 300) })
       if (win.navigator.userActivation?.isActive !== false) pressed = true
       if (typeof d.method !== 'string') return
       const a = own.current
@@ -91,24 +120,24 @@ export function AppFrame({ app }: { app: AppSummary }) {
       const act = async () => {
         switch (d.method) {
           case 'hello':
-            return reply({ granted: a.granted, app: { id: a.id, name: a.name, version: a.version }, look: lookOf(el.ownerDocument), keys: DESKTOPS })
-          case 'storage.get': need('storage'); return reply(await coreGet(`/apps/${enc(a.id)}/data/${enc(String(p.key ?? ''))}`))
-          case 'storage.set': need('storage'); return reply(await coreSend('PUT', `/apps/${enc(a.id)}/data/${enc(String(p.key ?? ''))}`, { value: p.value ?? null }))
-          case 'storage.remove': need('storage'); return reply(await coreSend('DELETE', `/apps/${enc(a.id)}/data/${enc(String(p.key ?? ''))}`))
-          case 'storage.keys': need('storage'); return reply(await coreGet(`/apps/${enc(a.id)}/data`))
+            return { granted: a.granted, app: { id: a.id, name: a.name, version: a.version }, look: lookOf(el.ownerDocument), keys: DESKTOPS }
+          case 'storage.get': need('storage'); return await coreGet(`/apps/${enc(a.id)}/data/${enc(String(p.key ?? ''))}`)
+          case 'storage.set': need('storage'); return await coreSend('PUT', `/apps/${enc(a.id)}/data/${enc(String(p.key ?? ''))}`, { value: p.value ?? null })
+          case 'storage.remove': need('storage'); return await coreSend('DELETE', `/apps/${enc(a.id)}/data/${enc(String(p.key ?? ''))}`)
+          case 'storage.keys': need('storage'); return await coreGet(`/apps/${enc(a.id)}/data`)
           case 'models.ask': {
             need('models')
             const model = modelForApps()
             if (!model) throw new Error('There is no model to ask: get one in Models, or in Providers choose one or add a server of your own.')
-            return reply(await coreSend('POST', `/apps/${enc(a.id)}/ask`, { prompt: String(p.prompt ?? ''), system: typeof p.system === 'string' ? p.system : undefined, model }))
+            return await coreSend('POST', `/apps/${enc(a.id)}/ask`, { prompt: String(p.prompt ?? ''), system: typeof p.system === 'string' ? p.system : undefined, model })
           }
           case 'sessions.list':
             need('sessions')
-            return reply((useReal.getState().list ?? []).map((s) => ({ id: s.id, title: s.title })))
+            return (useReal.getState().list ?? []).map((s) => ({ id: s.id, title: s.title }))
           case 'sessions.open':
             need('sessions'); onePress()
             navigate(`/sessions/${enc(String(p.id ?? ''))}`)
-            return reply(true)
+            return true
           case 'sessions.start': {
             need('sessions'); onePress()
             // The words wait in the new session's message box: the person sends them, or not.
@@ -116,26 +145,27 @@ export function AppFrame({ app }: { app: AppSummary }) {
             if (!id) throw new Error('No session was started.')
             if (typeof p.text === 'string' && p.text.trim()) insert(id, p.text.slice(0, 20_000))
             navigate(`/sessions/${enc(id)}`)
-            return reply(id)
+            return id
           }
           case 'notify.show':
             need('notify')
             toast(`${a.name}: ${String(p.text ?? '').slice(0, 300)}`)
-            return reply(true)
+            return true
           case 'network.fetch': {
             let host = ''
             try { host = new URL(String(p.url ?? '')).host } catch { throw new Error('That is not an address.') }
             need(`network:${host}`)
             const headers = p.headers && typeof p.headers === 'object' ? Object.fromEntries(Object.entries(p.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)])) : {}
             const body = p.body === undefined || p.body === null ? undefined : typeof p.body === 'string' ? p.body : JSON.stringify(p.body)
-            return reply(await coreSend('POST', `/apps/${enc(a.id)}/fetch`, { url: p.url, method: p.method ?? 'GET', headers, body }))
+            return await coreSend('POST', `/apps/${enc(a.id)}/fetch`, { url: p.url, method: p.method ?? 'GET', headers, body })
           }
           default:
             throw new Error(`Demido has no "${d.method}".`)
         }
       }
       try {
-        await inTurn(d.method.split('.')[0], `${a.name} asks for too much at once.`, act)
+        const method = d.method, run = () => inTurn(method.split('.')[0], `${a.name} asks for too much at once.`, act)
+        reply(await (method === 'storage.set' || method === 'storage.remove' ? inOrder(String(p.key ?? ''), run) : run()))
       } catch (err) {
         reply(undefined, (err as Error).message)
       }
@@ -155,5 +185,16 @@ export function AppFrame({ app }: { app: AppSummary }) {
     return () => media?.removeEventListener('change', send)
   }, [theme, mode, accent])
 
-  return <iframe ref={frame} className="appf" title={app.name} sandbox="allow-scripts allow-forms" src={`/api/v1/apps/${enc(app.id)}/page?v=${app.version}&g=${app.granted.length}`} />
+  const broken = fault?.of === src ? fault.text : null
+  return (
+    <div className="appf-in">
+      <iframe ref={frame} className="appf" title={app.name} sandbox="allow-scripts allow-forms" src={src} />
+      {broken !== null && (
+        <Signal level="caution" actions={<><Button size="sm" onClick={() => setMending(true)}>Mend it…</Button><Button size="sm" variant="ghost" onClick={() => setFault(null)}>Hide</Button></>}>
+          Something in {app.name} does not work. It says: “<bdi>{broken}</bdi>”
+        </Signal>
+      )}
+      {mending && <Asking app={app} begin={`Something in it does not work. As it runs, it says: “${broken ?? fault?.text ?? ''}”. Find out why, and mend it.`} onClose={() => setMending(false)} />}
+    </div>
+  )
 }
