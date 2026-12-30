@@ -4,6 +4,7 @@ import { Brain, MessageSquare } from 'lucide-react'
 import { readModelSettings, resetModelSettings, saveModelSettings, type Chosen, type ModelSettings, type Sampling } from '@/data/local-models'
 import { Button, Dialog, Section, SettingRow, Signal, Skeleton } from '@/ui'
 import { isSend } from '@/ui/keys'
+import { SetsRow, useSets } from './sets'
 
 /** The settings a model picks its words with, by their names, with what each means and may be. */
 const KNOBS: { key: keyof Sampling; name: string; hint: string; whole?: boolean; low: number; high: number }[] = [
@@ -35,8 +36,8 @@ function wrong(k: (typeof KNOBS)[number], typed: Typed): boolean {
 }
 const read = (typed: Typed) => Object.fromEntries(KNOBS.filter((k) => typed[k.key].trim() !== '').map((k) => [k.key, Number(typed[k.key].trim().replace(',', '.'))])) as Sampling
 
-/** Changing a model's settings: for each way of answering, any setting may be left to its maker. */
-function SettingsDialog({ s, onDone }: { s: ModelSettings; onDone: (now: ModelSettings | null) => void }) {
+/** Changing a model's settings, its usual ones or a saved set: for each way of answering, any may be left to its maker. */
+function SettingsDialog({ s, set, onDone }: { s: ModelSettings; set: { id: string; name: string } | null; onDone: (now: ModelSettings | null) => void }) {
   const start = (which: Which) => Object.fromEntries(KNOBS.map((k) => [k.key, s.yours[which][k.key]?.toString() ?? ''])) as Typed
   const [typed, setTyped] = useState({ thinking: start('thinking'), plain: start('plain') })
   const [saving, setSaving] = useState(false)
@@ -45,17 +46,17 @@ function SettingsDialog({ s, onDone }: { s: ModelSettings; onDone: (now: ModelSe
   const save = async () => {
     if (bad.length || saving) return
     setSaving(true)
-    const now = await saveModelSettings(s.model, read(typed.thinking), read(typed.plain))
+    const now = await saveModelSettings(s.model, read(typed.thinking), read(typed.plain), set?.id)
     setSaving(false)
     if (now) onDone(now)
   }
   // What a setting left empty is: its maker's, or else the file's or the runtime's.
   const under = (which: Which, k: keyof Sampling) => (s.maker?.[which][k] ?? s.in_file[k] ?? s.runtime[k])
   return (
-    <Dialog open wide onOpenChange={(o) => !o && onDone(null)} title="How it picks its words"
+    <Dialog open wide onOpenChange={(o) => !o && onDone(null)} title={set ? `“${set.name}”` : 'How it picks its words'}
       text={<>Each setting you leave empty is {s.maker ? `${s.maker.who}’s` : 'the runtime’s'}, shown in grey. These are for the answers you read; Demido’s own short questions to the model keep theirs.</>}
       actions={<>
-        {yours && <Button variant="ghost" onClick={async () => onDone(await resetModelSettings(s.model))}>{s.maker ? `Use ${s.maker.who}’s again` : 'Use the runtime’s again'}</Button>}
+        {yours && <Button variant="ghost" onClick={async () => onDone(set ? await saveModelSettings(s.model, {}, {}, set.id) : await resetModelSettings(s.model))}>{s.maker ? `Use ${s.maker.who}’s again` : 'Use the runtime’s again'}</Button>}
         <Button onClick={() => onDone(null)}>Cancel</Button>
         <Button variant="primary" disabled={bad.length > 0 || saving} onClick={() => void save()}>{saving ? 'Keeping them…' : 'Keep these'}</Button>
       </>}>
@@ -78,32 +79,37 @@ function SettingsDialog({ s, onDone }: { s: ModelSettings; onDone: (now: ModelSe
 
 /** The two ways a model answers, with what it picks its words by in each, and who says so. `asked`: opened from the menu. */
 export function SamplingPart({ id, asked, onAsked }: { id: string; asked: boolean; onAsked: () => void }) {
-  const [s, setS] = useState<ModelSettings | null>(null)
+  const [at, setAt] = useState<{ of: string | null; s: ModelSettings } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [turn, setTurn] = useState(0)
+  const sets = useSets(id)
+  const set = sets.now?.sets.find((x) => x.id === sets.now?.chosen) ?? null
+  const which = set?.id ?? null, changed = set?.changed_at
   useEffect(() => {
     let alive = true
-    setS(null)
     setError(null)
-    readModelSettings(id).then((r) => { if (alive) setS(r) }, (e: Error) => { if (alive) setError(e.message) })
+    readModelSettings(id, which).then((r) => { if (alive) setAt({ of: which, s: r }) }, (e: Error) => { if (alive) setError(e.message) })
     return () => { alive = false }
-  }, [id, turn])
+  }, [id, which, changed, turn])
+  // Those of the set chosen before stay in sight until the new ones are read; they are not changed.
+  const s = at?.s ?? null, ready = at?.of === which
   const [editing, setEditing] = useState(false)
-  useEffect(() => { if (asked && s) { setEditing(true); onAsked() } }, [asked, s, onAsked])
+  useEffect(() => { if (asked && ready) { setEditing(true); onAsked() } }, [asked, ready, onAsked])
   const maker = s?.maker ?? null
   const about = maker
     ? <p>{maker.how === 'card' ? `${maker.who} says so on its model card` : `${maker.who} put them in the model’s own settings file`}{maker.read_on ? `, read on ${maker.read_on}` : ''}: <a href={maker.source} target="_blank" rel="noreferrer noopener">{maker.source.replace('https://', '')}</a>.{maker.found ? ` ${maker.found}` : ''}</p>
     : s && <p>Demido knows nothing its maker recommends{Object.keys(s.in_file).length ? '; the file carries settings of its own, which the runtime takes' : ', so the runtime’s own settings apply'}.</p>
   return (
-    <Section title="How it picks its words" about={about || undefined} action={s ? <Button size="sm" onClick={() => setEditing(true)}>Change…</Button> : undefined}>
+    <Section title="How it picks its words" about={about || undefined} action={s ? <Button size="sm" disabled={!ready} onClick={() => setEditing(true)}>Change…</Button> : undefined}>
       {error ? <Signal level="caution" actions={<Button size="sm" onClick={() => setTurn((n) => n + 1)}>Try again</Button>}>These settings could not be read. {error}</Signal> : (
         <div className="d-settings">
-          {!s ? <Skeleton rows={2} lead /> : (['thinking', 'plain'] as const).map((which) => (
-            <SettingRow key={which} icon={which === 'thinking' ? Brain : MessageSquare} label={WHEN[which]} desc={inWords(s[which].in_effect) || 'Nothing is set.'}><span className="mdl-value">{fromWords(s[which], maker?.who ?? null)}</span></SettingRow>
+          <SetsRow id={id} sets={sets} />
+          {!s ? <Skeleton rows={2} lead /> : (['thinking', 'plain'] as const).map((way) => (
+            <SettingRow key={way} icon={way === 'thinking' ? Brain : MessageSquare} label={WHEN[way]} desc={inWords(s[way].in_effect) || 'Nothing is set.'}><span className="mdl-value">{fromWords(s[way], maker?.who ?? null)}</span></SettingRow>
           ))}
         </div>
       )}
-      {editing && s && <SettingsDialog s={s} onDone={(now) => { setEditing(false); if (now) setS(now) }} />}
+      {editing && s && <SettingsDialog s={s} set={set} onDone={(now) => { setEditing(false); if (now) setAt({ of: which, s: now }) }} />}
     </Section>
   )
 }

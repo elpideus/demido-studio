@@ -2,7 +2,7 @@
    which of them come first, what stands under which heading, and what stays where it is when a later answer comes in.
    Nothing here draws or asks: `launcher.tsx` does. */
 import type { LucideIcon } from 'lucide-react'
-import { AppWindow, AudioLines, BookOpen, Box, CalendarClock, Cloud, Coins, Cpu, Download, File as FileIcon, FileText, Folder, Globe, KeyRound, ListPlus, Mail, MessageCircle, MessageSquare, Scale, Search, Server, Settings, Star, Users, UserRound, Wrench } from 'lucide-react'
+import { AppWindow, AudioLines, BookOpen, Box, CalendarClock, Cloud, Coins, Cpu, Download, File as FileIcon, FileText, Folder, Globe, KeyRound, ListPlus, Mail, MessageCircle, MessageSquare, Scale, Search, Server, Settings, Share2, Star, Users, UserRound, Wrench } from 'lucide-react'
 import { near, plain, score } from '@/data/find'
 import type { Answer, Hit, Part } from '@/data/search-all'
 import { count as figures } from '@/ui/format'
@@ -117,6 +117,7 @@ const INSIDE: { app: string; name: string; path: string; icon: LucideIcon; words
   { app: 'Models', name: 'Models that fit this computer', path: '/models/fits', icon: Search, words: 'download new model find hugging face recommended' },
   { app: 'Models', name: 'All models', path: '/models/all', icon: Search, words: 'download new model find hugging face' },
   { app: 'Models', name: 'Downloads', path: '/models/downloads', icon: Download, words: 'model downloading progress stopped waiting' },
+  { app: 'Models', name: 'For other programs', path: '/models/programs', icon: Share2, words: 'openai anthropic api key endpoint base url server local programs editor give share log' },
   { app: 'Models', name: 'Runtime', path: '/models/runtime', icon: Cpu, words: 'model llama.cpp engine graphics card gpu vulkan cuda install' },
   { app: 'Tools', name: 'Installed tools', path: '/tools/installed', icon: Wrench, words: 'plugins extensions' },
   { app: 'Tools', name: 'Tool servers', path: '/tools/servers', icon: Server, words: 'mcp servers connect' },

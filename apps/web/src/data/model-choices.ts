@@ -1,6 +1,8 @@
 /* The models a person may pick for work done away from the sessions screen (a schedule, voice mode): those on
    this computer, those on servers of their own, and those chosen through an API. A program such as Claude Code is not among them: its terms
    are for a person's own use, not for runs with nobody there (U23), and it has not been tried in voice mode. */
+import { useEffect, useState } from 'react'
+import { coreGet } from './core'
 import { useLocal } from './local-models'
 import { called, nameOf } from './model-names'
 import { useOwnServers } from './own-servers'
@@ -46,6 +48,18 @@ export function useFirstChosen(): string | undefined {
   useLocal((s) => s.list)
   useChosenModels()
   return firstChosen()
+}
+/** The model a new session would begin with now, as the core says it, and whether it is the one chosen. */
+export function useFirstNow(): { model: string | null; chosen: boolean } | null {
+  const [now, setNow] = useState<{ model: string | null; chosen: boolean } | null>(null)
+  const chosen = useSetting<string>(FIRST_MODEL, ''), here = useLocal((s) => s.list)
+  useEffect(() => {
+    let on = true
+    // The choice is on its way to the core when it changes here: asked a moment after.
+    const soon = setTimeout(() => coreGet<{ model: string | null; chosen: boolean }>('/models/first').then((f) => { if (on) setNow(f) }, () => { if (on) setNow(null) }), 300)
+    return () => { on = false; clearTimeout(soon) }
+  }, [chosen, here])
+  return now
 }
 export function firstElsewhere(): string | undefined {
   const all = chosenModels(useProviders.getState().providers)

@@ -2,7 +2,7 @@
    model elsewhere, a server of the person's own, or nothing yet. It is a page in a window like any other, so everything
    else can be used meanwhile, and what was begun goes on when it is closed. Read from the core's `/setup`, as
    `demido setup` is. */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { Clock, Cloud, Cpu, Server } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent, onMissed, type CoreSystem } from '@/data/core'
@@ -11,7 +11,6 @@ import { nameOf } from '@/data/model-names'
 import { useChosenModels } from '@/data/providers'
 import { useCoreData } from '@/data/read'
 import { setSetting, useSetting } from '@/data/settings'
-import { useRates } from '@/features/models/downloads'
 import { Bar } from '@/features/models/parts'
 import { leftOf } from '@/features/models/words'
 import { Button, Glyph, Section, SettingRow, Signal, useOwnDocument } from '@/ui'
@@ -91,7 +90,7 @@ export function GettingStarted({ plan, again, inSetup }: { plan: SetupPlan; agai
 
   const coming = plan.downloading && (downloads.find((d) => d.id === plan.downloading!.id) ?? plan.downloading)
   // What was begun before and did not come to its end.
-  const left = plan.models === 0 && !coming ? downloads.findLast((d) => d.local_id === m?.local_id && (d.state === 'failed' || d.state === 'stopped')) : undefined
+  const left = plan.models === 0 && !coming ? downloads.findLast((d) => d.local_id === m?.local_id && (d.state === 'failed' || d.state === 'paused')) : undefined
   const get = async (what: { runtime?: boolean; model?: boolean } = {}) => {
     setStarting(true)
     setProblem(null)
@@ -122,7 +121,7 @@ export function GettingStarted({ plan, again, inSetup }: { plan: SetupPlan; agai
           </Step>
           <Step state={plan.models > 0 ? 'done' : coming ? 'running' : left ? 'failed' : 'pending'} name={coming ? nameOf(coming.local_id).name : m ? nameOf(m.local_id).name : 'A model'} end={plan.models > 0 ? 'On this computer' : undefined}>
             {coming && <ModelComing d={coming} />}
-            {!coming && plan.models === 0 && m && <>{left?.problem && <span className="start__far">{left.problem}</span>}<Button size="sm" disabled={starting} onClick={() => void get()}>{left?.state === 'stopped' ? 'Go on' : left ? 'Try again' : 'Get it'}</Button></>}
+            {!coming && plan.models === 0 && m && <>{left?.problem && <span className="start__far">{left.problem}</span>}<Button size="sm" disabled={starting} onClick={() => void get()}>{left?.state === 'paused' ? 'Go on' : left ? 'Try again' : 'Get it'}</Button></>}
           </Step>
           <Step state="pending" name="Ask it something" />
         </ol>
@@ -161,7 +160,7 @@ export function GettingStarted({ plan, again, inSetup }: { plan: SetupPlan; agai
         {stuck && <Signal level="caution" actions={<><Button size="sm" onClick={again}>Try again</Button>{r.broken && !inSetup && <Button size="sm" onClick={() => go('/setup/runtime')}>See what can be done</Button>}</>}>{stuck}</Signal>}
         {failed && <Signal level="caution">{failed}</Signal>}
         <div className="start__acts">
-          {!stuck && <Button variant="primary" size="lg" disabled={starting} onClick={() => void get()}>{starting ? 'Starting…' : left?.state === 'stopped' ? 'Go on' : left || failed ? 'Try again' : 'Get it'}</Button>}
+          {!stuck && <Button variant="primary" size="lg" disabled={starting} onClick={() => void get()}>{starting ? 'Starting…' : left?.state === 'paused' ? 'Go on' : left || failed ? 'Try again' : 'Get it'}</Button>}
           <Button size="lg" onClick={() => go('/models')}>Choose another model</Button>
           {!inSetup && <Button size="lg" variant="ghost" onClick={() => go('/setup')}>Setup</Button>}
         </div>
@@ -217,6 +216,5 @@ function Coming({ name, done, total, words, rate, onStop }: { name: string; done
   )
 }
 function ModelComing({ d }: { d: NonNullable<SetupPlan['downloading']> }) {
-  const rates = useRates(useMemo(() => (d.id ? [d as Download] : []), [d]))
-  return <Coming name={d.local_id} done={d.done} total={d.total} words={d.state === 'waiting' ? 'Waits for the one before it' : null} rate={d.id ? rates[d.id] : null} onStop={d.id ? () => void stopDownload(d.id!) : undefined} />
+  return <Coming name={d.local_id} done={d.done} total={d.total} words={d.state === 'waiting' ? 'Waits for the one before it' : null} rate={d.per_second} onStop={d.id ? () => void stopDownload(d.id!) : undefined} />
 }

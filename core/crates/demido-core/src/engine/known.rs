@@ -269,6 +269,12 @@ impl Known {
         });
     }
 
+    /// The same model, byte for byte, in another place: all that is known of it holds.
+    pub fn same(&self, id: &str, from: Identity, to: Identity) {
+        let Some(old) = self.about(id, from) else { return };
+        self.learn_with(id, to, |facts| *facts = Facts { file: to, ..old });
+    }
+
     /// Adds to what is known, and writes it down if anything is new.
     pub fn learn(&self, id: &str, file: Identity, context_length: Option<u64>, needs: Option<(u64, u64, &str, bool)>, load_ms: Option<u64>) {
         self.learn_with(id, file, |facts| {

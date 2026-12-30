@@ -8,7 +8,7 @@ import { LEVELS } from '@/data/levels'
 import { readPlaces, usePlaces } from '@/data/places'
 import { newSessionsUse, readProfiles, useBrowser, watchBrowser } from '@/data/browser'
 import { readLocal, useLocal } from '@/data/local-models'
-import { FIRST_MODEL, useModelChoices } from '@/data/model-choices'
+import { FIRST_MODEL, useFirstNow, useModelChoices } from '@/data/model-choices'
 import { useCalled } from '@/data/model-names'
 import type { Level } from '@/data/real-sessions'
 import { costsMoney, useChosenModels, whatItCosts } from '@/data/providers'
@@ -60,6 +60,12 @@ function FirstModel() {
   const options = [{ value: '', label: 'One on this computer' }, ...choices.map((c) => ({ ...c, label: [c.label, whatItCosts(c.value)].filter(Boolean).join(', ') }))]
   if (chosen && !choices.some((c) => c.value === chosen)) options.push({ value: chosen, label: `${called(chosen)}, not here now` })
   return <Select label="Begin new sessions with" value={chosen} onChange={(v) => setSetting(FIRST_MODEL, v)} options={options} />
+}
+/** Who that is just now, where the person left it to Demido or chose one that is not there. */
+function FirstNote() {
+  const chosen = useSetting<string>(FIRST_MODEL, ''), called = useCalled(), now = useFirstNow()
+  if (!now?.model || now.chosen) return null
+  return <> {chosen ? `${called(chosen)} is not here now, so ${called(now.model)} answers.` : `Now that is ${called(now.model)}.`}</>
 }
 /** How much a model may do, each level with what it means: too much hangs on it for a name alone. */
 function LevelChoice() {
@@ -136,7 +142,7 @@ function AskKeyNote() {
   return at.by ? <> On. Your system keeps this key and says it is: {at.by}. It is changed in the system’s own settings.</> : <> On.</>
 }
 /** Words added under a setting's description, by setting id. */
-const OWN_NOTE: Record<string, ComponentType> = { 'appearance.accent': SystemAccentNote, 'desktop.askKey': AskKeyNote }
+const OWN_NOTE: Record<string, ComponentType> = { 'appearance.accent': SystemAccentNote, 'desktop.askKey': AskKeyNote, [FIRST_MODEL]: FirstNote }
 /** Settings that are shown inside another setting's control, so they get no row of their own. */
 export const INSIDE_ANOTHER = new Set(['appearance.accentCustom'])
 /** A choice between a few short words reads faster side by side than in a list. */

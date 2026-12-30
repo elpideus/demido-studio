@@ -51,7 +51,7 @@ describe('the first start', () => {
     expect(screen.getByText(/614 MB of 2\.4 GB/)).toBeTruthy()
     expect(screen.getByText(/goes on if you close the window/)).toBeTruthy()
     core.reply('DELETE', /^\/hub\/downloads\/d1$/, () => coming)
-    core.reply('GET', /^\/hub\/downloads$/, () => [{ ...coming, state: 'stopped' }])
+    core.reply('GET', /^\/hub\/downloads$/, () => [{ ...coming, state: 'paused' }])
     now = plan({ runtime: there })
     await press('Stop')
     await settle(1100)

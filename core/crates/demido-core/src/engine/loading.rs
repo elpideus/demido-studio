@@ -213,6 +213,7 @@ impl Engine {
         let Some(on_disk) = self.on_disk().into_iter().find(|m| m.id == id) else {
             return Err(Error::NotFound(format!("There is no model called \"{id}\" in {}. `demido models` lists what is there.", self.models_dir.display())));
         };
+        self.held(id)?;
         let waiting = self.wait_for(id)?;
         let done = unless_stopped(&waiting.load.ended, self.load_in_turn(&on_disk, &waiting.load)).await;
         match done {

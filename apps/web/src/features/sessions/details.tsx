@@ -9,6 +9,7 @@ import { openOutside } from '@/data/outside'
 import { makeShorter, useReal, type CoreMessage, type SessionDetail } from '@/data/real-sessions'
 import { watchFolders } from '@/data/session-files'
 import { useArtifacts } from '@/features/files/artifact'
+import { SessionSetField } from '@/features/models/sets'
 import { Button, Glyph, Icon, Menu, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { count, longTime, memory, plural, shortSize, shortTime } from '@/ui/format'
@@ -91,6 +92,7 @@ function Inside({ detail, onFiles, onFolder, onPage, onTold }: { detail: Session
         </FactList>
         {at.model.account && <label className="sess-field"><span>Account</span><Pick name="Account" label={at.model.account.label} items={at.model.account.items} /></label>}
         {at.thinking && <div className="sess-field"><span>Thinking</span><Pick name="Thinking" label={at.thinking.label} items={at.thinking.items} /></div>}
+        {local && <SessionSetField session={session.id} model={local.id} />}
       </Fold>
 
       {local && card && (

@@ -32,7 +32,7 @@ pub(crate) mod fetch;
 
 /// Downloading one file, checked and resumable: shared with the models downloader (`hub`).
 pub(crate) use catalog::root_cause;
-pub(crate) use fetch::{download as download_file, part_of};
+pub(crate) use fetch::{SIGNED_OUT, download as download_file, download_as, part_of};
 pub(crate) use unpack::unpack as unpack_archive;
 pub(crate) mod unpack;
 

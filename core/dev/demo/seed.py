@@ -1056,6 +1056,11 @@ def rows_models():
         ("Atlas-8x7B-Q3_K_M/Atlas-8x7B-Q3_K_M-00001-of-00002.gguf", "llama", "Atlas", "8x7B", "Instruct", 11.4), ("Atlas-8x7B-Q3_K_M/Atlas-8x7B-Q3_K_M-00002-of-00002.gguf", "llama", "Atlas", "8x7B", "Instruct", 11.1),
     ][: few(6, 2)]:
         c.gguf(m / file, arch, base, size, tune, int(length * gb))
+    # Where two of them came from, one of which its maker changed since.
+    noted = lambda repo, quant, size: {"repo": repo, "revision": "0" * 40, "quant": quant, "files": [{"path": f"{repo.split('/')[1].removesuffix('-GGUF')}-{quant}.gguf", "size": size, "sha256": None}],
+                                       "licence": "apache-2.0", "downloaded_at": ago(days=40)}
+    put(m / ".sources.json", json.dumps({"Harbor-3B-Instruct-Q4_K_M": noted("harbor-ai/Harbor-3B-Instruct-GGUF", "Q4_K_M", int(1.9 * gb)),
+                                         "Lumen-7B-Instruct-Q5_K_M": noted("northwind-labs/Lumen-7B-Instruct-GGUF", "Q5_K_M", int(7.2 * gb * 5.7 / 8))}))
     if AWKWARD:
         put(m / "broken.gguf", b"not a model at all")
         c.gguf(m / (c.LONG_NOSPACE[:100] + ".gguf"), "llama", c.LONG_NOSPACE, "999999B", c.LONG_120, 999 * gb)

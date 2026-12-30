@@ -8,12 +8,15 @@ use crate::db::Db;
 use crate::runtime::Source;
 
 mod loading;
+mod moving;
+mod sets;
 
 struct World {
     engine: Arc<Engine>,
     stand: Arc<Stand>,
     events: Arc<EventLog>,
     settings: Arc<Settings>,
+    db: Arc<Db>,
     home: PathBuf,
 }
 
@@ -29,11 +32,14 @@ impl World {
 fn world_at(home: &Path) -> World {
     let db = Arc::new(Db::memory().unwrap());
     let events = Arc::new(EventLog::new(db.clone()));
-    let settings = Arc::new(Settings::load(db, events.clone()).unwrap());
+    let settings = Arc::new(Settings::load(db.clone(), events.clone()).unwrap());
     let runtimes = Arc::new(Runtimes::new(home, events.clone(), Source::default()).unwrap());
     let stand = Stand::new(home.join("models"));
-    let engine = Engine::new(home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone()))).stop_empty_router_after(Duration::from_millis(40)).on_computer(test_computer);
-    World { engine: Arc::new(engine), stand, events, settings, home: home.to_path_buf() }
+    let engine = Engine::new(home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone())))
+        .stop_empty_router_after(Duration::from_millis(40))
+        .on_computer(test_computer)
+        .with_db(db.clone());
+    World { engine: Arc::new(engine), stand, events, settings, db, home: home.to_path_buf() }
 }
 
 /// A data folder with three models (one of them a folder of two files) and, unless `bare`, an installed runtime.
@@ -55,11 +61,14 @@ fn world(name: &str, bare: bool) -> World {
     }
     let db = Arc::new(Db::memory().unwrap());
     let events = Arc::new(EventLog::new(db.clone()));
-    let settings = Arc::new(Settings::load(db, events.clone()).unwrap());
+    let settings = Arc::new(Settings::load(db.clone(), events.clone()).unwrap());
     let runtimes = Arc::new(Runtimes::new(&home, events.clone(), Source::default()).unwrap());
     let stand = Stand::new(models);
-    let engine = Engine::new(&home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone()))).stop_empty_router_after(Duration::from_millis(40)).on_computer(test_computer);
-    World { engine: Arc::new(engine), stand, events, settings, home }
+    let engine = Engine::new(&home, runtimes, settings.clone(), events.clone(), Arc::new(StandLauncher(stand.clone())))
+        .stop_empty_router_after(Duration::from_millis(40))
+        .on_computer(test_computer)
+        .with_db(db.clone());
+    World { engine: Arc::new(engine), stand, events, settings, db, home }
 }
 
 /// The computer the tests run on, as Demido sees it: a card of 12,000 MiB with 11,000 free, 8 cores of 16 threads.

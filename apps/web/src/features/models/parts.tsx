@@ -1,9 +1,10 @@
-/* What the pages of Models share: what a model can do, at a glance; how full the graphics card is; the bar of a download. */
-import type { ReactNode } from 'react'
+/* What the pages of Models share: what a model can do, at a glance; how full the graphics card is; the bar of a download;
+   asking for a name. */
+import { useState, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { useCard } from '@/data/card'
 import { useLocal, type LocalModel } from '@/data/local-models'
-import { Icon } from '@/ui'
+import { Button, Dialog, Icon } from '@/ui'
 import { memory } from '@/ui/format'
 import { Fact, FactList, Fold } from '@/ui/list'
 import { gb, notWhole } from './words'
@@ -21,6 +22,27 @@ export function CanDo({ all }: { all: Can[] }) {
 export function Bar({ part, label, unknown }: { part: number; label: string; unknown?: boolean }) {
   const n = Math.min(100, Math.max(0, part))
   return <div className="d-meter" role="meter" aria-valuenow={Math.floor(n)} aria-valuemin={0} aria-valuemax={100} aria-label={label} data-indeterminate={unknown ? '' : undefined}><span style={{ '--d-meter': `${n}%` } as React.CSSProperties} /></div>
+}
+
+/** Asks for a name. It stays open when what was asked did not work: why is said beside it. */
+export function NameDialog({ title, text, label, value = '', placeholder, go, onGo, onClose }: { title: string; text?: string; label: string; value?: string; placeholder?: string; go: string; onGo: (name: string) => Promise<boolean>; onClose: () => void }) {
+  const [typed, setTyped] = useState(value)
+  const [busy, setBusy] = useState(false)
+  const save = async () => {
+    if (!typed.trim() || busy) return
+    setBusy(true)
+    const done = await onGo(typed.trim())
+    setBusy(false)
+    if (done) onClose()
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={title} text={text}
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!typed.trim() || busy} onClick={() => void save()}>{go}</Button></>}>
+      <form onSubmit={(e) => { e.preventDefault(); void save() }}>
+        <input className="d-input" autoFocus aria-label={label} placeholder={placeholder} maxLength={60} value={typed} onFocus={(e) => e.target.select()} onChange={(e) => setTyped(e.target.value)} />
+      </form>
+    </Dialog>
+  )
 }
 
 /** Whether all of it fits on the card beside the memory kept free, as measured, or by its file until it was. */

@@ -4,7 +4,8 @@
     stand_ins.py providers PORT            core/dev/providers-stand-in.py, and a few things more
     stand_ins.py outside PORT CERT KEY     "the internet": the server is given it as its proxy
 
-`outside` answers the market feeds and their streams, Hugging Face's search and llama.cpp's releases with made-up data, over TLS
+`outside` answers the market feeds and their streams, Hugging Face's and ModelScope's search, models (made-up files, at the
+speed of a home's line), a made-up site with models of its own (LINKS), and llama.cpp's releases with made-up data, over TLS
 with the demo's own certificate, and refuses every other address. It writes one line for each request, so that
 the log shows that nothing left this computer.
 """
@@ -23,6 +24,8 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+import content
 
 HOUR, DAY = 3600, 86400
 
@@ -116,6 +119,23 @@ HUB = [
 FIRST = [(f"Qwen/Qwen3-{size}-GGUF", int(float(size[:-1]) * 1_000_000_000), 900_000, 2100, "qwen3", "apache-2.0", "text-generation") for size in ("0.6B", "1.7B", "4B")]
 
 
+QUANTS = (("Q3_K_M", 3.9), ("Q4_K_M", 4.85), ("Q5_K_M", 5.7), ("Q6_K", 6.6), ("Q8_0", 8.5))
+
+# ModelScope's own models, in the form of HUB.
+SCOPE = [
+    ("jade-lab/Jade-7B-Chat-GGUF", 7_100_000_000, 210_400, 730, "qwen3", "apache-2.0", "text-generation"),
+    ("jade-lab/Jade-VL-4B-GGUF", 4_200_000_000, 58_300, 260, "qwen3vl", "apache-2.0", "image-text-to-text"),
+    ("tiny-lab/Mote-270M-GGUF", 270_000_000, 9_100, 41, "gemma3", "mit", "text-generation"),
+]
+
+# Files at addresses of a made-up site: name, architecture, what it calls itself, size label, bytes, and what its server says of it.
+LINKS = {
+    "/models/Mist-3B-Q4_K_M.gguf": ("llama", "Mist", "3B", 1_900_000_000, {"etag": '"mist-1"'}),
+    "/models/Fern-270M-Q4_K_M.gguf": ("gemma3", "Fern", "270M", 90_000_000, {"etag": '"fern-1"', "sum": True}),
+    "/models/Mist-LoRA.gguf": ("llama", "Mist LoRA", "3B", 40_000_000, {"kind": "adapter"}),
+}
+
+
 def hub_model(row, detail=False):
     name, params, downloads, likes, arch, licence, kind = row
     out = {"id": name, "author": name.split("/")[0], "downloads": downloads, "likes": likes, "trendingScore": likes / 40,
@@ -125,7 +145,10 @@ def hub_model(row, detail=False):
     if detail:
         stem = name.split("/")[1].removesuffix("-GGUF")
         files = [{"rfilename": "README.md", "size": 900}]
-        files += [{"rfilename": f"{stem}-{q}.gguf", "size": int(params * bits / 8)} for q, bits in (("Q3_K_M", 3.9), ("Q4_K_M", 4.85), ("Q5_K_M", 5.7), ("Q6_K", 6.6), ("Q8_0", 8.5))]
+        files += [{"rfilename": f"{stem}-{q}.gguf", "size": int(params * bits / 8)} for q, bits in QUANTS]
+        for f in files[1:]:
+            if digest := sum_of(*model_file("huggingface.co", f"/{name}/resolve/main/{f['rfilename']}")[:2]):
+                f["lfs"] = {"size": f["size"], "sha256": digest}
         out.update(siblings=files, sha="0" * 40)
     return out
 
@@ -143,6 +166,71 @@ This model does not exist. It is written by the demo's stand-in.
 print("hello from a model that is not there")
 ```
 """
+
+
+def scope_model(row):
+    name, params, downloads, likes, arch, licence, kind = row
+    return {"id": name, "downloads": downloads, "likes": likes, "last_modified": iso(time.time() - (sum(map(ord, name)) % 200) * DAY), "gated": False,
+            "tasks": [kind], "tags": ["library:gguf", *(["multi-modal"] if kind == "image-text-to-text" else [])], "license": licence, "params": params}
+
+
+def scope_answer(path, one):
+    """ModelScope: its search, a model's facts, its files."""
+    if path == "/openapi/v1/models":
+        words = one("search").lower()
+        found = [scope_model(r) for r in SCOPE if words in r[0].lower()]
+        return 200, {"success": True, "data": {"models": found, "total_count": len(found)}}
+    row = next((r for r in SCOPE if path.startswith(f"/api/v1/models/{r[0]}")), None)
+    if not row:
+        return 404, {"Code": 10010205001, "Message": "not found", "Success": False}
+    name, params, downloads, likes, arch, licence, kind = row
+    if path.endswith("/repo/files"):
+        stem = name.split("/")[1].removesuffix("-GGUF")
+        files = [{"Path": "README.md", "Name": "README.md", "Size": 900, "Type": "blob", "Sha256": ""}]
+        files += [{"Path": f"{stem}-{q}.gguf", "Name": f"{stem}-{q}.gguf", "Size": int(params * bits / 8), "Type": "blob", "Sha256": sum_of(*model_file("modelscope.cn", f"/models/{name}/resolve/master/{stem}-{q}.gguf")[:2]) or ""} for q, bits in QUANTS]
+        return 200, {"Code": 200, "Data": {"Files": files}, "Success": True}
+    return 200, {"Code": 200, "Success": True, "Data": {"Downloads": downloads, "Stars": likes, "LastUpdatedTime": int(time.time() - 40 * DAY), "Tasks": [{"Name": kind}], "Tags": ["gguf"],
+                                                        "License": licence, "BaseModel": [], "ReadMeContent": CARD, "ModelInfos": {"gguf": {"architecture": arch, "context_length": 131072}}}}
+
+
+SUMS = {}
+
+
+def sum_of(head, size):
+    """The SHA-256 of a made-up file. Only of a small one: a large one is told without, as some places do."""
+    if size > 400_000_000:
+        return None
+    if (head, size) not in SUMS:
+        h, left = hashlib.sha256(head), size - len(head)
+        while left > 0:
+            h.update(bytes(min(left, 1 << 22)))
+            left -= 1 << 22
+        SUMS[head, size] = h.hexdigest()
+    return SUMS[head, size]
+
+
+def model_file(host, path):
+    """A model's file at an address: its beginning (the rest is zeros), its size, and what its server says of it."""
+    if host == "files.example.org":
+        if path not in LINKS:
+            return None
+        arch, name, label, size, more = LINKS[path]
+        kind = [("general.type", more["kind"])] if "kind" in more else []
+        head = content.gguf_head(arch, name, label, "Instruct", ("general.name", f"{name} {label} Instruct"), *kind)
+        said = {"etag": more["etag"]} if "etag" in more else {}
+        if more.get("sum"):
+            said["repr-digest"] = f"sha-256=:{base64.b64encode(bytes.fromhex(sum_of(head, size))).decode()}:"
+        return head, size, said
+    rows, begin = (SCOPE, "/models/") if host == "modelscope.cn" else (HUB + FIRST, "/")
+    if "/resolve/" not in path or not path.endswith(".gguf"):
+        return None
+    repo, file = path.removeprefix(begin).split("/resolve/")
+    row = next((r for r in rows if r[0] == repo), None)
+    bits = next((bits for q, bits in QUANTS if file.endswith(f"-{q}.gguf")), None)
+    if not row or not bits:
+        return None
+    stem = repo.split("/")[1].removesuffix("-GGUF")
+    return content.gguf_head(row[4], stem, "", "Instruct"), int(row[1] * bits / 8), {"etag": f'"{sum(map(ord, file))}"'}
 
 
 def releases():
@@ -211,12 +299,16 @@ def answer(host, path, query):
             return (200, hub_model(row, True)) if row else (404, {"error": "Repository not found"})
         if path.endswith("/README.md"):
             return 200, CARD
+    if host == "modelscope.cn":
+        return scope_answer(path, one)
+    if host == "files.example.org" and path == "/models":
+        return 200, "<!doctype html><title>Our models</title>"
     if host == "api.github.com" and path.startswith("/repos/ggml-org/llama.cpp/releases/"):
         return 200, releases()
     return None
 
 
-KNOWN = ("api.kraken.com", "ws.kraken.com", "api.exchange.coinbase.com", "ws-feed.exchange.coinbase.com", "api.frankfurter.dev", "api.tiingo.com", "huggingface.co", "api.github.com")
+KNOWN = ("api.kraken.com", "ws.kraken.com", "api.exchange.coinbase.com", "ws-feed.exchange.coinbase.com", "api.frankfurter.dev", "api.tiingo.com", "huggingface.co", "modelscope.cn", "files.example.org", "api.github.com")
 
 
 def said(line):
@@ -318,6 +410,8 @@ class Inside(BaseHTTPRequestHandler):
             self.close_connection = True
             self.wfile.write(f"HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {key}\r\n\r\n".encode())
             return Stream(self.connection, self.host).run()
+        if self.command == "GET" and (file := model_file(self.host, url.path)):
+            return self.give(*file, url.path)
         try:
             got = answer(self.host, url.path, parse_qs(url.query))
         except (ValueError, IndexError) as e:
@@ -326,10 +420,34 @@ class Inside(BaseHTTPRequestHandler):
         status, body = got or (404, {"error": "the demo has nothing here"})
         data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
         self.send_response(status)
-        self.send_header("content-type", "text/plain" if isinstance(body, str) else "application/json")
+        self.send_header("content-type", ("text/html" if body.startswith("<!doctype") else "text/plain") if isinstance(body, str) else "application/json")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+    def give(self, head, size, more, path):
+        """A model's file, or the part asked for: at 12 MB a second."""
+        first, last = 0, size - 1
+        if asked := self.headers.get("range", "").removeprefix("bytes="):
+            a, b = asked.split("-")
+            first, last = int(a), min(int(b), last) if b else last
+        said(f"served {self.host}{path} from {first}")
+        self.send_response(206 if asked else 200)
+        for k, v in {"content-type": "application/octet-stream", "accept-ranges": "bytes", "content-length": str(last - first + 1), **more}.items():
+            self.send_header(k, v)
+        if asked:
+            self.send_header("content-range", f"bytes {first}-{last}/{size}")
+        self.end_headers()
+        at = first
+        try:
+            while at <= last:
+                n = min(600_000, last + 1 - at)
+                self.wfile.write((head[at:at + n] + bytes(n))[:n])
+                at += n
+                time.sleep(0.05)
+        except OSError:
+            self.close_connection = True
 
 
 class Outside(BaseHTTPRequestHandler):

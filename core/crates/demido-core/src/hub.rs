@@ -1,7 +1,7 @@
-//! Finding models on Hugging Face, and downloading them into Demido's models folder.
+//! Finding models, on Hugging Face and elsewhere, and downloading them into Demido's models folder.
 //!
 //! Brief 4.7. Hugging Face is where model makers publish, and where the GGUF files llama.cpp runs are. Demido
-//! asks its public interface, under Demido's own name, and nothing else: no account, no key (research note 17).
+//! asks its public interface, under Demido's own name, with no account and no key (research note 17).
 //!
 //! - **Searching** lists GGUF repositories only: those are what the runtime runs. Each comes with what its
 //!   own files say: how large it is, what it was trained to do (tools, thinking, images), its licence.
@@ -20,21 +20,27 @@
 //! requests for a gated model's files; the files' own storage, which Hugging Face sends a download on to,
 //! is never given it (the client drops it at a redirect to another host).
 //!
-//! Not built: other sources than Hugging Face.
+//! Three parts have a file each: where models are taken from (`places`: Hugging Face, ModelScope, an address of the
+//! person's), the downloads (`downloads`: their order, pausing, going on), and newer versions (`newer`).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::events::EventLog;
-use crate::runtime::RemoteFile;
-use crate::{Error, Result, now_ms};
+use crate::{Error, Result};
+
+mod downloads;
+pub mod newer;
+mod places;
+
+pub use downloads::{Download, To, Uses};
+pub use places::{LinkFile, Looked, Place};
 
 const MIB: u64 = 1024 * 1024;
 const SEARCH_IS_FRESH: Duration = Duration::from_secs(10 * 60);
@@ -45,6 +51,11 @@ const A_PAGE: usize = 20;
 const MOST_OF_A_CARD: usize = 30_000;
 /// A download needs this much room on the disk beyond its own size.
 const ROOM_TO_SPARE: u64 = 512 * MIB;
+
+/// A size as the window writes it, so that the two agree.
+pub(crate) fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / (1024 * MIB) as f64)
+}
 /// The folder downloads are made in, inside the models folder. A dot folder, so that neither Demido nor the
 /// runtime takes what is in it for a model until it is complete.
 const INCOMING: &str = ".incoming";
@@ -180,7 +191,7 @@ pub struct HubModel {
     /// The model it was made from, as its card names it (`owner/name`): for a GGUF, the original.
     #[serde(default)]
     pub base_model: Option<String>,
-    /// It needs signing in to Hugging Face and accepting its maker's terms. Not downloadable yet.
+    /// It needs signing in to Hugging Face and accepting its maker's terms: downloaded with the person's own token.
     pub gated: bool,
     /// What it takes in besides text, as its files say: `images`, `sound`.
     pub takes: Vec<String>,
@@ -249,7 +260,7 @@ pub struct HubQuant {
     /// `fits`, `slow` or `no` (`fits`).
     pub fits: String,
     pub recommended: bool,
-    /// It is in the models folder already, under the name it would be given.
+    /// It is in a folder of models already, under the name it would be given.
     pub on_disk: bool,
     /// What it would be called in the models folder.
     pub local_id: String,
@@ -272,9 +283,10 @@ pub struct HubDetail {
     pub others: Vec<HubFile>,
     /// Its model card, as its maker wrote it (Markdown), cut to 30,000 characters.
     pub card: Option<String>,
-    /// Its page on Hugging Face.
+    /// Its page there.
     pub page: String,
     pub machine: Machine,
+    pub place: Place,
 }
 
 /// A page of search results.
@@ -284,42 +296,7 @@ pub struct HubPage {
     /// What to ask for the next page. `null` on the last.
     pub next: Option<String>,
     pub machine: Machine,
-}
-
-/// A download, as it goes.
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
-#[schema(as = ModelDownload)]
-pub struct Download {
-    pub id: String,
-    pub repo: String,
-    pub quant: String,
-    /// What the model will be called in the models folder.
-    pub local_id: String,
-    pub files: Vec<String>,
-    /// In bytes.
-    pub total: u64,
-    pub done: u64,
-    /// `waiting` (another download is going), `downloading`, `done`, `failed` or `stopped`.
-    pub state: String,
-    pub problem: Option<String>,
-    pub started_at: i64,
-    /// The folder it goes into (K38), from its start to its end: Demido's own, or one of the person's.
-    pub folder: String,
-    /// For a vision part lent to a model on this computer (L37): that model. The part is left in `.incoming` when it is
-    /// complete, and the model is given it from there.
-    #[serde(default)]
-    pub part_for: Option<String>,
-}
-
-/// Where a download's files go when they are complete.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Place {
-    /// One file, under its own name.
-    File,
-    /// A model of several files: a folder named after it.
-    Folder,
-    /// A vision part for a model on this computer (L37): left where it was downloaded, for the model to be given it.
-    Part,
+    pub place: Place,
 }
 
 /// A vision part found for a model's base (L37): where it is and how large.
@@ -331,24 +308,6 @@ pub struct FoundPart {
     pub file: HubFile,
     /// The model it was made for (`owner/name`).
     pub base: String,
-}
-
-/// Where a downloaded model came from, kept beside the models.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Source {
-    repo: String,
-    revision: String,
-    quant: String,
-    files: Vec<HubFile>,
-    licence: Option<String>,
-    downloaded_at: i64,
-    /// The model it was made from, as its repository's card names it (`owner/name`).
-    #[serde(default)]
-    base_model: Option<String>,
-    /// The settings in that model's own `generation_config.json`, read when it was downloaded
-    /// (`engine::sampling`). `null` when there is none, or it says nothing of them.
-    #[serde(default)]
-    maker_sampling: Option<crate::engine::sampling::Sampling>,
 }
 
 /// A model file's name without what its quantisation adds: `Qwen3-0.6B-Q8_0` is `Qwen3-0.6B`.
@@ -435,7 +394,7 @@ fn model_from(item: &Value, machine: &Machine) -> Option<HubModel> {
         context_length: number("/gguf/context_length"),
         licence,
         base_model,
-        gated: !matches!(item.get("gated"), None | Some(Value::Bool(false)) | Some(Value::Null)),
+        gated: is_gated(item),
         takes,
         does,
         fits: usual_size.map(|size| fits(needs_mb(size, params, machine.context), machine).to_string()),
@@ -445,6 +404,11 @@ fn model_from(item: &Value, machine: &Machine) -> Option<HubModel> {
         usual_size,
         id,
     })
+}
+
+/// Whether its maker asks people to accept terms first.
+fn is_gated(item: &Value) -> bool {
+    !matches!(item.get("gated"), None | Some(Value::Bool(false)) | Some(Value::Null))
 }
 
 /// The quantizations of a repository, and its vision part, from its list of files.
@@ -526,7 +490,7 @@ fn card_from(text: &str) -> String {
         None => text,
     }
     .trim();
-    if body.chars().count() <= MOST_OF_A_CARD { body.to_string() } else { format!("{}\n\n… (the rest of the card is on Hugging Face)", body.chars().take(MOST_OF_A_CARD).collect::<String>()) }
+    if body.chars().count() <= MOST_OF_A_CARD { body.to_string() } else { format!("{}\n\n… (the rest of the card is on its page)", body.chars().take(MOST_OF_A_CARD).collect::<String>()) }
 }
 
 /// The value of `cursor` in the address of the next page, from a `Link` header.
@@ -549,15 +513,24 @@ pub struct Hub {
     http: reqwest::Client,
     /// `https://huggingface.co`. A test points it at a stand-in.
     base: String,
+    /// `https://modelscope.cn`. The same.
+    scope: String,
     models_dir: PathBuf,
     events: Arc<EventLog>,
     kept: Mutex<HashMap<String, Kept>>,
-    /// Hugging Face asked to be left alone until then.
-    paused_until: Mutex<Option<Instant>>,
-    downloads: Mutex<Vec<Download>>,
-    stops: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    /// Downloads go one after another: a second one waits.
-    one_at_a_time: Arc<tokio::sync::Semaphore>,
+    /// A place asked to be left alone until then.
+    paused_until: Mutex<HashMap<Place, Instant>>,
+    /// What was seen at an address of the person's, for a while.
+    links: Mutex<HashMap<String, (Instant, places::Seen)>>,
+    downloads: downloads::List,
+    stops: Mutex<HashMap<String, downloads::Going>>,
+    /// How long before a download whose connection broke is tried again, each time. Empty: it is not.
+    waits: Vec<Duration>,
+    keeping_looks: Mutex<()>,
+    /// Whoever has the models loaded: asked before a file of one is another.
+    uses: OnceLock<Arc<dyn Uses>>,
+    /// Addresses on this computer that count as the internet's (`127.0.0.1:1234`): a test's stand-ins.
+    stand_ins: Arc<Vec<String>>,
     /// Where the person's Hugging Face token is kept, for gated models.
     vault: Option<Arc<crate::vault::Vault>>,
     /// The person's settings: where downloads go (K38). None in a test: Demido's own folder.
@@ -569,25 +542,43 @@ pub const TOKEN: &str = "huggingface.main";
 
 impl Hub {
     pub fn new(models_dir: PathBuf, events: Arc<EventLog>) -> Self {
-        Self::at("https://huggingface.co".into(), models_dir, events)
+        Self { waits: downloads::TRY_AGAIN_AFTER.to_vec(), ..Self::at("https://huggingface.co".into(), models_dir, events) }
     }
 
-    /// The same, asking another address: for a test and its stand-in.
+    /// The same, asking another address: for a test and its stand-in. A connection that breaks is not tried again.
     pub fn at(base: String, models_dir: PathBuf, events: Arc<EventLog>) -> Self {
         let http = reqwest::Client::builder().user_agent(crate::web::name()).connect_timeout(Duration::from_secs(15)).build().expect("a client can be made");
         Self {
             http,
             base,
+            scope: "https://modelscope.cn".into(),
+            downloads: Mutex::new(downloads::read_list(&models_dir)),
             models_dir,
             events,
             kept: Mutex::default(),
             paused_until: Mutex::default(),
-            downloads: Mutex::default(),
+            links: Mutex::default(),
             stops: Mutex::default(),
-            one_at_a_time: Arc::new(tokio::sync::Semaphore::new(1)),
+            waits: Vec::new(),
+            keeping_looks: Mutex::default(),
+            uses: OnceLock::new(),
+            stand_ins: Arc::default(),
             vault: None,
             settings: None,
         }
+    }
+
+    /// Tests only: another ModelScope, addresses here that count as the internet's, and how long before another try.
+    #[cfg(test)]
+    fn on_stand_ins(mut self, scope: String, stand_ins: Vec<String>, waits: Vec<Duration>) -> Self {
+        (self.scope, self.stand_ins, self.waits) = (scope, Arc::new(stand_ins), waits);
+        self
+    }
+
+    /// Who has the models loaded, told before a newer version takes a model's place. Said once, when Demido is put
+    /// together.
+    pub fn used_by(&self, uses: Arc<dyn Uses>) {
+        let _ = self.uses.set(uses);
     }
 
     /// The same, with the person's settings: where downloads go (K38).
@@ -606,15 +597,22 @@ impl Hub {
         if !chosen.trim().is_empty() && dir.is_absolute() && dir.is_dir() && std::env::split_paths(folders.trim()).any(|f| f == dir) { dir } else { self.models_dir.clone() }
     }
 
+    /// Whether a file or folder of this name is in a folder of models: Demido's own, or one of the person's.
+    fn in_a_folder(&self, name: &str) -> bool {
+        let theirs = self.settings.as_ref().and_then(|s| s.value::<String>("models.folders").ok()).unwrap_or_default();
+        std::iter::once(self.models_dir.clone()).chain(std::env::split_paths(theirs.trim()).filter(|d| d.is_absolute())).any(|dir| dir.join(name).exists())
+    }
+
     /// The same, with the vault that keeps the person's Hugging Face token.
     pub fn with_vault(mut self, vault: Arc<crate::vault::Vault>) -> Self {
         self.vault = Some(vault);
         self
     }
 
-    /// The person's Hugging Face token, if one is kept.
-    fn token(&self) -> Option<String> {
-        self.vault.as_ref().and_then(|v| v.get(TOKEN).ok().flatten())
+    /// The person's Hugging Face token, if one is kept. Off the server's threads: a system's keyring may take its time.
+    async fn token_now(&self) -> Option<String> {
+        let vault = self.vault.clone()?;
+        tokio::task::spawn_blocking(move || vault.get(TOKEN).ok().flatten()).await.ok().flatten()
     }
 
     /// A client that sends the token with every request, for one gated model's files.
@@ -628,32 +626,44 @@ impl Hub {
 
     /// Asks Hugging Face for JSON, or gives what was kept. The second value is the `Link` header.
     async fn ask(&self, address: &str, fresh_for: Duration) -> Result<(Value, Option<String>)> {
+        self.ask_at(Place::HuggingFace, address, fresh_for).await
+    }
+
+    /// The same, of the hub named.
+    async fn ask_at(&self, place: Place, address: &str, fresh_for: Duration) -> Result<(Value, Option<String>)> {
+        let who = place.name();
         if let Some((at, value, link)) = self.kept.lock().expect("not poisoned").get(address).cloned()
             && at.elapsed() < fresh_for
         {
             return Ok((value, link));
         }
-        if let Some(until) = *self.paused_until.lock().expect("not poisoned")
+        if let Some(until) = self.paused_until.lock().expect("not poisoned").get(&place).copied()
             && until > Instant::now()
         {
-            return Err(Error::Busy(format!("Hugging Face asked to be left alone for a while. It can be asked again in {} seconds.", (until - Instant::now()).as_secs() + 1)));
+            return Err(Error::Busy(format!("{who} asked to be left alone for a while. It can be asked again in {} seconds.", (until - Instant::now()).as_secs() + 1)));
         }
-        let got = self.http.get(address).header("accept", "application/json").timeout(Duration::from_secs(30)).send().await.map_err(|e| crate::refused::not_reached("Hugging Face", &e))?;
+        let got = self.http.get(address).header("accept", "application/json").timeout(Duration::from_secs(30)).send().await.map_err(|e| crate::refused::not_reached(who, &e))?;
         let header = |name: &str| got.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         let link = header("link");
         match got.status().as_u16() {
             200 => {}
             429 => {
-                // "api";r=0;t=120: the seconds until it may be asked again.
-                let wait = header("ratelimit").and_then(|r| r.split(';').find_map(|p| p.trim().strip_prefix("t=").and_then(|t| t.parse::<u64>().ok()))).unwrap_or(300);
-                *self.paused_until.lock().expect("not poisoned") = Some(Instant::now() + Duration::from_secs(wait));
-                return Err(Error::Busy(format!("Hugging Face says it has been asked too much from this address. It can be asked again in {wait} seconds.")));
+                // "api";r=0;t=120: the seconds until it may be asked again; or the plain `Retry-After`.
+                let wait = header("ratelimit")
+                    .and_then(|r| r.split(';').find_map(|p| p.trim().strip_prefix("t=").and_then(|t| t.parse::<u64>().ok())))
+                    .or_else(|| header("retry-after").and_then(|r| r.trim().parse().ok()))
+                    .unwrap_or(300);
+                self.paused_until.lock().expect("not poisoned").insert(place, Instant::now() + Duration::from_secs(wait));
+                return Err(Error::Busy(format!("{who} says it has been asked too much from this address. It can be asked again in {wait} seconds.")));
             }
-            401 | 403 => return Err(Error::NotFound("Hugging Face does not show this model without signing in.".into())),
-            404 => return Err(Error::NotFound("Hugging Face has no such model.".into())),
-            other => return Err(Error::Net(format!("Hugging Face answered {other}."))),
+            401 | 403 => return Err(Error::NotFound(format!("{who} does not show this model without signing in."))),
+            404 => return Err(Error::NotFound(format!("{who} has no such model."))),
+            other => {
+                tracing::info!("{who} answered {other}");
+                return Err(Error::Net(format!("{who} did not give an answer just now. Try again in a while.")));
+            }
         }
-        let value: Value = got.json().await.map_err(|_| Error::Net("Hugging Face's answer could not be read.".into()))?;
+        let value: Value = got.json().await.map_err(|_| Error::Net(format!("{who}'s answer could not be read.")))?;
         self.kept.lock().expect("not poisoned").insert(address.to_string(), (Instant::now(), value.clone(), link.clone()));
         Ok((value, link))
     }
@@ -719,27 +729,56 @@ impl Hub {
             .filter(|m| takes.iter().all(|t| m.takes.contains(t)) && does.iter().all(|d| m.does.contains(d)))
             .filter(|m| !fits_only || m.fits.as_deref() == Some("fits"))
             .collect();
-        Ok(HubPage { models, next: link.as_deref().and_then(next_cursor), machine })
+        Ok(HubPage { models, next: link.as_deref().and_then(next_cursor), machine, place: Place::HuggingFace })
     }
 
-    /// A model's page: its files by quantization, what each needs here, the one recommended, its card.
-    pub async fn detail(&self, repo: &str, machine: Machine) -> Result<HubDetail> {
-        if !is_repo(repo) {
-            return Err(Error::Invalid(format!("\"{repo}\" is not a model's name on Hugging Face: it is written owner/name.")));
+    /// One page of the models of the hub named.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_at(&self, place: Place, words: &str, sort: &str, takes: &[String], does: &[String], fits_only: bool, cursor: Option<&str>, machine: Machine) -> Result<HubPage> {
+        match place {
+            Place::HuggingFace => self.search(words, sort, takes, does, fits_only, cursor, machine).await,
+            Place::ModelScope => self.search_there(words, sort, takes, fits_only, cursor, machine).await,
+            Place::Link => Err(Error::Invalid("Models are searched for on Hugging Face and ModelScope.".into())),
         }
-        let address = format!(
-            "{}/api/models/{repo}?blobs=true&expand[]=siblings&expand[]=gguf&expand[]=cardData&expand[]=gated&expand[]=sha&expand[]=pipeline_tag&expand[]=tags&expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=author&expand[]=trendingScore",
-            self.base
-        );
-        let (answer, _) = self.ask(&address, PAGE_IS_FRESH).await?;
-        let model = model_from(&answer, &machine).ok_or_else(|| Error::Net("Hugging Face's answer could not be read.".into()))?;
+    }
+
+    /// What a hub says of a model, in the form Hugging Face says it, and its card when that comes with it.
+    async fn facts_at(&self, place: Place, repo: &str) -> Result<(Value, Option<String>)> {
+        if !is_repo(repo) {
+            return Err(Error::Invalid(format!("\"{repo}\" is not a model's name on {}: it is written owner/name.", place.name())));
+        }
+        match place {
+            Place::ModelScope => self.facts_there(repo).await,
+            Place::Link => Err(Error::Invalid("A file at an address has no page.".into())),
+            Place::HuggingFace => {
+                let address = format!(
+                    "{}/api/models/{repo}?blobs=true&expand[]=siblings&expand[]=gguf&expand[]=cardData&expand[]=gated&expand[]=sha&expand[]=pipeline_tag&expand[]=tags&expand[]=downloads&expand[]=likes&expand[]=lastModified&expand[]=author&expand[]=trendingScore",
+                    self.base
+                );
+                Ok((self.ask(&address, PAGE_IS_FRESH).await?.0, None))
+            }
+        }
+    }
+
+    /// A model's page on Hugging Face: its files by quantization, what each needs here, the one recommended, its card.
+    pub async fn detail(&self, repo: &str, machine: Machine) -> Result<HubDetail> {
+        self.detail_at(Place::HuggingFace, repo, machine).await
+    }
+
+    /// The same, on the hub named.
+    pub async fn detail_at(&self, place: Place, repo: &str, machine: Machine) -> Result<HubDetail> {
+        let (answer, card) = self.facts_at(place, repo).await?;
+        let model = model_from(&answer, &machine).ok_or_else(|| Error::Net(format!("{}'s answer could not be read.", place.name())))?;
         let revision = answer.get("sha").and_then(Value::as_str).unwrap_or("main").to_string();
         let siblings = answer.get("siblings").and_then(Value::as_array).cloned().unwrap_or_default();
-        let into = self.download_folder();
-        let on_disk = |name: &str| self.models_dir.join(name).exists() || into.join(name).exists();
+        let on_disk = |name: &str| self.in_a_folder(name);
         let (quants, vision_part, others) = quants_from(&siblings, model.params, &machine, &on_disk);
         let has_readme = siblings.iter().any(|s| s.get("rfilename").and_then(Value::as_str) == Some("README.md"));
-        let card = if has_readme { self.text_of(repo, &revision, "README.md").await.map(|t| card_from(&t)) } else { None };
+        let card = match card {
+            None if has_readme && place == Place::HuggingFace => self.text_of(repo, &revision, "README.md").await,
+            card => card,
+        }
+        .map(|t| card_from(&t));
         let mut model = model;
         if vision_part.is_some() && !model.takes.contains(&"images".to_string()) {
             model.takes.insert(0, "images".into());
@@ -756,171 +795,7 @@ impl Hub {
                 })
             })
             .collect();
-        Ok(HubDetail { page: format!("https://huggingface.co/{repo}"), model, revision, quants, vision_part, vision_parts, others, card, machine })
-    }
-
-    /// The downloads of this run, the newest last.
-    pub fn downloads(&self) -> Vec<Download> {
-        self.downloads.lock().expect("not poisoned").clone()
-    }
-
-    fn update(&self, id: &str, change: impl FnOnce(&mut Download)) -> Option<Download> {
-        let mut all = self.downloads.lock().expect("not poisoned");
-        let found = all.iter_mut().find(|d| d.id == id)?;
-        change(found);
-        Some(found.clone())
-    }
-
-    /// Free bytes on the disk the models folder is on. `None` when it cannot be told.
-    fn room_on_disk(&self) -> Option<u64> {
-        crate::system::free_bytes(&self.download_folder())
-    }
-
-    /// Starts downloading a quantization of a model. Gives the download back at once; it goes on by itself.
-    pub async fn start(self: &Arc<Self>, repo: &str, quant: &str, machine: Machine) -> Result<Download> {
-        self.start_with(repo, quant, None, machine).await
-    }
-
-    /// The same, with the vision part whose file name holds `vision` (`Q8_0`) in place of the one in half precision.
-    pub async fn start_with(self: &Arc<Self>, repo: &str, quant: &str, vision: Option<&str>, machine: Machine) -> Result<Download> {
-        let detail = self.detail(repo, machine).await?;
-        // A gated model is downloaded with the person's token, and only once its maker's terms are accepted.
-        let token = if detail.model.gated {
-            match tokio::task::spawn_blocking({
-                let me = self.clone();
-                move || me.token()
-            })
-            .await
-            .ok()
-            .flatten()
-            {
-                Some(token) => Some(token),
-                None => {
-                    return Err(Error::Invalid(format!(
-                        "{repo} is gated: its maker asks people to accept its terms first. Accept them on its page ({}), then add your Hugging Face token under Models (a token that may read is enough), and download it again.",
-                        detail.page
-                    )));
-                }
-            }
-        } else {
-            None
-        };
-        let chosen = detail
-            .quants
-            .iter()
-            .find(|q| q.name == quant)
-            .ok_or_else(|| Error::NotFound(format!("{repo} has no {quant}. It has: {}.", detail.quants.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", "))))?;
-        if chosen.on_disk {
-            return Err(Error::Invalid(format!("{} is in the models folder already.", chosen.local_id)));
-        }
-        // The same download asked for again, while it goes or waits: the one there is.
-        if let Some(going) = self.downloads().into_iter().find(|d| d.repo == repo && d.quant == quant && matches!(d.state.as_str(), "waiting" | "downloading")) {
-            return Ok(going);
-        }
-        let mut files = chosen.files.clone();
-        files.extend(match vision {
-            Some(kind) => Some(
-                detail.vision_parts.iter().find(|f| f.path.to_uppercase().contains(&kind.to_uppercase())).cloned().ok_or_else(|| Error::NotFound(format!("{repo} has no vision part in {kind}.")))?,
-            ),
-            None => detail.vision_part.clone(),
-        });
-        let total: u64 = files.iter().map(|f| f.size).sum();
-        if let Some(room) = self.room_on_disk()
-            && room < total + ROOM_TO_SPARE
-        {
-            return Err(Error::Invalid(format!(
-                "There is not room for it: it needs {:.1} GB, and the disk the models folder is on has {:.1} GB free.",
-                (total + ROOM_TO_SPARE) as f64 / 1e9,
-                room as f64 / 1e9
-            )));
-        }
-        let several = files.len() > 1;
-        let download = Download {
-            id: uuid::Uuid::now_v7().to_string(),
-            repo: repo.to_string(),
-            quant: quant.to_string(),
-            local_id: chosen.local_id.clone(),
-            files: files.iter().map(|f| base_name(&f.path).to_string()).collect(),
-            total,
-            done: 0,
-            state: "waiting".into(),
-            problem: None,
-            started_at: now_ms(),
-            folder: self.download_folder().display().to_string(),
-            part_for: None,
-        };
-        self.downloads.lock().expect("not poisoned").push(download.clone());
-        let stop = Arc::new(AtomicBool::new(false));
-        self.stops.lock().expect("not poisoned").insert(download.id.clone(), stop.clone());
-        self.events.append("model.download.started", Some(&download.local_id), json!({ "repo": repo, "quant": quant, "files": download.files, "total": total }))?;
-        let (hub, id, source) = (
-            self.clone(),
-            download.id.clone(),
-            Source {
-                repo: repo.into(),
-                revision: detail.revision.clone(),
-                quant: quant.into(),
-                files: files.clone(),
-                licence: detail.model.licence.clone(),
-                downloaded_at: 0,
-                base_model: detail.model.base_model.clone(),
-                maker_sampling: None,
-            },
-        );
-        let page = detail.page.clone();
-        let place = if several { Place::Folder } else { Place::File };
-        tokio::spawn(async move { hub.carry_out(&id, files, place, source, &stop, token.as_deref(), &page).await });
-        Ok(download)
-    }
-
-    /// Starts downloading a vision part for a model on this computer (L37): checked and resumable as a model's files
-    /// are, into `.incoming` of the folder the model is in, and left there for the model to be given it. Never with the
-    /// person's token: a gated base's part is not offered.
-    pub async fn start_part(self: &Arc<Self>, found: &FoundPart, model: &str, folder: &Path) -> Result<Download> {
-        if let Some(going) = self.downloads().into_iter().find(|d| d.part_for.as_deref() == Some(model) && matches!(d.state.as_str(), "waiting" | "downloading")) {
-            return Ok(going);
-        }
-        if let Some(room) = crate::system::free_bytes(folder)
-            && room < found.file.size + ROOM_TO_SPARE
-        {
-            return Err(Error::Invalid(format!("There is not room for it: it needs {:.1} GB, and the disk has {:.1} GB free.", (found.file.size + ROOM_TO_SPARE) as f64 / 1e9, room as f64 / 1e9)));
-        }
-        let download = Download {
-            id: uuid::Uuid::now_v7().to_string(),
-            repo: found.repo.clone(),
-            quant: "vision part".into(),
-            local_id: format!("{model}.vision"),
-            files: vec![base_name(&found.file.path).to_string()],
-            total: found.file.size,
-            done: 0,
-            state: "waiting".into(),
-            problem: None,
-            started_at: now_ms(),
-            folder: folder.display().to_string(),
-            part_for: Some(model.to_string()),
-        };
-        self.downloads.lock().expect("not poisoned").push(download.clone());
-        let stop = Arc::new(AtomicBool::new(false));
-        self.stops.lock().expect("not poisoned").insert(download.id.clone(), stop.clone());
-        self.events.append("model.download.started", Some(model), json!({ "repo": found.repo, "quant": "vision part", "files": download.files, "total": download.total }))?;
-        let source = Source {
-            repo: found.repo.clone(),
-            revision: found.revision.clone(),
-            quant: "vision part".into(),
-            files: vec![found.file.clone()],
-            licence: None,
-            downloaded_at: 0,
-            base_model: Some(found.base.clone()),
-            maker_sampling: None,
-        };
-        let (hub, id, files, page) = (self.clone(), download.id.clone(), vec![found.file.clone()], format!("https://huggingface.co/{}", found.repo));
-        tokio::spawn(async move { hub.carry_out(&id, files, Place::Part, source, &stop, None, &page).await });
-        Ok(download)
-    }
-
-    /// Where a vision part's download left its file (L37).
-    pub fn part_file(download: &Download) -> PathBuf {
-        PathBuf::from(&download.folder).join(INCOMING).join(&download.local_id).join(&download.files[0])
+        Ok(HubDetail { page: Self::page_of(place, repo), place, model, revision, quants, vision_part, vision_parts, others, card, machine })
     }
 
     /// The model a repository on Hugging Face was made from (L37): its card's `base_model`, else its tags
@@ -972,96 +847,16 @@ impl Hub {
         Ok(None)
     }
 
-    /// Does a download: each file in turn, then the whole into its place.
-    #[allow(clippy::too_many_arguments)]
-    async fn carry_out(&self, id: &str, files: Vec<HubFile>, place: Place, mut source: Source, stop: &AtomicBool, token: Option<&str>, page: &str) {
-        let Ok(_turn) = self.one_at_a_time.clone().acquire_owned().await else { return };
-        let Some(download) = self.update(id, |d| d.state = "downloading".into()) else { return };
-        let into = PathBuf::from(&download.folder);
-        let incoming = into.join(INCOMING).join(&download.local_id);
-        let result: Result<()> = async {
-            tokio::fs::create_dir_all(&incoming).await?;
-            let mut before = 0u64;
-            let mut told_at = Instant::now() - Duration::from_secs(1);
-            for file in &files {
-                let remote = RemoteFile {
-                    name: base_name(&file.path).to_string(),
-                    url: format!("{}/{}/resolve/{}/{}", self.base, source.repo, source.revision, file.path),
-                    size: file.size,
-                    sha256: file.sha256.clone(),
-                };
-                let to = incoming.join(&remote.name);
-                if !to.exists() {
-                    // A gated model's files go with the person's token; any other's without.
-                    let http = match token {
-                        Some(token) => self.with_token(token)?,
-                        None => self.http.clone(),
-                    };
-                    let got = crate::runtime::download_file(&http, &remote, &to, stop, |bytes| {
-                        let now = self.update(id, |d| d.done = before + bytes);
-                        // Told twice a second at most: a download is millions of pieces.
-                        if told_at.elapsed() >= Duration::from_millis(500)
-                            && let Some(now) = now
-                        {
-                            told_at = Instant::now();
-                            self.events.tell("model.download", Some(&now.local_id), json!(now));
-                        }
-                    })
-                    .await;
-                    // Hugging Face says no to a gated model's files until its terms are accepted with this account.
-                    if let Err(e) = got {
-                        let words = e.to_string();
-                        if token.is_some() && (words.contains("401") || words.contains("403")) {
-                            return Err(Error::Invalid(format!(
-                                "Hugging Face did not let your token download {}. Accept its maker's terms on its page with the same account ({page}); a token that may read is enough. Then download it again.",
-                                source.repo
-                            )));
-                        }
-                        return Err(e);
-                    }
-                }
-                before += file.size;
-                self.update(id, |d| d.done = before);
-            }
-            // A vision part is given to its model from where it is (L37).
-            if place == Place::Part {
-                return Ok(());
-            }
-            // Complete and checked: into its place, where Demido and the runtime see it.
-            if place == Place::Folder {
-                tokio::fs::rename(&incoming, into.join(&download.local_id)).await?;
-            } else {
-                tokio::fs::rename(incoming.join(&download.files[0]), into.join(&download.files[0])).await?;
-                tokio::fs::remove_dir(&incoming).await.ok();
-            }
-            source.downloaded_at = now_ms();
-            source.maker_sampling = self.maker_sampling(source.base_model.as_deref()).await;
-            self.note_source(&into, &download.local_id, &source);
-            Ok(())
-        }
-        .await;
-        let (state, problem) = match result {
-            Ok(()) => ("done", None),
-            Err(Error::Stopped(why)) => ("stopped", Some(why)),
-            Err(e) => ("failed", Some(e.to_string())),
-        };
-        if let Some(done) = self.update(id, |d| (d.state, d.problem) = (state.into(), problem.clone())) {
-            self.events.tell("model.download", Some(&done.local_id), json!(done));
-            let kind = match state {
-                "done" => "model.downloaded",
-                "stopped" => "model.download.stopped",
-                _ => "model.download.failed",
-            };
-            let _ = self.events.append(kind, Some(&done.local_id), json!({ "repo": done.repo, "quant": done.quant, "problem": problem }));
-        }
-        self.stops.lock().expect("not poisoned").remove(id);
-    }
-
     /// The settings a model's maker put in its `generation_config.json`, for the model a download was made
     /// from. One small file, once; nothing when it is not there or says nothing of them.
     async fn maker_sampling(&self, base_model: Option<&str>) -> Option<crate::engine::sampling::Sampling> {
-        let base = base_model.filter(|b| b.split('/').count() == 2 && !b.contains(".."))?;
-        let address = format!("{}/{base}/resolve/main/generation_config.json", self.base);
+        self.maker_sampling_at(Place::HuggingFace, base_model).await
+    }
+
+    /// The same, from the hub the model came from. An address of a file names a model on Hugging Face.
+    async fn maker_sampling_at(&self, place: Place, base_model: Option<&str>) -> Option<crate::engine::sampling::Sampling> {
+        let base = base_model.filter(|b| is_repo(b))?;
+        let address = self.address_of(place, base, if place == Place::ModelScope { "master" } else { "main" }, "generation_config.json");
         let got = self.http.get(&address).timeout(Duration::from_secs(20)).send().await.ok()?;
         if !got.status().is_success() {
             return None;
@@ -1118,45 +913,9 @@ impl Hub {
             (None, None) => crate::engine::FoundMaker { by: format!("No model named \"{name}\" was found on Hugging Face."), looked_at, ..Default::default() },
         }
     }
-
-    /// Writes down where a model came from, beside the models of the folder it went into.
-    fn note_source(&self, folder: &Path, local_id: &str, source: &Source) {
-        let path = folder.join(SOURCES);
-        let mut all: HashMap<String, Source> = crate::files::read_json_or_aside(&path).unwrap_or_default();
-        all.insert(local_id.to_string(), source.clone());
-        if let Ok(text) = serde_json::to_vec_pretty(&all) {
-            let _ = crate::files::write(&path, text);
-        }
-    }
-
-    /// Stops a download that goes or waits; what was downloaded is kept, and asking again goes on from
-    /// there. A download that has ended is forgotten. With `discard`, what was downloaded is removed too.
-    pub fn stop(&self, id: &str, discard: bool) -> Result<Download> {
-        let download = self.downloads().into_iter().find(|d| d.id == id).ok_or_else(|| Error::NotFound(format!("There is no download \"{id}\".")))?;
-        if let Some(stop) = self.stops.lock().expect("not poisoned").get(id) {
-            stop.store(true, Ordering::Relaxed);
-        } else {
-            self.downloads.lock().expect("not poisoned").retain(|d| d.id != id);
-        }
-        if discard && download.state != "done" {
-            let _ = std::fs::remove_dir_all(PathBuf::from(&download.folder).join(INCOMING).join(&download.local_id));
-        }
-        Ok(download)
-    }
-
-    /// Waits until a download has ended, for a test or the command line.
-    pub async fn wait_for(&self, id: &str, at_most: Duration) -> Option<Download> {
-        let started = Instant::now();
-        while started.elapsed() < at_most {
-            match self.downloads().into_iter().find(|d| d.id == id) {
-                Some(d) if !matches!(d.state.as_str(), "waiting" | "downloading") => return Some(d),
-                None => return None,
-                _ => tokio::time::sleep(Duration::from_millis(20)).await,
-            }
-        }
-        None
-    }
 }
 
+#[cfg(test)]
+mod places_tests;
 #[cfg(test)]
 mod tests;

@@ -7,7 +7,7 @@ import {
   ALargeSmall, AppWindow, AudioLines, BellRing, Blocks, BookOpen, Brain, CalendarClock, ChartCandlestick, ChartNoAxesColumn, Clock, Cloud, Coins, Contrast, Cpu, Download, Eye, FileBadge,
   FileKey, FileText, FlaskConical, FolderCog, FolderDown, FolderOpen, Gauge, GitFork, Globe, History, House, IdCard, Image, Keyboard, KeyRound, Languages, LayoutPanelLeft, ListChecks, ListTodo, Mail, MailOpen,
   MemoryStick, MessageCircle, MessageSquare, Mic, Monitor, MonitorUp, MoveRight, Network, NotebookText, Palette, PanelsTopLeft, Pencil, PenLine, Pin, Power, RefreshCw, Replace, Rocket, Ruler, Scaling,
-  ScanEye, ScrollText, Search, SearchCheck, Server, Shield, ShieldCheck, SlidersHorizontal, Sparkles, SquareTerminal, Sun, SwatchBook, Tag, Timer, Users, Wrench,
+  ScanEye, ScrollText, Search, SearchCheck, Server, Share2, Shield, ShieldCheck, SlidersHorizontal, Sparkles, SquareTerminal, Sun, SwatchBook, Tag, Timer, Users, Wrench,
   MessagesSquare, Undo2,
 } from 'lucide-react'
 
@@ -44,8 +44,9 @@ export const GROUPS: { title: string; categories: Category[] }[] = [
         id: 'models', icon: Cpu,
         parts: [
           { title: 'Memory', ids: ['models.idleUnload', 'models.reserve', 'models.context'] },
-          { title: 'Where they are', ids: ['models.downloadTo', 'models.folders'] },
+          { title: 'Where they are', ids: ['models.downloadTo', 'models.folders', 'models.downloadsAtOnce', 'models.newer'] },
           { title: 'What they can do', ids: ['models.describedBy', 'models.tryTools'] },
+          { title: 'For other programs', ids: ['models.give', 'models.giveBeyond', 'models.giveLoads', 'models.giveOrigins'] },
         ],
       },
       { id: 'permissions', icon: Shield, title: 'When to ask you' },
@@ -114,6 +115,7 @@ export const SIGNS: Record<string, LucideIcon> = {
   'appearance.wallpaperDim': Contrast, 'appearance.look': Palette, 'appearance.layout': LayoutPanelLeft, 'appearance.dock': Pin, 'appearance.wallpaper': Image,
   'sessions.model': Box, 'sessions.name': Tag, 'signin.open': KeyRound,
   'models.idleUnload': Timer, 'models.reserve': MemoryStick, 'models.context': Ruler, 'models.downloadTo': FolderDown, 'models.folders': FolderOpen, 'models.describedBy': ScanEye, 'models.tryTools': FlaskConical,
+  'models.downloadsAtOnce': Download, 'models.newer': History, 'models.give': Share2, 'models.giveBeyond': Network, 'models.giveLoads': Power, 'models.giveOrigins': AppWindow,
   'permissions.level': Shield, 'context.autoCompact': Replace, 'context.compactAt': Gauge,
   'tools.use': Wrench, 'tools.auto_update': RefreshCw, 'tools.audit': ShieldCheck, 'tools.folderNotes': FolderCog, 'tools.charts': ChartNoAxesColumn, 'tools.artifacts': FileText, 'tools.commandSeconds': SquareTerminal,
   'tools.plan': ListTodo, 'tools.planForYes': ListChecks,

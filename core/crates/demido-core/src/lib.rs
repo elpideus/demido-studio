@@ -27,6 +27,7 @@
 //! - [`vault`]     where keys are kept: the system's keyring, or a file only the user can read
 //! - [`providers`] models that run elsewhere (Anthropic, Gemini, OpenRouter), and what they cost
 //! - [`programs`]  Claude Code and OpenCode: programs on this computer with loops of their own
+//! - [`given`]     the models on this computer, for other programs: who may, with which key, and the log
 //! - `lines`       reading lines from what arrives in pieces: the answers of the runtime and of the providers
 //! - `stopping`    waiting for something, or for the person to stop it
 //! - `connection`  keeping an account or a bot connected to its service, by itself
@@ -54,6 +55,7 @@ pub mod error;
 pub mod events;
 pub mod files;
 pub mod folder;
+pub mod given;
 pub mod hub;
 pub mod jobs;
 pub mod kept;

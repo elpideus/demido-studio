@@ -11,6 +11,8 @@ export const tokens = (n: number) => `${count(n)} tokens`
 export const numbers = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} billion` : `${Math.round(n / 1e6)} million`)
 /** The same, for the end of a line: "7.2B", "270M". */
 export const numbersShort = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B` : `${Math.round(n / 1e6)}M`)
+/** How long something took: "0.8 s", "12 s", "3 min". */
+export const took = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : ms < 90_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`)
 /** A wait in words, rounded up: "5 min", "40 s". */
 export const wait = (seconds: number) => (seconds > 90 ? `${Math.ceil(seconds / 60)} min` : `${Math.round(seconds)} s`)
 
@@ -66,12 +68,6 @@ export function fitWhy(fit: HubQuant['fits'], machine: Machine): string {
   return 'Too large for this computer, even with part of it on the processor.'
 }
 
-/** Bytes a second, from what was told of a download lately: `null` until there is enough to say it from. */
-export function rateOf(told: readonly (readonly [at: number, done: number])[]): number | null {
-  const [first, last] = [told[0], told.at(-1)]
-  if (!first || !last || last[0] - first[0] < 1000 || last[1] <= first[1]) return null
-  return ((last[1] - first[1]) * 1000) / (last[0] - first[0])
-}
 /** How long the rest takes, roughly: "about 4 min left". */
 export function leftOf(bytes: number, rate: number): string {
   const s = bytes / rate

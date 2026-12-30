@@ -1461,6 +1461,21 @@ impl Chat {
         self.start(title, model).await
     }
 
+    /// The model [`Self::start_as_chosen`] would begin a session with now, and whether it is the one the person chose.
+    /// `None` when nobody could answer.
+    pub async fn begins_with(&self) -> Result<(Option<String>, bool)> {
+        let here = self.engine.list().await?.models;
+        let chosen = self.settings.value::<String>("sessions.model").unwrap_or_default().trim().to_string();
+        let is_there = match crate::providers::split(&chosen) {
+            Some(_) => self.providers().is_ok_and(|p| p.usable(&chosen).is_ok()),
+            None => here.iter().any(|m| m.id == chosen),
+        };
+        if is_there {
+            return Ok((Some(chosen), true));
+        }
+        Ok((self.engine.first_of(&here, &self.sessions.last_models()?).map(|m| m.id.clone()), false))
+    }
+
     fn started(&self, title: Option<&str>, model: &str) -> Result<Session> {
         let session = self.sessions.create(title, model)?;
         // A new session starts at the level the person chose for new sessions.
@@ -2155,7 +2170,7 @@ impl Chat {
                 // How a model on this computer picks its words: the person's settings for it, or its maker's,
                 // for this way of answering (`engine::sampling`). A model elsewhere is left to its provider.
                 if crate::providers::split(&session.model).is_none() {
-                    self.engine.sampling_for(&session.model, thinks).into_request(&mut body);
+                    self.engine.sampling_in(&session.id, &session.model, thinks).into_request(&mut body);
                 }
                 // A character's temperature is the person's choice for it, here as at a provider (E3).
                 if let Some(t) = self.character_of(&session).and_then(|c| c.temperature) {

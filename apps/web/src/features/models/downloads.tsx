@@ -1,35 +1,16 @@
-/* What is coming from Hugging Face: how far each is, how fast, how long it still takes; and what was fetched before. */
-import { useEffect, useRef, useState } from 'react'
-import { CircleAlert, CircleCheck, CirclePause, Clock, Copy, Download as DownloadIcon, Ellipsis, FolderDown, FolderOpen, Search, Trash2 } from 'lucide-react'
-import { startDownload, stopDownload, useDownloads, type Download } from '@/data/hub'
+/* What is coming: how far each is, how fast, how long it still takes, in the order they come; and what was fetched before. */
+import { useState } from 'react'
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, CircleAlert, CircleCheck, CirclePause, Clock, Copy, Download as DownloadIcon, Ellipsis, FolderDown, FolderOpen, Link, Pause, Play, Search, Trash2, X, Zap } from 'lucide-react'
+import { orderDownload, pauseDownload, resumeDownload, stopDownload, useDownloads, type Download } from '@/data/hub'
 import { useLocal } from '@/data/local-models'
 import { Button, ContextMenu, Dialog, Empty, Icon, Menu, Section, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { shortSize } from '@/ui/format'
+import { clock, plural, shortSize } from '@/ui/format'
 import { Row } from '@/ui/list'
 import { Main } from '@/ui/screen'
-import { downloadName, partOf, under } from './hub'
+import { downloadName, partOf, unfinished, under } from './hub'
 import { Bar } from './parts'
-import { leftOf, rateOf } from './words'
-
-/** How fast each download comes, from what the core told of it in the last ten seconds. */
-export function useRates(list: Download[]): Record<string, number | null> {
-  const told = useRef(new Map<string, [number, number][]>())
-  const [rates, setRates] = useState<Record<string, number | null>>({})
-  useEffect(() => {
-    const now = Date.now()
-    const next: Record<string, number | null> = {}
-    for (const d of list) {
-      if (d.state !== 'downloading') { told.current.delete(d.id); continue }
-      const was = (told.current.get(d.id) ?? []).filter(([at]) => now - at < 10_000)
-      if (was.at(-1)?.[1] !== d.done) was.push([now, d.done])
-      told.current.set(d.id, was)
-      next[d.id] = rateOf(was)
-    }
-    setRates(next)
-  }, [list])
-  return rates
-}
+import { leftOf } from './words'
 
 /** One line of what is coming, for the list at the left. */
 export function ComingRow({ d, onOpen }: { d: Download; onOpen: () => void }) {
@@ -41,63 +22,94 @@ export function ComingRow({ d, onOpen }: { d: Download; onOpen: () => void }) {
 }
 
 const STATE = {
-  waiting: { icon: Clock, words: 'Waits its turn' }, downloading: { icon: DownloadIcon, words: '' }, done: { icon: CircleCheck, words: 'Downloaded' },
-  failed: { icon: CircleAlert, words: 'Not finished' }, stopped: { icon: CirclePause, words: 'Stopped' },
+  waiting: { icon: Clock, words: 'Waits its turn' }, downloading: { icon: DownloadIcon, words: 'Coming' }, done: { icon: CircleCheck, words: 'Downloaded' },
+  failed: { icon: CircleAlert, words: 'Not finished' }, paused: { icon: CirclePause, words: 'Paused' },
 } as const
 
-function DownloadRow({ d, rate, gone, onOpen, onHub, onDrop }: { d: Download; rate: number | null; gone: boolean; onOpen: () => void; onHub: () => void; onDrop: () => void }) {
-  const s = STATE[d.state]
+/** How it stands, in a line. */
+export function howItGoes(d: Download, gone = false): string {
   const of = `${shortSize(d.done)} of ${shortSize(d.total)}`
-  const words = d.state === 'downloading' ? [of, rate ? `${shortSize(rate)}/s` : null, rate ? leftOf(d.total - d.done, rate) : null].filter(Boolean).join(' · ')
-    : d.state === 'done' ? `${gone ? 'Downloaded, and deleted since' : 'Downloaded'} · ${shortSize(d.total)}`
-      : `${s.words} · ${of}`
+  const what = d.replaces ? 'Newer version' : d.part_for ? `Part of ${d.part_for}` : null
+  const words = d.state === 'downloading' ? [of, ...(d.again_at ? [`the connection broke, tried again at ${clock(d.again_at)}`] : d.per_second ? [`${shortSize(d.per_second)}/s`, leftOf(d.total - d.done, d.per_second)] : [])]
+    : d.state === 'done' ? [gone ? 'Downloaded, and gone from here since' : d.checksum ? 'Downloaded and checked' : 'Downloaded; no checksum was given to compare it with', shortSize(d.total)]
+      : d.state === 'failed' ? [d.problem ?? `${STATE.failed.words}, ${of}`] : [STATE[d.state].words, d.done > 0 ? of : shortSize(d.total)]
+  return [what, ...words].filter(Boolean).join(' · ')
+}
+
+function DownloadRow({ d, first, last, alone, gone, onOpen, onHub, onDrop }: { d: Download; /** Where it is among those not finished. */ first: boolean; last: boolean; alone: boolean; gone: boolean; onOpen: () => void; onHub: (() => void) | null; onDrop: () => void }) {
+  const s = STATE[d.state], ended = d.state === 'done'
   const menu: MenuEntry[] = [
-    ...(d.state === 'done' && !gone ? [{ label: 'Open', lead: <Icon icon={FolderOpen} size="sm" />, onSelect: onOpen } as MenuEntry] : []),
-    { label: 'Its page here', lead: <Icon icon={Search} size="sm" />, onSelect: onHub },
-    { label: 'Copy the name', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(d.repo) },
-    ...(under(d) ? [{ kind: 'sep' } as MenuEntry, { label: 'Stop, and remove what was downloaded…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: onDrop } as MenuEntry] : []),
-    ...(d.state === 'failed' || d.state === 'stopped' ? [{ kind: 'sep' } as MenuEntry, { label: 'Remove what was downloaded…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: onDrop } as MenuEntry] : []),
+    ...(ended && !gone ? [{ label: 'Open', lead: <Icon icon={FolderOpen} size="sm" />, onSelect: onOpen } as MenuEntry] : []),
+    ...(!ended && !alone ? [
+      ...(d.state !== 'downloading' ? [{ label: 'Download it now', hint: 'the other waits', lead: <Icon icon={Zap} size="sm" />, onSelect: () => void orderDownload(d.id, 'now') }] : []),
+      ...(d.state !== 'downloading' ? [
+        { label: 'First', lead: <Icon icon={ArrowUpToLine} size="sm" />, disabled: first, onSelect: () => void orderDownload(d.id, 'first') },
+        { label: 'Up', lead: <Icon icon={ArrowUp} size="sm" />, disabled: first, onSelect: () => void orderDownload(d.id, 'up') },
+        { label: 'Down', lead: <Icon icon={ArrowDown} size="sm" />, disabled: last, onSelect: () => void orderDownload(d.id, 'down') },
+        { label: 'Last', lead: <Icon icon={ArrowDownToLine} size="sm" />, disabled: last, onSelect: () => void orderDownload(d.id, 'last') },
+        { kind: 'sep' },
+      ] : []),
+    ] as MenuEntry[] : []),
+    ...(onHub ? [{ label: 'Its page here', lead: <Icon icon={Search} size="sm" />, onSelect: onHub } as MenuEntry] : []),
+    { label: d.repo ? 'Copy the name' : 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(d.repo || d.from) },
+    { kind: 'sep' },
+    ended ? { label: 'Take off the list', lead: <Icon icon={X} size="sm" />, onSelect: () => void stopDownload(d.id) }
+      : { label: 'Remove…', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: onDrop },
   ]
-  const open = d.state === 'done' && !gone ? onOpen : onHub
+  const open = ended && !gone ? onOpen : onHub
+  const name = <><span>{downloadName(d)}</span>{d.quant && <span className="d-mono">{d.quant}</span>}</>
   return (
     <ContextMenu items={menu}>
       <div className="mdl-dl">
-        <span className="mdl-dl__lead" data-state={d.state}><Icon icon={s.icon} label={s.words || 'Downloading'} /></span>
+        <span className="mdl-dl__lead" data-state={d.state}><Icon icon={s.icon} label={s.words} /></span>
         <div className="mdl-dl__text">
-          <button type="button" className="mdl-dl__name" onClick={open} title={d.local_id}><span>{downloadName(d)}</span><span className="d-mono">{d.quant}</span></button>
-          <span className="mdl-dl__state">{d.state === 'failed' ? d.problem ?? words : words}</span>
+          {open ? <button type="button" className="mdl-dl__name" onClick={open} title={d.local_id}>{name}</button> : <span className="mdl-dl__name" title={d.local_id}>{name}</span>}
+          <span className="mdl-dl__state">{howItGoes(d, gone)}</span>
+          <span className="mdl-dl__from" title={d.from}>{d.from.replace(/^https?:\/\//, '')}</span>
         </div>
         <div className="mdl-dl__do">
-          {under(d) && <Button size="sm" variant="ghost" onClick={() => void stopDownload(d.id)}>Stop</Button>}
-          {(d.state === 'stopped' || d.state === 'failed') && <Button size="sm" onClick={() => void startDownload(d.repo, d.quant)}>{d.state === 'stopped' ? 'Go on' : 'Try again'}</Button>}
+          {under(d) && <Button size="sm" variant="ghost" aria-label={`Pause ${downloadName(d)}`} onClick={() => void pauseDownload(d.id)}><Icon icon={Pause} size="sm" />Pause</Button>}
+          {(d.state === 'paused' || d.state === 'failed') && <Button size="sm" aria-label={`${d.state === 'paused' ? 'Go on with' : 'Try again:'} ${downloadName(d)}`} onClick={() => void resumeDownload(d.id)}><Icon icon={Play} size="sm" />{d.state === 'paused' ? 'Go on' : 'Try again'}</Button>}
           <Menu align="end" items={menu} trigger={<Button variant="ghost" size="sm" iconOnly aria-label={`More for ${downloadName(d)}`}><Icon icon={Ellipsis} size="sm" /></Button>} />
         </div>
-        {under(d) && <Bar part={partOf(d)} label={`How far ${downloadName(d)} is`} />}
+        {unfinished(d) && <Bar part={partOf(d)} label={`How far ${downloadName(d)} is`} />}
       </div>
     </ContextMenu>
   )
 }
 
-export function DownloadsMain({ onOpen, onHub, onFind }: { onOpen: (id: string) => void; onHub: (repo: string) => void; onFind: () => void }) {
+export function DownloadsMain({ onOpen, onHub, onFind, onAddress }: { onOpen: (id: string) => void; onHub: (d: Download) => void; onFind: () => void; onAddress: () => void }) {
   const list = useDownloads((s) => s.list)
   const models = useLocal((s) => s.list?.models)
-  const rates = useRates(list)
   const [drop, setDrop] = useState<Download | null>(null)
-  const now = list.filter(under), rest = [...list.filter((d) => !under(d))].reverse()
+  const now = list.filter(unfinished), rest = list.filter((d) => d.state === 'done').reverse()
+  const going = now.filter(under), waiting = now.filter((d) => d.state !== 'downloading')
   const rows = (some: Download[]) => (
-    <div className="d-settings">{some.map((d) => <DownloadRow key={d.id} d={d} rate={rates[d.id] ?? null} gone={d.state === 'done' && Boolean(models) && !models!.some((m) => m.id === d.local_id)} onOpen={() => onOpen(d.local_id)} onHub={() => onHub(d.repo)} onDrop={() => setDrop(d)} />)}</div>
+    <div className="d-settings">{some.map((d) => (
+      <DownloadRow key={d.id} d={d} first={d.id === waiting[0]?.id} last={d.id === waiting.at(-1)?.id} alone={now.length < 2} gone={d.state === 'done' && Boolean(models) && !models!.some((m) => m.id === (d.part_for ?? d.local_id))}
+        onOpen={() => onOpen(d.part_for ?? d.local_id)} onHub={d.repo ? () => onHub(d) : null} onDrop={() => setDrop(d)} />
+    ))}</div>
   )
-  const speed = now.reduce((n, d) => n + (rates[d.id] ?? 0), 0)
+  const speed = going.reduce((n, d) => n + (d.per_second ?? 0), 0), left = going.reduce((n, d) => n + d.total - d.done, 0)
+  const each = async (some: Download[], what: (id: string) => Promise<void>) => { for (const d of some) await what(d.id) }
+  const menu: MenuEntry[] = [
+    // The last first: else the next would begin each time one is paused.
+    { label: 'Pause all', lead: <Icon icon={Pause} size="sm" />, disabled: !going.length, onSelect: () => void each([...going].reverse(), pauseDownload) },
+    { label: 'Go on with all', lead: <Icon icon={Play} size="sm" />, disabled: going.length === now.length, onSelect: () => void each(now.filter((d) => !under(d)), resumeDownload) },
+    { kind: 'sep' },
+    { label: 'Take the finished off the list', lead: <Icon icon={X} size="sm" />, disabled: !rest.length, onSelect: () => void each(rest, (id) => stopDownload(id)) },
+  ]
   return (
-    <Main title="Downloads" sub={now.length ? [`${now.length} coming`, speed ? `${shortSize(speed)}/s` : null].filter(Boolean).join(' · ') : 'Nothing is coming now'}>
+    <Main title="Downloads" menu={list.length ? menu : undefined} sub={going.length ? [`${plural(going.length, 'download')} to come`, speed ? `${shortSize(speed)}/s` : null, speed ? leftOf(left, speed) : null].filter(Boolean).join(' · ') : 'Nothing is coming now'}
+      actions={<Button size="sm" variant="ghost" onClick={onAddress}><Icon icon={Link} size="sm" />From an address…</Button>}>
       <div className="app-page"><div className="app-page__inner app-page__inner--narrow mdl-page">
-        {!list.length && <Empty icon={FolderDown} title="No downloads yet" text="A model you download comes here, with how far it is. It goes on if you close this window." action={<Button variant="primary" onClick={onFind}>Find new models</Button>} />}
-        {now.length > 0 && <Section title="Coming now" about="One at a time, so each comes as fast as it can. Each file is checked before it is used, and a stopped one goes on from where it was.">{rows(now)}</Section>}
-        {rest.length > 0 && <Section title="Before">{rows(rest)}</Section>}
+        {!list.length && <Empty icon={FolderDown} title="No downloads yet" text="A model you download comes here, with how far it is. It goes on if you close this window." action={<><Button variant="primary" onClick={onFind}>Find new models</Button><Button onClick={onAddress}>From an address…</Button></>} />}
+        {now.length > 0 && <Section title="To come" about="In this order, one at a time, so each comes as fast as it can; Settings can let several come together. A paused one goes on from where it was, and so does one that broke off, by itself, also after Demido was closed.">{rows(now)}</Section>}
+        {rest.length > 0 && <Section title="Finished">{rows(rest)}</Section>}
       </div></div>
       {drop && (
-        <Dialog open onOpenChange={(o) => !o && setDrop(null)} title={`Remove what came of ${downloadName(drop)}?`}
-          text={`${shortSize(drop.done)} of it is deleted from the disk. To have it again, all of it has to be downloaded.`}
+        <Dialog open onOpenChange={(o) => !o && setDrop(null)} title={`Remove the download of ${downloadName(drop)}?`}
+          text={drop.done ? `${shortSize(drop.done)} of it is deleted from the disk. To have it again, all of it has to be downloaded.` : 'Nothing of it came yet. It is taken off the list.'}
           actions={<><Button onClick={() => setDrop(null)}>Keep it</Button><Button variant="danger" onClick={() => { void stopDownload(drop.id, true); setDrop(null) }}>Remove</Button></>} />
       )}
     </Main>

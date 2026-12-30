@@ -73,4 +73,19 @@ describe('the Settings screen', () => {
     expect([...names].sort()).toEqual(['A new one', 'Desktop of windows', 'Mark a message read when I open it', 'Show mail as text', 'Stop when I speak', 'Unload when idle'])
     expect(screen.queryByText('Not built yet')).toBeNull()
   })
+
+  it('says who begins a new session, where that is left to Demido or the one chosen is gone', async () => {
+    const first = (value: string) => ({ def: { ...declared('sessions.model', 'sessions', 'Begin new sessions with').def, kind: { type: 'text', secret: false, code: true }, default: '' }, value, changed: Boolean(value) })
+    let value = ''
+    core.reply('GET', /^\/settings$/, () => ({ sections: [{ id: 'sessions', title: 'Sessions', lead: null }], settings: [first(value)] }))
+    core.reply('GET', /^\/models\/first$/, () => ({ model: 'Lumen-7B-Instruct-Q4_K_M', chosen: false }))
+    const follow = await show()
+    void follow(); await settle(20)
+    act(() => { fireEvent.click([...document.querySelectorAll<HTMLElement>('.scr__side .d-place')].find((p) => p.dataset.item === 'Sessions')!) })
+    await settle(350)
+    expect(screen.getByText(/Now that is Lumen-7B/)).toBeTruthy()
+    value = 'Gone-3B-Q4_K_M'
+    void follow(); await settle(350)
+    expect(screen.getByText(/Gone-3B.* is not here now, so Lumen-7B.* answers/)).toBeTruthy()
+  })
 })

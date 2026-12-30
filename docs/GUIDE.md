@@ -60,8 +60,16 @@ The question says exactly what will happen. **Always here** means that one tool,
 
 ## Models
 
-**Models** shows what you have, what each is doing and how much memory it takes. **Discover** finds others on Hugging Face and marks the
-size that fits your computer. A model is loaded when it is needed and let go when it is not.
+**Models** shows what you have, what each is doing and how much memory it takes. **Discover** finds others on Hugging Face or ModelScope and
+marks the size that fits your computer. For a model from anywhere else, paste its address into the search: Demido looks first and says what it
+is, how large, and who gives it. A model is loaded when it is needed and let go when it is not.
+
+**Downloads** can be paused and put in order, and go on after a break. A model's menu moves it to another disk, or makes it the one new
+sessions begin with. On its page you can save several sets of settings and choose which it uses; a session can choose another. When its maker
+has put out a newer version, that is said there, and nothing is downloaded until you ask.
+
+**For other programs** lets an editor or a script use your models, as it would OpenAI's: turn it on, make a key, and copy both into the
+program. It is off until you turn it on, and for this computer only unless you say otherwise. You see who asked for what, never the words.
 
 **Providers** adds models that run elsewhere: with your own key (Anthropic, Gemini, OpenRouter), with your own subscription (Claude Code,
 OpenCode), or on a server of your own (LM Studio, Ollama, llama.cpp, vLLM). What each answer costs is counted, and you can set a limit

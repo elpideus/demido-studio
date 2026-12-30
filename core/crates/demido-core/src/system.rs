@@ -370,16 +370,47 @@ pub fn advise(family: &str, arch: &str, gpus: &[Gpu]) -> Advice {
     Advice { runtime: "llama.cpp".into(), source: "https://github.com/ggml-org/llama.cpp/releases".into(), recommended, others: options }
 }
 
-/// Free bytes on the disk a folder is on. `None` when it cannot be told.
+/// Free bytes on the disk a folder is on, for the person who runs Demido. `None` when it cannot be told. The system is
+/// asked for the folder itself: a list of disks leaves out shares on the home network, where many keep their models.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)] // What it counts in is as wide as each system has it.
 pub fn free_bytes(folder: &std::path::Path) -> Option<u64> {
-    let folder = folder.canonicalize().ok()?;
-    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
-    disks.iter().filter(|d| folder.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()).map(|d| d.available_space())
+    use std::os::unix::ffi::OsStrExt;
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `folder` is a C string that lives through the call, which fills `disk` when it says 0.
+    let disk = unsafe { (libc::statvfs(folder.as_ptr(), disk.as_mut_ptr()) == 0).then(|| disk.assume_init()) }?;
+    (disk.f_bavail as u64).checked_mul(disk.f_frsize as u64)
+}
+
+/// As above.
+#[cfg(windows)]
+pub fn free_bytes(folder: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let folder: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    // SAFETY: `folder` ends in a zero and lives through the call, which writes to `free` only.
+    let told = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (told != 0).then_some(free)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each folder's own disk is asked, also one that no list of disks has (`/dev/shm` is in memory).
+    #[test]
+    fn the_free_room_is_that_of_the_folder() {
+        assert!(free_bytes(&std::env::temp_dir()).is_some_and(|free| free > 0));
+        assert_eq!(free_bytes(std::path::Path::new("/there/is/no/such/folder")), None);
+        #[cfg(target_os = "linux")]
+        if std::path::Path::new("/dev/shm").is_dir() {
+            let said = std::process::Command::new("df").args(["-B1", "--output=avail", "/dev/shm"]).output().unwrap();
+            let df: u64 = String::from_utf8_lossy(&said.stdout).lines().last().unwrap().trim().parse().unwrap();
+            let ours = free_bytes(std::path::Path::new("/dev/shm")).unwrap();
+            assert!(ours.abs_diff(df) < 1 << 30, "{ours} and {df}");
+        }
+    }
 
     fn nvidia(cuda: Option<&str>) -> Gpu {
         Gpu {

@@ -21,8 +21,10 @@ pub(crate) mod gguf;
 mod known;
 pub use known::{Chooses, Tried};
 mod loading;
+pub mod moving;
 mod router;
 pub mod sampling;
+pub mod sets;
 mod setups;
 pub use setups::Way;
 
@@ -44,7 +46,7 @@ use crate::events::EventLog;
 use crate::runtime::Runtimes;
 use crate::settings::Settings;
 use crate::stopping::unless_stopped;
-use crate::{Error, Result, now_ms};
+use crate::{Error, Result, now_ms, refused};
 
 /// A router with nothing loaded is stopped after this long.
 const ROUTER_IDLES_FOR: Duration = Duration::from_secs(300);
@@ -66,6 +68,10 @@ pub struct LocalModel {
     /// The folder of the person's it is in (IDEAS 86, DECISIONS K38), when it is not in Demido's own models folder.
     #[serde(default)]
     pub folder: Option<String>,
+    /// Demido may delete it: it is in Demido's own folder, or Demido put it into the person's (a download, or one moved
+    /// there). What it only found in a folder of theirs may be another program's too.
+    #[serde(default)]
+    pub deletable: bool,
     /// The file or folder, inside the models folder.
     pub file: String,
     /// Bytes on disk.
@@ -314,6 +320,12 @@ pub struct Engine {
     router_idles_for: Duration,
     /// Tests only: stands in for the "Idle unload" setting, whose shortest choice is a minute.
     idle_for_tests: Option<Duration>,
+    /// Where the saved sets of settings are (`sets`).
+    db: Option<Arc<crate::db::Db>>,
+    /// The models whose files are being changed, and why: not loaded and not deleted meanwhile.
+    held: std::sync::Mutex<HashMap<String, &'static str>>,
+    /// The move that goes, or the last one (`moving`).
+    moves: moving::Moves,
 }
 
 impl Engine {
@@ -345,6 +357,9 @@ impl Engine {
             rereads_presets: AtomicBool::new(true),
             router_idles_for: ROUTER_IDLES_FOR,
             idle_for_tests: None,
+            db: None,
+            held: std::sync::Mutex::default(),
+            moves: moving::Moves::default(),
         }
     }
 
@@ -478,7 +493,8 @@ impl Engine {
         let mut out = HashMap::new();
         for m in self.on_disk() {
             let sources: Value = std::fs::read(self.path_of(&m).with_file_name(".sources.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-            if let Some(repo) = sources[Self::noted_as(&m)]["repo"].as_str() {
+            // A file at an address has none.
+            if let Some(repo) = sources[Self::noted_as(&m)]["repo"].as_str().filter(|r| !r.is_empty()) {
                 out.insert(m.id.clone(), repo.to_string());
             }
         }
@@ -536,7 +552,7 @@ impl Engine {
         Ok(Origins {
             in_file: header.as_ref().and_then(|h| h.base_repo.clone()),
             in_card: source["base_model"].as_str().map(str::to_string),
-            downloaded_from: source["repo"].as_str().map(str::to_string),
+            downloaded_from: source["repo"].as_str().filter(|r| !r.is_empty()).map(str::to_string),
             architecture: header.and_then(|h| h.architecture),
             vision_part: source.get("vision_part").cloned().filter(|v| !v.is_null()),
         })
@@ -683,13 +699,22 @@ impl Engine {
         self.status_with(false).runtime.unwrap_or_default()
     }
 
-    /// A model's settings: what each way of answering is sent with, and why.
+    /// A model's usual settings: what each way of answering is sent with, and why.
     pub fn model_settings(&self, id: &str) -> Result<sampling::ModelSettings> {
+        self.settings_with(id, None)
+    }
+
+    /// The same, with a saved set of the person's in place of what they usually have (`sets`).
+    fn settings_with(&self, id: &str, set: Option<sets::ModelSet>) -> Result<sampling::ModelSettings> {
         let m = self.on_disk_named(id)?;
         let header = self.header(&m);
         let in_file = header.as_ref().map(|h| h.sampling).unwrap_or_default();
         let maker = self.maker_of(&m, header.clone()).or_else(|| self.maker_found(id, header));
-        Ok(sampling::decide(id, self.yours.of(id), maker, in_file))
+        let mut yours = self.yours.of(id);
+        if let Some(set) = set {
+            (yours.thinking, yours.plain, yours.changed_at) = (set.thinking, set.plain, set.changed_at);
+        }
+        Ok(sampling::decide(id, yours, maker, in_file))
     }
 
     /// Keeps the person's own settings for a model; empty for both ways of answering, it follows its maker
@@ -701,16 +726,20 @@ impl Engine {
         self.model_settings(id)
     }
 
-    /// What an answer of this model is sent with, thinking or not. Empty: nothing, and the file's own or the
-    /// runtime's settings apply.
+    /// What an answer of this model is sent with, thinking or not, by the set it uses (`sets`). Empty: nothing, and the
+    /// file's own or the runtime's settings apply.
     pub fn sampling_for(&self, id: &str, thinks: bool) -> sampling::Sampling {
+        self.sampling_with(id, self.set_in_use(id), thinks)
+    }
+
+    fn sampling_with(&self, id: &str, set: Option<sets::ModelSet>, thinks: bool) -> sampling::Sampling {
         // Debug builds only: no maker's settings, for a trial to measure what they change
         // (`core/dev/makers-settings-trial.py`, DECISIONS K30).
         #[cfg(debug_assertions)]
         if std::env::var_os("DEMIDO_DEV_NO_MAKER_SAMPLING").is_some() {
             return sampling::Sampling::default();
         }
-        match self.model_settings(id) {
+        match self.settings_with(id, set) {
             Ok(s) if thinks => s.thinking.sent,
             Ok(s) => s.plain.sent,
             Err(_) => sampling::Sampling::default(),
@@ -979,6 +1008,12 @@ impl Engine {
                 keys.push(("mmproj", vision.display().to_string()));
             }
         }
+        // One made to turn texts into numbers does only that, and only when it was loaded for it.
+        for m in self.on_disk() {
+            if self.header(&m).is_some_and(|h| h.embeds) {
+                sections.entry(m.id.clone()).or_default().push(("embeddings", "true".into()));
+            }
+        }
         for (model, keys) in sections {
             // A name that would break the file's sections is left at the context for every model, run all on the card.
             if model.contains([']', '[', '\n', '\r', ';', '=']) {
@@ -1136,7 +1171,11 @@ impl Engine {
         let mut found: Vec<LocalModel> = Vec::new();
         for (i, dir) in self.folders().into_iter().enumerate() {
             let folder = (i > 0).then(|| dir.display().to_string());
+            // What was written down there by the downloader or by a move: only that came from Demido.
+            let noted: serde_json::Map<String, Value> =
+                if i > 0 { std::fs::read(dir.join(".sources.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() } else { Default::default() };
             for mut m in self.on_disk_in(&dir) {
+                m.deletable = i == 0 || noted.get(&Self::noted_as(&m)).is_some_and(|s| s["moved_at"].is_i64() || s["files"].as_array().is_some_and(|f| !f.is_empty()));
                 if found.iter().any(|f| f.id == m.id) {
                     m.id = format!("{} ({})", m.id, dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                 }
@@ -1172,6 +1211,7 @@ impl Engine {
                 Some(LocalModel {
                     id,
                     folder: None,
+                    deletable: false,
                     file: name,
                     size,
                     state: "unloaded".into(),
@@ -1424,18 +1464,19 @@ impl Engine {
     /// downloaded through Demido can be downloaded again.
     pub async fn delete(&self, id: &str) -> Result<LocalModel> {
         let m = self.on_disk_named(id)?;
-        // A folder of the person's (K38) may be another program's too: Demido deletes only from its own.
-        if let Some(folder) = &m.folder {
-            return Err(Error::Invalid(format!("{id} is in a folder of yours ({folder}), which Demido only reads models from: delete it there.")));
+        // A folder of the person's (K38) may be another program's too: Demido deletes there only what it put there.
+        if let Some(folder) = m.folder.as_ref().filter(|_| !m.deletable) {
+            return Err(Error::Invalid(format!("{id} is in a folder of yours ({folder}), and Demido did not put it there: delete it there yourself, or move it to Demido's own folder first.")));
         }
         if self.writing(id) > 0 {
             return Err(Error::Busy(format!("{id} is writing an answer. Stop it first, then delete it.")));
         }
+        self.held(id)?;
         // Unloaded first, and waited for: a file a program has open cannot be deleted on Windows.
         self.unload_and_wait(id, "it is being deleted").await;
-        let path = self.models_dir.join(&m.file);
-        // Only ever something directly in the models folder: what `on_disk` found there.
-        if path.parent() != Some(self.models_dir.as_path()) {
+        let (root, path) = (self.root_of(&m), self.path_of(&m));
+        // Only ever something directly in a models folder: what `on_disk` found there.
+        if path.parent() != Some(root.as_path()) {
             return Err(Error::Invalid(format!("{} is not in the models folder.", path.display())));
         }
         // Gigabytes: a disk may take its time over them.
@@ -1448,13 +1489,19 @@ impl Engine {
             Ok(())
         })
         .await?;
-        let sources_path = self.models_dir.join(".sources.json");
+        let sources_path = root.join(".sources.json");
         if let Some(mut sources) = std::fs::read(&sources_path).ok().and_then(|b| serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok())
-            && sources.remove(id).is_some()
+            && sources.remove(&Self::noted_as(&m)).is_some()
         {
-            let _ = crate::files::write(&sources_path, serde_json::to_vec_pretty(&sources)?);
+            // Nothing is left behind in a folder of the person's.
+            let _ = if sources.is_empty() { std::fs::remove_file(&sources_path) } else { crate::files::write(&sources_path, serde_json::to_vec_pretty(&sources)?) };
         }
         let _ = self.yours.forget(id);
+        self.forget_sets(id);
+        // New sessions begin with it no more: as Demido picks, until the person chooses another (I51).
+        if self.settings.value::<String>("sessions.model").is_ok_and(|chosen| chosen == id) {
+            let _ = self.settings.reset("sessions.model");
+        }
         self.headers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         self.events.append("model.deleted", Some(id), json!({ "file": m.file, "size": m.size }))?;
         Ok(m)
@@ -1522,6 +1569,34 @@ impl Engine {
             self.known.learn_speed(model, self.identity(&on_disk), answer.timings.per_second);
         }
         outcome
+    }
+
+    /// Passes what another program asks of a loaded model to the runtime as it is (`given`), and its answer back as it
+    /// comes. For as long as the second value is held, the model counts as writing.
+    pub async fn pass(&self, model: &str, path: &str, body: &Value) -> Result<(reqwest::Response, Writing)> {
+        let mut live = self.live.lock().await;
+        let Some(l) = live.as_mut() else {
+            return Err(Error::Busy(format!("\"{model}\" was unloaded just now. Ask again.")));
+        };
+        let writing = Writing::of(&self.answering, model);
+        l.used.insert(model.to_string(), Instant::now());
+        l.empty_since = None;
+        let (address, key) = (l.router.address(), l.router.key());
+        drop(live);
+        let http = reqwest::Client::builder().no_proxy().build().map_err(|e| Error::Other(e.to_string()))?;
+        let res = http.post(format!("{address}{path}")).bearer_auth(key).json(body).send().await;
+        let res = res.map_err(|e| Error::Other(refused::logged("The model runtime did not answer. Ask again.", &refused::whole(&e))))?;
+        Ok((res, writing))
+    }
+
+    /// Whether a model thinks before it answers when nobody says otherwise, as the runtime said when it loaded it.
+    pub fn thinks(&self, id: &str) -> bool {
+        self.on_disk_named(id).ok().and_then(|m| self.known.about(id, self.identity(&m))).and_then(|f| f.thinking).is_some_and(|t| !t.is_empty())
+    }
+
+    /// Whether a model was made to turn texts into numbers, and writes no answers.
+    pub fn only_embeds(&self, id: &str) -> bool {
+        self.on_disk_named(id).ok().and_then(|m| self.header(&m)).is_some_and(|h| h.embeds)
     }
 
     /// Ends the thought a model is in, so that it goes on to its answer. `answer` is the runtime's name for
@@ -1603,7 +1678,7 @@ impl Engine {
 
 /// An answer a model is writing, counted for as long as this is held: however the answer ends, and also when whoever
 /// waited for it is gone.
-struct Writing {
+pub struct Writing {
     all: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     model: String,
 }

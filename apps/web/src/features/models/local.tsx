@@ -1,16 +1,22 @@
 /* A model on this computer: its row in the list, its page, and more about it at the right. */
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { AudioLines, Brain, Copy, Eye, FlaskConical, FolderOpen, MessageSquarePlus, Power, PowerOff, SlidersHorizontal, Trash2, Video, Wrench } from 'lucide-react'
+import { AudioLines, Brain, Copy, Eye, FlaskConical, FolderOpen, FolderOutput, MessageCircleHeart, MessageSquarePlus, Power, PowerOff, SlidersHorizontal, Trash2, Video, Wrench } from 'lucide-react'
 import { deleteLocal, loadLocal, stopTrying, unloadLocal, unloadsIn, useLocal, type LocalModel, type ModelList } from '@/data/local-models'
+import { FIRST_MODEL } from '@/data/model-choices'
+import { farOf, passOver, stopMoving, takeNewer, useCare } from '@/data/model-care'
 import { nameOf } from '@/data/model-names'
+import { useDownloads } from '@/data/hub'
 import { newSession } from '@/data/real-sessions'
+import { setSetting, useSetting } from '@/data/settings'
+import { toast } from '@/data/toasts'
 import { Button, Dialog, Glyph, Icon, Signal, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { shortSize } from '@/ui/format'
+import { dayMonth, shortSize } from '@/ui/format'
 import { Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Main } from '@/ui/screen'
 import { HowPart } from './how'
+import { MovingBar } from './move'
 import { Bar, CanDo, CardMemory, type Can } from './parts'
 import { SamplingPart } from './sampling'
 import { SightPart, type Sight } from './sight'
@@ -25,7 +31,7 @@ function useNow(everyMs: number): number {
 }
 
 /** What is asked for in a dialog: from a model's row, or from its page. */
-export type Asked = { what: 'delete' | 'words'; id: string }
+export type Asked = { what: 'delete' | 'words' | 'move'; id: string }
 
 /** What can be done with a model on this computer: behind the arrow on its page, and on its row. */
 export function useLocalMenu(ask: (a: Asked) => void): (m: LocalModel) => MenuEntry[] {
@@ -33,10 +39,13 @@ export function useLocalMenu(ask: (a: Asked) => void): (m: LocalModel) => MenuEn
   const waiting = useLocal((s) => s.waiting)
   const trying = useLocal((s) => s.trying)
   const runtime = useLocal((s) => Boolean(s.list?.engine.runtime))
+  const first = useSetting<string>(FIRST_MODEL, '')
+  const moving = useMoving()
   return (m) => {
-    const busy = Boolean(waiting[m.id]) || m.state === 'loading'
+    const busy = Boolean(waiting[m.id]) || m.state === 'loading' || moving(m.id) !== null
     return [
       { label: 'New session with it', lead: <Icon icon={MessageSquarePlus} size="sm" />, disabled: !runtime, onSelect: () => void startWith(m.id, go) },
+      { label: 'Begin new sessions with it', lead: <Icon icon={MessageCircleHeart} size="sm" />, checked: first === m.id, onSelect: () => beginWith(first === m.id ? null : m.id) },
       m.state === 'loaded'
         ? { label: 'Unload', lead: <Icon icon={PowerOff} size="sm" />, disabled: busy, onSelect: () => void unloadLocal(m.id) }
         : { label: 'Load', lead: <Icon icon={Power} size="sm" />, disabled: busy || !runtime, onSelect: () => void loadLocal(m.id) },
@@ -47,9 +56,20 @@ export function useLocalMenu(ask: (a: Asked) => void): (m: LocalModel) => MenuEn
         : { label: 'Try how it uses tools', lead: <Icon icon={FlaskConical} size="sm" />, disabled: !runtime, onSelect: () => tryTools(m.id) },
       { label: 'Copy the name', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(m.id) },
       { kind: 'sep' },
-      { label: 'Delete…', hint: m.folder ? 'only in your folder' : undefined, lead: <Icon icon={Trash2} size="sm" />, danger: true, disabled: busy || Boolean(m.folder), onSelect: () => ask({ what: 'delete', id: m.id }) },
+      { label: 'Move to another folder…', lead: <Icon icon={FolderOutput} size="sm" />, disabled: busy, onSelect: () => ask({ what: 'move', id: m.id }) },
+      { label: 'Delete…', hint: m.folder && !m.deletable ? 'only in your folder' : undefined, lead: <Icon icon={Trash2} size="sm" />, danger: true, disabled: busy || Boolean(m.folder && !m.deletable), onSelect: () => ask({ what: 'delete', id: m.id }) },
     ]
   }
+}
+/** Which model new sessions begin with; `null`: the one that is loaded or was used last. */
+function beginWith(id: string | null) {
+  setSetting(FIRST_MODEL, id ?? '')
+  toast(id ? `New sessions begin with ${nameOf(id).name}, and so does what you ask Demido.` : 'New sessions begin with the model that is loaded, or the one you used last.', undefined, 'task-done')
+}
+/** How far a model that is being moved is, in hundredths; `null` for one that is not. */
+function useMoving(): (id: string) => number | null {
+  const m = useCare((s) => s.moving)
+  return (id) => (m?.state === 'moving' && m.models.includes(id) && !m.moved.includes(id) ? (m.now === id || m.models.length === 1 ? farOf(m) : 0) : null)
 }
 async function startWith(id: string, go: ReturnType<typeof useNavigate>) {
   const made = await newSession(id)
@@ -60,11 +80,15 @@ export function LocalRow({ m, current, menu, onOpen }: { m: LocalModel; current:
   const waiting = useLocal((s) => s.waiting[m.id])
   const far = useLocal((s) => s.progress[m.id]) ?? 0
   const s = stateOf(m, waiting), { name, pack } = nameOf(m.id)
-  const now = s.busy ? `${s.words}${s.words === 'Loading' && far > 0 && far < 1 ? ` · ${Math.round(far * 100)}%` : ''}` : s.live ? `Loaded${m.needs_mb !== null ? ` · ${gb(m.needs_mb)} of memory` : ''}` : null
+  const first = useSetting<string>(FIRST_MODEL, '') === m.id
+  const newer = useCare((c) => Boolean(c.newer?.models.some((n) => n.model === m.id)))
+  const moved = useMoving()(m.id)
+  const now = moved !== null ? (moved > 0 ? `Moving · ${Math.floor(moved)}%` : 'To be moved') : s.busy ? `${s.words}${s.words === 'Loading' && far > 0 && far < 1 ? ` · ${Math.round(far * 100)}%` : ''}` : s.live ? `Loaded${m.needs_mb !== null ? ` · ${gb(m.needs_mb)} of memory` : ''}` : null
   return (
     <Row name={m.id} title={<span title={m.id}>{name}</span>} current={current} menu={menu} onSelect={onOpen}
       lead={<Glyph name={s.glyph} tone={s.live ? 'live' : undefined} busy={s.busy} label={s.words} />}
-      sub={now ?? ([pack, ...traits(m)].filter(Boolean).join(' · ') || s.words)} end={shortSize(m.size)} />
+      badge={newer ? <span className="d-badge">Newer</span> : undefined}
+      sub={now ?? ([pack, first ? 'begins new sessions' : null, ...traits(m)].filter(Boolean).join(' · ') || s.words)} end={shortSize(m.size)} />
   )
 }
 
@@ -93,18 +117,22 @@ export function LocalMain({ m, list, sight, menu, asked, ask, onRuntime }: { m: 
   const e = list.engine, s = stateOf(m, waiting), { name, pack } = nameOf(m.id)
   const left = m.state === 'loaded' ? unloadsIn(m, readAt, now) : null
   const words = asked?.what === 'words' && asked.id === m.id
+  const first = useSetting<string>(FIRST_MODEL, '') === m.id
+  const moving = useCare((c) => (c.moving?.state === 'moving' && c.moving.models.includes(m.id) && !c.moving.moved.includes(m.id) ? c.moving : null))
   const heard = useCallback(() => ask(null), [ask])
   return (
-    <Main title={name} menu={menu} sub={[pack, s.words, left !== null ? `unloads in ${wait(left)} if unused` : null].filter(Boolean).join(' · ')}
+    <Main title={name} menu={menu} sub={[pack, s.words, left !== null ? `unloads in ${wait(left)} if unused` : null, first ? 'new sessions begin with it' : null].filter(Boolean).join(' · ')}
       actions={<>
         {m.state === 'loaded' ? <Button size="sm" variant="ghost" disabled={s.busy} onClick={() => void unloadLocal(m.id)}>{waiting === 'unloading' ? 'Unloading…' : 'Unload'}</Button>
-          : <Button size="sm" variant="ghost" disabled={s.busy || !e.runtime} onClick={() => void loadLocal(m.id)}>{s.busy ? `${s.words}…` : 'Load'}</Button>}
+          : <Button size="sm" variant="ghost" disabled={s.busy || !e.runtime || Boolean(moving)} onClick={() => void loadLocal(m.id)}>{s.busy ? `${s.words}…` : 'Load'}</Button>}
         <Button size="sm" variant="primary" disabled={!e.runtime} onClick={() => void startWith(m.id, go)}>New session with it</Button>
       </>}>
       <div className="app-page"><div className="app-page__inner mdl-page">
         {!e.runtime && <Signal level="caution" actions={<Button size="sm" onClick={onRuntime}>See the runtime</Button>}>Nothing can be loaded yet: there is no runtime here that starts.</Signal>}
         {notWhole(m) && <Signal level="caution">This file is only {shortSize(m.size)}: too small to be a model. Its download may not have finished.</Signal>}
         {s.words === 'Loading' && <div className="mdl-loading"><span>Putting it on the graphics card{far > 0 && far < 1 ? `: ${Math.round(far * 100)}%` : ''}</span><Bar part={far * 100} unknown={far <= 0} label="Loading" /></div>}
+        {moving && <div className="mdl-moving"><MovingBar m={moving} /><Button size="sm" variant="ghost" onClick={() => void stopMoving()}>Stop</Button></div>}
+        <NewerPart id={m.id} />
         <div className="app-cols">
           <div>
             <CanDo all={abilities(m, sight, trying)} />
@@ -121,7 +149,17 @@ export function LocalMain({ m, list, sight, menu, asked, ask, onRuntime }: { m: 
   )
 }
 
-export function LocalDetails({ m, folder, onFolders }: { m: LocalModel; folder: string; onFolders: () => void }) {
+/** That a newer version of it is where it came from, and what can be done about that. */
+function NewerPart({ id }: { id: string }) {
+  const n = useCare((s) => s.newer?.models.find((x) => x.model === id))
+  const coming = useDownloads((s) => s.list.some((d) => d.replaces === id && d.state !== 'done'))
+  if (!n) return null
+  const when = n.changed && !Number.isNaN(Date.parse(n.changed)) ? ` It is from ${dayMonth(Date.parse(n.changed))}.` : ''
+  return coming ? <Signal level="note">Its newer version is among the downloads. This one stays until that is here whole.</Signal>
+    : <Signal level="note" actions={<><Button size="sm" onClick={() => void takeNewer(id)}>Download it · {shortSize(n.size)}</Button><Button size="sm" variant="ghost" onClick={() => void passOver(id)}>Not this one</Button></>}>There is a newer version of it at {n.from.replace(/^https?:\/\//, '')}.{when} It takes the place of this one once it is here whole and checked; your settings stay.</Signal>
+}
+
+export function LocalDetails({ m, folder, onFolders, onMove }: { m: LocalModel; folder: string; onFolders: () => void; onMove: () => void }) {
   const where = m.folder ?? folder
   const path = `${where.replace(/[\\/]$/, '')}${where.includes('\\') ? '\\' : '/'}${m.file}`
   return (
@@ -145,6 +183,7 @@ export function LocalDetails({ m, folder, onFolders }: { m: LocalModel; folder: 
         </FactList>
         <List label="Where it is kept">
           <Row lead={<Icon icon={Copy} />} title="Copy the path" opens={false} onSelect={() => void copyText(path)} />
+          <Row lead={<Icon icon={FolderOutput} />} title="Move to another folder…" opens={false} onSelect={onMove} />
           <Row lead={<Icon icon={FolderOpen} />} title="Folders of models…" opens={false} onSelect={onFolders} />
         </List>
       </Fold>
@@ -155,7 +194,7 @@ export function LocalDetails({ m, folder, onFolders }: { m: LocalModel; folder: 
 export function DeleteDialog({ m, onClose }: { m: LocalModel; onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={`Delete ${nameOf(m.id).name}?`}
-      text={<>{m.file} goes from the models folder{m.state === 'loaded' ? ', after it is unloaded' : ''}, and {shortSize(m.size)} of the disk is free again. It cannot be undone; a model from Hugging Face can be downloaded again. Sessions that use it keep their messages, and need another model to go on.</>}
+      text={<>{m.file} goes from {m.folder ?? 'the models folder'}{m.state === 'loaded' ? ', after it is unloaded' : ''}, and {shortSize(m.size)} of the disk is free again. It cannot be undone; a downloaded model can be downloaded again. Sessions that use it keep their messages, and need another model to go on.</>}
       actions={<><Button onClick={onClose}>Keep it</Button><Button variant="danger" onClick={() => { onClose(); void deleteLocal(m.id) }}>Delete {shortSize(m.size)}</Button></>} />
   )
 }

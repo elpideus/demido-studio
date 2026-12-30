@@ -9,7 +9,8 @@ import { toast } from './toasts'
 import { count } from '@/ui/format'
 
 /** `context`: what it is loaded with room for; `own_context`: whether that is its own, or the one for every model. */
-export interface LocalModel { id: string; folder?: string | null; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null; chooses?: { listed: number; moved: number; of: number; tried_at: number } | null; copies?: [number, number] | null; setup: Setup; sight?: [number, number] | null; vision_part?: string | null }
+/** `deletable`: Demido may delete it, as it put it where it is. Not so what it only found in a folder of the person's. */
+export interface LocalModel { id: string; folder?: string | null; deletable?: boolean; file: string; size: number; state: 'unloaded' | 'loading' | 'loaded'; context_length: number | null; needs_mb: number | null; context: number; own_context: boolean; idle_for_s: number | null; unloads_in_s: number | null; loads_in_ms: number | null; tokens_per_second: number | null; thinking: string[] | null; takes: string[] | null; tried: Tried | null; chooses?: { listed: number; moved: number; of: number; tried_at: number } | null; copies?: [number, number] | null; setup: Setup; sight?: [number, number] | null; vision_part?: string | null }
 /** How a model is run (DECISIONS K37). `experts`: how many it is made of, `null` for a model that is not (it runs one
     way). `cache_mib`: the card's memory for the experts used most, as the runtime has it or the person set it; `null`
     while it is fitted as the model loads. */
@@ -191,16 +192,18 @@ export interface Chosen { sent: Sampling; in_effect: Sampling; from: 'yours' | '
 export interface MakerSays { who: string; source: string; read_on: string | null; how: 'card' | 'generation_config'; thinking: Sampling; plain: Sampling; found: string | null }
 export interface ModelSettings { model: string; thinking: Chosen; plain: Chosen; maker: MakerSays | null; yours: { thinking: Sampling; plain: Sampling; changed_at: number }; in_file: Sampling; runtime: Sampling }
 
+/** `set`: a saved set of its settings, in place of its usual ones. */
+const settingsAt = (id: string, set?: string | null) => `/models/${encodeURIComponent(id)}/settings${set ? `?set=${encodeURIComponent(set)}` : ''}`
 /** A model's settings, thinking and not. Throws with the core's words. */
-export function readModelSettings(id: string): Promise<ModelSettings> {
-  return coreGet<ModelSettings>(`/models/${encodeURIComponent(id)}/settings`)
+export function readModelSettings(id: string, set?: string | null): Promise<ModelSettings> {
+  return coreGet<ModelSettings>(settingsAt(id, set))
 }
 
 /** Keeps the person's own settings for a model; both empty, it follows its maker again. The settings now, or null with the reason shown. */
-export async function saveModelSettings(id: string, thinking: Sampling, plain: Sampling): Promise<ModelSettings | null> {
+export async function saveModelSettings(id: string, thinking: Sampling, plain: Sampling, set?: string | null): Promise<ModelSettings | null> {
   try {
-    const now = await coreSend<ModelSettings>('PUT', `/models/${encodeURIComponent(id)}/settings`, { thinking, plain })
-    toast(`Kept: ${id} is asked with your settings from its next answer.`, undefined, 'task-done')
+    const now = await coreSend<ModelSettings>('PUT', settingsAt(id, set), { thinking, plain })
+    toast(set ? 'Kept, and used from the next answer with these settings.' : `Kept: ${id} is asked with your settings from its next answer.`, undefined, 'task-done')
     return now
   } catch (e) {
     toast(`Not kept. ${(e as Error).message}`, undefined, 'task-failed')

@@ -50,6 +50,8 @@ mod browser;
 mod charts;
 mod desk;
 mod email;
+mod given;
+mod models;
 mod news;
 mod own_servers;
 mod places;
@@ -76,6 +78,7 @@ pub struct Core {
     pub sessions: Arc<Sessions>,
     pub chat: Arc<Chat>,
     pub hub: Arc<crate::hub::Hub>,
+    pub given: Arc<crate::given::Given>,
     /// Sight lent to a model made without it (L37).
     pub sight: Arc<crate::sight::Sight>,
     /// Models elsewhere, and the vault that keeps their keys.
@@ -125,7 +128,7 @@ impl Core {
         let (settings_for_updates, events_for_updates, db_for_signin) = (settings.clone(), events.clone(), db.clone());
         let auth = Arc::new(Auth::open(&paths.key())?);
         let runtimes = Arc::new(Runtimes::new(paths.home(), events.clone(), runtime_source())?);
-        let engine = Arc::new(Engine::new(paths.home(), runtimes.clone(), settings.clone(), events.clone(), Arc::new(ProcessLauncher)));
+        let engine = Arc::new(Engine::new(paths.home(), runtimes.clone(), settings.clone(), events.clone(), Arc::new(ProcessLauncher)).with_db(db.clone()));
         let vault = Arc::new(Vault::open(paths.home()));
         let providers = Arc::new(Providers::new(db.clone(), vault.clone(), settings.clone(), events.clone()).with_programs(paths.home(), Arc::new(crate::programs::ProcessSpawner)));
         let sessions = Arc::new(Sessions::new(db.clone()));
@@ -169,6 +172,8 @@ impl Core {
                 .with_vaults(vaults.clone()),
         );
         let hub = Arc::new(crate::hub::Hub::new(paths.home().join("models"), events.clone()).with_vault(vault).with_settings(settings.clone()));
+        hub.used_by(engine.clone());
+        let given = Arc::new(crate::given::Given::new(db.clone(), settings.clone(), events.clone()));
         let sight = Arc::new(crate::sight::Sight::new(paths.home(), hub.clone(), engine.clone(), events.clone()));
         let scheduler = Arc::new(crate::schedules::Scheduler::new(schedules, sessions.clone(), chat.clone(), events.clone()));
         let voice = Arc::new(crate::voice::Voice::new(paths.home().join("voice"), std::env::current_exe().ok(), events.clone()));
@@ -183,6 +188,7 @@ impl Core {
             sessions,
             chat,
             hub,
+            given,
             sight,
             providers,
             scheduler,
@@ -233,6 +239,7 @@ pub struct App {
     pub sessions: Arc<Sessions>,
     pub chat: Arc<Chat>,
     pub hub: Arc<crate::hub::Hub>,
+    pub given: Arc<crate::given::Given>,
     pub sight: Arc<crate::sight::Sight>,
     pub providers: Arc<Providers>,
     pub scheduler: Arc<crate::schedules::Scheduler>,
@@ -872,8 +879,8 @@ async fn model_setup(State(app): State<App>, Path(id): Path<String>, Json(body):
 
 /// How a model on this computer picks its words, thinking and not: what each is sent with and why (the
 /// person's own settings, its maker's, the file's or the runtime's), and each of those.
-#[utoipa::path(get, path = "/api/v1/models/{id}/settings", tag = "models", params(("id" = String, Path, description = "The model's name, as the list shows it")), responses((status = 200, body = crate::engine::sampling::ModelSettings), (status = 404, body = Problem)))]
-async fn model_settings(State(app): State<App>, Path(id): Path<String>) -> Result<Json<crate::engine::sampling::ModelSettings>> {
+#[utoipa::path(get, path = "/api/v1/models/{id}/settings", tag = "models", params(("id" = String, Path, description = "The model's name, as the list shows it"), SetQuery), responses((status = 200, body = crate::engine::sampling::ModelSettings), (status = 404, body = Problem)))]
+async fn model_settings(State(app): State<App>, Path(id): Path<String>, Query(q): Query<SetQuery>) -> Result<Json<crate::engine::sampling::ModelSettings>> {
     // A model put in the folder by hand, of which nothing is known: its maker is looked for once (K36), and kept.
     if let Some(hints) = app.engine.maker_wanted(&id)? {
         let found = app.hub.find_maker(&hints).await;
@@ -882,7 +889,16 @@ async fn model_settings(State(app): State<App>, Path(id): Path<String>) -> Resul
             app.engine.keep_maker(&id, found)?;
         }
     }
-    Ok(Json(app.engine.model_settings(&id)?))
+    Ok(Json(match &q.set {
+        Some(set) => app.engine.settings_of_set(&id, set)?,
+        None => app.engine.model_settings(&id)?,
+    }))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct SetQuery {
+    /// One of the model's saved sets, by its id, in place of its usual settings.
+    set: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -896,9 +912,12 @@ pub struct SettingsChange {
 }
 
 /// Sets the person's own settings for a model. Both empty: it follows its maker again.
-#[utoipa::path(put, path = "/api/v1/models/{id}/settings", tag = "models", params(("id" = String, Path, description = "The model's name, as the list shows it")), request_body = SettingsChange, responses((status = 200, body = crate::engine::sampling::ModelSettings), (status = 404, body = Problem), (status = 422, body = Problem)))]
-async fn model_settings_set(State(app): State<App>, Path(id): Path<String>, Json(body): Json<SettingsChange>) -> Result<Json<crate::engine::sampling::ModelSettings>> {
-    Ok(Json(app.engine.set_model_settings(&id, body.thinking, body.plain)?))
+#[utoipa::path(put, path = "/api/v1/models/{id}/settings", tag = "models", params(("id" = String, Path, description = "The model's name, as the list shows it"), SetQuery), request_body = SettingsChange, responses((status = 200, body = crate::engine::sampling::ModelSettings), (status = 404, body = Problem), (status = 422, body = Problem)))]
+async fn model_settings_set(State(app): State<App>, Path(id): Path<String>, Query(q): Query<SetQuery>, Json(body): Json<SettingsChange>) -> Result<Json<crate::engine::sampling::ModelSettings>> {
+    Ok(Json(match &q.set {
+        Some(set) => app.engine.change_set(&id, set, body.thinking, body.plain)?,
+        None => app.engine.set_model_settings(&id, body.thinking, body.plain)?,
+    }))
 }
 
 /// Forgets the person's own settings for a model: it follows its maker again.
@@ -1811,10 +1830,12 @@ pub struct HubQuery {
     fits: Option<bool>,
     /// The next page, as the last page gave it.
     cursor: Option<String>,
+    /// Where to look: `huggingface` (the default) or `modelscope`.
+    place: Option<crate::hub::Place>,
 }
 
-/// Searches Hugging Face for models the runtime can run (GGUF), with what each says it does and whether its
-/// usual size would fit this computer. Kept ten minutes.
+/// Searches Hugging Face, or ModelScope, for models the runtime can run (GGUF), with what each says it does and whether
+/// its usual size would fit this computer. Kept ten minutes.
 #[utoipa::path(get, path = "/api/v1/hub/models", tag = "models", params(HubQuery), responses((status = 200, body = crate::hub::HubPage), (status = 502, body = Problem), (status = 409, body = Problem)))]
 async fn hub_search(State(app): State<App>, Query(q): Query<HubQuery>) -> Result<Json<crate::hub::HubPage>> {
     let list = |s: &Option<String>| s.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
@@ -1824,7 +1845,16 @@ async fn hub_search(State(app): State<App>, Query(q): Query<HubQuery>) -> Result
     let measured_first = sort == "measured";
     let mut page = app
         .hub
-        .search(q.q.as_deref().unwrap_or_default(), if measured_first { "downloads" } else { sort }, &list(&q.takes), &list(&q.does), q.fits.unwrap_or(false), q.cursor.as_deref(), machine)
+        .search_at(
+            q.place.unwrap_or_default(),
+            q.q.as_deref().unwrap_or_default(),
+            if measured_first { "downloads" } else { sort },
+            &list(&q.takes),
+            &list(&q.does),
+            q.fits.unwrap_or(false),
+            q.cursor.as_deref(),
+            machine,
+        )
         .await?;
     crate::hub::measure(&mut page.models, &app.engine.repos(), |local| app.engine.tried(local).map(|t| t.score()), measured_first);
     Ok(Json(page))
@@ -1832,31 +1862,51 @@ async fn hub_search(State(app): State<App>, Query(q): Query<HubQuery>) -> Result
 
 /// A model's page: its files by quantization, what each would need on this computer, which is
 /// recommended, and its model card. Kept an hour.
-#[utoipa::path(get, path = "/api/v1/hub/models/{owner}/{name}", tag = "models", params(("owner" = String, Path, description = "Its owner on Hugging Face"), ("name" = String, Path, description = "Its name")), responses((status = 200, body = crate::hub::HubDetail), (status = 404, body = Problem)))]
-async fn hub_model(State(app): State<App>, Path((owner, name)): Path<(String, String)>) -> Result<Json<crate::hub::HubDetail>> {
+#[utoipa::path(get, path = "/api/v1/hub/models/{owner}/{name}", tag = "models", params(("owner" = String, Path, description = "Its owner there"), ("name" = String, Path, description = "Its name"), PlaceQuery), responses((status = 200, body = crate::hub::HubDetail), (status = 404, body = Problem)))]
+async fn hub_model(State(app): State<App>, Path((owner, name)): Path<(String, String)>, Query(q): Query<PlaceQuery>) -> Result<Json<crate::hub::HubDetail>> {
     let machine = app.machine().await;
-    Ok(Json(app.hub.detail(&format!("{owner}/{name}"), machine).await?))
+    Ok(Json(app.hub.detail_at(q.place.unwrap_or_default(), &format!("{owner}/{name}"), machine).await?))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct PlaceQuery {
+    /// Where it is: `huggingface` (the default) or `modelscope`.
+    place: Option<crate::hub::Place>,
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct DownloadRequest {
-    /// `owner/name` on Hugging Face.
+    /// `owner/name` on Hugging Face, or on the `place` named. Not with an `address`.
+    #[serde(default)]
     repo: String,
     /// As the model's page names it: `Q4_K_M`.
+    #[serde(default)]
     quant: String,
     /// The vision part to download with it, by a word of its file name (`Q8_0`), in place of the one in half
     /// precision. For a repository that holds several.
     #[serde(default)]
     vision: Option<String>,
+    #[serde(default)]
+    place: crate::hub::Place,
+    /// In place of a repository: the address of a GGUF file, as the person gave it (`POST /hub/look` says what is there).
+    #[serde(default)]
+    address: Option<String>,
+    /// The person said yes to an address on this computer or its own network.
+    #[serde(default)]
+    own_network: bool,
 }
 
-/// Starts downloading a model into the models folder: its files, checked against the checksums Hugging Face
-/// lists, and its vision part if it has one. Answers at once; progress comes on the event stream as
-/// `model.download`. One download at a time: a second one waits.
+/// Starts downloading a model into the models folder: its files, checked against the checksums its place lists (or, at an
+/// address that gives none, by their size alone), and its vision part if it has one. Answers at once; progress comes on
+/// the event stream as `model.download`. As many go at once as `models.downloadsAtOnce` says; another waits its turn.
 #[utoipa::path(post, path = "/api/v1/hub/downloads", tag = "models", request_body = DownloadRequest, responses((status = 202, body = crate::hub::Download), (status = 400, body = Problem), (status = 404, body = Problem)))]
 async fn hub_download(State(app): State<App>, Json(body): Json<DownloadRequest>) -> Result<(StatusCode, Json<crate::hub::Download>)> {
     let machine = app.machine().await;
-    Ok((StatusCode::ACCEPTED, Json(app.hub.start_with(&body.repo, &body.quant, body.vision.as_deref(), machine).await?)))
+    let started = match &body.address {
+        Some(address) => app.hub.start_address(address, body.own_network, machine).await?,
+        None => app.hub.start_from(body.place, &body.repo, &body.quant, body.vision.as_deref(), machine).await?,
+    };
+    Ok((StatusCode::ACCEPTED, Json(started)))
 }
 
 /// Whether a Hugging Face token is kept, for gated models: where, and its last four characters. Never its value.
@@ -3829,7 +3879,8 @@ async fn skill_remove(State(app): State<App>, Path(name): Path<String>) -> Resul
     Ok(Json(true))
 }
 
-/// The downloads since the server started, the newest last.
+/// The downloads, in the order they are done: those going, waiting, paused or failed, and those that ended since the
+/// server started.
 #[utoipa::path(get, path = "/api/v1/hub/downloads", tag = "models", responses((status = 200, body = Vec<crate::hub::Download>)))]
 async fn hub_downloads(State(app): State<App>) -> Json<Vec<crate::hub::Download>> {
     Json(app.hub.downloads())
@@ -3841,11 +3892,11 @@ pub struct StopQuery {
     discard: Option<bool>,
 }
 
-/// Stops a download (what was downloaded is kept, and starting it again goes on from there), or forgets one
-/// that has ended. With `discard`, what was downloaded is removed.
+/// Pauses a download that goes or waits; takes one that is paused or has ended off the list, and what was downloaded of
+/// it stays. With `discard`, it is taken off in any case and what was downloaded of it is deleted.
 #[utoipa::path(delete, path = "/api/v1/hub/downloads/{id}", tag = "models", params(("id" = String, Path, description = "The download's id"), StopQuery), responses((status = 200, body = crate::hub::Download), (status = 404, body = Problem)))]
 async fn hub_stop(State(app): State<App>, Path(id): Path<String>, Query(q): Query<StopQuery>) -> Result<Json<crate::hub::Download>> {
-    Ok(Json(app.hub.stop(&id, q.discard.unwrap_or(false))?))
+    Ok(Json(app.hub.stop(&id, q.discard.unwrap_or(false)).await?))
 }
 
 /// Text the API gives as it is, to be read by a person: a program's output, a diff.
@@ -5350,11 +5401,17 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 )]
 struct Doc;
 
+fn document() -> utoipa::openapi::OpenApi {
+    let mut doc = Doc::openapi();
+    doc.merge(models::Doc::openapi());
+    doc.merge(given::Doc::openapi());
+    doc.info.version = VERSION.into();
+    doc
+}
+
 /// The API's own description, generated from the code. Needs no key.
 async fn openapi() -> Json<utoipa::openapi::OpenApi> {
-    let mut doc = Doc::openapi();
-    doc.info.version = VERSION.into();
-    Json(doc)
+    Json(document())
 }
 
 pub fn router(app: App) -> Router {
@@ -5388,7 +5445,9 @@ pub fn router(app: App) -> Router {
         .route("/hub/models", get(hub_search))
         .route("/hub/models/{owner}/{name}", get(hub_model))
         .route("/hub/downloads", get(hub_downloads).post(hub_download))
-        .route("/hub/downloads/{id}", axum::routing::delete(hub_stop))
+        .route("/hub/downloads/{id}", axum::routing::delete(hub_stop).put(models::hub_download_change))
+        .merge(models::routes())
+        .merge(given::routes())
         .route("/hub/token", get(hub_token).put(hub_token_set).delete(hub_token_remove))
         .route("/search/keys", get(search_keys))
         .route("/tools/installed", get(tools_installed))
@@ -5731,6 +5790,7 @@ pub fn router(app: App) -> Router {
         .route("/page-frame", get(|| async { crate::ui::page_frame() }))
         .route("/mail-frame", get(|| async { crate::email::frame() }))
         .route("/programs/approve/{token}", post(program_approve).get(program_approve_stream))
+        .merge(given::for_programs())
         .fallback(ui_file)
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(smaller::layer())
@@ -5863,6 +5923,7 @@ async fn serve_from_here(opts: Options) -> Result<()> {
         sessions: core.sessions.clone(),
         chat: core.chat.clone(),
         hub: core.hub.clone(),
+        given: core.given.clone(),
         sight: core.sight.clone(),
         providers: core.providers.clone(),
         scheduler: core.scheduler.clone(),
@@ -5923,6 +5984,7 @@ async fn serve_from_here(opts: Options) -> Result<()> {
         });
     }
     let remote_url = remote_at.map(|r| crate::listening::remote_url(r, &plan.names));
+    app.given.listens_at(format!("http://{reach_at}"), remote_url.clone());
     crate::files::write(
         &opts.paths.running(),
         json!({ "address": local.to_string(), "remote": remote_url, "pid": std::process::id(), "started_at": now_ms(), "version": VERSION, "program": program.display().to_string() }).to_string(),
@@ -5997,6 +6059,9 @@ async fn serve_from_here(opts: Options) -> Result<()> {
             kept_running("tool updates", "The updates of your tools", then, events, round).await;
         })
     };
+    // What was being moved or downloaded when Demido last stopped is put right and goes on; and the places models came from
+    // are asked for newer versions, rarely (DECISIONS H14, H15, K43).
+    let models_kept = tokio::spawn(models::looked_after(app.clone()));
     // Every few seconds: unload what nobody uses, stop a runtime with nothing loaded, notice one that died.
     // Every minute: close the browser's pages nobody used for a while, and the browser with the last (Z3).
     let caretaker = {
@@ -6080,6 +6145,7 @@ async fn serve_from_here(opts: Options) -> Result<()> {
         tracing::info!("Stopping.");
         comes_up.abort();
         caretaker.abort();
+        models_kept.abort();
         schedules_kept.abort();
         alerts_kept.abort();
         markets_live.abort();
@@ -6166,7 +6232,7 @@ mod tests {
     use axum::body::Body;
     use tower::ServiceExt;
 
-    const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    pub(super) const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
 
     /// Only a window on this computer has the sound of the person's tabs (DECISIONS Z34).
     #[test]
@@ -6209,7 +6275,7 @@ mod tests {
     }
 
     /// All of it, before it is a server.
-    fn app_whole(home: &std::path::Path) -> App {
+    pub(super) fn app_whole(home: &std::path::Path) -> App {
         let db = Arc::new(Db::memory().unwrap());
         let events = Arc::new(EventLog::new(db.clone()));
         let settings = Arc::new(Settings::load(db.clone(), events.clone()).unwrap());
@@ -6217,7 +6283,7 @@ mod tests {
         let sessions = Arc::new(Sessions::new(db.clone()));
         let auth = Arc::new(Auth::with_key(KEY.into()));
         let runtimes = Arc::new(Runtimes::new(home, events.clone(), Source::default()).unwrap());
-        let engine = Arc::new(Engine::new(home, runtimes.clone(), settings.clone(), events.clone(), Arc::new(ProcessLauncher)));
+        let engine = Arc::new(Engine::new(home, runtimes.clone(), settings.clone(), events.clone(), Arc::new(ProcessLauncher)).with_db(db.clone()));
         let themes = Arc::new(crate::themes::Themes::new(home));
         let desk = Arc::new(crate::desk::Desk::new(events.clone()));
         let chat = Arc::new(Chat::new(sessions.clone(), engine.clone(), events.clone(), settings.clone()).with_providers(providers.clone()).with_themes(themes.clone()).with_desk(desk.clone()));
@@ -6232,6 +6298,7 @@ mod tests {
             engine: engine.clone(),
             sessions: sessions.clone(),
             chat: chat.clone(),
+            given: Arc::new(crate::given::Given::new(db.clone(), settings.clone(), events.clone())),
             hub: Arc::new(crate::hub::Hub::new(home.join("models"), events.clone())),
             sight: Arc::new(crate::sight::Sight::new(home, Arc::new(crate::hub::Hub::new(home.join("models"), events.clone())), engine.clone(), events.clone())),
             providers,
@@ -6265,11 +6332,11 @@ mod tests {
         }
     }
 
-    fn request(method: &str, path: &str) -> axum::http::request::Builder {
+    pub(super) fn request(method: &str, path: &str) -> axum::http::request::Builder {
         axum::http::Request::builder().method(method).uri(path).header("host", "127.0.0.1:7341")
     }
 
-    async fn send(router: &Router, req: axum::http::Request<Body>) -> (StatusCode, Value) {
+    pub(super) async fn send(router: &Router, req: axum::http::Request<Body>) -> (StatusCode, Value) {
         let res = router.clone().oneshot(req).await.unwrap();
         let status = res.status();
         let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
@@ -7380,7 +7447,7 @@ mod tests {
         named.retain(|_, places| places.len() > 1);
         assert!(named.is_empty(), "{named:#?}");
         // And the description names them so.
-        let doc = serde_json::to_value(Doc::openapi()).unwrap();
+        let doc = serde_json::to_value(document()).unwrap();
         let has = |schema: &str, field: &str| doc["components"]["schemas"][schema]["properties"][field].is_object();
         assert!(has("LinkedAccount", "send_read") && has("EmailAccount", "imap_host") && has("LinkedStep", "problem"));
     }

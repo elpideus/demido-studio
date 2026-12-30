@@ -183,6 +183,13 @@ impl Stand {
         *self.read_at.lock().unwrap() = Some(std::time::Instant::now());
     }
 
+    /// The models its presets name with a path of their own: those of other folders.
+    fn named_with_a_path(&self) -> Vec<String> {
+        let presets = self.presets.lock().unwrap().clone();
+        let names = presets.lines().filter_map(|l| l.strip_prefix('[')?.strip_suffix(']').map(str::to_string)).collect::<Vec<_>>();
+        names.into_iter().filter(|id| self.section(id).get("model").is_some_and(|path| std::path::Path::new(path).exists())).collect()
+    }
+
     /// A model's own settings in the presets it read: each key and its value.
     fn section(&self, id: &str) -> HashMap<String, String> {
         let presets = self.presets.lock().unwrap().clone();
@@ -247,8 +254,8 @@ async fn models(State(stand): State<Arc<Stand>>, headers: HeaderMap, query: axum
     let turn_to_come = since.is_some_and(|s| s < window / 2);
     let mut data = Vec::new();
     let mut on_card = Vec::new();
-    for entry in std::fs::read_dir(&stand.models_dir).unwrap().filter_map(|e| e.ok()) {
-        let id = entry.path().file_stem().unwrap().to_string_lossy().into_owned();
+    let in_folder = std::fs::read_dir(&stand.models_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path().file_stem().unwrap().to_string_lossy().into_owned());
+    for id in in_folder.chain(stand.named_with_a_path()) {
         let state = states.get(&id).cloned().unwrap_or("unloaded".into());
         let keys = stand.section(&id);
         let experts = keys.get("cpu-moe").is_some_and(|v| v == "true");
@@ -437,6 +444,16 @@ async fn chat(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): J
     ([("content-type", "text/event-stream")], body).into_response()
 }
 
+/// Numbers for a text, whatever it is, counted as the real runtime counts them.
+async fn embeddings(State(stand): State<Arc<Stand>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if !keyed(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    stand.asked.lock().unwrap().push(body.clone());
+    Json(json!({ "object": "list", "model": body["model"], "data": [{ "object": "embedding", "index": 0, "embedding": [0.1, 0.2] }], "usage": { "prompt_tokens": 4, "total_tokens": 4 } }))
+        .into_response()
+}
+
 /// What the stand-in "model" can do. It can think when the test gave it something to think.
 async fn props(State(stand): State<Arc<Stand>>) -> Json<Value> {
     let thinks = !stand.thought.lock().unwrap().is_empty();
@@ -497,6 +514,7 @@ impl Launcher for StandLauncher {
             .route("/models/sse", get(sse))
             .route("/v1/chat/completions", post(chat))
             .route("/v1/chat/completions/control", post(control))
+            .route("/v1/embeddings", post(embeddings))
             .route("/props", get(props))
             .with_state(stand.clone());
         tokio::spawn(async move {

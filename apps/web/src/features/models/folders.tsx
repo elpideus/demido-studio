@@ -24,7 +24,7 @@ export function FoldersDialog({ onClose }: { onClose: () => void }) {
   }
   return (
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title="Folders of models"
-      text="Demido also finds models in folders of yours: on another disk, or shared with other programs. It only reads there, and never deletes a model of yours."
+      text="Demido also finds models in folders of yours: on another disk, or shared with other programs. It changes nothing there but what it downloaded or moved there itself."
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={saving || !now} onClick={() => void save()}>{saving ? 'Keeping…' : 'Keep'}</Button></>}>
       {problem ? <Signal level="caution">The folders could not be read. {problem}</Signal> : !now ? <Skeleton rows={2} lead /> : (
         <>

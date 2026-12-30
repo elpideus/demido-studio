@@ -189,11 +189,16 @@ def docx(paragraphs):
     })
 
 
+def gguf_head(arch, basename, size_label, finetune, *more):
+    """The beginning of a model file: what it says of itself."""
+    text = lambda s: struct.pack("<Q", len(s.encode())) + s.encode()
+    pairs = [("general.architecture", arch), ("general.basename", basename), ("general.size_label", size_label), ("general.finetune", finetune), *more]
+    return b"GGUF" + struct.pack("<IQQ", 3, 0, len(pairs)) + b"".join(text(k) + struct.pack("<I", 8) + text(v) for k, v in pairs)
+
+
 def gguf(path, arch, basename, size_label, finetune, bytes_long):
     """A model file that is only its header, as long as a real one but sparse: listed, never loaded."""
-    text = lambda s: struct.pack("<Q", len(s.encode())) + s.encode()
-    pairs = [("general.architecture", arch), ("general.basename", basename), ("general.size_label", size_label), ("general.finetune", finetune)]
-    head = b"GGUF" + struct.pack("<IQQ", 3, 0, len(pairs)) + b"".join(text(k) + struct.pack("<I", 8) + text(v) for k, v in pairs)
+    head = gguf_head(arch, basename, size_label, finetune)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
         f.write(head)

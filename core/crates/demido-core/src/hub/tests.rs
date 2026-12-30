@@ -7,6 +7,7 @@ use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -122,7 +123,7 @@ fn what_a_model_does_is_read_from_its_own_files() {
 fn a_card_loses_its_settings_block_and_the_next_page_is_found_in_the_link() {
     assert_eq!(card_from("---\nlicense: apache-2.0\ntags: [gguf]\n---\n\n# Qwen3 4B\n\nA model."), "# Qwen3 4B\n\nA model.");
     assert_eq!(card_from("# No settings\n"), "# No settings");
-    assert!(card_from(&"word ".repeat(10_000)).ends_with("(the rest of the card is on Hugging Face)"));
+    assert!(card_from(&"word ".repeat(10_000)).ends_with("(the rest of the card is on its page)"));
     let link = "<https://huggingface.co/api/models?filter=gguf&cursor=eyJ4IjoxfQ%3D%3D>; rel=\"next\"";
     assert_eq!(next_cursor(link).as_deref(), Some("eyJ4IjoxfQ=="));
     assert_eq!(next_cursor("<https://x/?a=1>; rel=\"prev\""), None);
@@ -477,6 +478,11 @@ async fn a_download_goes_into_the_folder_chosen_for_downloads() {
     assert_eq!(note["tiny-Q8_0"]["repo"], "test/tiny-GGUF");
     // Already there: a second time is refused as for Demido's own folder.
     assert!(hub.start("test/tiny-GGUF", "Q8_0", MACHINE).await.is_err());
+    // And so when downloads go elsewhere now: it is on this computer all the same.
+    settings.set("models.downloadTo", json!("")).unwrap();
+    assert_eq!(hub.download_folder(), w.models);
+    assert!(hub.detail("test/tiny-GGUF", MACHINE).await.unwrap().quants[0].on_disk);
+    assert!(hub.start("test/tiny-GGUF", "Q8_0", MACHINE).await.unwrap_err().to_string().contains("already"));
 }
 
 #[tokio::test]

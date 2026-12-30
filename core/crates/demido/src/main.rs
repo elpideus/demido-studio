@@ -11,6 +11,7 @@ use std::time::Duration;
 
 mod characters;
 mod exposing;
+mod models;
 mod own_servers;
 mod voice;
 
@@ -659,27 +660,24 @@ enum ModelsCommand {
         /// Its name, as `demido models` shows it.
         id: String,
     },
-    /// Search Hugging Face for models the runtime can run, with whether each would fit this computer.
+    /// Search Hugging Face or ModelScope for models the runtime can run, with whether each would fit this computer.
     Search {
         /// Words to look for. Without them: what is rising this week.
         words: Vec<String>,
+        /// Where to look.
+        #[arg(long, value_enum, default_value = "huggingface")]
+        from: models::From,
     },
-    /// Show a model's files on Hugging Face, by quantization, with the one recommended for this computer.
+    /// Show a model's files, by quantization, with the one recommended for this computer.
     Show {
         /// `owner/name`, as `demido models search` shows it.
         repo: String,
+        /// Where it is.
+        #[arg(long, value_enum, default_value = "huggingface")]
+        from: models::From,
     },
-    /// Download a model from Hugging Face into the models folder, checked, and wait until it is done.
-    Download {
-        /// `owner/name`, as `demido models search` shows it.
-        repo: String,
-        /// The quantization, as `demido models show` names it. Without it: the one recommended.
-        quant: Option<String>,
-        /// For a repository with several vision parts: the one whose file name holds this (`Q8_0`), in place of the
-        /// one in half precision.
-        #[arg(long)]
-        vision: Option<String>,
-    },
+    #[command(flatten)]
+    More(models::MoreModels),
     /// Whether a model sees, and for one that cannot, the vision part of the model it was made from, with its size
     /// (DECISIONS L37). Asks Hugging Face once a week at most.
     Sight {
@@ -3708,6 +3706,7 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
             };
             print_model_settings(&view);
         }
+        (Some(ModelsCommand::More(more)), _) => models::run(paths, more).await?,
         (Some(_), None) => bail!("A loaded model lives in the server. Start one first: demido serve"),
         (Some(ModelsCommand::Load { id }), Some(s)) => {
             println!("Loading {id}. A large model takes a while the first time.");
@@ -3722,9 +3721,9 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
             s.send("POST", &format!("/api/v1/models/{id}/unload"), None)?;
             println!("{id} is unloaded. Its memory is free again.");
         }
-        (Some(ModelsCommand::Search { words }), Some(s)) => {
+        (Some(ModelsCommand::Search { words, from }), Some(s)) => {
             let query: String = url_words(&words.join(" "));
-            let page = s.get(&format!("/api/v1/hub/models?q={query}&sort={}", if words.is_empty() { "trending" } else { "downloads" }))?;
+            let page = s.get(&format!("/api/v1/hub/models?q={query}&place={}&sort={}", from.name(), if words.is_empty() { "trending" } else { "downloads" }))?;
             for m in page["models"].as_array().into_iter().flatten() {
                 let fits = match m["fits"].as_str() {
                     Some("fits") => "fits",
@@ -3743,8 +3742,8 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
                 );
             }
         }
-        (Some(ModelsCommand::Show { repo }), Some(s)) => {
-            let d = s.get(&format!("/api/v1/hub/models/{repo}"))?;
+        (Some(ModelsCommand::Show { repo, from }), Some(s)) => {
+            let d = s.get(&format!("/api/v1/hub/models/{repo}?place={}", from.name()))?;
             println!("{} · {} · {}", d["model"]["id"].as_str().unwrap_or(&repo), d["model"]["licence"].as_str().unwrap_or("no licence given"), d["page"].as_str().unwrap_or_default());
             if let Some(vision) = d["vision_part"]["path"].as_str() {
                 println!("It sees images: {vision} is downloaded with any of these.");
@@ -3862,43 +3861,6 @@ async fn models(paths: &Paths, command: Option<ModelsCommand>) -> Result<()> {
             for m in list {
                 let score = m["sight"].as_array().map(|a| format!("{} of {}", a[0], a[1])).unwrap_or_else(|| "not tried".into());
                 println!("{}  {}{}", m["id"].as_str().unwrap_or("?"), score, if m["loaded"] == true { "  loaded" } else { "" });
-            }
-        }
-        (Some(ModelsCommand::Download { repo, quant, vision }), Some(s)) => {
-            let quant = match quant {
-                Some(q) => q,
-                None => {
-                    let d = s.get(&format!("/api/v1/hub/models/{repo}"))?;
-                    let chosen = d["quants"].as_array().into_iter().flatten().find(|q| q["recommended"] == true).and_then(|q| q["name"].as_str()).map(str::to_string);
-                    chosen.context("No quantization of it fits this computer. Name one: demido models show shows them.")?
-                }
-            };
-            let started = s.send("POST", "/api/v1/hub/downloads", Some(&json!({ "repo": repo, "quant": quant, "vision": vision })))?;
-            let id = started["id"].as_str().context("the server gave no download")?.to_string();
-            println!(
-                "Downloading {} ({}): {}.",
-                started["local_id"].as_str().unwrap_or("?"),
-                mb(started["total"].as_u64().unwrap_or(0)),
-                started["files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
-            );
-            loop {
-                std::thread::sleep(Duration::from_secs(1));
-                let now = s.get("/api/v1/hub/downloads")?;
-                let Some(d) = now.as_array().into_iter().flatten().find(|d| d["id"] == id.as_str()) else { bail!("The download was forgotten by the server.") };
-                let (done, total) = (d["done"].as_u64().unwrap_or(0), d["total"].as_u64().unwrap_or(1).max(1));
-                match d["state"].as_str() {
-                    Some("done") => {
-                        eprintln!();
-                        println!("Done, and checked against the checksums Hugging Face lists. It is in the models folder as {}.", d["local_id"].as_str().unwrap_or("?"));
-                        break;
-                    }
-                    Some("failed") | Some("stopped") => {
-                        eprintln!();
-                        bail!("{}", d["problem"].as_str().unwrap_or("The download did not finish."));
-                    }
-                    Some("waiting") => eprint!("\rWaiting for another download to finish…"),
-                    _ => eprint!("\r{} of {} ({}%)   ", mb(done), mb(total), done * 100 / total),
-                }
             }
         }
     }

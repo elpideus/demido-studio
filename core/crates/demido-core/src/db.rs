@@ -942,6 +942,48 @@ const MIGRATIONS: &[&str] = &[
     "UPDATE email_messages SET head_again = 1 WHERE instr(from_who || coalesce(reply_to, ''), ',') > 0 OR instr(from_who || coalesce(reply_to, ''), ';') > 0
         OR (to_who != '' AND length(to_who) - length(replace(to_who, ',', '')) + 1 != length(to_who) - length(replace(to_who, '@', '')))
         OR (cc_who != '' AND length(cc_who) - length(replace(cc_who, ',', '')) + 1 != length(cc_who) - length(replace(cc_who, '@', '')));",
+    // 51: saved sets of a model's settings and which one a session uses (DECISIONS K44), and the models other programs
+    // may use: their keys, and who asked for what (C22)
+    "CREATE TABLE model_sets (
+        id         TEXT PRIMARY KEY,
+        model      TEXT NOT NULL,                -- its name in the models folder
+        name       TEXT NOT NULL COLLATE NOCASE,
+        thinking   TEXT NOT NULL,                -- JSON: how it picks its words when it thinks first
+        plain      TEXT NOT NULL,                -- and when it does not
+        is_chosen  INTEGER NOT NULL DEFAULT 0,   -- the model uses it where a session says nothing
+        created_at INTEGER NOT NULL,
+        changed_at INTEGER NOT NULL,
+        UNIQUE (model, name)
+     ) STRICT;
+     CREATE TABLE session_sets (
+        session TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+        model   TEXT NOT NULL,                   -- the model it was chosen for: another one's session says nothing
+        set_id  TEXT REFERENCES model_sets (id) ON DELETE CASCADE  -- NULL: the model's usual settings
+     ) STRICT, WITHOUT ROWID;
+     CREATE INDEX session_sets_of_set ON session_sets (set_id);
+     CREATE TABLE given_keys (
+        id           TEXT PRIMARY KEY,
+        name         TEXT NOT NULL,
+        hash         TEXT NOT NULL UNIQUE,       -- SHA-256 of the key: the key itself is not kept
+        start        TEXT NOT NULL,              -- its first characters, to know it by
+        created_at   INTEGER NOT NULL,
+        last_used_at INTEGER
+     ) STRICT;
+     CREATE TABLE given_log (                    -- who asked for what and when: never a text
+        id       INTEGER PRIMARY KEY,
+        at       INTEGER NOT NULL,
+        key_id   TEXT,                           -- NULL: no key, or not one that is known
+        key_name TEXT NOT NULL,                  -- as it was called then: a key taken back is still named
+        program  TEXT NOT NULL,                  -- what the program calls itself
+        source   TEXT NOT NULL,                  -- '' for this computer, or the address it asked from
+        model    TEXT NOT NULL,
+        what     TEXT NOT NULL,                  -- 'chat', 'text', 'embeddings' ...
+        state    TEXT NOT NULL,                  -- 'going', 'done', 'stopped', 'failed' or 'refused'
+        why      TEXT,                           -- of the last two, in Demido's words
+        read     INTEGER,                        -- tokens
+        written  INTEGER,
+        took_ms  INTEGER
+     ) STRICT;",
 ];
 
 pub struct Db {
