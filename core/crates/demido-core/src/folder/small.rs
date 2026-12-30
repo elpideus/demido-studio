@@ -57,7 +57,7 @@ pub struct Which {
 pub fn which(kept_in: &Path, folder: &Path, path: &str, size: u32) -> Result<Which> {
     let place = super::resolved(folder, path)?;
     let meta = looked_at(&place, path, "file ")?;
-    if meta.is_dir() || meta.len() > LARGEST {
+    if !meta.is_file() || meta.len() > LARGEST {
         return Err(Error::Invalid("That is no picture a small one is made of.".into()));
     }
     let size = SIZES.into_iter().find(|s| *s >= size).unwrap_or(SIZES[SIZES.len() - 1]);
@@ -196,6 +196,17 @@ mod tests {
             let picture = image::load_from_memory(&s.bytes).unwrap();
             (s, picture)
         })
+    }
+
+    /// A pipe is waited on for as long as nobody writes in it.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_no_file_is_not_opened_whatever_it_is_named() {
+        let dir = TempDir::new("demido-small-pipe");
+        let name = std::ffi::CString::new(dir.join("pipe.png").as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a C string that lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(which(&dir.join("kept"), &dir, "pipe.png", 320).is_err());
     }
 
     #[test]

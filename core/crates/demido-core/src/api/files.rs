@@ -519,9 +519,7 @@ pub async fn place_files_there(State(app): State<App>, Path(id): Path<String>, J
         let mut out = Vec::new();
         for path in body.paths.iter().take(20_000) {
             site.reach(app.vaults.places(), path)?;
-            if crate::folder::is_there(&site.root, path)? {
-                out.push(crate::folder::entry(&site.root, path)?);
-            }
+            out.extend(crate::folder::there(&site.root, path)?);
         }
         Ok(out)
     });

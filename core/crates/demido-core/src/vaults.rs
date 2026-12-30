@@ -509,7 +509,9 @@ fn relink(root: &Path, note: &str, wants: &index::Wants, index: &RwLock<Index>, 
     let mut tries = 0;
     loop {
         let bytes = std::fs::read(root.join(named::path_of(note)))?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| Error::Invalid("it is not text Demido can read".into()))?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| Error::Invalid("it is written in an older kind of letters, which would be lost".into()))?;
+        // Its mark is put back as it is saved.
+        let text = text.trim_start_matches('\u{feff}');
         let linked = index.read().unwrap_or_else(|e| e.into_inner()).relinked(text, note, wants);
         if !write || linked.links == 0 {
             return Ok(linked);
@@ -608,6 +610,20 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         only_read.set_readonly(false);
         std::fs::set_permissions(root.join("B.md"), only_read).unwrap();
+    }
+
+    #[test]
+    fn a_rename_leaves_the_mark_of_a_note_and_says_which_is_in_letters_it_cannot_write() {
+        let (dir, _, vaults) = vaults();
+        let root = dir.join("Notes");
+        write(&root, "Inertia.md", "x");
+        write(&root, "Marked.md", "\u{feff}---\r\nabout: \"[[Inertia]]\"\r\n---\r\nSee [[Inertia]].\r\n");
+        std::fs::write(root.join("Old.md"), b"Un caff\xe8: [[Inertia]]").unwrap();
+        let place = vaults.places().add(&root.display().to_string(), None, "vault").unwrap();
+        let done = vaults.rename(&place, "Inertia.md", "First law.md", None).unwrap();
+        assert_eq!(read(&root, "Marked.md"), "\u{feff}---\r\nabout: \"[[First law]]\"\r\n---\r\nSee [[First law]].\r\n");
+        assert_eq!(std::fs::read(root.join("Old.md")).unwrap(), b"Un caff\xe8: [[Inertia]]");
+        assert_eq!((done.updated, done.failed.iter().map(|f| f.path.as_str()).collect::<Vec<_>>()), (2, vec!["Old.md"]));
     }
 
     #[test]

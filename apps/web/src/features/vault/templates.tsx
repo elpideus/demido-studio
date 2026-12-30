@@ -2,7 +2,7 @@
    note that is open or begun a new one with. `{{title}}`, `{{date}}` and `{{time}}` are filled in, also with a form of their own
    (`{{date:DD.MM.YYYY}}`); properties of the template go to those of the note, and none that is there is changed. */
 import { useMemo, useState } from 'react'
-import { isMap, isScalar, isSeq, parseDocument, type Document } from 'yaml'
+import { isMap, isScalar, isSeq, parseDocument } from 'yaml'
 import { FileText } from 'lucide-react'
 import { newFile, readText, saveText } from '@/data/session-files'
 import type { NoteSummary } from '@/data/places'
@@ -10,7 +10,7 @@ import { Button, Dialog, Icon } from '@/ui'
 import { isSend } from '@/ui/keys'
 import { dayWritten } from './daily'
 import { answers } from './switcher'
-import { joined, split } from './properties'
+import { joined, keyOf, sourceOf, split, withOne } from './properties'
 
 export interface TemplateSet { folder: string; date: string; time: string }
 const FILE = '.obsidian/templates.json'
@@ -34,24 +34,23 @@ export function filled(text: string, title: string, set: Pick<TemplateSet, 'date
   return text.replace(/\{\{\s*(date|time|title)\s*(?::([^}]*))?\}\}/gi, (_, what: string, format?: string) => (what.toLowerCase() === 'title' ? title : dayWritten(format?.trim() || (what.toLowerCase() === 'time' ? set.time : set.date), now)))
 }
 
-const keyOf = (k: unknown) => String(isScalar(k) ? k.value : k)
 /** The properties of a template put to those of a note: new ones after the others; what a list lacks, at its end; and a value
     where the note has none. `null` where either cannot be read: then the note's stay as they are. */
 export function withProperties(front: string | null, more: string | null): string | null {
   if (more === null || !more.trim()) return front
   if (front === null || !front.trim()) return more
-  const note = parseDocument(front) as Document, from = parseDocument(more)
+  const note = parseDocument(front), from = parseDocument(more)
   if (note.errors.length || from.errors.length || !isMap(note.contents) || !isMap(from.contents)) return front
+  let out = front
   for (const pair of from.contents.items) {
     const key = keyOf(pair.key), at = note.contents.items.find((p) => keyOf(p.key) === key)
-    if (!at) note.contents.items.push(pair as never)
-    else if (at.value === null || (isScalar(at.value) && (at.value.value === null || at.value.value === ''))) at.value = pair.value as never
+    if (!at || at.value === null || (isScalar(at.value) && (at.value.value === null || at.value.value === ''))) out = withOne(out, key, null, sourceOf(more, pair))
     else if (isSeq(at.value) && isSeq(pair.value)) {
-      const has = new Set(at.value.items.map(keyOf))
-      for (const v of pair.value.items) if (!has.has(keyOf(v))) at.value.items.push(v)
+      const has = new Set(at.value.items.map(keyOf)), lacks = pair.value.items.filter((v) => !has.has(keyOf(v)))
+      if (lacks.length) out = withOne(out, key, [...at.value.items, ...lacks])
     }
   }
-  return note.toString().replace(/\n+$/, '')
+  return out
 }
 
 /** A template in a new note, whole. */

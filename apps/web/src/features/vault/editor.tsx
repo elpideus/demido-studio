@@ -116,6 +116,9 @@ export interface NoteHooks {
   put?: (file: File) => Promise<string | null>
 }
 
+/** Where a Markdown link leads, as a name: written for the web, a space in it is `%20`. A name may have a `%` of its own. */
+const plain = (address: string) => { try { return decodeURIComponent(address) } catch { return address } }
+
 const PICTURE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i
 
 class LinkWidget extends WidgetType {
@@ -241,7 +244,7 @@ function drawInline(into: HTMLElement, text: string, hooks: NoteHooks) {
     } else if (m[2]) {
       const a = document.createElement('a')
       a.className = 'cm-mdlink'; a.textContent = m[2]; a.title = m[3]!
-      a.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); if (!goOut(m[3]!)) hooks.follow(partsOf(m[3]!).target, partsOf(m[3]!).anchor, e.ctrlKey || e.metaKey) }
+      a.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); if (!goOut(m[3]!)) { const { target, anchor } = partsOf(plain(m[3]!)); hooks.follow(target, anchor, e.ctrlKey || e.metaKey) } }
       into.append(a)
     } else if (m[4]) piece('span', 'cm-strong', m[4])
     else if (m[5]) piece('span', 'cm-strike', m[5])
@@ -345,7 +348,7 @@ function asWords(text: string): string {
 /** The part of a note an embed shows: a heading's section, or a block's paragraph; the whole note without its
     properties otherwise. */
 function section(text: string, anchor: string): string {
-  const body = text.replace(/^---\n[\s\S]*?\n---\n?/, '')
+  const body = text.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n?/, '')
   if (!anchor) return body.slice(0, 4000)
   if (anchor.startsWith('^')) {
     const id = anchor.slice(1)
@@ -445,7 +448,7 @@ function decorate(view: EditorView, hooks: NoteHooks): DecorationSet {
               out.push(hidden.range(node.from + 1 + m[1].length, node.to))
               return false
             }
-            const { target, anchor } = partsOf(decodeURIComponent(address))
+            const { target, anchor } = partsOf(plain(address))
             out.push(Decoration.replace({ widget: new LinkWidget(m[1] || target, target, anchor, hooks.resolve(target) === null, hooks) }).range(node.from, node.to))
             return false
           }
@@ -619,18 +622,19 @@ function ticked(v: EditorView): boolean {
 /** What is let go in the note, or pasted: a thing of the vault becomes a link to it, a file of the computer is put beside the
     notes and shown. */
 function takesThings(hooks: NoteHooks) {
+  // Where what is on its way will stand: what is written meanwhile moves it along.
+  const places = new Set<{ at: number }>()
   const files = (v: EditorView, list: File[], at: number) => {
+    const place = { at }
+    places.add(place)
     void (async () => {
       for (const f of list) {
         const link = await hooks.put?.(f)
-        if (!link) continue
-        const pos = Math.min(at, v.state.doc.length)
-        v.dispatch({ changes: { from: pos, insert: `${link}\n` }, userEvent: 'input.drop' })
-        at = pos + link.length + 1
+        if (link) v.dispatch({ changes: { from: place.at, insert: `${link}\n` }, userEvent: 'input.drop' })
       }
-    })()
+    })().finally(() => places.delete(place))
   }
-  return EditorView.domEventHandlers({
+  return [EditorView.updateListener.of((u) => { if (u.docChanged) for (const p of places) p.at = u.changes.mapPos(p.at, 1) }), EditorView.domEventHandlers({
     drop: (e, v) => {
       const data = e.dataTransfer, at = v.posAtCoords({ x: e.clientX, y: e.clientY }) ?? v.state.selection.main.head
       if (!data) return false
@@ -646,7 +650,7 @@ function takesThings(hooks: NoteHooks) {
       files(v, list, v.state.selection.main.head)
       return true
     },
-  })
+  })]
 }
 
 const REST_MS = 120
@@ -715,6 +719,8 @@ export default function NoteEditor({ text, readOnly, source, hooks, onChange, on
           EditorView.lineWrapping,
           takesThings(hooks),
           EditorState.readOnly.of(readOnly),
+          // Nor by a key or a tick of Demido's own.
+          readOnly ? EditorState.changeFilter.of(() => false) : [],
           EditorState.tabSize.of(4),
           EditorView.contentAttributes.of({ 'aria-label': 'The note', spellcheck: 'true' }),
           // Each line begins at the side its own writing begins at.

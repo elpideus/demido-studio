@@ -15,7 +15,9 @@ export const calledBy = (path: string) => (isBoard(path) ? boardName(path) : not
 export function resolver(paths: string[]) {
   const files = new Set(paths)
   const names = new Map<string, string[]>()
-  const name = (p: string) => p.slice(p.lastIndexOf('/') + 1).toLowerCase()
+  // A Mac writes an accent apart from its letter in a name; it is typed as one letter.
+  const small = (p: string) => p.normalize('NFC').toLowerCase()
+  const name = (p: string) => small(p.slice(p.lastIndexOf('/') + 1))
   for (const p of paths) {
     const n = name(p)
     names.set(n, [...(names.get(n) ?? []), p])
@@ -38,9 +40,9 @@ export function resolver(paths: string[]) {
     if (direct) return direct
     const beside = normal(`${folder(from)}/${t}`)
     if (beside && exact(beside)) return exact(beside)
-    const lower = t.toLowerCase()
+    const lower = small(t)
     let found = [...(names.get(name(lower)) ?? [])]
-    if (lower.includes('/')) found = found.filter((p) => p.toLowerCase().endsWith(lower) || p.toLowerCase().endsWith(`${lower}.md`))
+    if (lower.includes('/')) found = found.filter((p) => small(p).endsWith(lower) || small(p).endsWith(`${lower}.md`))
     found.sort((a, b) => Number(folder(b) === folder(from)) - Number(folder(a) === folder(from)) || a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b))
     return found[0] ?? null
   }

@@ -9,6 +9,7 @@ import type { CoreSession } from '@/data/real-sessions'
 import { draftKey, useDrafts, type FolderEntry } from '@/data/session-files'
 import { useToasts } from '@/data/toasts'
 import { feature } from '@/features/files'
+import { ArtifactView } from '@/features/files/artifact'
 import { entryAt, freeName, kindOf, shownAsOf } from '@/features/files/kinds'
 import { madeAnew, useMade } from '@/features/files/made'
 import { bring, letGoDrafts, remove, writing } from '@/features/files/ops'
@@ -226,6 +227,34 @@ describe('what models made', () => {
     await act(() => madeAnew('s'))
     expect(screen.getByText('list.md 3')).toBeTruthy()
   })
+  it('keeps what was written in one while something else is shown, until it is saved or let go', async () => {
+    const versions = [{ n: 1, size: 3, made_at: 1 }]
+    core.reply('GET', /artifacts\/a$/, () => ({ artifact: { id: 'a', session_id: 's', name: 'list.txt', shown_as: 'text', versions: 1, size: 3, updated_at: 1 }, versions }))
+    core.reply('GET', /artifacts\/a\/versions\/1$/, () => ({ n: 1, size: 3, made_at: 1, text: 'one' }))
+    core.reply('POST', /artifacts$/, () => ({ artifact: { id: 'a' }, n: 2 }))
+    const open = async () => { const { unmount } = render(<ArtifactView session="s" id="a" folder={null} onPut={() => {}} />); await settle(40); return unmount }
+    const box = () => screen.getByLabelText<HTMLTextAreaElement>('Its text')
+    const menu = async (name: string) => { fireEvent.click(screen.getByRole('button', { name: /^More for/ })); await settle(20); fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(name) })); await settle(30) }
+    let shut = await open()
+    await menu('Edit it')
+    fireEvent.change(box(), { target: { value: 'one and two' } }); await settle()
+    shut()
+    shut = await open()
+    expect(box().value).toBe('one and two')
+    expect(screen.getByText('Not saved')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save as a new version' })); await settle(30)
+    expect(core.last('POST', /artifacts$/).body).toMatchObject({ name: 'list.txt', text: 'one and two' })
+    shut()
+    // Saved, or let go: nothing of it is left.
+    shut = await open()
+    expect(box().value).toBe('one')
+    await menu('Edit it')
+    fireEvent.change(box(), { target: { value: 'no' } }); await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); await settle(20)
+    shut()
+    await open()
+    expect(box().value).toBe('one')
+  })
 })
 
 /* ───────── the window ───────── */
@@ -288,6 +317,14 @@ describe('a folder in Files', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' })); await settle(30)
     expect(core.last('PUT', /files\/content/).body).toBe('as it is')
     expect(kept('plan.txt')).toBeUndefined()
+  })
+  it('only reads a file in other letters, and says why', async () => {
+    await show()
+    core.reply('GET', /files\/content/, () => new TextFile(new Uint8Array([0x43, 0x61, 0x66, 0x66, 0xe8]), null, 'windows-1252'))
+    fireEvent.doubleClick(screen.getByRole('treeitem', { name: 'plan.txt' })); await settle(60)
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Its text').value).toBe('Caffè')
+    expect(screen.getByText(/only read here/).textContent).toContain('plan.txt')
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   })
   it('says why a name was not given, and leaves the old one', async () => {
     await show()

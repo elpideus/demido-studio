@@ -64,7 +64,7 @@ pub(crate) async fn file_shown(app: &App, place_id: &str, path: &str) -> Result<
     let text = if opened.content_type.starts_with("application/pdf") {
         app.chat.web().pdf_text(bytes).await.map_err(|why| Error::Invalid(format!("{name} could not be read: {why}.")))?
     } else if opened.kind.is_text() {
-        String::from_utf8_lossy(&bytes).into_owned()
+        crate::folder::letters::text_of(&bytes)
     } else {
         return Err(Error::Invalid(format!("{name} is neither text nor a PDF: a model is shown a file's text.")));
     };

@@ -56,3 +56,54 @@ async fn a_model_keeps_notes_in_the_persons_vault_and_each_change_can_be_undone(
     assert!(!w.chat.tools_told(&session).unwrap().contains("search_notes"));
     w.end().await;
 }
+
+#[tokio::test]
+async fn a_note_in_other_letters_is_not_written_over_and_one_of_windows_keeps_its_line_ends() {
+    let mut w = world("notes-letters");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let vaults = Arc::new(Vaults::new(Arc::new(Places::new(w.db.clone(), &w.home)), w.events.clone(), w.home.join("deleted")));
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_vaults(vaults.clone()));
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    let vault = w.home.join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    std::fs::write(vault.join("Old.md"), b"Caff\xe8 e citt\xe0\r\n").unwrap();
+    std::fs::write(vault.join("Windows.md"), "\u{feff}One\r\n\r\nTwo\r\n").unwrap();
+    w.stand.decisions.lock().unwrap().extend([
+        r#"{"tool": "add_to_note", "args": {"note": "Old", "text": "Buy milk."}}"#.to_string(),
+        r#"{"tool": "add_to_note", "args": {"note": "Windows", "text": "Three"}}"#.to_string(),
+        r#"{"tool": "none", "args": {}}"#.to_string(),
+    ]);
+    w.stand.replies.lock().unwrap().push_back("Noted.".into());
+    w.chat.say(&session.id, "Add these to my notes.").unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!(std::fs::read(vault.join("Old.md")).unwrap(), b"Caff\xe8 e citt\xe0\r\n", "{:?}", answer.steps);
+    assert_eq!(answer.steps.iter().map(|s| s.state.as_str()).collect::<Vec<_>>(), ["failed", "done"], "{:?}", answer.steps);
+    assert_eq!(std::fs::read_to_string(vault.join("Windows.md")).unwrap(), "\u{feff}One\r\n\r\nTwo\r\n\r\nThree\r\n");
+    w.end().await;
+}
+
+/// Read, it was: but only its start, and the rest would be gone.
+#[tokio::test]
+async fn a_note_longer_than_a_model_is_shown_is_not_replaced_whole() {
+    let mut w = world("notes-long");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let vaults = Arc::new(Vaults::new(Arc::new(Places::new(w.db.clone(), &w.home)), w.events.clone(), w.home.join("deleted")));
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_vaults(vaults));
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    let vault = w.home.join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let long = "A day in the garden.\n".repeat(1_500);
+    std::fs::write(vault.join("Diary.md"), &long).unwrap();
+    w.stand.decisions.lock().unwrap().extend([
+        r#"{"tool": "read_note", "args": {"note": "Diary"}}"#.to_string(),
+        r#"{"tool": "write_note", "args": {"note": "Diary", "text": "Its start, put right."}}"#.to_string(),
+        r#"{"tool": "none", "args": {}}"#.to_string(),
+    ]);
+    w.stand.replies.lock().unwrap().push_back("Done.".into());
+    w.chat.say(&session.id, "Put my diary right.").unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!(answer.steps.iter().map(|s| s.state.as_str()).collect::<Vec<_>>(), ["done", "failed"], "{:?}", answer.steps);
+    assert!(answer.steps[1].result.contains("add_to_note"), "{}", answer.steps[1].result);
+    assert_eq!(std::fs::read_to_string(vault.join("Diary.md")).unwrap(), long);
+    w.end().await;
+}

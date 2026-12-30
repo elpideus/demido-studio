@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CoreProblem } from '@/data/core'
 import { useHolds } from '@/data/holds'
-import { draftKey, readText, saveText, useDrafts, useFolderTick } from '@/data/session-files'
+import { draftKey, readText, sameText, saveText, useDrafts, useFolderTick, whyRead } from '@/data/session-files'
 import { writing } from '@/features/files/ops'
 
 const REST_MS = 900
@@ -27,15 +27,16 @@ export function useKeptFile(where: string, path: string): KeptFile {
   const [problem, setProblem] = useState<string | null>(null)
   const [state, setState] = useState<KeptFile['state']>('')
   const [changed, setChanged] = useState(false), [refused, setRefused] = useState<string | null>(null)
-  const version = useRef<string | null>(null), now = useRef(''), dirty = useRef(false), rest = useRef<number | undefined>(undefined), flying = useRef<Promise<void> | null>(null)
+  const version = useRef<string | null>(null), only = useRef<string | null>(null), now = useRef(''), dirty = useRef(false), rest = useRef<number | undefined>(undefined), flying = useRef<Promise<void> | null>(null)
   useHolds(() => (dirty.current ? 'typed' : null))
   const keep = useCallback((t: string | null) => useDrafts.getState().put(key, t === null ? null : { text: t, version: version.current ?? '*', asWritten: true }), [key])
 
   const read = useCallback(async () => {
     try {
-      const got = await readText(where, path, 0), mine = useDrafts.getState().drafts[key], kept = mine && mine.text !== got.text ? mine : null
+      const got = await readText(where, path, 0), mine = useDrafts.getState().drafts[key], kept = mine && !sameText(mine.text, got.text) ? mine : null
       if (mine && !kept) useDrafts.getState().put(key, null)
       version.current = kept?.version ?? got.version
+      only.current = whyRead('It', got)
       now.current = kept?.text ?? got.text
       dirty.current = Boolean(kept)
       setText((t) => ({ text: now.current, n: (t?.n ?? 0) + 1 }))
@@ -49,7 +50,8 @@ export function useKeptFile(where: string, path: string): KeptFile {
   const save = useCallback(async (over = false) => {
     window.clearTimeout(rest.current)
     while (flying.current) await flying.current
-    if (!dirty.current || version.current === null) return
+    if (!dirty.current) return
+    if (version.current === null) { setRefused(only.current); return }
     const mine = now.current
     setState('Saving…')
     flying.current = saveText(where, path, mine, over ? '*' : version.current).then((saved) => {

@@ -8,8 +8,8 @@ import { readPlaces, type NoteSummary, type Place } from '@/data/places'
 import { bring } from '@/features/files/ops'
 import { feature } from '@/features/vault'
 import { dayWritten, todaysNote } from '@/features/vault/daily'
-import { headingsOf, lineStart, wordsIn } from '@/features/vault/links'
-import { turned } from '@/features/vault/properties'
+import { headingsOf, lineStart, resolver, wordsIn } from '@/features/vault/links'
+import { Properties, turned } from '@/features/vault/properties'
 import { answers, offers } from '@/features/vault/switcher'
 import { near, notesTree, tagTree, wordsSought } from '@/features/vault/tree'
 import { FakeCore, settle, TextFile } from './fake-core'
@@ -51,6 +51,13 @@ describe('what a note holds', () => {
     expect(wordsIn('One, two  -- three.')).toBe(3)
     expect(wordsIn('畑の水')).toBe(3)
     expect(wordsIn('')).toBe(0)
+  })
+})
+
+describe('where a link leads', () => {
+  it('is the note of that name, also when the name came from a Mac, which writes an accent apart', () => {
+    const find = resolver(['Home.md', 'Posti/Caffe\u0300.md'])
+    expect([find('Caff\u00e8', 'Home.md'), find('posti/caff\u00e8', 'Home.md')]).toEqual(['Posti/Caffe\u0300.md', 'Posti/Caffe\u0300.md'])
   })
 })
 
@@ -104,6 +111,33 @@ describe('another kind for a property', () => {
     expect(turned('yes', 'checkbox', now)).toBe(true)
     expect(turned('soon', 'date', now)).toBe('2026-03-07')
     expect(turned('2026-01-02', 'datetime', now)).toBe('2026-01-02T09:05:00')
+  })
+})
+
+describe('a property that is changed', () => {
+  const changed = (front: string, how: () => void) => {
+    const told = vi.fn<(front: string) => void>()
+    render(<Properties front={front} readOnly={false} onChange={told} onFollow={() => {}} />)
+    how()
+    return told.mock.lastCall?.[0]
+  }
+  const FRONT = 'phone: +39055123456 # home\nzip: 00184\ncard: 1234567890123456789\ncolour: 0xFF\n# what is left to do\ndone: false # soon\ntags:\n- a\n- b\nabout: a line that is a good deal longer than the eighty letters after which a line would be folded in two'
+  it('is the only one that is written anew', () => {
+    expect(changed(FRONT, () => fireEvent.click(screen.getByRole('checkbox')))).toBe(FRONT.replace('done: false', 'done: true'))
+  })
+  it('is shown as it is written when it is more than a number', () => {
+    render(<Properties front={FRONT} readOnly={false} onChange={() => {}} onFollow={() => {}} />)
+    expect(['phone', 'zip', 'card'].map((of) => screen.getByLabelText<HTMLInputElement>(of).value)).toEqual(['+39055123456', '00184', '1234567890123456789'])
+  })
+  it('keeps the remarks and the line ends around it', () => {
+    expect(changed('a: 1\r\nb: 2\r\n# of c\r\nc: 3', () => { fireEvent.change(screen.getByLabelText('b'), { target: { value: '5' } }) })).toBe('a: 1\r\nb: 5\r\n# of c\r\nc: 3')
+  })
+  it('stays a list in its line', () => {
+    expect(changed('tags: [a, b]\nn: 007', () => { const add = screen.getByLabelText('Add one to tags'); fireEvent.change(add, { target: { value: 'c' } }); fireEvent.keyDown(add, { key: 'Enter' }) })).toBe('tags: [a, b, c]\nn: 007')
+  })
+  it('is none where no list of properties stands', () => {
+    render(<Properties front="- a" readOnly={false} onChange={() => {}} onFollow={() => {}} />)
+    expect(screen.queryByRole('button', { name: 'Add a property' })).toBeNull()
   })
 })
 

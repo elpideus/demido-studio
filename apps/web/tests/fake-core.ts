@@ -44,7 +44,7 @@ export class FakeCore {
         const reply = this.replies.find((r) => r.method === method && r.path.test(path))
         if (!reply) return
         const said = reply.how(body, path)
-        if (said instanceof TextFile) resolve(new Response(said.text, { headers: { etag: said.version } }))
+        if (said instanceof TextFile) resolve(new Response(said.text as BodyInit, { headers: { 'content-type': `text/plain; charset=${said.letters}`, ...(said.version === null ? {} : { etag: said.version }) } }))
         else if (said instanceof ReadableStream) resolve(new Response(said))
         else if (said instanceof Refusal) give({ error: { code: said.code, message: said.message, retry_after_s: said.retryAfterS } }, said.status)
         else if (said === BREAKS) reject(new TypeError('Failed to fetch'))
@@ -74,5 +74,5 @@ export const LATER = Symbol('later')
 /** The network breaks. */
 export const BREAKS = Symbol('breaks')
 export class Refusal { constructor(readonly status: number, readonly code: string, readonly message: string, readonly retryAfterS?: number) {} }
-/** A file's own words, at the version they are. */
-export class TextFile { constructor(readonly text: string, readonly version: string) {} }
+/** A file's own words, at the version they are; with none it cannot be saved, as one in other letters. */
+export class TextFile { constructor(readonly text: string | Uint8Array, readonly version: string | null, readonly letters = 'utf-8') {} }

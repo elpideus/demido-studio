@@ -9,10 +9,10 @@ import { feature } from '@/features/vault'
 import { BREAKS, FakeCore, LATER, Refusal, settle, TextFile } from './fake-core'
 
 // The editor itself (CodeMirror) needs a browser that lays text out; what it is told and what it says is all there is here.
-vi.mock('@/features/vault/editor', () => ({ default: ({ text, onChange }: { text: string; onChange: (t: string) => void }) => <textarea aria-label="The note" defaultValue={text} onChange={(e) => onChange(e.target.value)} /> }))
+vi.mock('@/features/vault/editor', () => ({ default: ({ text, readOnly, onChange }: { text: string; readOnly: boolean; onChange: (t: string) => void }) => <textarea aria-label="The note" readOnly={readOnly} defaultValue={text} onChange={(e) => onChange(e.target.value)} /> }))
 
 let core: FakeCore
-let disk: Record<string, { text: string; version: string }>
+let disk: Record<string, { text: string | Uint8Array; version: string | null; letters?: string }>
 let go: NavigateFunction
 let at = '', asks = ''
 let n = 0
@@ -42,7 +42,7 @@ beforeEach(async () => {
   useToasts.setState({ toasts: [] })
   core.reply('GET', /^\/places$/, () => ({ places: [{ id: vault, kind: 'vault', name: 'Mine', path: '/v', own: true, keep_in_step: null, obsidian: false, missing: false, created_at: 1 }], home: null }))
   core.reply('GET', /\/notes$/, () => ({ notes: [], files: [], settings: { new_notes: 'root', new_notes_folder: '', attachments: '', link_format: 'shortest', markdown_links: false, update_links: true } }))
-  core.reply('GET', /files\/content/, (_, p) => new TextFile(disk[pathOf(p)].text, disk[pathOf(p)].version))
+  core.reply('GET', /files\/content/, (_, p) => new TextFile(disk[pathOf(p)].text, disk[pathOf(p)].version, disk[pathOf(p)].letters))
   await look()
   const { readPlaces } = await import('@/data/places')
   await act(() => readPlaces())
@@ -98,6 +98,27 @@ describe('saving', () => {
     expect(saves().map((s) => s.body)).toEqual(['one', 'one two'])
     expect(screen.queryByRole('button', { name: 'Keep mine, over it' })).toBeNull()
     await saves()[1].answer({ path: 'A.md', version: '"3"', size: 7, modified: 2 })
+    expect(kept('A.md')).toBeUndefined()
+  })
+})
+
+describe('a note that was not written as Demido writes', () => {
+  it('is read in its own letters, and never written over', async () => {
+    core.reply('PUT', /files\/content/, () => ({ path: 'A.md', version: '"2"', size: 3, modified: 1 }))
+    disk['A.md'] = { text: new Uint8Array([0x43, 0x61, 0x66, 0x66, 0xe8]), version: null, letters: 'windows-1252' }
+    await show('A.md')
+    expect(note().value).toBe('Caffè')
+    expect(note().readOnly).toBe(true)
+    expect(screen.getByText(/only read here/).textContent).toContain('windows-1252')
+    write('Caffè.'); await settle(RESTS)
+    expect(saves()).toHaveLength(0)
+    expect(kept('A.md')).toBeUndefined()
+  })
+  it('is not said to have changed when only its line ends are others', async () => {
+    disk['A.md'] = { text: 'one\r\ntwo\r\n', version: '"2"' }
+    useDrafts.getState().put(draftKey(`place:${vault}`, 'A.md'), { text: 'one\ntwo\n', version: '"1"', asWritten: true })
+    await show('A.md')
+    expect(screen.queryByRole('button', { name: 'Keep mine, over it' })).toBeNull()
     expect(kept('A.md')).toBeUndefined()
   })
 })

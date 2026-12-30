@@ -15,7 +15,7 @@ import { NameIt } from '@/features/files/ask'
 import { entryAt, seen } from '@/features/files/kinds'
 import { besideIt, partsOf, targetOf } from '@/features/files/linked'
 import { wordsOf } from '@/features/files/listing'
-import { bring, putFiles, renameAll } from '@/features/files/ops'
+import { bring, putFiles, puttingOf, renameAll } from '@/features/files/ops'
 import { Questions } from '@/features/files/questions'
 import { useDone } from '@/features/files/undo'
 import { typedPath } from '@/features/files/way'
@@ -136,6 +136,25 @@ describe('files put there from this computer', () => {
     expect(Sent.all.map((x) => /path=([^&]+)/.exec(x.url)![1])).toEqual(['two.txt'])
     await Sent.all[0]!.answers(200, { entry: file('two.txt'), undo: 'u' })
     await done
+  })
+})
+
+describe('a folder of this computer that is let go here', () => {
+  const lone = (name: string) => ({ isFile: true, name, file: (ok: (f: File) => void) => ok(new File(['1'], name)) })
+  const shut = (name: string) => ({ isFile: false, name, createReader: () => ({ readEntries: (_: unknown, bad: (e: Error) => void) => bad(new Error('no')) }) })
+  const of = (name: string, all: unknown[]) => ({ isFile: false, name, createReader: () => { let given = false; return { readEntries: (ok: (e: unknown[]) => void) => { ok(given ? [] : all); given = true } } } })
+  it('comes whole but for what cannot be read, and that is said', async () => {
+    Sent.all = []
+    vi.stubGlobal('XMLHttpRequest', Sent)
+    core.reply('POST', /files\/there/, () => [])
+    const items = [{ kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => of('trip', [lone('a.txt'), shut('private'), lone('b.txt')]) }]
+    const put = await puttingOf({ items, files: [] } as unknown as DataTransfer)
+    expect(put.filter((p) => p.file).map((p) => p.path)).toEqual(['trip/a.txt', 'trip/b.txt'])
+    const done = putFiles(put, where(), '', 'Allotment'); await settle(30)
+    for (const x of Sent.all) await x.answers(200, { entry: file('trip/x.txt'), undo: 'u' })
+    await done
+    expect(says()).toContain('private')
+    expect(core.all('POST', /files$/)).toEqual([])
   })
 })
 

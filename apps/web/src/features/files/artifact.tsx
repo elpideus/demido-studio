@@ -7,6 +7,8 @@ import { Copy, Download, Ellipsis, FileCode, FileText, FolderInput, Image, PenLi
 import type { LucideIcon } from 'lucide-react'
 import { keepAsFile, listArtifacts, putIntoFolder, readArtifact, readVersion, versionFileUrl, type Artifact, type ArtifactShownAs, type Version, type VersionFacts } from '@/data/artifacts'
 import { CoreProblem } from '@/data/core'
+import { draftOf, useDraft } from '@/data/drafts'
+import { useHolds } from '@/data/holds'
 import { useFolderTick, type FolderEntry } from '@/data/session-files'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
@@ -161,17 +163,21 @@ export interface ArtifactParts {
 export function ArtifactView({ session, id, n: asked, folder, onPut, frame = (parts) => <Bar parts={parts} /> }: { session: string; id: string; n?: number; folder: string | null; onPut: (e: FolderEntry) => void; frame?: (parts: ArtifactParts) => ReactNode }) {
   const tick = useFolderTick(session)
   const [facts, setFacts] = useState<{ artifact: Artifact; versions: VersionFacts[] } | null>(null)
+  // The person's own edit, from the version it was begun on: saved, it is a new version, and the model's stays. Kept until
+  // then, whatever else is opened meanwhile.
+  const name = `artifact/${session}/${id}`
+  const [written, keep] = useDraft<{ from: number; text: string } | null>(name, null)
+  const [editing, setEditing] = useState(written !== null)
   // `null`: the last version, whichever that is.
-  const [n, setN] = useState<number | null>(asked ?? null)
+  const [n, setN] = useState<number | null>(written?.from ?? asked ?? null)
   const [version, setVersion] = useState<Version | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [view, setView] = useState<View>('preview')
   const [putting, setPutting] = useState(false)
-  // The person's own edit, from the version shown: saved, it is a new version, and the model's stays.
-  const [editing, setEditing] = useState<{ from: number; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
   const flush = useRef<(() => void) | null>(null)
+  useHolds(() => { flush.current?.(); return editing && draftOf(name, null) ? 'typed' : null })
   useEffect(() => {
     let alive = true
     readArtifact(session, id).then((f) => { if (alive) { setFacts(f); setError(null) } }, (e: Error) => { if (alive) setError(e.message) })
@@ -193,16 +199,20 @@ export function ArtifactView({ session, id, n: asked, folder, onPut, frame = (pa
   const chart = CHART.test(a.name)
   const previewable = a.shown_as !== 'text' || chart
   const panes = previewable ? view : 'source'
-  const text = editing?.text ?? version.text
+  const text = (editing ? written?.text : null) ?? version.text
+  const edit = () => { setEditing(true); if (previewable) setView('split') }
   const save = async () => {
     flush.current?.()
-    if (!editing || saving || editing.text === version.text) return
+    const now = draftOf<typeof written>(name, null)
+    if (!editing || saving || !now) return
     setSaving(true)
     setRefused(null)
     try {
-      await keepAsFile(session, a.name, editing.text)
+      await keepAsFile(session, a.name, now.text)
       void madeAnew(session)
-      setEditing(null)
+      flush.current?.()
+      // What was typed while it was saved is an edit still.
+      if (draftOf<typeof written>(name, null) === now) { keep(null); setEditing(false) }
       setN(null)
     } catch (e) {
       setRefused((e as Error).message)
@@ -212,14 +222,14 @@ export function ArtifactView({ session, id, n: asked, folder, onPut, frame = (pa
   }
   return <>{frame({
     artifact: a, n: version.n, versions: facts.versions, onVersion: (v) => setN(v === last ? null : v),
-    state: saving ? 'Saving…' : editing && editing.text !== version.text ? 'Not saved' : '',
+    state: saving ? 'Saving…' : editing && written ? 'Not saved' : '',
     views: previewable ? { value: view, onChange: setView, options: [{ value: 'preview', label: chart ? 'Drawn' : a.shown_as === 'html' ? 'As a page' : a.shown_as === 'svg' ? 'As a picture' : 'As it reads' }, { value: 'split', label: 'Side by side' }, { value: 'source', label: 'Source' }] } : null,
-    editing: Boolean(editing),
-    onEdit: () => { setEditing({ from: version.n, text: version.text }); if (previewable) setView('split') },
-    onCancel: () => { setEditing(null); setRefused(null) },
-    save: editing && !saving && editing.text !== version.text ? () => void save() : null,
+    editing,
+    onEdit: edit,
+    onCancel: () => { flush.current?.(); keep(null); setEditing(false); setRefused(null) },
+    save: editing && !saving && written ? () => void save() : null,
     menu: [
-      ...(!editing ? [{ label: 'Edit it', hint: 'as a new version', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => { setEditing({ from: version.n, text: version.text }); if (previewable) setView('split') } }] : []),
+      ...(!editing ? [{ label: 'Edit it', hint: 'as a new version', lead: <Icon icon={PenLine} size="sm" />, onSelect: edit }] : []),
       ...(folder ? [{ label: "Put it in the session's folder…", lead: <Icon icon={FolderInput} size="sm" />, onSelect: () => setPutting(true) }] : []),
       { label: 'Download', lead: <Icon icon={Download} size="sm" />, onSelect: () => take(session, id, version.n, a.name) },
       { label: 'Copy its text', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(text) },
@@ -230,7 +240,7 @@ export function ArtifactView({ session, id, n: asked, folder, onPut, frame = (pa
       <div className="files__panes" data-view={panes === 'source' ? 'edit' : panes === 'preview' ? 'preview' : 'split'}>
         <Suspense fallback={<p className="app-empty files__edit"><Glyph name="task-running" busy /> Opening…</p>}>
           <Code key={`${id}:${version.n}:${editing ? 'edit' : 'read'}`} name={a.name} text={text} readOnly={!editing} wrap={a.shown_as === 'markdown'}
-            onChange={(t) => setEditing((e) => (e ? { ...e, text: t } : e))} onSave={() => void save()} flush={flush} />
+            onChange={(t) => { if (editing) keep(t === version.text ? null : { from: version.n, text: t }) }} onSave={() => void save()} flush={flush} />
         </Suspense>
         {previewable && (a.shown_as === 'html' ? <div className="files__preview files__preview--whole"><RunningPage text={text} title={`${a.name}, as a page`} /></div>
           : <div className="files__preview" tabIndex={0} aria-label={`${a.name}, as it reads`}>{a.shown_as === 'svg' ? <Drawing text={text} name={a.name} /> : <div className="files__reading-width">{chart ? <Chart source={text} /> : <Reading text={text} />}</div>}</div>)}

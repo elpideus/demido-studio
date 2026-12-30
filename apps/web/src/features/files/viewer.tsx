@@ -11,7 +11,7 @@ import { CoreProblem } from '@/data/core'
 import { useHolds } from '@/data/holds'
 import { aboutFile, smallPicture } from '@/data/files'
 import { resolveLink, usePlaces } from '@/data/places'
-import { compareText, draftKey, fileUrl, isPlace, MOST_TEXT, readText, saveText, useDrafts, useFolderTick, type FolderEntry, type Opened } from '@/data/session-files'
+import { compareText, draftKey, fileUrl, isPlace, MOST_TEXT, readText, sameText, saveText, useDrafts, useFolderTick, whyRead, type FolderEntry, type Opened } from '@/data/session-files'
 import { toast } from '@/data/toasts'
 import { Button, Empty, Glyph, Icon, Menu, Signal, type MenuEntry } from '@/ui'
 import { Chart } from '@/ui/chart'
@@ -145,7 +145,7 @@ function TextFile({ session, entry, onOpen, spot, frame }: { session: string; en
     let alive = true
     readText(session, entry.path, entry.size).then((o) => {
       const was = seen.current
-      if (!alive || savingNow.current || !was || (was.version === o.version && was.text === o.text)) return
+      if (!alive || savingNow.current || !was || (was.version === o.version && (o.version !== null || was.text === o.text))) return
       take(o)
       if (!useDrafts.getState().drafts[key]) setStart((s) => ({ text: o.text, n: s.n + 1 }))
     }, () => {})
@@ -167,7 +167,7 @@ function TextFile({ session, entry, onOpen, spot, frame }: { session: string; en
     const now = seen.current
     if (!now?.version || partial) return
     const base = useDrafts.getState().drafts[key]?.version ?? now.version
-    put(key, text === now.text && base === now.version ? null : { text, version: base })
+    put(key, sameText(text, now.text) && base === now.version ? null : { text, version: base })
   }
   const save = async (replaces?: string) => {
     flush.current?.()
@@ -243,7 +243,8 @@ function TextFile({ session, entry, onOpen, spot, frame }: { session: string; en
         </Signal>
       ) : <Signal level="error">The file was not saved: {refused?.message}</Signal>}
     </div>
-  ) : partial ? <div className="files__notice"><Signal level="note">Its first {shortSize(MOST_TEXT)} are shown. A file this long is not edited here.</Signal></div> : null
+  ) : partial ? <div className="files__notice"><Signal level="note">Its first {shortSize(MOST_TEXT)} are shown. A file this long is not edited here.</Signal></div>
+    : opened && !editable ? <div className="files__notice"><Signal level="note">{whyRead(shownName(entry.name), opened)}</Signal></div> : null
 
   return frame({
     state: saving ? 'Saving…' : draft ? 'Not saved' : '',

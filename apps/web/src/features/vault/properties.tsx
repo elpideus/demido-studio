@@ -1,9 +1,9 @@
 /* A note's properties (research note 46): the YAML between `---` lines at its very top, edited as a form, each by its
-   type (text, list, number, checkbox, date, date and time; `tags` and `aliases` as lists), and written back with
-   `yaml`'s document, which keeps the comments, the order and the form of what was not changed. Nested properties,
-   which Obsidian does not edit either, are shown and left as they are. */
+   type (text, list, number, checkbox, date, date and time; `tags` and `aliases` as lists). Only the one that is changed
+   is written anew: every other stays letter for letter, for `yaml` would write a telephone number without its plus.
+   Nested properties, which Obsidian does not edit either, are shown and left as they are. */
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { isMap, isScalar, isSeq, parseDocument, type Document } from 'yaml'
+import { Document, isMap, isScalar, isSeq, parseDocument, type Pair, type Scalar, type Tags as KnownTags } from 'yaml'
 import { AlignLeft, Braces, Calendar, CalendarClock, Hash, List, Plus, SquareCheck, Tags, X, type LucideIcon } from 'lucide-react'
 import { Button, Icon, Menu, Signal } from '@/ui'
 import { DateField } from '@/ui/date'
@@ -26,7 +26,54 @@ export function joined(front: string | null, body: string): string {
   return front === null ? body : `---\n${front.replace(/\n+$/, '')}${front.trim() ? '\n' : ''}---\n${body}`
 }
 
+export const keyOf = (k: unknown) => String(isScalar(k) ? k.value : k)
+/** Where the value of a property ends in the text it was read from; its own remark at the end of the line stays. */
+const endOf = (front: string, pair: Pair) => {
+  const range = (pair.value as Scalar | null)?.range, key = (pair.key as Scalar).range!
+  let end = range ? range[1] : front.indexOf(':', key[1]) + 1
+  while (end > key[1] && /\s/.test(front[end - 1]!)) end--
+  return end
+}
+/** A property as it is written. */
+export const sourceOf = (front: string, pair: Pair) => front.slice((pair.key as Scalar).range![0], endOf(front, pair))
+/** A number is written as it was, where it was read from somewhere: "007" in a list stays so when the list gets longer. */
+const asWas = (tags: KnownTags): KnownTags => tags.map((t) => (typeof t === 'object' && /:(int|float)$/.test(t.tag) && 'stringify' in t && t.stringify && !t.collection ? { ...t, stringify: (item, ...how) => item.source ?? t.stringify!(item, ...how) } : t))
+/** The properties with one of them as `value` says (`undefined`: without it), or as a text that is it. The others are not touched. */
+export function withOne(front: string, name: string, value: unknown, text?: string): string {
+  const doc = parseDocument(front), map = doc.contents
+  if (doc.errors.length || (map && !isMap(map))) return front
+  const pair = map?.items.find((p) => keyOf(p.key) === name)
+  const was = pair && front.slice(0, (pair.key as Scalar).range![0]).split('\n').at(-1)
+  if (text === undefined && value !== undefined) {
+    const own = new Document(undefined, { customTags: asWas }), node = own.createNode(value)
+    // A link in a property is quoted, as Obsidian writes it.
+    for (const it of isSeq(node) ? node.items : [node]) if (isScalar(it) && typeof it.value === 'string' && LINK.test(it.value)) it.type = 'QUOTE_DOUBLE'
+    // A list in a line stays in its line.
+    if (isSeq(node) && isSeq(pair?.value) && pair.value.flow) node.flow = true
+    own.contents = own.createNode({}) as never
+    own.set(name, node)
+    text = own.toString({ lineWidth: 0, flowCollectionPadding: false }).trimEnd()
+  }
+  if (!pair) return text === undefined ? front : front.trim() ? `${front}\n${text}` : text
+  // Written in a way no note has them (all in one line between braces, a name after "?"): the whole is written anew.
+  if (was || (map as { flow?: boolean }).flow) {
+    if (text === undefined) doc.delete(name)
+    else doc.set(name, parseDocument(text).get(name, true))
+    return doc.toString({ lineWidth: 0 }).trimEnd()
+  }
+  const from = (pair.key as Scalar).range![0], to = endOf(front, pair)
+  if (text !== undefined) return front.slice(0, from) + text + front.slice(to)
+  const next = front.indexOf('\n', to)
+  return (next < 0 ? front.slice(0, from) : front.slice(0, from) + front.slice(next + 1)).replace(/\r?\n$/, '')
+}
+
 type Kind = 'text' | 'list' | 'number' | 'checkbox' | 'date' | 'datetime' | 'nested'
+/** What is written as a number, and is more than one: a telephone number with its plus, a postcode that begins with 0, a long
+    number of an account. It is shown as it is written. */
+const asSaid = (node: unknown, value: unknown) => {
+  const source = isScalar(node) && typeof value === 'number' ? (node as Scalar & { source?: string }).source : undefined
+  return source === undefined || String(value) === source || /^-?(0|[1-9]\d{0,14})\.\d+$/.test(source) ? value : source
+}
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 /** How a day with its time is written, for `dayWritten`. */
 const WHEN = 'YYYY-MM-DD[T]HH:mm[:00]'
@@ -102,22 +149,10 @@ export function Properties({ front, readOnly, onChange, onFollow, onTag }: { fro
   const problem = doc.errors[0]?.message
   if (problem) return <Signal level="caution">The properties at the top of the note cannot be read: {problem.split('\n')[0]} Show its source to mend them.</Signal>
   const map = doc.contents
-  const entries: [string, unknown][] = isMap(map) ? map.items.map((pair) => [String(isScalar(pair.key) ? pair.key.value : pair.key), (doc.toJS() as Record<string, unknown>)?.[String(isScalar(pair.key) ? pair.key.value : pair.key)]]) : []
-  const change = (mutate: (d: Document) => void) => {
-    const d = parseDocument(front)
-    mutate(d)
-    onChange(d.toString().replace(/\n+$/, ''))
-  }
-  const set = (key: string, value: unknown) => change((d) => {
-    if (value === undefined) d.delete(key)
-    else {
-      const node = d.createNode(value)
-      // A link in a property is quoted, as Obsidian writes it.
-      if (isScalar(node) && typeof value === 'string' && LINK.test(value)) node.type = 'QUOTE_DOUBLE'
-      if (isSeq(node)) node.items.forEach((it) => { if (isScalar(it) && typeof it.value === 'string' && LINK.test(it.value)) it.type = 'QUOTE_DOUBLE' })
-      d.set(key, node)
-    }
-  })
+  if (map && !isMap(map)) return <Signal level="caution">What stands at the top of the note is no list of properties. Show its source to change it.</Signal>
+  const all = (map ? doc.toJS() : {}) as Record<string, unknown>
+  const entries: [string, unknown][] = map ? map.items.map((pair) => { const key = keyOf(pair.key); return [key, asSaid(pair.value, all[key])] }) : []
+  const set = (key: string, value: unknown) => onChange(withOne(front, key, value))
   return (
     <div ref={box} className="vault__props" role="group" aria-label="Properties">
       {entries.map(([key, value]) => {

@@ -1500,7 +1500,8 @@ async fn session_files(State(app): State<App>, Path(id): Path<String>, Query(q):
 /// A file of the session's folder, to look at. What a browser would run as a page (HTML and the like) is
 /// sent as plain text, and every file with `nosniff` and a `sandbox` policy: it is never a page with
 /// Demido's address. A `Range` is answered, so that a video can be moved through. A text file of up to
-/// 8 MB comes with its version (`ETag`), which saving it again names.
+/// 8 MB comes with its version (`ETag`), which saving it again names; not one in other letters than UTF-8, which is
+/// sent with their name and cannot be saved.
 #[utoipa::path(get, path = "/api/v1/sessions/{id}/files/content", tag = "sessions", params(("id" = String, Path, description = "The session's id"), FolderQuery), responses((status = 200, description = "The file"), (status = 206, description = "Part of the file"), (status = 404, body = Problem), (status = 416, description = "A range not in the file")))]
 async fn session_file(State(app): State<App>, Path(id): Path<String>, Query(q): Query<FolderQuery>, headers: HeaderMap) -> Result<Response> {
     let folder = folder_of(&app, &id)?;
@@ -1526,7 +1527,7 @@ async fn file_sent(folder: PathBuf, path: String, headers: &HeaderMap) -> Result
         return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response());
     };
     let (start, length) = wanted.unwrap_or((0, size));
-    let version = whole.as_deref().map(crate::folder::version_of);
+    let (kind, version) = whole.as_deref().map_or_else(|| (opened.content_type.to_string(), None), crate::folder::letters::sent);
     let body = match whole {
         Some(bytes) => axum::body::Body::from(bytes[start as usize..(start + length) as usize].to_vec()),
         None => {
@@ -1539,7 +1540,7 @@ async fn file_sent(folder: PathBuf, path: String, headers: &HeaderMap) -> Result
     let policy = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'";
     let mut response = Response::builder()
         .status(if wanted.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
-        .header(header::CONTENT_TYPE, opened.content_type)
+        .header(header::CONTENT_TYPE, kind)
         .header(header::CONTENT_LENGTH, length)
         .header(header::ACCEPT_RANGES, "bytes")
         .header("x-content-type-options", "nosniff")

@@ -289,7 +289,10 @@ function Desk({ where, entry, board, change, unmake, undo, redo, canUndo, canRed
     const small = e.shown_as === 'audio', width = small ? 360 : 400, height = small ? 80 : 400
     return { id: newId(), type: 'file' as const, file: e.path, x: even(x - width / 2) + n * GRID * 2, y: even(y - height / 2) + n * GRID * 2, width, height }
   }
-  const putCards = (made: Card[]) => { if (!made.length) return; change({ ...board, nodes: [...board.nodes, ...made] }); choose(made.map((c) => c.id)); box.current?.focus({ preventScroll: true }) }
+  /** Files are on their way for a while: what is on the board by then stays. */
+  const latest = useRef(board)
+  latest.current = board
+  const putCards = (made: Card[]) => { if (!made.length) return; change({ ...latest.current, nodes: [...latest.current.nodes, ...made] }); choose(made.map((c) => c.id)); box.current?.focus({ preventScroll: true }) }
   const drop = (ids: ReadonlySet<string>, edge: string | null) => {
     if (!ids.size && !edge) return
     change({ ...board, nodes: board.nodes.filter((n) => !ids.has(n.id)), edges: board.edges.filter((e) => e.id !== edge && !ids.has(e.fromNode) && !ids.has(e.toNode)) })
@@ -615,6 +618,10 @@ function WordsIn({ first, onDone }: { first: string; onDone: (text: string | nul
     return () => { card.style.height = was }
   }, [text])
   const end = () => { if (over.current) return; over.current = true; const el = box.current; if (el) el.style.height = '0'; onDone(text, el ? el.scrollHeight + 4 : 0) }
+  // The page goes: what is written is kept with the board first (data/drafts.ts writes it down then).
+  const ends = useRef(end)
+  ends.current = end
+  useEffect(() => { const go = () => ends.current(); window.addEventListener('pagehide', go, true); return () => window.removeEventListener('pagehide', go, true) }, [])
   return <textarea ref={box} className="board__words" aria-label="What is written on the card" value={text} dir="auto" spellCheck={false} onChange={(e) => setText(e.target.value)} onBlur={end}
     onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); e.stopPropagation(); end() } }} />
 }

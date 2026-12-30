@@ -7,11 +7,11 @@ import { useDrafts, type FolderEntry } from '@/data/session-files'
 import { useToasts } from '@/data/toasts'
 import { entryAt } from '@/features/files/kinds'
 import { around, goingAlong, lineOf, readBoard, writeBoard, type Board, type Card } from '@/features/vault/board'
-import { formulaOf } from '@/features/vault/editor'
+import NoteEditor, { formulaOf, type NoteHooks } from '@/features/vault/editor'
 import Canvas, { calledOf, nextTo, partOf, pulled } from '@/features/vault/canvas'
 import { dayWritten, isoWeek } from '@/features/vault/daily'
 import { filled, putInto, withProperties } from '@/features/vault/templates'
-import { FakeCore, Refusal, settle, TextFile } from './fake-core'
+import { FakeCore, LATER, Refusal, settle, TextFile } from './fake-core'
 
 const FROM_OBSIDIAN = `{
 	"nodes":[
@@ -28,6 +28,7 @@ const card = (id: string, x: number, y: number, more: Partial<Card> = {}): Card 
 
 describe('a canvas file', () => {
   it('is written again letter for letter when nothing was changed', () => expect(writeBoard(readBoard(FROM_OBSIDIAN))).toBe(FROM_OBSIDIAN))
+  it('keeps a line that was given no name of its own', () => expect(readBoard('{"nodes":[],"edges":[{"fromNode":"a","toNode":"b"}]}').edges).toMatchObject([{ fromNode: 'a', toNode: 'b' }]))
   it('may be empty', () => expect(readBoard(' ')).toEqual({ nodes: [], edges: [], rest: {} }))
   it('is not opened when it is something else, or has a card that would be lost', () => {
     expect(() => readBoard('not json')).toThrow()
@@ -125,6 +126,25 @@ describe('a board', () => {
     key('y', { ctrlKey: true }); await settle(1000)
     expect(saved().nodes.at(-1)).toMatchObject({ type: 'text', text: 'onions' })
   })
+  it('keeps what was changed on it while files were on their way to it', async () => {
+    await open()
+    core.reply('POST', /there/, () => LATER)
+    vi.stubGlobal('XMLHttpRequest', class { status = 200; responseText = '{"entry":null,"undo":null}'; upload = {}; onload = () => {}; open() {} setRequestHeader() {} send() { this.onload() } })
+    act(() => { fireEvent.paste(board(), { clipboardData: { getData: () => '', files: [new File(['x'], 'new.png')], items: [] } }) }); await settle(30)
+    await core.last('POST', /there/).answer([]); await settle(60)
+    // While it is asked where they are now, a card is moved.
+    key('End'); key('ArrowRight', { ctrlKey: true })
+    await core.last('POST', /there/).answer([{ ...entryAt('boards/new.png'), shown_as: 'image' }]); await settle(1000)
+    expect(saved().nodes.find((c) => c.id === 'b')).toMatchObject({ x: 620 })
+    expect(saved().nodes.at(-1)).toMatchObject({ type: 'file', file: 'boards/new.png' })
+  })
+  it('keeps the words of a card that is being written when the page goes', async () => {
+    await open()
+    key('n'); await settle(10)
+    fireEvent.change(screen.getByLabelText('What is written on the card'), { target: { value: 'onions' } })
+    act(() => { window.dispatchEvent(new Event('pagehide')) })
+    expect(Object.values(useDrafts.getState().drafts)[0]?.text).toContain('onions')
+  })
   it('loses the lines of a card that is deleted, and no others', async () => {
     await open()
     key('End'); key('Delete'); await settle(1000)
@@ -156,6 +176,20 @@ describe('a board', () => {
 
 /* ───────── formulas in a note ───────── */
 
+describe('a link of the web in a note', () => {
+  const hooks = (follow: NoteHooks['follow'] = () => {}): NoteHooks => ({ resolve: (t) => (t === 'My Note.md' ? t : null), urlOf: (p) => p, textOf: async () => '', follow, tag: () => {}, notes: () => [] })
+  const drawn = (text: string, follow?: NoteHooks['follow']) => render(<NoteEditor text={text} readOnly={false} source={false} hooks={hooks(follow)} onChange={() => {}} onSave={() => {}} />).container
+  it('may have a "%" of its own, and the note is drawn all the same', () => {
+    const box = drawn('See [the offer](100%.md) and [mine](My%20Note.md), **now**.')
+    expect([...box.querySelectorAll('.cm-wikilink')].map((a) => [a.textContent, a.classList.contains('cm-wikilink--missing')])).toEqual([['the offer', true], ['mine', false]])
+  })
+  it('leads to the same note out of a table', () => {
+    const follow = vi.fn(), box = drawn('| a |\n|---|\n| [mine](My%20Note.md) |\n\nend', follow)
+    fireEvent.mouseDown(box.querySelector('.cm-table .cm-mdlink')!)
+    expect(follow).toHaveBeenCalledWith('My Note.md', '', false)
+  })
+})
+
 describe('a formula in a note', () => {
   it('is what reads as one, and money is not', () => {
     expect(formulaOf('$a^2+b^2$')).toEqual({ tex: 'a^2+b^2', apart: false })
@@ -171,7 +205,8 @@ const DAY = new Date(2027, 0, 3, 7, 5, 9), SET = { folder: 'Templates', date: 'Y
 describe('a template', () => {
   it('is filled in, also in a form of its own', () => expect(filled('{{title}} {{date}} {{time}} {{date:dddd Do MMMM}} {{other}}', 'Beds', SET, DAY)).toBe('Beds 2027-01-03 07:05 Sunday 3rd January {{other}}'))
   it('gives a note the properties it lacks, and changes none', () => {
-    expect(withProperties('status: open\ntags: [a]\nempty:', 'status: new\ntags: [a, b]\nempty: 1\nmore: yes')).toBe('status: open\ntags: [ a, b ]\nempty: 1\nmore: yes')
+    expect(withProperties('status: open\ntags: [a]\nempty:', 'status: new\ntags: [a, b]\nempty: 1\nmore: yes')).toBe('status: open\ntags: [a, b]\nempty: 1\nmore: yes')
+    expect(withProperties('zip: 00184\nphone: +39055\nids: [007]', 'code: 007\nids: [008]')).toBe('zip: 00184\nphone: +39055\nids: [007, 008]\ncode: 007')
     expect(withProperties(null, 'a: 1')).toBe('a: 1')
     expect(withProperties('a: [', 'b: 1')).toBe('a: [')
   })

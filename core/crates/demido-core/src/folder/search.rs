@@ -221,17 +221,7 @@ fn written_in(mut file: File, name: &str, asked: &Asked) -> Option<(String, bool
         return None;
     }
     file.take(LARGEST_TEXT).read_to_end(&mut bytes).ok()?;
-    Some((decoded(&bytes), true))
-}
-
-/// Bytes as text: as their mark says, as UTF-8 when they are, and else as Windows wrote western text.
-fn decoded(bytes: &[u8]) -> String {
-    let encoding = match encoding_rs::Encoding::for_bom(bytes) {
-        Some((marked, _)) => marked,
-        None if std::str::from_utf8(bytes).is_ok() => encoding_rs::UTF_8,
-        None => encoding_rs::WINDOWS_1252,
-    };
-    encoding.decode(bytes).0.into_owned()
+    Some((super::letters::text_of(&bytes), true))
 }
 
 /// The text of an office document or a book: an archive with its text in XML.

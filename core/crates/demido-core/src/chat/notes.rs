@@ -108,7 +108,7 @@ impl Chat {
                     found(&index.read().unwrap_or_else(|e| e.into_inner())).ok_or_else(|| format!("there is no note \"{named}\" in \"{}\". search_notes finds notes by their words", place.name))?;
                 let note = tools::files::placed(&root, &path)?;
                 let body = note.folder.read(&note.at).map_err(|e| format!("\"{path}\" cannot be read: {e}"))?;
-                let body = String::from_utf8(body).map_err(|_| format!("\"{path}\" is not text"))?;
+                let body = crate::folder::letters::text_of(&body);
                 let cut = body.char_indices().nth(MOST_READ).map(|(at, _)| at);
                 let shown = cut.map_or(body.as_str(), |at| &body[..at]);
                 let more = if cut.is_some() { "\n\n(The note goes on; this is its start.)" } else { "" };
@@ -148,9 +148,13 @@ impl Chat {
                         "the note \"{path}\" already has text, and write_note would replace all of it. To add to its end, use add_to_note. To replace it, read it first with read_note"
                     ));
                 }
+                // Of a long one it was shown the start: the rest would be gone.
+                if tool == tools::WRITE_NOTE && before.as_deref().is_some_and(|b| crate::folder::letters::text_of(b).chars().count() > MOST_READ) {
+                    return Err(format!("the note \"{path}\" is longer than what read_note shows of it, so it is not replaced whole: the rest would be lost. add_to_note adds to its end"));
+                }
                 let written = if tool == tools::ADD_TO_NOTE {
-                    let old = before.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
-                    let sep = if old.is_empty() || old.ends_with("\n\n") {
+                    let old = before.as_deref().map(crate::folder::letters::text_of).unwrap_or_default();
+                    let sep = if old.is_empty() || old.ends_with("\n\n") || old.ends_with("\n\r\n") {
                         ""
                     } else if old.ends_with('\n') {
                         "\n"
@@ -161,7 +165,12 @@ impl Chat {
                 } else {
                     format!("{}\n", body.trim_end())
                 };
-                crate::folder::put(&root, &path, written.as_bytes(), true).map_err(|e| e.to_string())?;
+                // Over what was read a moment ago, and as that is written: its letters, its line ends.
+                match &before {
+                    Some(b) => crate::folder::save(&root, &path, written.as_bytes(), &crate::folder::version_of(b)).map(|_| ()),
+                    None => crate::folder::put(&root, &path, written.as_bytes(), false).map(|_| ()),
+                }
+                .map_err(|e| e.to_string())?;
                 vaults.refresh(&place.id, std::slice::from_ref(&path));
                 self.events.tell("place.changed", Some(&place.id), serde_json::json!({ "paths": [path] }));
                 let did = if tool == tools::ADD_TO_NOTE {

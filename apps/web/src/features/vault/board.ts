@@ -32,7 +32,7 @@ export function readBoard(text: string): Board {
     if (typeof n.id !== 'string' || seen.has(n.id) || !TYPES.has(n.type) || [n.x, n.y, n.width, n.height].some((v) => number(v) === null)) throw new Error('A card of it has no place, no name of its own, or is of a kind this window does not know. It is left as it is.')
     seen.add(n.id)
   }
-  return { nodes: cards, edges: (edges as Line[]).filter((e) => e && typeof e === 'object' && typeof e.id === 'string'), rest }
+  return { nodes: cards, edges: (edges as Line[]).filter((e) => e && typeof e === 'object').map((e) => (typeof e.id === 'string' ? e : { ...e, id: newId() })), rest }
 }
 /** Writes it as Obsidian does, a card in a line, so that two versions of a file can be compared. */
 export function writeBoard({ nodes, edges, rest }: Board): string {

@@ -125,17 +125,7 @@ impl Plan<'_> {
             return Err(Error::Invalid(format!("\"{}\" cannot go inside itself.", said(&new.name))));
         }
         let taken = self.planned.contains(&to);
-        let old = match super::entry(&self.to.root, &to) {
-            Ok(old) => Some(old),
-            Err(Error::NotFound(_)) => None,
-            // A link whose end is away, or outside: it is there, and what it is nobody can say.
-            Err(e) => match super::is_there(&self.to.root, &to) {
-                Ok(true) => Some(Entry { name: new.name.clone(), path: to.clone(), kind: "file".into(), shown_as: None, size: 0, modified: None, link: true }),
-                Ok(false) => None,
-                Err(_) => return Err(e),
-            },
-        };
-        let Some(old) = old.filter(|_| !taken) else {
+        let Some(old) = super::there(&self.to.root, &to)?.filter(|_| !taken) else {
             // Two of one name come together, from two folders: both are kept.
             let to = if taken { self.free(&to, "")? } else { to };
             return Ok(Some(self.put(from, to)));

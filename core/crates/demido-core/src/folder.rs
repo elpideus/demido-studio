@@ -14,6 +14,7 @@
 
 pub mod bring;
 pub mod kinds;
+pub mod letters;
 pub mod lists;
 pub mod named;
 pub mod order;
@@ -299,7 +300,7 @@ pub fn list_as(folder: &Path, path: &str, hidden: bool, order: order::Order, sho
         let name = found.file_name();
         if crate::beneath::is_half_written(&name) {
             // Left by a computer that went off in the middle of it: what it was to be is where it came from.
-            if found.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|since| since > LEFT_BEHIND)) {
+            if found.metadata().is_ok_and(|m| touched(&m).is_some_and(|t| t.elapsed().is_ok_and(|since| since > LEFT_BEHIND))) {
                 let _ = dir.remove(&name);
             }
             continue;
@@ -331,6 +332,20 @@ pub fn list_as(folder: &Path, path: &str, hidden: bool, order: order::Order, sho
         same: false,
         entries,
     })
+}
+
+/// When something was last written, or given its name or its date. Not the time it says it changed: a copy has that of
+/// what it is a copy of, from years ago.
+fn touched(meta: &Metadata) -> Option<std::time::SystemTime> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(u64::try_from(meta.ctime()).ok()?))
+    }
+    #[cfg(not(unix))]
+    {
+        meta.created().ok()
+    }
 }
 
 /// All that is in a folder, counted.
@@ -407,6 +422,19 @@ pub fn is_there(folder: &Path, path: &str) -> Result<bool> {
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
         Err(e) => Err(e.into()),
     }
+}
+
+/// What has a path already, told by that path, which may go through a link; none when nothing has it.
+pub fn there(folder: &Path, path: &str) -> Result<Option<Entry>> {
+    if !is_there(folder, path)? {
+        return Ok(None);
+    }
+    let path = path.trim_matches('/').to_string();
+    Ok(Some(match entry(folder, &path) {
+        Ok(found) => Entry { path, ..found },
+        // A link whose end is away, or outside: it is there, and what it is nobody can say.
+        Err(_) => Entry { name: path.rsplit('/').next().unwrap_or(&path).into(), path, kind: "file".into(), shown_as: None, size: 0, modified: None, link: true },
+    }))
 }
 
 /// The names of all there is in a folder, those with a dot too.
@@ -525,7 +553,7 @@ pub struct Saved {
 /// `replaces` is the `If-Match` of the request: the version the person opened, or `*` for whatever is
 /// there. When the file has changed since (the model or another program wrote it), nothing is written.
 /// The text is written beside the file and then moved into place, so that a file is never left half
-/// written; it keeps its permissions.
+/// written; it keeps its permissions, and its line ends (`letters`).
 pub fn save(folder: &Path, path: &str, text: &[u8], replaces: &str) -> Result<Saved> {
     // A link (to a file inside the folder: `resolved` saw to that) is saved through, as an editor does,
     // not replaced by a file of its own.
@@ -544,18 +572,20 @@ pub fn save(folder: &Path, path: &str, text: &[u8], replaces: &str) -> Result<Sa
         return Err(Error::Invalid("That text is not UTF-8, so it was not saved.".into()));
     }
     let any = replaces.split(',').any(|v| v.trim() == "*");
+    if meta.len() > MOST_SAVED {
+        return Err(Error::Invalid(format!("\"{}\" is larger than {} MB, so it is not edited here.", said(path), MOST_SAVED / 1_000_000)));
+    }
+    let was = file.folder.read(&file.at)?;
     if !any {
-        if meta.len() > MOST_SAVED {
-            return Err(Error::Invalid(format!("\"{}\" is larger than {} MB, so it is not edited here.", said(path), MOST_SAVED / 1_000_000)));
-        }
-        let now = version_of(&file.folder.read(&file.at)?);
+        let now = version_of(&was);
         if !replaces.split(',').any(|v| v.trim() == now) {
             return Err(Error::Changed(format!("\"{}\" changed after it was opened (the model or another program wrote it), so it was not saved. Open it again to see what changed.", said(path))));
         }
     }
-    file.folder.write(&file.at, text)?;
+    let text = letters::as_written(&was, text)?;
+    file.folder.write(&file.at, &text)?;
     let meta = file.folder.look(&file.at)?;
-    Ok(Saved { path: path.trim_start_matches('/').to_string(), size: meta.len(), modified: modified_of(&meta), version: version_of(text) })
+    Ok(Saved { path: path.trim_start_matches('/').to_string(), size: meta.len(), modified: modified_of(&meta), version: version_of(&text) })
 }
 
 /// Puts text into the session's folder as a file, as the person asks: a file a model gave (an artifact),
@@ -639,6 +669,9 @@ pub const KEPT_DELETED_MS: i64 = 30 * 24 * 3600 * 1000;
 /// it would otherwise only be moved): 1 GB. Beyond it the person deletes it for good, or moves it themselves.
 pub const KEPT_ACROSS_DISKS: u64 = 1 << 30;
 
+/// How long what is deleted may take to be copied there.
+const MADE_WITHIN_MS: i64 = 3600 * 1000;
+
 /// Something by its name in a folder held open: what is moved or copied, or where it goes.
 pub(crate) struct Spot {
     dir: Dir,
@@ -683,31 +716,83 @@ fn size_of(dir: &Dir, name: &OsStr) -> u64 {
     }
 }
 
+/// Something that was copied, as it was just before it was read.
+struct Was {
+    kind: std::fs::FileType,
+    size: u64,
+    changed: Option<std::time::SystemTime>,
+    /// What was in it, when it is a folder.
+    held: Vec<(OsString, Was)>,
+}
+
+impl Was {
+    fn of(meta: &Metadata) -> Self {
+        Self { kind: meta.file_type(), size: meta.len(), changed: meta.modified().ok(), held: Vec::new() }
+    }
+
+    /// Whether it is so still. A folder is, whatever is in it.
+    fn is(&self, now: &Metadata) -> bool {
+        self.kind == now.file_type() && (now.is_dir() || (self.size == now.len() && self.changed == now.modified().ok()))
+    }
+}
+
 /// Copies a file or a folder with all it holds: a link is copied as a link, never followed; permissions and
-/// the time each last changed (which Files shows) are kept.
-fn copy_tree(from: &Dir, name: &OsStr, to: &Dir, as_name: &OsStr, going: &Going) -> std::io::Result<()> {
+/// the time each last changed (which Files shows) are kept. Says what was copied.
+fn copy_tree(from: &Dir, name: &OsStr, to: &Dir, as_name: &OsStr, going: &Going) -> std::io::Result<Was> {
     going.go_on()?;
     let meta = from.look(name)?;
+    let mut was = Was::of(&meta);
     if meta.is_symlink() {
-        return to.link_like(as_name, &from.read_link(name)?, &meta);
+        to.link_like(as_name, &from.read_link(name)?, &meta)?;
+        return Ok(was);
     }
     if meta.is_dir() {
         let (source, copy) = (from.dir(name)?, to.make_dir(as_name)?);
         for entry in source.entries()? {
-            copy_tree(&source, &entry.file_name(), &copy, &entry.file_name(), going)?;
+            let name = entry.file_name();
+            let held = copy_tree(&source, &name, &copy, &name, going)?;
+            was.held.push((name, held));
         }
     } else if meta.is_file() {
         // On the disk before the one it is a copy of may go.
         to.copy_in_for_good(as_name, &mut from.open(name)?, &mut |bytes| going.step(bytes))?;
     } else {
         // A pipe or a socket is of the program that made it, and holds nothing.
-        return Ok(());
+        return Ok(was);
     }
-    to.set_like(as_name, &meta)
+    to.set_like(as_name, &meta)?;
+    Ok(was)
+}
+
+/// Takes away what was copied, and only that: what came there since, or is not what it was, is nowhere else, and stays.
+/// How many such things there are.
+fn take_away(from: &Dir, name: &OsStr, was: &Was) -> std::io::Result<usize> {
+    let now = match from.look(name) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+        now => now?,
+    };
+    if !was.is(&now) {
+        return Ok(1);
+    }
+    if !now.is_dir() {
+        return from.remove_file(name).map(|_| 0);
+    }
+    let own = from.dir(name)?;
+    let mut stays = 0;
+    for (name, was) in &was.held {
+        stays += take_away(&own, name, was)?;
+    }
+    let known: std::collections::HashSet<&OsString> = was.held.iter().map(|(name, _)| name).collect();
+    stays += own.entries()?.iter().filter(|e| !known.contains(&e.file_name())).count();
+    if stays == 0 {
+        drop(own);
+        from.remove_dir(name)?;
+    }
+    Ok(stays)
 }
 
 /// Copies a file or a folder with all it holds, or nothing: what was half copied is removed.
-fn copy_whole(from: &Spot, to: &Spot, going: &Going) -> Result<()> {
+fn copy_whole(from: &Spot, to: &Spot, going: &Going) -> Result<Was> {
     if to.dir.look(&to.name).is_ok() {
         return Err(std::io::Error::from(ErrorKind::AlreadyExists).into());
     }
@@ -749,8 +834,16 @@ fn carry_across(from: &Spot, to: &Spot, most: Option<u64>, going: &Going) -> Res
             )));
         }
     }
-    copy_whole(from, to, going)?;
-    from.remove().map_err(|e| Error::Invalid(format!("It is at its new place whole, but could not be taken away from the old one: {}.", crate::error::of_a_file(&e))))
+    let was = copy_whole(from, to, going)?;
+    match take_away(&from.dir, &from.name, &was) {
+        Ok(0) => Ok(()),
+        Ok(n) => Err(Error::Invalid(format!(
+            "It is at its new place. {} at the old one while it was copied, and {} left there, so that nothing is lost.",
+            if n == 1 { "One thing came or changed".to_string() } else { format!("{n} things came or changed") },
+            if n == 1 { "is" } else { "are" }
+        ))),
+        Err(e) => Err(Error::Invalid(format!("It is at its new place whole, but could not be taken away from the old one: {}.", crate::error::of_a_file(&e)))),
+    }
 }
 
 /// Moves something from one place to another, or copies it: all there is in it, hidden files and links too, and the
@@ -777,9 +870,9 @@ pub fn across(folder: &Path, from: &str, to_folder: &Path, to: &str, copy: bool,
     }
     let (source, target) = (Spot::of(&old)?, Spot::made(&new)?);
     if copy {
-        copy_whole(&source, &target, going)?
+        copy_whole(&source, &target, going)?;
     } else {
-        move_tree(&source, &target, None, going)?
+        move_tree(&source, &target, None, going)?;
     }
     entry_of(&new)
 }
@@ -834,8 +927,8 @@ pub fn deleted(kept_in: &Path) -> Result<Vec<Deleted>> {
             _ => entry.metadata().map(|m| modified_of(&m).unwrap_or(now)).unwrap_or(now),
         };
         let there = !matches!(std::fs::symlink_metadata(entry.path().join("file")), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-        // A place without its note and what it is for is one that is being made this moment.
-        if now - at > KEPT_DELETED_MS || (!there && now - at > 60_000) {
+        // A place without what it is for is one that is being made this moment: 1 GB from a slow disk takes a while.
+        if now - at > KEPT_DELETED_MS || (!there && now - at > MADE_WITHIN_MS) {
             let _ = std::fs::remove_dir_all(entry.path());
         } else if let (Ok(Some(d)), true) = (&note, there) {
             kept.push(d.clone());
@@ -1028,7 +1121,7 @@ pub fn compare(folder: &Path, path: &str, mine: &[u8]) -> Result<Compared> {
         return Err(Error::Invalid(format!("\"{}\" is not a text file in the folder.", said(path))));
     }
     let now = file.folder.read(&file.at)?;
-    let shown = crate::tools::diff::of_file(path.trim_start_matches('/'), Some(&now), Some(mine));
+    let shown = crate::tools::diff::of_file(path.trim_start_matches('/'), Some(&now), Some(&letters::as_written(&now, mine)?));
     let stat = shown.stat();
     Ok(Compared { diff: shown.text, stat })
 }
@@ -1262,6 +1355,67 @@ mod tests {
         assert!(!dir.join("src").exists() && elsewhere.join("more/main.rs").is_file());
     }
 
+    /// A move to another disk is a copy, then what was copied goes. A camera that puts its photos there goes on meanwhile.
+    #[test]
+    fn what_came_or_changed_while_a_folder_was_moved_to_another_disk_stays() {
+        let dir = folder();
+        let elsewhere = crate::testing::TempDir::new("demido-moved");
+        std::fs::write(dir.join("src/lib.rs"), "one").unwrap();
+        std::fs::create_dir_all(dir.join("src/deep/empty")).unwrap();
+        let (from, to) = (Spot::at(&dir.join("src")).unwrap(), Spot::at(&elsewhere.join("src")).unwrap());
+        let was = copy_whole(&from, &to, &Going::unseen()).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "one and more").unwrap();
+        std::fs::write(dir.join("src/deep/came.rs"), "new").unwrap();
+        assert_eq!(take_away(&from.dir, &from.name, &was).unwrap(), 2);
+        assert_eq!(std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(), "one and more");
+        assert_eq!(std::fs::read_to_string(dir.join("src/deep/came.rs")).unwrap(), "new");
+        assert!(!dir.join("src/main.rs").exists() && !dir.join("src/deep/empty").exists(), "what is at its new place goes");
+        // Nothing came: all of it goes.
+        let again = Spot::at(&elsewhere.join("again")).unwrap();
+        carry_across(&from, &again, None, &Going::unseen()).unwrap();
+        assert!(!dir.join("src").exists() && elsewhere.join("again/deep/came.rs").is_file());
+    }
+
+    #[test]
+    fn a_copy_of_something_old_is_not_taken_for_one_that_was_left_half_written() {
+        let dir = folder();
+        let copying = dir.join(crate::beneath::half_written_name());
+        std::fs::write(&copying, "a film of years ago, on its way").unwrap();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        File::options().write(true).open(&copying).unwrap().set_modified(old).unwrap();
+        assert!(!list(&dir, "").unwrap().entries.iter().any(|e| e.name.starts_with(".demido-")));
+        assert!(copying.is_file());
+    }
+
+    /// The window asks about the paths it is going to write, and finds what was said of each by that path.
+    #[cfg(unix)]
+    #[test]
+    fn what_has_a_path_is_told_by_that_path_and_a_link_that_leads_nowhere_has_one_too() {
+        let dir = crate::testing::TempDir::new("demido-folder");
+        std::fs::create_dir_all(dir.join("real/in")).unwrap();
+        std::fs::write(dir.join("real/in/a.txt"), "one").unwrap();
+        std::os::unix::fs::symlink("real", dir.join("way")).unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.join("lost")).unwrap();
+        let told = |path: &str| there(&dir, path).unwrap().map(|e| (e.path, e.name, e.size, e.link));
+        assert_eq!(told("real/in/b.txt"), None);
+        assert_eq!(told("way/in/a.txt"), Some(("way/in/a.txt".into(), "a.txt".into(), 3, false)));
+        assert_eq!(told("lost"), Some(("lost".into(), "lost".into(), 7, true)));
+    }
+
+    #[test]
+    fn what_is_still_being_copied_to_be_kept_is_not_let_go() {
+        let kept = crate::testing::TempDir::new("demido-deleted-slowly");
+        let note = |id: &str, ago: i64| {
+            let on_its_way = Deleted { id: id.into(), path: "film.mkv".into(), size: 1 << 30, at: crate::now_ms() - ago, kind: "file".into(), kept: true };
+            std::fs::create_dir_all(kept.join(id)).unwrap();
+            crate::files::write(&kept.join(id).join("deleted.json"), serde_json::to_vec(&on_its_way).unwrap()).unwrap();
+        };
+        note("slow", 5 * 60_000);
+        note("given-up", 24 * 3600_000);
+        assert!(deleted(&kept).unwrap().is_empty());
+        assert!(kept.join("slow").is_dir() && !kept.join("given-up").exists());
+    }
+
     /// A server left running in the folder swaps a folder for a link while the person works there: whatever they do
     /// lands in the folder or not at all.
     #[cfg(target_os = "linux")]
@@ -1364,6 +1518,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("README.md")).unwrap(), "# Mine\n");
         // Nothing is left beside it.
         assert!(!std::fs::read_dir(&*dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".demido-")));
+
+        // One in other letters is not written over, whatever is asked: its own would be lost.
+        std::fs::write(dir.join("old.txt"), b"Caff\xe8\r\n").unwrap();
+        assert!(matches!(save(&dir, "old.txt", "Caff\u{fffd}\n".as_bytes(), "*"), Err(Error::Invalid(_))));
+        assert_eq!(std::fs::read(dir.join("old.txt")).unwrap(), b"Caff\xe8\r\n");
+        // What an editor does not show stays as it is.
+        std::fs::write(dir.join("windows.txt"), "\u{feff}one\r\ntwo\r\n").unwrap();
+        let saved = save(&dir, "windows.txt", b"one\nthree\n", "*").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("windows.txt")).unwrap(), "\u{feff}one\r\nthree\r\n");
+        assert_eq!(saved.version, version_of(&std::fs::read(dir.join("windows.txt")).unwrap()));
+        assert_eq!(compare(&dir, "windows.txt", b"one\nfour\n").unwrap().stat, "+1 −1");
 
         // Only text, only inside, only UTF-8, only a file that is there.
         assert!(matches!(save(&dir, "photo.png", b"x", "*"), Err(Error::Invalid(_))));

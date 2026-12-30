@@ -40,15 +40,23 @@ export function fileUrl(session: string, path: string): string {
 export const MOST_TEXT = 2_000_000
 
 /** A text file as it was read: its text (up to `MOST_TEXT` bytes), its version (`null`: it cannot be saved
-    from here), and when it last changed. */
-export interface Opened { text: string; version: string | null; modified: number | null }
+    from here), the letters it is written in when they are not UTF-8, and when it last changed. */
+export interface Opened { text: string; version: string | null; letters?: string; modified: number | null }
+/** Why a file is only read here, for the person; `null` when it can be written in. */
+export const whyRead = (it: string, o: Pick<Opened, 'version' | 'letters'>): string | null => (o.version !== null ? null
+  : o.letters ? `${it} is saved in an older kind of letters (${o.letters}), so it is only read here: writing in it would lose some of them. Save it as UTF-8 in the program it comes from, and it can be written in.`
+  : `${it} is too large to be written in here.`)
+/** Whether two texts are the same but for how their lines end, which an editor does not say. */
+export const sameText = (a: string, b: string) => a === b || a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n')
 
 /** Reads a text file. */
 export async function readText(session: string, path: string, size: number): Promise<Opened> {
   const res = await fetch(fileUrl(session, path), { headers: size > MOST_TEXT ? { Range: `bytes=0-${MOST_TEXT - 1}` } : {} })
   if (!res.ok) throw await problemOf(res)
   const modified = Date.parse(res.headers.get('last-modified') ?? '')
-  return { text: await res.text(), version: res.status === 206 ? null : res.headers.get('etag'), modified: Number.isNaN(modified) ? null : modified }
+  // One that is not in UTF-8 comes as it is, with the name of its letters.
+  const said = /charset=([\w-]+)/i.exec(res.headers.get('content-type') ?? '')?.[1]?.toLowerCase(), letters = said === 'utf-8' ? undefined : said
+  return { text: letters ? new TextDecoder(letters).decode(await res.arrayBuffer()) : await res.text(), letters, version: res.status === 206 ? null : res.headers.get('etag'), modified: Number.isNaN(modified) ? null : modified }
 }
 
 /** Saves a text file over `replaces`, the version it was opened at (`*`: over whatever is there). */
@@ -158,10 +166,11 @@ export const useDrafts = create<{ drafts: Record<string, Draft>; put: (key: stri
   },
 }))
 
-/** A session was deleted: the edits of its files go with it. */
+/** A session was deleted: the edits of its files, and of those made in it, go with it. */
 export function dropDraftsOf(session: string) {
   const { put } = useDrafts.getState()
   for (const key of draftsUnder(session, '')) put(key, null)
+  for (const name of draftNames(`artifact/${session}/`)) dropDraft(name)
 }
 
 /** Which file a draft belongs to. */

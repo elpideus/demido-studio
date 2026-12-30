@@ -133,8 +133,8 @@ export const taken = (e: unknown, name: string) => (e instanceof CoreProblem && 
 
 /* ───────── put there from this computer ───────── */
 
-/** A file to be put somewhere, by its path from there on; or an empty folder. */
-export interface Put { path: string; file: File | null }
+/** A file to be put somewhere, by its path from there on; or an empty folder. `shut`: the browser could not read it. */
+export interface Put { path: string; file: File | null; shut?: boolean }
 
 /** What was let go or pasted: also whole folders, with all that is in them. Asked for at once, and read then: the browser takes
     it back as soon as the event is over. */
@@ -152,12 +152,13 @@ export async function puttingOf(from: DataTransfer): Promise<Put[]> {
       const next = await new Promise<FileSystemEntry[]>((ok, bad) => reader.readEntries(ok, bad))
       if (!next.length) break
       some += next.length
-      for (const e of next) await walk(e, path)
+      // One that cannot be read does not keep the others back.
+      for (const e of next) await walk(e, path).catch(() => { out.push({ path: joined(path, e.name), file: null, shut: true }) })
     }
     if (!some) out.push({ path, file: null })
   }
   for (const { entry, file } of entries) {
-    if (entry) await walk(entry, '').catch(() => { if (file) out.push({ path: file.name, file }) })
+    if (entry) await walk(entry, '').catch(() => { out.push(file && entry.isFile ? { path: file.name, file } : { path: entry.name, file: null, shut: true }) })
     else if (file) out.push({ path: file.name, file })
   }
   return out
@@ -171,7 +172,7 @@ export async function putFiles(files: (File | Put)[], where: string, folder: str
   const all = files.map((f): Put => (f instanceof File ? { path: f.webkitRelativePath || f.name, file: f } : f)).map((p) => ({ ...p, path: joined(folder, p.path) }))
   const list = all.filter((p): p is { path: string; file: File } => p.file !== null)
   if (!all.length) return
-  const id = workId(), ends = new AbortController(), failed: string[] = []
+  const id = workId(), ends = new AbortController(), failed: string[] = all.filter((p) => p.shut).map((p) => `${told(nameOf(p.path))}: this browser could not read it.`)
   const ids = new Set<string>(), put: FolderEntry[] = []
   try {
     const there = list.length ? await areThere(where, list.map((p) => p.path)) : []
@@ -183,7 +184,7 @@ export async function putFiles(files: (File | Put)[], where: string, folder: str
       ;({ there: rules, rest } = say)
     }
     const line = list.filter((p) => (rules[p.path] ?? (rest === 'ask' ? undefined : rest)) !== 'skip')
-    for (const p of all) if (!p.file) await make(where, p.path, 'folder').catch(() => {})
+    for (const p of all) if (!p.file && !p.shut) await make(where, p.path, 'folder').catch(() => {})
     const since = Date.now(), whole = line.reduce((n, p) => n + p.file.size, 0), sent = new Map<string, number>()
     // Several go at once: the one named is the first that still goes.
     const going = new Set<string>()
@@ -313,7 +314,7 @@ export async function unpack(where: string, e: Pick<FolderEntry, 'path' | 'name'
         continue
       }
       const did = `${told(e.name)} unpacked`, out = got.left_out
-      toast(`${did}${got.entry ? ` into ${told(got.entry.name)}` : ''}.${out.length ? ` Left out, for they lead out of it: ${out.slice(0, 3).map(told).join(', ')}${out.length > 3 ? ` and ${out.length - 3} more` : ''}.` : ''}`, undoOf(noteDone({ what: did, ids: got.undo ? [got.undo] : [] })), 'task-done')
+      toast(`${did}${got.entry ? ` into ${told(got.entry.name)}` : ''}.${out.length ? ` Left out: ${out.slice(0, 3).map(told).join(', ')}${out.length > 3 ? ` and ${out.length - 3} more` : ''}. Links, and names that lead out of an archive, are not made.` : ''}`, undoOf(noteDone({ what: did, ids: got.undo ? [got.undo] : [] })), 'task-done')
       return got.entry
     }
   } catch (err) {

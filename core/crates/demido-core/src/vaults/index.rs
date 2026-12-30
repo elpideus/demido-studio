@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 use utoipa::ToSchema;
 
 use super::markdown::{self, Form, Heading, Link};
@@ -216,6 +217,12 @@ fn is_attachment(path: &str) -> bool {
     file_name(path).rsplit_once('.').is_some_and(|(stem, e)| !stem.is_empty() && ENDINGS.contains(&e.to_lowercase().as_str()))
 }
 
+/// A name as links are looked for by: in small letters, and an accent in one with its letter. A Mac writes them apart in the
+/// names of files.
+fn small(name: &str) -> String {
+    name.nfc().collect::<String>().to_lowercase()
+}
+
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -342,12 +349,13 @@ impl Index {
 
     fn add(&mut self, rel: &str, meta: &std::fs::Metadata) {
         self.files.insert(rel.to_string());
-        let name = file_name(rel).to_lowercase();
+        let name = small(file_name(rel));
         self.names.entry(name.clone()).or_default().push(rel.to_string());
         if is_note(rel) {
             let stem = name.trim_end_matches(".md").to_string();
             self.names.entry(stem).or_default().push(rel.to_string());
-            let text = if meta.len() <= LARGEST_NOTE { std::fs::read_to_string(self.root.join(named::path_of(rel))).unwrap_or_default() } else { String::new() };
+            // Without the mark some programs put at the start, as the window has it: places in it are counted from there.
+            let text = if meta.len() <= LARGEST_NOTE { std::fs::read(self.root.join(named::path_of(rel))).map(|b| crate::folder::letters::text_of(&b)).unwrap_or_default() } else { String::new() };
             let read = markdown::read(&text);
             let title = file_name(rel);
             let title = title[..title.len() - 3].to_string();
@@ -360,7 +368,7 @@ impl Index {
             return;
         }
         self.notes.remove(rel);
-        let name = file_name(rel).to_lowercase();
+        let name = small(file_name(rel));
         let keys = if is_note(rel) { vec![name.clone(), name.trim_end_matches(".md").to_string()] } else { vec![name] };
         for key in keys {
             if let Some(list) = self.names.get_mut(&key) {
@@ -436,12 +444,12 @@ impl Index {
             return Some(found);
         }
         // By name, whatever its capitals: in the linking note's folder first, then the shortest path.
-        let lower = t.to_lowercase();
+        let lower = small(t);
         let name = file_name(&lower);
         let mut candidates: Vec<&String> = self.names.get(name).into_iter().flatten().collect();
         if lower.contains('/') {
             candidates.retain(|p| {
-                let p = p.to_lowercase();
+                let p = small(p);
                 p.ends_with(&lower) || p.ends_with(&format!("{lower}.md"))
             });
         }
@@ -553,7 +561,7 @@ impl Index {
     /// capitals, outside links. At most `most`.
     pub fn unlinked(&self, path: &str, most: usize) -> Vec<Mention> {
         let Some(note) = self.notes.get(path) else { return Vec::new() };
-        let names: Vec<String> = std::iter::once(note.title.clone()).chain(note.read.aliases.iter().cloned()).filter(|n| n.chars().count() >= 3).map(|n| n.to_lowercase()).collect();
+        let names: Vec<String> = std::iter::once(note.title.clone()).chain(note.read.aliases.iter().cloned()).filter(|n| n.chars().count() >= 3).map(|n| small(&n)).collect();
         let mut out = Vec::new();
         for other in self.notes.values().filter(|n| n.path != path) {
             let lower = other.text.to_lowercase();
@@ -923,6 +931,30 @@ mod tests {
         assert!(graph.links.iter().any(|e| e.source == "Home.md" && e.target == "physics/Inertia.md"));
         let tags: Vec<(String, usize)> = index.tags().into_iter().map(|t| (t.tag, t.notes)).collect();
         assert_eq!(tags, [("physics/mechanics".to_string(), 1), ("start".to_string(), 1)]);
+    }
+
+    /// Notepad writes a mark at the start of a file, and older programs western text in letters of their own.
+    #[test]
+    fn a_note_with_a_mark_or_in_other_letters_is_read_as_any() {
+        let dir = vault(&[("Marked.md", "\u{feff}---\ntags: [due]\n---\nAll about inertia."), ("Inertia.md", "x")]);
+        std::fs::write(dir.join("Old.md"), b"Un caff\xe8 con [[Marked]]").unwrap();
+        let index = Index::build(&dir);
+        assert_eq!(index.notes["Marked.md"].read.tags, ["due"]);
+        // Counted as the window counts them, which is not shown the mark.
+        let named = &index.shown("Inertia.md").unwrap().unlinked[0];
+        assert_eq!((named.from.as_str(), named.start), ("Marked.md", "---\ntags: [due]\n---\nAll about ".len()));
+        assert_eq!(index.search("caffè", 10)[0].path, "Old.md");
+        assert_eq!(index.shown("Marked.md").unwrap().backlinks[0].from, "Old.md");
+    }
+
+    /// A Mac writes "è" in a name as an "e" and its accent; everybody types it as one letter.
+    #[test]
+    fn a_link_finds_a_note_whose_name_came_from_a_mac() {
+        let dir = vault(&[("Posti/Caffe\u{300}.md", "x"), ("Home.md", "[[Caff\u{e8}]] and [[posti/caff\u{e8}]]")]);
+        let index = Index::build(&dir);
+        assert_eq!(index.resolve("Caff\u{e8}", "Home.md").as_deref(), Some("Posti/Caffe\u{300}.md"));
+        assert_eq!(index.resolve("posti/caff\u{e8}", "Home.md").as_deref(), Some("Posti/Caffe\u{300}.md"));
+        assert_eq!(index.shown("Posti/Caffe\u{300}.md").unwrap().backlinks.len(), 2);
     }
 
     #[test]

@@ -7,7 +7,7 @@ import { BookOpen, Code2, LayoutTemplate, Link2, Link2Off, MessagesSquare, Plus,
 import { CoreProblem } from '@/data/core'
 import { readNote, resolveLink, upload, type NoteShown, type NoteSummary, type Place, type VaultSettings } from '@/data/places'
 import { useHolds } from '@/data/holds'
-import { draftKey, fileUrl, readText, saveText, useDrafts, useFolderTick, useFolderTicks, type Draft } from '@/data/session-files'
+import { draftKey, fileUrl, readText, sameText, saveText, useDrafts, whyRead, useFolderTick, useFolderTicks, type Draft } from '@/data/session-files'
 import { setting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { open as openWindow } from '@/desktop/store'
@@ -30,7 +30,7 @@ import { FIRST, PickTemplate, putInto, templateSet, templatesIn, type TemplateSe
 const NoteEditor = lazy(() => import('./editor'))
 const GraphView = lazy(() => import('./graph'))
 
-interface Loaded { text: string; version: string | null }
+interface Loaded { text: string; version: string | null; /** Why it is only read here, when it is. */ only: string | null }
 
 /* ───────── what could not be saved ───────── */
 
@@ -116,13 +116,13 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
       await resting.get(key)
       const got = await readText(where, path, 0)
       const mine = useDrafts.getState().drafts[key]
-      const kept = mine && mine.text !== got.text ? mine : null
+      const kept = mine && !sameText(mine.text, got.text) ? mine : null
       if (mine && !kept) keep(null)
       // Written before and not saved: shown as it was left. When the file changed since, the person chooses.
       versionRef.current = kept?.version ?? got.version
       textRef.current = kept?.text ?? got.text
       dirty.current = Boolean(kept)
-      setLoaded({ text: textRef.current, version: versionRef.current })
+      setLoaded({ text: textRef.current, version: versionRef.current, only: kept ? null : whyRead('This note', got) })
       setText(textRef.current)
       setChangedOnDisk(Boolean(kept && kept.version !== got.version))
       setProblem(null)
@@ -151,7 +151,7 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
       const got = await readText(where, path, 0).catch(() => null)
       if (!alive || !got || got.version === had || dirty.current || flying.current || versionRef.current !== had) return
       versionRef.current = got.version; textRef.current = got.text
-      setLoaded({ text: got.text, version: got.version }); setText(got.text); setEditorKey((k) => k + 1)
+      setLoaded({ text: got.text, version: got.version, only: whyRead('This note', got) }); setText(got.text); setEditorKey((k) => k + 1)
     })
     return () => { alive = false }
   }, [tick])
@@ -197,11 +197,11 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
     await flying.current
   }, [where, path, name, keep, place.id])
   const changed = (next: string) => {
-    if (next === textRef.current) return
+    if (next === textRef.current || versionRef.current === null) return
     textRef.current = next
     setText(next)
     dirty.current = true
-    if (versionRef.current !== null) keep({ text: next, version: versionRef.current, asWritten: true })
+    keep({ text: next, version: versionRef.current, asWritten: true })
     if (saving.current) clearTimeout(saving.current)
     // Saved as it is written, a moment after the typing rests.
     saving.current = setTimeout(() => void save(), 900)
@@ -289,12 +289,13 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
   }
   const linkIt = async (m: NoteShown['unlinked'][number]) => {
     try {
-      const other = await readText(where, m.from, 0)
+      const other = await readText(where, m.from, 0), only = whyRead(m.title, other)
+      if (only) throw new Error(only)
       const start = fromBytes(other.text, m.start), end = fromBytes(other.text, m.end)
       const said = other.text.slice(start, end)
       const link = linkName(path, m.from, resolve)
       const written = `${other.text.slice(0, start)}[[${link}${said.toLowerCase() === link.toLowerCase() ? '' : `|${said}`}]]${other.text.slice(end)}`
-      await saveText(where, m.from, written, other.version ?? '*')
+      await saveText(where, m.from, written, other.version!)
       toast(`Linked in ${m.title}.`, undefined, 'task-done')
     } catch (e) {
       toast(`Not linked. ${(e as Error).message}`, undefined, 'task-failed')
@@ -340,7 +341,7 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
   }
   const menu: MenuEntry[] = [
     { label: source ? 'Show it as it reads' : 'Show its source', hint: 'Ctrl+E', lead: <Icon icon={source ? BookOpen : Code2} size="sm" />, onSelect: toggle },
-    { label: 'Put a template in it…', lead: <Icon icon={LayoutTemplate} size="sm" />, disabled: !loaded, onSelect: () => void templateSet(where).then(setTemplates) },
+    { label: 'Put a template in it…', lead: <Icon icon={LayoutTemplate} size="sm" />, disabled: !loaded || Boolean(loaded.only), onSelect: () => void templateSet(where).then(setTemplates) },
     { label: 'Copy a link to it', lead: <Icon icon={Link2} size="sm" />, onSelect: () => void copyText(`[[${linkName(path, '', resolve)}]]`) },
     ...acts.menu([entry]).slice(1),
   ]
@@ -359,7 +360,8 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
         <Tip label="Ask Demido about this note" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={asking} aria-label="Ask Demido about this note" onClick={onAsk}><Icon icon={MessagesSquare} /></Button></Tip>
         <Tip label={source ? 'Show it as it reads (Ctrl+E)' : 'Show its source (Ctrl+E)'} side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={source} aria-label="Source" onClick={toggle}><Icon icon={Code2} /></Button></Tip>
       </>}>
-        <div ref={root} className="vault__note" data-notice={changedOnDisk ? '' : undefined}>
+        <div ref={root} className="vault__note" data-notice={changedOnDisk || loaded?.only ? '' : undefined}>
+          {loaded?.only && <div className="files__notice"><Signal level="note">{loaded.only}</Signal></div>}
           {changedOnDisk && (
             <div className="files__notice"><Signal level="caution" actions={<><Button size="sm" onClick={() => void takeDisk()}>Take what is on disk</Button><Button size="sm" variant="ghost" onClick={() => void save(true)}>Keep mine, over it</Button></>}>
               This note was changed on disk while you were writing it (Obsidian, a model, another program). Choose which to keep.
@@ -368,7 +370,7 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
           <div className="vault__scroll">
             {!loaded ? <div className="files__reading"><Skeleton rows={6} /></div> : (
               <Suspense fallback={<div className="files__reading"><Skeleton rows={6} /></div>}>
-                <NoteEditor key={`${path}:${editorKey}:${source}`} text={source ? text : body} readOnly={false} source={source} hooks={hooks} flush={flush} put={put} at={at} onLine={setLine} onSource={toggle}
+                <NoteEditor key={`${path}:${editorKey}:${source}`} text={source ? text : body} readOnly={Boolean(loaded.only)} source={source} hooks={hooks} flush={flush} put={put} at={at} onLine={setLine} onSource={toggle}
                   onChange={(t) => changed(source ? t : joined(front, t))} onSave={() => void save()} />
               </Suspense>
             )}
@@ -377,7 +379,7 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
       </Main>
       <InDetails>
         {loaded && !source && <Fold id="vault.props" title="Properties">
-          <Properties front={front ?? ''} readOnly={false} onFollow={(t) => void follow(t, '', false)} onTag={onTag} onChange={(f) => changed(joined(front === null && !f.trim() ? null : f, body))} />
+          <Properties front={front ?? ''} readOnly={Boolean(loaded.only)} onFollow={(t) => void follow(t, '', false)} onTag={onTag} onChange={(f) => changed(joined(front === null && !f.trim() ? null : f, body))} />
         </Fold>}
         {headings.length > 0 && <Fold id="vault.outline" title="Outline"><Outline headings={headings} under={under} onGo={goLine} /></Fold>}
         <Links shown={shown} onOpenAt={(p, n) => (p === path ? goLine(n) : navigate(noteUrl(place.id, p), { state: { line: n } }))} onFollow={(t) => void follow(t, '', false)} onLinkIt={(m) => void linkIt(m)} />
