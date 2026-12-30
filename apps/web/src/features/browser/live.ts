@@ -3,10 +3,11 @@
    page loads, where it goes and why it did not come is the core's word, never this window's guess. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { onCoreEvent } from '@/data/core'
-import { isPerson, keepUpload, liveOf, nameOf, readDownloads, readProfiles, sessionProfile, useBrowser, useProfileIn, type Download, type TabFacts } from '@/data/browser'
+import { isPerson, keepUpload, liveOf, nameOf, onDownloads, readDownloads, readProfiles, sessionProfile, useBrowser, useProfileIn, type Download, type TabFacts } from '@/data/browser'
 import { toast } from '@/data/toasts'
 import { useOwnDocument } from '@/ui'
 import { copyText } from '@/ui/clipboard'
+import { isPrivate, mayBeLeft } from './downloads'
 import { lastClosed, wasClosed, watchKept } from './kept'
 import type { SoundHere } from './sound'
 import { blank, broken, whyNot } from './words'
@@ -188,11 +189,7 @@ export function useLive(owner: string, resume?: string) {
 
   useEffect(() => {
     void readDownloads(owner).then(setDownloads, () => {})
-    return onCoreEvent('browser.page_download', (e) => {
-      if (e.subject !== owner) return
-      const d = (e.data as unknown as { download: Download }).download
-      setDownloads((all) => (all.some((x) => x.id === d.id) ? all.map((x) => (x.id === d.id ? d : x)) : [d, ...all]))
-    })
+    return onDownloads((how, subject) => { if (subject === owner) setDownloads(how) })
   }, [owner])
 
   // ───────── what it is told ─────────
@@ -214,9 +211,13 @@ export function useLive(owner: string, resume?: string) {
   }
   const activate = (id: string) => { setSaid({ tabs, front: id }); send({ type: 'activate', id }) }
   const closeTab = (id: string) => {
-    const t = tabs.find((x) => x.id === id)
-    if (t) closing.current.set(id, t)
-    send({ type: 'closeTab', id })
+    const close = () => {
+      const t = tabs.find((x) => x.id === id)
+      if (t) closing.current.set(id, t)
+      send({ type: 'closeTab', id })
+    }
+    if (tabs.length === 1 && isPrivate(owner)) void mayBeLeft(owner).then((yes) => { if (yes) close() })
+    else close()
   }
 
   return {

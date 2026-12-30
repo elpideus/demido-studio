@@ -69,9 +69,25 @@ export const front = (owner: string, tab: string) => coreSend<boolean>('POST', `
 export const liveOf = (owner: string) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/browser/places/${encodeURIComponent(owner)}/live`
 
 /** A file a page downloaded (DECISIONS Z23), kept by the core until the person saves or forgets it. */
-export interface Download { id: string; owner: string; name: string; address: string; received: number; total: number; state: 'downloading' | 'done' | 'stopped'; why: string | null; at: number }
+export interface Download { id: string; owner: string; name: string; address: string; received: number; total: number; state: 'downloading' | 'done' | 'stopped'; why: string | null; at: number
+  /** It was stopped because its page began many at once: the person may let it. */
+  many?: boolean
+  saved?: boolean }
 export const readDownloads = (owner: string) => coreGet<Download[]>(`/browser/downloads?owner=${encodeURIComponent(owner)}`)
 export const forgetDownload = (id: string) => coreSend<boolean>('DELETE', `/browser/downloads/${encodeURIComponent(id)}`)
+/** Has a place's page begin again what it began at once and was stopped, or takes those off the list. */
+export const letDownloads = (owner: string, yes: boolean) => coreSend<number>('POST', `/browser/places/${encodeURIComponent(owner)}/downloads`, { yes })
+/** Hears of downloads: each as it goes on, in the place of one it was begun again for; and a place's list that is gone. */
+export function onDownloads(change: (how: (all: Download[]) => Download[], subject: string | null) => void) {
+  const offs = [
+    onCoreEvent('browser.page_download', (e) => {
+      const { download: d, instead_of } = e.data as unknown as { download: Download; instead_of?: string | null }
+      change((all) => { const rest = instead_of ? all.filter((x) => x.id !== instead_of) : all; return rest.some((x) => x.id === d.id) ? rest.map((x) => (x.id === d.id ? d : x)) : [d, ...rest] }, e.subject ?? null)
+    }),
+    onCoreEvent('browser.downloads_gone', (e) => change((all) => all.filter((d) => d.owner !== e.subject), e.subject ?? null)),
+  ]
+  return () => offs.forEach((off) => off())
+}
 /** Where a finished download is saved from, under its name. */
 export const downloadUrl = (id: string) => `/api/v1/browser/downloads/${encodeURIComponent(id)}/file`
 

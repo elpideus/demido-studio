@@ -61,7 +61,20 @@ async fn site(request: Request) -> Response {
         "/stuck" => html("<title>Stuck</title><button id=go onclick=\"for (;;);\">x</button>".into()),
         // Links to a tab of its own, which do not say who opened it.
         "/opens" => html("<title>Opens</title><a id=link target=_blank rel=noopener href=/one>one</a><button id=many onclick=\"for (let i = 0; i < 20; i++) window.open('/many?' + i, '_blank', 'noopener')\">x</button>".into()),
-        "/gives" => html("<title>Gives</title><a id=file href=/file.bin>file</a>".into()),
+        "/gives" => html("<title>Gives</title><a id=file href=/file.bin>file</a><a id=beside target=_blank href=/file.bin>file</a><a id=endless href=/endless.bin>file</a>".into()),
+        // Fourteen files for one press, as fast as a page may begin them.
+        "/gives-many" => html(
+            "<title>Gives many</title><button id=go onclick=\"for (let i = 0; i < 14; i++) setTimeout(() => { const a = document.createElement('a'); a.href = '/file.bin?' + i; a.click() }, i * 120)\">x</button>"
+                .into(),
+        ),
+        // It never ends, and does not say so.
+        "/endless.bin" => {
+            let pieces = futures_util::stream::unfold((), |()| async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Some((Ok::<_, std::io::Error>(vec![0u8; 64 * 1024]), ()))
+            });
+            ([(header::CONTENT_TYPE, "application/octet-stream")], axum::body::Body::from_stream(pieces)).into_response()
+        }
         "/file.bin" => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CONTENT_DISPOSITION, "attachment; filename=\"what-nobody-may-know.bin\"")], "12345").into_response(),
         "/missing" => StatusCode::NOT_FOUND.into_response(),
         _ => html(format!("<title>{path}</title><p>This is {path}.</p>")),
@@ -396,13 +409,13 @@ async fn tabs_are_back_in_their_order_and_load_once_they_are_looked_at() {
 async fn a_browser_that_ends_as_the_tabs_come_back_loses_none_of_them() {
     use std::os::unix::fs::PermissionsExt as _;
     let mut w = world!();
-    let addresses: Vec<String> = (0..80).map(|n| w.url(&format!("/tab-{n}"))).collect();
+    let addresses: Vec<String> = (0..230).map(|n| w.url(&format!("/tab-{n}"))).collect();
     let file = w.browser.copy().profiles_dir().join("your-tabs.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let tabs: Vec<Value> = addresses.iter().map(|a| json!({ "address": a, "title": a, "pinned": false })).collect();
     std::fs::write(&file, json!({ MINE: { "front": 3, "tabs": tabs } }).to_string()).unwrap();
     let kept = || addresses.iter().filter(|a| std::fs::read_to_string(&file).unwrap().contains(&format!("{a}\""))).count();
-    assert_eq!(kept(), 80);
+    assert_eq!(kept(), 230);
     // The shell, ended by hand as soon as it has a few tabs.
     let short = w.home.join("short-lived");
     std::fs::write(&short, format!("#!/bin/bash\nif [ \"$1\" = --version ]; then exec '{0}' \"$@\"; fi\n( sleep 0.9; kill -9 $$ ) 3>&- 4>&- &\nexec '{0}' \"$@\"\n", w.program.display())).unwrap();
@@ -411,11 +424,90 @@ async fn a_browser_that_ends_as_the_tabs_come_back_loses_none_of_them() {
     w.again().await;
     let _ = w.browser.front(MINE).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(kept(), 80, "they are kept as they were");
+    assert_eq!(kept(), 230, "they are kept as they were");
     w.program = whole;
     w.again().await;
     w.browser.front(MINE).await.map(|_| ()).unwrap();
-    assert_eq!(w.browser.tabs(MINE).await.0.len(), 80, "and come back with the next");
+    assert_eq!(w.browser.tabs(MINE).await.0.len(), 230, "and come back with the next");
+    w.browser.end().await;
+}
+
+/// What is downloaded once so many are, or have ended.
+async fn downloaded(w: &World, owner: &str, what: &str, so: impl Fn(&[Download]) -> bool) -> Vec<Download> {
+    for _ in 0..200 {
+        let all = w.browser.downloads(Some(owner));
+        if so(&all) {
+            return all;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{what}: {:?}", w.browser.downloads(Some(owner)).iter().map(|d| (&d.name, &d.state, &d.why)).collect::<Vec<_>>());
+}
+
+/// A page begins ten downloads by itself, and the rest when the person lets it.
+#[tokio::test]
+async fn a_page_that_begins_many_downloads_is_asked_about() {
+    let w = world!();
+    let files = || std::fs::read_dir(w.home.join("browser-downloads")).unwrap().count();
+    let done = |all: &[Download]| all.iter().filter(|d| d.state == "done").count();
+    w.goes(MINE, "/gives-many").await;
+    w.press(MINE, "go").await;
+    let all = downloaded(&w, MINE, "fourteen", |all| all.len() == 14 && done(all) == 10).await;
+    assert_eq!(all.iter().filter(|d| d.many && d.state == "stopped" && d.why.is_some()).count(), 4);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(files(), 10, "nothing is left of those that were stopped");
+    // Let: they begin again, in their own places.
+    assert_eq!(w.browser.let_downloads(MINE, true).await, Ok(4));
+    let all = downloaded(&w, MINE, "all of them", |all| all.len() == 14 && done(all) == 14).await;
+    assert!(all.iter().all(|d| !d.many));
+    assert_eq!(files(), 14);
+    // Another page in the tab is asked about anew; no takes them off the list.
+    w.goes(MINE, "/gives-many").await;
+    w.press(MINE, "go").await;
+    downloaded(&w, MINE, "fourteen more", |all| all.len() == 28 && done(all) == 24).await;
+    assert_eq!(w.browser.let_downloads(MINE, false).await, Ok(4));
+    assert_eq!(w.browser.downloads(Some(MINE)).len(), 24);
+    assert_eq!(w.browser.let_downloads(MINE, true).await, Ok(0));
+    w.browser.end().await;
+}
+
+/// A download stops before the disk is full; one in a window the page opened for it is the place's too.
+#[tokio::test]
+async fn a_download_does_not_fill_the_disk() {
+    let w = world!();
+    w.goes(MINE, "/gives").await;
+    w.press(MINE, "beside").await;
+    downloaded(&w, MINE, "one in a window of its own", |all| all.len() == 1 && all[0].state == "done").await;
+    w.press(MINE, "endless").await;
+    downloaded(&w, MINE, "one that comes", |all| all.len() == 2 && all[0].state == "downloading" && all[0].received > 0).await;
+    w.browser.has_free(500 * 1024 * 1024);
+    let all = downloaded(&w, MINE, "stopped", |all| all[0].state == "stopped").await;
+    assert_eq!(all[0].why.as_deref(), Some("the disk is nearly full: 500.0 MB is free"));
+    assert_eq!(all[1].state, "done");
+    w.browser.end().await;
+}
+
+/// Private keeps nothing of what was downloaded in it, once it is closed.
+#[tokio::test]
+async fn private_forgets_its_downloads_when_it_is_closed() {
+    let w = world!();
+    for owner in [MINE, SECRET] {
+        w.goes(owner, "/gives").await;
+        w.press(owner, "file").await;
+        downloaded(&w, owner, "one", |all| all.len() == 1 && all[0].state == "done").await;
+    }
+    w.press(SECRET, "endless").await;
+    downloaded(&w, SECRET, "one that comes", |all| all.len() == 2).await;
+    let id = w.browser.downloads(Some(SECRET))[1].id.clone();
+    assert!(!w.browser.download(&id).unwrap().0.saved);
+    w.browser.download_is_saved(&id);
+    assert!(w.browser.download(&id).unwrap().0.saved);
+    let tab = w.browser.tabs(SECRET).await.0[0].id.clone();
+    w.browser.close_tab(SECRET, &tab).await;
+    assert!(w.browser.downloads(Some(SECRET)).is_empty());
+    assert_eq!(w.browser.downloads(Some(MINE)).len(), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(std::fs::read_dir(w.home.join("browser-downloads")).unwrap().count(), 1, "only the person's own is left");
     w.browser.end().await;
 }
 

@@ -480,6 +480,7 @@ impl Browser {
             self.keep_tabs(&all);
             if let Some(r) = all.remove(key).flatten() {
                 r.cdp.end().await;
+                r.places.keys().for_each(|owner| self.private_forgets(owner));
             }
         }
         self.changed("");

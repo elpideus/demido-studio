@@ -31,6 +31,7 @@ pub mod bookmark_file;
 pub mod boxes;
 pub mod cdp;
 pub mod copy;
+mod downloads;
 mod follow;
 pub mod icons;
 pub mod journal;
@@ -61,7 +62,7 @@ use utoipa::ToSchema;
 use crate::events::EventLog;
 use crate::web::{Web, guard};
 
-pub use journal::Download;
+pub use downloads::Download;
 pub use loading::Failed;
 
 /// The script that numbers what can be pressed or filled, and gives back the page's HTML.
@@ -567,8 +568,7 @@ pub struct Browser {
     /// (`DEMIDO_DEV_BROWSER`).
     program: Option<PathBuf>,
     /// What pages downloaded (Z23), kept until the person saves or forgets each, or Demido restarts; and where.
-    downloads: Arc<std::sync::Mutex<Vec<Download>>>,
-    downloads_dir: PathBuf,
+    downloads: Arc<downloads::Downloads>,
     /// The files the person gave pages to upload, for as long as the tab that has them is open.
     uploads_dir: PathBuf,
     /// Who has each place's browser now: the model, or the person (Z23).
@@ -666,8 +666,7 @@ impl Browser {
             servers: crate::servers::Open::default(),
             beyond: served::Beyond::default(),
             program,
-            downloads: Arc::default(),
-            downloads_dir,
+            downloads: downloads::Downloads::into(downloads_dir),
             uploads_dir,
             turns: turns::Turns::default(),
             kept: None,
@@ -867,8 +866,8 @@ impl Browser {
 
     /// Where a browser context's downloads go (Private's each has its own; `None`: the profile's own).
     async fn download_into(&self, cdp: &cdp::Cdp, context: Option<&str>) {
-        let _ = std::fs::create_dir_all(&self.downloads_dir);
-        let mut asked = json!({ "behavior": "allowAndName", "downloadPath": self.downloads_dir.to_string_lossy(), "eventsEnabled": true });
+        let _ = std::fs::create_dir_all(self.downloads.dir());
+        let mut asked = json!({ "behavior": "allowAndName", "downloadPath": self.downloads.dir().to_string_lossy(), "eventsEnabled": true });
         if let Some(c) = context {
             asked["browserContextId"] = json!(c);
         }
@@ -1431,9 +1430,13 @@ impl Browser {
     /// (Z23), put before what the model is given: a file the page asks for, and what it downloaded.
     fn what_came(&self, page: &Page, session: &str, downloads_before: usize, gave: String) -> String {
         let mut gave = Self::asked_there(page, gave);
-        let came: Vec<String> = self.downloads(Some(session)).into_iter().rev().skip(downloads_before).map(|d| format!("\"{}\"", d.name)).collect();
+        let (stopped, came): (Vec<_>, Vec<_>) = self.downloads(Some(session)).into_iter().rev().skip(downloads_before).partition(|d| d.many);
+        if !stopped.is_empty() {
+            gave = format!("It began {} more downloads at once, which were stopped: the person is asked in this session's browser whether it may.\n\n{gave}", stopped.len());
+        }
         if !came.is_empty() {
-            gave = format!("It downloaded {}: the person can save it from this session's browser; you are not given it.\n\n{gave}", came.join(", "));
+            let names: Vec<String> = came.iter().map(|d| format!("\"{}\"", d.name)).collect();
+            gave = format!("It downloaded {}: the person can save it from this session's browser; you are not given it.\n\n{gave}", names.join(", "));
         }
         if page.record.with(&page.id, |j| j.chooser.is_some()) {
             gave = format!(
@@ -1571,46 +1574,6 @@ impl Browser {
         if let Some(page) = r.places.get_mut(owner).and_then(Place::front).map(|t| t.session.clone()) {
             record.with(&page, |j| j.chooser = None);
         }
-    }
-
-    /// What pages downloaded, newest first: an owner's, or every one.
-    pub fn downloads(&self, owner: Option<&str>) -> Vec<Download> {
-        let all = self.downloads.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out: Vec<Download> = all.iter().filter(|d| owner.is_none_or(|o| d.owner == o)).cloned().collect();
-        out.reverse();
-        out
-    }
-
-    /// A download that finished, and its file.
-    pub fn download(&self, id: &str) -> Option<(Download, PathBuf)> {
-        let d = self.downloads.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|d| d.id == id && d.state == "done").cloned()?;
-        let file = journal::download_file(&self.downloads_dir, id)?;
-        file.is_file().then_some((d, file))
-    }
-
-    /// A download that finished, for a test.
-    #[cfg(test)]
-    pub(crate) fn has_downloaded(&self, name: &str, bytes: &[u8]) -> String {
-        let id = uuid::Uuid::new_v4().to_string();
-        std::fs::create_dir_all(&self.downloads_dir).unwrap();
-        std::fs::write(journal::download_file(&self.downloads_dir, &id).unwrap(), bytes).unwrap();
-        self.downloads.lock().unwrap().push(Download::done(&id, name, bytes.len() as u64));
-        id
-    }
-
-    /// Forgets a download, and deletes its file; one still coming is stopped first.
-    pub async fn forget_download(&self, id: &str) -> bool {
-        let Some(d) = self.downloads.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|d| d.id == id).cloned() else { return false };
-        if d.state == "downloading" {
-            for r in self.running.lock().await.values().flatten() {
-                let _ = r.cdp.call("Browser.cancelDownload", json!({ "guid": id }), None).await;
-            }
-        }
-        self.downloads.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x.id != id);
-        if let Some(file) = journal::download_file(&self.downloads_dir, id) {
-            let _ = std::fs::remove_file(file);
-        }
-        true
     }
 
     /// The site in front drawn one step larger (`1`), smaller (`-1`), or as it was made (`0`), as a browser's zoom goes
@@ -1818,6 +1781,7 @@ impl Browser {
         let mut all = self.running.lock().await;
         Self::close_in(all.get_mut(&key).and_then(|r| r.as_mut()), owner).await;
         let _ = std::fs::remove_dir_all(self.uploads_of(owner));
+        self.private_forgets(owner);
         self.turns.forget(owner);
         self.changed(owner);
     }
@@ -1886,11 +1850,13 @@ impl Browser {
                 let _ = kept.sweep();
             }
         }
+        // A place that still downloads something is not left alone.
+        let downloads: std::collections::HashSet<String> = self.downloads(None).into_iter().filter(|d| d.state == "downloading").map(|d| d.owner).collect();
         let mut all = self.running.lock().await;
         let mut changed = false;
         for (profile, running) in all.iter_mut() {
             let Some(r) = running.as_mut() else { continue };
-            let old: Vec<String> = r.places.iter().filter(|(o, p)| !is_person(o) && p.used.elapsed() > IDLE).map(|(s, _)| s.clone()).collect();
+            let old: Vec<String> = r.places.iter().filter(|(o, p)| !is_person(o) && p.used.elapsed() > IDLE && !downloads.contains(o.as_str())).map(|(s, _)| s.clone()).collect();
             for owner in old {
                 Self::close_in(Some(r), &owner).await;
                 changed = true;

@@ -15,7 +15,7 @@ use super::{Browser, Going, Page, Place, Running, Tab, TabFacts, blank_address, 
 /// How long a page is waited for that is asked whether it may be closed.
 const CLOSES_WITHIN: Duration = Duration::from_millis(1500);
 /// The most tabs of a place that come back.
-const COME_BACK_AT_MOST: usize = 200;
+const COME_BACK_AT_MOST: usize = 2000;
 
 /// A tab as it is kept between restarts.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

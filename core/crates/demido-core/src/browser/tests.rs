@@ -789,7 +789,7 @@ async fn a_model_runs_its_script_and_reads_the_log_and_the_person_gives_files_co
     assert_eq!((got.name.as_str(), got.received), ("herons.txt", 17));
     let (_, file) = browser.download(&got.id).unwrap();
     assert_eq!(std::fs::read_to_string(file).unwrap(), "Grey herons wade.");
-    assert!(browser.forget_download(&got.id).await);
+    assert!(browser.forget_download(&got.id));
     assert!(browser.download(&got.id).is_none());
 
     // A tap with a finger presses as a click does.

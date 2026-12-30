@@ -10,7 +10,6 @@
 //! what it kept). A page's errors cannot be heard from a world of Demido's own: Blink gives them only to the page's.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -22,6 +21,7 @@ use utoipa::ToSchema;
 
 use super::boxes::Boxes;
 use super::cdp::{self, Cdp, News};
+use super::downloads::{BY_ITSELF, Downloads};
 use super::loading::Loading;
 use super::sound::Sound;
 use crate::events::EventLog;
@@ -41,8 +41,6 @@ const WINDOWS_AT_ONCE: usize = 50;
 pub(super) const AN_ADDRESS_AT_MOST: usize = 8192;
 /// The most of a page's title that is kept.
 pub(super) const TITLE_AT_MOST: usize = 300;
-/// The largest file a page may download: past it the download is stopped.
-pub(super) const DOWNLOAD_AT_MOST: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Run in Demido's own world on each page as it starts, for the person's hands (Z23): whether the page answered a
 /// right-click with a menu of its own, and what it put on the clipboard when the person copied. No script of the
@@ -136,6 +134,9 @@ pub(super) struct Journal {
     pub(super) not_opened: Option<String>,
     /// When a window was closed before it was heard where it was to go.
     closed_unheard: Option<Instant>,
+    /// How many downloads the page began since something was last done on it; and whether the person lets it begin more.
+    began: u32,
+    pub(super) lets_downloads: bool,
 }
 
 impl Journal {
@@ -149,7 +150,14 @@ impl Journal {
 
     /// The person, or a model, did something on the page.
     pub(super) fn touch(&mut self) {
-        (self.touched, self.used) = (Some(Instant::now()), true);
+        (self.touched, self.used, self.began) = (Some(Instant::now()), true, 0);
+    }
+
+    /// Whether the page may begin one more download.
+    pub(super) fn may_download(&mut self) -> bool {
+        let may = self.lets_downloads || self.began < BY_ITSELF;
+        self.began += u32::from(may);
+        may
     }
 
     pub(super) fn own_frame(&self) -> Option<String> {
@@ -187,45 +195,14 @@ impl Journal {
     fn another_page(&mut self, at: String) {
         self.at = at;
         self.boxes.gone();
-        (self.chooser, self.not_opened, self.used) = (None, None, false);
+        // Not how many downloads it began: a page that loads itself anew would begin without end.
+        (self.chooser, self.not_opened, self.used, self.lets_downloads) = (None, None, false, false);
         self.sound.another_page();
         self.titled = false;
     }
 
     fn request(&mut self, id: &str) -> Option<&mut Request> {
         self.requests.iter_mut().rev().find(|r| r.id == id)
-    }
-}
-
-/// A file a page downloaded, or is downloading.
-#[derive(Clone, Debug, Serialize, ToSchema)]
-#[schema(as = PageDownload)]
-pub struct Download {
-    /// The browser's own name for it.
-    pub id: String,
-    /// Whose tab it came from: a session's id, or `person:` and a profile; empty when that is not known.
-    pub owner: String,
-    /// The name the site gave it.
-    pub name: String,
-    pub address: String,
-    pub received: u64,
-    /// Its size, when the site says it.
-    pub total: u64,
-    /// `downloading`, `done` or `stopped`.
-    pub state: String,
-    /// Why it stopped, when it did.
-    pub why: Option<String>,
-    /// When it started, in milliseconds since 1970.
-    pub at: i64,
-    /// The tenth of it the window was last told of.
-    #[serde(skip)]
-    told: u64,
-}
-
-#[cfg(test)]
-impl Download {
-    pub(super) fn done(id: &str, name: &str, size: u64) -> Self {
-        Self { id: id.into(), owner: String::new(), name: name.into(), address: String::new(), received: size, total: size, state: "done".into(), why: None, at: crate::now_ms(), told: 10 }
     }
 }
 
@@ -268,6 +245,8 @@ pub(super) struct Record {
     pub(super) journals: Mutex<HashMap<String, Journal>>,
     /// Whose a target, a page's session or a frame is: its place's owner.
     pub(super) owners: Mutex<HashMap<String, String>>,
+    /// The page's session each frame is in.
+    frames: Mutex<HashMap<String, String>>,
     changes: Mutex<Changes>,
     /// Woken when there are changes.
     pub(super) wake: tokio::sync::Notify,
@@ -295,6 +274,7 @@ impl Record {
     /// of it was heard.
     pub(super) fn begins(&self, page: &str, target: &str, owner: &str, loads: bool) {
         self.belongs(&[target, page], owner);
+        self.is_in(target, page);
         self.with(page, |j| {
             j.own = target.to_string();
             if loads {
@@ -337,6 +317,15 @@ impl Record {
         self.owners.lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
     }
 
+    /// The page a frame is in.
+    pub(super) fn page_with(&self, frame: &str) -> Option<String> {
+        self.frames.lock().unwrap_or_else(|e| e.into_inner()).get(frame).cloned()
+    }
+
+    fn is_in(&self, frame: &str, page: &str) {
+        self.frames.lock().unwrap_or_else(|e| e.into_inner()).insert(frame.to_string(), page.to_string());
+    }
+
     pub(super) fn belongs(&self, names: &[&str], owner: &str) {
         let mut owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
         for n in names {
@@ -348,6 +337,7 @@ impl Record {
     pub(super) fn forget(&self, page: &str, target: &str) {
         self.journals.lock().unwrap_or_else(|e| e.into_inner()).remove(page);
         self.owners.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| k != page && k != target);
+        self.frames.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, p| p != page);
     }
 
     /// Forgets a place: every name that was its, its frames' too.
@@ -357,6 +347,7 @@ impl Record {
             journals.remove(p);
         }
         self.owners.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, v| v != owner);
+        self.frames.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, p| !pages.contains(p));
     }
 
     pub(super) fn with<T>(&self, page: &str, f: impl FnOnce(&mut Journal) -> T) -> T {
@@ -411,7 +402,7 @@ impl Record {
 }
 
 /// An address as it is kept: a `data:` address by its kind alone, anything else cut short.
-fn kept_address(address: &str) -> String {
+pub(super) fn kept_address(address: &str) -> String {
     if let Some(rest) = address.strip_prefix("data:") {
         return format!("data:{}… ({} characters)", rest.split([';', ',']).next().unwrap_or_default(), address.len());
     }
@@ -531,8 +522,8 @@ fn hear_tabs(record: &Record, page: &str, method: &str, p: &Value) {
 }
 
 /// Listens to a browser for as long as it runs, keeping what its tabs do and what they download. `cdp`: to stop a
-/// download that grows past what Demido keeps.
-pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record>, downloads: Arc<Mutex<Vec<Download>>>, events: Arc<EventLog>, cdp: Weak<Cdp>) {
+/// download.
+pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record>, downloads: Arc<Downloads>, events: Arc<EventLog>, cdp: Weak<Cdp>) {
     loop {
         let heard = match news.recv().await {
             Ok(heard) => heard,
@@ -610,74 +601,14 @@ pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record
             "Page.frameAttached" => {
                 if let Some(owner) = record.owner_of(&page) {
                     record.belongs(&[&text("frameId")], &owner);
+                    record.is_in(&text("frameId"), &page);
                 }
             }
-            "Browser.downloadWillBegin" => {
-                let owner = record.owner_of(&text("frameId")).unwrap_or_default();
-                let name = text("suggestedFilename");
-                let d = Download {
-                    id: text("guid"),
-                    owner: owner.clone(),
-                    name: if name.trim().is_empty() { "download".into() } else { name },
-                    address: kept_address(&text("url")),
-                    received: 0,
-                    total: 0,
-                    state: "downloading".into(),
-                    why: None,
-                    at: crate::now_ms(),
-                    told: 0,
-                };
-                events.tell("browser.page_download", Some(&owner), json!({ "download": d }));
-                if !super::follow::is_private(&owner) {
-                    let _ = events.append("browser.page_downloaded", (!owner.is_empty()).then_some(owner.as_str()), json!({ "name": d.name, "address": d.address }));
-                }
-                downloads.lock().unwrap_or_else(|e| e.into_inner()).push(d);
-            }
-            "Browser.downloadProgress" => {
-                let id = text("guid");
-                // Each change goes to the window, but not a word for each piece of a large file: every tenth of it,
-                // and the end.
-                let changed = {
-                    let mut all = downloads.lock().unwrap_or_else(|e| e.into_inner());
-                    all.iter_mut().find(|d| d.id == id).map(|d| {
-                        d.received = p.get("receivedBytes").and_then(Value::as_f64).unwrap_or(0.0) as u64;
-                        d.total = p.get("totalBytes").and_then(Value::as_f64).unwrap_or(0.0) as u64;
-                        match text("state").as_str() {
-                            "completed" => d.state = "done".into(),
-                            "canceled" if d.why.is_none() => (d.state, d.why) = ("stopped".into(), Some("it was stopped".into())),
-                            "canceled" => d.state = "stopped".into(),
-                            _ => {}
-                        }
-                        let tenth = (d.received * 10).checked_div(d.total).unwrap_or(d.received / (10 * 1024 * 1024));
-                        let tell = d.state != "downloading" || tenth != d.told;
-                        d.told = tenth;
-                        (d.clone(), tell)
-                    })
-                };
-                let Some((d, tell)) = changed else { continue };
-                if d.state == "downloading" && d.received > DOWNLOAD_AT_MOST {
-                    downloads
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .iter_mut()
-                        .filter(|x| x.id == id)
-                        .for_each(|x| x.why = Some(format!("it was larger than Demido keeps ({})", crate::tools::files::sized(DOWNLOAD_AT_MOST))));
-                    if let Some(cdp) = cdp.upgrade() {
-                        let _ = cdp.call("Browser.cancelDownload", json!({ "guid": id }), None).await;
-                    }
-                }
-                if tell {
-                    events.tell("browser.page_download", Some(&d.owner), json!({ "download": d }));
-                }
-            }
+            "Browser.downloadWillBegin" => downloads.begins(p, &record, &events, &cdp),
+            "Browser.downloadProgress" => downloads.goes_on(p, &events),
             _ => {}
         }
     }
-}
-
-/// Where downloads are kept, and the file of one. A name that is not the browser's own (a GUID) is refused.
-pub(super) fn download_file(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
-    (!id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then(|| dir.join(id))
 }
 
 #[cfg(test)]

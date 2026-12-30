@@ -79,6 +79,14 @@ export function Strip({ live }: { live: Live }) {
     tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     if (goesWith.current) { goesWith.current = false; tab?.focus() }
   }, [front, tabs.length])
+  // And stays in view as the window is made narrower.
+  useEffect(() => {
+    const el = row.current
+    if (!el) return
+    const seen = new ResizeObserver(() => el.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }))
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [])
   /** The tab that is dragged along the row, and where it would go. */
   const lifted = useRef<TabFacts | null>(null)
   const [drop, setDrop] = useState<{ id: string; side: 'before' | 'after' } | null>(null)
@@ -242,7 +250,7 @@ function Downloads({ live }: { live: Live }) {
   const root = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const page = useOwnDocument()
-  const newest = downloads.find((d) => d.state === 'downloading')?.id
+  const newest = downloads.find((d) => d.many || d.state === 'downloading')?.id
   useEffect(() => { if (newest) setOpen(true) }, [newest])
   useEffect(() => {
     if (!open) return

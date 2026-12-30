@@ -392,6 +392,42 @@ describe('the tools', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'Forget times.pdf' })); await settle(5)
     expect(screen.queryByRole('button', { name: 'Downloads' })?.closest('.br-tools') ?? null).toBeNull()
   })
+  it('ask about the many downloads a page began, and take the one that was stopped off the list as it begins again', async () => {
+    await shown()
+    const file = (n: number, more: object = {}) => ({ id: `d${n}`, owner: 'person:mine', name: `part-${n}.zip`, address: `https://boats.example/part-${n}.zip`, received: 0, total: 0, state: 'stopped', why: 'its page began many at once', at: n, many: true, saved: false, ...more })
+    const news = (data: object, kind = 'browser.page_download') => act(async () => { Page.news.onmessage?.({ data: JSON.stringify({ seq: 0, id: '', at: 0, kind, subject: 'person:mine', data }) }) })
+    for (const n of [1, 2, 3]) await news({ download: file(n), instead_of: null })
+    const sheet = () => screen.getByRole('dialog', { name: 'Downloads' })
+    expect(sheet().textContent).toMatch(/boats\.example began many downloads at once\. 3 files were stopped: part-1\.zip, part-2\.zip and 1 more\./)
+    expect(within(sheet()).queryByRole('list')).toBeNull()
+    core.reply('POST', /^\/browser\/places\/person%3Amine\/downloads$/, () => 3)
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Download them' })); await settle(5)
+    expect(core.last('POST', /downloads$/).body).toEqual({ yes: true })
+    await news({ download: file(9, { name: 'part-1.zip', state: 'done', why: null, many: false, received: 5 }), instead_of: 'd1' })
+    for (const n of [2, 3]) await news({ download: file(n, { many: false }), instead_of: null })
+    expect(within(sheet()).getAllByRole('listitem').map((r) => r.textContent)).toEqual(['part-1.zip5 B · boats.exampleSave', 'part-3.zipStopped: its page began many at once · boats.example', 'part-2.zipStopped: its page began many at once · boats.example'])
+    // Private, closed: its list is gone with it.
+    await news({}, 'browser.downloads_gone')
+    expect(screen.queryByRole('dialog', { name: 'Downloads' })).toBeNull()
+  })
+  it('ask before Private is closed with a file that was not saved', async () => {
+    const file = { id: 'd', owner: 'person:private', name: 'letter.pdf', address: 'https://boats.example/letter.pdf', received: 5, total: 5, state: 'done', why: null, at: 1, many: false, saved: false }
+    let files = [file]
+    core.reply('GET', /^\/browser\/downloads/, () => files)
+    await at('/browser?place=person:private'); await opens(); await says('tabs', { tabs: [FERRY], front: '1' }); await settle()
+    const close = async () => { fireEvent.click(button('Close Ferry times')); await settle(5) }
+    await close()
+    expect(screen.getByRole('dialog', { name: 'Close Private?' }).textContent).toContain('letter.pdf was downloaded here and not saved. Closing the last tab deletes it.')
+    fireEvent.click(button('Keep it open')); await settle(5)
+    expect(sent('closeTab')).toEqual([])
+    await close(); fireEvent.click(button('Close and delete')); await settle(5)
+    expect(sent('closeTab')).toEqual([{ id: '1' }])
+    // Saved, or with another tab still there, it is closed at once.
+    files = [{ ...file, saved: true }]
+    await close()
+    expect(sent('closeTab')).toHaveLength(2)
+    expect(screen.queryByRole('dialog', { name: 'Close Private?' })).toBeNull()
+  })
   it('change the sign-ins of a session, and go to another browser of the person', async () => {
     core.reply('PUT', /^\/sessions\/a\/browser\/profile$/, (body) => body)
     await at('/browser?place=a'); await opens(); await says('tabs', { tabs: [tab('9', 'Tram 28', 'https://city.example/')], front: '9' })

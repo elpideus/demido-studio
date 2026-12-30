@@ -18,7 +18,7 @@ import { Find } from '@/ui/list'
 import { Main, Screen, Side, type Beside } from '@/ui/screen'
 import { useSearched } from '@/ui/searched'
 import { Did } from './did'
-import { DownloadsPage } from './downloads'
+import { DownloadsPage, LeavingPrivate } from './downloads'
 import { ForgetHistory, HistoryPage } from './history'
 import { markOf, useKept, watchKept } from './kept'
 import { actOf } from './keys'
@@ -141,6 +141,7 @@ export function Browser() {
       <span ref={root} hidden />
       {unknown && <Dialog open onOpenChange={(o) => !o && setUnknown(null)} title={`Open ${host(unknown)} here?`} text={readable(unknown)}
         actions={<><Button onClick={() => setUnknown(null)}>Cancel</Button><Button variant="primary" onClick={() => { void goes.newTab(yours, unknown); setUnknown(null) }}>Open it</Button></>} />}
+      <LeavingPrivate />
       {managing && <SignIns onClose={() => setManaging(false)} />}
     </Screen>
   )
