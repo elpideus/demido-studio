@@ -115,9 +115,17 @@ async fn a_move_demido_ended_in_the_middle_of_is_put_right_when_it_starts() {
     std::fs::write(models.join(".incoming/there.gguf.moved"), b"there").unwrap();
     std::fs::write(disk.join("there.gguf"), b"there").unwrap();
     std::fs::write(models.join(".incoming/back.gguf.moved"), b"back").unwrap();
+    // Another model of the same name is no copy of it; and where it was there is another one now.
+    std::fs::write(models.join(".incoming/twin.gguf.moved"), b"the first").unwrap();
+    std::fs::write(disk.join("twin.gguf"), b"another").unwrap();
+    std::fs::write(models.join(".incoming/taken.gguf.moved"), b"the first").unwrap();
+    std::fs::write(models.join("taken.gguf"), b"another").unwrap();
     // A download that is under way is none of this.
     std::fs::create_dir(models.join(".incoming/other")).unwrap();
     w.engine.finish_moves().await;
+    let read = |path: std::path::PathBuf| String::from_utf8(std::fs::read(path).unwrap()).unwrap();
+    assert_eq!((read(models.join("twin.gguf")), read(disk.join("twin.gguf"))), ("the first".to_string(), "another".to_string()));
+    assert_eq!((read(models.join(".incoming/taken.gguf.moved")), read(models.join("taken.gguf"))), ("the first".to_string(), "another".to_string()));
     assert!(!disk.join(".incoming").exists() && !models.join(".incoming/there.gguf.moved").exists());
     assert_eq!(std::fs::read(models.join("back.gguf")).unwrap(), b"back");
     assert!(models.join(".incoming/other").exists() && !models.join("there.gguf").exists());

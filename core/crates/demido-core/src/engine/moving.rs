@@ -116,6 +116,11 @@ fn files_of(path: &Path) -> Result<Vec<(PathBuf, u64)>> {
     Ok(found)
 }
 
+/// How large a model is, all of its files. `None`: it is not there, or cannot be read.
+fn size_of(path: &Path) -> Option<u64> {
+    Some(files_of(path).ok()?.iter().map(|(_, size)| size).sum())
+}
+
 /// Whether two folders are on one disk, as far as the system says: then a rename moves between them.
 fn on_one_disk(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
@@ -602,9 +607,11 @@ impl Engine {
                 }
             }
             for (folder, path, own) in leaving {
-                if folders.iter().any(|f| f.join(&own).exists()) {
+                // Its copy has its name and its size. Another model of that name is none, and nothing is put over it.
+                let size = size_of(&path);
+                if size.is_some() && folders.iter().any(|f| size_of(&f.join(&own)) == size) {
                     let _ = remove(&path);
-                } else {
+                } else if !folder.join(&own).exists() {
                     let _ = std::fs::rename(&path, folder.join(&own));
                 }
             }
