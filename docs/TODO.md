@@ -30,16 +30,16 @@ programs it is compared with, showed what a first release still lacks. Each is t
 
 These four are yours, in this order:
 
-1. **The key updates are signed with** (F11, F21): you make it (`pnpm tauri signer generate`), keep its private half
-   as the release workflow's secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and its
-   public half as the repository variable `DEMIDO_UPDATE_KEY`. Without it `demido update` and the desktop app's updater
-   have nothing to trust. A minisign key of the project's (C7) also signs Demido's own list of tools (C19).
+1. **The key updates are signed with** (F11, F21, R17, R18): you make it, with a password, and give GitHub its two halves:
+   the public one as the repository variable `DEMIDO_UPDATE_KEY`, the private one and its password as the secrets of an
+   environment called `release`. The steps are in the README, "Once, before the first release". Without it a release does
+   not begin. A minisign key of the project's (C7) also signs Demido's own list of tools (C19).
 2. **Signing the Windows and macOS builds** (R7): it costs money every year; without it Windows warns, and stops it
    altogether where Smart App Control is on, and macOS opens it only after "Open Anyway" in its settings
    (`docs/INSTALL.md`). You said "not now" on 2026-12-04; a first release can go out without it, with a line saying so.
 3. **A last look on your own desktop**: the desktop app on your computer, and a first run there (Getting started, F31).
-4. **The version tag**: `git tag v0.1.0` and pushing it starts the release workflow, which publishes the release.
-   Nothing does this but you.
+4. **The version tag**: `git tag v0.1.0` and pushing it starts the release workflow, which builds, tries, signs and publishes
+   the release. To write its text yourself, save a draft for the tag first (R20). Nothing does this but you.
 
 ## How to work (the owner's standing rules)
 
