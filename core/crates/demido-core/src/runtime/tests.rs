@@ -208,7 +208,7 @@ async fn without_the_publisher_the_last_answer_is_given_and_says_so() {
     let cut_off = Runtimes::new(&w.home, w.events.clone(), nowhere.clone()).unwrap();
     let last = cut_off.available(&w.advice, true).await.unwrap();
     assert_eq!(last.build, "b777");
-    assert!(last.stale.as_deref().is_some_and(|why| why.contains("Could not reach")), "{:?}", last.stale);
+    assert!(last.stale.as_deref().is_some_and(|why| why.contains("could not be reached")), "{:?}", last.stale);
     // With nothing kept, there is nothing to give: the refusal is passed on.
     let empty = temp("offline-empty");
     let nothing = Runtimes::new(&empty, w.events.clone(), nowhere).unwrap();

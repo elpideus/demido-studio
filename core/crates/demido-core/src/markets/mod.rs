@@ -255,7 +255,7 @@ async fn coinbase_candles(answer: reqwest::Response) -> Result<Vec<Candle>> {
 }
 
 fn net(who: &str) -> impl Fn(reqwest::Error) -> Error + '_ {
-    move |e| Error::Net(format!("{who} could not be reached ({}).", e.without_url()))
+    move |e| crate::refused::not_reached(who, &e.without_url())
 }
 
 impl Markets {

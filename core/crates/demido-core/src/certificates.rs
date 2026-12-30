@@ -156,7 +156,7 @@ impl Lan {
         // Another authority would have to be trusted again on every device, so one is made only when there is none: an
         // authority that is there and cannot be read is said to be so.
         if let (Some(made), Some(key)) = (crate::files::read_json::<Made>(&self.path("authority.json"))?, crate::files::read_text(&self.path("authority-key.pem"))?) {
-            let key = rcgen::KeyPair::from_pem(&key).map_err(|e| Error::Other(format!("Demido's authority's key cannot be read ({e}).")))?;
+            let key = rcgen::KeyPair::from_pem(&key).map_err(|e| Error::Other(crate::refused::logged("Demido's authority's key cannot be read: its file is damaged.", &e)))?;
             return Ok((Self::authority_params(&made)?, key));
         }
         std::fs::create_dir_all(&self.dir)?;
@@ -165,7 +165,7 @@ impl Lan {
         let made = Made { name: format!("Demido Studio on {host}"), names: Vec::new(), addresses: Vec::new(), made_at: now, until: now + AUTHORITY_DAYS * DAY_MS };
         let params = Self::authority_params(&made)?;
         let key = rcgen::KeyPair::generate().map_err(|e| Error::Other(e.to_string()))?;
-        let cert = params.self_signed(&key).map_err(|e| Error::Other(format!("Demido's authority could not be made ({e}).")))?;
+        let cert = params.self_signed(&key).map_err(|e| Error::Other(crate::refused::logged("Demido's authority could not be made.", &e)))?;
         crate::files::write_private(&self.path("authority-key.pem"), key.serialize_pem())?;
         crate::files::write(&self.path("authority.pem"), cert.pem())?;
         crate::files::write(&self.path("authority.json"), serde_json::to_string_pretty(&made)?)?;
@@ -239,7 +239,10 @@ impl Lan {
         let (authority, authority_key) = self.authority()?;
         let authority_pem = self.authority_pem().ok_or_else(|| Error::Other("Demido's authority's certificate is missing.".into()))?;
         let issuer = rcgen::Issuer::new(authority, authority_key);
-        let mut params = rcgen::CertificateParams::new(names.clone()).map_err(|e| Error::Invalid(format!("A name cannot be in a certificate ({e}).")))?;
+        let mut params = rcgen::CertificateParams::new(names.clone()).map_err(|e| {
+            crate::refused::logged("A name cannot be in a certificate.", &e);
+            Error::Invalid(format!("One of these names cannot be in a certificate: {}.", names.join(", ")))
+        })?;
         params.subject_alt_names.extend(addresses.iter().map(|a| rcgen::SanType::IpAddress(*a)));
         params.distinguished_name = rcgen::DistinguishedName::new();
         params.distinguished_name.push(rcgen::DnType::CommonName, names.first().cloned().or_else(|| addresses.first().map(ToString::to_string)).unwrap_or_else(|| "Demido Studio".into()));
@@ -250,7 +253,7 @@ impl Lan {
         let until = now + CERTIFICATE_DAYS * DAY_MS;
         params.not_after = date!(until);
         let key = rcgen::KeyPair::generate().map_err(|e| Error::Other(e.to_string()))?;
-        let cert = params.signed_by(&key, &issuer).map_err(|e| Error::Other(format!("The certificate could not be made ({e}).")))?;
+        let cert = params.signed_by(&key, &issuer).map_err(|e| Error::Other(crate::refused::logged("The certificate could not be made.", &e)))?;
         // What says that the two files belong together goes first and comes back last: stopped in between, they are made
         // again instead of used as a pair.
         let _ = std::fs::remove_file(self.path("server.json"));

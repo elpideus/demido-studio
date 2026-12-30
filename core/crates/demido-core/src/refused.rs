@@ -9,7 +9,7 @@ use crate::Error;
 use crate::connection::in_words;
 
 /// An error with everything it came from: what the system said is in the last of them.
-fn whole(e: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn whole(e: &(dyn std::error::Error + 'static)) -> String {
     let (mut said, mut at) = (e.to_string(), e.source());
     while let Some(cause) = at {
         said.push_str(": ");
@@ -17,6 +17,13 @@ fn whole(e: &(dyn std::error::Error + 'static)) -> String {
         at = cause.source();
     }
     said
+}
+
+/// Words for the person where a program gave its own: those go to the log.
+pub(crate) fn logged(words: impl Into<String>, said: &dyn std::fmt::Display) -> String {
+    let words = words.into();
+    tracing::warn!("{words} {said}");
+    words
 }
 
 /// A service that was not reached, or that broke off. An error of `reqwest` is given without its address: a bot's has its

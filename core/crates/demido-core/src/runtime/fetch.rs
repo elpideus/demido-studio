@@ -13,7 +13,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::RemoteFile;
 use super::catalog::root_cause;
-use crate::{Error, Result};
+use crate::{Error, Result, refused};
 
 /// Where a file's bytes are until all of them came and were checked.
 pub(crate) fn part_of(to: &Path) -> PathBuf {
@@ -57,8 +57,10 @@ pub(crate) async fn download(http: &Client, file: &RemoteFile, to: &Path, stop: 
             if have > 0 {
                 ask = ask.header(header::RANGE, format!("bytes={have}-"));
             }
-            let mut res =
-                ask.send().await.map_err(|e| Error::Net(format!("Could not download {}. Check the connection and try again; it goes on from where it stopped. ({})", file.name, root_cause(&e))))?;
+            let mut res = ask
+                .send()
+                .await
+                .map_err(|e| Error::Net(refused::logged(format!("Could not download {}. Check the connection and try again; it goes on from where it stopped.", file.name), &root_cause(&e))))?;
             let going_on = match res.status() {
                 StatusCode::PARTIAL_CONTENT => true,
                 StatusCode::OK => false, // the server sent the whole file again
@@ -86,13 +88,8 @@ pub(crate) async fn download(http: &Client, file: &RemoteFile, to: &Path, stop: 
                     Ok(None) => break,
                     Err(e) => {
                         out.flush().await.ok();
-                        return Err(Error::Net(format!(
-                            "The download of {} broke off after {} of {} MB. Try again; it goes on from there. ({})",
-                            file.name,
-                            done >> 20,
-                            file.size >> 20,
-                            root_cause(&e)
-                        )));
+                        let words = format!("The download of {} broke off after {} of {} MB. Try again; it goes on from there.", file.name, done >> 20, file.size >> 20);
+                        return Err(Error::Net(refused::logged(words, &root_cause(&e))));
                     }
                 }
             }

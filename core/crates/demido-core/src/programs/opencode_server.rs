@@ -91,7 +91,7 @@ pub(crate) struct OpenCodeServer {
 impl OpenCodeServer {
     /// Starts `opencode serve` on this computer's own address, and reads where it listens and its password.
     pub(crate) async fn start(spawner: &dyn Spawner, program: &Path, cwd: &Path, env: &[(&str, String)]) -> Result<Self> {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::Other(format!("No port was free for OpenCode ({e}).")))?;
+        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| Error::Other(crate::refused::logged("No port was free for OpenCode.", &e)))?;
         let args: Vec<String> = ["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()].iter().map(|s| s.to_string()).collect();
         let mut started = spawner.spawn(program, &args, cwd, env)?;
         let (mut base, mut password) = (None, None);
@@ -113,7 +113,7 @@ impl OpenCodeServer {
         };
         match tokio::time::timeout(STARTS_WITHIN, read).await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(Error::Other(format!("OpenCode's server could not be read ({e})."))),
+            Ok(Err(e)) => return Err(Error::Other(crate::refused::logged("OpenCode's server could not be read.", &e))),
             Err(_) => return Err(Error::Other(format!("OpenCode's server did not say where it listens within {} seconds.", STARTS_WITHIN.as_secs()))),
         }
         let (Some(base), Some(password)) = (base, password) else {
@@ -134,7 +134,7 @@ impl OpenCodeServer {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let answer = request.send().await.map_err(|e| Error::Other(format!("OpenCode's server did not answer ({e}).")))?;
+        let answer = request.send().await.map_err(|e| Error::Other(crate::refused::logged("OpenCode's server did not answer.", &e.without_url())))?;
         let status = answer.status();
         let text = answer.text().await.unwrap_or_default();
         let said: Value = serde_json::from_str(&text).unwrap_or(Value::Null);

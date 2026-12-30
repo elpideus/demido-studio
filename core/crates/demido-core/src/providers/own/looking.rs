@@ -392,7 +392,7 @@ impl At<'_> {
             Some(key) => request.bearer_auth(key),
             None => request,
         };
-        let silent = |e: reqwest::Error| Miss::Silent(if e.is_timeout() { "it did not answer in time".into() } else { crate::runtime::root_cause(&e) });
+        let silent = |e: reqwest::Error| Miss::Silent(if e.is_timeout() { "it did not answer in time".into() } else { crate::error::without_number(&crate::runtime::root_cause(&e)) });
         let mut res = request.timeout(SAYS_WITHIN).send().await.map_err(silent)?;
         let status = res.status();
         if status.is_redirection() {

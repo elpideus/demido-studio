@@ -242,7 +242,12 @@ impl Copies {
     }
 
     async fn get_json(&self, url: &str, what: &str) -> Result<Value> {
-        let res = self.http.get(url).send().await.map_err(|e| Error::Net(format!("{what} could not be asked: {}", crate::runtime::root_cause(&e))))?;
+        let res = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| Error::Net(crate::refused::logged(format!("{what} could not be asked for. Check the connection and try again."), &crate::runtime::root_cause(&e))))?;
         if !res.status().is_success() {
             return Err(Error::Net(format!("{what}: the answer was {}.", res.status())));
         }
@@ -259,7 +264,7 @@ impl Copies {
                     .get(format!("{}/latest", self.claude_code_from))
                     .send()
                     .await
-                    .map_err(|e| Error::Net(format!("Anthropic could not be asked for Claude Code's version: {}", crate::runtime::root_cause(&e))))?
+                    .map_err(|e| Error::Net(crate::refused::logged("Anthropic could not be asked for Claude Code's version. Check the connection and try again.", &crate::runtime::root_cause(&e))))?
                     .text()
                     .await
                     .map_err(|e| Error::Net(e.to_string()))?

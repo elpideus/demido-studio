@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, files, now_ms};
+use crate::{Error, Result, files, now_ms, refused};
 
 /// Where the new files are unpacked, and where the old ones are kept, inside the folder Demido runs from.
 pub(super) const STAGED: &str = ".demido-update";
@@ -183,8 +183,10 @@ impl Place {
         self.keep(&note)?;
         let placed = note.names.iter().try_for_each(|n| self.swap(n, new, &before)).and_then(|()| self.swap_the_program(new, &before));
         if let Err(e) = placed {
-            self.undo(&note).map_err(|undo| Error::Other(format!("The new files could not be put in place ({e}), nor all the old ones back ({undo}): that is done when Demido starts next.")))?;
-            return Err(Error::Other(format!("The new files could not be put in place ({e}).")));
+            self.undo(&note).map_err(|undo| {
+                Error::Other(format!("The new files could not be put in place, nor all the old ones back ({}): that is done when Demido starts next.", refused::whole(&undo).trim_end_matches('.')))
+            })?;
+            return Err(Error::Other(format!("The new files could not be put in place. {e}")));
         }
         files::settle(&self.program());
         Ok(())

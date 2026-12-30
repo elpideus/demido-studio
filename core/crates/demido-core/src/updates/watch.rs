@@ -93,7 +93,7 @@ pub fn watch(place: &Place, old: u32, start: impl Fn(&Path) -> std::io::Result<C
     // The new one gives up by itself when its time is over, and says why: it gets a little more.
     let within = Duration::from_secs(note.within_s) + Duration::from_secs(30);
     let why = match start(&place.program()) {
-        Err(e) => format!("It could not be started ({e})."),
+        Err(e) => format!("It could not be started: {}.", crate::error::of_a_file(&e)),
         Ok(mut new) => match follow(place, &mut new, within)? {
             None => return Ok(true),
             Some(why) => why,

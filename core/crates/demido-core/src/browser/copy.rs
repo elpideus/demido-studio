@@ -144,7 +144,7 @@ impl Copy {
             .send()
             .await
             .and_then(|r| r.error_for_status())
-            .map_err(|e| Error::Net(format!("Chrome for Testing's list could not be read ({}).", crate::runtime::root_cause(&e))))?
+            .map_err(|e| crate::refused::not_reached("Chrome for Testing's list", &e))?
             .json()
             .await
             .map_err(|_| Error::Net("Chrome for Testing's list could not be read.".into()))?;
@@ -162,7 +162,7 @@ impl Copy {
             return Err(Error::Invalid("Chrome for Testing's list names a file that is not on Google's storage; nothing is downloaded from it.".into()));
         }
         // The size and the MD5, as the storage gives them with the file.
-        let head = self.http.head(&url).send().await.map_err(|e| Error::Net(format!("Google's storage could not be asked ({}).", crate::runtime::root_cause(&e))))?;
+        let head = self.http.head(&url).send().await.map_err(|e| crate::refused::not_reached("Google's storage", &e))?;
         let size = head.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
         let md5 = head.headers().get_all("x-goog-hash").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).find_map(|v| v.trim().strip_prefix("md5=").map(str::to_string));
         let latest = Latest { version, url, size, md5 };

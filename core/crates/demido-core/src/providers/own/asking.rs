@@ -218,7 +218,8 @@ impl Own {
 
     /// Nothing answered. Kept as the server's state, so that the window shows it.
     fn silent(&self, row: &Row, e: &reqwest::Error) -> Error {
-        let miss = super::looking::Miss::Silent(if e.is_timeout() && !e.is_connect() { "it said nothing for half an hour".into() } else { crate::runtime::root_cause(e) });
+        let miss =
+            super::looking::Miss::Silent(if e.is_timeout() && !e.is_connect() { "it said nothing for half an hour".into() } else { crate::error::without_number(&crate::runtime::root_cause(e)) });
         let (state, why) = (miss.state(), miss.told(&row.address, row.place, row.kind, false).to_string());
         self.note_asked(row, state, Some(why.clone()));
         Error::Net(format!("\"{}\": {why}", row.name))

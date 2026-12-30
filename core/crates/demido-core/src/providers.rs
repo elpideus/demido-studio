@@ -2027,7 +2027,7 @@ fn told_wait(wait: Duration) -> String {
 /// Sends a request, and turns a refusal into words.
 async fn send(provider: &str, request: reqwest::RequestBuilder) -> std::result::Result<reqwest::Response, Failed> {
     let name = ALL.iter().find(|d| d.id == provider).map_or(provider, |d| d.name);
-    let res = request.send().await.map_err(|e| Failed::Other(Error::Net(format!("{name} could not be reached: {}", crate::runtime::root_cause(&e)))))?;
+    let res = request.send().await.map_err(|e| Failed::Other(crate::refused::not_reached(name, &e)))?;
     if res.status().is_success() {
         return Ok(res);
     }
@@ -2055,7 +2055,7 @@ async fn send_question(
     };
     let res = sent.map_err(|e| {
         said.taken = !e.is_connect();
-        Failed::Other(Error::Net(format!("{name} could not be reached: {}", crate::runtime::root_cause(&e))))
+        Failed::Other(crate::refused::not_reached(name, &e))
     })?;
     if !res.status().is_success() {
         said.taken = false;

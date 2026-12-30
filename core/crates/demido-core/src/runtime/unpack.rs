@@ -95,7 +95,7 @@ fn tar_gz(archive: &Path, into: &Path, stop: &AtomicBool, budget: &mut Budget) -
     tar.set_overwrite(true);
     for entry in tar.entries().map_err(|e| refuse(archive, e))? {
         check_stop(stop)?;
-        let mut entry = entry.map_err(|e| refuse(archive, format_args!("it is damaged ({e})")))?;
+        let mut entry = entry.map_err(|e| refuse(archive, crate::refused::logged("it is damaged", &e)))?;
         let stored = entry.path().map_err(|e| refuse(archive, e))?.into_owned();
         let kind = entry.header().entry_type();
         // Notes that tar keeps for itself (long names and the like) are handled by the reader.
@@ -124,7 +124,10 @@ fn tar_gz(archive: &Path, into: &Path, stop: &AtomicBool, budget: &mut Budget) -
         }
         budget.take(archive, entry.header().size().unwrap_or(0))?;
         // `unpack_in` checks once more, against the folder as it is on disk, and says false when it will not write.
-        if !entry.unpack_in(into).map_err(|e| refuse(archive, format_args!("\"{}\" could not be written ({})", path.display(), crate::runtime::catalog::root_cause(&e))))? {
+        if !entry
+            .unpack_in(into)
+            .map_err(|e| refuse(archive, format_args!("\"{}\" could not be written: {}", path.display(), crate::error::without_number(&crate::runtime::catalog::root_cause(&e)))))?
+        {
             return Err(refuse(archive, format_args!("\"{}\" would have been written outside the folder", path.display())));
         }
     }
@@ -132,10 +135,10 @@ fn tar_gz(archive: &Path, into: &Path, stop: &AtomicBool, budget: &mut Budget) -
 }
 
 fn zip(archive: &Path, into: &Path, stop: &AtomicBool, budget: &mut Budget) -> Result<()> {
-    let mut zip = ::zip::ZipArchive::new(BufReader::new(File::open(archive)?)).map_err(|e| refuse(archive, format_args!("it is damaged ({e})")))?;
+    let mut zip = ::zip::ZipArchive::new(BufReader::new(File::open(archive)?)).map_err(|e| refuse(archive, crate::refused::logged("it is damaged", &e)))?;
     for i in 0..zip.len() {
         check_stop(stop)?;
-        let mut entry = zip.by_index(i).map_err(|e| refuse(archive, format_args!("it is damaged ({e})")))?;
+        let mut entry = zip.by_index(i).map_err(|e| refuse(archive, crate::refused::logged("it is damaged", &e)))?;
         let stored = entry.name().map(|n| n.into_owned()).unwrap_or_else(|_| "(a name that cannot be read)".into());
         let Some(path) = entry.enclosed_name().as_deref().and_then(inside) else {
             return Err(refuse(archive, format_args!("it holds \"{stored}\", a name that leads outside the folder")));

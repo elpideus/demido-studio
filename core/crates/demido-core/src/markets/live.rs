@@ -435,7 +435,7 @@ impl Markets {
     /// One connection, until nobody needs it (`Ok`) or it breaks.
     async fn follow(&self, which: Exchange, changed: &mut watch::Receiver<u64>, events: &EventLog) -> Result<()> {
         let who = which.name();
-        let broke = |e: &dyn std::fmt::Display| Error::Net(format!("The connection to {who} broke ({e})."));
+        let broke = |e: &dyn std::fmt::Display| Error::Net(crate::refused::logged(format!("The connection to {who} broke."), e));
         let mut ws = tokio::time::timeout(Duration::from_secs(20), self.open_stream(which)).await.map_err(|_| Error::Net(format!("{who} did not answer.")))??;
         self.stands(which, "on", None, events);
         let mut asked = Wanted::default();

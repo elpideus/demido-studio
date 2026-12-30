@@ -211,21 +211,21 @@ fn platform_keyring() -> Keyring {
     {
         match apart(zbus_secret_service_keyring_store::Store::new) {
             Ok(store) => Keyring::Usable(store, "the Secret Service, your desktop's keyring (KWallet or GNOME Keyring)"),
-            Err(e) => Keyring::None(format!("this session has no Secret Service ({e})")),
+            Err(e) => Keyring::None(crate::refused::logged("this session has no Secret Service", &e)),
         }
     }
     #[cfg(target_os = "macos")]
     {
         match apart(apple_native_keyring_store::keychain::Store::new) {
             Ok(store) => Keyring::Usable(store, "the macOS Keychain"),
-            Err(e) => Keyring::None(format!("the Keychain could not be opened ({e})")),
+            Err(e) => Keyring::None(crate::refused::logged("the Keychain could not be opened", &e)),
         }
     }
     #[cfg(windows)]
     {
         match apart(windows_native_keyring_store::Store::new) {
             Ok(store) => Keyring::Usable(store, "the Windows Credential Manager"),
-            Err(e) => Keyring::None(format!("the Credential Manager could not be opened ({e})")),
+            Err(e) => Keyring::None(crate::refused::logged("the Credential Manager could not be opened", &e)),
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -741,7 +741,7 @@ impl Vault {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|e| Error::Other(format!("systemd-creds could not be started ({e}).")))?;
+            .map_err(|e| Error::Other(format!("systemd-creds could not be started: {}.", crate::error::of_a_file(&e))))?;
         {
             use std::io::Write;
             let mut input = sealing.stdin.take().ok_or_else(|| Error::Other("systemd-creds took nothing.".into()))?;

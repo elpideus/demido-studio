@@ -26,9 +26,10 @@ use serde_json::json;
 use utoipa::ToSchema;
 
 use crate::api::stop::Why;
+use crate::error::of_a_file;
 use crate::events::EventLog;
 use crate::settings::Settings;
-use crate::{Error, Result, VERSION};
+use crate::{Error, Result, VERSION, refused};
 
 pub mod change;
 pub mod watch;
@@ -298,7 +299,7 @@ async fn ask_to_try(program: PathBuf, copy: PathBuf) -> Result<Tried> {
     let ended = tokio::time::timeout(TRIAL_AT_MOST, crate::spawn::output_when_free(&mut command))
         .await
         .map_err(|_| Error::Other(format!("it was not done after {} minutes.", TRIAL_AT_MOST.as_secs() / 60)))?
-        .map_err(|e| Error::Other(format!("it could not be started ({e}).")))?;
+        .map_err(|e| Error::Other(format!("it could not be started: {}.", of_a_file(&e))))?;
     if !ended.status.success() {
         let said = String::from_utf8_lossy(&ended.stderr);
         let said = said.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("it said nothing").trim_start_matches("demido: ").to_string();
@@ -485,7 +486,7 @@ impl Updates {
         if api {
             asked = asked.header("accept", "application/vnd.github+json").header("x-github-api-version", "2022-11-28");
         }
-        let got = asked.send().await.map_err(|e| format!("{} could not be reached ({e})", host(url)))?;
+        let got = asked.send().await.map_err(|e| refused::not_reached(&host(url), &e).to_string())?;
         if got.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(NOTHING_ANNOUNCED.into());
         }
@@ -568,7 +569,7 @@ impl Updates {
             }
             Err(why) => {
                 let _ = self.events.append("updates.check_failed", None, json!({ "channel": channel, "problem": why }));
-                s.problem = Some(format!("Could not look for updates: {why}."));
+                s.problem = Some(format!("Could not look for updates: {}.", why.trim_end_matches('.')));
             }
         }
         drop(s);
@@ -786,7 +787,7 @@ impl Updates {
         // Downloaded, a piece at a time, to a file.
         {
             use tokio::io::AsyncWriteExt;
-            let mut got = self.http.get(&url).timeout(Duration::from_secs(60 * 60)).send().await.map_err(|e| Error::Net(format!("{} could not be reached ({e}).", host(&url))))?;
+            let mut got = self.http.get(&url).timeout(Duration::from_secs(60 * 60)).send().await.map_err(|e| refused::not_reached(&host(&url), &e))?;
             if !got.status().is_success() {
                 return Err(Error::Net(format!("{} answered {}.", host(&url), got.status().as_u16())));
             }
@@ -797,7 +798,7 @@ impl Updates {
             let mut out = tokio::fs::File::create(&file).await?;
             let mut done = 0u64;
             let mut told = 0u64;
-            while let Some(piece) = got.chunk().await.map_err(|e| Error::Net(format!("The download stopped ({e}).")))? {
+            while let Some(piece) = got.chunk().await.map_err(|e| Error::Net(refused::logged("The download broke off. Try again.", &e)))? {
                 done += piece.len() as u64;
                 if done > PACKAGE_AT_MOST {
                     return Err(Error::Invalid("The package is larger than Demido downloads.".into()));
@@ -894,7 +895,7 @@ impl Updates {
                 } else {
                     (self.program.clone(), as_before.collect())
                 };
-                crate::spawn::when_free(&mut watch::on_its_own(&program, &args)).map_err(|e| Error::Other(format!("Demido could not be started again ({e}).")))?;
+                crate::spawn::when_free(&mut watch::on_its_own(&program, &args)).map_err(|e| Error::Other(format!("Demido could not be started again: {}.", of_a_file(&e))))?;
                 return Ok(true);
             }
         };
@@ -1025,11 +1026,11 @@ pub fn hand_over(place: &Place, args: &[String]) -> Result<()> {
     {
         use std::os::unix::process::CommandExt;
         let e = std::process::Command::new(&program).args(args).exec();
-        Err(Error::Other(format!("The version before is back in its place and could not be started ({e}): start it with \"{}\" serve", program.display())))
+        Err(Error::Other(format!("The version before is back in its place and could not be started, {}: start it with \"{}\" serve", of_a_file(&e), program.display())))
     }
     #[cfg(not(unix))]
     {
-        watch::on_its_own(&program, args).spawn().map_err(|e| Error::Other(format!("The version before is back in its place and could not be started ({e}).")))?;
+        watch::on_its_own(&program, args).spawn().map_err(|e| Error::Other(format!("The version before is back in its place and could not be started: {}.", of_a_file(&e))))?;
         Ok(())
     }
 }
@@ -1049,17 +1050,17 @@ fn host(url: &str) -> String {
 fn unpack(file: &Path, into: &Path, zip: bool) -> Result<PathBuf> {
     std::fs::create_dir_all(into)?;
     if zip {
-        let mut archive = zip::ZipArchive::new(std::fs::File::open(file)?).map_err(|e| Error::Invalid(format!("The package is not a zip archive ({e}).")))?;
-        archive.extract(into).map_err(|e| Error::Invalid(format!("The package could not be unpacked ({e}).")))?;
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(file)?).map_err(|e| Error::Invalid(refused::logged("The package is damaged.", &e)))?;
+        archive.extract(into).map_err(|e| Error::Invalid(refused::logged("The package could not be unpacked. The disk may be full.", &e)))?;
     } else {
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(std::fs::File::open(file)?));
-        for entry in archive.entries().map_err(|e| Error::Invalid(format!("The package could not be read ({e}).")))? {
-            let mut entry = entry.map_err(|e| Error::Invalid(format!("The package could not be read ({e}).")))?;
+        for entry in archive.entries().map_err(|e| Error::Invalid(refused::logged("The package is damaged.", &e)))? {
+            let mut entry = entry.map_err(|e| Error::Invalid(refused::logged("The package is damaged.", &e)))?;
             // Only files and folders, each inside `into` (unpack_in refuses a path that would leave it).
             if !matches!(entry.header().entry_type(), tar::EntryType::Regular | tar::EntryType::Directory) {
                 continue;
             }
-            entry.unpack_in(into).map_err(|e| Error::Invalid(format!("The package could not be unpacked ({e}).")))?;
+            entry.unpack_in(into).map_err(|e| Error::Invalid(refused::logged("The package could not be unpacked. The disk may be full.", &e)))?;
         }
     }
     let folders: Vec<PathBuf> = std::fs::read_dir(into)?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();

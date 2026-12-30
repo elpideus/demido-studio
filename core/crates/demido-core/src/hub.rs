@@ -638,14 +638,7 @@ impl Hub {
         {
             return Err(Error::Busy(format!("Hugging Face asked to be left alone for a while. It can be asked again in {} seconds.", (until - Instant::now()).as_secs() + 1)));
         }
-        let got = self
-            .http
-            .get(address)
-            .header("accept", "application/json")
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await
-            .map_err(|e| Error::Net(format!("Hugging Face could not be reached. Check the connection. ({})", crate::runtime::root_cause(&e))))?;
+        let got = self.http.get(address).header("accept", "application/json").timeout(Duration::from_secs(30)).send().await.map_err(|e| crate::refused::not_reached("Hugging Face", &e))?;
         let header = |name: &str| got.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         let link = header("link");
         match got.status().as_u16() {

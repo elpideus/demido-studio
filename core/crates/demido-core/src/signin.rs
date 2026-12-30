@@ -309,7 +309,10 @@ impl SignIn {
             return Err("Passkeys need HTTPS.".into());
         }
         let origin = Url::parse(&format!("{}://{host}", if secure { "https" } else { "http" })).map_err(|_| format!("\"{host}\" is not an address"))?;
-        WebauthnBuilder::new(name, &origin).and_then(|b| b.rp_name("Demido Studio").build()).map_err(|e| format!("Passkeys cannot work at {name} ({e})."))
+        WebauthnBuilder::new(name, &origin).and_then(|b| b.rp_name("Demido Studio").build()).map_err(|e| {
+            crate::refused::logged("Passkeys cannot work at this address.", &e);
+            format!("Passkeys cannot work at {name}.")
+        })
     }
 
     fn passkeys_for(&self, rp_id: &str) -> Result<Vec<(String, Passkey)>> {
@@ -335,7 +338,7 @@ impl SignIn {
         let name = if name.is_empty() { "A passkey".to_string() } else { name.chars().take(60).collect() };
         let existing: Vec<CredentialID> = self.passkeys_for(name_of(host))?.iter().map(|(_, p)| p.cred_id().clone()).collect();
         let (asked, state) =
-            party.start_passkey_registration(self.person()?, "demido", "Demido Studio", Some(existing)).map_err(|e| Error::Invalid(format!("The passkey could not be started ({e}).")))?;
+            party.start_passkey_registration(self.person()?, "demido", "Demido Studio", Some(existing)).map_err(|e| Error::Invalid(crate::refused::logged("The passkey could not be started.", &e)))?;
         let id = random_text(16);
         self.pending().registrations.insert(id.clone(), (Instant::now(), host.to_string(), name, state));
         Ok((id, asked))
@@ -345,7 +348,7 @@ impl SignIn {
     pub fn passkey_finish(&self, id: &str, made: &RegisterPublicKeyCredential, secure: bool) -> Result<PasskeyFacts> {
         let (_, host, name, state) = self.pending().registrations.remove(id).ok_or_else(|| Error::Invalid("That passkey was not being made, or took too long: start again.".into()))?;
         let party = Self::party(&host, secure).map_err(Error::Invalid)?;
-        let passkey = party.finish_passkey_registration(made, &state).map_err(|e| Error::Invalid(format!("The passkey was not taken ({e}).")))?;
+        let passkey = party.finish_passkey_registration(made, &state).map_err(|e| Error::Invalid(crate::refused::logged("The passkey was not taken. Start again.", &e)))?;
         let facts = PasskeyFacts { id: random_text(8), name, rp_id: name_of(&host).to_string(), created_at: now_ms(), used_at: None };
         let kept = serde_json::to_string(&passkey)?;
         self.db.with(|c| {
@@ -371,7 +374,7 @@ impl SignIn {
         if keys.is_empty() {
             return Err(Error::Invalid(format!("No passkey was made for {}: make one in Settings, from a browser signed in here.", name_of(host))));
         }
-        let (asked, state) = party.start_passkey_authentication(&keys).map_err(|e| Error::Invalid(format!("The sign-in could not be started ({e}).")))?;
+        let (asked, state) = party.start_passkey_authentication(&keys).map_err(|e| Error::Invalid(crate::refused::logged("The sign-in could not be started.", &e)))?;
         let id = random_text(16);
         self.pending().authentications.insert(id.clone(), (Instant::now(), host.to_string(), state));
         Ok((id, asked))
@@ -387,7 +390,7 @@ impl SignIn {
             Ok(c) => c,
             Err(e) => {
                 self.wrong(who, "passkey");
-                return Err(Error::Invalid(format!("The passkey was not accepted ({e}).")));
+                return Err(Error::Invalid(crate::refused::logged("The passkey was not accepted. Try again, or sign in another way.", &e)));
             }
         };
         // Its counter and backup state, kept for the next time.
@@ -421,7 +424,7 @@ impl SignIn {
                     return Err(Error::Invalid(format!("A password of at least {SHORTEST_PASSWORD} characters.")));
                 }
                 use argon2::password_hash::PasswordHasher;
-                let hash = argon2::Argon2::default().hash_password(p.as_bytes()).map_err(|e| Error::Other(format!("The password could not be kept ({e}).")))?.to_string();
+                let hash = argon2::Argon2::default().hash_password(p.as_bytes()).map_err(|e| Error::Other(crate::refused::logged("The password could not be kept.", &e)))?.to_string();
                 self.keep_secret("password", Some(&hash))?;
                 self.events.append("signin.password_set", None, json!({}))?;
             }
@@ -439,7 +442,7 @@ impl SignIn {
             .with_account_name(name_of(host).replace(':', "-"))
             .with_issuer(Some("Demido Studio"))
             .build()
-            .map_err(|e| Error::Other(format!("The code could not be set up ({e}).")))
+            .map_err(|e| Error::Other(crate::refused::logged("The code could not be set up.", &e)))
     }
 
     /// Starts setting up the code: a new secret, for the person's authenticator app.

@@ -323,7 +323,7 @@ impl IntoResponse for Error {
         // Said to whoever asked, in words. Where another computer did not answer, those name it: a page read, a mail
         // server, a server of the person's own. The log only says that one did not (F45).
         match status {
-            StatusCode::INTERNAL_SERVER_ERROR => tracing::error!("{self}"),
+            StatusCode::INTERNAL_SERVER_ERROR => tracing::error!("{}", crate::refused::whole(&self)),
             _ if status.is_server_error() => tracing::warn!("Another computer did not answer, or refused ({code})."),
             _ => {}
         }

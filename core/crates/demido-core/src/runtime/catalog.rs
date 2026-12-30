@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Offer, RemoteFile, Source};
 use crate::system::Advice;
-use crate::{Error, Result, now_ms};
+use crate::{Error, Result, now_ms, refused};
 
 /// What the publisher lists, as last read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -63,7 +63,7 @@ fn host(address: &str) -> &str {
 
 /// Turns a refusal into words a person can act on.
 async fn answered(asked: &str, sent: reqwest::Result<Response>) -> Result<Response> {
-    let res = sent.map_err(|e| Error::Net(format!("Could not reach {}. Check the connection and try again. ({})", host(asked), root_cause(&e))))?;
+    let res = sent.map_err(|e| refused::not_reached(host(asked), &e))?;
     let status = res.status();
     if status.is_success() {
         return Ok(res);
@@ -102,7 +102,7 @@ async fn release(http: &Client, source: &Source, which: &str, unless: Option<&st
     }
     let res = answered(&address, sent).await?;
     let mark = res.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let release = res.json::<Release>().await.map_err(|e| Error::Net(format!("{} answered, but not with a release list Demido can read. ({})", host(&address), root_cause(&e))))?;
+    let release = res.json::<Release>().await.map_err(|e| Error::Net(refused::logged(format!("{} answered, but not with a release list Demido can read.", host(&address)), &root_cause(&e))))?;
     Ok(Some((release, mark)))
 }
 
@@ -132,7 +132,8 @@ pub(super) async fn read(http: &Client, source: &Source, known: Option<&Publishe
         return Ok(Published { release: stable.tag_name.clone(), build: stable.tag_name.clone(), files: files_of(stable), mark, asked_at: now_ms() });
     };
     source.allows(&pointer.browser_download_url)?;
-    let text = answered(&pointer.browser_download_url, http.get(&pointer.browser_download_url).send().await).await?.text().await.map_err(|e| Error::Net(root_cause(&e)))?;
+    let text =
+        answered(&pointer.browser_download_url, http.get(&pointer.browser_download_url).send().await).await?.text().await.map_err(|e| refused::not_reached(host(&pointer.browser_download_url), &e))?;
     let tag = text.trim().to_string();
     if !plain(&tag) {
         return Err(Error::Net(format!("The stable release {} points at a build with a name Demido does not accept. Nothing was downloaded.", stable.tag_name)));
