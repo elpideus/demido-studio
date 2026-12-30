@@ -341,7 +341,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: SEND_CHAT,
         does: "Writes in a chat in the person's name: the chat, the id of a message it answers (or nothing), and the text, which you write next. It cannot be taken back. It goes at a person's pace: typing shows first, a few seconds pass between messages, and the same words twice, or many messages at once, are refused.",
-        args: &[arg("chat", Kind::Text), arg("reply_to", Kind::Text), later("text")],
+        args: &[arg("chat", Kind::Text), maybe("reply_to", Kind::Text), later("text")],
         reach: Reach::Sends,
     },
     Tool {

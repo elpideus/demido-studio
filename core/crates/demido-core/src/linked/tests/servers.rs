@@ -47,7 +47,13 @@ async fn servers_stand_in() -> (String, String, Asked, tokio::sync::mpsc::Unboun
                     json!({ "total_results": 41, "messages": [[{ "id": ago(9000), "channel_id": "2001", "content": "Before.", "author": { "id": "9" } }, { "hit": true, "id": ago(8990), "channel_id": "2001", "content": "A heron, long ago", "timestamp": "2026-12-01T09:00:00+00:00", "author": { "id": "9", "global_name": "Charles" } }]] })
                 }
                 ("GET", ["channels", _, "messages"]) => json!([]),
-                ("GET", ["attachments", _]) => return ([("content-type", "image/jpeg")], "a small picture").into_response(),
+                // An address that is signed for a time, which is over; and how it is had anew.
+                ("GET", ["attachments", _]) if uri.query().is_some_and(|q| q.contains("hm=old")) => return axum::http::StatusCode::NOT_FOUND.into_response(),
+                ("POST", ["attachments", "refresh-urls"]) => {
+                    let old = body["attachment_urls"][0].as_str().unwrap_or_default().to_string();
+                    json!({ "refreshed_urls": [{ "original": old, "refreshed": format!("{}?ex=7fffffff&hm=new", old.split('?').next().unwrap()) }] })
+                }
+                ("GET", ["attachments" | "avatars" | "elsewhere", ..]) => return ([("content-type", "image/jpeg")], "a small picture").into_response(),
                 _ => return axum::http::StatusCode::NO_CONTENT.into_response(),
             };
             axum::Json(answer).into_response()
@@ -252,4 +258,94 @@ async fn a_bots_frame_shows_its_picture_as_discords_own_proxy_gives_it_and_no_ot
     assert_eq!(std::fs::read_to_string(path).unwrap(), "a small picture");
     assert!(asked.lock().unwrap().iter().any(|(what, _)| what.starts_with("GET /attachments/level.png?format=jpeg")));
     assert!(linked.thumb(&id, "2001", &elsewhere).await.is_err(), "another site's address is never asked");
+}
+
+#[tokio::test]
+async fn a_channel_and_a_server_are_read_up_to_what_discord_has_and_not_up_to_what_is_kept_here() {
+    // Demido was closed while these were written: Discord names each channel's newest, and none of them is kept here.
+    for whole in [true, false] {
+        let mut w = world("demido-linked-read-up-to");
+        let (api, gateway, asked, _say) = servers_stand_in().await;
+        (w.linked.discord_at, w.linked.discord_gateway, w.linked.pace_scale) = (api, gateway, 0.01);
+        let linked = Arc::new(w.linked);
+        let id = linked.link(NewLink { service: "discord".into(), understood: true, token: Some("person-token".into()), ..NewLink::default() }).await.unwrap().id;
+        until(|| linked.chats(&id).ok().and_then(|c| c.into_iter().find(|c| c.id == "2001" && c.unread > 0)).filter(|_| linked.connected(&id))).await;
+        let before = linked.chats(&id).unwrap().into_iter().find(|c| c.id == "2001").unwrap().read_to.unwrap();
+        // The newest that is kept is older than what was read on the phone.
+        let old = Line { chat: "2001".into(), id: ago(9000), from_id: "9".into(), from_name: "Charles".into(), text: "Long ago".into(), at: crate::now_ms() - 9000 * 60_000, ..Line::default() };
+        linked.heard(&id, Heard::Said { chat: NewChat { id: "2001".into(), ..NewChat::default() }, line: Box::new(old), count: false }).unwrap();
+        if whole {
+            linked.read_server(&id, "1001").await.unwrap()
+        } else {
+            linked.read(&id, "2001").await.unwrap()
+        }
+        let asked = asked.lock().unwrap().clone();
+        let upto = match whole {
+            true => asked.iter().find(|(a, _)| a.starts_with("POST /read-states/ack-bulk")).and_then(|(_, b)| b["read_states"][0]["message_id"].as_str().map(str::to_string)),
+            false => asked.iter().find_map(|(a, _)| Some(a.strip_prefix("POST /channels/2001/messages/")?.split('/').next()?.to_string())),
+        };
+        let upto = upto.unwrap_or_else(|| panic!("Discord was not told: {asked:?}"));
+        assert!(upto.parse::<u64>().unwrap() > before.parse::<u64>().unwrap(), "never back to before what was read on the phone: {before} {upto}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_whose_address_is_over_is_asked_for_anew_and_somebodys_picture_is_fetched_by_what_is_known() {
+    let mut w = world("demido-linked-old-files");
+    let (api, gateway, asked, say) = servers_stand_in().await;
+    (w.linked.discord_at, w.linked.discord_gateway, w.linked.pace_scale) = (api.clone(), gateway, 0.01);
+    let linked = Arc::new(w.linked);
+    let id = linked.link(NewLink { service: "discord".into(), understood: true, token: Some("person-token".into()), ..NewLink::default() }).await.unwrap().id;
+    until(|| linked.places(&id).ok().filter(|p| p.len() == 2)).await;
+    let door = api.trim_end_matches("/api");
+    let (photo, clip) = (ago(3), ago(2));
+    let mut m = said(&photo, "2001", "The pond");
+    m["guild_id"] = json!("1001");
+    m["author"]["avatar"] = json!("face1");
+    // `ex` is until when, in seconds and hexadecimal: long ago.
+    let url = format!("{door}/attachments/pond.png?ex=60000000&hm=old");
+    m["attachments"] = json!([{ "id": "1", "filename": "pond.png", "content_type": "image/png", "size": 15, "width": 10, "height": 10, "url": url, "proxy_url": url }]);
+    say.send(("MESSAGE_CREATE", m)).unwrap();
+    until(|| linked.one(&id, "2001", &photo).ok()).await;
+    let Some(crate::linked::act::Thumb::Kept(small)) = linked.thumb(&id, "2001", &photo).await.unwrap() else { panic!("no picture") };
+    assert_eq!(std::fs::read_to_string(small).unwrap(), "a small picture");
+    let (whole, _, _) = linked.file(&id, "2001", &photo).await.unwrap();
+    assert_eq!(std::fs::read_to_string(whole).unwrap(), "a small picture");
+
+    // Whoever wrote is shown with their picture, and Discord is not asked who each of them is.
+    let before = asked.lock().unwrap().len();
+    let face = linked.picture(&id, "9").await.unwrap().expect("their picture");
+    assert_eq!(std::fs::read_to_string(face).unwrap(), "a small picture");
+    let since: Vec<String> = asked.lock().unwrap()[before..].iter().map(|(a, _)| a.clone()).collect();
+    assert_eq!(since, ["GET /avatars/9/face1.png?size=128"], "one question, to where Discord keeps pictures");
+
+    // A GIF of another site's comes from Discord's proxy; that site would learn the person's address.
+    let mut m = said(&clip, "2001", "");
+    m["guild_id"] = json!("1001");
+    m["embeds"] =
+        json!([{ "type": "gifv", "url": "https://example.org/clip", "video": { "url": "http://localhost:1/clip.mp4", "proxy_url": format!("{door}/elsewhere/clip.mp4"), "width": 10, "height": 10 } }]);
+    say.send(("MESSAGE_CREATE", m)).unwrap();
+    until(|| linked.one(&id, "2001", &clip).ok()).await;
+    linked.file(&id, "2001", &clip).await.unwrap();
+    assert!(asked.lock().unwrap().iter().any(|(a, _)| a.starts_with("GET /elsewhere/clip.mp4")));
+}
+
+/// Discord's first word holds every channel, role and emoji of all of a person's servers: with a hundred big ones, more than
+/// 16 MB. One who was refused for that would sign in anew each time, and never be connected.
+#[tokio::test]
+async fn what_discord_says_first_is_heard_however_many_servers_there_are() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        use futures_util::{SinkExt, StreamExt};
+        let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
+        socket.send(json!({ "op": 10, "d": { "heartbeat_interval": 45000 } }).to_string().into()).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        let ready = json!({ "session_id": "s", "guilds": [{ "id": "1", "name": "x".repeat(20 << 20) }] });
+        socket.send(json!({ "op": 0, "s": 1, "t": "READY", "d": ready }).to_string().into()).await.unwrap();
+        socket.next().await;
+    });
+    let mut gateway = crate::bots::discord::Gateway::open(&at, "person-token", json!({ "op": 2 }), Default::default()).await.unwrap();
+    let (name, d) = gateway.next().await.unwrap();
+    assert_eq!((name.as_str(), d["guilds"][0]["name"].as_str().map(str::len)), ("READY", Some(20 << 20)));
 }

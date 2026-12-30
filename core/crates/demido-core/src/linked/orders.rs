@@ -136,7 +136,8 @@ pub(crate) fn service_name(service: &str) -> &'static str {
 impl Linked {
     /// Gives an order to an account's connection and waits for what becomes of it. Discord's are done here, by REST,
     /// whether or not its Gateway is connected. Only what needs what the Gateway told goes to the connection: member lists
-    /// and whom a message may name; threads and posts, which are chats by what it told of their server; and friends.
+    /// and whom a message may name; threads and posts, which are chats by what it told of their server; friends; and read
+    /// marks while it is connected, for it told each channel's newest, which may not be kept here.
     pub(super) async fn place(&self, id: &str, what: Value, within: Duration) -> Result<Came<Value>> {
         self.place_until(id, what, Instant::now() + within).await
     }
@@ -144,7 +145,12 @@ impl Linked {
     pub(super) async fn place_until(&self, id: &str, what: Value, until: Instant) -> Result<Came<Value>> {
         let (account, me) = self.with_me(id)?;
         let (done, ticket) = Reply::new();
-        if account.service == "discord" && !matches!(what["do"].as_str(), Some("members" | "people" | "posts" | "post_new" | "thread_new" | "friends" | "befriend" | "block")) {
+        let told = match what["do"].as_str() {
+            Some("members" | "people" | "posts" | "post_new" | "thread_new" | "friends" | "befriend" | "block") => true,
+            Some("read" | "server_read") => self.connected(id),
+            _ => false,
+        };
+        if account.service == "discord" && !told {
             let client = self.discord_client(id).await?;
             tokio::spawn(async move {
                 let got = super::discord::answer(&client, None, &me, &what, &done).await;

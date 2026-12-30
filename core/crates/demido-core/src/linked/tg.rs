@@ -628,7 +628,7 @@ fn service_text(who: &str, sender: Option<PeerId>, s: &tl::types::MessageService
     }
 }
 
-/// A message's reactions: who reacted with what, where Telegram says who; otherwise each emoji with its count.
+/// A message's reactions: who reacted with what, where Telegram says who; and how many others there are of each emoji.
 fn reactions_of(reactions: Option<&tl::enums::MessageReactions>, me: &str) -> Vec<Value> {
     let Some(tl::enums::MessageReactions::Reactions(r)) = reactions else { return Vec::new() };
     // A custom emoji is named by its document (`custom:<id>`), drawn as messages draw one (DECISIONS G51).
@@ -637,22 +637,23 @@ fn reactions_of(reactions: Option<&tl::enums::MessageReactions>, me: &str) -> Ve
         tl::enums::Reaction::CustomEmoji(c) => Some(format!("custom:{}", c.document_id)),
         _ => None,
     };
-    let mut out = Vec::new();
-    if let Some(recent) = &r.recent_reactions {
-        for tl::enums::MessagePeerReaction::Reaction(p) in recent {
-            if let Some(e) = emoji(&p.reaction) {
-                let who = chat_id(PeerId::from(p.peer_id.clone()));
-                out.push(json!({ "from_id": who, "mine": p.my || who == me, "emoji": e }));
-            }
+    let mut out: Vec<Value> = Vec::new();
+    for tl::enums::MessagePeerReaction::Reaction(p) in r.recent_reactions.iter().flatten() {
+        if let Some(e) = emoji(&p.reaction) {
+            let who = chat_id(PeerId::from(p.peer_id.clone()));
+            out.push(json!({ "from_id": who, "mine": p.my || who == me, "emoji": e }));
         }
     }
-    if out.is_empty() {
-        for tl::enums::ReactionCount::Count(c) in &r.results {
-            if let Some(e) = emoji(&c.reaction) {
-                for i in 0..c.count.max(1) {
-                    out.push(json!({ "from_id": format!("someone-{i}"), "mine": i == 0 && c.chosen_order.is_some(), "emoji": e }));
-                }
-            }
+    // Only the newest few are named, and in a channel nobody is: a post there may have a hundred thousand.
+    for tl::enums::ReactionCount::Count(c) in &r.results {
+        let Some(e) = emoji(&c.reaction) else { continue };
+        if c.chosen_order.is_some() && !out.iter().any(|r| r["mine"] == true && r["emoji"] == e.as_str()) {
+            out.push(json!({ "from_id": me, "mine": true, "emoji": e }));
+        }
+        let named = out.iter().filter(|r| r["emoji"] == e.as_str()).count();
+        let others = usize::try_from(c.count).unwrap_or(0).saturating_sub(named);
+        if others > 0 {
+            out.push(json!({ "from_id": "", "from_name": "", "mine": false, "emoji": e, "count": others }));
         }
     }
     out
@@ -676,12 +677,22 @@ pub fn line_of(m: &grammers_client::message::Message, me: &str, read_up_to: i32)
     }
 }
 
+/// Whether what a message carries goes away once it was seen, or some seconds after: Telegram shows it on a phone only.
+fn seen_once(raw: &tl::types::Message) -> bool {
+    match &raw.media {
+        Some(tl::enums::MessageMedia::Photo(p)) => p.ttl_seconds.is_some(),
+        Some(tl::enums::MessageMedia::Document(d)) => d.ttl_seconds.is_some(),
+        _ => false,
+    }
+}
+
 /// What a message holds, beside who wrote it, where and when.
 fn body_of(raw: &tl::types::Message, base: Line, me: &str, read_up_to: i32) -> Line {
-    let read = raw.id <= read_up_to;
+    let (read, once) = (raw.id <= read_up_to, seen_once(raw));
     Line {
-        text: words_of(raw),
-        media: media_of(raw),
+        // Its sender counts on it: it is not shown here, and not kept.
+        text: if once { "View once: open it on your phone.".into() } else { words_of(raw) },
+        media: if once { None } else { media_of(raw) },
         quote: quote_of(raw.reply_to.as_ref()),
         reactions: reactions_of(raw.reactions.as_ref(), me),
         edited: raw.edit_date.is_some() && !raw.edit_hide,
@@ -1517,13 +1528,25 @@ fn story_json(item: &tl::types::StoryItem, who: &str, who_name: &str, max_read: 
 /// friends, some people only, or their contacts but some.
 fn story_audience(known: &Known, what: &Value) -> Result<Vec<tl::enums::InputPrivacyRule>> {
     use tl::enums::InputPrivacyRule as R;
-    let people: Vec<tl::enums::InputUser> = what["people"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|p| known.peer_opt(p)).map(|p| (&p).into()).collect();
+    // All of them, or no story: one who is left out of "except" would see what was to be kept from them.
+    let people = || {
+        what["people"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|p| known.peer(p).map(|p| (&p).into()))
+            .collect::<Result<Vec<tl::enums::InputUser>>>()
+            .map_err(|_| Error::Invalid("Demido does not know everybody you chose at Telegram yet. Open the chat with each of them once, then post it again.".into()))
+    };
     Ok(match what["audience"].as_str().unwrap_or("contacts") {
         "everyone" => vec![R::InputPrivacyValueAllowAll],
         "close" => vec![R::InputPrivacyValueAllowCloseFriends],
-        "only" if people.is_empty() => return Err(Error::Invalid("Choose who sees it.".into())),
-        "only" => vec![tl::types::InputPrivacyValueAllowUsers { users: people }.into()],
-        "except" => vec![R::InputPrivacyValueAllowContacts, tl::types::InputPrivacyValueDisallowUsers { users: people }.into()],
+        "only" => match people()? {
+            users if users.is_empty() => return Err(Error::Invalid("Choose who sees it.".into())),
+            users => vec![tl::types::InputPrivacyValueAllowUsers { users }.into()],
+        },
+        "except" => vec![R::InputPrivacyValueAllowContacts, tl::types::InputPrivacyValueDisallowUsers { users: people()? }.into()],
         _ => vec![R::InputPrivacyValueAllowContacts],
     })
 }
@@ -3194,6 +3217,73 @@ mod tests {
         });
         let got = reactions_of(Some(&reactions), "42");
         assert_eq!(got.iter().map(|r| (r["emoji"].as_str().unwrap(), r["mine"] == true)).collect::<Vec<_>>(), [("custom:906", true), ("👍", false)]);
+    }
+
+    /// A channel's post may have a hundred thousand reactions: they are counted, and those Telegram names are named.
+    #[test]
+    fn a_great_many_reactions_are_a_count_and_not_a_line_for_each() {
+        let count = |emoticon: &str, count: i32, chosen: bool| {
+            tl::enums::ReactionCount::Count(tl::types::ReactionCount { chosen_order: chosen.then_some(1), reaction: tl::types::ReactionEmoji { emoticon: emoticon.into() }.into(), count })
+        };
+        let by = |user_id: i64, emoticon: &str| {
+            tl::enums::MessagePeerReaction::Reaction(tl::types::MessagePeerReaction {
+                big: false,
+                unread: false,
+                my: false,
+                peer_id: tl::types::PeerUser { user_id }.into(),
+                date: 1,
+                reaction: tl::types::ReactionEmoji { emoticon: emoticon.into() }.into(),
+            })
+        };
+        let of = |results, recent_reactions| {
+            reactions_of(
+                Some(&tl::enums::MessageReactions::Reactions(tl::types::MessageReactions { min: false, can_see_list: false, reactions_as_tags: false, results, recent_reactions, top_reactors: None })),
+                "42",
+            )
+        };
+        let many = |got: &[Value], emoji: &str| got.iter().filter(|r| r["emoji"] == emoji).map(|r| r["count"].as_u64().unwrap_or(1)).sum::<u64>();
+        let got = of(vec![count("👍", 100_000, true), count("🔥", 3, false)], None);
+        assert!(got.len() < 10, "{} entries", got.len());
+        assert_eq!((many(&got, "👍"), many(&got, "🔥")), (100_000, 3));
+        assert_eq!(got.iter().filter(|r| r["mine"] == true).map(|r| r["emoji"].as_str().unwrap()).collect::<Vec<_>>(), ["👍"]);
+        // In a group the newest few are named; the others, and the person's own among them, count all the same.
+        let got = of(vec![count("👍", 7, true)], Some(vec![by(9, "👍"), by(10, "👍")]));
+        assert_eq!((many(&got, "👍"), got.iter().filter(|r| r["mine"] == true).count()), (7, 1), "{got:?}");
+        assert!(got.iter().any(|r| r["from_id"] == "9"));
+    }
+
+    /// Who is chosen for a story by name must be found: one who is not would see what was kept from them.
+    #[test]
+    fn a_story_is_not_posted_when_somebody_chosen_for_it_is_not_known() {
+        let known = Known::default();
+        for audience in ["except", "only"] {
+            assert!(story_audience(&known, &json!({ "audience": audience, "people": ["100"] })).is_err(), "{audience}");
+        }
+        assert_eq!(story_audience(&known, &json!({ "audience": "contacts" })).unwrap().len(), 1);
+    }
+
+    /// A photo that goes away once it was seen: its sender counts on that.
+    #[test]
+    fn what_is_to_be_seen_once_is_not_shown_or_kept_here() {
+        use tl::{Deserializable, Serializable};
+        let said = |ttl_seconds: Option<i32>| {
+            let media: tl::enums::MessageMedia =
+                tl::types::MessageMediaPhoto { spoiler: false, live_photo: false, photo: Some(tl::types::PhotoEmpty { id: 1 }.into()), ttl_seconds, video: None }.into();
+            // A message as it comes: its flags say that it carries something.
+            let mut bytes = 0x7600_b9d3_u32.to_le_bytes().to_vec();
+            let mut into = |part: &[u8]| bytes.extend_from_slice(part);
+            for n in [1_i32 << 9, 0, 7] {
+                n.serialize(&mut into);
+            }
+            tl::enums::Peer::from(tl::types::PeerUser { user_id: 100 }).serialize(&mut into);
+            1_790_000_000_i32.serialize(&mut into);
+            String::new().serialize(&mut into);
+            media.serialize(&mut into);
+            line_of_raw(&tl::enums::Message::from_bytes(&bytes).unwrap(), &HashMap::new(), "42", 0).unwrap()
+        };
+        assert!(said(None).media.is_some());
+        let once = said(Some(i32::MAX));
+        assert!(once.media.is_none() && once.text.contains("open it on your phone"), "{once:?}");
     }
 
     #[test]

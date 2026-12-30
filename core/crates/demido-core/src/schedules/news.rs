@@ -22,6 +22,7 @@ use crate::chat::Chat;
 use crate::connection::State;
 use crate::email::{Account, Mail, Summary};
 use crate::linked::Linked;
+use crate::linked::models::one_line;
 
 /// Where a schedule's runs get what is new from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -381,8 +382,8 @@ async fn chats(chat: &Chat, named: Option<&str>, mark: Option<&Value>, now: i64)
             (false, name) if crate::linked::is_placeholder(name, &l.from_id) => c.name.clone(),
             (false, name) => name.to_string(),
         };
-        let body = fresh.iter().map(|l| format!("{} · {}: {}", when(l.at), who(l), cut(&crate::linked::preview(l).replace('\n', " "), 600))).collect::<Vec<_>>().join("\n");
-        items.push(Item { head: format!("{}:{} ({} new{})", account.service, c.name, theirs, if c.kind == "group" { ", a group" } else { "" }), body });
+        let body = fresh.iter().map(|l| one_line(&format!("{} · {}: {}", when(l.at), who(l), cut(&crate::linked::preview(l), 600)))).collect::<Vec<_>>().join("\n");
+        items.push(Item { head: one_line(&format!("{}:{} ({} new{})", account.service, c.name, theirs, if c.kind == "group" { ", a group" } else { "" })), body });
     }
     let more = if left_out > 0 { format!(" {left_out} chats more have something new: list_chats shows them.") } else { String::new() };
     // What came there is given to the first run that can read it: how far that account was read stays as it was.

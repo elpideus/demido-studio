@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
@@ -564,6 +565,7 @@ impl Linked {
             };
             (seconds, mime) = (seconds.or(length), "audio/ogg; codecs=opus".into());
         }
+        super::photo::ready(&path, &f.kind).await?;
         let size = tokio::fs::metadata(&path).await?.len();
         let known_by = json!([f.kind, f.name, super::files::digest(&path).await?]);
         let media = json!({ "kind": f.kind, "name": f.name, "mime": mime, "size": size, "seconds": seconds, "width": f.width, "height": f.height, "thumb": f.thumb, "waveform": f.waveform });
@@ -645,21 +647,35 @@ impl Linked {
             return Ok(file.as_ref().map(|f| dir.join(f)).filter(|p| p.is_file()));
         }
         let _turn = PICTURES.acquire().await.map_err(|e| Error::Other(e.to_string()))?;
-        let keep = |file: Option<&str>| {
+        let keep_at = |file: Option<&str>, at: i64| {
             self.db.with(|c| {
                 c.execute(
                     "INSERT INTO linked_pictures (account, who, file, asked_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (account, who) DO UPDATE SET file = excluded.file, asked_at = excluded.asked_at",
-                    rusqlite::params![id, who, file, now_ms()],
+                    rusqlite::params![id, who, file, at],
                 )
             })
         };
+        let keep = |file: Option<&str>| keep_at(file, now_ms());
         let file = format!("{}.jpg", safe(who));
         tokio::fs::create_dir_all(&dir).await?;
-        let answer = match self.ask(id, json!({ "do": "picture", "id": who, "path": dir.join(&file) }), Duration::from_secs(30)).await {
+        // Whoever wrote on Discord came with their picture's name: Discord is not asked who each of them is.
+        let avatar: Option<String> = self.db.with(|c| {
+            c.query_row(
+                "SELECT json_extract(m.raw, '$.author.avatar') FROM linked_messages m JOIN linked_accounts a ON a.id = m.account AND a.service = 'discord'
+                 WHERE m.account = ?1 AND m.from_id = ?2 AND json_valid(m.raw) ORDER BY m.at DESC LIMIT 1",
+                [id, who],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })?;
+        let answer = match self.ask(id, json!({ "do": "picture", "id": who, "avatar": avatar, "path": dir.join(&file) }), Duration::from_secs(30)).await {
             Ok(a) => a,
-            // Not allowed to see it, or no such person: none, for a day.
-            Err(_) => {
-                keep(None)?;
+            Err(e) => {
+                // Not allowed to see it, or no such person: none, for a day. A service that does not answer now, or has to be
+                // left alone, says nothing of it: asked again in ten minutes.
+                let again = if matches!(e, Error::NotFound(_) | Error::Invalid(_)) { 0 } else { PICTURE_KEPT - 10 * 60_000 };
+                keep_at(None, now_ms() - again)?;
                 return Ok(None);
             }
         };
@@ -759,8 +775,9 @@ impl Linked {
             return self.secret_read(id, chat).await;
         }
         let account = self.get(id)?;
-        let (unread, named): (i64, i64) =
-            self.db.with(|c| c.query_row("SELECT unread, mentions FROM linked_chats WHERE account = ?1 AND id = ?2", [id, chat], |r| Ok((r.get(0)?, r.get(1)?))).or(Ok((0, 0))))?;
+        let (unread, named, before): (i64, i64, Option<String>) = self
+            .db
+            .with(|c| c.query_row("SELECT unread, mentions, read_to FROM linked_chats WHERE account = ?1 AND id = ?2", [id, chat], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).or(Ok((0, 0, None))))?;
         self.db.with(|c| c.execute(&format!("{READ} WHERE account = ?1 AND id = ?2"), [id, chat]))?;
         self.events.tell("linked.chats", Some(id), json!({}));
         if !account.send_read || unread <= 0 {
@@ -771,8 +788,8 @@ impl Linked {
         }
         // Discord: read up to the newest, on the person's other devices too.
         if account.service == "discord" {
-            let Some(newest) = self.kept(id, chat, None)?.into_iter().rev().find(|l| !l.deleted) else { return Ok(()) };
-            return self.ask(id, json!({ "do": "read", "chat": chat, "id": newest.id }), Duration::from_secs(30)).await.map(|_| ());
+            let newest = self.kept(id, chat, None)?.into_iter().rev().find(|l| !l.deleted).map(|l| l.id);
+            return self.ask(id, json!({ "do": "read", "chat": chat, "id": newest, "read_to": before }), Duration::from_secs(30)).await.map(|_| ());
         }
         let theirs: Vec<Value> =
             self.kept(id, chat, None)?.into_iter().rev().filter(|l| !l.mine && !l.deleted).take(unread.min(100) as usize).map(|l| json!({ "id": l.id, "from_id": l.from_id })).collect();

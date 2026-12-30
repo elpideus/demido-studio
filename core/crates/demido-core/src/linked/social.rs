@@ -332,9 +332,11 @@ impl Linked {
         Ok(())
     }
 
-    /// The people a WhatsApp status goes to: the person's contacts, as their chats name them.
+    /// The people a WhatsApp status goes to: those in the person's address book they have a chat with, but whom they blocked.
+    /// Never a stranger who wrote, whatever name they gave themselves.
     fn status_recipients(&self, id: &str) -> Result<Vec<String>> {
-        Ok(self.chats(id)?.into_iter().filter(|c| c.kind == "direct" && c.id.ends_with("@s.whatsapp.net") && !super::is_placeholder(&c.name, &c.id)).map(|c| c.id).collect())
+        let sees = |c: &super::Chat| c.extra.as_ref().is_some_and(|e| e["contact"] == true && e["blocked"] != true);
+        Ok(self.chats(id)?.into_iter().filter(|c| c.kind == "direct" && c.id.ends_with("@s.whatsapp.net") && sees(c)).map(|c| c.id).collect())
     }
 
     /// Posts a story or a status as the person, for a day.
@@ -354,6 +356,7 @@ impl Linked {
                     }
                     return Err(Error::Invalid("The file is not here any more: add it again.".into()));
                 }
+                super::photo::ready(&path, &f.kind).await?;
                 known_by = Some(super::files::digest(&path).await?);
                 Some(json!({ "path": path, "kind": f.kind, "mime": f.mime, "seconds": f.seconds, "width": f.width, "height": f.height, "thumb": f.thumb }))
             }
@@ -469,7 +472,7 @@ impl Linked {
         if service != "whatsapp" && rules.iter().any(Option::is_some) {
             return Err(Error::Invalid("What a group's members may do is changed here for WhatsApp only.".into()));
         }
-        let picture = self.picture_given(id, change.picture.as_deref())?;
+        let picture = self.picture_given(id, change.picture.as_deref()).await?;
         let answer = self
             .act(
                 id,
@@ -505,7 +508,7 @@ impl Linked {
     }
 
     /// Where a picture that was uploaded to be someone's is; empty: the picture there is goes.
-    fn picture_given(&self, id: &str, upload: Option<&str>) -> Result<Option<Value>> {
+    async fn picture_given(&self, id: &str, upload: Option<&str>) -> Result<Option<Value>> {
         match upload {
             Some("") => Ok(Some(json!(""))),
             Some(upload) => {
@@ -513,6 +516,7 @@ impl Linked {
                 if !path.is_file() {
                     return Err(Error::Invalid("The picture is not here any more: add it again.".into()));
                 }
+                super::photo::ready(&path, "image").await?;
                 Ok(Some(json!(path)))
             }
             None => Ok(None),
@@ -540,7 +544,7 @@ impl Linked {
     /// Changes the person's profile at the service.
     pub async fn set_profile(&self, id: &str, change: ProfileChange) -> Result<Value> {
         self.both(id)?;
-        let picture = self.picture_given(id, change.picture.as_deref())?;
+        let picture = self.picture_given(id, change.picture.as_deref()).await?;
         let username = change.username.as_deref().map(|u| u.trim().trim_start_matches('@').to_string());
         if let Some(u) = &username {
             if self.get(id)?.service != "telegram" {

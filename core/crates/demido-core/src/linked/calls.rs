@@ -324,6 +324,17 @@ impl Linked {
         }
     }
 
+    /// An account's calls are over with what carried them. One that stayed would ring for good: nobody could be called any
+    /// more, and Telegram's calls would be answered as busy.
+    pub(super) fn calls_over(&self, id: &str) {
+        let over: Vec<String> = self.calls_held().keys().filter(|(account, _)| account == id).map(|(_, call)| call.clone()).collect();
+        for call in over {
+            if let Err(e) = self.call_said(id, &call, Said::State { state: "ended".into(), why: Some("its connection ended".into()) }) {
+                tracing::warn!("a call that ended with its connection left no line in its chat: {e}");
+            }
+        }
+    }
+
     /// The person's microphone muted in a call, or not.
     pub async fn mute_call(&self, id: &str, call: &str, muted: bool) -> Result<Call> {
         if self.call_of(id, call)?.service == "telegram" {

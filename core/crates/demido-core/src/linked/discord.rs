@@ -264,8 +264,10 @@ pub(crate) fn line_of(m: &Value, me: &str, roles: &HashSet<String>) -> Line {
             if mine {
                 each.push(json!({ "from_id": me, "from_name": "", "mine": true, "emoji": emoji }));
             }
-            for _ in 0..count.saturating_sub(u64::from(mine)).min(50) {
-                each.push(json!({ "from_id": "", "from_name": "", "mine": false, "emoji": emoji }));
+            // The others are a number: Discord does not say here who they are.
+            let others = count.saturating_sub(u64::from(mine));
+            if others > 0 {
+                each.push(json!({ "from_id": "", "from_name": "", "mine": false, "emoji": emoji, "count": others }));
             }
             each
         })
@@ -664,6 +666,23 @@ impl Client {
         Ok(())
     }
 
+    /// A file's address as it can be fetched now. Discord signs it for a day (`ex`: until when, in seconds and
+    /// hexadecimal), so one that was kept longer is had anew, as Discord's own app has it; one at a time. `of`: the file's
+    /// own address, where this is its picture's at the proxy: both are signed alike.
+    async fn current(&self, url: &str, of: &str) -> Result<String> {
+        static TURN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let Ok(mut at) = reqwest::Url::parse(url) else { return Ok(url.into()) };
+        let until = at.query_pairs().find(|(k, _)| k == "ex").and_then(|(_, v)| i64::from_str_radix(&v, 16).ok());
+        if !at.path().contains("attachments/") || until.is_none_or(|s| s.saturating_mul(1000) > crate::now_ms() + 60_000) {
+            return Ok(url.into());
+        }
+        let _turn = TURN.acquire().await.map_err(|e| Error::Other(e.to_string()))?;
+        let got = self.ask(self.http.post(self.url("/attachments/refresh-urls")).json(&json!({ "attachment_urls": [of] }))).await?;
+        let fresh = got["refreshed_urls"][0]["refreshed"].as_str().and_then(|u| reqwest::Url::parse(u).ok());
+        at.set_query(fresh.ok_or_else(|| Error::NotFound("It is no longer there on Discord.".into()))?.query());
+        Ok(at.into())
+    }
+
     /// A file at Discord's CDN, written where it is to be kept. Its address is signed by Discord; no token goes.
     async fn fetch_to(&self, url: &str, path: &str) -> Result<String> {
         let got = self.http.get(url).send().await.map_err(said)?;
@@ -699,6 +718,13 @@ fn out(line: &Line) -> Value {
     v
 }
 
+/// Up to where a channel is to be read: the newest that Demido kept, or a newer one that Discord named when the account
+/// connected. `None`: the person had read as far already (`before`), on another device perhaps, and a mark never goes back.
+fn upto(shared: Option<&super::members::Shared>, channel: &str, kept: Option<&str>, before: Option<&str>) -> Option<u64> {
+    let of = |id: Option<&str>| id.and_then(|i| i.parse::<u64>().ok());
+    of(kept).max(shared.and_then(|s| s.newest(channel))).filter(|newest| of(before).is_none_or(|b| *newest > b))
+}
+
 /// What the window asks of the account, done by REST, unless it was given up before it began. `shared`: what the
 /// Gateway knows of the servers, for their member lists.
 pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shared>, me: &str, what: &Value, done: &Reply<Value>) -> Result<Value> {
@@ -715,9 +741,13 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
         "download" => {
             let (whole, n) = (raw()?, what["part"].as_u64().unwrap_or(0) as usize);
             let m = carried(&whole);
-            let url = m["attachments"][n]["url"].as_str().or_else(|| m["embeds"].as_array().and_then(|e| e.iter().find(|e| e["type"] == "gifv")).and_then(|e| e["video"]["url"].as_str()));
-            let url = match (url, m["sticker_items"][0]["id"].as_str()) {
-                (Some(u), _) => u.to_string(),
+            // A clip of another site's comes from Discord's proxy: that site would learn the person's address.
+            let clip = || {
+                let video = &m["embeds"].as_array()?.iter().find(|e| e["type"] == "gifv")?["video"];
+                [&video["proxy_url"], &video["url"]].into_iter().filter_map(Value::as_str).find(|u| client.proxied(u))
+            };
+            let url = match (m["attachments"][n]["url"].as_str().or_else(clip), m["sticker_items"][0]["id"].as_str()) {
+                (Some(u), _) => client.current(u, u).await?,
                 (None, Some(s)) => format!("https://media.discordapp.net/stickers/{s}.{}", if m["sticker_items"][0]["format_type"].as_u64() == Some(4) { "gif" } else { "png" }),
                 _ => return Err(Error::NotFound("This message carries no file.".into())),
             };
@@ -730,7 +760,10 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
             let a = &m["attachments"][n];
             let proxy = a["proxy_url"].as_str().or_else(|| pictured(m).map(|(_, p)| p).filter(|p| client.proxied(p)));
             let url = match (proxy, m["sticker_items"][0]["id"].as_str()) {
-                (Some(p), _) => format!("{p}{}format=jpeg&width=480&height=480", if p.contains('?') { "&" } else { "?" }),
+                (Some(p), _) => {
+                    let p = client.current(p, a["url"].as_str().unwrap_or(p)).await?;
+                    format!("{p}{}format=jpeg&width=480&height=480", if p.contains('?') { "&" } else { "?" })
+                }
                 (None, Some(s)) => format!("https://media.discordapp.net/stickers/{s}.png?size=160"),
                 _ => return Err(Error::NotFound("nothing to show".into())),
             };
@@ -743,10 +776,12 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
             .map(|m| json!({ "line": out(&client.line(&m, me)) })),
         "delete" => client.ask(client.http.delete(client.url(&format!("/channels/{chat}/messages/{id}")))).await.map(|_| json!({})),
         // Read up to the newest: on the person's other devices too, as Discord's own app does.
-        "read" => client.ask(client.http.post(client.url(&format!("/channels/{chat}/messages/{id}/ack"))).json(&json!({ "token": null }))).await.map(|_| json!({})),
+        "read" => match upto(shared, &chat, what["id"].as_str(), what["read_to"].as_str()) {
+            Some(newest) => client.ask(client.http.post(client.url(&format!("/channels/{chat}/messages/{newest}/ack"))).json(&json!({ "token": null }))).await.map(|_| json!({})),
+            None => Ok(json!({})),
+        },
         "unread" => client.ask(client.http.post(client.url(&format!("/channels/{chat}/messages/{id}/ack"))).json(&json!({ "manual": true }))).await.map(|_| json!({})),
-        // Several channels at once, 100 at a time as Discord takes them. The newest of each is what Demido kept, or a newer
-        // one that Discord named when the account connected.
+        // Several channels at once, 100 at a time as Discord takes them.
         "server_read" => {
             let newest: Vec<Value> = what["chats"]
                 .as_array()
@@ -754,8 +789,7 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
                 .flatten()
                 .filter_map(|c| {
                     let channel = c["channel_id"].as_str()?;
-                    let kept = c["message_id"].as_str().and_then(|m| m.parse::<u64>().ok());
-                    let upto = kept.max(shared.and_then(|s| s.newest(channel)))?;
+                    let upto = upto(shared, channel, c["message_id"].as_str(), c["read_to"].as_str())?;
                     Some(json!({ "channel_id": channel, "message_id": upto.to_string(), "read_state_type": 0 }))
                 })
                 .collect();
@@ -859,6 +893,11 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
                     return Ok(json!({}));
                 }
                 client.fetch_to(&format!("{}/icons/{server}/{icon}.png?size=128", client.pictures()), &path).await?;
+                return Ok(json!({ "saved": true }));
+            }
+            // Somebody whose picture's name came with what they wrote.
+            if let Some(avatar) = what["avatar"].as_str().filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+                client.fetch_to(&format!("{}/avatars/{id}/{avatar}.png?size=128", client.pictures()), &path).await?;
                 return Ok(json!({ "saved": true }));
             }
             if let Ok(channel) = client.ask(client.http.get(client.url(&format!("/channels/{id}")))).await
@@ -1327,8 +1366,8 @@ mod tests {
         assert_eq!(line.extra.as_ref().unwrap()["more"][0]["name"], "notes.pdf", "its second file");
         assert_eq!(line.extra.as_ref().unwrap()["for_me"], true, "it names the person");
         assert_eq!(line.quote.unwrap()["text"], "Tea?");
-        assert_eq!(line.reactions.len(), 4);
-        assert_eq!(line.reactions.iter().filter(|r| r["mine"] == true).count(), 1);
+        let given: Vec<(Option<bool>, Option<u64>)> = line.reactions.iter().map(|r| (r["mine"].as_bool(), r["count"].as_u64())).collect();
+        assert_eq!(given, [(Some(true), None), (Some(false), Some(2)), (Some(false), Some(1))], "the person's own, two others, and one");
         assert!(line.reactions.iter().any(|r| r["emoji"] == "<:heron:55>"));
         assert!(line.edited && !line.mine);
         assert_eq!(line.extra.as_ref().unwrap()["link"]["title"], "The marsh");

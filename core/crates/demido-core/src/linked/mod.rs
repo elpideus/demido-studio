@@ -142,8 +142,8 @@ pub struct Chat {
     /// How long new messages stay before they disappear for everyone, in seconds; 0: for good.
     #[serde(default)]
     pub lasting: i64,
-    /// What the service says of the chat beside its name: `{ bot, contact, own (the person's own, Telegram's Saved
-    /// Messages), blocked, verified }`; of a channel of a Discord server `{ server (its id), group (the group of
+    /// What the service says of the chat beside its name: `{ bot, contact (in the person's address book), own (the
+    /// person's own, Telegram's Saved Messages), blocked, verified }`; of a channel of a Discord server `{ server (its id), group (the group of
     /// channels it is in), order, hidden (the person may not see it), closed (nor write in it), muted_with (what it is
     /// muted with), parent (a thread's channel, or a post's forum), joined, over (put away), tags (a forum's) }`.
     #[serde(default)]
@@ -296,6 +296,10 @@ pub fn is_placeholder(name: &str, id: &str) -> bool {
     let name = name.trim();
     name.is_empty() || name == "A conversation" || name == "someone" || name == id.split('@').next().unwrap_or(id)
 }
+
+/// A WhatsApp chat is with somebody in the person's address book: a status goes to those, and to nobody else.
+const CONTACT: &str = "UPDATE linked_chats SET extra = json_set(COALESCE(extra, '{}'), '$.contact', json('true'))
+    WHERE account = ?1 AND id = ?2 AND kind = 'direct' AND json_extract(extra, '$.contact') IS NOT 1";
 
 /// A chat is read, in Demido: up to its newest message, where it is known how far it was read. A `WHERE` follows.
 const READ: &str = "UPDATE linked_chats SET unread = 0, mentions = 0, read_to = COALESCE((SELECT m.id FROM linked_messages m
@@ -1084,6 +1088,7 @@ impl Linked {
             running.links.remove(id);
             running.telegram.remove(id);
         }
+        self.calls_over(id);
         self.signed_in.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         self.keeping.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         // Its sign-in, and the keys of its secret chats. The keyring may take its time, on a thread of its own.
@@ -1247,9 +1252,13 @@ impl Linked {
                     chat.lasting,
                     chat.read_to
                 ],
-            )
-        })?;
-        Ok(())
+            )?;
+            // The list of chats a phone gives has only names the person saved: what somebody calls themselves comes as a weak one.
+            if kind == "direct" && !chat.weak && !placeholder && chat.id.ends_with("@s.whatsapp.net") {
+                c.execute(CONTACT, [id, &chat.id])?;
+            }
+            Ok(())
+        })
     }
 
     /// Who someone is, wherever they are named: their direct chat, and their messages in groups.
@@ -1267,6 +1276,9 @@ impl Linked {
                     &format!("UPDATE linked_messages SET from_name = ?3 WHERE account = ?1 AND from_id = ?2 AND mine = 0 AND from_name <> ?3 AND (NOT ?4 OR {lines})"),
                     rusqlite::params![id, who, name, weak],
                 )?;
+                if !weak {
+                    all.execute(CONTACT, [id, who])?;
+                }
             }
             all.commit()
         })
@@ -1328,18 +1340,21 @@ impl Linked {
         } else {
             // What the service says now of what a message carries and holds is newer than what was kept (a
             // thumbnail, a poll's votes, a preview); what it does not say stays. How far it got never goes back, and
-            // nothing comes back to a message that was deleted.
+            // nothing comes back to a message that was deleted. It is the same message only from whoever wrote it: on
+            // WhatsApp a message's id is chosen by its writer, who may take somebody else's. (Somebody goes by two ids there,
+            // a number's and another: of those nothing can be told.)
             self.db.with(|c| {
                 c.execute(
                     &format!(
                         "UPDATE linked_messages SET media = COALESCE(?4, media), raw = COALESCE(raw, ?5),
                             quote = COALESCE(quote, ?6), reactions = CASE WHEN reactions = '[]' THEN ?7 ELSE reactions END,
                             state = CASE WHEN {} > {} THEN ?8 ELSE state END, extra = COALESCE(?9, extra), expires = COALESCE(?10, expires)
-                         WHERE account = ?1 AND chat = ?2 AND id = ?3 AND deleted = 0",
+                         WHERE account = ?1 AND chat = ?2 AND id = ?3 AND deleted = 0 AND mine = ?11
+                           AND (mine = 1 OR from_id = ?12 OR ?12 NOT LIKE '%@%' OR from_id NOT LIKE '%' || substr(?12, instr(?12, '@')))",
                         rank_sql("?8"),
                         rank_sql("state")
                     ),
-                    rusqlite::params![id, line.chat, line.id, media, line.raw, quote, reactions, line.state, extra, line.expires],
+                    rusqlite::params![id, line.chat, line.id, media, line.raw, quote, reactions, line.state, extra, line.expires, line.mine as i64, line.from_id],
                 )
             })?;
         }
@@ -1591,7 +1606,10 @@ impl Linked {
                                 None if on => all.push(json!({ "from_id": who.id, "from_name": who.name, "mine": who.mine, "emoji": emoji })),
                                 None if !who.mine => {
                                     if let Some(at) = all.iter().position(counted) {
-                                        all.remove(at);
+                                        match all[at]["count"].as_u64() {
+                                            Some(n) if n > 1 => all[at]["count"] = (n - 1).into(),
+                                            _ => drop(all.remove(at)),
+                                        }
                                     }
                                 }
                                 _ => {}
@@ -1623,7 +1641,7 @@ impl Linked {
                 self.db.with(|c| {
                     c.execute(
                         "UPDATE linked_messages SET media = CASE WHEN ?4 IS NULL OR deleted = 1 THEN media WHEN media IS NULL THEN ?4 ELSE json_patch(media, ?4) END,
-                            extra = CASE WHEN ?5 IS NULL THEN extra WHEN extra IS NULL THEN ?5 ELSE json_patch(extra, ?5) END WHERE account = ?1 AND chat = ?2 AND id = ?3",
+                            extra = CASE WHEN ?5 IS NULL OR deleted = 1 THEN extra WHEN extra IS NULL THEN ?5 ELSE json_patch(extra, ?5) END WHERE account = ?1 AND chat = ?2 AND id = ?3",
                         rusqlite::params![id, chat, msg, media.map(|m| m.to_string()), extra.map(|e| e.to_string())],
                     )
                 })?;
@@ -2103,7 +2121,12 @@ impl Linked {
             "whatsapp" => tokio::spawn(self.whatsapp.clone().run(self.folder(id), phone, tx, from_window)),
             other => return Err(Error::Invalid(format!("unknown service {other}"))),
         });
-        if let Some(why) = Self::pass_orders(self, id, &mut inbox, to, &mut rx).await {
+        let ended = Self::pass_orders(self, id, &mut inbox, to, &mut rx).await;
+        // WhatsApp's calls go through its helper, which is gone. Telegram's go on in the window.
+        if account.service == "whatsapp" {
+            self.calls_over(id);
+        }
+        if let Some(why) = ended {
             return Err(why);
         }
         (&mut task.0).await.map_err(|e| Error::Other(e.to_string()))?
@@ -2246,6 +2269,7 @@ pub mod models;
 pub mod more;
 pub mod ogg;
 pub mod orders;
+mod photo;
 pub mod secret;
 pub mod secrets;
 mod sends;

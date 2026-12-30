@@ -209,6 +209,8 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   const [pictures, setPictures] = useState(0)
   const [olderIn, setOlderIn] = useState<Record<string, 'loading' | 'asked'>>({})
   const older = (here && olderIn[here]) || 'idle'
+  /** Where nothing older came, by the first message there and when: every small scroll at the top would ask once more. */
+  const noOlder = useRef<Record<string, { first: string; at: number }>>({})
   /** How the asking for a gap's messages stands, by the place and the message before it. */
   const [gaps, setGaps] = useState<Record<string, GapState>>({})
   const [deleting, setDeleting] = useState<Line[] | null>(null)
@@ -534,11 +536,13 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
 
   const loadOlder = async () => {
     if (!open || !here || older === 'loading' || !lines.length) return
+    const none = noOlder.current[here]
+    if (none?.first === lines[0]!.id && Date.now() - none.at < 60_000) return
     const say = (state: 'loading' | 'asked' | null) => setOlderIn((all) => { const { [here]: _, ...rest } = all; return state ? { ...rest, [here]: state } : rest })
     say('loading')
     try {
       const got = await coreGet<Line[]>(linesPath(open, topic, { before: String(lines[0]!.at) }))
-      if (!got.length) { say('asked'); return }
+      if (!got.length) { noOlder.current[here] = { first: lines[0]!.id, at: Date.now() }; say('asked'); return }
       change<Line[]>(here, (was) => { const had = new Set(was?.map((x) => x.id)); return was && [...got.filter((g) => !had.has(g.id)), ...was] })
       say(null)
     } catch { say(null) }

@@ -1500,3 +1500,25 @@ fn whatsapps_reads_and_marks_from_the_phone_are_heard() {
 mod faults;
 mod rest;
 mod servers;
+
+/// Two may have one name, and anybody may take one that is there: they are told apart as the answer says, and by nothing else.
+#[tokio::test]
+async fn chats_of_one_name_are_told_apart_as_a_model_is_told_to() {
+    let w = world("demido-linked-one-name");
+    w.linked
+        .db
+        .with(|c| {
+            c.execute("INSERT INTO linked_accounts (id, service, name, handle, me, state, created_at, send_read) VALUES ('a1', 'whatsapp', 'Me', '+1', '1', 'linked', 1, 1)", [])?;
+            c.execute(
+                "INSERT INTO linked_chats (account, id, name, kind, last_text) VALUES ('a1', '5@x', 'Mary', 'direct', ''), ('a1', '6@x', 'Mary', 'direct', ''), ('a1', '7@x', 'Mary (id 5@x)', 'direct', '')",
+                [],
+            )
+        })
+        .unwrap();
+    let which = w.linked.find_chat("Mary").unwrap_err().to_string();
+    assert!(which.contains("whatsapp:Mary (id 5@x)") && which.contains("whatsapp:Mary (id 6@x)"), "{which}");
+    let found = |said: &str| w.linked.find_chat(said).map(|(_, chat)| chat.id).map_err(|e| e.to_string());
+    assert_eq!(found("whatsapp:Mary (id 6@x)").as_deref(), Ok("6@x"));
+    assert_eq!(found("Mary (id 5@x)").as_deref(), Ok("5@x"), "not who calls themselves that");
+    assert!(found("Mary (id 7@x)").is_err(), "nobody of that name has that id");
+}

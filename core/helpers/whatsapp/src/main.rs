@@ -327,6 +327,20 @@ pub(crate) async fn channels(client: &Client) {
     }
 }
 
+/// WhatsApp's client, as Demido uses it. It never says by itself that the person is there: Demido runs all day, and
+/// WhatsApp does not tell the phone of new messages while they are taken to be at another device (`orders::AT_IT`).
+async fn made(backend: whatsapp_rust::store::SqliteStore, phone: Option<String>, queue: mpsc::UnboundedSender<Came>) -> Result<Bot, whatsapp_rust::bot::BotBuilderError> {
+    let mut builder = Bot::builder()
+        .with_presence_policy(whatsapp_rust::PresencePolicy::Manual)
+        .with_backend(backend)
+        .with_device_props(whatsapp_rust::wacore::store::DevicePropsOverride::new().with_os("Demido Studio"))
+        .with_event_handler(events::Ear(queue));
+    if let Some(phone) = phone {
+        builder = builder.with_pair_code(PairCodeOptions { phone_number: phone, ..Default::default() });
+    }
+    builder.build().await
+}
+
 #[tokio::main]
 async fn main() {
     let _ = log::set_logger(&Log).map(|()| log::set_max_level(log::LevelFilter::Info));
@@ -349,12 +363,7 @@ async fn main() {
         }
     };
     let (queue, came) = mpsc::unbounded_channel();
-    let mut builder =
-        Bot::builder().with_backend(backend).with_device_props(whatsapp_rust::wacore::store::DevicePropsOverride::new().with_os("Demido Studio")).with_event_handler(events::Ear(queue.clone()));
-    if let Some(phone) = phone {
-        builder = builder.with_pair_code(PairCodeOptions { phone_number: phone, ..Default::default() });
-    }
-    let bot = match builder.build().await {
+    let bot = match made(backend, phone, queue.clone()).await {
         Ok(b) => b,
         Err(e) => {
             say(json!({ "event": "problem", "text": format!("WhatsApp's client could not be made ({e})") }));
@@ -421,5 +430,32 @@ mod tests {
         assert_eq!(muted_until(None), 0);
         assert_eq!(muted_until(Some(1_800_000_000)), 1_800_000_000_000);
         assert_eq!(muted_until(Some(u64::MAX)), -1, "WhatsApp's -1, in a number without a sign");
+    }
+
+    /// Demido runs all day: a client that says "available" whenever it connects would show the person online all that
+    /// time, and WhatsApp would stop telling their phone of new messages.
+    #[tokio::test]
+    async fn the_person_is_not_shown_online_because_demido_runs() {
+        let dir = std::env::temp_dir().join(format!("demido-whatsapp-quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(dir.join("store.db").to_str().unwrap()).await.unwrap();
+        let bot = made(store, None, mpsc::unbounded_channel().0).await.unwrap();
+        assert_eq!(bot.client().presence_policy(), whatsapp_rust::PresencePolicy::Manual);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What is to be seen once has no way back to its picture here: not to show it, and not to pass it on.
+    #[test]
+    fn a_message_to_be_seen_once_keeps_nothing_to_fetch_or_forward_it_by() {
+        let photo = |view_once| {
+            let mut image = wa::message::ImageMessage::default();
+            (image.view_once, image.media_key) = (view_once, Some(vec![7; 32].into()));
+            let mut said = wa::Message::default();
+            said.image_message = whatsapp_rust::protobuf::MessageField::some(image);
+            said
+        };
+        assert!(describe(&photo(None))["raw"].is_string());
+        let once = describe(&photo(Some(true)));
+        assert!(once["view_once"] == true && once["media"].is_null() && once["raw"].is_null(), "{once}");
     }
 }

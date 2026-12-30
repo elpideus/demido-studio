@@ -868,6 +868,20 @@ impl Chat {
                             }
                         }
                     }
+                    // Which chat is meant, as Demido found it: the person says yes to whoever that is, and not to the model's
+                    // word for them.
+                    if matches!(tool.as_str(), tools::SEND_CHAT | tools::REACT_CHAT | tools::MARK_CHAT_READ | tools::SAVE_CHAT_FILE)
+                        && let Some(linked) = self.linked()
+                    {
+                        match linked.meant(args.get("chat").and_then(Value::as_str).unwrap_or_default()) {
+                            Ok(chat) => _ = args.insert("chat".into(), json!(chat)),
+                            Err(problem) => {
+                                steps.push(Step { tool, args: Value::Object(args), result: problem.to_string(), state: "failed".into(), ..Step::default() });
+                                changed(steps);
+                                continue;
+                            }
+                        }
+                    }
                     // Set when a text that is kept reached the most that is written at once.
                     let mut cut_off = false;
                     // A file's text the decision left out, or was cut off in, is written now, as ordinary text,
@@ -899,6 +913,9 @@ impl Chat {
                         } else if tool == tools::REPLY_MAIL {
                             let to = args.get("answering").and_then(Value::as_str).unwrap_or_default();
                             format!("Write your answer to {to} now: only what you say to them, with nothing before or after it, and not their message, which goes under yours by itself.")
+                        } else if tool == tools::SEND_CHAT {
+                            let chat = args.get("chat").and_then(Value::as_str).unwrap_or_default();
+                            format!("Write the message to {chat} now: only what it says, as the person would write it in a chat, with nothing before or after it.")
                         } else if tool == tools::RUN_SCRIPT {
                             "Write the script now: only JavaScript, as it runs on the page, with nothing before or after it. What its last expression gives is what you get back.".to_string()
                         } else {

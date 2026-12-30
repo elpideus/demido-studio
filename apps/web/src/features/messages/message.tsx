@@ -199,6 +199,14 @@ function Framed({ card: c, service, nameFor, picture }: { card: Card; service: s
   )
 }
 
+/** Who gave one emoji: by name as far as the service says, and how many others. */
+function givers(by: Line['reactions'], nameFor: (id?: string | null) => string): string {
+  const named = by.filter((r) => !r.count).map((r) => (r.mine ? 'You' : r.from_name || nameFor(r.from_id)))
+  const others = by.reduce((n, r) => n + (r.count ?? 0), 0)
+  if (!others) return named.join(', ')
+  return named.length ? `${named.join(', ')} and ${plural(others, 'other')}` : plural(others, 'reaction')
+}
+
 /** What others thought of it: each emoji once, with how many, and who under the pointer. */
 function Reactions({ line: l, nameFor, onReact }: { line: Line; nameFor: (id?: string | null) => string; onReact: (emoji: string) => void }) {
   const counts = l.extra?.counts
@@ -206,7 +214,7 @@ function Reactions({ line: l, nameFor, onReact }: { line: Line; nameFor: (id?: s
   const all = counts
     ? [...counts, ...l.reactions.filter((r) => r.mine && !counts.some((c) => c.emoji === r.emoji)).map((r) => ({ emoji: r.emoji, count: 1 }))]
         .map((c) => { const mine = l.reactions.some((r) => r.mine && r.emoji === c.emoji); return { ...c, mine, said: `${c.count} ${c.count === 1 ? 'reaction' : 'reactions'}${mine ? ', yours among them' : ''}`, always: true } })
-    : [...new Set(l.reactions.map((r) => r.emoji))].map((emoji) => { const by = l.reactions.filter((r) => r.emoji === emoji); return { emoji, count: by.length, mine: by.some((r) => r.mine), said: by.map((r) => (r.mine ? 'You' : r.from_name || nameFor(r.from_id))).join(', '), always: false } })
+    : [...new Set(l.reactions.map((r) => r.emoji))].map((emoji) => { const by = l.reactions.filter((r) => r.emoji === emoji); return { emoji, count: by.reduce((n, r) => n + (r.count ?? 1), 0), mine: by.some((r) => r.mine), said: givers(by, nameFor), always: false } })
   if (!all.length) return null
   return (
     <div className="wa__reactions">

@@ -117,3 +117,29 @@ async fn what_a_shown_thing_is_called_is_not_the_persons_word() {
     assert_eq!(so_far.lately, ["When is it due? See https://mine.example too."]);
     w.end().await;
 }
+
+/// A model may name a chat by a part of its name. What goes to it cannot be taken back: the person says yes to whoever it is
+/// found to be, never to the model's own word for them.
+#[tokio::test]
+async fn whom_a_model_writes_to_in_a_chat_is_said_before_the_person_says_yes() {
+    let mut w = world("ask-whom");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    w.db.with(|c| {
+        c.execute("INSERT INTO linked_accounts (id, service, name, handle, me, state, created_at, send_read) VALUES ('a1', 'whatsapp', 'Me', '+1', '1', 'linked', 1, 1)", [])?;
+        c.execute("INSERT INTO linked_chats (account, id, name, kind, last_text) VALUES ('a1', '5@s.whatsapp.net', 'Joanna', 'direct', '')", [])
+    })
+    .unwrap();
+    let linked = Arc::new(crate::linked::Linked::new(w.db.clone(), w.vault.clone(), w.events.clone(), w.home.to_path_buf()));
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_linked(linked));
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    w.stand.decisions.lock().unwrap().extend([r#"{"tool": "send_chat", "args": {"chat": "ann", "reply_to": ""}}"#, NONE].map(String::from));
+    w.stand.replies.lock().unwrap().extend(["I come at six.", "Not sent, then."].map(String::from));
+    w.chat.say(&session.id, "Write to Ann that I come at six.").unwrap();
+    let request = folders_and_permissions::waiting_in(&w.chat, &session.id).await;
+    assert_eq!(request.what, "Write to whatsapp:Joanna in your name: \"I come at six.\"");
+    let asked = w.stand.asked.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(asked.contains("Write the message to whatsapp:Joanna now") && !asked.contains("as it goes in the file"), "{asked}");
+    w.chat.answer_request(&session.id, &request.id, Said::No).unwrap();
+    w.answered(&session.id).await;
+    w.end().await;
+}

@@ -2584,13 +2584,12 @@ fn file_head(mime: &str, name: &str, download: bool, size: u64, wanted: Option<(
     let shown = !download && ["image/", "video/", "audio/"].iter().any(|k| mime.starts_with(k));
     // Pages and scripts are never shown: anything else is a download.
     let mime = if mime.contains("html") || mime.contains("javascript") || mime.contains("svg") { "application/octet-stream" } else { mime };
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_ ()".contains(c) { c } else { '_' }).collect();
     let mut response = Response::builder()
         .status(if wanted.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, length)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_DISPOSITION, format!("{}; filename=\"{safe}\"", if shown { "inline" } else { "attachment" }))
+        .header(header::CONTENT_DISPOSITION, format!("{}; {}", if shown { "inline" } else { "attachment" }, files::file_called(name)))
         .header("x-content-type-options", "nosniff")
         .header("content-security-policy", "sandbox; default-src 'none'")
         .header(header::CACHE_CONTROL, "private, max-age=86400");
@@ -6452,6 +6451,14 @@ mod tests {
     use tower::ServiceExt;
 
     pub(super) const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// "Relazione_.pdf" and "_____.pdf" are not what somebody sent; and no mark in a name makes a program look like a photo.
+    #[test]
+    fn a_file_saved_from_a_linked_chat_keeps_its_name() {
+        let said = |name: &str, download: bool| file_head("application/pdf", name, download, 10, None).body(()).unwrap().headers()[header::CONTENT_DISPOSITION].to_str().unwrap().to_string();
+        assert_eq!(said("Città.pdf", true), "attachment; filename=\"Citt_.pdf\"; filename*=UTF-8''Citt%C3%A0%2Epdf");
+        assert_eq!(said("photo\u{202e}gpj.exe", false), "attachment; filename=\"photo gpj.exe\"; filename*=UTF-8''photo%20gpj%2Eexe");
+    }
 
     /// Only a window on this computer has the sound of the person's tabs (DECISIONS Z34).
     #[test]

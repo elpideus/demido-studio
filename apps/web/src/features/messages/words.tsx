@@ -148,12 +148,17 @@ const MARKS: Record<string, (c: ReactNode, k: string) => ReactNode> = {
 // something that is not a space, before the end, a space or punctuation.
 const MARK_RE = /(^|[\s([{"'“‘])([*_~`])(?!\s)((?:(?!\2).)*?[^\s])\2(?=$|[\s.,!?;:)\]}"'”’-])/
 
+/** One mark after the other, and not each within the last: a message has room for thousands. */
 function marked(text: string, key: string, mention?: Named): ReactNode[] {
-  const m = MARK_RE.exec(text)
-  if (!m) return linked(text, key, mention)
-  const start = m.index + m[1].length
-  const inner = m[2] === '`' ? [m[3]] : marked(m[3], `${key}i`, mention)
-  return [...linked(text.slice(0, start), `${key}a`, mention), MARKS[m[2]](inner, `${key}m`), ...marked(text.slice(start + m[3].length + 2), `${key}b`, mention)]
+  const out: ReactNode[] = []
+  let rest = text
+  for (let n = 0; ; n++) {
+    const k = `${key}.${n}`, m = MARK_RE.exec(rest)
+    if (!m) { out.push(...linked(rest, k, mention)); return out }
+    const start = m.index + m[1].length
+    out.push(...linked(rest.slice(0, start), `${k}a`, mention), MARKS[m[2]](m[2] === '`' ? [m[3]] : marked(m[3], `${k}i`, mention), `${k}m`))
+    rest = rest.slice(start + m[3].length + 2)
+  }
 }
 
 /** WhatsApp's words: blocks of code, quotes, lists, then marks within lines. */
@@ -185,7 +190,15 @@ function WhatsAppWords({ text, mention }: { text: string; mention?: Named }) {
 
 /* ───────── Telegram: formatting beside the words ───────── */
 
-function wrap(kind: string, e: Entity, text: string, inner: ReactNode, key: string, name?: (id: string) => string | null): ReactNode {
+const hostOf = (address: string) => { try { return new URL(/^https?:/i.test(address) ? address : `https://${address}`).hostname.replace(/^www\./, '') } catch { return null } }
+/** Where a link leads, behind words that are an address of another site: nobody presses "bank.example" to land elsewhere. */
+function elsewhere(words: string, url: string): string {
+  const address = /^\s*((?:https?:\/\/|www\.)\S+|[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:[/:?#]\S*)?)\s*$/i.exec(words)?.[1]
+  const to = address && /^https?:/i.test(url) && hostOf(url)
+  return to && hostOf(address) !== to ? ` (${to})` : ''
+}
+
+function wrap(kind: string, e: Entity, text: string, inner: ReactNode, key: string, last: boolean, name?: (id: string) => string | null): ReactNode {
   switch (kind) {
     case 'bold': return <strong key={key}>{inner}</strong>
     case 'italic': return <em key={key}>{inner}</em>
@@ -193,7 +206,7 @@ function wrap(kind: string, e: Entity, text: string, inner: ReactNode, key: stri
     case 'strike': return <s key={key}>{inner}</s>
     case 'code': return <code key={key} className="wa__code">{inner}</code>
     case 'spoiler': return <Spoiler key={key}>{inner}</Spoiler>
-    case 'link': return /^(https?|tg|mailto):/.test(e.url ?? '') ? <a key={key} href={e.url} target="_blank" rel="noreferrer noopener" title={e.url}>{inner}</a> : <span key={key}>{inner}</span>
+    case 'link': return /^(https?|tg|mailto):/.test(e.url ?? '') ? <a key={key} href={e.url} target="_blank" rel="noreferrer noopener" title={e.url}>{inner}{last && elsewhere(text, e.url!)}</a> : <span key={key}>{inner}</span>
     case 'url': return <a key={key} href={/^https?:\/\//.test(text) ? text : `https://${text}`} target="_blank" rel="noreferrer noopener">{inner}</a>
     case 'email': return <a key={key} href={`mailto:${text}`}>{inner}</a>
     case 'mention': return <Mention key={key} to={e.id} title={e.id ? name?.(e.id) ?? undefined : undefined}>{inner}</Mention>
@@ -222,7 +235,7 @@ function TelegramWords({ text, entities, name }: { text: string; entities: Entit
     const on = entities.filter((e) => e.offset <= from && e.offset + e.length >= to).sort((a, b) => ORDER.indexOf(b.kind) - ORDER.indexOf(a.kind))
     const custom = on.find((e) => e.kind === 'emoji' && e.id)
     let node: ReactNode = custom ? <CustomEmoji key={`e${i}`} id={custom.id!} alt={piece} big={big} /> : on.some((e) => ['url', 'link', 'email', 'pre', 'code'].includes(e.kind)) ? piece : linked(piece, `t${i}`)
-    for (const e of on) if (e.kind !== 'quote' && e.kind !== 'pre' && e.kind !== 'emoji') node = wrap(e.kind, e, text.slice(e.offset, e.offset + e.length), node, `t${i}${e.kind}`, name)
+    for (const e of on) if (e.kind !== 'quote' && e.kind !== 'pre' && e.kind !== 'emoji') node = wrap(e.kind, e, text.slice(e.offset, e.offset + e.length), node, `t${i}${e.kind}`, to >= e.offset + e.length, name)
     const blocky = on.find((e) => e.kind === 'quote' || e.kind === 'pre')
     if (blocky) {
       if (!block || block.start !== blocky.offset) {
@@ -270,7 +283,7 @@ function discordMarked(text: string, key: string, name?: (id: string) => string 
     : own ? <OwnEmoji key={k} id={own[3]!} name={own[2]!} moving={own[1] === 'a'} big={big} />
     : time ? <span key={k} title={longTime(Number(time) * 1000)}>{moment(Number(time) * 1000)}</span>
     : bareLink ? <a key={k} href={bareLink} target="_blank" rel="noreferrer noopener">{bareLink}</a>
-    : label ? <a key={k} href={url} target="_blank" rel="noreferrer noopener" title={url}>{label}</a>
+    : label ? <a key={k} href={url} target="_blank" rel="noreferrer noopener" title={url}>{label}{elsewhere(label, url!)}</a>
     : <span key={k} className="wa__mention">@{all}</span>
   return [...linked(text.slice(0, m.index), `${key}a`), it, ...discordMarked(text.slice(m.index + m[0].length), `${key}b`, name, big)]
 }
@@ -311,10 +324,12 @@ function DiscordWords({ text, name }: { text: string; name?: (id: string) => str
 /** A message in one line, for a list or a quote: without its service's marks and codes. */
 export function plainWords(text: string, service: string, name?: (id: string) => string | null): string {
   if (service === 'telegram') return text
+  // A very long one keeps its marks: with thousands that never close, looking for their ends takes seconds.
+  const long = text.length > 4000
   const said = service === 'discord'
-    ? text.replace(/<@!?(\d+)>/g, (_, id: string) => { const n = name?.(id); return `@${n && n !== id ? n : 'someone'}` }).replace(/<#(\d+)>/g, (_, id: string) => { const n = name?.(id); return n && n !== id ? `#${n.replace(/^#/, '')}` : '#channel' }).replace(/<@&(\d+)>/g, (_, id: string) => { const n = name?.(`&${id}`); return `@${n && n !== `&${id}` ? n.replace(/^@/, '') : 'a role'}` }).replace(/<t:(\d+)(?::\w)?>/g, (_, at: string) => moment(Number(at) * 1000)).replace(/<a?:(\w+):\d+>/g, ':$1:').replace(/(\*\*|__|~~|\|\|)(\S(?:.*?\S)?)\1/g, '$2')
+    ? text.replace(/<@!?(\d+)>/g, (_, id: string) => { const n = name?.(id); return `@${n && n !== id ? n : 'someone'}` }).replace(/<#(\d+)>/g, (_, id: string) => { const n = name?.(id); return n && n !== id ? `#${n.replace(/^#/, '')}` : '#channel' }).replace(/<@&(\d+)>/g, (_, id: string) => { const n = name?.(`&${id}`); return `@${n && n !== `&${id}` ? n.replace(/^@/, '') : 'a role'}` }).replace(/<t:(\d+)(?::\w)?>/g, (_, at: string) => moment(Number(at) * 1000)).replace(/<a?:(\w+):\d+>/g, ':$1:').replace(long ? /$^/ : /(\*\*|__|~~|\|\|)(\S(?:.*?\S)?)\1/g, '$2')
     : text.replace(/@(\d{6,})/g, (all, digits: string) => { const n = name?.(`${digits}@s.whatsapp.net`); return n && n !== digits ? `@${n}` : all })
-  return said.replace(/([*_~`])(\S(?:.*?\S)?)\1/g, '$2')
+  return long ? said : said.replace(/([*_~`])(\S(?:.*?\S)?)\1/g, '$2')
 }
 
 /** A message's words, formatted as its service formats them. */

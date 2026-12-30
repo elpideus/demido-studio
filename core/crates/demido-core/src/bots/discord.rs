@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_rustls::rustls;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use super::{Came, Incoming};
 use crate::{Error, Result, refused};
@@ -210,7 +211,8 @@ async fn open_gateway(gateway: &str) -> Result<tokio_tungstenite::WebSocketStrea
     } else {
         Box::new(tcp)
     };
-    let (ws, _) = tokio_tungstenite::client_async(gateway, stream).await.map_err(|e| refused::not_reached("Discord", &e))?;
+    let config = WebSocketConfig::default().max_message_size(Some(MOST_SAID)).max_frame_size(Some(MOST_SAID));
+    let (ws, _) = tokio_tungstenite::client_async_with_config(gateway, stream, Some(config)).await.map_err(|e| refused::not_reached("Discord", &e))?;
     Ok(ws)
 }
 
@@ -227,6 +229,10 @@ pub struct Session {
 
 /// A bot's or an account's last session with the Gateway, kept from one connection to the next.
 pub type Kept = Arc<Mutex<Option<Session>>>;
+
+/// The most the Gateway says at once: its first word holds everything of all the servers somebody is in, and comes in one
+/// piece. A bound there is, for what is said is held in memory.
+const MOST_SAID: usize = 256 << 20;
 
 /// How long the Gateway may take to be reached, and to say hello.
 const OPENING: Duration = Duration::from_secs(30);

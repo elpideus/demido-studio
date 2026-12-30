@@ -5,6 +5,7 @@
 //! the core can serve it as it comes (`linked/stream.rs`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -58,7 +59,8 @@ impl Addressed {
 
 /// The context of a reply: the message it answers, as the core kept it.
 fn quote_context(client: &Client, q: &Value) -> Option<Box<wa::ContextInfo>> {
-    let quoted = unraw(q["raw"].as_str()?)?;
+    // One that was to be seen once is kept without what it held: it is answered all the same.
+    let quoted = q["raw"].as_str().and_then(unraw).unwrap_or_default();
     let from = if q["mine"].as_bool().unwrap_or(false) { client.pn().map(|p| p.to_string()).unwrap_or_default() } else { text(q, "from_id") };
     let mut ctx = whatsapp_rust::wacore::proto_helpers::build_quote_context(text(q, "id"), from, &quoted);
     // An answer to a status names where the status was.
@@ -66,6 +68,52 @@ fn quote_context(client: &Client, q: &Value) -> Option<Box<wa::ContextInfo>> {
         ctx.remote_jid = Some("status@broadcast".into());
     }
     Some(Box::new(ctx))
+}
+
+/// Whether the person is at WhatsApp here. They are shown online then, to whom they let see it, as with WhatsApp's own
+/// app; and no longer once they did nothing here for two minutes. Others say whether they are online only meanwhile.
+#[derive(Default)]
+pub struct AtIt {
+    signs: AtomicU64,
+    online: AtomicBool,
+}
+
+pub static AT_IT: AtIt = AtIt { signs: AtomicU64::new(0), online: AtomicBool::new(false) };
+const AWAY_AFTER: Duration = Duration::from_secs(120);
+
+impl AtIt {
+    /// The person did something: which sign of them this was, and whether they were away until now.
+    fn sign(&self) -> (u64, bool) {
+        (self.signs.fetch_add(1, SeqCst) + 1, !self.online.swap(true, SeqCst))
+    }
+
+    /// Some time after that sign: whether nothing came since, and they are away from now on.
+    fn over(&self, sign: u64) -> bool {
+        self.signs.load(SeqCst) == sign && self.online.swap(false, SeqCst)
+    }
+}
+
+/// The person opened a chat, read one or types.
+async fn here(client: &Arc<Client>) {
+    let (sign, was_away) = AT_IT.sign();
+    if was_away && let Err(e) = client.presence().set_available().await {
+        log::warn!("not shown as online: {e}");
+    }
+    let client = client.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(AWAY_AFTER).await;
+        if AT_IT.over(sign) {
+            away(&client).await;
+        }
+    });
+}
+
+/// The person is not here: said at each connection too, for it carries the name that others are shown.
+pub async fn away(client: &Client) {
+    AT_IT.online.store(false, SeqCst);
+    if let Err(e) = client.presence().set_unavailable().await {
+        log::warn!("not said to be away: {e}");
+    }
 }
 
 /// The id a message is sent with: the core's own, the same at every try.
@@ -954,7 +1002,10 @@ async fn done(client: &Arc<Client>, v: &Value, until: Instant) -> Answer {
             went.map(|()| nothing()).map_err(failed)
         }
         // Whether someone is online, told as it changes, for a chat the person opened.
-        "presence" => client.presence().subscribe(jid(v, "id")?).await.map(|()| nothing()).map_err(failed),
+        "presence" => {
+            here(client).await;
+            client.presence().subscribe(jid(v, "id")?).await.map(|()| nothing()).map_err(failed)
+        }
         // A number, to start a chat with: whether it is on WhatsApp, and by which id.
         "check" => {
             let number: String = text(v, "phone").chars().filter(char::is_ascii_digit).collect();
@@ -988,8 +1039,12 @@ async fn done(client: &Arc<Client>, v: &Value, until: Instant) -> Answer {
         "older" if channel => Ok(channel_posts(client, v, text(v, "id").parse::<u64>().ok()).await?),
         // A channel's posts are not read by receipt here: WhatsApp counts a channel's views its own way.
         "read" | "typing" if channel => Ok(nothing()),
-        "read" => read(client, v).await,
+        "read" => {
+            here(client).await;
+            read(client, v).await
+        }
         "typing" => {
+            here(client).await;
             let (chat, c) = (jid(v, "chat")?, client.chatstate());
             let went = match v["state"].as_str() {
                 Some("recording") => c.send_recording(&chat).await,
@@ -1041,6 +1096,19 @@ async fn done(client: &Arc<Client>, v: &Value, until: Instant) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_person_is_online_while_they_do_something_and_away_two_minutes_after() {
+        let at_it = AtIt::default();
+        let (first, was_away) = at_it.sign();
+        assert!(was_away, "said once, when they come");
+        let (second, was_away) = at_it.sign();
+        assert!(!was_away);
+        assert!(!at_it.over(first), "they did something since");
+        assert!(at_it.over(second));
+        assert!(!at_it.over(second), "said once, when they go");
+        assert!(at_it.sign().1);
+    }
 
     #[test]
     fn a_card_is_known_by_its_number_and_its_name_stays_a_name() {

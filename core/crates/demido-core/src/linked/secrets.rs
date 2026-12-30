@@ -344,7 +344,11 @@ impl Linked {
         let mut sealed = None;
         if let Some(f) = &out.file {
             let path = self.folder(id).join("outbox").join(super::more::safe(&f.upload));
-            let bytes = tokio::fs::read(&path).await.map_err(|_| Error::Invalid("The file is not here any more: add it again.".into()))?;
+            if !path.is_file() {
+                return Err(Error::Invalid("The file is not here any more: add it again.".into()));
+            }
+            super::photo::ready(&path, &f.kind).await?;
+            let bytes = tokio::fs::read(&path).await?;
             let size = bytes.len();
             let (data, key, iv) = tokio::task::spawn_blocking(move || secret::encrypt_file(&bytes)).await.map_err(|e| Error::Other(e.to_string()))?;
             let sealed_path = self.folder(id).join("outbox").join(format!("{}.sealed", uuid::Uuid::new_v4().simple()));

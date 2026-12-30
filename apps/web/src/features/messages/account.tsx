@@ -63,7 +63,14 @@ export function ProfileDialog({ account, service, connected, standing, onClose }
     try { setPrivacy(await coreSend<Setting[]>('PUT', `${base(account)}/privacy/${encodeURIComponent(key)}`, { value })); toast(`${LABELS[key] ?? key}: ${VALUES[value] ?? value}.`) } catch (e) { toast(`Not changed. ${(e as Error).message}`, undefined, 'task-failed') }
   }
   const userOk = !telegram || user === '' || /^[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]$/.test(user)
-  const changed = name !== (profile?.name ?? '') || about !== (profile?.about ?? '') || (telegram && (last !== (profile?.last_name ?? '') || user !== (profile?.username ?? '')))
+  // Only what the person changed is sent: WhatsApp does not always give the about text, and nobody's is emptied for that. A
+  // name of two parts is one.
+  const renamed = name !== (profile?.name ?? '') || (telegram && last !== (profile?.last_name ?? ''))
+  const change = {
+    name: renamed ? name : undefined, last_name: renamed && telegram ? last : undefined,
+    about: about !== (profile?.about ?? '') ? about : undefined, username: telegram && user !== (profile?.username ?? '') ? user : undefined,
+  }
+  const changed = Object.values(change).some((v) => v !== undefined)
   return (
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={`Your ${telegram ? 'Telegram' : 'WhatsApp'} profile and privacy`} actions={<Button onClick={onClose}>Close</Button>}>
       {standing}
@@ -78,7 +85,7 @@ export function ProfileDialog({ account, service, connected, standing, onClose }
             </div>
             <span className="d-type-caption d-text-tertiary">{[profile.phone, profile.username && `@${profile.username}`].filter(Boolean).join(' · ')}</span>
           </div>
-          <form className="app-stack" style={{ gap: 'var(--d-space-10)' }} onSubmit={(e) => { e.preventDefault(); void save({ name, last_name: telegram ? last : undefined, about, username: telegram && user !== (profile?.username ?? '') ? user : undefined }, 'Your profile is changed.') }}>
+          <form className="app-stack" style={{ gap: 'var(--d-space-10)' }} onSubmit={(e) => { e.preventDefault(); void save(change, 'Your profile is changed.') }}>
             <div className={telegram ? 'chr__pair' : undefined}>
               <label className="d-field"><span className="d-field__label">{telegram ? 'First name' : 'Name'}</span><input className="d-input" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} /></label>
               {telegram && <label className="d-field"><span className="d-field__label">Last name</span><input className="d-input" value={last} maxLength={64} onChange={(e) => setLast(e.target.value)} /></label>}

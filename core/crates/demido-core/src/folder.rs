@@ -1411,7 +1411,7 @@ mod tests {
             crate::files::write(&kept.join(id).join("deleted.json"), serde_json::to_vec(&on_its_way).unwrap()).unwrap();
         };
         note("slow", 5 * 60_000);
-        note("given-up", 24 * 3600_000);
+        note("given-up", 24 * 3_600_000);
         assert!(deleted(&kept).unwrap().is_empty());
         assert!(kept.join("slow").is_dir() && !kept.join("given-up").exists());
     }

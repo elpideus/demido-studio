@@ -50,7 +50,8 @@ export interface Chat {
 export interface Line {
   chat: string; id: string; from_id: string; from_name: string; mine: boolean; text: string; at: number; media: Media | null; file: boolean
   quote: { id: string; from_id?: string | null; text?: string } | null
-  reactions: { from_id: string; from_name?: string; mine?: boolean; emoji: string }[]
+  /** `count`: that many more, of whom the service does not say who they are. */
+  reactions: { from_id: string; from_name?: string; mine?: boolean; emoji: string; count?: number }[]
   edited: boolean; deleted: boolean; forwarded: boolean; state: string | null; extra: Extra | null; starred: boolean; pinned: boolean
   /** When it disappears for everyone, where its chat's messages do (WhatsApp, Telegram). */
   expires?: number | null

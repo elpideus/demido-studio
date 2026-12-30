@@ -715,9 +715,14 @@ pub async fn files_packed(State(app): State<App>, Query(q): Query<PackedAsked>) 
 
 /// "Save this as", with a name of any letters (RFC 6266).
 fn attached(name: &str) -> String {
+    format!("attachment; {}", file_called(name))
+}
+
+/// A file's name, of any letters, as what is sent of it says it.
+pub(super) fn file_called(name: &str) -> String {
     let name = crate::folder::named::for_the_eye(name);
     let plain: String = name.chars().map(|c| if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '%' | ';') || c == ' ' { c } else { '_' }).collect();
-    format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{}", percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC))
+    format!("filename=\"{plain}\"; filename*=UTF-8''{}", percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC))
 }
 
 /// What is written goes to whoever downloads it, as fast as they take it.

@@ -206,6 +206,7 @@ told! {
             say(json!({ "event": "linked", "id": pn.to_string(), "name": client.push_name(), "phone": format!("+{}", pn.user) }));
         }
         say(json!({ "event": "connected" }));
+        crate::orders::away(client).await;
         let _ = slow.send(Slow::Connected);
     },
     // The library connects again by itself, after pauses that grow.

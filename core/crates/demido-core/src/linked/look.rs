@@ -118,16 +118,17 @@ impl Linked {
     /// Every channel of a server is read, on all the person's devices, as Discord's own app marks a server read.
     pub async fn read_server(&self, id: &str, server: &str) -> Result<()> {
         self.on_discord(id)?;
-        let unread: Vec<String> = self.chats(id)?.into_iter().filter(|c| c.unread > 0 && c.extra.as_ref().is_some_and(|e| e["server"] == server)).map(|c| c.id).collect();
+        let unread: Vec<(String, Option<String>)> =
+            self.chats(id)?.into_iter().filter(|c| c.unread > 0 && c.extra.as_ref().is_some_and(|e| e["server"] == server)).map(|c| (c.id, c.read_to)).collect();
         if unread.is_empty() {
             return Ok(());
         }
         let mut upto = Vec::new();
-        for chat in &unread {
-            upto.push(json!({ "channel_id": chat, "message_id": self.kept(id, chat, None)?.into_iter().rev().find(|l| !l.deleted).map(|l| l.id) }));
+        for (chat, before) in &unread {
+            upto.push(json!({ "channel_id": chat, "message_id": self.kept(id, chat, None)?.into_iter().rev().find(|l| !l.deleted).map(|l| l.id), "read_to": before }));
         }
         self.db.with(|c| {
-            for chat in &unread {
+            for (chat, _) in &unread {
                 c.execute(&format!("{READ} WHERE account = ?1 AND id = ?2"), [id, chat])?;
             }
             Ok(())

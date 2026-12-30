@@ -134,6 +134,8 @@ pub fn describe(message: &wa::Message) -> Value {
     let mut out = json!({ "text": words(m), "raw": raw(m), "forwarded": m.is_forwarded() });
     if m.is_view_once() || message.is_view_once() {
         out["text"] = json!("View once: open it on your phone.");
+        // Nor what it is fetched, and could be passed on, by.
+        out["raw"] = Value::Null;
         out["view_once"] = json!(true);
         return out;
     }

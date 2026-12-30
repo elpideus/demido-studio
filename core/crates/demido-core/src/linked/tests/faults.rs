@@ -508,6 +508,45 @@ async fn two_chats_messages_with_one_number_have_each_their_own_file() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn nobody_puts_something_into_another_ones_message_or_back_into_a_deleted_one() {
+    let (_, way) = telegram_stand_in(telegram::StandIn::default());
+    let t = there("demido-faults-one-id", |l| l.telegram = way);
+    let id = t.telegram().await;
+    until(|| t.chat(&id, "100")).await;
+    let hear = |heard: Heard| t.linked.heard(&id, heard).unwrap();
+    let say = |from: &str, mine: bool, name: &str| {
+        let line = Line {
+            chat: "300".into(),
+            id: "ABC".into(),
+            from_id: from.into(),
+            mine,
+            text: "Look".into(),
+            at: 5_000,
+            media: Some(json!({ "kind": "image", "name": name })),
+            extra: Some(json!({ "link": { "url": name } })),
+            raw: Some(name.into()),
+            ..Line::default()
+        };
+        hear(Heard::Said { chat: NewChat { id: "300".into(), kind: "group".into(), ..NewChat::default() }, line: Box::new(line), count: true });
+    };
+    let name = |l: &Line| l.media.as_ref().and_then(|m| m["name"].as_str()).unwrap_or_default().to_string();
+    // On WhatsApp whoever writes gives the message its id: somebody may take one of the person's own.
+    say("200", true, "the pond");
+    say("300", false, "something else");
+    let kept = t.linked.one(&id, "300", "ABC").unwrap();
+    assert_eq!((name(&kept).as_str(), kept.extra.as_ref().unwrap()["link"]["url"].as_str(), kept.mine), ("the pond", Some("the pond"), true));
+    // The same message again, with what its service says now, is taken.
+    say("200", true, "the pond, sharper");
+    assert_eq!(name(&t.linked.one(&id, "300", "ABC").unwrap()), "the pond, sharper");
+
+    // A preview that comes after the message was deleted for everyone puts nothing back.
+    hear(Heard::Deleted { chat: "300".into(), id: "ABC".into() });
+    hear(Heard::Changed { chat: "300".into(), id: "ABC".into(), media: None, extra: Some(json!({ "link": { "url": "https://example.org", "title": "What it was about" } })) });
+    let kept = t.linked.one(&id, "300", "ABC").unwrap();
+    assert!(kept.deleted && kept.extra.as_ref().is_none_or(|e| e["link"].is_null()), "{:?}", kept.extra);
+}
+
 /* ───────── what was missed ───────── */
 
 #[tokio::test(start_paused = true)]
@@ -1341,6 +1380,75 @@ async fn a_message_scheduled_twice_with_one_key_is_scheduled_once() {
     assert_eq!((again.id, again.state.as_str()), (one.id, "sent"));
     t.linked.look_at_schedules().await.unwrap();
     assert_eq!(s.sent.lock().unwrap().iter().filter(|(_, text)| text == "Tea at four?").count(), 1);
+}
+
+/// One that went on ringing would keep the person from calling anybody, and answer their Telegram calls as busy.
+#[tokio::test(start_paused = true)]
+async fn a_call_is_over_when_whatsapps_helper_stops_and_when_its_account_is_removed() {
+    let s = Arc::new(whatsapp::StandIn::default());
+    let t = there("demido-faults-call-over", |l| l.whatsapp = whatsapp::Way::StandIn(s.clone()));
+    let id = t.whatsapp().await;
+    let ring = async |call: &str| {
+        t.linked.ask(&id, json!({ "do": "stand_in_ring", "call": call }), Duration::from_secs(5)).await.unwrap();
+        until(|| t.linked.calls_now().into_iter().find(|c| c.id == call)).await;
+    };
+    ring("c-1").await;
+    s.fates.lock().unwrap().push_back(Fate::Breaks);
+    t.linked.send_full(&id, CHARLES, words("Bring bread.", "k1")).await.unwrap_err();
+    until(|| t.linked.calls_now().is_empty().then_some(())).await;
+    assert_eq!(t.linked.one(&id, CHARLES, "call-c-1").unwrap().text, "Missed voice call");
+    t.stands(&id, State::Connected).await;
+    ring("c-2").await;
+    t.linked.unlink(&id).await.unwrap();
+    assert!(t.linked.calls_now().is_empty());
+}
+
+/// Who is not in the person's address book is no contact, whatever they call themselves: a status is not theirs to see.
+#[tokio::test(start_paused = true)]
+async fn a_status_goes_to_the_contacts_and_not_to_a_stranger_who_wrote_or_somebody_blocked() {
+    let s = Arc::new(whatsapp::StandIn::default());
+    let t = there("demido-faults-status", |l| l.whatsapp = whatsapp::Way::StandIn(s.clone()));
+    let id = t.whatsapp().await;
+    until(|| t.chat(&id, MARY).filter(|c| c.name == "Mary")).await;
+    let stranger = "15550009@s.whatsapp.net";
+    let line =
+        Line { chat: stranger.into(), id: "S1".into(), from_id: stranger.into(), from_name: "Cheap Parcels".into(), text: "Hello, is this still your number?".into(), at: 5_000, ..Line::default() };
+    let chat = NewChat { id: stranger.into(), name: "Cheap Parcels".into(), kind: "direct".into(), weak: true, ..NewChat::default() };
+    t.linked.heard(&id, Heard::Said { chat, line: Box::new(line), count: true }).unwrap();
+    t.linked.heard(&id, Heard::Name { ids: vec![stranger.into()], name: "Cheap Parcels".into(), weak: true }).unwrap();
+    assert_eq!(t.chat(&id, stranger).unwrap().name, "Cheap Parcels");
+    let to = || s.asked.lock().unwrap().iter().rev().find(|v| v["do"] == "status_post").map(|v| v["to"].clone()).unwrap();
+    t.linked.post_story(&id, social::StoryPost { text: "The first heron.".into(), ..social::StoryPost::default() }).await.unwrap();
+    assert_eq!(to(), json!([CHARLES, MARY]));
+    t.linked.block(&id, CHARLES, true).await.unwrap();
+    t.linked.post_story(&id, social::StoryPost { text: "The second.".into(), ..social::StoryPost::default() }).await.unwrap();
+    assert_eq!(to(), json!([MARY]));
+}
+
+/// WhatsApp and Telegram's secret chats carry a photo as it is given: nobody on the way takes out where it was taken.
+#[tokio::test(start_paused = true)]
+async fn a_photo_goes_without_the_place_it_was_taken_at_and_a_file_as_it_is() {
+    let t = there("demido-faults-photo-place", |l| l.whatsapp = whatsapp::Way::StandIn(Arc::new(whatsapp::StandIn::default())));
+    let id = t.whatsapp().await;
+    let part = |kind: u8, of: &[u8]| [&[0xff, kind], (u16::try_from(of.len()).unwrap() + 2).to_be_bytes().as_slice(), of].concat();
+    // Exif: which way up (6: on its side), then where the place is said, and the place.
+    let exif = [b"Exif\0\0MM\0*\0\0\0\x08\0\x02".as_slice(), b"\x01\x12\0\x03\0\0\0\x01\0\x06\0\0", b"\x88\x25\0\x04\0\0\0\x01\0\0\0\x26", b"\0\0\0\0", b"40.73 N 17.57 E"].concat();
+    let picture = [part(0xdb, b"tables"), part(0xda, b"scan"), b"the pond\xff\xd9".to_vec()].concat();
+    let photo = [vec![0xff, 0xd8], part(0xe1, &exif), part(0xe2, b"ICC_PROFILE"), part(0xe1, b"http://ns.adobe.com/xap/1.0/\0<GPS>40.73</GPS>"), picture.clone()].concat();
+    for kind in ["image", "document"] {
+        let upload = t.linked.upload(&id, &photo).await.unwrap();
+        let file = more::OutFile { upload, kind: kind.into(), name: Some("pond.jpg".into()), mime: Some("image/jpeg".into()), ..more::OutFile::default() };
+        let line = t.linked.send_full(&id, CHARLES, more::Outgoing { file: Some(file), ..more::Outgoing::default() }).await.unwrap();
+        let went = std::fs::read(t.linked.file(&id, CHARLES, &line.id).await.unwrap().0).unwrap();
+        if kind == "document" {
+            assert!(went == photo, "a file is sent as it is");
+            continue;
+        }
+        let holds = |what: &[u8]| went.windows(what.len()).any(|w| w == what);
+        assert!(!holds(b"40.73"), "where it was taken went with it");
+        assert!(holds(b"\x01\x12\0\x03\0\0\0\x01\0\x06") && holds(b"ICC_PROFILE"), "it still stands the right way up, in its colours");
+        assert!(went.starts_with(&[0xff, 0xd8]) && went.ends_with(&picture));
+    }
 }
 
 #[tokio::test(start_paused = true)]

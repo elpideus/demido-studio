@@ -10,7 +10,9 @@ import { useLocal } from '@/data/local-models'
 import { useProviders } from '@/data/providers'
 import { useToasts } from '@/data/toasts'
 import { feature } from '@/features/messages'
+import { ProfileDialog } from '@/features/messages/account'
 import { useWaiting } from '@/features/messages/box'
+import { Carried } from '@/features/messages/carried'
 import { brief, hasPicture, wayOf } from '@/features/messages/chat'
 import type { Chat, Line } from '@/features/messages/conversation'
 import { GroupManage } from '@/features/messages/groups'
@@ -72,12 +74,34 @@ describe('the words of a message', () => {
     expect(container.querySelector('strong')).toBeNull()
     expect(container.textContent).toBe('**not bold**')
   })
+  // A stranger may write as many marks as a message has room for: a chat that could no longer be opened would be theirs.
+  it('are drawn and shortened at once, however many marks they have', () => {
+    const { container } = render(<Words text={'*a* '.repeat(16_000)} service="whatsapp" />)
+    expect(container.querySelectorAll('strong')).toHaveLength(16_000)
+    const from = performance.now()
+    for (const mark of [' *a', '*a ', ' ~a', '||a ', '**a ']) for (const service of ['whatsapp', 'discord'] as const) plainWords(mark.repeat(20_000), service)
+    expect(performance.now() - from).toBeLessThan(400)
+  })
+  // As on Discord and Telegram, where such a link is not one, or is asked about first.
+  it('say where a link leads when its words are another address', () => {
+    const { container, rerender } = render(<Words text="[https://bank.example](https://example.org/x) and [the marsh](https://example.org/marsh) and [example.org](https://www.example.org/)" service="discord" />)
+    expect(container.textContent).toBe('https://bank.example (example.org) and the marsh and example.org')
+    rerender(<Words text="www.bank.example/login" entities={[{ kind: 'link', offset: 0, length: 22, url: 'https://example.org/x' }, { kind: 'bold', offset: 4, length: 4 }]} service="telegram" />)
+    expect(container.textContent).toBe('www.bank.example/login (example.org)')
+  })
   it('lose their marks in the one line of a list', () => {
     expect(plainWords('*bold* and _soft_', 'whatsapp')).toBe('bold and soft')
   })
   it('a long name is cut with dots where a line cannot do it itself', () => {
     expect(brief('Heron Watch')).toBe('Heron Watch')
     expect(brief('The extraordinarily long name of a committee')).toBe('The extraordinarily long name o…')
+  })
+  // "photo", a mark that turns what follows, "gpj.exe": it would be read as a photo.
+  it('a file is not made to look like another by marks in its name', () => {
+    const name = 'photo\u202egpj.exe'
+    const { container } = render(<Carried line={line('1', { media: { kind: 'document', name, size: 2000 } })} account="x" service="whatsapp" onOpen={() => {}} />)
+    expect(container.querySelector('strong')?.textContent).toBe('photo\ufffdgpj.exe')
+    expect(container.innerHTML).not.toContain(`Save ${name}`)
   })
   it('a picture is one only while it is there', () => {
     expect(hasPicture({ media: { kind: 'image' }, deleted: false })).toBe(true)
@@ -234,6 +258,18 @@ describe('the keyboard in a chat', () => {
   })
 })
 
+describe('the reactions to a message', () => {
+  it('are a number where their givers are not all named', async () => {
+    lines = [line('1', { reactions: [{ from_id: '9', from_name: 'Charles', emoji: '👍' }, { from_id: 'me', mine: true, emoji: '👍' }, { from_id: '', from_name: '', emoji: '👍', count: 2998 }, { from_id: '', from_name: '', emoji: '🔥', count: 4 }] as Line['reactions'] })]
+    accounts = [account({ service: 'telegram' })]
+    await show('telegram'); await open('a')
+    const [first, second] = [...document.querySelectorAll('.wa__reaction')]
+    expect([first!.textContent, second!.textContent]).toEqual(['👍3.0k', '🔥4'])
+    fireEvent.focus(first!); await settle(600)
+    expect(document.body.textContent).toContain('Charles, You and 2,998 others')
+  })
+})
+
 describe('new messages', () => {
   it('begin under a line that says how many', async () => {
     chats = [chat('a', { unread: 2 }), chat('b')]
@@ -252,6 +288,21 @@ describe('new messages', () => {
     const mark = document.querySelector('.wa__unread-sep')!
     expect(mark.textContent).toBe('3 new messages')
     expect(mark.nextElementSibling?.id).toBe('m-10')
+  })
+})
+
+describe('the top of a chat', () => {
+  it('asks for older messages once when there are none, however much one scrolls there', async () => {
+    await show(); await open('a')
+    const thread = document.querySelector<HTMLElement>('.wa__thread')!
+    const asked = () => core.all('GET', /\/chats\/a\/messages.*before=/).length
+    for (let i = 0; i < 5; i++) { thread.scrollTop = 40 - i; fireEvent.scroll(thread); await settle(20) }
+    expect(asked()).toBe(1)
+    // Some came by themselves, as the phone sends them: what is before those is another question.
+    lines = [line('0', { at: Date.now() - 90_000 }), ...lines]
+    await act(async () => { core.news.tells('linked.message', String(accounts[0]!.id), { chat: 'a', changed: 'all' }); await new Promise((done) => setTimeout(done, 80)); await settle(20) })
+    thread.scrollTop = 0; fireEvent.scroll(thread); await settle(20)
+    expect(asked()).toBe(2)
   })
 })
 
@@ -488,6 +539,29 @@ it('is asked about in the account it is in, though another account has the same 
   await press('Ask Demido')
   await press('What in this chat needs my answer?')
   expect(core.last('POST', /^\/ask$/).body).toMatchObject({ about: { kind: 'chat', named: `whatsapp/${accounts[1]!.id}:a` } })
+})
+
+describe('the profile at a service', () => {
+  // WhatsApp does not always give it: an about text that was not read would be gone, for everybody, after a new name.
+  it('is changed only where the person changed it', async () => {
+    const sent: unknown[] = []
+    let profile: Record<string, unknown> = { id: 'me', name: 'Ada', about: null, phone: '+15550001' }
+    core.reply('GET', /\/profile$/, () => profile)
+    core.reply('GET', /\/privacy$/, () => [])
+    core.reply('PATCH', /\/profile$/, (body) => { sent.push(body); return profile })
+    const shown = render(<ProfileDialog account="x" service="whatsapp" connected standing={null} onClose={() => {}} />)
+    await settle(20)
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Ada L.' } })
+    await press('Save')
+    shown.unmount()
+    // Telegram's two names are one: the account is called by both.
+    profile = { id: 'me', name: 'Ada', last_name: 'Lovelace', about: 'Herons', username: 'ada_l' }
+    render(<ProfileDialog account="y" service="telegram" connected standing={null} onClose={() => {}} />)
+    await settle(20)
+    fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Augusta' } })
+    await press('Save')
+    expect(sent).toEqual([{ name: 'Ada L.' }, { name: 'Augusta', last_name: 'Lovelace' }])
+  })
 })
 
 describe("a group's name and description", () => {
