@@ -54,6 +54,16 @@ export function isDesktops(e: { key: string; ctrlKey: boolean; metaKey: boolean;
   return DESKTOPS[e.altKey ? 'alt' : e.shiftKey ? 'shift' : 'alone'].includes(e.key.toLowerCase())
 }
 
+/** One of Demido's own keys, pressed in a frame that runs what somebody else wrote, as the frame tells it: pressed here. Only
+    those keys, only where the keyboard is in that frame, and only just after the person pressed something: what runs in it
+    cannot press them itself. */
+export function pressedIn(frame: HTMLIFrameElement, said: unknown): void {
+  const k = (said ?? {}) as Record<string, unknown>
+  const pressed = { key: String(k.key ?? ''), ctrlKey: Boolean(k.ctrlKey), metaKey: Boolean(k.metaKey), altKey: Boolean(k.altKey), shiftKey: Boolean(k.shiftKey) }
+  const doc = frame.ownerDocument
+  if (isDesktops(pressed) && doc.activeElement === frame && doc.defaultView?.navigator.userActivation?.isActive !== false) frame.dispatchEvent(new KeyboardEvent('keydown', { ...pressed, bubbles: true, cancelable: true }))
+}
+
 /** Whether a key press was made in a field: a letter typed, not a command. (Not by `instanceof`: a window taken out of
     Demido has elements of its own kind.) */
 export const inField = (e: { target: EventTarget | null }) => Boolean((e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable="true"], .lb__view'))

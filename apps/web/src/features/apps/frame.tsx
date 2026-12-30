@@ -12,7 +12,7 @@ import { toast } from '@/data/toasts'
 import { useLook } from '@/desktop/themes'
 import { insert } from '@/features/sessions/draft'
 import { firstModel } from '@/data/model-choices'
-import { DESKTOPS, isDesktops } from '@/ui/keys'
+import { DESKTOPS, pressedIn } from '@/ui/keys'
 
 /** Demido's own tokens an app is given, so that it can look as Demido does. */
 const TOKENS = [
@@ -52,15 +52,9 @@ export function AppFrame({ app }: { app: AppSummary }) {
     if (!el || !win) return
     const onMessage = async (e: MessageEvent) => {
       if (e.source !== el.contentWindow) return
-      const d = e.data as { demido?: number; id?: number; method?: string; params?: Record<string, unknown>; key?: { key?: unknown; ctrlKey?: unknown; metaKey?: unknown; altKey?: unknown; shiftKey?: unknown } } | null
+      const d = e.data as { demido?: number; id?: number; method?: string; params?: Record<string, unknown>; key?: unknown } | null
       if (!d || d.demido !== 1) return
-      if (d.key) {
-        // One of Demido's own keys, pressed in the app. Only those, only where the keyboard is in it, and only just after the
-        // person pressed something: an app cannot press them itself.
-        const pressed = { key: String(d.key.key ?? ''), ctrlKey: Boolean(d.key.ctrlKey), metaKey: Boolean(d.key.metaKey), altKey: Boolean(d.key.altKey), shiftKey: Boolean(d.key.shiftKey) }
-        if (isDesktops(pressed) && el.ownerDocument.activeElement === el && win.navigator.userActivation?.isActive !== false) el.dispatchEvent(new KeyboardEvent('keydown', { ...pressed, bubbles: true, cancelable: true }))
-        return
-      }
+      if (d.key) return pressedIn(el, d.key)
       if (typeof d.method !== 'string') return
       const a = own.current
       const reply = (result?: unknown, error?: string) => el.contentWindow?.postMessage({ demido: 1, id: d.id, result, error }, '*')

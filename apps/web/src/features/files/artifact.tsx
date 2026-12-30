@@ -11,6 +11,7 @@ import { useFolderTick, type FolderEntry } from '@/data/session-files'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { longTime, plural, shortSize, shortTime } from '@/ui/format'
+import { DESKTOPS, pressedIn } from '@/ui/keys'
 import { List, Row } from '@/ui/list'
 import { Chart } from '@/ui/chart'
 import { CHART } from './kinds'
@@ -69,13 +70,20 @@ function Drawing({ text, name }: { text: string; name: string }) {
     has loaded. The frame has no address of its own, so the text is sent to it without naming one; before
     its first load nothing else can be in it. */
 function PageFrame({ text, title }: { text: string; title: string }) {
-  const given = useRef(false)
+  const given = useRef(false), frame = useRef<HTMLIFrameElement>(null)
+  useEffect(() => {
+    const el = frame.current, win = el?.ownerDocument.defaultView
+    if (!el || !win) return
+    const heard = (e: MessageEvent) => { if (e.source === el.contentWindow && e.data?.demidoKey) pressedIn(el, e.data.demidoKey) }
+    win.addEventListener('message', heard)
+    return () => win.removeEventListener('message', heard)
+  }, [])
   return (
-    <iframe className="files__frame" title={title} src="/page-frame" sandbox="allow-scripts" referrerPolicy="no-referrer"
+    <iframe ref={frame} className="files__frame" title={title} src="/page-frame" sandbox="allow-scripts" referrerPolicy="no-referrer"
       onLoad={(e) => {
         if (given.current) return
         given.current = true
-        e.currentTarget.contentWindow?.postMessage(text, '*')
+        e.currentTarget.contentWindow?.postMessage({ page: text, keys: DESKTOPS }, '*')
       }} />
   )
 }

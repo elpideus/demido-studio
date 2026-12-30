@@ -10,6 +10,6 @@ fetch('/probe.txt').then((r) => r.text()).then((text) => {
   f.referrerPolicy = 'no-referrer';
   f.src = '/page-frame';
   let given = false;
-  f.onload = () => { if (given) return; given = true; f.contentWindow.postMessage(text, '*'); out.textContent = 'given'; };
+  f.onload = () => { if (given) return; given = true; f.contentWindow.postMessage({ page: text }, '*'); out.textContent = 'given'; };
   document.body.append(f);
 });
