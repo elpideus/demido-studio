@@ -1,26 +1,45 @@
-# Builds Demido Studio for every supported platform and attaches the files to the release.
+# Builds Demido Studio for every supported platform, installs and opens every file once, and publishes the release.
 #
-# It starts in three ways:
+# HOW TO RELEASE
 #
-#   1. A version tag is pushed (v0.1.0, v0.1.0-alpha.1). If the tag has no release yet, one is made.
-#   2. A release is published on GitHub. The files are attached to it; its text is left alone.
-#   3. By hand ("Run workflow"). This is a rehearsal: everything is built and kept with the run for
-#      14 days. Nothing is published.
+#   Push a version tag (v0.1.0, v0.1.0-alpha.1). To write the text yourself, first save a release for that tag on GitHub
+#   as a DRAFT ("Save draft", not "Publish release"): it keeps its title and text, gets its files, and is published.
 #
-# Publishing a release on GitHub that also creates its tag starts this twice (once for the tag, once for
-# the release). The later run cancels the earlier one, so the files are built and attached once.
+#   A release published by hand has no files until this has run, about two hours. It is taken all the same: the files are
+#   added to it, the update's announcement (latest.json) last, and its text is left alone.
 #
-# The version comes from the tag, and the program is stamped with it. A tag that is not a version stops
-# the run with a message that says so.
+#   To try all of it without publishing, start it by hand ("Run workflow"). That is a rehearsal: every step but the last
+#   runs, and the files stay with the run for 14 days.
 #
-# What a release holds: the core (server and command line), WhatsApp's helper (core/helpers/whatsapp, a program of
-# its own that the core starts, DECISIONS G20 and G47) and the web UI, as one archive per platform; and the desktop
-# app (apps/desktop: the window and the tray, with the core, the helper and the web UI inside) as an installer per
-# platform: .deb, .rpm and .AppImage on Linux, a setup .exe on Windows, a .dmg on macOS (DECISIONS F9). The builds are not signed: signing for Windows and macOS costs money, and that is the
-# owner's decision.
+# WHAT IT DOES, in this order. Each step begins only when those before it went well.
 #
-# Actions are pinned to an exact commit (the version is in the comment beside it). Versions and runner
-# names were read from their official sources on 2026-11-21.
+#   plan     which version it is, from the tag. A tag that is not a version stops here, and so does one that is out already.
+#   key      a release only: signs a small file with the update key and checks it with the public half. When a half or the
+#            password is missing, or the halves are not one key, the run stops here and says what to do (DECISIONS R17).
+#   ui       the web UI.
+#   build    the core, WhatsApp's helper and the desktop app, on six machines. They are given no secret at all, so nothing
+#            that is downloaded or compiled there can read one (R18). What the build downloads by itself is put in place
+#            first, checked (R19).
+#   try      installs each file as a person would, opens it, uses it, and takes it off again (R21).
+#   sign     signs the finished files, on a machine that installs nothing but the signer. A rehearsal signs with a key made
+#            for the run and forgotten: the signatures are worth nothing, and show that signing works.
+#   publish  a release only: makes the page as a draft, adds the files, reads back what GitHub has, and publishes (R20).
+#
+# WHEN IT STOPS HALFWAY: "Re-run failed jobs". A draft that is half filled is put right. Nothing that people already have
+# is ever replaced: a release that is out with its files stays as it is, and a fault in it is put right in a new version.
+#
+# WHAT THE OWNER SETS UP, once (the README's "Releases" has the steps): the repository variable DEMIDO_UPDATE_KEY, and the
+# environment "release" with the secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD. The environment
+# may ask for the owner's approval; it then asks twice, for `key` and for `sign`.
+#
+# A release holds, per platform: the core (server and command line) with WhatsApp's helper (core/helpers/whatsapp, a
+# program of its own that the core starts, DECISIONS G20 and G47) and the web UI, as one archive; and the desktop app
+# (apps/desktop: the window and the tray, with all of these inside) as .deb, .rpm and .AppImage on Linux, a setup .exe on
+# Windows, a .dmg on macOS (F9). The programs are not signed for Windows or macOS: that costs money, and is the owner's
+# decision.
+#
+# Actions are pinned to an exact commit (the version is in the comment beside it). Versions and runner names were read from
+# their official sources on 2026-12-30.
 name: Release
 
 on:
@@ -33,6 +52,8 @@ on:
 permissions:
   contents: read
 
+# Publishing a release on GitHub that also creates its tag starts this twice, for the tag and for the release. The later run
+# cancels the earlier one. What this workflow publishes itself starts nothing: GitHub starts no run for its own token.
 concurrency:
   group: release-${{ github.event.release.tag_name || github.ref_name }}
   cancel-in-progress: true
@@ -41,10 +62,12 @@ jobs:
   plan:
     name: Plan
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
       publish: ${{ steps.plan.outputs.publish }}
+      update_key: ${{ steps.plan.outputs.update_key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +80,9 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
+          # The public half of the update key (DECISIONS F11, F21). It is read here only, from the repository's variables, so
+          # that the check, the builds and the signing all have the same one.
+          UPDATE_KEY: ${{ vars.DEMIDO_UPDATE_KEY }}
         run: |
           case "$EVENT" in
             release) tag="$RELEASE_TAG"; publish=true ;;
@@ -69,24 +95,71 @@ jobs:
             base=$(sed -n 's/^version = "\(.*\)"$/\1/p' core/Cargo.toml | head -n 1)
             version="${base}-rehearsal.${RUN_NUMBER}"
           fi
-          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+          if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' <<< "$version"; then
             echo "::error::\"$tag\" is not a version tag. Use one like v0.1.0 or v0.1.0-alpha.1."
             exit 1
           fi
+          # It is one line; what a copy brought along with it (a line's end, a space) does not count.
+          key=$(printf '%s' "$UPDATE_KEY" | tr -d '[:space:]')
           {
             echo "version=$version"
             echo "tag=$tag"
             echo "publish=$publish"
+            echo "update_key=$key"
           } >> "$GITHUB_OUTPUT"
-          if [ "$publish" = true ]; then
-            echo "Building **$version** and attaching it to the release \`$tag\`." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Rehearsal: building **$version**. Nothing is published; the files stay with this run for 14 days." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          {
+            if [ "$publish" = true ]; then
+              echo "Building **$version** and publishing it as \`$tag\`."
+            else
+              echo "Rehearsal: building **$version**. Nothing is published; the files stay with this run for 14 days."
+              if [ -n "$key" ]; then
+                echo "The update key's public half (\`DEMIDO_UPDATE_KEY\`) is built in. A rehearsal does not ask for the private half: whether they belong together is seen when a release begins."
+              else
+                echo "There is no update key yet (\`DEMIDO_UPDATE_KEY\`): these programs say that they cannot update themselves. A rehearsal goes on without it; a release would stop."
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: This release is not out yet
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: node scripts/release-page.mjs ready --tag "$TAG"
 
+  key:
+    name: The update key is whole
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # Its secrets are given to the jobs that name it, and to no other. No page of deployments is kept for it.
+    environment:
+      name: release
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/
+            /pnpm-lock.yaml
+          sparse-checkout-cone-mode: false
+      - name: A small file, signed with the private half and checked with the public one
+        env:
+          DEMIDO_UPDATE_KEY: ${{ needs.plan.outputs.update_key }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/signing.mjs check
+
+  # From here on each job says itself when it runs: a rehearsal skips `key`, and GitHub would otherwise skip every job that
+  # comes after a skipped one.
   ui:
     name: Web UI
+    needs: [plan, key]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.key.result == 'success' || needs.key.result == 'skipped') }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,7 +184,10 @@ jobs:
   build:
     name: ${{ matrix.platform }}
     needs: [plan, ui]
+    if: ${{ !cancelled() && needs.ui.result == 'success' }}
     runs-on: ${{ matrix.runner }}
+    # The slowest, an Intel Mac, took about an hour in the last rehearsal.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -125,8 +201,13 @@ jobs:
           - { platform: macos-x64, runner: macos-26-intel }
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
       PROGRAM: core/target/release/demido${{ startsWith(matrix.platform, 'windows') && '.exe' || '' }}
       HELPER: core/helpers/whatsapp/target/release/demido-whatsapp${{ startsWith(matrix.platform, 'windows') && '.exe' || '' }}
+      DEMIDO_VERSION: ${{ needs.plan.outputs.version }}
+      # The public half, with which the desktop app and `demido update` check an update. It is no secret: every Demido has it.
+      DEMIDO_UPDATE_KEY: ${{ needs.plan.outputs.update_key }}
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
       # Only a Windows ARM64 build reads it (the name carries the target): BoringSSL without assembly there.
       CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc: ${{ github.workspace }}/.github/cmake/windows-arm64-no-asm.cmake
     steps:
@@ -139,17 +220,12 @@ jobs:
         with:
           name: ui
           path: ui-dist
+      - name: What the core's build would download by itself, checked (DECISIONS R19)
+        shell: bash
+        run: node scripts/pinned.mjs core --platform "$PLATFORM" --to "$RUNNER_TEMP/pinned-core"
       - name: Build
-        env:
-          DEMIDO_VERSION: ${{ needs.plan.outputs.version }}
-          MACOSX_DEPLOYMENT_TARGET: '11.0'
-          # The public half of the release key (DECISIONS F11, F21): `demido update` checks a server's package with it.
-          DEMIDO_UPDATE_KEY: ${{ vars.DEMIDO_UPDATE_KEY }}
         run: cargo build --release --locked --manifest-path core/Cargo.toml
       - name: WhatsApp's helper
-        env:
-          DEMIDO_VERSION: ${{ needs.plan.outputs.version }}
-          MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: cargo build --release --locked --manifest-path core/helpers/whatsapp/Cargo.toml
       - name: It runs, says its version, and reads this computer; so does the helper
         shell: bash
@@ -169,7 +245,7 @@ jobs:
           fi
       - name: Package
         shell: bash
-        run: node scripts/package-release.mjs --version "$VERSION" --platform "${{ matrix.platform }}" --program "$PROGRAM" --helper "$HELPER" --ui ui-dist --out release
+        run: node scripts/package-release.mjs --version "$VERSION" --platform "$PLATFORM" --program "$PROGRAM" --helper "$HELPER" --ui ui-dist --out release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: demido-studio-${{ matrix.platform }}
@@ -187,17 +263,11 @@ jobs:
           node-version-file: .node-version
       - name: Tauri's command line, for the desktop app (from npm, at the version in apps/desktop)
         run: pnpm install --frozen-lockfile --filter @demido/desktop
+      - name: What Tauri would download by itself to make the installers, checked (DECISIONS R19)
+        shell: bash
+        run: node scripts/pinned.mjs desktop --platform "$PLATFORM" --to "$RUNNER_TEMP/pinned-desktop"
       - name: The desktop app's installer
         shell: bash
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '11.0'
-          PLATFORM: ${{ matrix.platform }}
-          # The updater's key (DECISIONS F11): its public half as a repository variable, built into the app; its
-          # private half as a secret, which signs the installers. Both are the owner's to make. Without them the
-          # installers are not signed for the updater, and the app says it cannot update itself.
-          DEMIDO_UPDATE_KEY: ${{ vars.DEMIDO_UPDATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # The core and WhatsApp's helper just built go inside, beside the window, as Tauri's "sidecars", named for
           # their target; installed, they sit side by side, where the core looks for the helper.
@@ -209,93 +279,217 @@ jobs:
           cp "$HELPER" "apps/desktop/src-tauri/binaries/demido-whatsapp-$triple$ext"
           # The web UI goes inside as a resource (tauri.bundle.json: apps/web/dist becomes ui/).
           rm -rf apps/web/dist
-          cp -r ui-dist apps/web/dist
+          cp -R ui-dist apps/web/dist
           case "$PLATFORM" in
             linux-*)   bundles=deb,rpm,appimage ;;
             windows-*) bundles=nsis ;;
             macos-*)   bundles=app,dmg ;;
           esac
           printf '{"version":"%s"}' "$VERSION" > "$RUNNER_TEMP/version.json"
-          configs=(--config src-tauri/tauri.bundle.json --config "$RUNNER_TEMP/version.json")
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$DEMIDO_UPDATE_KEY" ]; then
-            node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: process.env.DEMIDO_UPDATE_KEY } } }))' "$RUNNER_TEMP/signed.json"
-            configs+=(--config "$RUNNER_TEMP/signed.json")
-            echo "The installers are signed for the updater with the project's key." >> "$GITHUB_STEP_SUMMARY"
-          else
-            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-            echo "No release key was given: the installers are not signed for the updater, and the app cannot update itself." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          (cd apps/desktop && pnpm tauri build "${configs[@]}" --bundles "$bundles")
-          node scripts/desktop-installers.mjs collect --bundle apps/desktop/src-tauri/target/release/bundle --version "$VERSION" --platform "$PLATFORM" --out installers
-      - name: The server's package, signed for `demido update` (DECISIONS F21)
-        shell: bash
-        env:
-          PLATFORM: ${{ matrix.platform }}
-          DEMIDO_UPDATE_KEY: ${{ vars.DEMIDO_UPDATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$DEMIDO_UPDATE_KEY" ]; then
-            echo "No release key was given: the server's package is not signed, and \`demido update\` offers no update of it." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          archive=$(ls release/demido-studio-"$VERSION"-"$PLATFORM".* | head -n 1)
-          # Signed as the installers are, with the version in the signature, which `demido update` checks.
-          (cd apps/desktop && pnpm tauri signer sign --app-version "$VERSION" "$PWD/../../$archive")
-          node scripts/desktop-installers.mjs server --archive "$archive" --platform "$PLATFORM" --out installers
+          # Tauri is not told to make "updater artifacts": it does that only with the private key at hand. They are the same
+          # installers, signed, and on macOS the app as an archive; `sign` signs them, and the archive is made here.
+          (cd apps/desktop && pnpm tauri build --config src-tauri/tauri.bundle.json --config "$RUNNER_TEMP/version.json" --bundles "$bundles")
+          made=apps/desktop/src-tauri/target/release/bundle
+          case "$PLATFORM" in
+            macos-*) COPYFILE_DISABLE=1 tar --no-xattrs -czf "$made/macos/Demido Studio.app.tar.gz" -C "$made/macos" "Demido Studio.app" ;;
+          esac
+          node scripts/desktop-installers.mjs collect --bundle "$made" --version "$VERSION" --platform "$PLATFORM" --out installers
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: demido-studio-desktop-${{ matrix.platform }}
-          path: |
-            installers/demido-studio-desktop-*
-            installers/updater-*.json
+          path: installers/demido-studio-desktop-*
           if-no-files-found: error
           retention-days: 14
 
-  publish:
-    name: Attach to the release
+  try:
+    name: Try ${{ matrix.platform }} on ${{ matrix.runner }}
     needs: [plan, build]
-    if: needs.plan.outputs.publish == 'true'
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: write
+    # Also when one of the builds failed: the files of the others are tried all the same.
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'failure') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # `sandbox`: the one that the programs of a model must have there, by the system's own rules (DECISIONS F53). It needs
+        # a real Ubuntu: in a container those rules are not the image's. `bare`: also tries the packages in containers with
+        # nothing but the system. The AppImage goes first, before the .deb brings libraries that it might lack.
+        include:
+          - { platform: linux-x64, runner: ubuntu-26.04, first: 'AppImage,archive', deb: true, bare: true }
+          - { platform: linux-x64, runner: ubuntu-24.04, first: AppImage, deb: true }
+          - { platform: linux-arm64, runner: ubuntu-26.04-arm, first: 'AppImage,archive', deb: true, bare: true }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm, first: AppImage, deb: true }
+          - { platform: windows-x64, runner: windows-2025, first: 'setup.exe,archive' }
+          - { platform: windows-arm64, runner: windows-11-arm, first: 'setup.exe,archive' }
+          - { platform: macos-arm64, runner: macos-26, first: 'dmg,app.tar.gz,archive' }
+          - { platform: macos-x64, runner: macos-26-intel, first: 'dmg,app.tar.gz,archive' }
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+      FIRST: ${{ matrix.first }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
-            scripts/release-status.txt
-            scripts/desktop-installers.mjs
+            /scripts/
+            /tools/word-count/package/
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: demido-studio-*${{ matrix.platform }}
+          merge-multiple: true
+          path: release
+      - name: ${{ matrix.first }}
+        shell: bash
+        run: node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only "$FIRST" --pictures pictures --throw-away-machine
+      - name: deb, with the sandbox by the system's own rules
+        if: ${{ !cancelled() && matrix.deb }}
+        run: |
+          sudo apt-get update -qq
+          node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only deb --sandbox bubblewrap --pictures pictures --throw-away-machine
+      - name: deb, on an Ubuntu with nothing else
+        if: ${{ !cancelled() && matrix.bare }}
+        run: scripts/try-in-container.sh ubuntu:26.04 deb release "$VERSION" "$PLATFORM" pictures/bare
+      - name: rpm, on a Fedora with nothing else
+        if: ${{ !cancelled() && matrix.bare }}
+        run: scripts/try-in-container.sh fedora:45 rpm release "$VERSION" "$PLATFORM" pictures/bare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-${{ matrix.platform }}-${{ matrix.runner }}
+          path: pictures
+          if-no-files-found: ignore
+          retention-days: 14
+
+  sign:
+    name: Sign
+    needs: [plan, key, build, try]
+    if: ${{ !cancelled() && needs.key.result == 'success' && needs.build.result == 'success' && needs.try.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment:
+      name: release
+      deployment: false
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      # Everything this job runs is in these steps: the three actions, our own scripts, and the signer that signing.mjs takes
+      # from npm, checked against pnpm-lock.yaml and only unpacked. Nothing else belongs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/
+            /pnpm-lock.yaml
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: demido-studio-*
           merge-multiple: true
           path: release
-      - name: What the desktop app's updater reads (latest.json), when the installers were signed
+      - name: The signatures
         env:
-          TAG: ${{ needs.plan.outputs.tag }}
-          VERSION: ${{ needs.plan.outputs.version }}
-          REPO: ${{ github.repository }}
-        run: node scripts/desktop-installers.mjs manifest --in release --version "$VERSION" --tag "$TAG" --repo "$REPO"
-      - name: Checksums
-        working-directory: release
+          DEMIDO_UPDATE_KEY: ${{ needs.plan.outputs.update_key }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/signing.mjs sign --in release --version "$VERSION"
+      - name: What the updaters read (latest.json), and the checksums of everything
         run: |
-          sha256sum demido-studio-* $(ls latest.json 2>/dev/null) > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-      - name: Attach
+          node scripts/desktop-installers.mjs manifest --in release --version "$VERSION" --tag "$TAG" --repo "$GITHUB_REPOSITORY"
+          (cd release && sha256sum -- * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: |
+            release/*.sig
+            release/latest.json
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  # The same as `sign`, without the environment and its key, and at the end the check that `publish` begins with.
+  sign-rehearsal:
+    name: Sign, with a key that is thrown away
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'false' && needs.build.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/
+            /pnpm-lock.yaml
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: demido-studio-*
+          merge-multiple: true
+          path: release
+      - name: The signatures
+        run: node scripts/signing.mjs sign --in release --version "$VERSION" --throw-away-key
+      - name: What the updaters read (latest.json), and the checksums of everything
+        run: |
+          node scripts/desktop-installers.mjs manifest --in release --version "$VERSION" --tag "v$VERSION" --repo "$GITHUB_REPOSITORY"
+          (cd release && sha256sum -- * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+      - name: Everything a release holds is there
+        run: node scripts/release-page.mjs whole --in release --version "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures-worth-nothing
+          path: |
+            release/*.sig
+            release/latest.json
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish
+    needs: [plan, sign]
+    if: ${{ !cancelled() && needs.sign.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      # For the attestation: a certificate in this run's name, and a place to keep it.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: demido-studio-*
+          merge-multiple: true
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures
+          path: release
+      - name: Everything a release holds is there, and is what was signed
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node scripts/release-page.mjs whole --in release --version "$VERSION"
+          (cd release && sha256sum --check --strict --quiet SHA256SUMS.txt)
+      - name: GitHub's word that these files were made by this workflow, from this commit (gh attestation verify)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS.txt
+      - name: A draft, its files, a look at what GitHub has, and out
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.plan.outputs.tag }}
           VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            # The release is already there (published by hand): add the files, leave its text alone.
-            gh release upload "$TAG" release/* --clobber
-          else
-            flags=()
-            case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
-            gh release create "$TAG" release/* --verify-tag --title "Demido Studio $VERSION" --notes "$(cat scripts/release-status.txt)" --generate-notes "${flags[@]}"
-          fi
-          echo "Attached to $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+        run: node scripts/release-page.mjs publish --in release --version "$VERSION" --tag "$TAG"

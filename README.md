@@ -132,7 +132,7 @@ tokens, components or sections with `node brand/build.mjs`.
 | `apps/desktop/` | The desktop app (Tauri 2). |
 | `brand/` | The brand kit: logo, tokens, fonts, reference components, voice. |
 | `tools/` | The interface tools are written to (`wit/`) and one tool of Demido's own, as a package. |
-| `scripts/` | Putting a release together; checking every dependency's licence. |
+| `scripts/` | Putting a release together and trying it; checking every dependency's licence and known flaws. |
 | `.github/workflows/` | The checks on every change, and the release builds. |
 
 ## Checks
@@ -161,9 +161,10 @@ pnpm licences
 
 ## Releases
 
-Pushing a version tag, or publishing a release on GitHub, builds Demido Studio for Linux, Windows and macOS (x64 and
-arm64 each): an archive of the server, the command line and the window, and the desktop app's installers (.deb,
-.rpm and .AppImage, a setup .exe, a .dmg), with their checksums.
+Pushing a version tag builds Demido Studio for Linux, Windows and macOS (x64 and arm64 each), installs and opens every
+file once on machines of GitHub's, signs the updates, and publishes the release with all its files and their checksums:
+an archive of the server, the command line and the window, and the desktop app's installers (.deb, .rpm and .AppImage, a
+setup .exe, a .dmg).
 
 ```bash
 git tag v0.1.0
@@ -173,9 +174,47 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The version comes from the tag; a tag with a hyphen (`v0.1.0-alpha.1`) becomes a pre-release. To try the whole build
-without publishing anything, start the "Release" workflow by hand on GitHub: it keeps the files with the run. The
-builds are not signed for Windows or macOS, and the key that signs updates is not made yet.
+The version comes from the tag; a tag with a hyphen (`v0.1.0-alpha.1`) becomes a pre-release.
+
+**To write the release's text yourself**, first save a release for the tag on GitHub with "Save draft", then push the tag.
+The draft keeps its title and text, gets its files, and is published. Do not press "Publish release" yourself: the page
+would be public without its files until the build ends, about two hours later. If it happened, let the run finish: it
+adds them.
+
+**To try all of it without publishing**, start the "Release" workflow by hand on GitHub ("Run workflow"). The files, and
+a picture of each app's window, stay with the run for 14 days.
+
+**When a run stops halfway**, use "Re-run failed jobs": a half-filled draft is put right. The files of a release that is
+out are never replaced; a mistake in them is put right in a new version.
+
+**To check a file you downloaded**, compare it with `SHA256SUMS.txt`, or ask GitHub whether this workflow made it:
+
+```bash
+gh attestation verify demido-studio-0.1.0-linux-x64.tar.gz --repo elpideus/demido-studio
+```
+
+The programs are not signed for Windows or macOS.
+
+### Once, before the first release
+
+A release stops at its start, before anything is built, until the owner has set up the key that updates are signed with.
+
+1. Make the key, with a password, outside this folder. Keep both files and the password somewhere safe, and a copy
+   somewhere else: without the private half no installed Demido can ever be updated again, and whoever has it can send
+   updates to all of them.
+
+   ```bash
+   cd apps/desktop && pnpm tauri signer generate --write-keys ~/demido-update.key
+   ```
+
+2. On GitHub, Settings, "Secrets and variables", Actions, Variables, "New repository variable": `DEMIDO_UPDATE_KEY`, with
+   the one line of `demido-update.key.pub`.
+3. Settings, Environments, "New environment": `release`. Under "Deployment branches and tags" choose "Selected branches
+   and tags" and add a rule for tags, `v*`, so that nothing but a version tag reaches the key. With "Required reviewers"
+   set to yourself, GitHub asks you before the key is used: twice in a release, at its start and before the signing.
+4. In that environment, "Add environment secret", twice: `TAURI_SIGNING_PRIVATE_KEY` with the one line of
+   `demido-update.key`, and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` with the password. Not as secrets of the repository:
+   those are given to every job that asks for them.
 
 ## Licence
 
