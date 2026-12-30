@@ -103,8 +103,8 @@ function glance(step: CoreStep): string {
 function Steps({ steps, m, changes, writing }: { steps: CoreStep[]; m: CoreMessage; changes: CoreChange[]; writing: boolean }) {
   const [open, setOpen] = useState(false)
   const all = steps.map((step, i) => ({ step, i }))
-  const row = ({ step, i }: { step: CoreStep; i: number }) => <ToolUse key={i} step={step} at={`${m.id}-${i}`} change={changes.find((c) => c.id === step.change)} session={m.session_id} program={byProgram(m.model)} />
-  const stays = ({ step, i }: { step: CoreStep; i: number }) => Boolean(step.change || step.artifact) || step.state === 'running' || step.state === 'waiting' || (writing && i >= steps.length - 3)
+  const row = ({ step, i }: { step: CoreStep; i: number }) => <ToolUse key={i} step={step} at={`${m.id}-${i}`} onUndo={() => void undoMade(m.session_id, m.id, i)} change={changes.find((c) => c.id === step.change)} session={m.session_id} program={byProgram(m.model)} />
+  const stays = ({ step, i }: { step: CoreStep; i: number }) => Boolean(step.change || step.artifact || step.undo) || step.state === 'running' || step.state === 'waiting' || (writing && i >= steps.length - 3)
   const folded = all.filter((s) => !stays(s))
   if (folded.length < 3) return all.map(row)
   const took = folded.reduce((ms, { step }) => ms + (step.took_ms || 0), 0) / 1000
@@ -124,7 +124,16 @@ function Steps({ steps, m, changes, writing }: { steps: CoreStep[]; m: CoreMessa
   )
 }
 
-function ToolUse({ step, at, change, session, program }: { step: CoreStep; at: string; change?: CoreChange; session: string; program?: boolean }) {
+/** What undoing a step does, that changed something outside the folder. */
+function undoing({ undo }: CoreStep): string {
+  if (undo?.app) return undo.made ? 'Takes the app away again.' : 'Goes back to the version before.'
+  if (undo?.schedule) return 'Deletes the schedule.'
+  if (undo?.desk) return 'Puts your windows back as they were.'
+  return 'Puts it back as it was.'
+}
+
+/** `onUndo`: undoes what it did outside the folder; a task's own steps have none. */
+function ToolUse({ step, at, change, session, program, onUndo }: { step: CoreStep; at: string; onUndo?: () => void; change?: CoreChange; session: string; program?: boolean }) {
   const { words, about } = told(step)
   const denied = step.state === 'refused' && step.result === 'the person said no'
   const refused = step.state === 'refused' && !denied
@@ -148,6 +157,9 @@ function ToolUse({ step, at, change, session, program }: { step: CoreStep; at: s
         {change && (change.undone_at
           ? <span className="d-type-caption d-text-tertiary">Undone</span>
           : <Tip label={change.whole_folder ? 'Puts the whole folder back as it was before this command ran.' : change.created ? `Removes ${shownPath(change.path)}: this created it.` : `Puts ${shownPath(change.path)} back as it was.`}><Button variant="ghost" size="sm" onClick={() => void undoChange(change.session_id, change.id)}>Undo</Button></Tip>)}
+        {!change && step.undo && onUndo && step.state === 'done' && (step.undone_at
+          ? <span className="d-type-caption d-text-tertiary">Undone</span>
+          : <Tip label={undoing(step)}><Button variant="ghost" size="sm" onClick={onUndo}>Undo</Button></Tip>)}
       </div>
       {change?.diff_stat && <ChangeShown change={change} />}
     </div>
@@ -616,7 +628,7 @@ const MADE_ICON: Record<string, LucideIcon> = {
     answer says, each with Undo where it can be undone. Read again when a change is undone elsewhere. */
 function RunMade({ m, changes }: { m: CoreMessage; changes: CoreChange[] }) {
   const [made, setMade] = useState<Made[] | null>(null)
-  const undoneElsewhere = changes.filter((c) => c.message_id === m.id && c.undone_at).length
+  const undoneElsewhere = changes.filter((c) => c.message_id === m.id && c.undone_at).length + (m.steps?.filter((s) => s.undone_at).length ?? 0)
   useEffect(() => { madeBy(m.session_id, m.id).then(setMade, () => setMade(null)) }, [m.session_id, m.id, m.steps?.length, undoneElsewhere])
   if (!made || made.length === 0) return null
   return (

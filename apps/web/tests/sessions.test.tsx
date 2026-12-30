@@ -3,6 +3,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router'
+import { readApps } from '@/data/apps'
 import { look } from '@/data/core'
 import { draftNames, draftOf, dropDraft } from '@/data/drafts'
 import { startSessions, useReal, type CoreMessage, type SessionDetail } from '@/data/real-sessions'
@@ -158,12 +159,29 @@ describe('what a session shows', () => {
   })
 })
 
+describe('a step that changed something outside the folder', () => {
+  it('is undone from its own line, in any session, and stays in view among many', async () => {
+    const looked = { tool: 'read_app', args: { app: 'Counter' }, state: 'done', result: 'x', took_ms: 5 }
+    const changed = { tool: 'change_app', args: { app: 'Counter' }, state: 'done', result: 'Changed.', took_ms: 5, undo: { app: 'counter', version: 2, before: 1 } }
+    const steps = [looked, looked, looked, changed] as { undone_at?: number }[]
+    said.a = [message('a1', 'user', 'A reset button, please'), message('a2', 'assistant', 'Done.', { session_id: 'a', steps: steps as never })]
+    core.reply('POST', /made\/3\/undo$/, () => { said.a = [said.a[0]!, { ...said.a[1]!, steps: [...steps.slice(0, 3), { ...changed, undone_at: 9 }] as never }]; return [{ n: 3, kind: 'app', said: 'Changed the app Counter', can_undo: false, undone: true }] })
+    show('/sessions/a'); await settle(20)
+    expect(screen.getByText('Changed the app')).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Undo' })) }); await settle(20)
+    expect(core.last('POST', /undo$/).path).toBe('/sessions/a/messages/a2/made/3/undo')
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    expect(screen.getByText('Undone')).toBeTruthy()
+  })
+})
+
 describe('a step that made an app', () => {
   it('says so once, and opens it where it is still there', async () => {
     const step = (name: string) => ({ tool: 'make_app', args: { name, app_name: name }, state: 'done', result: `Made the app "${name}" (version 1): it is in the dock.`, took_ms: 5 })
     said.a = [message('a1', 'user', 'A counter, please'), message('a2', 'assistant', 'It is ready.', { steps: [step('Counter'), step('Gone')] as never })]
     core.reply('GET', /^\/apps$/, () => [{ id: 'counter-2', name: 'Counts', own_name: 'Counter', icon: 'leaf', version: 1, versions: 1, needs: [], granted: [], added_at: 2 }, { id: 'counter', name: 'Counter', icon: 'leaf', version: 1, versions: 1, needs: [], granted: [], added_at: 1 }])
     useSettings.setState((s) => ({ core: { ...s.core, 'appearance.desktop': { key: 'appearance.desktop', value: true } as never } }))
+    await readApps()
     show('/sessions/a'); await settle(20)
     const line = screen.getAllByText('Made the app')[0]!.closest('summary')!
     expect(line.textContent, 'what was made is said once').toBe('Made the app Counter')

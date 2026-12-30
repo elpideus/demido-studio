@@ -23,7 +23,7 @@ export function Asking({ app, begin = '', onClose }: { app?: AppSummary; begin?:
     const id = await newSession(model || firstModel())
     if (id) {
       await changeSession(id, { title: `${app ? `Change ${app.name}` : 'New app'}: ${mine.length > 50 ? `${mine.slice(0, 48)}…` : mine}` })
-      const about = app ? `my app “${app.name}” in Demido: read it, then change it.` : 'a new app in Demido: make it.'
+      const about = app ? `my app “${app.name}” in Demido. Read it with read_app first, then change it with change_app.` : 'a new app in Demido. Make it with make_app.'
       if (await say(id, `${mine}\n\n(This is about ${about})`)) { onClose(); void openSession(id); return }
     }
     setBusy(false)

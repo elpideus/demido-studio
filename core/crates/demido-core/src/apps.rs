@@ -272,7 +272,7 @@ pub fn served(page: &str, kept: Option<&BTreeMap<String, Value>>) -> String {
     let at = after("<head").or_else(|| after("<html")).or_else(|| after("<!doctype")).unwrap_or(0);
     let texts = kept.map(|all| all.iter().filter_map(|(k, v)| v.as_str().map(|v| [k.as_str(), v])).collect::<Vec<_>>());
     // Inside a script, where only `<` could end it.
-    let bridge = format!("<script>{}</script>", BRIDGE.replacen("__BOX__", BOX, 1).replacen("__KEPT__", &json!(texts).to_string().replace('<', "\\u003c"), 1));
+    let bridge = format!("<script>{}</script>", BRIDGE.replacen("__BOX__", BOX, 1).replacen("__FAULTS__", FAULTS, 1).replacen("__KEPT__", &json!(texts).to_string().replace('<', "\\u003c"), 1));
     format!("{}{bridge}{}", &page[..at], &page[at..])
 }
 
@@ -297,6 +297,12 @@ pub const BOX: &str = r#"const box = (first, changed) => {
     getOwnPropertyDescriptor: (_, k) => all.has(k) ? { value: all.get(k), writable: true, enumerable: true, configurable: true } : undefined,
   });
 };"#;
+
+/// What a page does not catch, told to the window that holds it: the first five, as the browser words them.
+pub const FAULTS: &str = r#"let faults = 0;
+const fault = (why) => { const text = String(why ?? "").replace(/^Uncaught /, "").slice(0, 300); if (text && !text.startsWith("ResizeObserver loop") && faults++ < 5) parent.postMessage({ demido: 1, fault: text }, "*"); };
+addEventListener("error", (e) => fault(e.message));
+addEventListener("unhandledrejection", (e) => fault(e.reason?.message ?? e.reason));"#;
 
 /// What an app's page is given: `demido.use(name)`, which answers with that part of Demido when it was granted, or
 /// `null`. Messages go to the window that holds the frame, which checks each against what was granted; the core checks
@@ -327,10 +333,7 @@ const kept = __KEPT__;
 const keep = (k, all) => { if (kept) all.has(k) ? call("storage.set", { key: k, value: all.get(k) }) : call("storage.remove", { key: k }); };
 Object.defineProperty(window, "localStorage", { value: box(kept ?? [], keep) });
 Object.defineProperty(window, "sessionStorage", { value: box([], () => {}) });
-let faults = 0;
-const fault = (why) => { const text = String(why ?? "").replace(/^Uncaught /, "").slice(0, 300); if (text && !text.startsWith("ResizeObserver loop") && faults++ < 5) parent.postMessage({ demido: 1, fault: text }, "*"); };
-addEventListener("error", (e) => fault(e.message));
-addEventListener("unhandledrejection", (e) => fault(e.reason?.message ?? e.reason));
+__FAULTS__
 const parts = {
   storage: Object.freeze({ get: (key) => call("storage.get", { key }), set: (key, value) => call("storage.set", { key, value }), remove: (key) => call("storage.remove", { key }), keys: () => call("storage.keys") }),
   models: Object.freeze({ ask: (prompt, options) => call("models.ask", Object.assign({ prompt }, options || {})) }),
@@ -692,10 +695,10 @@ mod tests {
         apps.data_set("habit-tracker", "note", Some(json!("</script><script>alert(1)"))).unwrap();
         apps.data_set("habit-tracker", "days", Some(json!([1, 2]))).unwrap();
         let page = apps.page("habit-tracker").unwrap();
-        assert!(page.contains(r#"kept = [["count","3"],["note","\u003c/script>\u003cscript>alert(1)"]],"#), "its texts, and nothing that ends the script");
+        assert!(page.contains(r#"kept = [["count","3"],["note","\u003c/script>\u003cscript>alert(1)"]];"#), "its texts, and nothing that ends the script");
         // Not granted: it works, and nothing is given to it or kept.
         apps.set("habit-tracker", Some(&[]), None, None).unwrap();
-        assert!(apps.page("habit-tracker").unwrap().contains("kept = null,"));
+        assert!(apps.page("habit-tracker").unwrap().contains("kept = null;"));
     }
 
     #[test]

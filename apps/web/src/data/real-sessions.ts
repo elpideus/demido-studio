@@ -19,7 +19,7 @@ import { toast } from './toasts'
 export interface CoreTimings { reused: number; read: number; written: number; per_second: number; took_ms: number; cost_usd?: number; cost_exact?: boolean }
 /** One use of a tool. `waiting`: for the person's yes. `refused`: the request could not be used, or the person said no; nothing ran.
     `change`: the id of the change it made to a file, for undoing it. */
-export interface CoreStep { tool: string; args: Record<string, unknown>; result: string; state: 'running' | 'waiting' | 'done' | 'failed' | 'refused'; took_ms: number; change?: string | null; output?: string | null; artifact?: { id: string; name: string; n: number } | null; model_chose?: 'go' | 'ask' | null; picture?: string | null; page?: { address: string; title: string } | null }
+export interface CoreStep { tool: string; args: Record<string, unknown>; result: string; state: 'running' | 'waiting' | 'done' | 'failed' | 'refused'; took_ms: number; change?: string | null; output?: string | null; artifact?: { id: string; name: string; n: number } | null; model_chose?: 'go' | 'ask' | null; picture?: string | null; page?: { address: string; title: string } | null; /** How it is undone, when it changed something outside the folder: an app, a schedule, the wallpaper… */ undo?: Record<string, unknown> | null; undone_at?: number | null }
 export type Level = 'cautious' | 'balanced' | 'smart' | 'autonomous'
 /** A use of a tool that is waiting for the person's yes. Every word of it is made by the core from the request, none by the model. */
 /** A plan waiting for the person's yes (DECISIONS L26): its tasks, to Go with as they are left, or cancel. */
@@ -425,6 +425,7 @@ export async function undoMade(session: string, message: string, n: number): Pro
     const after = await coreSend<Made[]>('POST', `/sessions/${encodeURIComponent(session)}/messages/${encodeURIComponent(message)}/made/${n}/undo`)
     const done = after.find((x) => x.n === n)
     toast(done ? `Undone: ${done.said}.` : 'Undone.', undefined, 'task-done')
+    void readSession(session)
     return after
   } catch (e) {
     toast(`Not undone. ${(e as Error).message}`, undefined, 'task-failed')

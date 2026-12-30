@@ -10,6 +10,8 @@ import { CoreProblem } from '@/data/core'
 import { draftOf, useDraft } from '@/data/drafts'
 import { useHolds } from '@/data/holds'
 import { useFolderTick, type FolderEntry } from '@/data/session-files'
+import { toast } from '@/data/toasts'
+import { insert } from '@/features/sessions/draft'
 import { Button, Dialog, Glyph, Icon, Menu, Signal, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { longTime, plural, shortSize, shortTime } from '@/ui/format'
@@ -71,12 +73,17 @@ function Drawing({ text, name }: { text: string; name: string }) {
 /** One showing of a page: the core's frame (`/page-frame`, its own policy), handed the text once, when it
     has loaded. The frame has no address of its own, so the text is sent to it without naming one; before
     its first load nothing else can be in it. */
-function PageFrame({ text, title }: { text: string; title: string }) {
-  const given = useRef(false), frame = useRef<HTMLIFrameElement>(null)
+function PageFrame({ text, title, onFault }: { text: string; title: string; onFault: (says: string) => void }) {
+  const given = useRef(false), frame = useRef<HTMLIFrameElement>(null), fault = useRef(onFault)
+  fault.current = onFault
   useEffect(() => {
     const el = frame.current, win = el?.ownerDocument.defaultView
     if (!el || !win) return
-    const heard = (e: MessageEvent) => { if (e.source === el.contentWindow && e.data?.demidoKey) pressedIn(el, e.data.demidoKey) }
+    const heard = (e: MessageEvent) => {
+      if (e.source !== el.contentWindow) return
+      if (e.data?.demidoKey) pressedIn(el, e.data.demidoKey)
+      else if (typeof e.data?.fault === 'string') fault.current(e.data.fault.slice(0, 300))
+    }
     win.addEventListener('message', heard)
     return () => win.removeEventListener('message', heard)
   }, [])
@@ -91,9 +98,11 @@ function PageFrame({ text, title }: { text: string; title: string }) {
 }
 
 /** A page a model gave, running (DECISIONS Q15). While it is edited, it is shown again once the typing
-    stops for a moment, in a new frame: a page that ran is never handed a second text. */
-function RunningPage({ text, title }: { text: string; title: string }) {
+    stops for a moment, in a new frame: a page that ran is never handed a second text. What does not work in it is said
+    under it, in its own words; `onMend` asks the model with them. */
+function RunningPage({ text, title, onMend }: { text: string; title: string; onMend: ((says: string) => void) | null }) {
   const [shown, setShown] = useState({ text, n: 0 })
+  const [fault, setFault] = useState<{ of: number; says: string } | null>(null)
   useEffect(() => {
     if (text === shown.text) return
     const t = window.setTimeout(() => setShown((s) => ({ text, n: s.n + 1 })), 400)
@@ -102,7 +111,12 @@ function RunningPage({ text, title }: { text: string; title: string }) {
   return (
     <div className="files__running">
       <p className="d-type-caption d-text-tertiary files__running-note">This page runs its scripts, shut off from the internet. A running page may still find a way to send out what it holds, so one with something private in it is better read as its source.</p>
-      <PageFrame key={shown.n} text={shown.text} title={title} />
+      <PageFrame key={shown.n} text={shown.text} title={title} onFault={(says) => setFault({ of: shown.n, says })} />
+      {fault?.of === shown.n && (
+        <Signal level="caution" actions={<>{onMend && <Button size="sm" onClick={() => { onMend(fault.says); setFault(null) }}>Ask to mend it</Button>}<Button size="sm" variant="ghost" onClick={() => setFault(null)}>Hide</Button></>}>
+          Something in this page does not work. It says: “<bdi>{fault.says}</bdi>”
+        </Signal>
+      )}
     </div>
   )
 }
@@ -201,6 +215,8 @@ export function ArtifactView({ session, id, n: asked, folder, onPut, frame = (pa
   const panes = previewable ? view : 'source'
   const text = (editing ? written?.text : null) ?? version.text
   const edit = () => { setEditing(true); if (previewable) setView('split') }
+  // The words wait in the session's message box: the person sends them, or not.
+  const mend = (says: string) => { insert(session, `Something in ${a.name} does not work. As it runs, it says: “${says}”. Find out why, and mend it.`); toast('It is in the session’s message box.') }
   const save = async () => {
     flush.current?.()
     const now = draftOf<typeof written>(name, null)
@@ -242,7 +258,7 @@ export function ArtifactView({ session, id, n: asked, folder, onPut, frame = (pa
           <Code key={`${id}:${version.n}:${editing ? 'edit' : 'read'}`} name={a.name} text={text} readOnly={!editing} wrap={a.shown_as === 'markdown'}
             onChange={(t) => { if (editing) keep(t === version.text ? null : { from: version.n, text: t }) }} onSave={() => void save()} flush={flush} />
         </Suspense>
-        {previewable && (a.shown_as === 'html' ? <div className="files__preview files__preview--whole"><RunningPage text={text} title={`${a.name}, as a page`} /></div>
+        {previewable && (a.shown_as === 'html' ? <div className="files__preview files__preview--whole"><RunningPage key={`${a.id}:${version.n}`} text={text} title={`${a.name}, as a page`} onMend={editing ? null : mend} /></div>
           : <div className="files__preview" tabIndex={0} aria-label={`${a.name}, as it reads`}>{a.shown_as === 'svg' ? <Drawing text={text} name={a.name} /> : <div className="files__reading-width">{chart ? <Chart source={text} /> : <Reading text={text} />}</div>}</div>)}
       </div>
       {putting && <IntoFolder session={session} artifact={a} n={version.n} onPut={onPut} onClose={() => setPutting(false)} />}

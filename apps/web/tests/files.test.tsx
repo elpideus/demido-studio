@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router'
 import { look } from '@/data/core'
+import { draftOf } from '@/data/drafts'
 import { readPlaces } from '@/data/places'
 import type { CoreSession } from '@/data/real-sessions'
 import { draftKey, useDrafts, type FolderEntry } from '@/data/session-files'
@@ -367,5 +368,23 @@ describe('what another part of Demido leads to', () => {
     await to('other', 1)
     expect(core.last('GET', /files\?/).path).toContain('other')
     expect(screen.getByRole('tree', { name: /What is in/ }).getAttribute('aria-label')).toContain('Orchard')
+  })
+})
+
+describe('a page a model gave that breaks', () => {
+  it('says so in its own words, and they wait in the session’s message box', async () => {
+    const core = new FakeCore()
+    const versions = [{ n: 1, size: 3, made_at: 1 }]
+    core.reply('GET', /artifacts\/a$/, () => ({ artifact: { id: 'a', session_id: 's', name: 'clock.html', shown_as: 'html', versions: 1, size: 3, updated_at: 1 }, versions }))
+    core.reply('GET', /artifacts\/a\/versions\/1$/, () => ({ n: 1, size: 3, made_at: 1, text: '<p>12:00</p>' }))
+    render(<MemoryRouter><ArtifactView session="s" id="a" folder={null} onPut={() => {}} /></MemoryRouter>); await settle(20)
+    const says = (source: Window, fault: string) => act(async () => { window.dispatchEvent(new MessageEvent('message', { data: { demido: 1, fault }, source })) })
+    await says(window, 'not from the page')
+    expect(screen.queryByText(/does not work/)).toBeNull()
+    await says(document.querySelector('iframe')!.contentWindow!, 'tick is not defined')
+    expect(screen.getByText(/does not work/).textContent).toContain('“tick is not defined”')
+    act(() => { fireEvent.click(screen.getByRole('button', { name: 'Ask to mend it' })) })
+    expect(draftOf<{ text: string } | null>('session/s', null)?.text).toContain('Something in clock.html does not work. As it runs, it says: “tick is not defined”')
+    expect(screen.queryByText(/As it runs/), 'it is said once').toBeNull()
   })
 })

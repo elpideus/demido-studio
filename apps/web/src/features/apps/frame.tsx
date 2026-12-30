@@ -194,7 +194,7 @@ export function AppFrame({ app }: { app: AppSummary }) {
           Something in {app.name} does not work. It says: “<bdi>{broken}</bdi>”
         </Signal>
       )}
-      {mending && <Asking app={app} begin={`Something in it does not work. As it runs, it says: “${broken ?? fault?.text ?? ''}”. Find out why, and mend it.`} onClose={() => setMending(false)} />}
+      {mending && <Asking app={app} begin={`Something in ${app.name} does not work. As it runs, it says: “${broken ?? fault?.text ?? ''}”. Find out why, and mend it.`} onClose={() => setMending(false)} />}
     </div>
   )
 }

@@ -123,7 +123,7 @@ describe('the library of apps', () => {
     await press(ask())
     expect(core.last('PATCH', /s1$/).body).toMatchObject({ title: 'Change Leaf: Bigger leaves' })
     // What Demido adds comes after the words, in the form the core knows as not the person's own.
-    expect((core.last('POST', /messages$/).body as { content: string }).content).toMatch(/^Bigger leaves\n\n\(This is about my app “Leaf” in Demido: read it, then change it\.\)$/)
+    expect((core.last('POST', /messages$/).body as { content: string }).content).toMatch(/^Bigger leaves\n\n\(This is about my app “Leaf” in Demido\. Read it with read_app first, then change it with change_app\.\)$/)
     expect(opened()).toContain('/sessions/s1')
   })
 })
@@ -231,11 +231,11 @@ describe('an app with a fault in it', () => {
 
 /** Demido's bridge as the core gives it to an app (`apps.rs`), in a page of its own. */
 function pageOf(kept: unknown) {
-  const [bridge, box] = ['BRIDGE', 'BOX'].map((name) => new RegExp(`pub const ${name}: &str = r#"([\\s\\S]*?)"#;`).exec(source)![1]!)
+  const [bridge, box, faults] = ['BRIDGE', 'BOX', 'FAULTS'].map((name) => new RegExp(`pub const ${name}: &str = r#"([\\s\\S]*?)"#;`).exec(source)![1]!)
   const asked: { id: number; method?: string; params?: Record<string, unknown>; fault?: string }[] = [], hears: Record<string, ((e: object) => void)[]> = {}
   const parent = { postMessage: (m: (typeof asked)[number]) => { asked.push(m) } }
   const page: Record<string, unknown> = { parent, addEventListener: (kind: string, act: (e: object) => void) => { (hears[kind] ??= []).push(act) } }
-  new Function('window', 'parent', 'addEventListener', bridge.replace('__BOX__', box).replace('__KEPT__', JSON.stringify(kept)))(page, parent, page.addEventListener)
+  new Function('window', 'parent', 'addEventListener', bridge.replace('__BOX__', box).replace('__FAULTS__', faults).replace('__KEPT__', JSON.stringify(kept)))(page, parent, page.addEventListener)
   return {
     asked: () => asked.splice(0).filter((m) => m.method !== 'hello'),
     answer: async (id: number) => { hears.message!.forEach((act) => act({ source: parent, data: { demido: 1, id } })); await new Promise((r) => setTimeout(r)) },
