@@ -13,6 +13,7 @@ mod joining;
 mod keys;
 #[cfg(target_os = "linux")]
 mod packaged;
+mod place;
 mod updates;
 
 use std::collections::HashMap;
@@ -215,6 +216,9 @@ fn open_demido(app: &AppHandle, shell: &Shell) {
 
 fn show_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
+        if let Some(keeper) = app.try_state::<Arc<place::Keeper>>() {
+            keeper.before_it_shows(&w);
+        }
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -304,10 +308,12 @@ fn main() {
                 }
                 let (guard, opener, asks, out) = (shell.clone(), handle.clone(), shell.clone(), handle.clone());
                 let (page, loaded) = (handle.clone(), shell.clone());
-                let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+                let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
                     .title("Demido Studio")
-                    .inner_size(1280.0, 840.0)
-                    .min_inner_size(720.0, 480.0)
+                    .inner_size(place::SIZE.0, place::SIZE.1)
+                    .min_inner_size(place::LEAST.0, place::LEAST.1)
+                    // Shown once it has its place (`place`).
+                    .visible(false)
                     .initialization_script(IN_THE_SHELL)
                     .on_navigation(move |url| {
                         if url.scheme() == joining::SCHEME {
@@ -371,18 +377,19 @@ fn main() {
                             _ => PermissionResponse::Deny,
                         }
                     });
+                // WebView2 is Chromium: UDP only through a proxy, and the proxy one that is not there, so that WebRTC reaches
+                // nothing (F6). The core is on this computer, which no proxy is asked for.
                 #[cfg(windows)]
-                {
-                    // WebView2 is Chromium: UDP only through a proxy, and the proxy one that is not there, so that
-                    // WebRTC reaches nothing (F6). The core is on this computer, which no proxy is asked for.
-                    builder = builder.additional_browser_args(
-                        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:9",
-                    );
-                }
-                // `--hidden`: only in the tray, as when started with the computer.
-                builder = builder.visible(!std::env::args().any(|a| a == "--hidden"));
+                let builder = builder.additional_browser_args(
+                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:9",
+                );
                 let window = builder.build()?;
                 set_up_the_webview(&window);
+                app.manage(place::Keeper::settle(&window));
+                // `--hidden`: only in the tray, as when started with the computer.
+                if !std::env::args().any(|a| a == "--hidden") {
+                    show_window(app.handle());
+                }
 
                 let open = MenuItem::with_id(app, "open", "Open Demido", true, None::<&str>)?;
                 let quit = MenuItem::with_id(app, "quit", "Close the app (Demido keeps working)", true, None::<&str>)?;
@@ -423,11 +430,20 @@ fn main() {
         // Closing the window hides it: the app stays in the tray, and the core goes on (F5). A window out of Demido's
         // desktop closes for real: the page sees it gone and puts it back on the desktop (DECISIONS I5).
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.label() == MAIN
-            {
-                api.prevent_close();
-                let _ = window.hide();
+            if window.label() != MAIN {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    if let (Some(keeper), Some(it)) = (window.try_state::<Arc<place::Keeper>>(), window.app_handle().get_webview_window(MAIN)) {
+                        keeper.moved(it);
+                    }
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())

@@ -149,8 +149,17 @@ conversations, models and settings stay, in one folder, unless you tick "Delete 
 | Windows | `%LOCALAPPDATA%\demido\data` |
 | macOS | `~/Library/Application Support/demido` |
 
-Delete that folder too if you want nothing left. Models are most of its size. Keys and passwords you gave Demido are in your system's own
-keyring, under "demido"; the app's Providers and accounts pages remove them.
+Delete that folder too if you want nothing left. Models are most of its size. The app's window keeps a small folder of its own (its
+place on the screen, and what a browser keeps), which you can delete as well:
+
+| System | Folder |
+|---|---|
+| Linux | `~/.local/share/studio.demido.desktop` |
+| Windows | `%LOCALAPPDATA%\studio.demido.desktop` |
+| macOS | `studio.demido.desktop` in `~/Library/Application Support`, `~/Library/Caches` and `~/Library/WebKit` |
+
+Keys and passwords you gave Demido are in your system's own keyring, under "demido"; the app's Providers and accounts pages remove
+them.
 
 ## From the source
 
