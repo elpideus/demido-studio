@@ -243,10 +243,11 @@ pub fn served(page: &str) -> String {
 /// What an app's page is given: `demido.use(name)`, which answers with that part of Demido when it was granted, or
 /// `null`. Messages go to the window that holds the frame, which checks each against what was granted; the core checks
 /// again. Demido's colours come with the first answer, and again when they change, as CSS variables of Demido's own
-/// names (`--d-color-bg-canvas`, …).
+/// names (`--d-color-bg-canvas`, …). The keys that are Demido's own (its search, asking, its windows) are Demido's in
+/// an app too: they are passed on, and the app does not hear them.
 pub const BRIDGE: &str = r#"(() => {
 "use strict";
-const waiting = new Map(); let n = 0;
+const waiting = new Map(); let n = 0, keys = null;
 const call = (method, params) => new Promise((resolve, reject) => { const id = ++n; waiting.set(id, { resolve, reject }); parent.postMessage({ demido: 1, id, method, params: params ?? {} }, "*"); });
 const paint = (look) => { if (!look) return; const root = document.documentElement; for (const [k, v] of Object.entries(look.tokens || {})) root.style.setProperty(k, v); root.dataset.mode = look.mode; root.style.colorScheme = look.mode; };
 addEventListener("message", (e) => {
@@ -255,6 +256,11 @@ addEventListener("message", (e) => {
   const w = waiting.get(e.data.id); if (!w) return; waiting.delete(e.data.id);
   if (e.data.error) w.reject(new Error(e.data.error)); else w.resolve(e.data.result);
 });
+addEventListener("keydown", (e) => {
+  if (!e.isTrusted || !(e.ctrlKey || e.metaKey) || e.getModifierState("AltGraph") || !(keys?.[e.altKey ? "alt" : e.shiftKey ? "shift" : "alone"] || []).includes(e.key.toLowerCase())) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  parent.postMessage({ demido: 1, key: { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey } }, "*");
+}, true);
 const parts = {
   storage: Object.freeze({ get: (key) => call("storage.get", { key }), set: (key, value) => call("storage.set", { key, value }), remove: (key) => call("storage.remove", { key }), keys: () => call("storage.keys") }),
   models: Object.freeze({ ask: (prompt, options) => call("models.ask", Object.assign({ prompt }, options || {})) }),
@@ -262,7 +268,7 @@ const parts = {
   notify: Object.freeze({ show: (text) => call("notify.show", { text: String(text) }) }),
   network: Object.freeze({ fetch: (url, init) => call("network.fetch", { url: String(url), method: init && init.method, headers: init && init.headers, body: init && init.body }) }),
 };
-const hello = call("hello").then((h) => { paint(h.look); return h; });
+const hello = call("hello").then((h) => { paint(h.look); keys = h.keys; return h; });
 Object.defineProperty(window, "demido", { value: Object.freeze({
   use: async (name) => ((await hello).granted || []).some((g) => g === name || g.startsWith(name + ":")) ? (parts[name] || null) : null,
   app: hello.then((h) => h.app),

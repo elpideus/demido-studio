@@ -42,7 +42,7 @@ blockquote { margin: 0 0 0 2px; padding-left: 12px; border-left: 2px solid var(-
    which key, and nothing else. */
 const mail = document.getElementById('mail'), own = document.getElementById('own'), root = document.documentElement
 const say = m => parent.postMessage({ mail: m }, '*')
-let dark = false, painted = [], tall = 0, words = { more: 'Show the earlier messages', less: 'Hide the earlier messages' }
+let dark = false, painted = [], tall = 0, keys = null, words = { more: 'Show the earlier messages', less: 'Hide the earlier messages' }
 
 /* ----- the colours of a dark window ----------------------------------------------------------------------------- */
 /* Each colour is judged by how light it is: light paper becomes dark, dark words become light, and what is dark paper or
@@ -164,6 +164,7 @@ addEventListener('resize', () => { if (innerWidth !== room) { room = innerWidth;
 /* ----- what the window says --------------------------------------------------------------------------------------- */
 function show(d) {
   words = d.words || words
+  keys = d.keys || keys
   root.dataset.theme = d.theme
   for (const [name, value] of Object.entries(d.tones || {})) root.style.setProperty(`--${name}`, value)
   unpaint()
@@ -220,6 +221,12 @@ document.addEventListener('mouseleave', () => hover(null))
 addEventListener('blur', () => hover(null))
 addEventListener('pointerdown', () => say({ down: true }))
 addEventListener('keydown', e => {
+  // Demido's own keys, which the window named, are Demido's here too: its search, asking, its windows.
+  if ((e.ctrlKey || e.metaKey) && !e.getModifierState('AltGraph') && keys?.[e.altKey ? 'alt' : e.shiftKey ? 'shift' : 'alone'].includes(e.key.toLowerCase())) {
+    e.preventDefault()
+    say({ key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey })
+    return
+  }
   if (e.key === 'Tab' || e.ctrlKey || e.metaKey || e.altKey || (e.key === 'Enter' && document.activeElement !== document.body)) return
   if (document.activeElement?.id === 'more' && e.key === ' ') return
   if ([' ', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) e.preventDefault()

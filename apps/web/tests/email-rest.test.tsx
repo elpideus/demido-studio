@@ -336,6 +336,15 @@ describe('mail with its own layout', () => {
     await tell({ tall: 900 })
     expect(frame().style.height).toBe('900px')
   })
+  it('gives Demido its own keys, and takes no other with Ctrl from a mail', async () => {
+    await show(at(2))
+    const heard: string[] = [], hears = (e: KeyboardEvent) => { heard.push(`${e.ctrlKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.key}`) }
+    window.addEventListener('keydown', hears)
+    try {
+      await tell({ key: 'k', ctrl: true }); await tell({ key: 'ArrowLeft', ctrl: true, alt: true }); await tell({ key: 'w', ctrl: true }); await tell({ key: 'm', alt: true })
+      expect(heard).toEqual(['Ctrl+k', 'Ctrl+Alt+ArrowLeft'])
+    } finally { window.removeEventListener('keydown', hears) }
+  })
   it('can be read as text', async () => {
     await show(at(2))
     await press('What to do with “Subject 2”')

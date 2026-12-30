@@ -106,3 +106,24 @@ describe('the library of apps', () => {
     expect(opened()).toContain('/sessions/s1')
   })
 })
+
+describe('an app that has the keyboard', () => {
+  it('leaves Demido its own keys, and can press none itself', async () => {
+    const { AppFrame } = await import('@/features/apps/frame')
+    render(<MemoryRouter><AppFrame app={APP('tally') as never} /></MemoryRouter>)
+    const frame = document.querySelector('iframe')!
+    const heard: string[] = [], hears = (e: KeyboardEvent) => { heard.push(e.key) }
+    const says = (key: object) => act(async () => { window.dispatchEvent(new MessageEvent('message', { data: { demido: 1, key }, source: frame.contentWindow })) })
+    window.addEventListener('keydown', hears)
+    try {
+      await says({ key: 'k', ctrlKey: true })
+      expect(heard, 'the keyboard is not in it').toEqual([])
+      frame.focus()
+      await says({ key: 'k', ctrlKey: true }); await says({ key: 'Enter' }); await says({ key: 'q', ctrlKey: true })
+      expect(heard).toEqual(['k'])
+      Object.defineProperty(navigator, 'userActivation', { value: { isActive: false }, configurable: true })
+      await says({ key: 'j', ctrlKey: true })
+      expect(heard, 'nobody pressed anything').toEqual(['k'])
+    } finally { window.removeEventListener('keydown', hears); Reflect.deleteProperty(navigator, 'userActivation') }
+  })
+})

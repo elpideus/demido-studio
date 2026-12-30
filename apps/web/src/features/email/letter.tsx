@@ -11,6 +11,7 @@ import { refresh, useRead } from '@/data/read'
 import { toast } from '@/data/toasts'
 import { About, Button, Icon, Signal, Skeleton } from '@/ui'
 import { longTime, plural } from '@/ui/format'
+import { DESKTOPS, isDesktops } from '@/ui/keys'
 import type { Mailbox } from './mailbox'
 import { treat } from './people'
 import { addressOf, idOf, messagePath, nameOf, type At, type Opened } from './words'
@@ -51,7 +52,7 @@ export function follow(box: Mailbox, to: string, words: string, onWrite: (to: st
 
 /* ───────── the frame ───────── */
 
-type Said = { ready?: boolean; shown?: boolean; printed?: boolean; tall?: number; open?: string; words?: string; over?: string | null; scroll?: number; down?: boolean; key?: string; shift?: boolean }
+type Said = { ready?: boolean; shown?: boolean; printed?: boolean; tall?: number; open?: string; words?: string; over?: string | null; scroll?: number; down?: boolean; key?: string; shift?: boolean; ctrl?: boolean; meta?: boolean; alt?: boolean }
 /** Hears one frame, and no other. The window it is in may be one taken out of Demido. */
 function hear(frame: HTMLIFrameElement, take: (m: Said) => void): () => void {
   const win = frame.ownerDocument.defaultView ?? window
@@ -86,7 +87,10 @@ export function Frame({ html, css, own, title, onOpen }: { html: string; css: st
       if (typeof m.scroll === 'number') { const on = page(); on?.scrollBy({ top: it.getBoundingClientRect().top + m.scroll - on.getBoundingClientRect().top - 12 }) }
       // A press in it is a press in this window: what is open over the page closes, and the window comes to the front.
       if (m.down) it.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))
-      if (typeof m.key === 'string') {
+      if (typeof m.key === 'string' && (m.ctrl || m.meta || m.alt)) {
+        const pressed = { key: m.key, ctrlKey: Boolean(m.ctrl), metaKey: Boolean(m.meta), altKey: Boolean(m.alt), shiftKey: Boolean(m.shift) }
+        if (isDesktops(pressed)) it.dispatchEvent(new KeyboardEvent('keydown', { ...pressed, bubbles: true, cancelable: true }))
+      } else if (typeof m.key === 'string') {
         const on = page(), step = { ArrowUp: -56, ArrowDown: 56, PageUp: -0.9, PageDown: 0.9, ' ': m.shift ? -0.9 : 0.9, Home: -Infinity, End: Infinity }[m.key]
         if (on && step !== undefined) on.scrollTo({ top: step === -Infinity ? 0 : step === Infinity ? on.scrollHeight : on.scrollTop + (Math.abs(step) < 1 ? step * on.clientHeight : step) })
         else it.dispatchEvent(new KeyboardEvent('keydown', { key: m.key, shiftKey: Boolean(m.shift), bubbles: true, cancelable: true }))
@@ -94,7 +98,7 @@ export function Frame({ html, css, own, title, onOpen }: { html: string; css: st
     })
   }, [])
   useEffect(() => {
-    if (ready && look) frame.current?.contentWindow?.postMessage({ show: { html, css, theme: look.dark ? 'dark' : 'light', own, tones: { ink: look.text, link: plainColours()('--d-color-accent-text', look.ground), line: look.edge }, words: FOLDED } }, '*')
+    if (ready && look) frame.current?.contentWindow?.postMessage({ show: { html, css, theme: look.dark ? 'dark' : 'light', own, tones: { ink: look.text, link: plainColours()('--d-color-accent-text', look.ground), line: look.edge }, words: FOLDED, keys: DESKTOPS } }, '*')
   }, [ready, look, html, css, own])
   return (
     <div className="mail__letter" data-shown={shown ? '' : undefined}>
