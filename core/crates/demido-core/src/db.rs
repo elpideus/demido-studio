@@ -933,7 +933,9 @@ const MIGRATIONS: &[&str] = &[
         is_on   INTEGER NOT NULL DEFAULT 1,
         used    INTEGER NOT NULL DEFAULT 0,
         used_at INTEGER
-     ) STRICT;",
+     ) STRICT;
+     CREATE INDEX email_outbox_of_account ON email_outbox (account);
+     CREATE INDEX email_rules_of_account ON email_rules (account);",
 ];
 
 pub struct Db {
