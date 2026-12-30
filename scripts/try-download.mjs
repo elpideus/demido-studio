@@ -204,6 +204,11 @@ function macApp(app) {
     const lacks = MAY.filter((p) => !says.includes(p))
     if (lacks.length) faults.push(`${signed} is not signed with ${lacks.join(', ')}`)
   }
+  // What macOS shows when it asks the person. An app that asks without such words is ended on the spot.
+  for (const asks of ['NSMicrophoneUsageDescription', 'NSCameraUsageDescription']) {
+    const words = run('plutil', ['-extract', asks, 'raw', '-o', '-', join(app, 'Contents', 'Info.plist')], { ok: true })
+    if (!words.ok || !words.out.trim()) faults.push(`the app does not say why it asks (${asks})`)
+  }
   return { ...got, bundle: app, faults, remove: () => rmSync(app, { recursive: true }) }
 }
 
@@ -283,7 +288,7 @@ async function updateItself({ see, env, home }, got, { file, signature, platform
     see(placed, `${mark.what}: replaced with the new`, `${mark.what}: still the old, four minutes after the update was fetched. It said:\n${last()}`)
     if (!placed) return
     const again = await until(120, () => running().find((p) => p.name === 'demido-desktop' && p.pid !== first.pid))
-    see(again && !running().some((p) => p.pid === first.pid), 'the app that ran ended, and the new one was started', 'the new app was not started, or the old one still runs')
+    see(again && !running().some((p) => p.pid === first.pid), 'the app that ran ended, and the new one was started', `the new app was not started, or the old one still runs. It said:\n${last()}`)
     // Windows' setup starts the app as the desktop would, without what this try gave it: it is in its usual folder then.
     const usual = SYSTEM === 'win32' ? join(process.env.LOCALAPPDATA, 'demido', 'data') : home
     const its = await until(120, async () => [home, usual].map((h) => ({ h, core: note(h) })).find(({ core }) => core && running().some((p) => p.pid === core.pid)))

@@ -158,6 +158,9 @@ place on the screen, and what a browser keeps), which you can delete as well:
 | Windows | `%LOCALAPPDATA%\studio.demido.desktop` |
 | macOS | `studio.demido.desktop` in `~/Library/Application Support`, `~/Library/Caches` and `~/Library/WebKit` |
 
+On Windows the setup also leaves a small entry in the registry, `HKEY_CURRENT_USER\Software\The Demido Studio authors`: the folder and the
+language you chose, for the next time. It goes too when you tick "Delete the application data".
+
 Keys and passwords you gave Demido are in your system's own keyring, under "demido"; the app's Providers and accounts pages remove
 them.
 
