@@ -302,7 +302,7 @@ pub(super) fn shown(url: &Url) -> String {
     short.to_string()
 }
 
-fn authority(url: &Url) -> String {
+pub(super) fn authority(url: &Url) -> String {
     format!("{}:{}", url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0))
 }
 

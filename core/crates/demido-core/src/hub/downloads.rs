@@ -338,6 +338,13 @@ impl Hub {
 
     /// Puts a download at the end of the list, and begins it if it is its turn.
     pub(super) fn add(self: &Arc<Self>, new: New) -> Result<Download> {
+        for name in std::iter::once(new.local_id.as_str()).chain(new.pieces.iter().map(|p| base_name(&p.file.path))) {
+            if !super::may_be_named(name) {
+                return Err(Error::Invalid(format!("\"{}\" cannot be the name of a model here.", name.escape_debug())));
+            }
+        }
+        let _one = self.adding.lock().unwrap_or_else(|e| e.into_inner());
+        let total: u64 = new.pieces.iter().map(|p| p.file.size).sum();
         let going = |e: &Entry| e.download.local_id == new.local_id && Path::new(&e.download.folder) == new.folder;
         // Asked for again while it goes, waits or is paused: the one there is, which goes on.
         let there = self.list().iter().find(|e| going(e) && e.download.state != "done").cloned();
@@ -348,11 +355,12 @@ impl Hub {
             if there.download.is_going() {
                 return Err(Error::Busy(format!("{} is being downloaded from somewhere else already. Take that download off the list first.", new.local_id)));
             }
-            // Another file under that name, given up or stopped: what came of it is no part of this one.
+            // Another file under that name, given up or stopped: what came of it is no part of this one, and its room is
+            // free again. It is only given up for one that can come.
+            self.room_for(&new.folder, total.saturating_sub(here_of(&there)))?;
             self.list().retain(|e| e.download.id != there.download.id);
             let _ = std::fs::remove_dir_all(incoming_of(&there.download));
         }
-        let total: u64 = new.pieces.iter().map(|p| p.file.size).sum();
         self.room_for(&new.folder, total)?;
         let download = Download {
             id: uuid::Uuid::now_v7().to_string(),

@@ -180,8 +180,8 @@ impl Hub {
     }
 
     /// Asks the places the models came from, those that are due. `asked`: the person asked, for all of them; else a few,
-    /// each once a week. Whether anything new was found. One place that does not answer ends the round, and is asked again
-    /// at the next.
+    /// each once a week. Whether anything new was found. A place that does not answer is left alone for the rest of the
+    /// round and asked again at the next; the models of other places are looked at all the same.
     pub async fn look_for_newer(&self, models: &[Downloaded], asked: bool, machine: Machine) -> Result<bool> {
         let looks = self.looks();
         let age = if asked { WHEN_ASKED } else { BY_ITSELF };
@@ -194,12 +194,18 @@ impl Hub {
             .collect();
         // Those looked at longest ago first.
         due.sort_by_key(|(m, _)| looks.get(&key_of(m)).map_or(0, |l| l.looked_at));
-        if !asked {
-            due.truncate(A_ROUND);
-        }
-        let mut any = false;
-        for (i, (m, source)) in due.into_iter().enumerate() {
-            if i > 0 {
+        let (mut any, mut looked) = (false, 0);
+        let (mut silent, mut said) = (Vec::new(), None);
+        for (m, source) in due {
+            if !asked && looked == A_ROUND {
+                break;
+            }
+            // The place that is asked: a hub, or the server of an address.
+            let place = (source.place, source.address.as_deref().and_then(|a| url::Url::parse(a).ok()).map(|u| super::places::authority(&u)));
+            if silent.contains(&place) {
+                continue;
+            }
+            if looked > 0 || said.is_some() {
                 tokio::time::sleep(if self.stand_ins.is_empty() { BETWEEN } else { Duration::ZERO }).await;
             }
             let found = match self.newer_of(&source, machine).await {
@@ -211,8 +217,13 @@ impl Hub {
                 }),
                 // It is gone from there, or not shown any more: there is nothing newer, and it is asked again in a week.
                 Err(Error::NotFound(_) | Error::Invalid(_)) => None,
-                Err(e) => return Err(e),
+                Err(e) => {
+                    silent.push(place);
+                    said.get_or_insert(e);
+                    continue;
+                }
             };
+            looked += 1;
             let is_new = found.is_some() && looks.get(&key_of(m)).and_then(|l| l.found.as_ref()).map(|f| &f.mark) != found.as_ref().map(|f| &f.mark);
             self.keep_look(key_of(m), |l| (l.looked_at, l.downloaded_at, l.found) = (now_ms(), source.downloaded_at, found));
             if is_new {
@@ -220,7 +231,11 @@ impl Hub {
                 self.events.append("model.newer", Some(&m.model), json!({ "from": self.where_from(&source) }))?;
             }
         }
-        Ok(any)
+        match said {
+            // The person is told of a place that did not answer; by itself, only a round that came to nothing is worth a word.
+            Some(e) if asked || looked == 0 => Err(e),
+            _ => Ok(any),
+        }
     }
 
     /// The files of a model as its place has them now, when they are others than were downloaded; and when that changed.

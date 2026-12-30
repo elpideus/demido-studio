@@ -120,7 +120,7 @@
   .mdl-pick label { display: flex; align-items: center; gap: var(--d-space-10); min-height: var(--d-size-control-lg); padding-inline: var(--d-space-12); cursor: pointer; }
   .mdl-pick span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mdl-pick small { flex: none; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; }
-  .mdl-folders { display: grid; margin: 0; padding: 0; list-style: none; }
+  .mdl-folders { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; }
   .mdl-folders > li { display: flex; align-items: center; gap: var(--d-space-10); min-height: var(--d-size-control-lg); }
   .mdl-folders > li + li { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
   .mdl-folders .d-icon { flex: none; color: var(--d-color-text-tertiary); }

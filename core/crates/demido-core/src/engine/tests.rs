@@ -560,6 +560,65 @@ fn the_routers_news_becomes_demidos() {
     assert_eq!(events.after(3, 10).unwrap().iter().map(|e| e.data["crashed"].as_bool()).collect::<Vec<_>>(), [Some(false), Some(true)]);
 }
 
+/// Folders of models are often called the same ("models"), and hold the same model: each has a name of its own, so that what
+/// is asked of one is done to that one.
+#[tokio::test]
+async fn one_model_in_several_folders_of_the_same_name_has_a_name_in_each() {
+    let w = world("same-names", false);
+    let folders: Vec<PathBuf> = ["one", "two", "three"].iter().map(|d| w.home.join(d).join("models")).collect();
+    for (i, dir) in folders.iter().enumerate() {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("small.gguf"), vec![0u8; 200 + i]).unwrap();
+    }
+    w.settings.set("models.folders", json!(std::env::join_paths(&folders).unwrap().to_string_lossy())).unwrap();
+    let mine: Vec<LocalModel> = w.engine.list().await.unwrap().models.into_iter().filter(|m| m.id.starts_with("small")).collect();
+    let mut names: Vec<&str> = mine.iter().map(|m| m.id.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["small", "small (models)", "small (models, 2)", "small (models, 3)"]);
+    for m in &mine {
+        assert_eq!(w.engine.downloaded_one(&m.id).unwrap().folder, m.folder.as_ref().map_or(w.home.join("models"), PathBuf::from), "{}", m.id);
+    }
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
+/// A model whose name another folder has too is still known by its file: the part lent to it can be taken away again.
+#[tokio::test]
+async fn a_vision_part_lent_to_a_model_named_with_its_folder_can_be_taken_away_again() {
+    let w = world("lend-twin", false);
+    let folder = w.home.join("more");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("small.gguf"), vec![0u8; 200]).unwrap();
+    std::fs::write(folder.join(".sources.json"), r#"{"small": {"repo": "test/small-GGUF", "files": [{"path": "small.gguf", "size": 200}]}}"#).unwrap();
+    w.settings.set("models.folders", json!(folder.display().to_string())).unwrap();
+    let part = w.home.join("downloaded/mmproj-test-f16.gguf");
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, vec![1u8; 40]).unwrap();
+    let given = w.engine.add_vision_part("small (more)", &part, json!({ "repo": "test/base-GGUF" })).await.unwrap();
+    assert_eq!((given.id.as_str(), given.file.as_str(), given.deletable), ("small (more)", "small", true));
+    let back = w.engine.take_vision_part("small (more)").await.unwrap();
+    assert_eq!((back.file.as_str(), back.size, back.vision_part), ("small.gguf", 200, None));
+    assert!(folder.join("small.gguf").is_file() && w.home.join("models/small.gguf").is_file());
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
+/// A folder of the person's may be another program's too (K38): a model only found there stays the file it is.
+#[tokio::test]
+async fn a_model_found_in_a_folder_of_the_persons_is_not_made_a_folder() {
+    let w = world("lend-theirs", false);
+    let folder = w.home.join("theirs");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("other.gguf"), vec![0u8; 200]).unwrap();
+    w.settings.set("models.folders", json!(folder.display().to_string())).unwrap();
+    let part = w.home.join("mmproj-test-f16.gguf");
+    std::fs::write(&part, vec![1u8; 40]).unwrap();
+    let said = w.engine.add_vision_part("other", &part, json!({ "repo": "test/base-GGUF" })).await.unwrap_err().to_string();
+    assert!(said.contains("Move it"), "{said}");
+    // And known before a part is downloaded for it.
+    assert!(w.engine.may_have_a_part("other").is_err() && w.engine.may_have_a_part("small").is_ok());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(), ["other.gguf"]);
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
 /// A vision part lent to a model made without it (L37): the model of one file becomes a folder of its name holding it
 /// and the part, keeps its name and what was tried of its words, is said to see, and is that file again when the part is
 /// taken away. A part the model came with is never taken.

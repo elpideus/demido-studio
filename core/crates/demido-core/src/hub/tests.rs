@@ -102,6 +102,67 @@ fn files_are_grouped_into_quantizations_and_the_best_that_fits_is_recommended() 
 }
 
 #[test]
+fn a_file_named_as_a_way_out_of_the_folder_is_no_model() {
+    let bad = ["...gguf", ".gguf", "sub/...gguf", "..\\..\\up.gguf", ".hidden.gguf", "con.gguf", "a:b.gguf", "line\nbreak.gguf"];
+    let mut siblings: Vec<Value> = bad.iter().map(|name| sibling(name, 100)).collect();
+    siblings.extend([sibling("sub/..mmproj-f16.gguf", 5), sibling("good-Q4_K_M.gguf", 100)]);
+    let (quants, vision, others) = quants_from(&siblings, None, &MACHINE, &|_| false);
+    assert_eq!(quants.iter().map(|q| q.local_id.as_str()).collect::<Vec<_>>(), ["good-Q4_K_M"]);
+    assert!(vision.is_none() && others.is_empty(), "{vision:?} {others:?}");
+}
+
+/// Names seen on Hugging Face on 2026-12-30: 108 of the 400 repositories downloaded most have several files that name the
+/// same quantization.
+#[test]
+fn each_size_has_a_name_of_its_own() {
+    let siblings = [
+        sibling("UD-Q5_K_M/Coder-UD-Q5_K_M.gguf", 900),
+        sibling("Q5_K_M/Coder-Q5_K_M.gguf", 950),
+        sibling("v2/Coder-Q5_K_M.gguf", 960),
+        sibling("old/first/Coder-Q5_K_M.gguf", 970),
+        sibling("Coder-BF16-mtp.gguf", 2_010),
+        sibling("Coder-BF16.gguf", 2_000),
+    ];
+    let (quants, _, _) = quants_from(&siblings, None, &MACHINE, &|_| false);
+    let named = quants.iter().map(|q| (q.name.as_str(), q.files[0].path.as_str())).collect::<Vec<_>>();
+    assert_eq!(
+        named,
+        [
+            ("BF16", "Coder-BF16.gguf"),
+            ("Coder-BF16-mtp", "Coder-BF16-mtp.gguf"),
+            ("Coder-UD-Q5_K_M", "UD-Q5_K_M/Coder-UD-Q5_K_M.gguf"),
+            ("Coder-Q5_K_M", "Q5_K_M/Coder-Q5_K_M.gguf"),
+            ("Q5_K_M", "v2/Coder-Q5_K_M.gguf"),
+            ("old/first/Coder-Q5_K_M", "old/first/Coder-Q5_K_M.gguf"),
+        ],
+        "the shortest keeps the short name, and the order is still by quality and size"
+    );
+}
+
+/// As in Qwen/Qwen2.5-Coder-7B-Instruct-GGUF: one file, and the same in two parts.
+#[test]
+fn a_model_there_whole_and_in_parts_is_there_once() {
+    let siblings = [
+        sibling("m-q4_0-00001-of-00002.gguf", 398),
+        sibling("m-q4_0-00002-of-00002.gguf", 45),
+        sibling("m-q4_0.gguf", 443),
+        sibling("m-q8_0-00001-of-00002.gguf", 398),
+        sibling("m-q8_0-00002-of-00002.gguf", 412),
+    ];
+    let (quants, _, others) = quants_from(&siblings, None, &MACHINE, &|_| false);
+    assert_eq!(quants.iter().map(|q| (q.name.as_str(), q.size, q.files.len())).collect::<Vec<_>>(), [("Q8_0", 810, 2), ("Q4_0", 443, 1)]);
+    assert!(others.is_empty());
+}
+
+/// As in cdiamond/Qwen3.8-27B-iMatrix-NVFP4-MTP-GGUF, which offered nothing.
+#[test]
+fn a_model_named_after_its_importance_matrix_is_a_model_and_the_matrix_is_not() {
+    let siblings = [sibling("M-27B-iMatrix-NVFP4.gguf", 15_000_000_000), sibling("imatrix-agentic.gguf", 13_000_000)];
+    let (quants, _, others) = quants_from(&siblings, Some(27_000_000_000), &MACHINE, &|_| false);
+    assert_eq!((quants.len(), others.len()), (1, 1), "{quants:?}");
+}
+
+#[test]
 fn what_a_model_does_is_read_from_its_own_files() {
     let item = json!({
         "id": "ggml-org/gemma-3-4b-it-GGUF", "author": "ggml-org", "downloads": 1000, "likes": 50, "trendingScore": 12.5, "gated": false,

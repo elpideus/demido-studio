@@ -57,6 +57,8 @@ struct Stage {
     /// Without a size, a stamp or ranges, as a page that makes its files as it goes.
     bare: HashSet<String>,
     checksums: bool,
+    /// It answers everything with an error of its own.
+    broken: bool,
     asked: Vec<(String, Option<String>)>,
 }
 
@@ -67,6 +69,9 @@ async fn stand_in(State(stage): State<Shared>, headers: HeaderMap, request: Requ
     let range = headers.get(header::RANGE).and_then(|r| r.to_str().ok()).map(str::to_string);
     let mut stage = stage.lock().unwrap();
     stage.asked.push((path.clone(), range.clone()));
+    if stage.broken {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     if let Some(value) = stage.instead.get(&path) {
         return ([(header::CONTENT_TYPE, "application/json")], value.to_string()).into_response();
     }
@@ -524,4 +529,129 @@ async fn a_newer_version_leaves_what_the_person_added_to_the_models_folder() {
         assert_eq!(std::fs::read(w.models.join("m/mmproj-m.gguf")).unwrap(), b"sees");
         assert!(!w.models.join(".incoming/m.before").exists());
     }
+}
+
+/// Hugging Face's answer for a repository with these files, and the files.
+fn on_hugging_face(w: &World, repo: &str, files: &[(&str, Vec<u8>)]) {
+    let mut stage = w.stage.lock().unwrap();
+    let siblings: Vec<Value> = files.iter().map(|(name, bytes)| json!({ "rfilename": name, "size": bytes.len(), "lfs": { "size": bytes.len(), "sha256": sha(bytes) } })).collect();
+    stage.instead.insert(format!("/api/models/{repo}"), json!({ "id": repo, "sha": "abc", "gated": false, "siblings": siblings }));
+    for (name, bytes) in files {
+        stage.files.insert(format!("/{repo}/resolve/abc/{name}"), bytes.clone());
+    }
+}
+
+#[tokio::test]
+async fn no_name_from_elsewhere_leads_out_of_the_folder_of_downloads() {
+    let w = world().await;
+    std::fs::write(w.models.join("mine.gguf"), b"the person's own").unwrap();
+    std::fs::create_dir_all(w.models.join(INCOMING).join("another")).unwrap();
+    // A file whose name without its ending is the folder above, and one that has no name before its ending.
+    for name in ["...gguf", ".gguf"] {
+        on_hugging_face(&w, "test/odd", &[(name, a_model("Odd", 80_000))]);
+        w.slow(&format!("/test/odd/resolve/abc/{name}"));
+        let hub = w.again();
+        for quant in ["..", ""] {
+            if let Ok(started) = hub.start("test/odd", quant, MACHINE).await {
+                hub.stop(&started.id, true).await.unwrap();
+            }
+        }
+        assert!(w.models.join("mine.gguf").exists(), "a download of {name:?} taken off the list took every model with it");
+        assert!(w.models.join(INCOMING).join("another").exists(), "a download of {name:?} taken off the list took the others' files with it");
+        // However a download comes to be named so, it is not begun.
+        let one = HubFile { path: name.into(), size: 10, sha256: None };
+        let new = super::downloads::New {
+            pieces: hub.pieces_of(Place::HuggingFace, "test/odd", "abc", &[one]),
+            shape: super::downloads::Shape::File,
+            source: Default::default(),
+            local_id: name.trim_end_matches(".gguf").into(),
+            folder: w.models.clone(),
+            from: String::new(),
+            gated: false,
+            part_for: None,
+            replaces: None,
+        };
+        assert!(hub.add(new).is_err(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn of_two_sizes_with_one_quantization_the_one_asked_for_is_downloaded() {
+    let w = world().await;
+    let (plain, dynamic) = (a_model("Plain", 100), a_model("Dynamic", 300));
+    on_hugging_face(&w, "test/two", &[("Q5_K_M/two-Q5_K_M.gguf", plain), ("UD-Q5_K_M/two-UD-Q5_K_M.gguf", dynamic.clone())]);
+    let detail = w.hub.detail_at(Place::HuggingFace, "test/two", MACHINE).await.unwrap();
+    let wanted = detail.quants.iter().find(|q| q.local_id == "two-UD-Q5_K_M").unwrap();
+    // As the window asks for it: by the name it shows.
+    let started = w.hub.start("test/two", &wanted.name, MACHINE).await.unwrap();
+    assert_eq!(w.hub.wait_for(&started.id, SOON).await.unwrap().state, "done");
+    assert_eq!(std::fs::read(w.models.join("two-UD-Q5_K_M.gguf")).unwrap(), dynamic);
+    assert!(!w.models.join("two-Q5_K_M.gguf").exists());
+}
+
+#[tokio::test]
+async fn a_place_that_does_not_answer_keeps_no_other_model_from_being_looked_at() {
+    let w = world().await;
+    // One from an address whose server is gone since, and one from a hub.
+    let (gone, base) = a_stand_in().await;
+    gone.lock().unwrap().files.insert("/lost.gguf".into(), a_model("Lost", 100));
+    let old = a_model("Tiny", 5000);
+    on_modelscope(&w, &old);
+    let hub_with = |stand_ins: Vec<String>| {
+        let hub = Hub::at(w.base.clone(), w.models.clone(), w.events.clone());
+        Arc::new(hub.on_stand_ins(w.base.clone(), stand_ins, Vec::new()))
+    };
+    let both = vec![w.base.trim_start_matches("http://").to_string(), base.trim_start_matches("http://").to_string()];
+    let hub = hub_with(both.clone());
+    let lost = hub.start_address(&format!("{base}/lost.gguf"), false, MACHINE).await.unwrap();
+    assert_eq!(hub.wait_for(&lost.id, SOON).await.unwrap().state, "done");
+    let tiny = hub.start_from(Place::ModelScope, "qwen/tiny-GGUF", "Q8_0", None, MACHINE).await.unwrap();
+    assert_eq!(hub.wait_for(&tiny.id, SOON).await.unwrap().state, "done");
+    long_ago(&w, "lost");
+    long_ago(&w, "tiny-Q8_0");
+    on_modelscope(&w, &a_model("Tiny", 7000));
+    // Its server is still there and answers that it cannot, as a tunnel does whose other end is gone.
+    gone.lock().unwrap().broken = true;
+    let mine = ["lost", "tiny-Q8_0"].map(|name| Downloaded { model: name.into(), folder: w.models.clone(), noted_as: name.into() });
+    let hub = hub_with(both);
+    let looked = hub.look_for_newer(&mine, false, MACHINE).await;
+    assert_eq!(hub.newer(&mine).models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), ["tiny-Q8_0"], "{looked:?}");
+    assert!(looked.unwrap(), "a newer one was found");
+    // With nothing else to look at, it is said that the place does not answer.
+    assert!(hub.look_for_newer(&mine[..1], true, MACHINE).await.is_err());
+}
+
+#[tokio::test]
+async fn what_came_of_a_paused_download_is_not_lost_to_one_there_is_no_room_for() {
+    let w = world().await;
+    let address = w.put("/same.gguf", a_model("Same", 80_000));
+    w.slow("/same.gguf");
+    let paused = w.hub.start_address(&address, false, MACHINE).await.unwrap();
+    let part = w.models.join(INCOMING).join("same");
+    let since = Instant::now();
+    while w.hub.downloads()[0].done == 0 && since.elapsed() < SOON {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    w.hub.pause(&paused.id).await.unwrap();
+    // The same name from elsewhere, larger than any disk.
+    let siblings = json!([{ "rfilename": "same.gguf", "size": u64::MAX / 4, "lfs": { "size": u64::MAX / 4, "sha256": "00" } }]);
+    w.stage.lock().unwrap().instead.insert("/api/models/test/same".into(), json!({ "id": "test/same", "sha": "abc", "gated": false, "siblings": siblings }));
+    let said = w.hub.start("test/same", "same", MACHINE).await.unwrap_err().to_string();
+    assert!(said.contains("not room"), "{said}");
+    assert_eq!(w.hub.downloads().iter().map(|d| d.state.as_str()).collect::<Vec<_>>(), ["paused"]);
+    assert!(std::fs::read_dir(&part).unwrap().count() > 0, "what came of it is there to go on from");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_download_asked_for_many_times_at_once_is_one() {
+    let w = world().await;
+    let address = w.put("/once.gguf", a_model("Once", 80_000));
+    w.slow("/once.gguf");
+    w.hub.look(&address, false, MACHINE).await.unwrap();
+    let asked = (0..16).map(|_| {
+        let (hub, address) = (w.hub.clone(), address.clone());
+        tokio::spawn(async move { hub.start_address(&address, false, MACHINE).await.map(|d| d.id) })
+    });
+    let ids: HashSet<String> = futures_util::future::join_all(asked).await.into_iter().map(|r| r.unwrap().unwrap()).collect();
+    assert_eq!((ids.len(), w.hub.downloads().len()), (1, 1));
 }

@@ -1,4 +1,6 @@
 /* Models: those on this computer, those on Hugging Face, what is coming, and what is said of each. */
+// @ts-expect-error The window has no use for Node's types; this test reads a style as it is written.
+import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
@@ -372,6 +374,14 @@ describe('what is done with the models here', () => {
     await menuOf('Slow-3B', /Begin new sessions with it/)
     expect(screen.getByText(/new sessions begin with it/)).toBeTruthy()
     expect(document.querySelector('[data-item="Slow-3B-Q4_K_M"]')!.textContent).toContain('begins new sessions')
+  })
+})
+
+describe('the lists in the dialogs', () => {
+  // A grid's column is as wide as its longest line unless told otherwise: one long path then took every "Take away" out of the dialog.
+  it('are never wider than the dialog, however long a path is', () => {
+    const css: string = readFileSync('src/features/models/models.css', 'utf8')
+    for (const list of ['mdl-folders', 'mdl-pick']) expect(new RegExp(`\\n  \\.${list} \\{([^}]*)\\}`).exec(css)![1], list).toContain('grid-template-columns: minmax(0, 1fr);')
   })
 })
 

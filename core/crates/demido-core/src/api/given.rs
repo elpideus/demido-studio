@@ -146,7 +146,8 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Came {
         let bearer = text("authorization").and_then(|a| a.split_once(' ')).filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer")).map(|(_, key)| key.trim());
         Ok(Self {
             asker: Asker { beyond, source, program: program_in(text("user-agent").unwrap_or_default()), origin: text("origin").map(str::to_string) },
-            key: text("x-api-key").map(str::trim).or(bearer).filter(|k| !k.is_empty()).map(str::to_string),
+            // An empty one is none: programs told to use another place's models send their own key empty beside the token.
+            key: text("x-api-key").map(str::trim).filter(|k| !k.is_empty()).or(bearer).filter(|k| !k.is_empty()).map(str::to_string),
             anthropic: parts.headers.contains_key("anthropic-version"),
         })
     }
@@ -515,6 +516,18 @@ mod tests {
         let presets = std::fs::read_to_string(home.join("engine/presets.ini")).unwrap();
         assert!(presets.contains("[embed]\nembeddings = true"), "{presets}");
         engine.shutdown().await;
+    }
+
+    /// As Claude Code sends them when it is told to use another place's models: its own key left empty, the token beside it.
+    #[tokio::test]
+    async fn an_empty_key_beside_a_good_one_is_no_key() {
+        let home = crate::testing::TempDir::new("demido-given-empty");
+        let (app, _) = world(&home);
+        let r = router(app.clone());
+        let key = app.given.add_key("Terminal").unwrap().secret;
+        let with = |x: &str| request("GET", "/v1/models").header("x-api-key", x).header("authorization", format!("Bearer {key}")).body(Body::empty()).unwrap();
+        assert_eq!(send(&r, with("")).await.0, StatusCode::OK);
+        assert_eq!(send(&r, with("dmk_not_one")).await.0, StatusCode::UNAUTHORIZED, "one that is written is the one that counts");
     }
 
     #[tokio::test]

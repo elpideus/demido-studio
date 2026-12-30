@@ -258,6 +258,10 @@ fn move_one(from: &Path, to: &Path, course: &Course) -> Result<Option<PathBuf>> 
     std::fs::create_dir_all(source.join(INCOMING_PARTS))?;
     let done = (|| {
         copy_beside(from, &copy, course)?;
+        // Copying takes minutes: what came there meanwhile is not Demido's to write over.
+        if to.exists() {
+            return Err(Error::Invalid(format!("There is a {name} in that folder already.")));
+        }
         // From here on it is a matter of names, each put back when the next cannot be given.
         std::fs::rename(from, &away)?;
         if let Err(e) = std::fs::rename(&copy, to) {
@@ -695,6 +699,34 @@ mod tests {
         c.stop.store(true, Ordering::Relaxed);
         assert!(matches!(copy_beside(&from, &to, &c), Err(Error::Stopped(_))));
         assert!(!to.exists() && from.join("a.gguf").exists());
+    }
+
+    /// `/dev/shm` is another disk than the temporary folder to Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_came_there_while_it_was_copied_is_not_written_over() {
+        let (here, there) = (TempDir::new("demido-move-late"), PathBuf::from(format!("/dev/shm/demido-move-late-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir(&there).unwrap();
+        if on_one_disk(&here, &there) {
+            std::fs::remove_dir(&there).unwrap();
+            return;
+        }
+        let (from, to) = (here.join("m.gguf"), there.join("m.gguf"));
+        std::fs::write(&from, vec![7u8; 40 * 1024 * 1024]).unwrap();
+        let c = course();
+        let done = std::thread::scope(|s| {
+            let moving = s.spawn(|| move_one(&from, &to, &c));
+            while c.copied.load(Ordering::Relaxed) == 0 && !moving.is_finished() {
+                std::thread::yield_now();
+            }
+            std::fs::write(&to, b"another program's").unwrap();
+            moving.join().unwrap()
+        });
+        let (kept, left) = (std::fs::read(&to).unwrap(), std::fs::read_dir(&there).unwrap().count());
+        std::fs::remove_dir_all(&there).unwrap();
+        assert_eq!(kept, b"another program's");
+        assert!(done.unwrap_err().to_string().contains("There is a m.gguf in that folder already"));
+        assert!(from.exists() && !here.join(INCOMING_PARTS).exists() && left == 1, "the model is where it was, and nothing is left of the copy");
     }
 
     #[cfg(unix)]

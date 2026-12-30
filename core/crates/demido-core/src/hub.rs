@@ -169,6 +169,13 @@ fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Whether a name from elsewhere can be a model's here, or one of its files'. It becomes a path in the models folder, and a
+/// download taken off the list deletes the folder of its name: `..` would be every model there is. One that begins with a
+/// dot is Demido's own, or hidden.
+fn may_be_named(name: &str) -> bool {
+    !name.starts_with('.') && crate::files::is_plain_name(name)
+}
+
 // ----- what is shown --------------------------------------------------------------------------------------
 
 /// A model as a search lists it.
@@ -417,15 +424,18 @@ fn quants_from(siblings: &[Value], params: Option<u64>, machine: &Machine, on_di
         .iter()
         .filter_map(|s| {
             let path = s.get("rfilename").and_then(Value::as_str)?.to_string();
-            path.to_lowercase().ends_with(".gguf").then(|| HubFile {
+            let name = base_name(&path);
+            let usable = name.to_lowercase().ends_with(".gguf") && may_be_named(name) && may_be_named(name.trim_end_matches(".gguf"));
+            usable.then(|| HubFile {
                 size: s.get("size").and_then(Value::as_u64).or_else(|| s.pointer("/lfs/size").and_then(Value::as_u64)).unwrap_or(0),
                 sha256: s.pointer("/lfs/sha256").and_then(Value::as_str).map(str::to_string),
                 path,
             })
         })
         .collect();
-    // Calibration data for making quantizations is a GGUF file too, and no model.
-    let (mut others, files): (Vec<HubFile>, Vec<HubFile>) = files.into_iter().partition(|f| f.path.to_lowercase().contains("imatrix"));
+    // Calibration data for making quantizations is a GGUF file too, and no model. A model made with it may be named after
+    // it: that one has at least a bit for each weight.
+    let (mut others, files): (Vec<HubFile>, Vec<HubFile>) = files.into_iter().partition(|f| f.path.to_lowercase().contains("imatrix") && params.is_none_or(|p| f.size < p / 8));
     let (vision, models): (Vec<HubFile>, Vec<HubFile>) = files.into_iter().partition(|f| f.path.to_lowercase().contains("mmproj"));
     // Of several vision parts, the one in half precision: the size llama.cpp's own builds use.
     let vision_part = ["F16", "BF16", "F32"].iter().find_map(|kind| vision.iter().find(|f| f.path.to_uppercase().contains(kind)).cloned()).or_else(|| vision.first().cloned());
@@ -435,6 +445,12 @@ fn quants_from(siblings: &[Value], params: Option<u64>, machine: &Machine, on_di
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, group)) => group.push(file),
             None => groups.push((key, vec![file])),
+        }
+    }
+    // Some makers give one size both whole and in parts (Qwen's own repositories): the whole file is all of it.
+    for (key, group) in &mut groups {
+        if let Some(whole) = group.iter().position(|f| f.path == *key) {
+            *group = vec![group.swap_remove(whole)];
         }
     }
     // A file much smaller than this model would be in its quantization is another model that comes with it:
@@ -470,8 +486,20 @@ fn quants_from(siblings: &[Value], params: Option<u64>, machine: &Machine, on_di
         })
         .collect();
     quants.sort_by_key(|q| (rank_of(&q.name), q.size));
+    // A size is asked for by its name, so no two have the same: of several files in one quantization, the one named most
+    // plainly keeps the short name, and the others go by their file's, or by their path where that is taken too.
+    let path_of = |q: &HubQuant| without_shard(&q.files[0].path).trim_end_matches(".gguf").to_string();
+    let mut plainest: Vec<usize> = (0..quants.len()).collect();
+    plainest.sort_by_key(|i| (quants[*i].local_id.len(), path_of(&quants[*i]).len()));
+    let mut taken: Vec<String> = Vec::new();
+    for i in plainest {
+        let q = &quants[i];
+        let name = [q.name.clone(), q.local_id.clone()].into_iter().find(|name| !taken.contains(name)).unwrap_or_else(|| path_of(q));
+        taken.push(name.clone());
+        quants[i].name = name;
+    }
     // The best quality that fits on the card. Unquantized files only when nothing else fits.
-    let best = |allow_unquantized: bool| quants.iter().position(|q| q.fits == "fits" && (allow_unquantized || !UNQUANTIZED.contains(&q.name.as_str())));
+    let best = |allow_unquantized: bool| quants.iter().position(|q| q.fits == "fits" && (allow_unquantized || !quant_of(&q.name).is_some_and(|name| UNQUANTIZED.contains(&name))));
     let chosen = best(false).or_else(|| best(true)).or_else(|| {
         // Nothing fits on the card: the smallest that runs at all.
         quants.iter().enumerate().filter(|(_, q)| q.fits == "slow").min_by_key(|(_, q)| q.size).map(|(i, _)| i)
@@ -527,6 +555,8 @@ pub struct Hub {
     /// How long before a download whose connection broke is tried again, each time. Empty: it is not.
     waits: Vec<Duration>,
     keeping_looks: Mutex<()>,
+    /// Held while a download is put on the list: the same one asked for twice at once is one.
+    adding: Mutex<()>,
     /// Whoever has the models loaded: asked before a file of one is another.
     uses: OnceLock<Arc<dyn Uses>>,
     /// Addresses on this computer that count as the internet's (`127.0.0.1:1234`): a test's stand-ins.
@@ -561,6 +591,7 @@ impl Hub {
             stops: Mutex::default(),
             waits: Vec::new(),
             keeping_looks: Mutex::default(),
+            adding: Mutex::default(),
             uses: OnceLock::new(),
             stand_ins: Arc::default(),
             vault: None,

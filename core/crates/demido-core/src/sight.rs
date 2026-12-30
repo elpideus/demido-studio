@@ -293,6 +293,8 @@ impl Sight {
         if let Some(going) = self.lendings.lock().unwrap_or_else(|e| e.into_inner()).get(model).filter(|l| matches!(l.state.as_str(), "downloading" | "trying")) {
             return Ok(going.clone());
         }
+        // Known before anything is downloaded for it.
+        self.engine.may_have_a_part(model)?;
         let state = self.state(model, machine, false).await?;
         if state.sees {
             return Err(Error::Invalid(format!("{model} sees already.")));

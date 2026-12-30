@@ -558,6 +558,18 @@ impl Engine {
         })
     }
 
+    /// Whether a vision part may be put beside a model's file. In a folder of the person's, which may be another program's
+    /// too, only what Demido put there is changed (K38): there, a model that became a folder would be gone for that program.
+    pub fn may_have_a_part(&self, id: &str) -> Result<()> {
+        let m = self.on_disk_named(id)?;
+        match m.folder {
+            Some(folder) if !m.deletable => {
+                Err(Error::Invalid(format!("{id} is in a folder of yours ({folder}), and Demido changes nothing there that it did not put there itself. Move it to Demido's own folder first.")))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Gives a model the vision part downloaded for it (L37, H6): unloaded first, a model of one file becomes a folder
     /// of its name holding it and the part, and the part goes into a folder model; where it came from is written in
     /// `.sources.json`; what was tried of its words is carried over. The runtime is started again, when it answers
@@ -567,6 +579,7 @@ impl Engine {
         if m.vision_part.is_some() {
             return Err(Error::Invalid(format!("{id} has a vision part already.")));
         }
+        self.may_have_a_part(id)?;
         let before = self.identity(&m);
         self.unload_and_wait(id, "its vision part changes").await;
         let path = self.path_of(&m);
@@ -576,11 +589,13 @@ impl Engine {
             std::fs::rename(part, path.join(name))?;
         } else {
             // Made beside, complete, then given the model's name: never half a model under it.
-            let making = dir.join(INCOMING_PARTS).join(id);
+            // Its file's name, not its own: that may say its folder too ("Qwen3 (models)").
+            let named = Self::noted_as(&m);
+            let making = dir.join(INCOMING_PARTS).join(&named);
             std::fs::create_dir_all(&making)?;
             std::fs::rename(part, making.join(name))?;
             std::fs::rename(&path, making.join(&m.file))?;
-            std::fs::rename(&making, dir.join(id))?;
+            std::fs::rename(&making, dir.join(&named))?;
         }
         self.note_vision_part(&dir, &m, Some(note));
         self.headers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
@@ -606,10 +621,10 @@ impl Engine {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.models_dir.clone());
         if let [only] = rest.as_slice()
             && only.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
-            && let Some(stem) = only.file_stem().filter(|s| s.to_string_lossy() == id)
+            && let Some(stem) = only.file_stem().filter(|s| s.to_string_lossy() == m.file)
         {
             let file = dir.join(format!("{}.gguf", stem.to_string_lossy()));
-            let moved_out = dir.join(INCOMING_PARTS).join(format!("{id}.gguf"));
+            let moved_out = dir.join(INCOMING_PARTS).join(format!("{}.gguf", m.file));
             std::fs::create_dir_all(dir.join(INCOMING_PARTS))?;
             std::fs::rename(only, &moved_out)?;
             std::fs::remove_dir(&path)?;
@@ -1176,8 +1191,18 @@ impl Engine {
                 if i > 0 { std::fs::read(dir.join(".sources.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() } else { Default::default() };
             for mut m in self.on_disk_in(&dir) {
                 m.deletable = i == 0 || noted.get(&Self::noted_as(&m)).is_some_and(|s| s["moved_at"].is_i64() || s["files"].as_array().is_some_and(|f| !f.is_empty()));
-                if found.iter().any(|f| f.id == m.id) {
-                    m.id = format!("{} ({})", m.id, dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                let taken = |id: &str| found.iter().any(|f| f.id == id);
+                if taken(&m.id) {
+                    let named = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    // Several folders may be called the same too ("models"): counted, in the order they were added.
+                    let mut id = format!("{} ({named})", m.id);
+                    for n in 2.. {
+                        if !taken(&id) {
+                            break;
+                        }
+                        id = format!("{} ({named}, {n})", m.id);
+                    }
+                    m.id = id;
                 }
                 m.folder = folder.clone();
                 found.push(m);
