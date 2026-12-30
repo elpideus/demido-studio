@@ -2,16 +2,14 @@
    the loudspeaker Demido speaks through (DECISIONS V20). */
 import { useEffect, useRef, useState } from 'react'
 import { Mic, MicOff, Volume2 } from 'lucide-react'
-import { chooseDevice, choosesSpeaker, openMicrophone, throughSpeaker, useDevices, type Device } from '@/data/voice'
+import { chooseDevice, choosesSpeaker, NO_MICROPHONE, openMicrophone, throughSpeaker, useDevices, type Device } from '@/data/voice'
 import { Button, Select, SettingRow } from '@/ui'
 
 type State = 'asks' | 'allowed' | 'blocked' | 'none' | 'closed'
-const SAID: Record<State, string> = {
+const SAID = {
   asks: 'You are asked for it the first time.',
   allowed: 'Ready. It is only open while you talk or dictate.',
-  blocked: 'It is blocked for Demido. Allow it in the settings of your browser or system.',
-  none: 'There is none on this computer. Connect one, and it is found by itself.',
-  closed: 'A browser gives it only to a secure address. Open Demido on this computer itself, or over https.',
+  ...NO_MICROPHONE,
 }
 
 /** The devices of one kind that can be told apart. A browser gives their names only once the microphone is allowed; the entries it

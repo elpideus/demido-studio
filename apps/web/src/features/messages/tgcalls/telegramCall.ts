@@ -8,6 +8,8 @@
    answers and candidates) goes encrypted with it, over the core's WebSocket and Telegram; the call itself is WebRTC,
    through Telegram's TURN servers, or straight between the two when Telegram allows it. */
 import { coreGet, coreSend } from '@/data/core'
+import { toast } from '@/data/toasts'
+import { throughSpeaker } from '@/data/voice'
 import type { P2pMessage } from './lib/calls/p2p/messages'
 import { P2pCall, type P2pCallState, type P2pCallStreams } from './lib/calls/p2p/p2pCall'
 import { CallKeyExchange } from './lib/calls/signaling/callKeyExchange'
@@ -70,6 +72,7 @@ export class TelegramCall {
   private ended = false
   private said: { connection?: string; camera?: string } = {}
   private audio = new Audio()
+  private why: string | undefined
   emojis?: string
   streams: P2pCallStreams = {}
   /** Something to show changed: the emojis, a picture, the connection. */
@@ -78,6 +81,7 @@ export class TelegramCall {
   private constructor(public account: string, public id: string, public outgoing: boolean, private video: boolean, exchange?: CallKeyExchange) {
     this.exchange = exchange ?? new CallKeyExchange(outgoing)
     this.audio.autoplay = true
+    void throughSpeaker(this.audio)
   }
 
   private get base() {
@@ -169,6 +173,8 @@ export class TelegramCall {
     }
     this.socket = socket
     await this.p2p.start()
+    this.heard()
+    this.onShow?.()
     if (!this.outgoing && this.video && !this.ended) await this.p2p.setVideoSource('camera').catch(() => undefined)
   }
 
@@ -179,6 +185,7 @@ export class TelegramCall {
 
   private changed(state: P2pCallState) {
     if (!this.p2p) return
+    this.heard()
     const streams = this.p2p.getStreams()
     if (streams.remoteAudio !== this.streams.remoteAudio) {
       this.audio.srcObject = streams.remoteAudio ?? null
@@ -194,8 +201,25 @@ export class TelegramCall {
     this.onShow?.()
   }
 
-  setMuted(muted: boolean) {
-    return this.p2p?.setMuted(muted)
+  /** The microphone is not open, and was wanted: the other side hears nothing. */
+  get silent() {
+    return !!this.p2p?.getNoMicrophone()
+  }
+
+  /** Unmuting also asks again for a microphone that could not be opened. */
+  async setMuted(muted: boolean) {
+    // Asked for again by the person: said again if it still cannot be.
+    if (!muted) this.why = undefined
+    await this.p2p?.setMuted(muted)
+    this.heard()
+    this.onShow?.()
+  }
+
+  /** Said once each time it changes. */
+  private heard() {
+    const why = this.p2p?.getNoMicrophone()
+    if (why && why !== this.why) toast(`The other side cannot hear you: the microphone is not open. ${why}`, undefined, 'task-failed')
+    this.why = why
   }
 
   async setCamera(on: boolean) {

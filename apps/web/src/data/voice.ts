@@ -46,12 +46,24 @@ export interface Snapshot { phase: Phase; lines: Line[]; problem: string | null;
 
 const PLAY_RATE = 24000
 
+/** Why a microphone cannot be had, in a person's words. */
+export const NO_MICROPHONE = {
+  blocked: 'It is blocked for Demido. Allow it in the settings of your browser or system.',
+  none: 'There is none on this computer. Connect one, and it is found by itself.',
+  closed: 'A browser gives it only to a secure address. Open Demido on this computer itself, or over https.',
+  busy: 'It is there, but it did not start: another program may be using it.',
+}
+const WHY: Record<string, keyof typeof NO_MICROPHONE> = { NotAllowedError: 'blocked', SecurityError: 'blocked', NotFoundError: 'none', OverconstrainedError: 'none', NotReadableError: 'busy', AbortError: 'busy' }
+
 /** Opens the microphone, unless it is no longer wanted by the time it is open: the browser asks the person first, and
     they may have left meanwhile. Without this, it would stay on with nothing to turn it off. Null: not wanted.
     The one the person chose, or the system's while that is not connected. */
 export async function openMicrophone(over: () => boolean): Promise<MediaStream | null> {
   const mine = useDevices.getState().microphone?.id
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(mine ? { deviceId: { ideal: mine } } : {}), echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+  const media = navigator.mediaDevices as MediaDevices | undefined
+  if (!media?.getUserMedia) throw new Error(NO_MICROPHONE.closed)
+  const stream = await media.getUserMedia({ audio: { ...(mine ? { deviceId: { ideal: mine } } : {}), echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+    .catch((e: Error) => { throw e.name in WHY ? new Error(NO_MICROPHONE[WHY[e.name]], { cause: e }) : e })
   if (!over()) return stream
   stream.getTracks().forEach((t) => t.stop())
   return null
@@ -98,7 +110,7 @@ export class Conversation {
     try {
       this.stream = await openMicrophone(() => this.run !== mine)
     } catch (e) {
-      this.set({ phase: 'closed', problem: `The microphone could not be opened: ${(e as Error).message}` })
+      this.set({ phase: 'closed', problem: `The microphone could not be opened. ${(e as Error).message}` })
       return
     }
     if (!this.stream) return
@@ -342,7 +354,7 @@ export class Dictation {
     try {
       this.stream = await openMicrophone(() => this.ended)
     } catch (e) {
-      this.onState('closed', `The microphone could not be opened: ${(e as Error).message}`)
+      this.onState('closed', `The microphone could not be opened. ${(e as Error).message}`)
       return
     }
     if (!this.stream) return

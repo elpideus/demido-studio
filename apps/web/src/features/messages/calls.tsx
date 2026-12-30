@@ -13,7 +13,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Maximize2, Mic, MicOff, Minimize2, Phone, PhoneOff, Video, VideoOff } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
 import { toast } from '@/data/toasts'
-import { openMicrophone } from '@/data/voice'
+import { openMicrophone, throughSpeaker } from '@/data/voice'
 import { Button, Icon, Tip } from '@/ui'
 import { length } from '@/ui/format'
 import { TelegramCall, type TelegramState } from './tgcalls/telegramCall'
@@ -266,30 +266,63 @@ class Sound {
   private stream: MediaStream | null = null
   private next = 0
   private ended = false
+  private opening = false
   muted = false
+  /** The microphone is not open, and was wanted: the other side hears nothing. */
+  silent = false
 
-  async start(call: Call) {
+  /** `told`: whether the microphone is open has changed. */
+  constructor(private call: Call, private told: () => void) {}
+
+  /** The other side first: they are heard while the browser still asks about the microphone. */
+  start() {
     this.play = new AudioContext()
-    try {
-      this.stream = await openMicrophone(() => this.ended)
-    } catch (e) {
-      toast(`The microphone could not be opened: ${(e as Error).message}. The other side cannot hear you.`, undefined, 'task-failed')
-    }
-    if (this.ended) return
-    const socket = new WebSocket(socketUrl(`${base(call.account, call.id)}/voice`))
+    void throughSpeaker(this.play)
+    const socket = new WebSocket(socketUrl(`${base(this.call.account, this.call.id)}/voice`))
     socket.binaryType = 'arraybuffer'
     this.socket = socket
     socket.onmessage = (m) => { if (typeof m.data !== 'string') this.hear(m.data as ArrayBuffer) }
-    if (this.stream) {
-      this.capture = new AudioContext()
-      await this.capture.audioWorklet.addModule('/voice-capture.js')
-      if (this.ended) return
-      const worklet = new AudioWorkletNode(this.capture, 'demido-capture')
-      this.capture.createMediaStreamSource(this.stream).connect(worklet)
+    return this.listen()
+  }
+
+  /** Opens the microphone; again when it could not be, or went away, and the person presses its button. */
+  async listen() {
+    if (this.stream || this.opening || this.ended) return
+    this.opening = true
+    try {
+      const stream = await openMicrophone(() => this.ended)
+      if (!stream) return
+      this.stream = stream
+      for (const track of stream.getTracks()) track.addEventListener('ended', () => { this.deaf(); toast(`The microphone went away. ${this.call.name} cannot hear you.`, undefined, 'task-failed') })
+      const capture = this.capture = new AudioContext()
+      await capture.audioWorklet.addModule('/voice-capture.js')
+      if (this.ended || this.capture !== capture) return
+      const worklet = new AudioWorkletNode(capture, 'demido-capture')
+      capture.createMediaStreamSource(stream).connect(worklet)
       worklet.port.onmessage = (e: MessageEvent<{ pcm: ArrayBuffer }>) => {
-        if (!this.muted && socket.readyState === WebSocket.OPEN) socket.send(e.data.pcm)
+        if (!this.muted && this.socket?.readyState === WebSocket.OPEN) this.socket.send(e.data.pcm)
       }
+      this.silent = false
+      this.told()
+    } catch (e) {
+      if (this.ended) return
+      this.deaf()
+      toast(`The microphone could not be opened, so ${this.call.name} cannot hear you. ${(e as Error).message}`, undefined, 'task-failed')
+    } finally {
+      this.opening = false
     }
+  }
+
+  private deaf() {
+    this.shut()
+    this.silent = true
+    this.told()
+  }
+
+  private shut() {
+    this.stream?.getTracks().forEach((t) => t.stop())
+    void this.capture?.close().catch(() => {})
+    this.stream = null; this.capture = null
   }
 
   /** The other side's voice, played after what is queued, a little behind to ride out the network. */
@@ -311,11 +344,10 @@ class Sound {
 
   stop() {
     this.ended = true
+    this.shut()
     this.socket?.close()
-    this.stream?.getTracks().forEach((t) => t.stop())
-    void this.capture?.close().catch(() => {})
     void this.play?.close().catch(() => {})
-    this.socket = null; this.stream = null; this.capture = null; this.play = null
+    this.socket = null; this.play = null
   }
 }
 
@@ -324,6 +356,7 @@ function useRing(on: boolean) {
   useEffect(() => {
     if (!on) return
     const ctx = new AudioContext()
+    void throughSpeaker(ctx)
     void ctx.resume().catch(() => {})
     const gain = ctx.createGain()
     gain.gain.value = 0
@@ -446,9 +479,10 @@ export function CallLayer() {
         return
       }
       if (c.state !== 'ringing' && !sounds.current.has(key)) {
-        const sound = new Sound()
+        const sound = new Sound(c, () => picturesChanged((n) => n + 1))
+        sound.muted = c.muted
         sounds.current.set(key, sound)
-        void sound.start(c)
+        void sound.start()
       }
       // Pictures once the call is a video one, either way; the camera's as the call says it.
       let p = pictures.current.get(key)
@@ -522,11 +556,15 @@ export function CallLayer() {
       toast(`Not done. ${e.message}`, undefined, 'task-failed')
     })
   }
+  const silent = here && !!(sounds.current.get(key)?.silent ?? telegramCalls.get(key)?.silent)
   const mute = () => {
     const sound = sounds.current.get(key)
-    if (sound) sound.muted = !c.muted
-    void telegramCalls.get(key)?.setMuted(!c.muted)
-    void coreSend<Call>('PUT', `${base(c.account, c.id)}/mute`, { muted: !c.muted }).then(shown, () => {})
+    // One that is not open is asked for again, not muted.
+    const muted = !silent && !c.muted
+    if (sound) sound.muted = muted
+    if (silent) void sound?.listen()
+    void telegramCalls.get(key)?.setMuted(muted)
+    if (muted !== c.muted) void coreSend<Call>('PUT', `${base(c.account, c.id)}/mute`, { muted }).then(shown, () => {})
   }
   const camera = async (on: boolean) => {
     if (busy) return
@@ -568,6 +606,7 @@ export function CallLayer() {
             {c.their_camera === 'declined' && !c.camera ? ' · video declined' : ''}
             {c.problem ? ` · ${c.problem}` : ''}
           </span>
+          {silent && going && <span className="call__asks">{c.name} cannot hear you: your microphone is off</span>}
           {asking && <span className="call__asks">{c.name} asks to turn on video</span>}
           {emojis && c.state !== 'ringing' && <Tip label={`If ${c.name} sees these four too, no one stands between you: the call is encrypted end to end.`}><span className="call__emojis" aria-label={`The call's key: ${emojis}`}>{emojis}</span></Tip>}
         </span>
@@ -590,7 +629,11 @@ export function CallLayer() {
           </span>
         ) : (
           <span className="call__acts">
-            {c.state === 'connected' && <Button size="sm" variant="ghost" iconOnly pressed={c.muted} aria-label={c.muted ? 'Unmute' : 'Mute'} onClick={mute}><Icon icon={c.muted ? MicOff : Mic} size="sm" /></Button>}
+            {(c.state === 'connected' || (silent && going)) && (
+              <Tip label={silent ? 'Turn on the microphone' : c.muted ? 'Unmute' : 'Mute'}>
+                <Button size="sm" variant="ghost" iconOnly pressed={c.muted || silent} aria-label={silent ? 'Turn on the microphone' : c.muted ? 'Unmute' : 'Mute'} onClick={mute}><Icon icon={c.muted || silent ? MicOff : Mic} size="sm" /></Button>
+              </Tip>
+            )}
             {here && going && (
               <Tip label={!canSend ? 'This browser cannot send video' : c.camera ? 'Turn off camera' : c.video || engine ? 'Turn on camera' : 'Ask to turn this into a video call'}>
                 <Button size="sm" variant="ghost" iconOnly pressed={c.camera} disabled={busy || (!canSend && !c.camera)} aria-label={c.camera ? 'Turn off camera' : 'Turn on camera'} onClick={() => void camera(!c.camera)}><Icon icon={c.camera ? Video : VideoOff} size="sm" /></Button>

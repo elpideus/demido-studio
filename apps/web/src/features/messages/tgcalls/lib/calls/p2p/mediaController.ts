@@ -1,6 +1,8 @@
 /* From Telegram Web A (github.com/Ajaxy/telegram-tt, GPL-3.0-or-later), src/lib/calls, at commit ebbfd41
    (2026-12-19). Unchanged unless a comment marked "Demido:" says otherwise (DECISIONS G49). */
 
+import { openMicrophone } from '@/data/voice'; // Demido
+
 export type P2pVideoSource = 'none' | 'camera' | 'screen';
 
 type FacingMode = 'user' | 'environment';
@@ -29,6 +31,9 @@ export class MediaController {
   private videoStream?: MediaStream;
 
   private isMuted = false;
+
+  // Demido: why the microphone is not open, when it was asked for and could not be.
+  noMicrophone?: string;
 
   private videoSource: P2pVideoSource = 'none';
 
@@ -183,6 +188,7 @@ export class MediaController {
     if (this.isDestroyed) return;
 
     this.audioTrack = undefined;
+    this.noMicrophone = 'It went away.'; // Demido
     this.onAudioEnded();
   };
 
@@ -206,9 +212,12 @@ export class MediaController {
 
   private async captureMicrophone() {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      return stream.getAudioTracks()[0];
-    } catch {
+      // Demido: the microphone the person chose (DECISIONS V20), and why there is none is kept, to be said.
+      const stream = await openMicrophone(() => this.isDestroyed);
+      this.noMicrophone = undefined;
+      return stream?.getAudioTracks()[0];
+    } catch (e) {
+      this.noMicrophone = (e as Error).message;
       return undefined;
     }
   }

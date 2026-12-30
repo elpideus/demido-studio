@@ -225,6 +225,11 @@ export class P2pCall {
     if (!this.isDestroyed) this.emitState();
   }
 
+  // Demido: why the other side cannot hear the person, when their microphone could not be opened or went away.
+  getNoMicrophone() {
+    return this.media?.noMicrophone;
+  }
+
   getStreams(): P2pCallStreams {
     return { ...this.remoteStreams, ownVideo: this.media?.getVideoStream() };
   }
