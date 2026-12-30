@@ -125,7 +125,7 @@ export function FolderPanel({ session, folder, focus, wide, onWide, onClose, emp
       </PanelHead>
       <div className="panel__body folder-panel">
         <div className="folder-panel__view">
-          {current?.kind === 'file' ? <Viewer key={`${session}\u0000${current.entry.path}`} bare session={session} entry={current.entry} folder={folder ?? ''} onRenamed={(e) => { close(tabKey(current)); openFile(e) }} onDeleted={() => close(tabKey(current))} />
+          {current?.kind === 'file' ? <Viewer key={`${session}\u0000${current.entry.path}`} bare session={session} entry={current.entry} folder={folder ?? ''} onRenamed={(e) => { close(tabKey(current)); openFile(e) }} onDeleted={() => close(tabKey(current))} onOpen={(e) => openFile(e)} />
             : current?.kind === 'artifact' ? <ArtifactView key={`${current.id}:${current.n ?? 'last'}`} session={session} id={current.id} n={current.n} folder={folder} onPut={openFile} />
             : (
               <div className="panel__empty">

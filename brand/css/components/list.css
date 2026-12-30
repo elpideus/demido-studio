@@ -100,7 +100,7 @@
   .d-group__end { display: flex; flex: none; align-items: center; gap: var(--d-space-2); font-variant-numeric: tabular-nums; font-weight: var(--d-font-weight-regular, 400); }
   /* What can be done with a group comes where its count stands, when the pointer or the keyboard is on it. */
   .d-group { position: relative; }
-  .d-group__more { position: absolute; inset-block-start: 50%; inset-inline-end: var(--d-space-2); display: flex; translate: 0 -50%; opacity: 0; }
+  .d-group__more { position: absolute; inset-block-start: 50%; inset-inline-end: var(--d-space-4); display: flex; translate: 0 -50%; opacity: 0; }
   .d-group:focus-within > .d-group__more, .d-group__more:has([data-popup-open]) { opacity: 1; }
   .d-group[data-acts]:focus-within > .d-group__end, .d-group[data-acts]:has([data-popup-open]) > .d-group__end { visibility: hidden; }
   @media (hover: hover) and (pointer: fine) {
