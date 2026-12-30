@@ -477,15 +477,28 @@ impl Program {
         asked.map_err(|e| unanswered(method, e))
     }
 
+    /// Why it says no more. One that never ran has done nothing, and that is certain only where the sandbox says so itself.
+    async fn ended(&mut self) -> Error {
+        let said = self.last_words.now().await;
+        if self.read == 0 && ["bwrap: execvp ", "sandbox-exec: execvp"].iter().any(|its| said.starts_with(its)) {
+            return Error::NotFound("The server could not be started, so nothing was done: its program is not here any more, or may not be run. Tools shows how it is started.".into());
+        }
+        Error::Invalid("The server ended without answering.".into())
+    }
+
     async fn asked(&mut self, request: &Value, id: i64, clock: &mut Clock, how: &How<'_>) -> Result<Answered> {
-        self.tell(request, clock, how.stop).await?;
+        // One that is gone already reads nothing: why it is, is said below.
+        match self.tell(request, clock, how.stop).await {
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => return Err(self.ended().await),
+            told => told?,
+        }
         loop {
             let line = tokio::select! {
                 line = self.next_line() => line?,
                 () = tokio::time::sleep(clock.left()) => return Err(clock.over()),
                 () = stopped(how.stop) => return Err(Error::Stopped(YOU_STOPPED_IT.into())),
             };
-            let Some(line) = line else { return Err(Error::Invalid("The server ended without answering.".into())) };
+            let Some(line) = line else { return Err(self.ended().await) };
             // A line that is not a message is a program's own talk: left out.
             let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
             match heard(&message, id) {
@@ -587,6 +600,20 @@ mod tests {
     async fn what_is_no_text_is_a_programs_own_talk() {
         let mut p = by_sh(r#"printf '\377\376 ready\n'; read asked; echo '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'; sleep 30"#);
         assert_eq!(within(&mut p, json!({}), None).await.expect("answered").unwrap(), Ok(json!({ "ok": true })));
+    }
+
+    /// A program that was taken off the computer: its tool did nothing, and "it is not known" would be wrong.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_never_ran_did_nothing() {
+        let gone = "echo 'bwrap: execvp calendar-server: No such file or directory' >&2";
+        for script in [gone.to_string(), format!("exec 0<&-; {gone}; sleep 0.2")] {
+            let said = within(&mut by_sh(&script), json!({}), None).await.expect("it ended").unwrap_err();
+            assert!(matches!(&said, Error::NotFound(why) if why.contains("nothing was done")), "{script}: {said:?}");
+        }
+        // One that said something had begun, whatever it writes after it.
+        let said = within(&mut by_sh(&format!("echo ready; {gone}")), json!({}), None).await.expect("it ended").unwrap_err();
+        assert!(matches!(said, Error::Unsure(_)), "{said:?}");
     }
 
     #[cfg(unix)]
