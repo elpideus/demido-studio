@@ -107,7 +107,7 @@ pub fn for_the_eye(text: &str) -> String {
 }
 
 /// The longest a name is, in the bytes (on Windows and the Mac, about the letters) disks count.
-const LONGEST: usize = 255;
+pub(super) const LONGEST: usize = 255;
 
 /// A name without its ending, and the ending with its dot: `plan` and `.md`. One that only begins with a dot has none.
 pub fn halves(name: &str) -> (&str, &str) {
@@ -118,7 +118,7 @@ pub fn halves(name: &str) -> (&str, &str) {
 }
 
 /// How long a name is, as its disk counts it.
-fn long(name: &str) -> usize {
+pub(super) fn long(name: &str) -> usize {
     if cfg!(windows) { name.encode_utf16().count() } else { name_of(name).len() }
 }
 
@@ -197,8 +197,10 @@ mod tests {
         assert_eq!(free("plan.md", "", taken(&["plan.md", "plan 2.md"])), "plan 3.md");
         assert_eq!(free(".env", "copy", taken(&[])), ".env copy");
         assert_eq!(free("site.tar.gz", "", taken(&[])), "site 2.tar.gz");
-        let long = format!("{}.md", "é".repeat(126));
-        let made = free(&long, "copy", taken(&[]));
-        assert!(made.len() <= 255 && made.ends_with("é copy.md"), "{made}");
+        let name = format!("{}.md", "é".repeat(126));
+        let made = free(&name, "copy", taken(&[]));
+        assert!(long(&made) <= LONGEST && made.ends_with("é copy.md"), "{made}");
+        let made = free(&format!("{}.md", "é".repeat(LONGEST - 3)), "copy", taken(&[]));
+        assert!((LONGEST - 1..=LONGEST).contains(&long(&made)) && made.ends_with("é copy.md"), "{made}");
     }
 }

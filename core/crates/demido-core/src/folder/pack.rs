@@ -636,7 +636,7 @@ fn made_in(top: &Beneath, path: &Path) -> std::io::Result<(File, Dir, OsString)>
 /// A name that fits this system, and no longer than a disk takes.
 fn fit(name: &str) -> String {
     let name = if cfg!(windows) { for_windows(name) } else { name.to_string() };
-    if name.len() <= 255 { name } else { named::shortened(&name) }
+    if named::long(&name) <= named::LONGEST { name } else { named::shortened(&name) }
 }
 
 /// A name without what Windows does not take: `:` would even write into another stream of a file.
@@ -833,6 +833,6 @@ mod tests {
         let letters = letters_of(std::iter::once(&*word));
         assert_eq!(name_text(&word, letters), "写真とメモの一覧表.txt");
         assert_eq!(name_text("é".as_bytes(), letters), "é");
-        assert!(fit(&"é".repeat(200)).len() <= 255);
+        assert!((named::LONGEST - 1..=named::LONGEST).contains(&named::long(&fit(&"é".repeat(300)))));
     }
 }
