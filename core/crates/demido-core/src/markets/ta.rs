@@ -130,9 +130,18 @@ pub fn crossunder(a: &[f64], b: &[f64]) -> Vec<f64> {
     (0..a.len()).map(|i| if i > 0 && a[i] < b[i] && a[i - 1] >= b[i - 1] { 1.0 } else { 0.0 }).collect()
 }
 
-/// `ta.tr`: the true range.
+/// The true range, on the first bar how far it went (`ta.tr(true)`, which `ta.atr` takes).
 pub fn tr(h: &[f64], l: &[f64], c: &[f64]) -> Vec<f64> {
     (0..h.len()).map(|i| if i == 0 { h[0] - l[0] } else { (h[i] - l[i]).max((h[i] - c[i - 1]).abs()).max((l[i] - c[i - 1]).abs()) }).collect()
+}
+
+/// The true range where there is a bar before (Pine's `ta.tr` without its `handle_na`): `ta.dmi` and `ta.kc` take this one.
+pub fn tr_after_the_first(h: &[f64], l: &[f64], c: &[f64]) -> Vec<f64> {
+    let mut out = tr(h, l, c);
+    if let Some(first) = out.first_mut() {
+        *first = f64::NAN;
+    }
+    out
 }
 
 /// `ta.wma`: weights n, n-1, … 1, the newest the heaviest.
@@ -334,7 +343,7 @@ pub fn dmi(h: &[f64], l: &[f64], c: &[f64], n: usize, smooth: usize) -> [Vec<f64
             }
         })
         .collect();
-    let range = rma(&tr(h, l, c), n);
+    let range = rma(&tr_after_the_first(h, l, c), n);
     let of = |x: &[f64]| -> Vec<f64> { over(&rma(x, n), &range).iter().map(|v| v * 100.0).collect() };
     let (plus, minus) = (of(&plus), of(&minus));
     let apart: Vec<f64> = plus.iter().zip(&minus).map(|(p, m)| if p + m == 0.0 { 0.0 } else { (p - m).abs() / (p + m) }).collect();
@@ -373,7 +382,8 @@ pub fn supertrend(h: &[f64], l: &[f64], c: &[f64], factor: f64, n: usize) -> [Ve
     [line, side]
 }
 
-/// `ta.sar`: Wilder's stop that follows a trend and turns with it.
+/// `ta.sar`: Wilder's stop that follows a trend and turns with it. In TradingView's order: whether the price went through
+/// the stop is asked before the stop is held outside the two bars before, else some turns come a bar late, or never.
 pub fn sar(h: &[f64], l: &[f64], c: &[f64], start: f64, step: f64, most: f64) -> Vec<f64> {
     let mut out = vec![f64::NAN; c.len()];
     if c.len() < 2 {
@@ -381,20 +391,18 @@ pub fn sar(h: &[f64], l: &[f64], c: &[f64], start: f64, step: f64, most: f64) ->
     }
     let mut rising = c[1] > c[0];
     let (mut far, mut stop, mut speed) = if rising { (h[1], l[0], start) } else { (l[1], h[0], start) };
-    out[1] = stop;
-    for i in 2..c.len() {
+    for i in 1..c.len() {
         stop += speed * (far - stop);
-        // Never inside the two bars before.
-        stop = if rising { stop.min(l[i - 1]).min(l[i - 2]) } else { stop.max(h[i - 1]).max(h[i - 2]) };
-        if if rising { l[i] < stop } else { h[i] > stop } {
+        if if rising { stop > l[i] } else { stop < h[i] } {
             rising = !rising;
-            (stop, speed) = (far, start);
-            stop = if rising { stop.min(l[i]).min(l[i - 1]) } else { stop.max(h[i]).max(h[i - 1]) };
-            far = if rising { h[i] } else { l[i] };
-        } else if if rising { h[i] > far } else { l[i] < far } {
+            (stop, far) = if rising { (l[i].min(far), h[i]) } else { (h[i].max(far), l[i]) };
+            speed = start;
+        } else if i > 1 && if rising { h[i] > far } else { l[i] < far } {
             far = if rising { h[i] } else { l[i] };
             speed = (speed + step).min(most);
         }
+        let before = i.saturating_sub(2);
+        stop = if rising { stop.min(l[i - 1]).min(l[before]) } else { stop.max(h[i - 1]).max(h[before]) };
         out[i] = stop;
     }
     out
@@ -464,5 +472,27 @@ mod tests {
         let stop = sar(&h, &l, &c, 0.02, 0.02, 0.2);
         assert!(stop[59] < l[59] && stop[59] > stop[30]);
         assert!((cci(&x, 3)[5] - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_stop_turns_on_the_bar_tradingview_turns_it_on() {
+        // Worked out with the source TradingView gives for `ta.sar`. On the fifth bar the stop comes down to 11.8, under the
+        // high of 12: it turns there. Held outside the two bars before first (12.5), it would not.
+        let h = [11.0, 12.0, 12.5, 10.5, 12.0, 13.5, 14.5, 16.0, 16.5];
+        let l = [9.0, 10.5, 11.5, 9.0, 10.0, 12.5, 13.0, 14.0, 15.0];
+        let c = [10.0, 11.0, 12.0, 10.0, 11.0, 13.0, 14.0, 15.0, 16.0];
+        let stop = sar(&h, &l, &c, 0.2, 0.2, 0.6);
+        assert!(close(&stop, &[f64::NAN, 9.0, 9.0, 12.5, 9.0, 9.0, 10.0, 12.5, 13.0]), "{stop:?}");
+        assert!(sar(&h[..1], &l[..1], &c[..1], 0.02, 0.02, 0.2)[0].is_nan() && sar(&[], &[], &[], 0.02, 0.02, 0.2).is_empty());
+    }
+
+    #[test]
+    fn the_first_bar_has_a_true_range_only_where_it_is_asked_for() {
+        let (h, l, c) = ([12.0, 13.0, 16.0], [10.0, 11.0, 14.0], [11.0, 12.0, 15.0]);
+        assert_eq!(tr(&h, &l, &c), [2.0, 2.0, 4.0]);
+        assert!(close(&tr_after_the_first(&h, &l, &c), &[f64::NAN, 2.0, 4.0]) && tr_after_the_first(&[], &[], &[]).is_empty());
+        // So the strength of a trend begins a bar later, with the moves, which need a bar before too.
+        let [plus, _, _] = dmi(&h, &l, &c, 2, 1);
+        assert!(plus[1].is_nan() && (plus[2] - 100.0 * 2.0 / 3.0).abs() < 1e-9, "{plus:?}");
     }
 }

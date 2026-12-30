@@ -784,7 +784,7 @@ impl Run<'_> {
             "plot.style_area" | "plot.style_areabr" => Val::Str("area".into()),
             "plot.style_histogram" | "plot.style_columns" => Val::Str("columns".into()),
             "plot.style_circles" | "plot.style_cross" => Val::Str("dots".into()),
-            "ta.tr" => Val::Series(Rc::new(ta::tr(&b.iter().map(|c| c.h).collect::<Vec<_>>(), &b.iter().map(|c| c.l).collect::<Vec<_>>(), &b.iter().map(|c| c.c).collect::<Vec<_>>()))),
+            "ta.tr" => Val::Series(Rc::new(ta::tr_after_the_first(&self.of(|c| c.h), &self.of(|c| c.l), &self.of(|c| c.c)))),
             other => match color(other) {
                 Some(c) => Val::Color(c.into()),
                 None if other.starts_with("request.") => return err(line, col, format!("\"{other}\" is not in Demido's engine: a script reads only the chart it runs on")),
@@ -1223,8 +1223,11 @@ impl Run<'_> {
             }
             "ta.atr" => {
                 let len = self.length(&need(0, "length")?, line, col, "the length of ta.atr")?;
-                let tr = self.series(&self.name("ta.tr", line, col)?, line, col, name)?;
-                series(ta::rma(&tr, len))
+                series(ta::rma(&ta::tr(&self.of(|c| c.h), &self.of(|c| c.l), &self.of(|c| c.c)), len))
+            }
+            "ta.tr" => {
+                let first_too = number(arg(0, "handle_na")).is_some_and(|x| x != 0.0);
+                series((if first_too { ta::tr } else { ta::tr_after_the_first })(&self.of(|c| c.h), &self.of(|c| c.l), &self.of(|c| c.c)))
             }
             "math.abs" | "math.sqrt" | "math.log" | "math.exp" | "math.round" | "math.floor" | "math.ceil" | "math.sign" => {
                 let f: fn(f64) -> f64 = match name {
