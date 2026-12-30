@@ -1,7 +1,8 @@
 //! Where Demido keeps its files.
 //!
-//! One folder holds everything: the system's data folder for the user (`~/.local/share/demido` on Linux),
-//! or whatever `DEMIDO_HOME` names. Nothing is written anywhere else.
+//! One folder holds everything: the system's data folder for the user (`~/.local/share/demido` on Linux,
+//! `~/Library/Application Support/demido` on macOS, `%LOCALAPPDATA%\demido\data` on Windows), or whatever `DEMIDO_HOME`
+//! names. Nothing is written anywhere else.
 
 use std::path::{Path, PathBuf};
 
@@ -19,7 +20,9 @@ impl Paths {
             return Ok(Self::at(PathBuf::from(home)));
         }
         directories::ProjectDirs::from("", "", "demido")
-            .map(|d| Self::at(d.data_dir().to_path_buf()))
+            // The part of a Windows profile that stays on this computer: a company's network copies the other at every sign-in,
+            // and models are gigabytes (DECISIONS F52). Elsewhere there is one folder for both.
+            .map(|d| Self::at(d.data_local_dir().to_path_buf()))
             .ok_or_else(|| Error::Other("Could not find your home folder. Set DEMIDO_HOME to a folder Demido may use.".into()))
     }
 
