@@ -304,8 +304,9 @@ jobs:
   try:
     name: Try ${{ matrix.platform }} on ${{ matrix.runner }}
     needs: [plan, build]
-    # Also when one of the builds failed: the files of the others are tried all the same.
-    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'failure') }}
+    # Also when one of the builds failed, or got no machine, which GitHub calls cancelled: the files of the others are tried all
+    # the same. `cancelled()` is the whole run.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
