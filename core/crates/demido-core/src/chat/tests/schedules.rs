@@ -607,6 +607,7 @@ async fn a_message_that_came_late_is_given_to_the_next_run() {
     })
     .unwrap();
     let linked = Arc::new(crate::linked::Linked::new(w.db.clone(), w.vault.clone(), w.events.clone(), w.home.to_path_buf()));
+    linked.stands("a1", None);
     w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_linked(linked));
     let s = scheduler(&w);
     let made = s.make(&New { gives: vec![Source::Chats { chat: None }], only_new: true, ..task("Tell me what is new", When::Daily { at: "07:00".into() }) }).await.unwrap();
@@ -630,5 +631,129 @@ async fn a_message_that_came_late_is_given_to_the_next_run() {
     let (state, read) = run(3).await;
     assert!(state == "done" && read.contains("The train is at nine.") && !read.contains("Good night.") && !read.contains("Are you up?"), "{state}: {read}");
     assert_eq!(run(4).await.0, "quiet", "and once");
+    w.end().await;
+}
+
+/// J18: what Demido keeps of a chat is what it heard while its account was connected. A run never takes that for all there
+/// is: with nothing connected it is left out and says why, and with one of two it is given what there is and told what is
+/// missing, which comes to the first run that can read it.
+#[tokio::test]
+async fn a_run_never_says_nothing_new_of_chats_that_could_not_be_read() {
+    const WHY: &str = "Telegram cannot be found. This computer may not be connected to the internet.";
+    let mut w = world("schedule-chats-away");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let wrote = |account: &str, id: i64, text: &str| {
+        w.db.with(|c| {
+            c.execute(
+                "INSERT INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at) VALUES (?1, '5', ?2, '5', '', 0, ?3, ?4)",
+                rusqlite::params![account, id.to_string(), text, crate::now_ms()],
+            )?;
+            c.execute("UPDATE linked_chats SET last_at = ?2 WHERE account = ?1", rusqlite::params![account, crate::now_ms()])
+        })
+        .unwrap();
+    };
+    w.db.with(|c| {
+        c.execute(
+            "INSERT INTO linked_accounts (id, service, name, handle, me, state, created_at, send_read)
+             VALUES ('home', 'telegram', 'Home', '@home', '1', 'linked', 1, 1), ('work', 'telegram', 'Work', '@work', '2', 'linked', 2, 1)",
+            [],
+        )?;
+        c.execute("INSERT INTO linked_chats (account, id, name, kind, last_text) VALUES ('home', '5', 'Ana', 'direct', ''), ('work', '5', 'Ben', 'direct', '')", [])
+    })
+    .unwrap();
+    let linked = Arc::new(crate::linked::Linked::new(w.db.clone(), w.vault.clone(), w.events.clone(), w.home.to_path_buf()));
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_linked(linked.clone()));
+    let s = scheduler(&w);
+    let daily = |chat: Option<&str>, only_new: bool| New { gives: vec![Source::Chats { chat: chat.map(str::to_string) }], only_new, ..task("Tell me what is new", When::Daily { at: "07:00".into() }) };
+    let (all, always, named) = (s.make(&daily(None, true)).await.unwrap(), s.make(&daily(None, false)).await.unwrap(), s.make(&daily(Some("telegram:Ana"), true)).await.unwrap());
+    let run = async |of: &crate::schedules::Schedule| {
+        let n = w.sessions.shown(&of.session_id).unwrap().last().map_or(0, |s| s.n) + 1;
+        w.stand.decisions.lock().unwrap().extend([format!(r#"{{"tool": "read_shown", "args": {{"number": {n}}}}}"#), r#"{"tool": "none", "args": {}}"#.to_string()]);
+        let run = s.run(&of.id, false).await.unwrap();
+        w.stand.decisions.lock().unwrap().clear();
+        let read = w.sessions.messages(&of.session_id).unwrap().pop().and_then(|m| m.steps.first().map(|step| step.result.clone())).unwrap_or_default();
+        (run.state, run.note, read)
+    };
+
+    // Neither is connected: nothing is known of any chat, the one that is named among them.
+    wrote("home", 1, "Written before the connection broke.");
+    linked.stands("home", Some(WHY));
+    linked.stands("work", Some(WHY));
+    for schedule in [&all, &named] {
+        let (state, note, _) = run(schedule).await;
+        assert!(state == "skipped" && note.contains("is not connected") && note.contains("cannot be found"), "{state}: {note}");
+    }
+
+    // One of them is: what is there is given, and the other is named, by its name, since both are Telegram's.
+    linked.stands("home", None);
+    let (state, _, read) = run(&all).await;
+    assert!(state == "done" && read.contains("Written before the connection broke.") && read.contains("Telegram (Work) is not connected"), "{state}: {read}");
+    // With nothing new there, no model is asked, and the run does not say that nothing is new.
+    let (state, note, _) = run(&all).await;
+    assert!(state == "quiet" && note.contains("Telegram (Work) is not connected") && !note.starts_with("Nothing was new since"), "{state}: {note}");
+    // Nor is the model told so, where it is asked all the same.
+    assert_eq!(run(&always).await.0, "done");
+    let (state, _, read) = run(&always).await;
+    assert!(state == "done" && read.contains("Telegram (Work) is not connected"), "{state}: {read}");
+    assert!(!w.sessions.messages(&always.session_id).unwrap().iter().any(|m| m.content.contains("There is nothing new")));
+
+    // What came to the other meanwhile is not lost.
+    wrote("work", 2, "The meeting is at ten.");
+    linked.stands("work", None);
+    let (state, _, read) = run(&all).await;
+    assert!(state == "done" && read.contains("The meeting is at ten.") && !read.contains("not connected") && !read.contains("Written before"), "{state}: {read}");
+    let (state, note, _) = run(&all).await;
+    assert_eq!((state.as_str(), note.as_str()), ("quiet", "Nothing was new since the last run, so its model was not asked."));
+    w.end().await;
+}
+
+/// J18: of a very large folder not every file is remembered. One that is seen for the first time because others went is an
+/// old one all the same, and one that came since is new, whenever it was written.
+#[tokio::test]
+async fn an_old_file_of_a_very_large_folder_is_never_called_new() {
+    let w = world("schedule-large-folder");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let folder = w.home.join("scans");
+    std::fs::create_dir_all(&folder).unwrap();
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(400 * 24 * 3600);
+    let old = |name: String| {
+        let file = std::fs::File::create(folder.join(name)).unwrap();
+        file.set_modified(long_ago).unwrap();
+    };
+    for n in 0..3_200 {
+        old(format!("scan-{n}.txt"));
+    }
+    let s = scheduler(&w);
+    let made = s.make(&New { gives: vec![Source::Folder { path: folder.display().to_string() }], only_new: true, ..task("Tell me what is new", When::Daily { at: "07:00".into() }) }).await.unwrap();
+    // The disk's clock ticks more slowly than the computer's.
+    let a_moment = || tokio::time::sleep(Duration::from_millis(50));
+    a_moment().await;
+    assert_eq!(s.run(&made.id, false).await.unwrap().state, "quiet", "none was changed this week");
+
+    // Half of them go: the others are seen, wherever they stand in the folder.
+    for n in (0..3_200).step_by(2) {
+        std::fs::remove_file(folder.join(format!("scan-{n}.txt"))).unwrap();
+    }
+    let read = async |n: u32| {
+        w.stand.decisions.lock().unwrap().extend([format!(r#"{{"tool": "read_shown", "args": {{"number": {n}}}}}"#), r#"{"tool": "none", "args": {}}"#.to_string()]);
+        let state = s.run(&made.id, false).await.unwrap().state;
+        w.stand.decisions.lock().unwrap().clear();
+        (state, w.sessions.messages(&made.session_id).unwrap().pop().unwrap().steps.first().map(|step| step.result.clone()).unwrap_or_default())
+    };
+    let (state, said) = read(1).await;
+    assert!(state == "done" && said.contains("0 files new or changed") && said.contains("No longer there"), "{state}: {said}");
+
+    // Many again, and one that was written long ago and brought here now.
+    for n in 0..1_700 {
+        old(format!("more-{n}.txt"));
+    }
+    a_moment().await;
+    read(2).await;
+    a_moment().await;
+    old("brought here.txt".into());
+    a_moment().await;
+    let (state, said) = read(3).await;
+    assert!(state == "done" && said.contains("1 file new or changed") && said.contains("brought here.txt"), "{state}: {said}");
+    assert_eq!(s.run(&made.id, false).await.unwrap().state, "quiet");
     w.end().await;
 }

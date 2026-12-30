@@ -7,9 +7,10 @@
 //! a run may do stays as it was (J2). How far each run got is kept with its schedule only once the run went well, so
 //! that what a failed run was given is given again to the next.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,7 +19,9 @@ use utoipa::ToSchema;
 
 use crate::Error;
 use crate::chat::Chat;
+use crate::connection::State;
 use crate::email::{Account, Mail, Summary};
+use crate::linked::Linked;
 
 /// Where a schedule's runs get what is new from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -54,9 +57,13 @@ const CHATS: usize = 20;
 const DAY: i64 = 86_400_000;
 /// A service stamps a message with its own clock, and it can arrive a little after that.
 const LATE_BY: i64 = 10 * 60_000;
+/// How long an account that is connecting is waited for: a computer that wakes owes its runs before its chats are back.
+const CONNECTS_WITHIN: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(60) };
 /// The most files of a folder looked at, and how deep in it.
-const FILES: usize = 3_000;
+const LOOKED_AT: usize = 50_000;
 const DEEP: usize = 6;
+/// The most files of a folder remembered from one run to the next: those that came or changed last.
+const FILES: usize = 3_000;
 /// The most lines of a page remembered.
 const LINES: usize = 6_000;
 
@@ -75,7 +82,7 @@ impl From<String> for NotRead {
 
 impl From<Error> for NotRead {
     fn from(e: Error) -> Self {
-        Self { away: matches!(e, Error::Net(_)), why: e.to_string() }
+        Self { away: matches!(e, Error::Net(_) | Error::TooFast { .. }), why: e.to_string() }
     }
 }
 
@@ -91,6 +98,8 @@ pub(super) struct Fresh {
     pub text: String,
     /// How far this run got, kept once it went well.
     pub mark: Value,
+    /// What could not be read of it, in sentences: then "nothing new" is not known. It stands in `text` too.
+    pub missing: Option<String>,
 }
 
 impl Source {
@@ -269,7 +278,7 @@ async fn mail(chat: &Chat, session: &str, only: Option<&str>, mark: Option<&Valu
     chat.remember_mail(session, &all);
     let title = format!("New mail, {}", when(now));
     let opening = format!("{} new in the inbox, the newest first. read_mail with a number gives all of one.", counted(all.len(), "message"));
-    Ok(Fresh { count: all.len(), kind: "new mail", title, address: None, text: fitted(&opening, &items, cut), mark: Value::Object(marks) })
+    Ok(Fresh { count: all.len(), kind: "new mail", title, address: None, text: fitted(&opening, &items, cut), mark: Value::Object(marks), missing: None })
 }
 
 /// What a message says, without what it quotes of those before it. One that cannot be opened is still named.
@@ -288,8 +297,37 @@ fn counted(n: usize, what: &str) -> String {
 
 // ───────── chats ─────────
 
+/// The accounts among these that are connected, and of the others why nothing of theirs can be read, in a sentence each.
+/// What Demido keeps of a chat is what it heard while it was connected: read without that, it passes for all there is.
+async fn connected(linked: &Linked, of: impl Fn(&crate::linked::Account) -> bool) -> crate::Result<(Vec<crate::linked::Account>, Vec<String>)> {
+    let until = tokio::time::Instant::now() + CONNECTS_WITHIN;
+    loop {
+        let all: Vec<_> = linked.all()?.into_iter().filter(|a| a.state == "linked" && of(a)).collect();
+        let state = |a: &crate::linked::Account| a.connection.as_ref().map_or(State::Connecting, |c| c.state);
+        if all.iter().any(|a| matches!(state(a), State::Connecting | State::Waiting)) && tokio::time::Instant::now() < until {
+            tokio::time::sleep(CONNECTS_WITHIN / 60).await;
+            continue;
+        }
+        let several = |a: &crate::linked::Account| all.iter().filter(|b| b.service == a.service).count() > 1;
+        let away = all.iter().filter(|a| state(a) != State::Connected).map(|a| {
+            // Which one, where the person has two.
+            let which = [&a.name, &a.handle].into_iter().find(|n| !n.trim().is_empty() && several(a)).map(|n| format!(" ({})", n.trim())).unwrap_or_default();
+            let why = a.connection.as_ref().and_then(|c| c.why.as_deref()).map(|why| format!(": {}", why.trim_end_matches('.'))).unwrap_or_default();
+            format!("{}{which} is not connected now{why}.", crate::linked::orders::service_name(&a.service))
+        });
+        let away = away.collect();
+        return Ok((all.into_iter().filter(|a| state(a) == State::Connected).collect(), away));
+    }
+}
+
 async fn chats(chat: &Chat, named: Option<&str>, mark: Option<&Value>, now: i64) -> std::result::Result<Fresh, NotRead> {
     let linked = chat.linked().ok_or_else(|| "Models may not read your chats, or no chat account is linked (Settings, Messages)".to_string())?;
+    let named = named.map(|named| linked.find_chat(named)).transpose()?;
+    let (accounts, away) = connected(&linked, |a| named.as_ref().is_none_or(|(of, _)| of.id == a.id)).await?;
+    // Nothing can be read: the run is left out, as one whose mail server does not answer.
+    if accounts.is_empty() && !away.is_empty() {
+        return Err(NotRead { away: true, why: away.join(" ") });
+    }
     // How far each chat was known at the last run, by its own newest message and not by that run's time: a computer that
     // slept hears of the night's messages after it wakes, one chat after another, and perhaps after the run it owed.
     let first = mark.and_then(|m| m["first"].as_i64()).unwrap_or(now - DAY);
@@ -297,10 +335,11 @@ async fn chats(chat: &Chat, named: Option<&str>, mark: Option<&Value>, now: i64)
     let key = |account: &str, chat: &str| format!("{account}/{chat}");
     let until = |known: &serde_json::Map<String, Value>, key: &str| known.get(key).and_then(|k| k["at"].as_i64()).unwrap_or(first);
     let mut some = Vec::new();
+    let one = named.is_some();
     match named {
-        Some(named) => some.push(linked.find_chat(named)?),
+        Some(named) => some.push(named),
         None => {
-            for account in linked.all()?.into_iter().filter(|a| a.state == "linked") {
+            for account in accounts {
                 for c in linked.chats(&account.id)? {
                     let key = key(&account.id, &c.id);
                     let Some(at) = c.last_at.filter(|at| *at > until(&known, &key)) else { continue };
@@ -323,13 +362,7 @@ async fn chats(chat: &Chat, named: Option<&str>, mark: Option<&Value>, now: i64)
     }
     for (account, c) in some.into_iter().take(CHATS) {
         // One chat that is named is asked of its service; for all of them, what Demido keeps is enough.
-        let lines = match named.is_some() {
-            true => match linked.lines(&account.id, &c.id, true).await {
-                Ok(lines) => lines,
-                Err(_) => linked.lines(&account.id, &c.id, false).await?,
-            },
-            false => linked.lines(&account.id, &c.id, false).await?,
-        };
+        let lines = linked.lines(&account.id, &c.id, one).await?;
         let key = key(&account.id, &c.id);
         let had = until(&known, &key);
         let given: HashSet<&str> = known.get(&key).map_or(&Value::Null, |k| &k["ids"]).as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -352,18 +385,36 @@ async fn chats(chat: &Chat, named: Option<&str>, mark: Option<&Value>, now: i64)
         items.push(Item { head: format!("{}:{} ({} new{})", account.service, c.name, theirs, if c.kind == "group" { ", a group" } else { "" }), body });
     }
     let more = if left_out > 0 { format!(" {left_out} chats more have something new: list_chats shows them.") } else { String::new() };
-    let opening = format!("{} new, by chat, each from the oldest to the newest.{more}", counted(count, "message"));
-    Ok(Fresh { count, kind: "new messages", title: format!("New in the chats, {}", when(now)), address: None, text: fitted(&opening, &items, end_of), mark: json!({ "first": first, "chats": known }) })
+    // What came there is given to the first run that can read it: how far that account was read stays as it was.
+    let missing = (!away.is_empty()).then(|| away.join(" "));
+    let not_read = missing.as_ref().map(|why| format!(" Not everything could be read. {why} What is new there is not known.")).unwrap_or_default();
+    let opening = match count {
+        0 => format!("Nothing is new in the chats that could be read.{not_read}"),
+        _ => format!("{} new, by chat, each from the oldest to the newest.{more}{not_read}", counted(count, "message")),
+    };
+    let (title, text) = (format!("New in the chats, {}", when(now)), fitted(&opening, &items, end_of));
+    Ok(Fresh { count, kind: "new messages", title, address: None, text, mark: json!({ "first": first, "chats": known }), missing })
 }
 
 // ───────── a folder ─────────
 
-/// Every file of a folder, a few folders deep, by its place in it: when it was changed, and its size. Hidden ones and
-/// what programs keep for themselves are left out, and links are not followed. The second value: whether that is all.
-fn files_of(root: &Path) -> (BTreeMap<String, (i64, u64)>, bool) {
+/// A file as a run finds it.
+#[derive(Clone, Copy)]
+struct Found {
+    changed: i64,
+    size: u64,
+    /// When it came to be here as it is. A file that is moved or copied here may have been changed last years ago.
+    came: i64,
+}
+
+/// Every file of a folder, a few folders deep, by its place in it. Hidden ones and what programs keep for themselves are
+/// left out, and links are not followed. The second value: whether that is all.
+fn files_of(root: &Path) -> (BTreeMap<String, Found>, bool) {
+    let ms = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
     let mut found = BTreeMap::new();
-    let mut next: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = next.pop() {
+    // The files near the top first: where there are too many, those are what the person sees.
+    let mut next: VecDeque<(PathBuf, usize)> = VecDeque::from([(root.to_path_buf(), 0)]);
+    while let Some((dir, depth)) = next.pop_front() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(kind) = entry.file_type() else { continue };
@@ -371,16 +422,20 @@ fn files_of(root: &Path) -> (BTreeMap<String, (i64, u64)>, bool) {
                 continue;
             }
             if kind.is_dir() && depth < DEEP {
-                next.push((entry.path(), depth + 1));
+                next.push_back((entry.path(), depth + 1));
             } else if kind.is_file()
                 && let Ok(meta) = entry.metadata()
             {
-                if found.len() >= FILES {
+                if found.len() >= LOOKED_AT {
                     return (found, false);
                 }
-                let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+                let changed = ms(meta.modified());
+                #[cfg(unix)]
+                let placed = std::os::unix::fs::MetadataExt::ctime(&meta) * 1_000 + std::os::unix::fs::MetadataExt::ctime_nsec(&meta) / 1_000_000;
+                #[cfg(not(unix))]
+                let placed = ms(meta.created());
                 let path = entry.path().strip_prefix(root).unwrap_or(&entry.path()).to_string_lossy().replace('\\', "/");
-                found.insert(path, (changed, meta.len()));
+                found.insert(path, Found { changed, size: meta.len(), came: changed.max(placed) });
             }
         }
     }
@@ -403,6 +458,43 @@ fn sized(bytes: u64) -> String {
     }
 }
 
+/// What each file that is new or changed is called in what a run is given.
+type Changed<'a> = Vec<(&'a String, i64, u64, &'static str)>;
+
+/// What is new or changed among these files since the last run, what is gone, and what to remember for the next. Of a very
+/// large folder only a part is remembered (`FILES`): there a file nobody remembers is new when it came since the last
+/// run, and else an old one.
+fn since<'a>(there: &'a BTreeMap<String, Found>, whole: bool, mark: Option<&'a Value>, now: i64) -> (Changed<'a>, Vec<&'a str>, Value) {
+    let before = mark.and_then(|m| m["files"].as_object());
+    let changed_at = |was: &Value| was[0].as_i64().unwrap_or(0);
+    // Kept by a Demido that did not say: it remembered them all up to `FILES`, and then as many as it came upon first.
+    let knew_all = mark.and_then(|m| m["all"].as_bool()).unwrap_or_else(|| before.is_none_or(|b| b.len() < FILES));
+    let last_run = mark.and_then(|m| m["at"].as_i64()).unwrap_or_else(|| before.into_iter().flatten().map(|(_, was)| changed_at(was)).max().unwrap_or(0));
+    let mut fresh: Changed<'_> = there
+        .iter()
+        .filter_map(|(path, &Found { changed, size, came })| {
+            let how = match before {
+                None => (changed > now - 7 * DAY).then_some("changed this week"),
+                Some(before) => match before.get(path) {
+                    Some(was) => (*was != json!([changed, size])).then_some("changed"),
+                    None if knew_all => Some("new"),
+                    None => (came > last_run).then_some("new or changed"),
+                },
+            };
+            how.map(|how| (path, changed, size, how))
+        })
+        .collect();
+    fresh.sort_by_key(|(_, changed, ..)| std::cmp::Reverse(*changed));
+    // What is gone is known only where every file was seen.
+    let gone = if whole { before.into_iter().flatten().filter(|(p, _)| !there.contains_key(*p)).map(|(p, _)| p.as_str()).collect() } else { Vec::new() };
+    let mut last: Vec<(&String, &Found)> = there.iter().collect();
+    last.sort_by_key(|(_, f)| std::cmp::Reverse(f.came));
+    last.truncate(FILES);
+    let files: serde_json::Map<String, Value> = last.iter().map(|(path, f)| ((*path).clone(), json!([f.changed, f.size]))).collect();
+    let mark = json!({ "all": whole && files.len() == there.len(), "files": files, "at": now });
+    (fresh, gone, mark)
+}
+
 async fn folder(chat: &Chat, path: &str, mark: Option<&Value>, now: i64) -> std::result::Result<Fresh, NotRead> {
     // Looked at again: the folder may have gone, or become a way into another.
     Source::Folder { path: path.to_string() }.check()?;
@@ -411,20 +503,7 @@ async fn folder(chat: &Chat, path: &str, mark: Option<&Value>, now: i64) -> std:
         let root = root.clone();
         tokio::task::spawn_blocking(move || files_of(&root)).await.map_err(|e| e.to_string())?
     };
-    let before = mark.and_then(|m| m["files"].as_object());
-    let mut fresh: Vec<(&String, i64, u64, &str)> = there
-        .iter()
-        .filter_map(|(path, &(changed, size))| match before {
-            None => (changed > now - 7 * DAY).then_some((path, changed, size, "changed this week")),
-            Some(before) => match before.get(path) {
-                None => Some((path, changed, size, "new")),
-                Some(was) => (*was != json!([changed, size])).then_some((path, changed, size, "changed")),
-            },
-        })
-        .collect();
-    fresh.sort_by_key(|(_, changed, ..)| std::cmp::Reverse(*changed));
-    // What is gone is known only where every file was seen.
-    let gone: Vec<&str> = if whole { before.into_iter().flatten().filter(|(p, _)| !there.contains_key(*p)).map(|(p, _)| p.as_str()).collect() } else { Vec::new() };
+    let (fresh, gone, mark) = since(&there, whole, mark, now);
     let mut items = Vec::new();
     for (n, (path, changed, size, how)) in fresh.iter().enumerate() {
         let body = if n < OPENED && !is_secret(path) { file_text(chat, &root, path, *size).await } else { String::new() };
@@ -434,11 +513,11 @@ async fn folder(chat: &Chat, path: &str, mark: Option<&Value>, now: i64) -> std:
         items.push(Item { head: format!("No longer there: {}", cut(&gone.join(", "), 600)), body: String::new() });
     }
     let count = fresh.len() + gone.len();
-    let opening = format!("{} new or changed, the newest first.{}", counted(fresh.len(), "file"), if whole { "" } else { " The folder holds more files than Demido looks at (3,000)." });
+    let opening =
+        format!("{} new or changed, the newest first.{}", counted(fresh.len(), "file"), if whole { "" } else { " The folder holds more files than Demido looks at (50,000), so there may be others." });
     let title = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let text = fitted(&opening, &items, cut);
-    let mark = json!({ "files": there });
-    Ok(Fresh { count, kind: "new files", title, address: Some(root.display().to_string()), text, mark })
+    Ok(Fresh { count, kind: "new files", title, address: Some(root.display().to_string()), text, mark, missing: None })
 }
 
 /// The start of what a file says, where it is text or a PDF.
@@ -488,7 +567,7 @@ async fn page(chat: &Chat, url: &str, mark: Option<&Value>) -> std::result::Resu
     lines.sort_unstable();
     lines.dedup();
     lines.truncate(LINES);
-    Ok(Fresh { count: fresh.len(), kind: "page", title: address.clone(), address: Some(address), text: shown, mark: json!({ "lines": lines }) })
+    Ok(Fresh { count: fresh.len(), kind: "page", title: address.clone(), address: Some(address), text: shown, mark: json!({ "lines": lines }), missing: None })
 }
 
 #[cfg(test)]

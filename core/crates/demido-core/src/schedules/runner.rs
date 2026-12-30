@@ -165,6 +165,10 @@ impl Scheduler {
     /// Notes what went wrong, for the next look to say (`jobs`): a full disk is no fault of one run.
     fn troubled(&self, what: String) {
         tracing::warn!("{what}");
+        self.tells(what);
+    }
+
+    fn tells(&self, what: String) {
         *self.trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(what);
     }
 
@@ -299,7 +303,11 @@ impl Scheduler {
         }
         match self.run(&schedule.id, false).await {
             Ok(_) | Err(Error::Busy(_)) => {}
-            Err(e) => self.troubled(format!("A run of \"{}\" could not be made: {e}", schedule.what)),
+            // By its id: what it is for is in the person's words, and this goes into the log (F45).
+            Err(e) => {
+                tracing::warn!("A run of the schedule {} could not be made: {e}", schedule.id);
+                self.tells(format!("A run could not be made: {e}"));
+            }
         }
     }
 
@@ -458,7 +466,12 @@ impl Scheduler {
         };
         let seen = (!given.is_empty()).then(|| schedule.gives.iter().zip(&given).map(|(source, fresh)| (source.key(), fresh.mark.clone())).collect());
         if schedule.only_new && !given.is_empty() && given.iter().all(|fresh| fresh.count == 0) {
-            return Outcome { also: Also { why: None, seen }, ..Outcome::new("quiet", "Nothing was new since the last run, so its model was not asked.") };
+            let missing: Vec<&str> = given.iter().filter_map(|fresh| fresh.missing.as_deref()).collect();
+            let note = match missing.is_empty() {
+                true => "Nothing was new since the last run, so its model was not asked.".to_string(),
+                false => format!("Nothing was new in what could be read, so its model was not asked. {}", missing.join(" ")),
+            };
+            return Outcome { also: Also { why: None, seen }, ..Outcome::new("quiet", note) };
         }
         if let Some(gave_up) = self.waits_its_turn(&session).await {
             return gave_up;
@@ -540,7 +553,8 @@ impl Scheduler {
         let mut said = schedule.what.clone();
         for (at, (source, fresh)) in schedule.gives.iter().zip(given).enumerate() {
             let n = match fresh.count {
-                0 => None,
+                // Where something could not be read, that is said in what it is shown.
+                0 if fresh.missing.is_none() => None,
                 _ => Some(self.sessions.show(&session.id, fresh.kind, &fresh.title, fresh.address.as_deref(), &fresh.text)?),
             };
             said.push_str(if at == 0 { "\n\n" } else { "\n" });

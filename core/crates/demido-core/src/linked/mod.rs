@@ -707,6 +707,17 @@ impl Linked {
         self.lock().links.get(id).is_some_and(|l| l.standing().state == State::Connected)
     }
 
+    /// For a test without a service: the account is connected, or is not, and why.
+    #[cfg(test)]
+    pub(crate) fn stands(&self, id: &str, why_not: Option<&str>) {
+        let link = Arc::new(Link::new("Telegram", |_, _| {}));
+        match why_not {
+            None => link.connected(),
+            Some(why) => link.broke(why),
+        }
+        self.lock().links.insert(id.into(), link);
+    }
+
     /// An account as the database has it.
     fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Account, String)> {
         let account = Account {
