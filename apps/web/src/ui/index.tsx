@@ -240,7 +240,8 @@ export function MenuAt({ at, items, onClose }: { at: MenuPlace | null; items: Me
   return (
     <BaseMenu.Root open={Boolean(at) && items.length > 0} onOpenChange={(open) => { if (!open) onClose() }}>
       <BaseMenu.Portal container={layer}>
-        <BaseMenu.Positioner anchor={anchor} align="start" side="bottom" sideOffset={2} className="app-layer"><MenuPopup items={items} at={at} /></BaseMenu.Positioner>
+        {/* `sticky`: with too little room under the point and over it, it moves until all of it is seen. */}
+        <BaseMenu.Positioner anchor={anchor} align="start" side="bottom" sideOffset={2} collisionPadding={8} sticky className="app-layer"><MenuPopup items={items} at={at} /></BaseMenu.Positioner>
       </BaseMenu.Portal>
     </BaseMenu.Root>
   )

@@ -31,7 +31,7 @@ export function ReadersDialog({ account, line, words, nameFor, onClose }: { acco
       {problem && <Signal level="caution">{problem}</Signal>}
       {!who && !problem && <Skeleton rows={3} lead />}
       {who && (
-        <div className="pk__list scr__scroll">
+        <div className="pk__list scr__scroll" data-still="">
           <List label="Who has it">
             {part('Read', who.read, 'read')}
             {part('Delivered', who.delivered, 'delivered')}

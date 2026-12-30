@@ -29,6 +29,10 @@
   .d-menu {
     display: grid;
     min-width: 13rem;
+    /* Never past the edge of the screen: with less room than it needs, it scrolls. The room is told by what places it. */
+    max-block-size: var(--available-height, none);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--d-space-4);
     border-radius: var(--d-radius-lg);
     box-shadow: var(--d-shadow-2);

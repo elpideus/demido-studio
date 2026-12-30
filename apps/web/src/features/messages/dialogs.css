@@ -32,6 +32,8 @@
   /* Its words stand under the title. */
   .pk__sched { max-height: 22rem; margin: var(--d-space-4) calc(-1 * var(--d-space-10)) 0; padding: 0; overflow-y: auto; list-style: none; }
   .pk__list { height: 20rem; max-height: 45vh; margin-inline: calc(-1 * var(--d-space-8)); overflow-y: auto; }
+  /* Without a search nothing in it changes its height: it is as high as what it holds. */
+  .pk__list[data-still] { height: auto; }
   .pk__row { cursor: pointer; }
   .pk__row[data-off] { opacity: var(--d-opacity-disabled); cursor: default; }
   .pk__row > input { flex: none; width: 1rem; height: 1rem; margin: 0; accent-color: var(--d-color-success-base); }
