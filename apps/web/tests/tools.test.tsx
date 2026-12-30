@@ -125,7 +125,7 @@ describe('the Tools screen', () => {
 
   it('looks for new versions of all tools at once, and marks those that have one', async () => {
     has({ installed: [TOOL('moon_phase', { updates: 'https://example.org' }), TOOL('frost_dates', { updates: 'https://example.org' }), TOOL('csv_stats')] })
-    core.reply('GET', /latest$/, (_, path) => ({ version: path.includes('moon') ? '1.1.0' : '1.0.0', package: '', signature: '' }))
+    core.reply('GET', /latest$/, (_, path) => ({ version: path.includes('moon') ? '1.1.0' : '1.0.0', package: '', signature: '', newer: path.includes('moon') }))
     await show('/tools/installed/checks')
     expect(page().getByText('2 of your 3 tools say where new versions are announced.')).toBeTruthy()
     await press(page().getByRole('button', { name: 'Look for them' }))
@@ -189,7 +189,7 @@ describe('the Tools screen', () => {
 
   it('shows what was found in a tool, and what it may do, before it is installed', async () => {
     has({ installed: [] })
-    core.reply('POST', /^\/tools\/listed\/look$/, () => ({ checked: { manifest: TOOL('moon_phase', { asks: { folder: 'write', network: [] } }).manifest, key_id: 'AB12', replaces: null, asks_more: [], asks_said: '' }, audit: { verdict: 'unsafe', summary: 'It sends files away.', findings: [], demido: [], model: 'a-model' } }))
+    core.reply('POST', /^\/tools\/listed\/look$/, () => ({ checked: { manifest: TOOL('moon_phase', { asks: { folder: 'write', network: [] } }).manifest, mark: 'f00d', key_id: 'AB12', replaces: null, asks_more: [], asks_said: '' }, audit: { verdict: 'unsafe', summary: 'It sends files away.', findings: [], demido: [], model: 'a-model' } }))
     core.reply('POST', /^\/tools\/listed\/install$/, () => TOOL('moon_phase'))
     await show(`/tools/lists/${encodeURIComponent(`${LIST.url}#moon_phase`)}`)
     await press(page().getByRole('button', { name: 'Install…' }))
@@ -198,6 +198,7 @@ describe('the Tools screen', () => {
     expect(dialog.getByText('Something serious was found in it. Read what, below, before you install it.')).toBeTruthy()
     expect(core.all('POST', /install$/)).toHaveLength(0)
     await press(dialog.getByRole('button', { name: 'Install anyway' }))
-    expect(core.last('POST', /install$/).body).toEqual({ list: LIST.url, name: 'moon_phase', agreed: true })
+    // The yes is to the package that was shown.
+    expect(core.last('POST', /install$/).body).toEqual({ list: LIST.url, name: 'moon_phase', yes: 'f00d' })
   })
 })

@@ -77,6 +77,14 @@ impl Chat {
         if live.and_then(|l| self.character_of(&l.session)).and_then(|c| c.tools).is_some_and(|kinds| !crate::characters::may_use(&kinds, name)) {
             return false;
         }
+        // And none that the person switched off, everywhere or in this session (C27).
+        let on = match live {
+            Some(l) => self.switched_on(&l.session.id)(name),
+            None => self.packages().is_none_or(|p| p.off().is_ok_and(|off| !p.is_off(name, &off))),
+        };
+        if !on {
+            return false;
+        }
         match name {
             tools::FIND_IN_WINDOW | tools::READ_WINDOW_FILE | tools::CHANGE_WINDOW => live.is_some_and(|l| l.session.schedule_id.is_none()) && self.adapt().is_some_and(|a| a.source().is_some()),
             tools::MAKE_APP | tools::READ_APP | tools::CHANGE_APP => self.apps.is_some(),

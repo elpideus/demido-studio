@@ -3,19 +3,31 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Config, Engine, ResourceLimiter, Store};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use super::Asks;
 
-wasmtime::component::bindgen!({ world: "tool", path: "../../../tools/wit" });
+wasmtime::component::bindgen!({
+    world: "tool",
+    path: "../../../tools/wit",
+    // What waits is waited for beside the clock and the person's Stop, never instead of them.
+    imports: { "demido:tool/host.fetch": async },
+    exports: { default: async },
+});
 
-/// How long a tool may run: Wasmtime's epoch, moved on every 100 ms.
-const TICKS: u64 = 300;
+/// How long a tool may run, whether it counts or waits.
+const MOST_TIME: Duration = Duration::from_secs(30);
+/// What all of its memories and tables may take together.
 const MOST_MEMORY: usize = 256 << 20;
+/// What one place in a table takes, about.
+const A_PLACE: usize = 16;
+/// How many memories, tables and instances of its modules it may have.
+const MOST_PARTS: usize = 10;
 /// How much of a file a tool is given.
 const MOST_FILE: u64 = 2_000_000;
 
@@ -28,7 +40,7 @@ impl Runtime {
         let mut config = Config::new();
         config.wasm_component_model(true).epoch_interruption(true);
         let engine = Engine::new(&config).expect("Wasmtime can be set up");
-        // The clock that ends a tool that runs too long.
+        // The clock by which a tool that only counts lets go now and then, so that it can be ended.
         let ticking = engine.clone();
         std::thread::Builder::new()
             .name("demido-tools-epoch".into())
@@ -60,12 +72,52 @@ pub struct Ground {
     pub folder: Option<PathBuf>,
     pub web: Arc<crate::web::Web>,
     pub handle: tokio::runtime::Handle,
+    /// The person stopped it.
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Ground {
+    /// Whether a site is one of those the tool asked for, or a part of one.
+    fn reaches(&self, host: &str) -> bool {
+        self.asks.network.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
+    }
+}
+
+/// What a tool took of this computer's memory. Wasmtime's own limit is for each memory by itself, and a tool may have
+/// several.
+#[derive(Default)]
+struct Took(usize);
+
+impl Took {
+    fn more(&mut self, bytes: Option<usize>) -> wasmtime::Result<bool> {
+        let all = bytes.and_then(|b| self.0.checked_add(b)).filter(|all| *all <= MOST_MEMORY);
+        self.0 = all.unwrap_or(self.0);
+        Ok(all.is_some())
+    }
+}
+
+impl ResourceLimiter for Took {
+    fn memory_growing(&mut self, now: usize, wanted: usize, _: Option<usize>) -> wasmtime::Result<bool> {
+        self.more(wanted.checked_sub(now))
+    }
+    fn table_growing(&mut self, now: usize, wanted: usize, _: Option<usize>) -> wasmtime::Result<bool> {
+        self.more(wanted.checked_sub(now).and_then(|n| n.checked_mul(A_PLACE)))
+    }
+    fn instances(&self) -> usize {
+        MOST_PARTS
+    }
+    fn tables(&self) -> usize {
+        MOST_PARTS
+    }
+    fn memories(&self) -> usize {
+        MOST_PARTS
+    }
 }
 
 struct State {
     wasi: WasiCtx,
     table: ResourceTable,
-    limits: StoreLimits,
+    took: Took,
     ground: Ground,
     log: Vec<String>,
     /// Files it wrote, for the step's record.
@@ -93,15 +145,18 @@ impl demido::tool::host::Host for State {
         }
     }
 
-    fn fetch(&mut self, url: String) -> Result<String, String> {
-        let parsed = crate::web::guard::address(&url)?;
-        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-        if !self.ground.asks.network.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))) {
+    async fn fetch(&mut self, url: String) -> Result<String, String> {
+        let host_of = |url: &url::Url| url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let host = host_of(&crate::web::guard::address(&url)?);
+        if !self.ground.reaches(&host) {
             return Err(format!("this tool may read only from {}, not {host}", if self.ground.asks.network.is_empty() { "nowhere".to_string() } else { self.ground.asks.network.join(", ") }));
         }
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let (web, handle) = (self.ground.web.clone(), self.ground.handle.clone());
-        handle.block_on(async move { web.read(&url, "", false, &stop).await }).map(|r| r.gave)
+        let read = self.ground.web.read(&url, "", false, &self.ground.stop).await?;
+        // A page may lead on to another site, which the person never heard of.
+        match url::Url::parse(&read.address).map(|at| host_of(&at)) {
+            Ok(at) if self.ground.reaches(&at) => Ok(read.gave),
+            _ => Err(format!("{host} led on to another site, and this tool may read only from {}", self.ground.asks.network.join(", "))),
+        }
     }
 
     fn read_file(&mut self, path: String) -> Result<String, String> {
@@ -138,8 +193,13 @@ pub struct Ran {
     pub wrote: Vec<String>,
 }
 
-/// Runs a tool's `run` with the model's arguments. On a thread of its own: its host calls may wait.
+/// Runs a tool's `run` with the model's arguments. On a thread of its own, never one of the runtime's: it may count for
+/// as long as it is let.
 pub fn run(runtime: &Runtime, wasm: &[u8], args: &str, ground: Ground) -> Ran {
+    run_for(runtime, wasm, args, ground, MOST_TIME)
+}
+
+pub(super) fn run_for(runtime: &Runtime, wasm: &[u8], args: &str, ground: Ground, most: Duration) -> Ran {
     let failed = |why: String| Ran { gave: Err(why), log: Vec::new(), wrote: Vec::new() };
     let component = match runtime.compile(wasm) {
         Ok(c) => c,
@@ -148,38 +208,44 @@ pub fn run(runtime: &Runtime, wasm: &[u8], args: &str, ground: Ground) -> Ran {
     let mut linker: Linker<State> = Linker::new(&runtime.engine);
     // WASI is there because Rust's standard library asks for it, and it grants nothing: no files, no environment,
     // no arguments, no network.
-    if let Err(e) = wasmtime_wasi::p2::add_to_linker_sync(&mut linker) {
+    if let Err(e) = wasmtime_wasi::p2::add_to_linker_async(&mut linker) {
         return failed(format!("the tool could not be set up ({e})"));
     }
     if let Err(e) = Tool::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s) {
         return failed(format!("the tool could not be set up ({e})"));
     }
-    let state = State {
-        wasi: WasiCtx::builder().build(),
-        table: ResourceTable::new(),
-        limits: StoreLimitsBuilder::new().memory_size(MOST_MEMORY).instances(10).build(),
-        ground,
-        log: Vec::new(),
-        wrote: Vec::new(),
-    };
+    let (handle, stop) = (ground.handle.clone(), ground.stop.clone());
+    let state = State { wasi: WasiCtx::builder().build(), table: ResourceTable::new(), took: Took::default(), ground, log: Vec::new(), wrote: Vec::new() };
     let mut store = Store::new(&runtime.engine, state);
-    store.limiter(|s| &mut s.limits);
-    store.set_epoch_deadline(TICKS);
-    store.epoch_deadline_trap();
-    let gave = match Tool::instantiate(&mut store, &component, &linker) {
-        Err(e) => Err(format!("the tool could not be started ({e})")),
-        Ok(tool) => match tool.call_run(&mut store, args) {
-            Ok(answer) => answer,
-            Err(trap) => {
-                let said = trap.to_string();
-                Err(if said.contains("interrupt") || format!("{trap:?}").contains("Interrupt") {
-                    "the tool ran for longer than 30 seconds and was stopped".to_string()
-                } else {
-                    format!("the tool failed ({said})")
-                })
-            }
-        },
-    };
+    store.limiter(|s| &mut s.took);
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_async_yield_and_update(1);
+    let gave = handle.block_on(async {
+        let runs = async {
+            let tool = Tool::instantiate_async(&mut store, &component, &linker).await.map_err(|e| format!("the tool could not be started ({e})"))?;
+            tool.call_run(&mut store, args).await.unwrap_or_else(|trap| Err(format!("the tool failed ({trap})")))
+        };
+        tokio::select! {
+            biased;
+            () = crate::stopping::stopped(&stop) => Err("the person stopped it".to_string()),
+            () = tokio::time::sleep(most) => Err(format!("the tool ran for longer than {} seconds and was stopped", most.as_secs())),
+            gave = runs => gave,
+        }
+    });
     let state = store.into_data();
     Ran { gave, log: state.log, wrote: state.wrote }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tools_memories_are_counted_together() {
+        let hundred_mb = 100 << 20;
+        let mut took = Took::default();
+        assert!(took.memory_growing(0, hundred_mb, None).unwrap());
+        assert!(took.memory_growing(0, hundred_mb, None).unwrap(), "a second memory fits beside the first");
+        assert!(!took.memory_growing(0, hundred_mb, None).unwrap(), "a third is more than a tool may have in all");
+    }
 }

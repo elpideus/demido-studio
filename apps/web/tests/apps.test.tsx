@@ -147,3 +147,40 @@ describe('an app that has the keyboard', () => {
     } finally { window.removeEventListener('keydown', hears); Reflect.deleteProperty(navigator, 'userActivation') }
   })
 })
+
+describe('an app that asks without end', () => {
+  it('leaves the window its own requests, and loses none of its own', async () => {
+    const { AppFrame } = await import('@/features/apps/frame')
+    const { unmount } = render(<MemoryRouter><AppFrame app={APP('tally') as never} /></MemoryRouter>)
+    const frame = document.querySelector('iframe')!
+    const says = (id: number, key: string) => window.dispatchEvent(new MessageEvent('message', { data: { demido: 1, id, method: 'storage.set', params: { key, value: id } }, source: frame.contentWindow }))
+    const told: { id: number; error?: string }[] = []
+    vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(((m: { id: number; error?: string }) => { told.push(m) }) as never)
+    for (let i = 0; i < 1100; i++) says(i, `k${i}`)
+    await settle()
+    const saved = () => core.all('PUT', /^\/apps\/tally\/data\//)
+    expect(saved().length).toBeLessThan(20)
+    expect(told.filter((m) => m.error).length, 'what there is no room for is said, not dropped').toBe(94)
+    // Closed before all of it was kept: the rest is still kept, in its order.
+    unmount()
+    for (let i = 0; i < 1006; i++) await act(async () => { await saved()[i].answer(null); })
+    expect(saved().map((a) => (a.body as { value: number }).value)).toEqual([...Array(1006).keys()])
+  })
+})
+
+describe('an app that may start sessions', () => {
+  it('starts one for each press of the person’s, and none by itself', async () => {
+    core.reply('POST', /^\/sessions$/, () => ({ id: 's1', title: '' })); core.reply('GET', /^\/sessions$/, () => [])
+    const { AppFrame } = await import('@/features/apps/frame')
+    render(<MemoryRouter><AppFrame app={APP('tally', { granted: ['sessions'] }) as never} /></MemoryRouter>)
+    const frame = document.querySelector('iframe')!
+    const starts = async () => { act(() => { window.dispatchEvent(new MessageEvent('message', { data: { demido: 1, id: 1, method: 'sessions.start', params: { text: 'Buy this' } }, source: frame.contentWindow })) }); await settle(5) }
+    const press = (isActive: boolean) => Object.defineProperty(navigator, 'userActivation', { value: { isActive }, configurable: true })
+    try {
+      press(false); await starts(); await starts()
+      expect(core.all('POST', /^\/sessions$/)).toHaveLength(0)
+      press(true); await starts(); press(false); await starts(); await starts()
+      expect(core.all('POST', /^\/sessions$/)).toHaveLength(1)
+    } finally { Reflect.deleteProperty(navigator, 'userActivation') }
+  })
+})

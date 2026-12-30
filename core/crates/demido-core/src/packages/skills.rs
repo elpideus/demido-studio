@@ -370,12 +370,13 @@ fn unpacked(given: &SkillGiven) -> Result<(Vec<Unpacked>, Vec<LeftOut>)> {
                 }
             }
         } else if bytes.starts_with(&[0x1f, 0x8b]) {
-            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
+            let came = std::cell::Cell::new(0);
+            let mut tar = super::Unpacking::of(&bytes, &came);
             for (n, entry) in tar.entries().map_err(|_| Error::Invalid("The archive is damaged.".into()))?.enumerate() {
                 if n > MOST_FILES * MOST_SKILLS {
                     return Err(Error::Invalid("There are more files in it than Demido takes in at once.".into()));
                 }
-                let mut entry = entry.map_err(|_| Error::Invalid("The archive is damaged.".into()))?;
+                let mut entry = entry.map_err(|_| super::Unpacking::wrong(&came))?;
                 let name = entry.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                 if entry.header().entry_type().is_file() {
                     let bytes = whole(&mut entry)?;
@@ -413,6 +414,7 @@ fn found_in(given: &SkillGiven) -> Result<Vec<std::result::Result<Taken, (String
     if own.len() > MOST_SKILLS {
         return Err(Error::Invalid(format!("There are {} skills in it. Demido takes in {MOST_SKILLS} at once.", own.len())));
     }
+    let mut names: Vec<String> = Vec::new();
     Ok(own
         .into_iter()
         .map(|root| {
@@ -433,7 +435,13 @@ fn found_in(given: &SkillGiven) -> Result<Vec<std::result::Result<Taken, (String
                 kept.push((path, bytes.clone()));
             }
             kept.sort_by(|a, b| a.0.cmp(&b.0));
-            let mut skill = read_skill(&text.unwrap_or_default()).map_err(|e| (if called.is_empty() { THE_FILE.to_string() } else { called.clone() }, e))?;
+            let folder = if called.is_empty() { THE_FILE.to_string() } else { called.clone() };
+            let mut skill = read_skill(&text.unwrap_or_default()).map_err(|e| (folder.clone(), e))?;
+            // Kept as one, the second would take the place of the first.
+            if let Some(first) = names.iter().find(|n| same(n, &skill.name)) {
+                return Err((folder, Error::Invalid(format!("Its name, \"{}\", is too near that of another skill in it, \"{first}\".", skill.name))));
+            }
+            names.push(skill.name.clone());
             out.extend(left_out.iter().filter(|l| l.name.starts_with(&prefix)).cloned());
             skill.files = kept.iter().map(|(p, b)| SkillFile { path: p.clone(), size: b.len() as u64 }).collect();
             skill.left_out = out;
@@ -571,7 +579,7 @@ impl Packages {
         self.keep_skill(&Taken { skill: skill.clone(), folder: String::new(), files })?;
         if skill.name != before.name {
             // Switched off, it stays off under its new name.
-            if self.off().contains(&format!("skill:{}", before.name)) {
+            if self.off()?.contains(&format!("skill:{}", before.name)) {
                 self.switch(&format!("skill:{}", skill.name), true)?;
             }
             if self.skills()?.iter().any(|s| s.name == before.name) {

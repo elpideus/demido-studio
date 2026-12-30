@@ -211,6 +211,14 @@ pub(super) async fn stopped(stop: Option<&AtomicBool>) {
     }
 }
 
+/// Why no answer came to a request that a server was given. Of a tool nobody says to try again: it may have done its work.
+pub(super) fn unanswered(method: &str, why: Error) -> Error {
+    match why {
+        Error::Net(why) | Error::Invalid(why) if method == "tools/call" => Error::Unsure(format!("{why} It is not known whether the tool did its work: look before you try again.")),
+        why => why,
+    }
+}
+
 pub(super) const YOU_STOPPED_IT: &str = "You stopped it. What the server had done by then is done.";
 
 /// How long is left of a request's time, from its start and the last word of progress.
@@ -274,7 +282,9 @@ pub(super) struct Program {
     /// What goes when it ends.
     _scratch: Option<crate::sandbox::Scratch>,
     stdin: tokio::process::ChildStdin,
-    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stdout: BufReader<tokio::process::ChildStdout>,
+    /// The line that is coming, as far as it came.
+    line: Vec<u8>,
     /// The end of what it wrote to its error stream: why it did not start, for the person who added it.
     last_words: LastWords,
     read: usize,
@@ -368,11 +378,8 @@ impl Program {
     }
 
     async fn begun(sandbox: &crate::sandbox::Sandbox, folder: &Path, its: Option<&Path>, command: &str, era: Era, facts: bool) -> std::result::Result<(Self, Era, Facts), Failed> {
-        let (mut child, scratch) = sandbox.start_piped(folder, its, command).map_err(Error::Invalid)?;
-        let stdin = child.stdin.take().ok_or_else(|| Error::Other("The server has no input to talk to it by.".into()))?;
-        let lines = BufReader::new(child.stdout.take().ok_or_else(|| Error::Other("The server has no output to hear it by.".into()))?).lines();
-        let last_words = LastWords::of(child.stderr.take());
-        let mut p = Self { child, _scratch: scratch, stdin, lines, last_words, read: 0, next: 0, era };
+        let (child, scratch) = sandbox.start_piped(folder, its, command).map_err(Error::Invalid)?;
+        let mut p = Self::of(child, scratch, era)?;
         let how = How::default();
         let mut known = Facts { speaks: MODERN.into(), ..Facts::default() };
         if era == Era::Unknown || (era == Era::Modern && facts) {
@@ -401,10 +408,18 @@ impl Program {
                 hello => hello?.map_err(|e| said(&e))?,
             };
             known = Facts::read(&hello, &chosen(&hello)?);
-            p.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await?;
+            p.tell(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &Clock::start(), None).await?;
         }
         let era = p.era;
         Ok((p, era, known))
+    }
+
+    /// One that was started with its input, its output and its errors in Demido's hands.
+    fn of(mut child: tokio::process::Child, scratch: Option<crate::sandbox::Scratch>, era: Era) -> Result<Self> {
+        let stdin = child.stdin.take().ok_or_else(|| Error::Other("The server has no input to talk to it by.".into()))?;
+        let stdout = BufReader::new(child.stdout.take().ok_or_else(|| Error::Other("The server has no output to hear it by.".into()))?);
+        let last_words = LastWords::of(child.stderr.take());
+        Ok(Self { child, _scratch: scratch, stdin, stdout, line: Vec::new(), last_words, read: 0, next: 0, era })
     }
 
     /// Whether the program is not running any more, a moment left for it to be so.
@@ -423,27 +438,56 @@ impl Program {
         self.request_in(self.era, method, params, how).await
     }
 
+    /// Tells it something, for no longer than a request may take: one that does not read what it is told would hold this
+    /// up for ever.
+    async fn tell(&mut self, v: &Value, clock: &Clock, stop: Option<&AtomicBool>) -> Result<()> {
+        tokio::select! {
+            sent = self.send(v) => sent,
+            () = tokio::time::sleep(clock.left()) => Err(clock.over()),
+            () = stopped(stop) => Err(Error::Stopped(YOU_STOPPED_IT.into())),
+        }
+    }
+
+    /// The next line it says, or `None` when it says no more. Never more than is read of a server in all: a line may have
+    /// no end. What came of one stays when nobody waits for the rest.
+    async fn next_line(&mut self) -> Result<Option<Vec<u8>>> {
+        let left = MOST_ANSWER.saturating_sub(self.read + self.line.len()) as u64;
+        // One more than that, so that too much is told from just enough.
+        let n = (&mut self.stdout).take(left + 1).read_until(b'\n', &mut self.line).await?;
+        if self.read + self.line.len() > MOST_ANSWER {
+            return Err(Error::Invalid(format!("The server said more than Demido reads ({} MB).", MOST_ANSWER / 1_000_000)));
+        }
+        if n == 0 && self.line.is_empty() {
+            return Ok(None);
+        }
+        self.read += self.line.len();
+        Ok(Some(std::mem::take(&mut self.line)))
+    }
+
     async fn request_in(&mut self, era: Era, method: &str, params: Value, how: &How<'_>) -> Result<Answered> {
         self.next += 1;
         let id = self.next;
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": with_meta(era, params, how, id) })).await?;
         let mut clock = Clock::start();
+        let asked = self.asked(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": with_meta(era, params, how, id) }), id, &mut clock, how).await;
+        if let Err(Error::Stopped(_)) = &asked {
+            // Told in a moment or not at all: it is ended after this in any case.
+            let stop = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": "The person stopped it." } });
+            let _ = tokio::time::timeout(Duration::from_millis(300), self.send(&stop)).await;
+        }
+        asked.map_err(|e| unanswered(method, e))
+    }
+
+    async fn asked(&mut self, request: &Value, id: i64, clock: &mut Clock, how: &How<'_>) -> Result<Answered> {
+        self.tell(request, clock, how.stop).await?;
         loop {
             let line = tokio::select! {
-                line = self.lines.next_line() => line?,
+                line = self.next_line() => line?,
                 () = tokio::time::sleep(clock.left()) => return Err(clock.over()),
-                () = stopped(how.stop) => {
-                    let _ = self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": "The person stopped it." } })).await;
-                    return Err(Error::Stopped(YOU_STOPPED_IT.into()));
-                }
+                () = stopped(how.stop) => return Err(Error::Stopped(YOU_STOPPED_IT.into())),
             };
             let Some(line) = line else { return Err(Error::Invalid("The server ended without answering.".into())) };
-            self.read += line.len();
-            if self.read > MOST_ANSWER {
-                return Err(Error::Invalid(format!("The server said more than Demido reads ({} MB).", MOST_ANSWER / 1_000_000)));
-            }
             // A line that is not a message is a program's own talk: left out.
-            let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+            let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
             match heard(&message, id) {
                 Heard::Answer(answer) => return Ok(answer),
                 Heard::Progress(p) => {
@@ -452,7 +496,7 @@ impl Program {
                         tell(p);
                     }
                 }
-                Heard::Asks(answer) => self.send(&answer).await?,
+                Heard::Asks(answer) => self.tell(&answer, clock, how.stop).await?,
                 Heard::Nothing => {}
             }
         }
@@ -496,6 +540,64 @@ mod tests {
         );
         assert_eq!(why("Traceback (most recent call last):\n  File \"s.py\"\nModuleNotFoundError: No module named 'mcp'\n"), "ModuleNotFoundError: No module named 'mcp'");
         assert_eq!((why("ready\nbye\n").as_str(), why(" \n").as_str()), ("bye", ""));
+    }
+
+    /// A made-up server of a few words of the shell, with nothing of others in it: started as it is, without walls.
+    #[cfg(unix)]
+    fn by_sh(script: &str) -> Program {
+        let piped = std::process::Stdio::piped;
+        let child = tokio::process::Command::new("sh").args(["-c", script]).stdin(piped()).stdout(piped()).stderr(piped()).kill_on_drop(true).spawn().unwrap();
+        Program::of(child, None, Era::Modern).unwrap()
+    }
+
+    /// What came of a request, or `None` when nothing did for a good while.
+    #[cfg(unix)]
+    async fn within(p: &mut Program, args: Value, stop: Option<&AtomicBool>) -> Option<Result<Answered>> {
+        let how = How { stop, ..How::default() };
+        tokio::time::timeout(Duration::from_secs(8), p.request("tools/call", args, &how)).await.ok()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_never_ends_its_line_is_read_no_further_than_anything_else() {
+        let mut p = by_sh("head -c 40000000 /dev/zero; sleep 30");
+        let said = within(&mut p, json!({}), None).await.expect("it is given up as soon as it said too much");
+        assert!(said.unwrap_err().to_string().contains("more than Demido reads"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_does_not_read_what_it_is_told_holds_nothing_up() {
+        let large = json!({ "text": "a".repeat(1_000_000) });
+        let pings = r#"yes '{"jsonrpc":"2.0","id":"p","method":"ping"}' | head -c 6000000; sleep 30"#;
+        for (script, args) in [("sleep 30", large), (pings, json!({}))] {
+            let mut p = by_sh(script);
+            let stop = AtomicBool::new(false);
+            let asked = within(&mut p, args, Some(&stop));
+            let (said, ()) = tokio::join!(asked, async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                stop.store(true, Ordering::Relaxed);
+            });
+            assert!(matches!(said, Some(Err(Error::Stopped(_)))), "{script}: {said:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_is_no_text_is_a_programs_own_talk() {
+        let mut p = by_sh(r#"printf '\377\376 ready\n'; read asked; echo '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'; sleep 30"#);
+        assert_eq!(within(&mut p, json!({}), None).await.expect("answered").unwrap(), Ok(json!({ "ok": true })));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn of_a_tool_that_was_asked_nobody_says_to_try_again() {
+        let mut p = by_sh("read asked");
+        let said = within(&mut p, json!({}), None).await.expect("it ended").unwrap_err();
+        assert!(matches!(&said, Error::Unsure(why) if why.contains("not known")), "{said:?}");
+        let mut p = by_sh("read asked");
+        let said = p.request("tools/list", json!({}), &How::default()).await.unwrap_err();
+        assert!(!matches!(said, Error::Unsure(_)), "a list is asked for again: {said:?}");
     }
 
     #[test]

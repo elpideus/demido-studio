@@ -280,7 +280,7 @@ pub(super) struct OffAsked {
 }
 
 fn off_now(app: &App, session: Option<&str>) -> Result<Json<ToolsOff>> {
-    Ok(Json(ToolsOff { everywhere: app.packages.off(), session: session.map(|s| app.sessions.tools_off(s)).transpose()?.unwrap_or_default() }))
+    Ok(Json(ToolsOff { everywhere: app.packages.off()?, session: session.map(|s| app.sessions.tools_off(s)).transpose()?.unwrap_or_default() }))
 }
 
 /// What is switched off, everywhere and in a session.

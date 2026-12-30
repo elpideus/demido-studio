@@ -50,6 +50,9 @@ pub struct NewServer {
     /// Its name in the registry, when it was found there.
     #[serde(default)]
     pub from: Option<String>,
+    /// It is the server of this name that is changed. Without this, one that is there is never written over.
+    #[serde(default)]
+    pub changes: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, ToSchema)]
@@ -243,20 +246,36 @@ impl Packages {
         if new.headers.iter().any(|h| h.value.trim().is_empty()) {
             return Err(Error::Invalid("A header needs something in it.".into()));
         }
-        let before = self.servers()?.into_iter().find(|s| s.name == name);
+        let all = self.servers()?;
+        // "notes" with a tool "add_x", and "notes_add" with a tool "x": both would be offered as mcp_notes_add_x, and one
+        // used for the other.
+        let begins = |long: &str, short: &str| long.strip_prefix(short).is_some_and(|rest| rest.starts_with('_'));
+        if all.iter().all(|s| s.name != name)
+            && let Some(near) = all.iter().find(|s| begins(&s.name, &name) || begins(&name, &s.name))
+        {
+            return Err(Error::Invalid(format!("\"{name}\" is too near \"{}\", a server that is there: their tools could be taken for each other's. Give this one another name.", near.name)));
+        }
+        let before = all.into_iter().find(|s| s.name == name);
         let written = address.as_ref().map(Url::to_string);
         if let Some(b) = &before
-            && (b.address != written)
+            && (b.address != written || !new.changes)
         {
             return Err(Error::Invalid(format!("There is already a server called \"{name}\". Give this one another name, or remove that one first.")));
         }
         let first = before.is_none();
+        let new_to_them = before.as_ref().is_none_or(|b| b.read_at == 0 && b.tools.is_empty());
         let mut server = before.unwrap_or(Server { name: name.clone(), added_at: now_ms(), models_read: true, ..Server::default() });
         (server.command, server.folder) = (command.unwrap_or_default(), folder);
         (server.address, server.near, server.from) = (written, new.near, new.from.clone());
         (server.era, server.wants) = (Era::Unknown, None);
+        // What was in its headers, to be put back when what is given now is not taken.
+        let mut held = Vec::new();
         if !new.headers.is_empty() {
             let vault = self.vault()?;
+            for i in 1..=new.headers.len().max(server.headers.len()) {
+                let key = key(&name, &format!("h{i}"));
+                held.push((vault.read(&key).await?, key));
+            }
             for (i, h) in new.headers.iter().enumerate() {
                 vault.keep(&key(&name, &format!("h{}", i + 1)), h.value.trim()).await?;
             }
@@ -272,7 +291,8 @@ impl Packages {
                     Err(Error::Invalid("The server answered, and has nothing to use: no tools, no prompts, nothing to read.".into()))
                 } else {
                     note(&mut server, era, &facts);
-                    server.take(listing, facts.instructions, true, now_ms());
+                    // One that was there was said yes to as it was then: what is new of it waits.
+                    server.take(listing, facts.instructions, new_to_them, now_ms());
                     Ok(())
                 }
             }
@@ -285,6 +305,16 @@ impl Packages {
             Err(Wrong::Other(e)) => Err(e),
         };
         if let Err(e) = done {
+            for (was, key) in held {
+                let vault = self.vault()?;
+                let put_back = match was {
+                    Some(value) => vault.keep(&key, &value).await.map(drop),
+                    None => vault.forget(&key).await.map(drop),
+                };
+                if let Err(e) = put_back {
+                    tracing::error!("A key of {name} was not put back as it was: {e}");
+                }
+            }
             if first {
                 self.forget_keys(&server).await;
             }
@@ -631,6 +661,8 @@ impl Packages {
     pub async fn signed_in(&self, answer: &signin::Answer, sandbox: &Sandbox) -> Result<Server> {
         let done = self.flows.finish(&self.http, answer).await?;
         let name = done.server;
+        // One that is being renewed now is the sign-in before this one: it is not kept over it.
+        let one = self.renewing.lock().await;
         let before = self.server(&name)?;
         // What was got at another service is not kept beside this one's.
         let vault = self.vault()?;
@@ -647,6 +679,7 @@ impl Packages {
             s.sign_in = Some(done.signed);
             (s.wants, s.wants_scope) = (None, None);
         })?;
+        drop(one);
         // The person is signed in whether or not the server answers now. Told once it did, with what it has.
         let read = self.read_again(&name, sandbox).await;
         let _ = self.events.append("mcp.signed_in", Some(&name), json!({}));
@@ -662,17 +695,22 @@ impl Packages {
     }
 
     /// Takes the sign-in of a server back at its service, and forgets it here.
+    /// With `renewing` held, so that what is being renewed is not kept after it was forgotten.
     async fn take_back(&self, server: &Server) -> Option<bool> {
         self.flows.forget(&server.name);
         let to = To { name: server.name.clone(), address: server.address.clone().unwrap_or_default(), near: server.near, ..To::default() };
         self.http.give_back(&to).await;
-        let signed = server.sign_in.as_ref().filter(|s| s.signed_in)?;
+        let signed = server.sign_in.as_ref()?;
         let vault = self.vault.as_ref()?;
         let mut tokens = Vec::new();
         for (what, kind) in [("refresh", "refresh_token"), ("access", "access_token")] {
             if let Ok(Some(token)) = vault.read(&key(&server.name, what)).await {
                 tokens.push((kind, token));
             }
+        }
+        // Also of one that ran out: what renews it may be good for long.
+        if tokens.is_empty() {
+            return None;
         }
         let secret = vault.read(&key(&server.name, "secret")).await.ok().flatten();
         let beside = beside(server).ok().flatten();
@@ -682,6 +720,7 @@ impl Packages {
 
     /// Signs out of a server: its sign-in taken back and forgotten. The server stays.
     pub async fn sign_out(&self, name: &str) -> Result<(Server, Option<bool>)> {
+        let _one = self.renewing.lock().await;
         let server = self.server(name)?;
         let back = self.take_back(&server).await;
         self.forget_tokens(name).await;
@@ -697,6 +736,7 @@ impl Packages {
 
     /// Removes a server, with its sign-in, its keys and what was said of its tools.
     pub async fn remove_server(&self, name: &str) -> Result<Removed> {
+        let _none_renewed = self.renewing.lock().await;
         let server = self.server(name)?;
         let taken_back = self.take_back(&server).await;
         self.forget_keys(&server).await;

@@ -21,18 +21,19 @@ impl Packages {
         self.home.join("tools-off.json")
     }
 
-    /// What is off everywhere.
-    pub fn off(&self) -> BTreeSet<String> {
-        self.off.read().unwrap_or_else(|e| e.into_inner()).clone()
+    /// What is off everywhere. `Err`: that cannot be read, so nobody can say what is on.
+    pub fn off(&self) -> Result<BTreeSet<String>> {
+        if let Some(off) = self.off.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return Ok(off.clone());
+        }
+        // Looked at again: a good copy may be in its place by now.
+        self.reload_off()
     }
 
-    pub(super) fn reload_off(&self) {
-        // Said once, here. What cannot be read switches nothing off, and is not written over: `switch` reads it again.
-        let off = files::read_json(&self.off_file()).unwrap_or_else(|why| {
-            tracing::error!("{why}");
-            None
-        });
-        *self.off.write().unwrap_or_else(|e| e.into_inner()) = off.unwrap_or_default();
+    pub(super) fn reload_off(&self) -> Result<BTreeSet<String>> {
+        let off = files::read_json::<BTreeSet<String>>(&self.off_file()).map(Option::unwrap_or_default);
+        *self.off.write().unwrap_or_else(|e| e.into_inner()) = off.as_ref().ok().cloned();
+        off
     }
 
     /// Whether that is something there is to switch: a tool, a server or a skill that Demido has.
@@ -70,7 +71,7 @@ impl Packages {
             before != all.len()
         })?;
         let _ = self.events.append("tool.switched", None, json!({ "what": what, "off": off }));
-        Ok(self.off())
+        self.off()
     }
 
     /// Forgets what was said of things that are gone.
@@ -88,7 +89,7 @@ impl Packages {
         if change(&mut all) {
             files::write(&self.off_file(), serde_json::to_vec_pretty(&all)?)?;
         }
-        *self.off.write().unwrap_or_else(|e| e.into_inner()) = all;
+        *self.off.write().unwrap_or_else(|e| e.into_inner()) = Some(all);
         Ok(())
     }
 

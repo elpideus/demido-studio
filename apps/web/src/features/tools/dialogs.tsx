@@ -168,7 +168,7 @@ function FromFiles({ onClose, onDone }: { onClose: () => void; onDone: (name: st
 }
 
 /** One that is fetched first: looked at as soon as the dialog opens, and put in place on the person's yes. */
-function Fetched({ title, waiting, look, install, words, onClose }: { title: string; waiting: string; look: () => Promise<Looked>; install: () => Promise<void>; words: (looked: Looked | null) => string; onClose: () => void }) {
+function Fetched({ title, waiting, look, install, words, onClose }: { title: string; waiting: string; look: () => Promise<Looked>; install: (looked: Looked) => Promise<void>; words: (looked: Looked | null) => string; onClose: () => void }) {
   const [looked, setLooked] = useState<Looked | null>(null)
   const [round, setRound] = useState(0)
   const { busy, send, problem } = useSending()
@@ -179,7 +179,7 @@ function Fetched({ title, waiting, look, install, words, onClose }: { title: str
   }, [round])
   return (
     <Dialog open wide onOpenChange={(o) => !o && onClose()} title={title} text={looked ? undefined : waiting}
-      actions={<><Button onClick={onClose}>Cancel</Button>{!looked && problem ? <Button variant="primary" onClick={() => setRound((n) => n + 1)}>Try again</Button> : <Button variant="primary" disabled={busy || !looked} onClick={() => void send(install, () => {})}>{busy && looked ? 'Installing…' : words(looked)}</Button>}</>}>
+      actions={<><Button onClick={onClose}>Cancel</Button>{!looked && problem ? <Button variant="primary" onClick={() => setRound((n) => n + 1)}>Try again</Button> : <Button variant="primary" disabled={busy || !looked} onClick={() => void send(() => install(looked!), () => {})}>{busy && looked ? 'Installing…' : words(looked)}</Button>}</>}>
       {looked ? <Package looked={looked} /> : !problem && <Skeleton rows={3} />}
       {problem}
     </Dialog>
@@ -189,8 +189,8 @@ function FromList({ list, tool, onClose, onDone }: { list: ToolList; tool: Liste
   return (
     <Fetched title={`Install ${called(tool.name)} ${tool.version}?`} waiting={`Fetching it, checking its signature and looking at it. It is on the list “${list.name}”.`} words={installWords} onClose={onClose}
       look={() => coreSend<Looked>('POST', '/tools/listed/look', { list: list.url, name: tool.name })}
-      install={async () => {
-        const done = await coreSend<Installed>('POST', '/tools/listed/install', { list: list.url, name: tool.name, agreed: true })
+      install={async ({ checked }) => {
+        const done = await coreSend<Installed>('POST', '/tools/listed/install', { list: list.url, name: tool.name, yes: checked.mark })
         toast(`${called(done.manifest.name)} ${done.manifest.version} is installed.`, undefined, 'task-done')
         onDone(done.manifest.name)
       }} />
@@ -200,8 +200,8 @@ function Update({ tool: { manifest: m }, onClose, onDone }: { tool: Installed; o
   return (
     <Fetched title={`Update ${called(m.name)}?`} waiting="Fetching the new version, checking its signature and looking at it." words={(l) => (isSerious(l?.audit ?? null) ? 'Update anyway' : 'Update')} onClose={onClose}
       look={() => coreSend<Looked>('POST', `${at(INSTALLED, m.name)}/look`, {})}
-      install={async () => {
-        const done = await coreSend<Installed>('POST', `${at(INSTALLED, m.name)}/update`, { agreed: true })
+      install={async ({ checked }) => {
+        const done = await coreSend<Installed>('POST', `${at(INSTALLED, m.name)}/update`, { yes: checked.mark })
         useLatest.setState({ [m.name]: undefined })
         toast(`${called(m.name)} is now ${done.manifest.version}.`, undefined, 'task-done')
         onDone(m.name)

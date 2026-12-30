@@ -172,6 +172,7 @@ pub(super) async fn app_page(State(app): State<App>, Path(id): Path<String>) -> 
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header("x-content-type-options", "nosniff")
         .header("content-security-policy", APP_POLICY)
+        .header(crate::ui::NO_CONNECTION.0, crate::ui::NO_CONNECTION.1)
         .header(header::CACHE_CONTROL, "no-cache")
         .body(axum::body::Body::from(apps::served(&page)))
         .expect("a response can be made"))

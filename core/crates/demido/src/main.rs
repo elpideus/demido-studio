@@ -2473,7 +2473,7 @@ fn tools_off_shown(server: &Option<Server>, core: &Option<Core>, session: Option
             let off = s.get(&session.map_or_else(|| "/api/v1/tools/off".to_string(), |id| format!("/api/v1/tools/off?session={}", encoded(id))))?;
             (serde_json::from_value(off["everywhere"].clone())?, serde_json::from_value(off["session"].clone())?)
         }
-        (None, Some(c)) => (c.packages.off().into_iter().collect(), session.map(|s| c.sessions.tools_off(s)).transpose()?.unwrap_or_default().into_iter().collect()),
+        (None, Some(c)) => (c.packages.off()?.into_iter().collect(), session.map(|s| c.sessions.tools_off(s)).transpose()?.unwrap_or_default().into_iter().collect()),
         _ => unreachable!(),
     };
     if everywhere.is_empty() && here.is_empty() {

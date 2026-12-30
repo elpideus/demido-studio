@@ -147,8 +147,9 @@ pub struct Chat {
     plans: Mutex<HashMap<String, PlanWaiting>>,
     /// Files that other programs obey which the person said a program's own tool may change, by answer, until it has.
     yes_to: Mutex<HashMap<String, HashSet<std::path::PathBuf>>>,
-    /// The tools the person said need not ask again, by session. Kept while Demido runs, and no longer.
-    granted: Mutex<HashMap<String, HashSet<String>>>,
+    /// The tools the person said need not ask again, by session, each with what it was then (`as_it_is`). Kept while Demido
+    /// runs, and no longer.
+    granted: Mutex<HashMap<String, HashMap<String, String>>>,
     /// The trials of models running now (L30), each with how to stop it.
     trials: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// The mail each session's model was last shown, as numbered for `read_mail` (Y16): account, mailbox, UID.
@@ -900,25 +901,33 @@ impl Chat {
         if let Some(p) = &self.packages {
             all.extend(p.tools_for(has_folder, self.internet()));
         }
-        // What the person switched off, everywhere or in this session (C27). Where that cannot be read, nothing of others is
-        // offered: something they switched off could be among it.
-        if let Some(p) = &self.packages {
-            match self.sessions.tools_off(&session.id) {
-                Ok(mut off) => {
-                    off.extend(p.off());
-                    all.retain(|t| !p.is_off(t.name, &off));
-                }
-                Err(e) => {
-                    tracing::error!("What is switched off in a session could not be read: {e}");
-                    all.retain(|t| tools::named(t.name).is_some());
-                }
-            }
-        }
+        let is_on = self.switched_on(&session.id);
+        all.retain(|t| is_on(t.name));
         // A character may have fewer tools than all that, never more (E11).
         if let Some(kinds) = self.character_of(session).and_then(|c| c.tools) {
             all.retain(|t| crate::characters::may_use(&kinds, t.name));
         }
         all
+    }
+
+    /// What the person switched off, everywhere or in a session (C27).
+    pub(super) fn off_in(&self, session_id: &str) -> Result<std::collections::BTreeSet<String>> {
+        let mut off = self.sessions.tools_off(session_id)?;
+        if let Some(p) = &self.packages {
+            off.extend(p.off()?);
+        }
+        Ok(off)
+    }
+
+    /// Tells of a tool whether it is on in a session, as it is now. Where that cannot be read, nothing of others is:
+    /// something the person switched off could be among it.
+    pub(super) fn switched_on(&self, session_id: &str) -> impl Fn(&str) -> bool + '_ {
+        let off = self.off_in(session_id).inspect_err(|e| tracing::error!("What is switched off could not be read: {e}"));
+        move |tool| match (&off, &self.packages) {
+            (Ok(off), Some(p)) => !p.is_off(tool, off),
+            (Err(_), Some(_)) => tools::named(tool).is_some(),
+            (_, None) => true,
+        }
     }
 
     /// The same, with the person's characters (DECISIONS E).
@@ -1735,12 +1744,19 @@ impl Chat {
         self.asking.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn granted_in(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashSet<String>>> {
+    fn granted_in(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashMap<String, String>>> {
         self.granted.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// What a tool is behind its name. That it need not ask was said of this one: another server under the same name, or
+    /// one of its tools once it changed (C25), asks again. Nothing for Demido's own.
+    fn as_it_is(&self, tool: &str) -> String {
+        self.packages().and_then(|p| p.as_it_is(tool)).unwrap_or_default()
+    }
+
     fn granted(&self, session_id: &str, tool: &str) -> bool {
-        self.granted_in().get(session_id).is_some_and(|tools| tools.contains(tool))
+        let now = self.as_it_is(tool);
+        self.granted_in().get(session_id).is_some_and(|tools| tools.get(tool) == Some(&now))
     }
 
     fn plans(&self) -> std::sync::MutexGuard<'_, HashMap<String, PlanWaiting>> {
@@ -1797,7 +1813,7 @@ impl Chat {
 
     /// The tools that need not ask again in a session, because the person said so.
     pub fn need_not_ask(&self, session_id: &str) -> Vec<String> {
-        let mut tools: Vec<String> = self.granted_in().get(session_id).map(|t| t.iter().cloned().collect()).unwrap_or_default();
+        let mut tools: Vec<String> = self.granted_in().get(session_id).map(|t| t.iter().filter(|(tool, was)| self.as_it_is(tool) == **was).map(|(tool, _)| tool.clone()).collect()).unwrap_or_default();
         tools.sort();
         tools
     }

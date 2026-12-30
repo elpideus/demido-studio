@@ -13,8 +13,9 @@ export interface Manifest { name: string; version: string; publisher: string; pu
 /** Something that came with a thing and is not used, or cannot be, and why. */
 export interface LeftOut { name: string; why: string }
 export interface Installed { manifest: Manifest; key_id: string; installed_at: number; guidance: string; edited: boolean; does: string }
-export interface Checked { manifest: Manifest; key_id: string; replaces: string | null; asks_more: string[]; asks_said: string; left_out?: LeftOut[] }
-export interface Latest { version: string; package: string; signature: string }
+/** `mark`: which package it is, to the byte. A yes names it, so that another one put there meanwhile is not taken. */
+export interface Checked { manifest: Manifest; mark: string; key_id: string; replaces: string | null; asks_more: string[]; asks_said: string; left_out?: LeftOut[] }
+export interface Latest { version: string; package: string; signature: string; /** Newer than the one installed. */ newer: boolean }
 export interface Looked { checked: Checked; audit: Audit | null }
 export interface Listed { name: string; version: string; publisher: string; publisher_key: string; about: string; asks: Asks; package: string; signature: string; home: string | null }
 export interface ToolList { url: string; key: string; key_id: string; name: string; tools: Listed[]; read_at: number; problem: string | null }
@@ -103,7 +104,7 @@ export async function readLists() {
 /** What each publisher announced when the person looked, by the tool's name; `looking` while it is asked for. */
 export const useLatest = create<Record<string, Latest | 'looking' | undefined>>(() => ({}))
 /** Whether a newer version was announced, as far as it was looked for. */
-export const newerOf = (m: Manifest, latest: Latest | 'looking' | undefined) => (latest && latest !== 'looking' && latest.version !== m.version ? latest.version : null)
+export const newerOf = (m: Manifest, latest: Latest | 'looking' | undefined) => (latest && latest !== 'looking' && latest.newer && latest.version !== m.version ? latest.version : null)
 async function ask({ manifest: m }: Installed) {
   useLatest.setState({ [m.name]: 'looking' })
   try {

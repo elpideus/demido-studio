@@ -51,7 +51,7 @@ function found(s: unknown, whole: Schema): Schema {
 }
 
 function choices(s: Schema): Field['options'] {
-  if (Array.isArray(s.enum)) return s.enum.filter((v) => v !== null).map((value, i) => ({ value, label: words((s.enumNames as unknown[] | undefined)?.[i]) ?? String(value) }))
+  if (Array.isArray(s.enum)) return s.enum.filter((v) => v !== null).map((value, i) => ({ value, label: words((s.enumNames as unknown[] | undefined)?.[i]) ?? (isObject(value) || Array.isArray(value) ? JSON.stringify(value) : String(value)) }))
   const of = [s.oneOf, s.anyOf].find((o) => Array.isArray(o) && o.length && o.every((x) => isObject(x) && 'const' in x)) as Schema[] | undefined
   return of?.map((o) => ({ value: o.const, label: words(o.title) ?? String(o.const) }))
 }

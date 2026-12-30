@@ -3926,8 +3926,9 @@ async fn tools_latest(State(app): State<App>, Path(name): Path<String>) -> Resul
 
 #[derive(Deserialize, ToSchema)]
 pub struct UpdateAsked {
+    /// The person's yes, when it asks for more: the mark of the package they looked at (`Checked`).
     #[serde(default)]
-    pub agreed: bool,
+    pub yes: Option<String>,
 }
 
 /// Downloads and installs a tool's announced version: the same publisher's key, and the person's yes when it
@@ -3938,7 +3939,7 @@ async fn tools_update(State(app): State<App>, Path(name): Path<String>, Json(bod
         let (archive, _, _) = app.packages.announced(&name, app.chat.web()).await?;
         must_be_audited(&app, &archive)?;
     }
-    Ok(Json(app.packages.update(&name, app.chat.web(), body.agreed).await?))
+    Ok(Json(app.packages.update(&name, app.chat.web(), body.yes.as_deref()).await?))
 }
 
 /// With a model chosen to look at every tool (C20), a package is installed only once it looked.
@@ -4043,9 +4044,10 @@ pub struct ListedAsked {
     pub name: String,
     #[serde(default)]
     pub model: Option<String>,
-    /// For installing: the person said yes to its publisher and to what it asks for.
+    /// For installing: the person said yes to its publisher and to what it asks for, and to which package they did (its
+    /// mark, in `Checked`).
     #[serde(default)]
-    pub agreed: bool,
+    pub yes: Option<String>,
 }
 
 /// Looks at a tool a list offers: downloaded, signed with the key the list names, checked, and audited (C19, C20).
@@ -4055,13 +4057,14 @@ async fn tools_listed_look(State(app): State<App>, Json(body): Json<ListedAsked>
     Ok(Json(look_at_package(&app, &archive, checked, body.model).await?))
 }
 
-/// Installs a tool a list offers, with `agreed` once the person said yes to it.
+/// Installs a tool a list offers, with `yes` once the person said yes to it.
 #[utoipa::path(post, path = "/api/v1/tools/listed/install", tag = "tools", request_body = ListedAsked, responses((status = 200, body = crate::packages::Installed), (status = 422, body = Problem), (status = 502, body = Problem)))]
 async fn tools_listed_install(State(app): State<App>, Json(body): Json<ListedAsked>) -> Result<Json<crate::packages::Installed>> {
-    let (archive, signature, _) = app.packages.from_list(&body.list, &body.name, app.chat.web()).await?;
+    let (archive, signature, checked) = app.packages.from_list(&body.list, &body.name, app.chat.web()).await?;
+    checked.is_what_was_seen(body.yes.as_deref())?;
     must_be_audited(&app, &archive)?;
     let packages = app.packages.clone();
-    let installed = tokio::task::spawn_blocking(move || packages.install(&archive, &signature, body.agreed)).await.map_err(|e| Error::Other(e.to_string()))??;
+    let installed = tokio::task::spawn_blocking(move || packages.install(&archive, &signature, body.yes.is_some())).await.map_err(|e| Error::Other(e.to_string()))??;
     Ok(Json(installed))
 }
 

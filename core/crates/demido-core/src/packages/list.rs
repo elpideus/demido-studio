@@ -154,25 +154,34 @@ impl Lists {
     /// Every list, each read again if it is older than a day (or `now`). One that cannot be read keeps its last
     /// copy, with why.
     pub async fn fresh(&self, now: bool, web: &crate::web::Web) -> Result<Vec<List>> {
-        let mut all = self.all();
-        let mut changed = false;
-        for list in all.iter_mut() {
+        let mut read = Vec::new();
+        for mut list in self.all() {
             if !now && crate::now_ms() - list.read_at < FRESH_MS {
                 continue;
             }
-            changed = true;
             match fetched(&list.url, &list.key, list.etag.as_deref(), web).await {
-                Ok(Some(read)) => *list = read,
+                Ok(Some(again)) => list = again,
                 Ok(None) => {
                     list.read_at = crate::now_ms();
                     list.problem = None;
                 }
                 Err(e) => list.problem = Some(e.to_string()),
             }
+            read.push(list);
         }
-        if changed {
-            self.keep(all.clone())?;
+        if read.is_empty() { Ok(self.all()) } else { self.keep_read(read) }
+    }
+
+    /// Keeps the lists that were read again. Reading takes a while: one the person took away meanwhile stays away, and one
+    /// they added stays.
+    fn keep_read(&self, read: Vec<List>) -> Result<Vec<List>> {
+        let mut all = self.all();
+        for list in read {
+            if let Some(kept) = all.iter_mut().find(|l| l.url == list.url && l.key == list.key) {
+                *kept = list;
+            }
         }
+        self.keep(all.clone())?;
         Ok(all)
     }
 
@@ -207,6 +216,20 @@ mod tests {
         format!(
             r#"{{"name":"{name}","version":"1.0.0","publisher":"A test","publisher_key":"{key}","about":"Counts words.","asks":{{"folder":"read"}},"package":"https://example.org/{name}.demido-tool","signature":"https://example.org/{name}.demido-tool.minisig"}}"#
         )
+    }
+
+    #[test]
+    fn a_list_taken_away_or_added_while_the_others_are_read_stays_so() {
+        let home = crate::testing::TempDir::new("demido-lists");
+        let lists = Lists::new(&home);
+        let list = |url: &str, name: &str| List { url: url.into(), key: "k".into(), key_id: "K".into(), name: name.into(), tools: Vec::new(), read_at: 0, etag: None, problem: None };
+        lists.keep(vec![list("https://a.example", "A"), list("https://b.example", "B")]).unwrap();
+        // Both are being read again. Meanwhile:
+        lists.remove("https://a.example").unwrap();
+        lists.keep([lists.all(), vec![list("https://c.example", "C")]].concat()).unwrap();
+        let now = lists.keep_read(vec![list("https://a.example", "A"), list("https://b.example", "B, read again")]).unwrap();
+        assert_eq!(now.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["B, read again", "C"]);
+        assert_eq!(lists.all().len(), 2);
     }
 
     #[test]

@@ -35,6 +35,7 @@ mod talk;
 
 pub use talk::{How, Progress};
 
+use std::cell::Cell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -154,9 +155,22 @@ pub struct Checked {
     pub asks_more: Vec<String>,
     /// The asks, in words.
     pub asks_said: String,
+    /// Which package this is, to the byte (SHA-256): the person's yes is to this one.
+    pub mark: String,
     /// What else is in the package: Demido does not use it, and does not keep it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<String>,
+}
+
+impl Checked {
+    /// A yes is to the package that was shown. It is fetched again for installing, and may be another by then, which asks
+    /// for what nobody was shown.
+    pub fn is_what_was_seen(&self, mark: Option<&str>) -> Result<()> {
+        match mark {
+            Some(mark) if mark != self.mark => Err(Error::Changed(format!("{} is another package now than the one you looked at. Look at it again before you say yes.", self.manifest.name))),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// A newer version, as a publisher announces it.
@@ -168,6 +182,9 @@ pub struct Latest {
     pub package: String,
     /// Where its signature is.
     pub signature: String,
+    /// Whether it is newer than the version installed. Said by Demido, whatever the announcement says.
+    #[serde(default)]
+    pub newer: bool,
 }
 
 /// An installed tool, as the window shows it.
@@ -224,16 +241,47 @@ fn version_is_fine(version: &str) -> bool {
         && files::is_plain_name(version)
 }
 
+/// The most a .tar.gz may hold, unpacked: a small one can hold more than this computer has room for, and what is beside
+/// its files (a name, a folder) is read whole too.
+const MOST_UNPACKED: u64 = 80_000_000;
+
+/// A .tar.gz as it is unpacked, no further than that.
+struct Unpacking<'a> {
+    from: flate2::read::GzDecoder<&'a [u8]>,
+    /// How much came of it.
+    came: &'a Cell<u64>,
+}
+
+impl<'a> Unpacking<'a> {
+    fn of(archive: &'a [u8], came: &'a Cell<u64>) -> tar::Archive<Self> {
+        tar::Archive::new(Self { from: flate2::read::GzDecoder::new(archive), came })
+    }
+
+    /// Why one could not be read.
+    fn wrong(came: &Cell<u64>) -> Error {
+        Error::Invalid(if came.get() > MOST_UNPACKED { format!("The archive holds more than Demido unpacks ({} MB).", MOST_UNPACKED / 1_000_000) } else { "The archive is damaged.".into() })
+    }
+}
+
+impl Read for Unpacking<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.from.read(into)?;
+        self.came.set(self.came.get() + n as u64);
+        if self.came.get() > MOST_UNPACKED { Err(std::io::Error::other("it holds too much")) } else { Ok(n) }
+    }
+}
+
 /// Reads a package's three files out of its archive, with limits on what comes out.
 pub(crate) fn open(archive: &[u8]) -> Result<Opened> {
     if archive.len() > MOST_BYTES {
         return Err(Error::Invalid("A package is at most 20 MB.".into()));
     }
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    let came = Cell::new(0);
+    let mut tar = Unpacking::of(archive, &came);
     let (mut manifest, mut guidance, mut wasm) = (None, None, None);
     let mut left_out: Vec<String> = Vec::new();
     for entry in tar.entries().map_err(|_| Error::Invalid("That is not a package: not a .tar.gz.".into()))? {
-        let mut entry = entry.map_err(|_| Error::Invalid("The package is damaged.".into()))?;
+        let mut entry = entry.map_err(|_| Unpacking::wrong(&came))?;
         let name = entry.path().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
         if !entry.header().entry_type().is_file() {
             continue;
@@ -245,7 +293,7 @@ pub(crate) fn open(archive: &[u8]) -> Result<Opened> {
             continue;
         }
         let mut bytes = Vec::new();
-        entry.by_ref().take(MOST_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        entry.by_ref().take(MOST_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| Unpacking::wrong(&came))?;
         if bytes.len() > MOST_BYTES {
             return Err(Error::Invalid(format!("{name} in the package is larger than 20 MB.")));
         }
@@ -275,6 +323,13 @@ pub(crate) fn open(archive: &[u8]) -> Result<Opened> {
     }
     if !matches!(manifest.asks.folder.as_str(), "none" | "read" | "write") {
         return Err(Error::Invalid("A tool asks for the folder as none, read or write.".into()));
+    }
+    // "com", or nothing at all, would be shown as a site and be half the internet.
+    if let Some(site) = manifest.asks.network.iter().find(|s| !crate::apps::is_site(s)) {
+        return Err(Error::Invalid(format!(
+            "\"{}\" cannot be one of the sites a tool reads from: one is written as api.example.org.",
+            site.escape_debug().to_string().chars().take(80).collect::<String>()
+        )));
     }
     if manifest.args.iter().any(|a| !matches!(a.kind.as_str(), "text" | "whole" | "list") || !name_is_fine(&a.name)) {
         return Err(Error::Invalid("An argument's kind is text, whole or list, and its name small letters, digits and _.".into()));
@@ -346,7 +401,7 @@ pub struct Packages {
     /// a model, at the next rounds (C21).
     held: std::sync::Mutex<std::collections::HashSet<String>>,
     /// What the person switched off everywhere (C27).
-    off: RwLock<std::collections::BTreeSet<String>>,
+    off: RwLock<Option<std::collections::BTreeSet<String>>>,
     /// How servers at an address are reached (C22), and the sign-ins on their way (C23).
     http: http::Http,
     flows: signin::Flows,
@@ -429,7 +484,9 @@ impl Packages {
         }
         p.reload();
         p.reload_external();
-        p.reload_off();
+        if let Err(why) = p.reload_off() {
+            tracing::error!("{why}");
+        }
         p
     }
 
@@ -522,6 +579,24 @@ impl Packages {
         self.external.read().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, t)| t.name == name).cloned()
     }
 
+    /// What stands behind a tool's name now, as a mark that is another one when it is another tool: whose it is, and what a
+    /// model or the person reads of it. `None` for a tool that is not from here.
+    pub(crate) fn as_it_is(&self, name: &str) -> Option<String> {
+        use sha2::Digest as _;
+        let what = match self.external(name) {
+            Some((External::Server { server, tool }, _)) => {
+                let t = server.tools.iter().find(|t| t.name == tool);
+                json!([server.added_at, t.map(|t| json!([t.name, t.title, t.description, t.input_schema, t.hints]))])
+            }
+            Some((External::Reads(server) | External::Prompts(server), _)) => json!(server.added_at),
+            Some((External::Skill(skill), _)) => json!(skill.added_at),
+            // One tool for the files, or the programs, of every skill there is.
+            Some((External::SkillFile | External::SkillScript, _)) => json!(self.skills().ok()?.iter().map(|s| json!([s.name, s.added_at])).collect::<Vec<_>>()),
+            None => self.get(name).map(|i| json!([i.manifest.publisher_key, i.manifest.asks.said()]))?,
+        };
+        Some(sha2::Sha256::digest(what.to_string()).iter().map(|b| format!("{b:02x}")).collect())
+    }
+
     /// Where Demido keeps its files: a server's own folder is in it.
     pub fn home(&self) -> &Path {
         &self.home
@@ -583,7 +658,9 @@ impl Packages {
             )));
         }
         let asks_more = before.as_ref().map(|b| opened.manifest.asks.more_than(&b.manifest.asks)).unwrap_or_default();
-        Ok(Checked { asks_said: opened.manifest.asks.said(), left_out: opened.left_out, replaces: before.map(|b| b.manifest.version), key_id, asks_more, manifest: opened.manifest })
+        use sha2::Digest as _;
+        let mark = sha2::Sha256::digest(archive).iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Checked { mark, asks_said: opened.manifest.asks.said(), left_out: opened.left_out, replaces: before.map(|b| b.manifest.version), key_id, asks_more, manifest: opened.manifest })
     }
 
     /// Installs a package, once it is checked, and once the person said yes to its publisher and to what it asks
@@ -781,6 +858,11 @@ impl Packages {
         if checked.manifest.name != name {
             return Err(Error::Invalid(format!("The announced package is {}, not {name}.", checked.manifest.name)));
         }
+        // An announcement is not signed: whoever holds that address could otherwise bring back an old version, signed in
+        // its day, with a fault that was put right since.
+        if let Some(have) = checked.replaces.as_deref().filter(|have| crate::chat::tools_look::newer(have, &checked.manifest.version)) {
+            return Err(Error::Invalid(format!("What is announced is version {}, older than the {have} you have. An older version is installed only from its file.", checked.manifest.version)));
+        }
         Ok((archive, signature, checked))
     }
 
@@ -791,15 +873,18 @@ impl Packages {
         let i = self.get(name).ok_or_else(|| Error::NotFound(format!("There is no tool \"{name}\" installed.")))?;
         let at = i.manifest.updates.clone().ok_or_else(|| Error::Invalid(format!("{name} says nowhere where its updates are.")))?;
         let bytes = web.fetch_bytes(&at, 200_000).await.map_err(|e| Error::Net(format!("{at} could not be read: {e}")))?;
-        let latest: Latest = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid(format!("{at} is not an announcement of a version (version, package, signature).")))?;
+        let mut latest: Latest = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid(format!("{at} is not an announcement of a version (version, package, signature).")))?;
+        latest.newer = latest.version != i.manifest.version && !crate::chat::tools_look::newer(&i.manifest.version, &latest.version);
         Ok(latest)
     }
 
     /// Downloads an announced version, checks it as any package is checked (the same publisher's key, what it asks
-    /// for), and installs it: at once when it asks for nothing more, otherwise only with the person's yes.
-    pub async fn update(&self, name: &str, web: &crate::web::Web, agreed: bool) -> Result<Installed> {
+    /// for), and installs it: at once when it asks for nothing more, otherwise only with the person's yes to it (`yes`: the
+    /// mark of the package they looked at).
+    pub async fn update(&self, name: &str, web: &crate::web::Web, yes: Option<&str>) -> Result<Installed> {
         let (archive, signature, checked) = self.announced(name, web).await?;
-        if !checked.asks_more.is_empty() && !agreed {
+        checked.is_what_was_seen(yes)?;
+        if !checked.asks_more.is_empty() && yes.is_none() {
             return Err(Error::Invalid(format!("Version {} asks for more: {}. It needs your yes.", checked.manifest.version, checked.asks_more.join(", "))));
         }
         self.install(&archive, &signature, true)

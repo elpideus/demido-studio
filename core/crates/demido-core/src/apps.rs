@@ -161,7 +161,7 @@ fn list<'a>(v: &'a Value, key: &str) -> Result<Vec<&'a str>> {
 }
 
 /// A site an app may reach: a name on the public internet, never a number or this computer.
-fn is_site(s: &str) -> bool {
+pub(crate) fn is_site(s: &str) -> bool {
     s.len() <= 253
         && s.contains('.')
         && s.split('.').all(|part| !part.is_empty() && part.len() <= 63 && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
@@ -395,10 +395,23 @@ impl Apps {
         check(&app)
     }
 
+    /// The version in use, whole. When its file is damaged, the newest that can be read is in use instead: an app that was
+    /// not shown at all would seem lost, with all that the person keeps in it, and nobody could take it back a version.
+    fn in_use(&self, id: &str, kept: &mut Kept) -> Result<Value> {
+        let why = match self.version(id, kept.current) {
+            Ok(app) => return Ok(app),
+            Err(why) => why,
+        };
+        let Some((n, app)) = (1..=kept.latest).rev().find_map(|n| Some((n, self.version(id, n).ok()?))) else { return Err(why) };
+        tracing::warn!("{id} is used as its version {n} was: {why}");
+        kept.current = n;
+        Ok(app)
+    }
+
     /// The version in use, whole, under the name the person gave it.
     pub fn get(&self, id: &str) -> Result<Value> {
-        let kept = self.kept(id)?;
-        let mut app = self.version(id, kept.current)?;
+        let mut kept = self.kept(id)?;
+        let mut app = self.in_use(id, &mut kept)?;
         if let Some(name) = kept.called {
             app["name"] = json!(name);
         }
@@ -406,8 +419,9 @@ impl Apps {
     }
 
     pub fn summary(&self, id: &str) -> Result<AppSummary> {
-        let kept = self.kept(id)?;
-        let app = self.version(id, kept.current)?;
+        let mut kept = self.kept(id)?;
+        let app = self.in_use(id, &mut kept)?;
+        let needs = needs(&app);
         let s = |k: &str| app[k].as_str().unwrap_or_default().to_string();
         let size = |k: &str| app[k].as_u64().map(|n| n as u32);
         Ok(AppSummary {
@@ -418,8 +432,8 @@ impl Apps {
             icon: s("icon"),
             version: kept.current,
             versions: kept.latest,
-            needs: needs(&app),
-            granted: kept.granted.clone(),
+            granted: kept.granted.iter().filter(|g| needs.contains(g)).cloned().collect(),
+            needs,
             in_dock: kept.in_dock,
             from: kept.from.clone(),
             width: size("width"),
@@ -484,7 +498,7 @@ impl Apps {
         // Changed under the name the person gave it: the version keeps the app's own, and the person's stays over it. Given
         // another one, it is called that.
         if kept.called.as_deref() == app["name"].as_str() {
-            app["name"] = self.version(id, kept.current)?["name"].clone();
+            app["name"] = self.in_use(id, &mut kept)?["name"].clone();
         } else {
             kept.called = None;
         }
@@ -519,7 +533,7 @@ impl Apps {
     pub fn set(&self, id: &str, granted: Option<&[String]>, in_dock: Option<bool>, name: Option<&str>) -> Result<AppSummary> {
         let _one = self.one_at_a_time();
         let mut kept = self.kept(id)?;
-        let app = self.version(id, kept.current)?;
+        let app = self.in_use(id, &mut kept)?;
         let needs = needs(&app);
         if let Some(name) = name.map(str::trim) {
             if name.chars().count() > MOST_NAME || name.chars().any(char::is_control) {
@@ -539,6 +553,7 @@ impl Apps {
 
     /// Deletes an app: every version, and its data.
     pub fn remove(&self, id: &str) -> Result<AppSummary> {
+        let _one = self.one_at_a_time();
         let gone = self.summary(id)?;
         std::fs::remove_dir_all(self.at(id)?)?;
         Ok(gone)
@@ -711,5 +726,24 @@ mod tests {
         assert!(!apps.granted("habit-tracker", "storage"));
         assert_eq!(apps.data_get("habit-tracker", "days").unwrap(), Some(json!(3)));
         assert!(home.join("apps/habit-tracker/app.json.broken").is_file());
+    }
+
+    #[test]
+    fn an_app_whose_version_in_use_is_damaged_is_still_there_as_the_one_before_was() {
+        let home = crate::testing::TempDir::new("demido-apps");
+        let apps = Apps::new(&home);
+        apps.add(&app("<p>1</p>", json!(["storage"]), json!([])), &["storage".into()], "a file").unwrap();
+        apps.change("habit-tracker", &app("<p>2</p>", json!(["storage"]), json!([])), &[]).unwrap();
+        apps.data_set("habit-tracker", "days", Some(json!(3))).unwrap();
+        let file = home.join("apps/habit-tracker/v2.json");
+        std::fs::write(&file, "{\"format\": \"demido-ap").unwrap();
+        let there = apps.list();
+        assert_eq!(there.iter().map(|a| (a.version, a.versions, a.granted.len())).collect::<Vec<_>>(), [(1, 2, 1)]);
+        assert_eq!(apps.get("habit-tracker").unwrap()["page"], "<p>1</p>");
+        assert_eq!(apps.data_get("habit-tracker", "days").unwrap(), Some(json!(3)));
+        assert!(std::fs::read_to_string(&file).unwrap().starts_with("{\"format"), "the damaged one is not written over");
+        assert_eq!(apps.change("habit-tracker", &app("<p>3</p>", json!(["storage"]), json!([])), &[]).unwrap().version, 3);
+        apps.remove("habit-tracker").unwrap();
+        assert!(apps.list().is_empty());
     }
 }

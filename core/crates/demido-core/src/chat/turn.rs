@@ -19,12 +19,14 @@
 //!   directly for the steps, they list them. So a plan is asked for directly, when the person wants one,
 //!   and Demido keeps the list and walks it: the model is only ever asked to do the task in hand.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use serde_json::{Value, json};
 
 use super::Chat;
+use super::external::SWITCHED_OFF;
 use crate::Result;
 use crate::permissions::{self, Level, SAID_NO, Said, SoFar};
 use crate::sessions::{Session, Task};
@@ -697,7 +699,9 @@ impl Chat {
             // as long as such a command was in the request, a real model (Qwen3 4B) read on five times in a row,
             // page after page, when the error it was asked about was already in front of it.
             let shortened = steps.last().is_some_and(|s| s.tool == tools::RUN && s.output.is_some() && s.result.contains(tools::output::LEFT_OUT));
-            let offered_now: Vec<&Tool> = offered.iter().copied().chain(shortened.then(|| tools::named(tools::READ_OUTPUT)).flatten()).collect();
+            // One the person switched off since the request began is not offered any more.
+            let is_on = self.switched_on(&session.id);
+            let offered_now: Vec<&Tool> = offered.iter().copied().filter(|t| is_on(t.name)).chain(shortened.then(|| tools::named(tools::READ_OUTPUT)).flatten()).collect();
             let offered = offered_now.as_slice();
             let tools_listed = tools::listed(offered);
             // With the tools, the model is shown what is in the folder, as it is now. Without that it does not
@@ -1179,6 +1183,17 @@ impl Chat {
                         // The model answers knowing it was not allowed. It is not left to try another way round.
                         break;
                     }
+                    // Switched off while the model chose it, or while its question waited: a yes to the one is no yes to the other.
+                    if !self.switched_on(&session.id)(&tool) {
+                        if let Some((_, place)) = &saved {
+                            crate::aside::remove(vec![place.clone()]).await;
+                        }
+                        let step = steps.last_mut().expect("just pushed");
+                        (step.state, step.result) = ("failed".into(), SWITCHED_OFF.into());
+                        changed(steps);
+                        self.events.append("tool.refused", Some(&session.id), json!({ "tool": tool, "args": args, "problem": SWITCHED_OFF }))?;
+                        continue;
+                    }
                     if asks {
                         steps.last_mut().expect("just pushed").state = "running".into();
                         changed(steps);
@@ -1370,8 +1385,19 @@ impl Chat {
                                     folder: session.folder.clone().map(std::path::PathBuf::from),
                                     web: self.web().clone(),
                                     handle: tokio::runtime::Handle::current(),
+                                    stop: Arc::default(),
                                 };
-                                match tokio::task::spawn_blocking(move || crate::packages::run::run(&packages.runtime, &wasm, &args_json, ground)).await {
+                                let ended = ground.stop.clone();
+                                let mut running = tokio::task::spawn_blocking(move || crate::packages::run::run(&packages.runtime, &wasm, &args_json, ground));
+                                // Stopped with the rest: what it wrote by then is still told.
+                                let ran = match crate::stopping::unless_stopped(stop, &mut running).await {
+                                    Some(ran) => ran,
+                                    None => {
+                                        ended.store(true, Ordering::Relaxed);
+                                        running.await
+                                    }
+                                };
+                                match ran {
                                     Err(_) => Err("the tool stopped unexpectedly".to_string()),
                                     Ok(ran) => {
                                         let _ = self.events.append("tool.ran", Some(&session.id), json!({ "tool": tool, "ok": ran.gave.is_ok(), "wrote": ran.wrote, "log": ran.log }));
@@ -1419,12 +1445,16 @@ impl Chat {
                         match (self.apps(), app_made.take()) {
                             (Some(store), Some((app, new, id, looked))) => {
                                 let more: &[String] = if asks { &new } else { &[] };
+                                let was = id.as_deref().and_then(|id| store.summary(id).ok());
                                 let kept = match &id {
                                     None => store.add(&app, more, &format!("made in the session \"{}\"", session.title)),
                                     Some(id) => store.change(id, &app, more),
                                 };
                                 kept.map_err(|e| e.to_string()).map(|s| {
-                                    undo_with = Some(json!({ "app": s.id, "made": id.is_none(), "version": s.version }));
+                                    // The version it was at need not be the one before, and what it no longer needs is no longer
+                                    // granted: both come back with Undo.
+                                    let dropped = was.iter().flat_map(|w| &w.granted).filter(|g| !s.granted.contains(g)).collect::<Vec<_>>();
+                                    undo_with = Some(json!({ "app": s.id, "made": id.is_none(), "version": s.version, "before": was.as_ref().map(|w| w.version), "dropped": dropped }));
                                     let _ = self.events.append(
                                         if id.is_none() { "app.added" } else { "app.changed" },
                                         Some(&s.id),
@@ -1977,6 +2007,7 @@ impl Chat {
         what: Option<String>,
     ) -> Result<Said> {
         let exists = |path: &str| self.in_folder(session, path);
+        let as_it_is = self.as_it_is(tool);
         let request = permissions::Request {
             id: uuid::Uuid::now_v7().to_string(),
             session_id: session.id.clone(),
@@ -2005,7 +2036,7 @@ impl Chat {
         self.asking().remove(&session.id);
         // A yes to an address the model wrote is for that address, whatever was pressed.
         if said == Said::Session && !once_only {
-            self.granted_in().entry(session.id.clone()).or_default().insert(tool.to_string());
+            self.granted_in().entry(session.id.clone()).or_default().insert(tool.to_string(), as_it_is);
         }
         self.events.append("permission.answered", Some(&session.id), json!({ "request": request.id, "tool": tool, "said": said, "stopped": stop.load(Ordering::Relaxed) }))?;
         Ok(said)

@@ -27,6 +27,8 @@ pub struct Ways {
     pub changed: bool,
     /// The stream of a legacy answer breaks after its first event, to be taken up again.
     pub breaks: bool,
+    /// Once such a stream broke, no token it gave is good any more.
+    pub breaks_sign_in: bool,
     /// Every session is forgotten before the next request.
     pub forgets: bool,
     /// Answers an MCP request by sending on to this address.
@@ -45,6 +47,12 @@ pub struct Ways {
     pub renews: bool,
     /// Says no when the person is asked.
     pub says_no: bool,
+    /// The answer to a tool breaks off in the middle, once the tool did its work.
+    pub cut_off: bool,
+    /// Asks Demido a hundred things of its own before it answers (legacy), and takes a second over each answer.
+    pub keeps_asking: bool,
+    /// A token its sign-in service gave takes this long to arrive.
+    pub slow_tokens: Duration,
 }
 
 impl Default for Ways {
@@ -54,6 +62,7 @@ impl Default for Ways {
             sign_in: None,
             changed: false,
             breaks: false,
+            breaks_sign_in: false,
             forgets: false,
             sends_on: None,
             service: None,
@@ -64,6 +73,9 @@ impl Default for Ways {
             lasts: 3600,
             renews: true,
             says_no: false,
+            cut_off: false,
+            keeps_asking: false,
+            slow_tokens: Duration::ZERO,
         }
     }
 }
@@ -303,6 +315,13 @@ async fn mcp(State(s): State<StandIn>, method: Method, headers: HeaderMap, body:
             return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, said)]).into_response();
         }
     }
+    if w.cut_off && rpc == "tools/call" {
+        let body = futures_util::stream::iter([Ok(Bytes::from("{\"jsonrpc\":")), Err(std::io::Error::other("cut off"))]);
+        return ([(header::CONTENT_TYPE, "application/json")], Body::from_stream(body)).into_response();
+    }
+    if w.keeps_asking && method == Method::POST && !id.is_null() && body.get("method").is_none() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     if w.modern { modern(&w, &method, &rpc, &id, &body["params"], &text) } else { legacy(&s, &w, &method, &rpc, id, &body, &text) }
 }
 
@@ -456,9 +475,14 @@ fn legacy(s: &StandIn, w: &Ways, method: &Method, rpc: &str, id: Value, body: &V
         let mut kept = s.kept();
         let at = kept.next("e");
         kept.left.insert(at.clone(), answer);
+        if w.breaks_sign_in {
+            kept.tokens.clear();
+        }
         return stream(Body::from(format!("retry: 50\nid: {at}\ndata:\n\n")));
     }
-    stream(Body::from(event(None, &answer)))
+    let asks: String =
+        (0..if w.keeps_asking && rpc == "tools/call" { 100 } else { 0 }).map(|n| format!("data: {}\n\n", json!({ "jsonrpc": "2.0", "id": format!("p{n}"), "method": "ping" }))).collect();
+    stream(Body::from([asks.into_bytes(), event(None, &answer).to_vec()].concat()))
 }
 
 // ───────── its sign-in ─────────
@@ -518,9 +542,17 @@ async fn authorize(State(s): State<StandIn>, Query(q): Query<HashMap<String, Str
 }
 
 async fn token(State(s): State<StandIn>, body: Bytes) -> Response {
+    let answer = token_given(&s, &body);
+    // Given at once, and long on its way: what was given is good meanwhile.
+    let slow = s.kept().ways.slow_tokens;
+    tokio::time::sleep(slow).await;
+    answer
+}
+
+fn token_given(s: &StandIn, body: &Bytes) -> Response {
     use base64::Engine as _;
     use sha2::Digest as _;
-    let form = form(&body);
+    let form = form(body);
     let f = |k: &str| form.get(k).cloned().unwrap_or_default();
     let mut kept = s.kept();
     kept.had.push(Had { method: "token".into(), headers: HashMap::new(), body: json!(form) });

@@ -46,3 +46,12 @@ it('follows an address that comes while the windows are still being read', async
   expect(front()).toBe('/vault')
   expect(useDesk.getState().wins).toHaveLength(3)
 })
+
+it('calls the window of an app what the person calls the app, from the moment they do', async () => {
+  const { useApps } = await import('@/data/apps')
+  const list = (name: string) => useApps.setState({ list: [{ id: 'tally', name, icon: 'leaf', in_dock: true, granted: [], version: 1 } as never] })
+  const { container } = await start('#/apps/tally', () => list('Tally'))
+  act(() => list('My count'))
+  expect(container.querySelector('.win[data-front] .win__title')?.textContent).toBe('My count')
+  expect(document.title).toBe('My count · Demido Studio')
+})

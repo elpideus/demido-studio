@@ -103,6 +103,12 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'u
 /// workers). Only Demido's own window may hold it in a frame.
 pub const PAGE_FRAME_POLICY: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 
+/// Beside the policy of a page that is not Demido's: the page may open no connection at all, to anywhere. A policy says
+/// nothing of WebRTC, of a connection opened ahead (`preconnect`) or of the look-up of a name, and each of them can carry
+/// words out. Chromium keeps to it (measured in 159: every one of those ways was open before it, and none after); a browser that
+/// does not know it is as it was.
+pub const NO_CONNECTION: (&str, &str) = ("connection-allowlist", "()");
+
 /// The frame's document: it holds nothing of its own. The window hands it the page's text once it has
 /// loaded, and it becomes that page; it takes the text from the window that holds it and from nowhere else,
 /// and only once. The keys that are Demido's own, which the window names with it, go back to the window.
@@ -114,6 +120,7 @@ pub fn page_frame() -> Response {
     let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], PAGE_FRAME).into_response();
     let headers = res.headers_mut();
     headers.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(PAGE_FRAME_POLICY));
+    headers.insert(NO_CONNECTION.0, header::HeaderValue::from_static(NO_CONNECTION.1));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
     res
@@ -162,6 +169,7 @@ mod tests {
             assert!(!d.contains("http") && !d.contains('*') && !d.contains("'self'") || d.starts_with("frame-ancestors"), "no address to load from: {d}");
         }
         assert!(directives.contains(&"frame-ancestors 'self'"), "{policy}");
+        assert_eq!(res.headers().get("connection-allowlist").map(|v| v.as_bytes()), Some(&b"()"[..]), "the ways a policy says nothing of");
         assert_eq!((head(&res, header::X_CONTENT_TYPE_OPTIONS).as_str(), head(&res, header::REFERRER_POLICY).as_str()), ("nosniff", "no-referrer"));
         assert!(head(&res, header::CONTENT_TYPE).starts_with("text/html"));
     }

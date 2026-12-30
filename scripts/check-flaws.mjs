@@ -21,6 +21,7 @@ const LOCKS = [
   { file: 'core/helpers/whatsapp/Cargo.lock', what: 'WhatsApp’s helper' },
   { file: 'apps/desktop/src-tauri/Cargo.lock', what: 'the desktop shell' },
   { file: 'tools/word-count/Cargo.lock', what: 'the example tool' },
+  { file: 'tools/never-ends/Cargo.lock', what: 'the tool of the tests' },
   { file: 'pnpm-lock.yaml', what: 'the window' },
 ]
 

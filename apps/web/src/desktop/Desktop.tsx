@@ -59,6 +59,8 @@ function WinTools({ win }: { win: Win }) {
 function useTitle(win: Win): string {
   const sessions = useReal((s) => s.list)
   useViews((s) => s[win.id]?.title)
+  // An app's window is called what the app is, also once the person gave it another name.
+  useApps((s) => s.list)
   return titleOf(win, sessions)
 }
 
@@ -618,9 +620,10 @@ function useTitleOfFront() {
   const front = [...wins].filter((w) => !w.minimized && !w.out).sort((a, b) => b.z - a.z)[0]
   const sessions = useReal((s) => s.list)
   useViews((s) => (front ? s[front.id]?.title : undefined))
+  const apps = useApps((s) => s.list)
   useEffect(() => {
     document.title = front ? `${titleOf(front, sessions)} · Demido Studio` : 'Demido Studio'
-  }, [front, sessions])
+  }, [front, sessions, apps])
 }
 
 /** The desktop's keys, as a window manager has them; none while a field or a page in the browser has the keys. */

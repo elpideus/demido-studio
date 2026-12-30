@@ -36,6 +36,23 @@ function lookOf(doc: Document) {
 
 const enc = encodeURIComponent
 
+/** How much of one kind an app may have under way at once, and how much may wait for its turn. A browser has room for so many
+    requests and no more, and Demido's own window takes them from the same place: an app that asked without end would leave it
+    none. What waits is still done when the app is closed: it may be what the person just wrote. */
+const AT_ONCE = 6, MOST_WAITING = 1000
+function turns() {
+  const kinds = new Map<string, { going: number; waiting: (() => void)[] }>()
+  return async <T,>(kind: string, full: string, act: () => Promise<T> | T): Promise<T> => {
+    const k = kinds.get(kind) ?? { going: 0, waiting: [] }
+    kinds.set(kind, k)
+    if (k.going < AT_ONCE) k.going++
+    else if (k.waiting.length >= MOST_WAITING) throw new Error(full)
+    else await new Promise<void>((go) => k.waiting.push(go))
+    // The next one takes this one's place, so that none that comes in between goes before it.
+    try { return await act() } finally { const next = k.waiting.shift(); if (next) next(); else k.going-- }
+  }
+}
+
 export function AppFrame({ app }: { app: AppSummary }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const navigate = useNavigate()
@@ -50,11 +67,20 @@ export function AppFrame({ app }: { app: AppSummary }) {
     const el = frame.current
     const win = el?.ownerDocument.defaultView
     if (!el || !win) return
+    const inTurn = turns()
+    // One press of the person's is good for one session opened or started, also when the app has to ask a model first: an
+    // app that does it by itself could fill the list with them, and take the window from under the person's hands.
+    let pressed = false
+    const onePress = () => {
+      if (!pressed) throw new Error('An app opens or starts a session only once you pressed something in it.')
+      pressed = false
+    }
     const onMessage = async (e: MessageEvent) => {
       if (e.source !== el.contentWindow) return
       const d = e.data as { demido?: number; id?: number; method?: string; params?: Record<string, unknown>; key?: unknown } | null
       if (!d || d.demido !== 1) return
       if (d.key) return pressedIn(el, d.key)
+      if (win.navigator.userActivation?.isActive !== false) pressed = true
       if (typeof d.method !== 'string') return
       const a = own.current
       const reply = (result?: unknown, error?: string) => el.contentWindow?.postMessage({ demido: 1, id: d.id, result, error }, '*')
@@ -62,7 +88,7 @@ export function AppFrame({ app }: { app: AppSummary }) {
       const need = (n: string) => {
         if (!a.granted.includes(n)) throw new Error(`You did not let ${a.name} ${n === 'storage' ? 'keep data' : n === 'models' ? 'ask your models' : n === 'sessions' ? 'see your sessions' : n === 'notify' ? 'show notices' : `reach ${n}`}.`)
       }
-      try {
+      const act = async () => {
         switch (d.method) {
           case 'hello':
             return reply({ granted: a.granted, app: { id: a.id, name: a.name, version: a.version }, look: lookOf(el.ownerDocument), keys: DESKTOPS })
@@ -80,11 +106,11 @@ export function AppFrame({ app }: { app: AppSummary }) {
             need('sessions')
             return reply((useReal.getState().list ?? []).map((s) => ({ id: s.id, title: s.title })))
           case 'sessions.open':
-            need('sessions')
+            need('sessions'); onePress()
             navigate(`/sessions/${enc(String(p.id ?? ''))}`)
             return reply(true)
           case 'sessions.start': {
-            need('sessions')
+            need('sessions'); onePress()
             // The words wait in the new session's message box: the person sends them, or not.
             const id = await newSession(firstModel())
             if (!id) throw new Error('No session was started.')
@@ -107,6 +133,9 @@ export function AppFrame({ app }: { app: AppSummary }) {
           default:
             throw new Error(`Demido has no "${d.method}".`)
         }
+      }
+      try {
+        await inTurn(d.method.split('.')[0], `${a.name} asks for too much at once.`, act)
       } catch (err) {
         reply(undefined, (err as Error).message)
       }

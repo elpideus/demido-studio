@@ -195,7 +195,12 @@ impl Chat {
                     return Err(Error::Invalid(format!("{} keeps things of yours by now, which would go with it. Delete it in the Apps window, if you mean to.", now.name)));
                 }
                 Ok(_) if made => apps.remove(id).map(|_| ())?,
-                Ok(now) if now.version == version => apps.use_version(id, version.saturating_sub(1).max(1)).map(|_| ())?,
+                Ok(now) if now.version == version => {
+                    let before = undo.get("before").and_then(Value::as_u64).map_or(version.saturating_sub(1).max(1), |n| n as u32);
+                    let mut granted = apps.use_version(id, before)?.granted;
+                    granted.extend(undo.get("dropped").and_then(Value::as_array).into_iter().flatten().filter_map(|g| g.as_str().map(str::to_string)));
+                    apps.set(id, Some(&granted), None, None).map(|_| ())?
+                }
                 // At an earlier version already, or deleted: nothing more to undo.
                 Ok(_) | Err(Error::NotFound(_)) => {}
                 Err(e) => return Err(e),

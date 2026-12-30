@@ -257,3 +257,112 @@ async fn what_is_switched_off_is_not_offered_nor_used_when_a_model_names_it() {
     assert!(told(&there).contains("mcp_notes_add_note") && told(&there).contains("skill_haiku") && !told(&here).contains("mcp_notes_add_note"));
     w.end().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_switched_off_while_its_question_waits_is_not_used_after_the_yes() {
+    let (w, packages, stand) = with_a_server("switched-off-late").await;
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    stand.had("tools/call");
+    for (what, here) in [("tool:mcp_notes_add_note", true), ("server:notes", false)] {
+        decides(&w, &[r#"{"tool": "mcp_notes_add_note", "args": {"text": "milk"}}"#, NONE], "I cannot.");
+        w.chat.say(&session.id, "Note down milk.").unwrap();
+        let request = asks(&w, &session.id).await.expect("it asks at Balanced");
+        if here {
+            w.sessions.set_tool_off(&session.id, what, true).unwrap();
+        } else {
+            packages.switch(what, true).unwrap();
+        }
+        w.chat.answer_request(&session.id, &request.id, Said::Once).unwrap();
+        let step = w.answered(&session.id).await.steps.remove(0);
+        assert!(step.state == "failed" && step.result.contains("switched off"), "{what}: {step:?}");
+        assert!(stand.had("tools/call").is_empty(), "{what}: nothing goes there");
+        if here {
+            w.sessions.set_tool_off(&session.id, what, false).unwrap();
+        }
+    }
+    w.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_that_is_off_is_not_read_through_the_tool_of_all_skills() {
+    let mut w = world("skill-off-files");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let packages = Arc::new(crate::packages::Packages::new(&w.home, w.events.clone()));
+    use base64::Engine as _;
+    for name in ["birds", "trees"] {
+        let file = |path: &str, text: String| crate::packages::skills::GivenFile { path: path.into(), data: base64::engine::general_purpose::STANDARD.encode(text) };
+        let files = vec![file("SKILL.md", format!("---\nname: {name}\ndescription: About {name}.\n---\nRead more.md.")), file("more.md", format!("All about {name}."))];
+        packages.add_skills(&crate::packages::skills::SkillGiven { files, ..Default::default() }).unwrap();
+    }
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_packages(packages.clone()));
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    packages.switch("skill:birds", true).unwrap();
+    w.sessions.set_tool_off(&session.id, "skill:trees", false).unwrap();
+    let read = |skill: &str| format!(r#"{{"tool": "read_skill_file", "args": {{"skill": "{skill}", "path": "more.md"}}}}"#);
+    decides(&w, &[&read("birds"), &read("trees"), NONE], "There.");
+    let steps = turn(&w, &session.id, "What do the skills say?").await.steps;
+    assert!(steps[0].state == "failed" && steps[0].result.contains("switched off"), "{:?}", steps[0]);
+    assert!(steps[1].state == "done" && steps[1].result.contains("All about trees."), "{:?}", steps[1]);
+    w.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_that_never_ends_is_stopped_with_the_rest() {
+    let mut w = world("tool-never-ends");
+    w.settings.set("tools.use", json!(true)).unwrap();
+    let packages = Arc::new(crate::packages::Packages::new(&w.home, w.events.clone()));
+    let (archive, sig) = Publisher::new().package("0.1.0", reading(), None);
+    packages.install(&archive, &sig, true).unwrap();
+    std::fs::write(w.home.join("tools/word_count/0.1.0/tool.wasm"), include_bytes!("../../../../../../tools/never-ends/tool.wasm")).unwrap();
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_packages(packages));
+    let folder = w.home.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    w.chat.set_folder(&session.id, Some(folder.to_str().unwrap())).unwrap();
+    for path in ["sleeps", "counts"] {
+        decides(&w, &[&format!(r#"{{"tool": "word_count", "args": {{"path": "{path}"}}}}"#), NONE], "Three.");
+        w.chat.say(&session.id, "Count them.").unwrap();
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert!(w.chat.answering(&session.id), "{path}: it is under way");
+        w.chat.stop(&session.id);
+        let began = std::time::Instant::now();
+        while w.chat.answering(&session.id) && began.elapsed() < Duration::from_secs(6) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!w.chat.answering(&session.id), "{path}: it goes on after Stop");
+        w.stand.decisions.lock().unwrap().clear();
+        w.stand.replies.lock().unwrap().clear();
+    }
+    w.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn that_a_tool_need_not_ask_again_is_not_said_of_another_under_its_name() {
+    let (w, packages, stand) = with_a_server("need-not-ask").await;
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    // Whether it asked, in a turn that uses the tool once.
+    let use_it = async |said: Said| {
+        decides(&w, &[r#"{"tool": "mcp_notes_add_note", "args": {"text": "milk"}}"#, NONE], "Noted.");
+        w.chat.say(&session.id, "Note down milk.").unwrap();
+        let request = asks(&w, &session.id).await;
+        if let Some(request) = &request {
+            w.chat.answer_request(&session.id, &request.id, said).unwrap();
+        }
+        w.answered(&session.id).await;
+        request.is_some()
+    };
+    assert!(use_it(Said::Session).await && !use_it(Said::No).await, "asked once, and not again in this session");
+    assert_eq!(w.chat.need_not_ask(&session.id), ["mcp_notes_add_note"]);
+    // Taken away, and another is added under the name.
+    packages.remove_server("notes").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    packages.add_server(NewServer { name: "notes".into(), address: Some(stand.mcp()), ..NewServer::default() }, &w.chat.sandbox()).await.unwrap();
+    assert!(w.chat.need_not_ask(&session.id).is_empty());
+    assert!(use_it(Said::Session).await, "another server's tool");
+    // It says other things of the tool now, and the person said yes to that change, not to its going ahead.
+    stand.set(|w| w.changed = true);
+    let now = packages.read_again("notes", &w.chat.sandbox()).await.unwrap();
+    packages.agree("notes", now.changed.expect("it waits for the person").seen_at).unwrap();
+    assert!(use_it(Said::No).await, "a tool that changed");
+    w.end().await;
+}

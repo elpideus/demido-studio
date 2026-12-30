@@ -202,13 +202,19 @@ impl Http {
         Ok(h)
     }
 
-    /// One request sent and its answer's head looked at: a sign-in wanted, or a way elsewhere, is said.
-    async fn sent(&self, request: reqwest::RequestBuilder, at: &Url, how: &How<'_>) -> std::result::Result<reqwest::Response, Wrong> {
+    /// One request sent and its answer's head looked at: a sign-in wanted, or a way elsewhere, is said. `method`: what it
+    /// asks for, of which nobody can say whether it was done when it was sent and no answer came.
+    async fn sent(&self, request: reqwest::RequestBuilder, at: &Url, method: &str, how: &How<'_>) -> std::result::Result<reqwest::Response, Wrong> {
         let answer = tokio::select! {
             answer = tokio::time::timeout(talk::QUIET_AT_MOST, request.send()) => answer,
             () = talk::stopped(how.stop) => return Err(Error::Stopped(talk::YOU_STOPPED_IT.into()).into()),
         };
-        let answer = answer.map_err(|_| Error::Net(format!("{} said nothing for a minute, so Demido stopped waiting.", at.host_str().unwrap_or("The server"))))?.map_err(|e| not_reached(at, e))?;
+        let answer = answer.map_err(|_| talk::unanswered(method, Error::Net(format!("{} said nothing for a minute, so Demido stopped waiting.", at.host_str().unwrap_or("The server")))))?;
+        let answer = answer.map_err(|e| {
+            let never_sent = e.is_connect() || e.is_builder();
+            let why = not_reached(at, e);
+            if never_sent { why } else { talk::unanswered(method, why) }
+        })?;
         let status = answer.status();
         if status == StatusCode::UNAUTHORIZED {
             return Err(Wrong::SignIn(challenge(answer.headers())));
@@ -257,7 +263,7 @@ impl Http {
                         return Err(talk::speaks_modern(&json!({ "supportedVersions": e["data"]["supported"] })).err().unwrap_or_else(|| talk::said(&e)).into());
                     }
                 }
-                Said::Refused(status, _) if era == Era::Modern => return Err(refused(to, status).into()),
+                Said::Refused(status, _) if era == Era::Modern => return Err(refused(to, status, "server/discover").into()),
                 _ => {}
             }
         }
@@ -289,7 +295,7 @@ impl Http {
             return match self.modern(to, method, params, also, how).await? {
                 Said::Answer(answer) => Ok(answer),
                 Said::Refused(_, Some(e)) => Ok(Err(e)),
-                Said::Refused(status, None) => Err(refused(to, status).into()),
+                Said::Refused(status, None) => Err(refused(to, status, method).into()),
             };
         }
         let known = self.open().get(&(to.name.clone(), to.who.clone())).cloned();
@@ -307,11 +313,11 @@ impl Http {
                 match self.legacy(to, &open, method, params, how).await? {
                     Said::Answer(answer) => Ok(answer),
                     Said::Refused(_, Some(e)) => Ok(Err(e)),
-                    Said::Refused(status, None) => Err(refused(to, status).into()),
+                    Said::Refused(status, None) => Err(refused(to, status, method).into()),
                 }
             }
             Said::Refused(_, Some(e)) => Ok(Err(e)),
-            Said::Refused(status, None) => Err(refused(to, status).into()),
+            Said::Refused(status, None) => Err(refused(to, status, method).into()),
         }
     }
 
@@ -344,9 +350,9 @@ impl Http {
             put(name, value);
         }
         let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": talk::with_meta(Era::Modern, params, how, id) });
-        let answer = self.sent(client.post(url.clone()).headers(headers).json(&body), &url, how).await?;
+        let answer = self.sent(client.post(url.clone()).headers(headers).json(&body), &url, method, how).await?;
         // The stream closed is the request stopped: that is what dropping it does.
-        match self.read(to, &url, answer, id, how, None).await? {
+        match self.read(to, &url, answer, Asked { id, method }, how, None).await? {
             Some(said) => Ok(said),
             None => Err(broken(&url, method).into()),
         }
@@ -360,9 +366,9 @@ impl Http {
         let how = How::default();
         let id = self.number();
         let body = json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": talk::greeting() });
-        let answer = self.sent(client.post(url.clone()).headers(Self::headers(to)?).json(&body), &url, &how).await?;
+        let answer = self.sent(client.post(url.clone()).headers(Self::headers(to)?).json(&body), &url, "initialize", &how).await?;
         let session = answer.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty() && s.len() <= 1_000 && s.chars().all(|c| c.is_ascii_graphic())).map(str::to_string);
-        let hello = match self.read(to, &url, answer, id, &how, None).await? {
+        let hello = match self.read(to, &url, answer, Asked { id, method: "initialize" }, &how, None).await? {
             Some(Said::Answer(Ok(hello))) => hello,
             Some(Said::Answer(Err(e)) | Said::Refused(_, Some(e))) => return Err(talk::said(&e).into()),
             Some(Said::Refused(status, None)) if matches!(status.as_u16(), 400 | 404 | 405 | 406 | 415) => {
@@ -372,13 +378,13 @@ impl Http {
                 ))
                 .into());
             }
-            Some(Said::Refused(status, None)) => return Err(refused(to, status).into()),
+            Some(Said::Refused(status, None)) => return Err(refused(to, status, "initialize").into()),
             None => return Err(broken(&url, "initialize").into()),
         };
         let open = Open { id: session, facts: Facts::read(&hello, &talk::chosen(&hello)?), used: Instant::now() };
         // A notification: it is taken with 202 and nothing in it.
         let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-        self.sent(client.post(url.clone()).headers(Self::session_headers(to, &open)?).json(&ready), &url, &how).await?;
+        self.sent(client.post(url.clone()).headers(Self::session_headers(to, &open)?).json(&ready), &url, "notifications/initialized", &how).await?;
         self.open().insert((to.name.clone(), to.who.clone()), open.clone());
         Ok(open)
     }
@@ -406,8 +412,8 @@ impl Http {
         let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": talk::with_meta(Era::Legacy, params, how, id) });
         let mut place = Place::default();
         let asked = async {
-            let answer = self.sent(client.post(url.clone()).headers(headers.clone()).json(&body), &url, how).await?;
-            if let Some(said) = self.read(to, &url, answer, id, how, Some((open, &mut place))).await? {
+            let answer = self.sent(client.post(url.clone()).headers(headers.clone()).json(&body), &url, method, how).await?;
+            if let Some(said) = self.read(to, &url, answer, Asked { id, method }, how, Some((open, &mut place))).await? {
                 return Ok(said);
             }
             // The stream ended before the answer was in it: taken up again where it was, if the server marks its events.
@@ -424,16 +430,19 @@ impl Http {
                     Ok(v) => again.insert("last-event-id", v),
                     Err(_) => break,
                 };
-                let answer = match self.sent(client.get(url.clone()).headers(again), &url, how).await {
+                let answer = match self.sent(client.get(url.clone()).headers(again), &url, "", how).await {
                     Ok(answer) => answer,
                     // Not reached this time: tried again, as often as is allowed.
                     Err(Wrong::Other(Error::Net(_))) => continue,
+                    Err(Wrong::Other(e @ Error::Stopped(_))) => return Err(e.into()),
+                    // A sign-in wanted now is no reason to begin a tool again that was begun: it is only not known how it went.
+                    Err(_) if method == "tools/call" => break,
                     Err(other) => return Err(other),
                 };
                 if !answer.status().is_success() {
                     break;
                 }
-                if let Some(said) = self.read(to, &url, answer, id, how, Some((open, &mut place))).await? {
+                if let Some(said) = self.read(to, &url, answer, Asked { id, method }, how, Some((open, &mut place))).await? {
                     return Ok(said);
                 }
             }
@@ -451,9 +460,17 @@ impl Http {
         asked
     }
 
-    /// Reads an answer: JSON, or a stream of events until the answer to `id` is in it. `None`: the stream ended before.
-    /// `legacy`: whose session it is, and where in the stream it is.
-    async fn read(&self, to: &To, url: &Url, mut answer: reqwest::Response, id: i64, how: &How<'_>, mut legacy: Option<(&Open, &mut Place)>) -> std::result::Result<Option<Said>, Wrong> {
+    /// Reads an answer: JSON, or a stream of events until the answer to what was asked is in it. `None`: the stream ended
+    /// before. `legacy`: whose session it is, and where in the stream it is.
+    async fn read(
+        &self,
+        to: &To,
+        url: &Url,
+        mut answer: reqwest::Response,
+        Asked { id, method }: Asked<'_>,
+        how: &How<'_>,
+        mut legacy: Option<(&Open, &mut Place)>,
+    ) -> std::result::Result<Option<Said>, Wrong> {
         let status = answer.status();
         let kind = answer.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
         let mut clock = Clock::start();
@@ -465,7 +482,7 @@ impl Http {
         loop {
             let chunk = tokio::select! {
                 chunk = answer.chunk() => chunk,
-                () = tokio::time::sleep(clock.left()) => return Err(clock.over().into()),
+                () = tokio::time::sleep(clock.left()) => return Err(talk::unanswered(method, clock.over()).into()),
                 () = talk::stopped(how.stop) => return Err(Error::Stopped(talk::YOU_STOPPED_IT.into()).into()),
             };
             let chunk = match chunk {
@@ -475,14 +492,15 @@ impl Http {
                     tracing::info!("A server's stream broke: {}", e.without_url());
                     return Ok(None);
                 }
-                Err(e) => return Err(not_reached(url, e).into()),
+                Err(e) => return Err(talk::unanswered(method, not_reached(url, e)).into()),
             };
             read += chunk.len();
             if read > most {
                 if !status.is_success() {
                     break;
                 }
-                return Err(Error::Invalid(format!("{} said more than Demido reads ({} MB).", url.host_str().unwrap_or("The server"), MOST_ANSWER / 1_000_000)).into());
+                let much = format!("{} said more than Demido reads ({} MB).", url.host_str().unwrap_or("The server"), MOST_ANSWER / 1_000_000);
+                return Err(talk::unanswered(method, Error::Invalid(much)).into());
             }
             if !stream {
                 whole.extend_from_slice(&chunk);
@@ -516,7 +534,13 @@ impl Http {
                             // Only a legacy server asks this way, and is answered by a request of its own.
                             if let Some((open, _)) = &legacy {
                                 let headers = Self::session_headers(to, open)?;
-                                let _ = self.client_of(to, url)?.post(url.clone()).headers(headers).json(&answer).timeout(Duration::from_secs(10)).send().await;
+                                let told = self.client_of(to, url)?.post(url.clone()).headers(headers).json(&answer).timeout(Duration::from_secs(10)).send();
+                                // Within the time of the request and until the person stops it: a server may ask without end.
+                                tokio::select! {
+                                    _ = told => {}
+                                    () = tokio::time::sleep(clock.left()) => return Err(talk::unanswered(method, clock.over()).into()),
+                                    () = talk::stopped(how.stop) => return Err(Error::Stopped(talk::YOU_STOPPED_IT.into()).into()),
+                                }
                             }
                         }
                         Heard::Nothing => {}
@@ -538,7 +562,10 @@ impl Http {
                 // An error about a request it could not read has no id.
                 _ if answer.as_ref().is_some_and(|a| a.get("error").is_some()) => Ok(Some(Said::Answer(Err(answer.expect("just seen")["error"].clone())))),
                 _ if status == StatusCode::ACCEPTED => Ok(None),
-                _ => Err(Error::Invalid(format!("{} answered, and not as an MCP server does: check its address.", url.host_str().unwrap_or("The server"))).into()),
+                _ => {
+                    let odd = format!("{} answered, and not as an MCP server does: check its address.", url.host_str().unwrap_or("The server"));
+                    Err(talk::unanswered(method, Error::Invalid(odd)).into())
+                }
             };
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
@@ -657,13 +684,22 @@ fn is_modern(e: &Value) -> bool {
     matches!(e.get("code").and_then(Value::as_i64), Some(talk::HEADERS_DIFFER | talk::NEEDS_MORE_OF_THE_CLIENT | talk::UNSUPPORTED_VERSION))
 }
 
+/// A request that was sent: its number, and what it asked for.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    id: i64,
+    method: &'a str,
+}
+
 /// An answer that is only a number, in words.
-fn refused(to: &To, status: StatusCode) -> Error {
+fn refused(to: &To, status: StatusCode, method: &str) -> Error {
     let host = host(&to.address);
     tracing::info!("{host} answered an MCP request with {status}.");
     match status.as_u16() {
         403 => Error::Invalid(format!("{host} does not let Demido in. If it needs a key, add it to the server as a header.")),
         404 | 405 | 410 => Error::Invalid(format!("{host} has nothing at this address any more. Look up its address again.")),
+        // It may have broken after the tool did its work.
+        500.. if method == "tools/call" => talk::unanswered(method, Error::Net(format!("{host} had a fault of its own."))),
         500.. => Error::Net(format!("{host} has a fault of its own now. Try again later.")),
         _ => Error::Invalid(format!("{host} did not take the request.")),
     }

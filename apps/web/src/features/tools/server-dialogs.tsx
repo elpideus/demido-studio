@@ -70,7 +70,8 @@ export function AddServer({ server, found, onClose, onDone }: { server?: McpServ
     setWrong({ ...a.wrong, ...h.wrong })
     if (Object.keys({ ...a.wrong, ...h.wrong }).length) return
     const headers = [...Object.entries(h.args).map(([n, v]) => ({ name: n, value: String(v) })), ...heads.filter((x) => x.name.trim() || x.value.trim())]
-    const body = kind === 'command' ? { name: mine, command: command.trim(), folder: folder.trim() || undefined } : { name: mine, address: found ? filledIn(typed, a.args as Record<string, string>) : typed, near: near && isNear, headers, from: found?.server.name ?? server?.from }
+    // Only where a server of that name is meant: one added elsewhere meanwhile is not written over.
+    const body = { changes: Boolean(server), ...(kind === 'command' ? { name: mine, command: command.trim(), folder: folder.trim() || undefined } : { name: mine, address: found ? filledIn(typed, a.args as Record<string, string>) : typed, near: near && isNear, headers, from: found?.server.name ?? server?.from }) }
     const asked = () => coreSend<McpServer>('POST', SERVERS, body).catch((e: Error) => { if (e.message.includes('my own network')) setLeadsNear(typed); throw e })
     void send(asked, (done) => {
       if (done.wants) toast(`${serverCalled(done)} is ${server ? 'changed' : 'added'}. It asks you to sign in.`, undefined, 'needs-input')

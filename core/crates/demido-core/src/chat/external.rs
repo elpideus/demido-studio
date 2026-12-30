@@ -14,6 +14,9 @@ use crate::tools;
 /// How much of what a server or a tool says about using it is given to a model.
 pub(super) const MOST_INSTRUCTIONS: usize = 2_000;
 
+/// Said of what is switched off by the time it would be used (C27).
+pub(super) const SWITCHED_OFF: &str = "it is switched off, so it was not used";
+
 /// What came of it, and what a program printed, kept whole.
 pub(super) struct Used {
     pub outcome: Result<tools::Done, String>,
@@ -34,6 +37,15 @@ impl Chat {
         let text = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or_default().trim().to_string();
         let list = |name: &str| -> Vec<String> { args.get(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
         let outside = |said: String| tools::clean(&self.hide(&said));
+        // The two tools of all skills are there while one of the skills is on: each skill has its own switch.
+        if matches!(from, External::SkillFile | External::SkillScript) {
+            let named = packages.skill(&text("skill")).map(|s| format!("skill:{}", s.name));
+            match (named, self.off_in(&session.id)) {
+                (Ok(skill), Ok(off)) if !off.contains(&skill) => {}
+                (Ok(_), Ok(_)) => return Err(SWITCHED_OFF.to_string()).into(),
+                (Err(e), _) | (_, Err(e)) => return Err(outside(e.to_string())).into(),
+            }
+        }
         let (server, ask) = match from {
             External::Skill(skill) => return Ok(tools::clean(&skill.told(self.runs_scripts(session)))).into(),
             External::SkillFile => {
@@ -45,6 +57,7 @@ impl Chat {
             // The list is Demido's own copy: the server is not asked.
             External::Reads(server) if text("uri").is_empty() => return Ok(outside(external::to_read(server))).into(),
             External::Reads(server) => (server, Ask::Read { uri: text("uri") }),
+            External::Prompts(server) if text("prompt").is_empty() => return Ok(outside(external::to_use(server))).into(),
             External::Prompts(server) => {
                 let name = text("prompt");
                 let blanks = external::blanks(server, &name, &list("blanks"));
@@ -122,6 +135,7 @@ impl Chat {
             }
             External::Reads(server) if text("uri").is_empty() => format!("Look at what {} has to read", at(server)),
             External::Reads(server) => format!("Read {} at {}", text("uri"), at(server)),
+            External::Prompts(server) if text("prompt").is_empty() => format!("Look at the prompts {} has", at(server)),
             External::Prompts(server) => format!("Get the prompt \"{}\" of {}", text("prompt"), at(server)),
             External::SkillScript => {
                 let given: Vec<String> = args.get("arguments").and_then(Value::as_array).into_iter().flatten().map(shown).collect();

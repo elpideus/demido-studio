@@ -55,6 +55,28 @@ fn packages(home: &Path) -> Packages {
     Packages::new(home, Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap()))))
 }
 
+#[tokio::test]
+async fn what_is_announced_is_never_older_than_what_is_there_and_a_yes_is_to_the_package_that_was_shown() {
+    let home = crate::testing::TempDir::new("demido-packages-announced");
+    let (p, web, publisher) = (packages(&home), crate::web::Web::new(None), Publisher::new());
+    let (archive, sig) = publisher.package("0.2.0", reading(), None);
+    let seen = p.check(&archive, &sig).unwrap();
+    p.install(&archive, &sig, true).unwrap();
+    let announced = |version: &str| Latest { version: version.into(), package: format!("https://tools.example/{version}"), signature: "https://tools.example/s".into(), newer: true };
+    // As it was downloaded when the person looked: nothing goes out from here.
+    let there = |version: &str, asks: Asks| {
+        let (archive, sig) = publisher.package(version, asks, None);
+        *p.fetched.lock().unwrap() = Some((format!("https://tools.example/{version}"), archive, sig));
+    };
+    there("0.1.0", reading());
+    let said = p.announced_at("word_count", &announced("0.1.0"), &web).await.unwrap_err().to_string();
+    assert!(said.contains("older than the 0.2.0"), "{said}");
+    there("0.3.0", Asks { folder: "read".into(), network: vec!["example.org".into()] });
+    let (_, _, now) = p.announced_at("word_count", &announced("0.3.0"), &web).await.unwrap();
+    now.is_what_was_seen(Some(&now.mark)).unwrap();
+    assert!(matches!(now.is_what_was_seen(Some(&seen.mark)), Err(Error::Changed(_))), "a yes to another package");
+}
+
 #[test]
 fn a_package_is_installed_only_when_it_is_signed_by_the_key_it_names_and_the_person_said_yes() {
     let home = crate::testing::TempDir::new("demido-packages");
@@ -295,10 +317,10 @@ fn a_skill_comes_with_its_files_and_keeps_them_when_its_text_is_changed() {
     assert_eq!((now.name.as_str(), now.files.len(), now.licence.as_deref(), now.added_at), ("word-count", 2, Some("MIT"), s.added_at));
     assert_eq!(p.skills().unwrap().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["word-count"]);
     assert_eq!(p.skill_file("word-count", "scripts/count.py").unwrap(), b"print('three')");
-    assert_eq!(p.off().into_iter().collect::<Vec<_>>(), ["skill:word-count"]);
+    assert_eq!(p.off().unwrap().into_iter().collect::<Vec<_>>(), ["skill:word-count"]);
 
     p.remove_skill("word-count").unwrap();
-    assert!(p.tool(skills::RUN_SCRIPT).is_none() && !home.join("skills").join("word_count").exists() && p.off().is_empty());
+    assert!(p.tool(skills::RUN_SCRIPT).is_none() && !home.join("skills").join("word_count").exists() && p.off().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -312,7 +334,7 @@ async fn a_tool_runs_shut_in_and_reaches_only_what_its_manifest_asks_for() {
     let (archive, sig) = publisher.package("0.1.0", reading(), None);
     p.install(&archive, &sig, true).unwrap();
     let wasm = p.wasm("word_count").unwrap();
-    let ground = |asks: Asks, folder: Option<PathBuf>| run::Ground { asks, folder, web: Arc::new(crate::web::Web::new(None)), handle: tokio::runtime::Handle::current() };
+    let ground = |asks: Asks, folder: Option<PathBuf>| run::Ground { asks, folder, web: Arc::new(crate::web::Web::new(None)), handle: tokio::runtime::Handle::current(), stop: Arc::default() };
 
     let (p2, w2, g) = (p.clone(), wasm.clone(), ground(reading(), Some(folder.clone())));
     let ran = tokio::task::spawn_blocking(move || run::run(&p2.runtime, &w2, r#"{"path": "notes.md"}"#, g)).await.unwrap();
@@ -466,4 +488,82 @@ async fn an_mcp_server_is_listed_once_and_runs_shut_in_and_a_skill_is_only_text(
 
     p.remove_server("shout").await.unwrap();
     assert!(p.tool("mcp_shout_shout").is_none() && p.servers().unwrap().len() == 3);
+}
+
+/// A .tar.gz with, before its files, a name of so many letters for the first of them.
+fn with_a_name_of(letters: usize, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let mut long = tar::Header::new_gnu();
+    long.set_entry_type(tar::EntryType::GNULongName);
+    long.set_size(letters as u64);
+    long.set_cksum();
+    tar.append(&long, std::io::Read::take(std::io::repeat(b'a'), letters as u64)).unwrap();
+    for (name, bytes) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, name, *bytes).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+#[test]
+fn an_archive_that_unpacks_into_far_more_than_it_is_is_not_unpacked() {
+    use base64::Engine as _;
+    let home = crate::testing::TempDir::new("demido-bombs");
+    let p = packages(&home);
+    let skill: &[u8] = b"---\nname: haiku\ndescription: Answer in a haiku.\n---\nFive, seven, five.";
+    let given = |archive: &[u8]| skills::SkillGiven { archive: Some(base64::engine::general_purpose::STANDARD.encode(archive)), ..Default::default() };
+    // A long name is no harm; one of a hundred million letters is read whole before anything looks at it.
+    assert!(p.check_skills(&given(&with_a_name_of(300, &[("other", b"x"), ("haiku/SKILL.md", skill)]))).is_ok());
+    let bomb = with_a_name_of(100_000_000, &[("other", b"x"), ("haiku/SKILL.md", skill)]);
+    assert!(bomb.len() < 1_000_000);
+    let why = p.check_skills(&given(&bomb)).unwrap_err().to_string();
+    assert!(why.contains("holds more than"), "{why}");
+    let why = open(&with_a_name_of(100_000_000, &[("other", b"x")])).err().unwrap().to_string();
+    assert!(why.contains("holds more than"), "{why}");
+}
+
+#[test]
+fn a_tool_names_the_sites_it_reads_from_and_not_a_piece_of_the_internet() {
+    let home = crate::testing::TempDir::new("demido-sites");
+    let p = packages(&home);
+    let by = Publisher::new();
+    let asks = |site: &str| Asks { folder: "none".into(), network: vec![site.into()] };
+    for site in ["", "com", ".", "*.example.org", "Example.org", "192.168.1.5", "https://example.org", "localhost", "printer.local"] {
+        let (archive, sig) = by.package("0.1.0", asks(site), None);
+        let why = p.install(&archive, &sig, true).err().unwrap_or_else(|| panic!("\"{site}\" is no site")).to_string();
+        assert!(why.contains("sites"), "{why}");
+    }
+    let (archive, sig) = by.package("0.1.0", asks("api.example.org"), None);
+    p.install(&archive, &sig, true).unwrap();
+}
+
+#[test]
+fn of_two_skills_that_would_be_kept_as_one_the_second_is_said_to_be_left_out() {
+    let home = crate::testing::TempDir::new("demido-skills-alike");
+    let p = packages(&home);
+    let one = |end: &str| format!("---\nname: write-the-letters-of-the-office-{end}\ndescription: Letters {end}.\n---\nThe {end} ones.");
+    let (first, second) = (one("short"), one("long"));
+    let given = skills::SkillGiven { archive: Some(zipped(&[("a/SKILL.md", &first), ("b/SKILL.md", &second)])), ..Default::default() };
+    let seen = p.check_skills(&given).unwrap();
+    assert_eq!((seen.skills.len(), seen.left_out.len()), (1, 1), "{:?}", seen.left_out);
+    assert_eq!(p.add_skills(&given).unwrap().len(), 1, "and only what is there is said to be added");
+    assert_eq!(p.skills().unwrap()[0].text, "The short ones.");
+}
+
+#[tokio::test]
+async fn a_tool_is_ended_at_its_time_whether_it_counts_or_sleeps() {
+    let home = crate::testing::TempDir::new("demido-time");
+    let p = Arc::new(packages(&home));
+    for args in [r#"{"path": "counts"}"#, r#"{"path": "sleeps"}"#] {
+        let (p, asks) = (p.clone(), Asks::default());
+        let ground = run::Ground { asks, folder: None, web: Arc::new(crate::web::Web::new(None)), handle: tokio::runtime::Handle::current(), stop: Arc::default() };
+        let began = std::time::Instant::now();
+        let never = include_bytes!("../../../../../tools/never-ends/tool.wasm");
+        let ran = tokio::task::spawn_blocking(move || run::run_for(&p.runtime, never, args, ground, std::time::Duration::from_secs(2))).await.unwrap();
+        assert!(ran.gave.as_ref().is_err_and(|why| why.contains("longer than 2 seconds")), "{args}: {:?}", ran.gave);
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "{args}: {:?}", began.elapsed());
+    }
 }

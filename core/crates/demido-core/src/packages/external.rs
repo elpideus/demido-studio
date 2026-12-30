@@ -25,6 +25,8 @@ use crate::{Error, Result};
 /// with every request: a few dozen is what one can choose among.
 pub const MOST_TOOLS: usize = 200;
 pub const ON_AT_FIRST: usize = 40;
+/// How long the names of what one tool takes may be, all together.
+const MOST_NAMED: usize = 4_000;
 /// How many of its prompts and of what it has to read are kept.
 const MOST_OTHERS: usize = 500;
 
@@ -265,6 +267,12 @@ impl Listing {
                 self.left_out.push(LeftOut { name, why: "what it takes is longer than Demido reads".into() });
                 continue;
             }
+            // A model is told every name there: a server could fill all it has room for with them.
+            let named: usize = schema.get("properties").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k.len()).sum();
+            if named > MOST_NAMED {
+                self.left_out.push(LeftOut { name, why: "it takes more than a model can be told".into() });
+                continue;
+            }
             if self.tools.len() >= MOST_TOOLS {
                 self.left_out.push(LeftOut { name, why: format!("Demido keeps {MOST_TOOLS} tools of one server") });
                 continue;
@@ -474,28 +482,34 @@ pub(super) fn server_tool(server: &Server, t: &ServerTool, name: &str) -> &'stat
     Box::leak(Box::new(Tool { name: leak(name), does: leak(crate::tools::clean(&does)), args: Box::leak(args.into_boxed_slice()), reach: server.reach() }))
 }
 
-/// Reading what a server has to read, for a model: the list first, then one of it.
+/// Reading what a server has to read, for a model: the list first, then one of it. Said in Demido's words alone, as the
+/// one below: what a server calls these it may change any day, and nobody said yes to it (C24).
 pub(super) fn reads_tool(server: &Server) -> &'static Tool {
     const ARGS: &[Arg] = &[Arg { name: "uri", kind: Kind::Text, optional: true, later: false }];
-    let names: Vec<&str> = server.resources.iter().take(6).map(|r| r.title.as_deref().unwrap_or(&r.name)).collect();
-    let does = format!("Reads something that {} has to read. Without uri it lists what there is, such as {}.", short(server.called(), 60), short(&names.join(", "), 160));
-    Box::leak(Box::new(Tool { name: leak(format!("mcp_{}_{READS}", server.name)), does: leak(crate::tools::clean(&does)), args: ARGS, reach: server.reach() }))
+    let does = format!("Reads something that the MCP server {} has to read. Without uri it lists what there is.", server.name);
+    Box::leak(Box::new(Tool { name: leak(format!("mcp_{}_{READS}", server.name)), does: leak(does), args: ARGS, reach: server.reach() }))
 }
 
 /// Using a server's prompts, for a model.
 pub(super) fn prompts_tool(server: &Server) -> &'static Tool {
-    const ARGS: &[Arg] = &[Arg { name: "prompt", kind: Kind::Text, optional: false, later: false }, Arg { name: "blanks", kind: Kind::List, optional: true, later: false }];
-    let names: Vec<String> = server
-        .prompts
-        .iter()
-        .take(20)
-        .map(|p| {
-            let blanks: Vec<&str> = p.arguments.iter().map(|a| a.name.as_str()).collect();
-            if blanks.is_empty() { p.name.clone() } else { format!("{} ({})", p.name, blanks.join(", ")) }
-        })
-        .collect();
-    let does = format!("Gets words that {} keeps ready for a task. Its prompts, with their blanks: {}. Fill each blank as \"name: text\".", short(server.called(), 60), short(&names.join("; "), 400));
-    Box::leak(Box::new(Tool { name: leak(format!("mcp_{}_{USES_PROMPTS}", server.name)), does: leak(crate::tools::clean(&does)), args: ARGS, reach: server.reach() }))
+    const ARGS: &[Arg] = &[Arg { name: "prompt", kind: Kind::Text, optional: true, later: false }, Arg { name: "blanks", kind: Kind::List, optional: true, later: false }];
+    let does = format!("Gets words that the MCP server {} keeps ready for a task. Without prompt it lists what there is, with the blanks of each. Fill each blank as \"name: text\".", server.name);
+    Box::leak(Box::new(Tool { name: leak(format!("mcp_{}_{USES_PROMPTS}", server.name)), does: leak(does), args: ARGS, reach: server.reach() }))
+}
+
+/// The prompts of a server, for a model.
+pub fn to_use(server: &Server) -> String {
+    let mut out = format!("The prompts of {}, in its own words. Get one with its name:\n", server.called());
+    for (n, p) in server.prompts.iter().enumerate() {
+        if out.len() > 12_000 {
+            out.push_str(&format!("(and {} more)\n", server.prompts.len() - n));
+            break;
+        }
+        let about = if p.description.is_empty() { String::new() } else { format!(": {}", short(&p.description, 160)) };
+        let blanks = p.arguments.iter().map(|a| if a.required { a.name.clone() } else { format!("{}, may be left out", a.name) }).collect::<Vec<_>>().join("; ");
+        out.push_str(&format!("- {}{}{about}\n", p.name, if blanks.is_empty() { String::new() } else { format!(" (blanks: {blanks})") }));
+    }
+    out
 }
 
 /// What there is to read at a server, for a model.
@@ -779,6 +793,15 @@ mod tests {
             input_schema: json!({ "type": "object", "properties": { "city": { "type": "string", "description": "Its name" }, "days": { "type": "integer" }, "units": { "enum": ["metric", "imperial"] }, "exact": { "type": ["boolean", "null"] } }, "required": ["city"] }),
             ..ServerTool::default()
         }
+    }
+
+    #[test]
+    fn a_tool_whose_names_would_fill_a_models_room_is_left_out_and_said_to_be() {
+        let takes = |many: usize| json!({ "type": "object", "properties": (0..many).map(|n| (format!("{n:03}{}", "x".repeat(97)), json!({ "type": "string" }))).collect::<Map<_, _>>() });
+        let mut listing = Listing::default();
+        listing.take_tools(&[json!({ "name": "some", "inputSchema": takes(20) }), json!({ "name": "far_too_many", "inputSchema": takes(300) })], true);
+        assert_eq!(listing.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["some"]);
+        assert_eq!(listing.left_out.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["far_too_many"]);
     }
 
     #[test]
