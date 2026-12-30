@@ -25,7 +25,7 @@ import { FIRST, LONGEST_SAMPLE, SAMPLE, useHear, voiceName } from './voices'
 import { useAnswers, useGone, useWeb, wordsGo } from './where'
 import './voice.css'
 
-function VoicePage() {
+export function VoicePage() {
   return (
     <Routes>
       <Route path="talk" element={<VoiceMode />} />

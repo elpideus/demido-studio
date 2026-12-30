@@ -352,7 +352,7 @@ function AboutVault({ place, listed }: { place: Place; listed: Listed }) {
   )
 }
 
-function VaultPage() {
+export function VaultPage() {
   const core = useCore()
   if (core.state !== 'ready') return (
     <Screen name="vault" list={false}><Main app={{ icon: BookOpen, title: 'Vault' }}><div className="app-page"><div className="app-page__inner"><Empty icon={BookOpen} title="The vault needs Demido running" text="Its notes are on the computer Demido runs on, and are read there." /></div></div></Main></Screen>

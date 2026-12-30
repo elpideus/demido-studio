@@ -178,7 +178,7 @@ function AllPage({ list }: { list: WinChanges }) {
   )
 }
 
-function ChangesPage() {
+export function ChangesPage() {
   const core = useCore()
   const list = useChanges((s) => s.list)
   const failed = useChanges((s) => s.failed)

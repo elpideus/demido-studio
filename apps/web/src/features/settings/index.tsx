@@ -93,7 +93,7 @@ function Card({ title, rows }: { title?: ReactNode; rows: Shown[] }) {
   )
 }
 
-function SettingsPage() {
+export function SettingsPage() {
   const { '*': rest = '' } = useParams()
   const [wanted = '', one] = rest.split('/')
   const go = useNavigate()

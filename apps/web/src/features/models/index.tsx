@@ -72,7 +72,7 @@ function SortMenu<T extends string>({ value, options, onChange }: { value: T; op
   return <Menu align="end" items={options.map((o) => ({ label: o.label, checked: o.value === value, onSelect: () => onChange(o.value) }))} trigger={<button type="button" className="mdl-sort" aria-label={`Sorted by: ${options.find((o) => o.value === value)?.label}`}>{options.find((o) => o.value === value)?.label}</button>} />
 }
 
-function ModelsScreen() {
+export function ModelsScreen() {
   const go = useNavigate()
   const { view, id } = placeOf(useLocation().pathname)
   const [asked, setAsked] = useSearchParams()

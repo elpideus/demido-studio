@@ -29,7 +29,7 @@ export function firstPlace(providers: ProviderView[] | null, locked: boolean): s
   return providers?.find((p) => p.kind === 'api' && ready(p))?.id ?? providers?.find(ready)?.id ?? providers?.find((p) => p.kind === 'api')?.id ?? 'spending'
 }
 
-function Providers() {
+export function Providers() {
   const go = useNavigate()
   const { providers, vault, spending, search, error } = useProviders()
   const asked = decodeURIComponent(useLocation().pathname.replace(/^\/?providers\/?/, '')).replace(/\/$/, '')

@@ -11,7 +11,7 @@ function OfService() {
   return svc ? <ChatApp key={svc.id} svc={svc} /> : <Navigate to="/messages/whatsapp" replace />
 }
 
-function MessagesPage() {
+export function MessagesPage() {
   return (
     <Routes>
       <Route path=":service" element={<OfService />} />

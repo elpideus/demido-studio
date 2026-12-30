@@ -86,7 +86,7 @@ function Next({ plan: { runtime: r }, again }: { plan: SetupPlan; again: () => v
   )
 }
 
-function SetupPage() {
+export function SetupPage() {
   const go = useNavigate()
   const core = useCore()
   const on = core.state === 'ready'
