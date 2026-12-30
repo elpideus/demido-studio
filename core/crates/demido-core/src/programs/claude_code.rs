@@ -166,7 +166,7 @@ pub(super) fn read_line(said: &Value, text_so_far: &mut String, done: &mut Optio
             let failed = said["is_error"] == true || subtype.is_some_and(|s| s != "success");
             // One that failed before it began says why in a list of its own.
             let told = || said["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-            let words = said["result"].as_str().map(str::to_string).or_else(|| Some(told()).filter(|_| failed));
+            let words = said["result"].as_str().map(str::to_string).or_else(|| failed.then(told));
             *done = Some(Turn {
                 result: words.clone(),
                 cost_usd: said["total_cost_usd"].as_f64(),
