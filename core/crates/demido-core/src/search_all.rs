@@ -27,12 +27,14 @@ use crate::sessions::find::{Query, fold};
 use crate::{Error, Result, now_ms};
 
 /// What can be searched, each by itself: what `kinds` names.
-pub const PARTS: [&str; 10] = ["sessions", "chats", "mail", "notes", "files", "models", "characters", "schedules", "tools", "apps"];
+pub const PARTS: [&str; 11] = ["sessions", "chats", "mail", "notes", "files", "models", "characters", "schedules", "tools", "apps", "pages"];
 /// How long a part may take over its names, and over all it has.
 const NAMES_TAKE: Duration = Duration::from_millis(400);
 const ALL_TAKES: Duration = Duration::from_secs(6);
 /// The most names of files that are looked at in one place.
 const MOST_NAMES: usize = 200_000;
+/// The most pages the person was on that are looked at, the last first.
+const PAGES_LOOKED_AT: usize = 20_000;
 /// How deep in a folder names are looked at.
 const DEEPEST: usize = 24;
 
@@ -62,7 +64,7 @@ mod score {
 #[schema(as = SearchHit)]
 pub struct Hit {
     /// `session`, `chat`, `message`, `mail`, `note`, `file`, `folder`, `place` (of Files), `model`, `character`,
-    /// `schedule`, `tool` or `app`.
+    /// `schedule`, `tool`, `app`, `bookmark` or `page` (one of the web the person was on).
     pub kind: String,
     /// Its own among everything that can be found, and the same in every answer.
     pub key: String,
@@ -372,6 +374,8 @@ pub struct Everything {
     pub schedules: Arc<crate::schedules::Scheduler>,
     pub packages: Arc<crate::packages::Packages>,
     pub apps: Arc<crate::apps::Apps>,
+    /// The person's bookmarks and the pages they were on (Z29).
+    pub pages: Option<Arc<crate::browser::kept::Kept>>,
 }
 
 impl Everything {
@@ -405,6 +409,7 @@ impl Everything {
             "schedules" => apart(move || all.in_schedules(&q, most)),
             "tools" => apart(move || all.in_tools(&q, most)),
             "apps" => apart(move || all.in_apps(&q, most)),
+            "pages" => apart(move || all.in_pages(&q, most)),
             // A mail's names are its subjects, and a mailbox is read whole for them too: that is for the deep one.
             _ => Box::pin(async { Ok(Part::default()) }),
         }
@@ -763,6 +768,26 @@ impl Everything {
             ..Hit::default()
         };
         Ok(Part::of(named(q, self.apps.list(), |a| (a.name.clone(), a.description.clone()), hit), most))
+    }
+
+    /// The person's bookmarks, and the pages they were on that are none: by what they are called, and their addresses.
+    fn in_pages(&self, q: &Query, most: usize) -> Result<Part> {
+        let Some(kept) = &self.pages else { return Ok(Part::default()) };
+        let marked: Vec<_> = kept.bookmarks()?.into_iter().filter_map(|b| Some((b.address?, b.title, b.at))).collect();
+        let addresses: HashSet<String> = marked.iter().map(|(address, _, _)| address.clone()).collect();
+        let were = kept.visited(None, PAGES_LOOKED_AT)?.into_iter().filter(|v| !addresses.contains(&v.address)).map(|v| ("page", v.address, v.title, v.at));
+        let plain = |address: &str| address.split_once("://").map_or(address, |(_, rest)| rest).trim_start_matches("www.").trim_end_matches('/').to_string();
+        let hit = |(kind, address, title, at): (&str, String, String, i64)| Hit {
+            kind: kind.into(),
+            key: format!("{kind}:{address}"),
+            title: if title.is_empty() { plain(&address) } else { title },
+            text: Some(plain(&address)),
+            at: Some(at),
+            open: Open { id: Some(address), ..Open::default() },
+            ..Hit::default()
+        };
+        let all = marked.into_iter().map(|(address, title, at)| ("bookmark", address, title, at)).chain(were);
+        Ok(Part::of(named(q, all, |(_, address, title, _)| (title.clone(), plain(address)), hit), most))
     }
 }
 

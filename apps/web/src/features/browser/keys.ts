@@ -1,16 +1,16 @@
 /* The keys of a browser, as every browser has them. Those Demido's desktop has for itself (Ctrl+J, Ctrl+K, Ctrl+comma,
    Ctrl+Shift+E and O) and AltGr's letters are not among them. */
 
-type Act = 'new' | 'close' | 'reopen' | 'address' | 'reload' | 'find' | 'found-next' | 'found-before' | 'tab-next' | 'tab-before' | 'tab-last' | `tab-${number}`
+type Act = 'new' | 'close' | 'reopen' | 'address' | 'reload' | 'reload-fresh' | 'print' | 'find' | 'found-next' | 'found-before' | 'tab-next' | 'tab-before' | 'tab-last' | `tab-${number}`
   | 'bookmark' | 'history' | 'larger' | 'smaller' | 'as-made' | 'back' | 'forward' | 'stop'
 
 export interface Pressed { key: string; code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }
 
 const WITH: Record<string, Act> = {
-  t: 'new', w: 'close', l: 'address', r: 'reload', f: 'find', g: 'found-next', d: 'bookmark', h: 'history', '[': 'back', ']': 'forward',
+  t: 'new', w: 'close', l: 'address', r: 'reload', f: 'find', g: 'found-next', d: 'bookmark', h: 'history', p: 'print', '[': 'back', ']': 'forward',
   '=': 'larger', '+': 'larger', '-': 'smaller', '0': 'as-made', '9': 'tab-last', tab: 'tab-next', pagedown: 'tab-next', pageup: 'tab-before',
 }
-const WITH_SHIFT: Record<string, Act> = { t: 'reopen', r: 'reload', g: 'found-before', '+': 'larger', tab: 'tab-before' }
+const WITH_SHIFT: Record<string, Act> = { t: 'reopen', r: 'reload-fresh', g: 'found-before', '+': 'larger', tab: 'tab-before' }
 const ALONE: Record<string, Act> = { f5: 'reload', escape: 'stop', browserback: 'back', browserforward: 'forward', browserrefresh: 'reload' }
 
 /** What a key press means to a browser; `null` for one that is the page's own. */

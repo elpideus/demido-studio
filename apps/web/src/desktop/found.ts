@@ -2,13 +2,13 @@
    which of them come first, what stands under which heading, and what stays where it is when a later answer comes in.
    Nothing here draws or asks: `launcher.tsx` does. */
 import type { LucideIcon } from 'lucide-react'
-import { AppWindow, AudioLines, BookOpen, Box, CalendarClock, Cloud, Coins, Cpu, Download, File as FileIcon, FileText, Folder, KeyRound, ListPlus, Mail, MessageCircle, MessageSquare, Scale, Search, Server, Settings, Users, UserRound, Wrench } from 'lucide-react'
+import { AppWindow, AudioLines, BookOpen, Box, CalendarClock, Cloud, Coins, Cpu, Download, File as FileIcon, FileText, Folder, Globe, KeyRound, ListPlus, Mail, MessageCircle, MessageSquare, Scale, Search, Server, Settings, Star, Users, UserRound, Wrench } from 'lucide-react'
 import { near, plain, score } from '@/data/find'
 import type { Answer, Hit, Part } from '@/data/search-all'
 import { count as figures } from '@/ui/format'
 
 /** What can be looked through by itself, in the order it is shown. `say`: "Only mail". `words`: what a person may call it. */
-export type Kind = 'apps' | 'settings' | 'sessions' | 'chats' | 'mail' | 'notes' | 'files' | 'models' | 'characters' | 'schedules' | 'tools'
+export type Kind = 'apps' | 'settings' | 'sessions' | 'chats' | 'mail' | 'notes' | 'files' | 'models' | 'characters' | 'schedules' | 'tools' | 'pages'
 export const KINDS: { id: Kind; title: string; say: string; words: string; part?: Part }[] = [
   { id: 'apps', title: 'Apps', say: 'apps', words: 'app apps program programs', part: 'apps' },
   { id: 'settings', title: 'Settings', say: 'settings', words: 'setting settings options preferences' },
@@ -21,6 +21,7 @@ export const KINDS: { id: Kind; title: string; say: string; words: string; part?
   { id: 'characters', title: 'Characters', say: 'characters', words: 'character characters', part: 'characters' },
   { id: 'schedules', title: 'Schedules', say: 'schedules', words: 'schedule schedules reminders', part: 'schedules' },
   { id: 'tools', title: 'Tools and skills', say: 'tools and skills', words: 'tool tools skill skills', part: 'tools' },
+  { id: 'pages', title: 'Bookmarks and history', say: 'bookmarks and history', words: 'bookmark bookmarks history page pages web', part: 'pages' },
 ]
 const TITLE = Object.fromEntries(KINDS.map((k) => [k.id, k])) as Record<Kind, (typeof KINDS)[number]>
 export const kindOf = (id: Kind) => TITLE[id]
@@ -63,6 +64,7 @@ const SIGN: Record<Hit['kind'], [LucideIcon, Kind, string]> = {
   session: [MessageSquare, 'sessions', 'Session'], chat: [Users, 'chats', 'Chat'], message: [MessageCircle, 'chats', 'Message'], mail: [Mail, 'mail', 'Mail'], note: [BookOpen, 'notes', 'Note'],
   file: [FileText, 'files', 'File'], folder: [Folder, 'files', 'Folder'], place: [Folder, 'files', 'Place'], model: [Box, 'models', 'Model'], character: [UserRound, 'characters', 'Character'],
   schedule: [CalendarClock, 'schedules', 'Schedule'], tool: [Wrench, 'tools', 'Tool'], app: [AppWindow, 'apps', 'App'],
+  bookmark: [Star, 'pages', 'Bookmark'], page: [Globe, 'pages', 'Page you were on'],
 }
 
 /** Where a hit opens: the very thing, not only its app. What each screen takes is said in docs/DECISIONS.md, I38. */
@@ -82,6 +84,8 @@ export function placeOf(h: Hit): { path: string; state?: unknown } {
     case 'schedule': return { path: `/schedules/${enc(id)}` }
     case 'tool': return { path: `/tools/${among}/${enc(id)}` }
     case 'app': return { path: `/apps/${enc(id)}` }
+    // The Browser opens a page of theirs by itself, and asks about any other (Z29).
+    case 'bookmark': case 'page': return { path: `/browser?open=${enc(id)}` }
   }
 }
 

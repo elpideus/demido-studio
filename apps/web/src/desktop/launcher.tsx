@@ -45,7 +45,7 @@ export const ALSO: Record<string, string> = {
 }
 
 /** The apps that hold each kind, by the start of their keys: what a search of one kind offers before there are words. */
-const HOME: Record<Kind, string> = { apps: '', settings: 'settings', sessions: 'sessions', chats: 'messages/', mail: 'email', notes: 'vault', files: 'files', models: 'models', characters: 'characters', schedules: 'schedules', tools: 'tools' }
+const HOME: Record<Kind, string> = { apps: '', settings: 'settings', sessions: 'sessions', chats: 'messages/', mail: 'email', notes: 'vault', files: 'files', models: 'models', characters: 'characters', schedules: 'schedules', tools: 'tools', pages: 'browser' }
 
 /** An answer that comes later than this leaves what is shown where it is: by then it is being read. */
 const READ_AFTER_MS = 350

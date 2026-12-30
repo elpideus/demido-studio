@@ -9,16 +9,21 @@
 //! what that tab did, and then gives back what its console said before too (measured: Chromium 158 says again
 //! what it kept). A page's errors cannot be heard from a world of Demido's own: Blink gives them only to the page's.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use utoipa::ToSchema;
 
-use super::cdp::{Cdp, News};
+use super::boxes::Boxes;
+use super::cdp::{self, Cdp, News};
+use super::loading::Loading;
+use super::sound::Sound;
 use crate::events::EventLog;
 
 /// The requests kept for each tab, the newest.
@@ -28,6 +33,14 @@ const LINES_KEPT: usize = 200;
 /// What the model is given of each, at most.
 const REQUESTS_GIVEN: usize = 40;
 const LINES_GIVEN: usize = 40;
+/// How long after the person's own press, or a model's, a page may open a window: as long as browsers let it.
+const OPENS_WITHIN: Duration = Duration::from_secs(5);
+/// The windows pages may open at once before they are looked through all together.
+const WINDOWS_AT_ONCE: usize = 50;
+/// The longest address a tab is sent to, or a page is kept by.
+pub(super) const AN_ADDRESS_AT_MOST: usize = 8192;
+/// The most of a page's title that is kept.
+pub(super) const TITLE_AT_MOST: usize = 300;
 /// The largest file a page may download: past it the download is stopped.
 pub(super) const DOWNLOAD_AT_MOST: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -47,18 +60,51 @@ pub(super) const WATCH: &str = r#"(() => {
   window.addEventListener('cut', copied);
 })()"#;
 
+/// What a page tells Demido that its title changed with, known in Demido's own world alone; and what watches for it there,
+/// once for each page: the browser itself says so only now and then. Run where that name is known.
+pub(super) const TOLD: &str = "demidoTold";
+pub(super) const TITLES: &str = r#"(() => {
+  if (window.__demidoTitles) return;
+  window.__demidoTitles = true;
+  let last = document.title, due = 0;
+  const tell = () => { due = 0; if (document.title !== last) { last = document.title; demidoTold(''); } };
+  new MutationObserver(() => { due ||= setTimeout(tell, 200); }).observe(document.head || document.documentElement || document, { childList: true, subtree: true, characterData: true });
+})()"#;
+
+/// A page's title, when it has one: until it does, the browser calls it by its address.
+fn title_of<'a>(title: &'a str, address: &str) -> &'a str {
+    let at = url::Url::parse(address).ok();
+    let rest = title.strip_prefix("https://").or_else(|| title.strip_prefix("http://")).unwrap_or(title);
+    let same = title == address || at.is_some_and(|at| url::Url::parse(&format!("{}://{rest}", at.scheme())).is_ok_and(|t| t == at));
+    if same { "" } else { title }
+}
+
 /// One request a tab made.
-#[derive(Clone, Debug)]
-struct Request {
+#[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = PageRequest)]
+pub struct Request {
+    #[serde(skip)]
     id: String,
     method: String,
     address: String,
     /// What it was for, as the browser says: Document, Script, XHR, Fetch, Image…
     kind: String,
+    /// What the site answered; `null` while it has not, and when nothing came.
     status: Option<i64>,
     mime: String,
     size: u64,
+    /// Why nothing came of it.
     failed: Option<String>,
+}
+
+/// What a tab did, for the person: the newest last.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct PageLog {
+    pub requests: Vec<Request>,
+    /// What the browser said of the page; and its console and the errors of its scripts, once those are heard.
+    pub lines: Vec<String>,
+    /// Whether its console is heard.
+    pub console: bool,
 }
 
 /// A tab's journal.
@@ -67,10 +113,29 @@ pub(super) struct Journal {
     requests: VecDeque<Request>,
     /// What the console said, what the page's scripts threw, and what the browser logged, as lines.
     lines: VecDeque<String>,
+    /// Whether its page tells of its title (`TITLES`).
+    pub(super) titled: bool,
     /// Whether its console is heard (`Runtime` turned on for it).
     pub(super) console: bool,
     /// A file chooser the page opened and nobody answered: its mode, and the field.
     pub(super) chooser: Option<(String, i64)>,
+    /// The tab's own frame, and the address of the page in it.
+    own: String,
+    at: String,
+    pub(super) loading: Loading,
+    pub(super) boxes: Boxes,
+    pub(super) sound: Sound,
+    /// What was heard of its loading may not be all: the page is to say itself whether it is there.
+    pub(super) unsure: bool,
+    /// When the person, or a model, last did something on the page: a page may open one window for it.
+    touched: Option<Instant>,
+    /// Whether anything was ever done on the page that is there: one that was only looked at asks nothing when it is left.
+    pub(super) used: bool,
+    /// Where the window goes that the page is opening now; and one it was not let open, for the person to say.
+    opening: Option<String>,
+    pub(super) not_opened: Option<String>,
+    /// When a window was closed before it was heard where it was to go.
+    closed_unheard: Option<Instant>,
 }
 
 impl Journal {
@@ -80,6 +145,51 @@ impl Journal {
         while self.lines.len() > LINES_KEPT {
             self.lines.pop_front();
         }
+    }
+
+    /// The person, or a model, did something on the page.
+    pub(super) fn touch(&mut self) {
+        (self.touched, self.used) = (Some(Instant::now()), true);
+    }
+
+    pub(super) fn own_frame(&self) -> Option<String> {
+        Some(self.own.clone()).filter(|o| !o.is_empty())
+    }
+
+    /// Whether the page may open a window now: once for each thing done on it, as browsers have it.
+    pub(super) fn may_open_a_window(&mut self) -> bool {
+        let may = self.touched.take().is_some_and(|t| t.elapsed() < OPENS_WITHIN);
+        if may {
+            self.opening = None;
+        }
+        may
+    }
+
+    /// The page opens a window to an address. Whether that window was closed already.
+    fn opens(&mut self, address: &str) -> bool {
+        self.opening = Some(address.to_string()).filter(|a| a.len() <= AN_ADDRESS_AT_MOST && (a.starts_with("https://") || a.starts_with("http://")));
+        let closed = self.closed_unheard.take().is_some_and(|t| t.elapsed() < OPENS_WITHIN);
+        if closed {
+            self.kept_from_opening();
+        }
+        closed
+    }
+
+    /// A window the page opened by itself was closed: where it was to go, for the person to open it if they want it.
+    pub(super) fn kept_from_opening(&mut self) {
+        match self.opening.take() {
+            Some(address) => self.not_opened = Some(address),
+            None => self.closed_unheard = Some(Instant::now()),
+        }
+    }
+
+    /// Another page is in the tab: what the one before asked for is not asked any more.
+    fn another_page(&mut self, at: String) {
+        self.at = at;
+        self.boxes.gone();
+        (self.chooser, self.not_opened, self.used) = (None, None, false);
+        self.sound.another_page();
+        self.titled = false;
     }
 
     fn request(&mut self, id: &str) -> Option<&mut Request> {
@@ -112,6 +222,38 @@ pub struct Download {
     told: u64,
 }
 
+/// A window a page opened.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Opened {
+    pub(super) target: String,
+    /// The tab whose page opened it.
+    pub(super) by: String,
+    pub(super) context: Option<String>,
+}
+
+/// What happened to the tabs since it was last looked at (`follow`): each thing once, however often it changed, so that
+/// a page that changes its title without end costs no more than one that does it now and then.
+#[derive(Default)]
+pub(super) struct Changes {
+    /// Tabs with another address or title, by their targets: the newest.
+    pub(super) named: HashMap<String, (String, String)>,
+    pub(super) opened: Vec<Opened>,
+    /// The targets of tabs that are there no more.
+    pub(super) gone: Vec<String>,
+    /// Pages that came or loaded: they are asked what they are called, and for their icon.
+    pub(super) came: HashSet<String>,
+    /// Pages with something new for the window: how they load, what they ask.
+    pub(super) told: HashSet<String>,
+    /// Pages whose sound changed.
+    pub(super) sounds: HashSet<String>,
+    /// Pages that put a box up; and those of them that the person wants no more of.
+    pub(super) boxes: HashMap<String, bool>,
+    /// Some of the news was missed: all tabs are to be looked at.
+    pub(super) missed: bool,
+    /// The browser ended by itself.
+    pub(super) ended: bool,
+}
+
 /// What every tab of a running browser did, and whose each is.
 #[derive(Default)]
 pub(super) struct Record {
@@ -119,9 +261,71 @@ pub(super) struct Record {
     pub(super) journals: Mutex<HashMap<String, Journal>>,
     /// Whose a target, a page's session or a frame is: its place's owner.
     pub(super) owners: Mutex<HashMap<String, String>>,
+    changes: Mutex<Changes>,
+    /// Woken when there are changes.
+    pub(super) wake: tokio::sync::Notify,
+    boxes: AtomicU64,
+    /// Whether this browser was started with sound (Z34).
+    pub(super) loud: bool,
 }
 
 impl Record {
+    pub(super) fn of_one(loud: bool) -> Record {
+        Record { loud, ..Record::default() }
+    }
+
+    /// Something changed, for `follow` to look at.
+    pub(super) fn change(&self, f: impl FnOnce(&mut Changes)) {
+        f(&mut self.changes.lock().unwrap_or_else(|e| e.into_inner()));
+        self.wake.notify_one();
+    }
+
+    pub(super) fn take_changes(&self) -> Changes {
+        std::mem::take(&mut self.changes.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// A tab is there: its page's session, its own frame, and whose it is. `loads`: its page was on its way before anything
+    /// of it was heard.
+    pub(super) fn begins(&self, page: &str, target: &str, owner: &str, loads: bool) {
+        self.belongs(&[target, page], owner);
+        self.with(page, |j| {
+            j.own = target.to_string();
+            if loads {
+                j.loading.is_as(false);
+                j.unsure = true;
+            }
+        });
+    }
+
+    /// The page of a tab, by its target.
+    pub(super) fn page_of(&self, target: &str) -> Option<String> {
+        self.journals.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, j)| !target.is_empty() && j.own == target).map(|(page, _)| page.clone())
+    }
+
+    /// Changes how a page's tab stands, and has the window told of it.
+    pub(super) fn tell<T>(&self, page: &str, f: impl FnOnce(&mut Journal) -> T) -> T {
+        let got = self.with(page, f);
+        self.change(|c| {
+            c.told.insert(page.to_string());
+        });
+        got
+    }
+
+    /// What happened in a page, as far as its tab's loading goes.
+    fn loads(&self, page: &str, method: &str, p: &Value) {
+        let changed = self.with(page, |j| {
+            let own = std::mem::take(&mut j.own);
+            let changed = j.loading.heard(method, p, &own);
+            j.own = own;
+            changed
+        });
+        if changed {
+            self.change(|c| {
+                c.told.insert(page.to_string());
+            });
+        }
+    }
+
     pub(super) fn owner_of(&self, name: &str) -> Option<String> {
         self.owners.lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
     }
@@ -151,6 +355,11 @@ impl Record {
     pub(super) fn with<T>(&self, page: &str, f: impl FnOnce(&mut Journal) -> T) -> T {
         let mut all = self.journals.lock().unwrap_or_else(|e| e.into_inner());
         f(all.entry(page.to_string()).or_default())
+    }
+
+    /// What a tab did, as the person is given it.
+    pub(super) fn log_of(&self, page: &str) -> PageLog {
+        self.with(page, |j| PageLog { requests: j.requests.iter().cloned().collect(), lines: j.lines.iter().cloned().collect(), console: j.console })
     }
 
     /// What a tab did, as the model is given it: the newest requests, then the lines. `words`: only those that hold
@@ -218,18 +427,118 @@ fn said(args: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// What there is to know of the tabs themselves: how they load, where they are, which came and went, and what they ask.
+fn hear_tabs(record: &Record, page: &str, method: &str, p: &Value) {
+    let text = |at: &str| p.pointer(at).and_then(Value::as_str).unwrap_or_default();
+    match method {
+        "Page.frameStartedNavigating" | "Page.frameStartedLoading" | "Network.loadingFailed" => record.loads(page, method, p),
+        "Page.frameNavigated" => {
+            // A frame in the page is none of the tab's.
+            if record.with(page, |j| (j.own == text("/frame/id")).then(|| j.another_page(text("/frame/url").to_string()))).is_some() {
+                record.loads(page, method, p);
+                record.change(|c| {
+                    c.came.insert(page.to_string());
+                    c.told.insert(page.to_string());
+                    if record.loud {
+                        c.sounds.insert(page.to_string());
+                    }
+                });
+            } else if record.with(page, |j| j.sound.a_frame_went()) {
+                record.change(|c| {
+                    c.sounds.insert(page.to_string());
+                });
+            }
+        }
+        "Page.frameDetached" if record.with(page, |j| j.sound.a_frame_went()) => record.change(|c| {
+            c.sounds.insert(page.to_string());
+        }),
+        m if (m.starts_with("Media.") || m.starts_with("WebAudio.")) && record.with(page, |j| j.sound.hears(m, p)) => record.change(|c| {
+            c.sounds.insert(page.to_string());
+        }),
+        "Page.frameStoppedLoading" => {
+            record.loads(page, method, p);
+            if record.with(page, |j| j.own == text("/frameId")) {
+                record.change(|c| {
+                    c.came.insert(page.to_string());
+                });
+            }
+        }
+        // It says its title then, which its tab's news does not always carry.
+        "Page.domContentEventFired" | "Page.loadEventFired" | "Page.navigatedWithinDocument" if !page.is_empty() => record.change(|c| {
+            c.came.insert(page.to_string());
+        }),
+        "Runtime.bindingCalled" if text("/name") == TOLD => record.change(|c| {
+            c.came.insert(page.to_string());
+        }),
+        "Browser.downloadWillBegin" | "Target.targetCrashed" => {
+            let own = text(if method == "Target.targetCrashed" { "/targetId" } else { "/frameId" });
+            if let Some(page) = record.page_of(own) {
+                record.loads(&page, method, p);
+            }
+        }
+        "Page.windowOpen" => {
+            if record.with(page, |j| j.opens(text("/url"))) {
+                record.change(|c| {
+                    c.told.insert(page.to_string());
+                });
+            }
+        }
+        "Page.javascriptDialogOpening" => {
+            let id = record.boxes.fetch_add(1, Ordering::Relaxed) + 1;
+            let wanted = record.with(page, |j| {
+                let at = std::mem::take(&mut j.at);
+                let wanted = j.boxes.opens(id, p, &at);
+                j.at = at;
+                wanted
+            });
+            record.change(|c| {
+                c.boxes.insert(page.to_string(), wanted);
+            });
+        }
+        "Page.javascriptDialogClosed" => record.tell(page, |j| j.boxes.gone()),
+        "Target.targetInfoChanged" => {
+            // One that is nobody's yet is asked itself, once it is.
+            let target = text("/targetInfo/targetId");
+            if record.owner_of(target).is_some() {
+                record.change(|c| {
+                    let address = text("/targetInfo/url");
+                    c.named.insert(target.to_string(), (address.to_string(), title_of(text("/targetInfo/title"), address).chars().take(TITLE_AT_MOST).collect()));
+                });
+            }
+        }
+        "Target.targetCreated" if text("/targetInfo/type") == "page" && !text("/targetInfo/openerId").is_empty() => record.change(|c| {
+            if c.opened.len() >= WINDOWS_AT_ONCE {
+                c.missed = true;
+                return;
+            }
+            c.opened.push(Opened {
+                target: text("/targetInfo/targetId").to_string(),
+                by: text("/targetInfo/openerId").to_string(),
+                context: p.pointer("/targetInfo/browserContextId").and_then(Value::as_str).map(str::to_string),
+            });
+        }),
+        "Target.targetDestroyed" if record.owner_of(text("/targetId")).is_some() => record.change(|c| c.gone.push(text("/targetId").to_string())),
+        cdp::ENDED => record.change(|c| c.ended = true),
+        _ => {}
+    }
+}
+
 /// Listens to a browser for as long as it runs, keeping what its tabs do and what they download. `cdp`: to stop a
 /// download that grows past what Demido keeps.
 pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record>, downloads: Arc<Mutex<Vec<Download>>>, events: Arc<EventLog>, cdp: Weak<Cdp>) {
     loop {
         let heard = match news.recv().await {
             Ok(heard) => heard,
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(broadcast::error::RecvError::Closed) => break,
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                record.change(|c| c.missed = true);
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => return record.change(|c| c.ended = true),
         };
         let page = heard.session.clone().unwrap_or_default();
         let p = &heard.params;
         let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        hear_tabs(&record, &page, &heard.method, p);
         match heard.method.as_str() {
             "Network.requestWillBeSent" => record.with(&page, |j| {
                 let id = text("requestId");
@@ -286,7 +595,7 @@ pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record
             // Asked for a file to upload: only the person chooses one (Z23).
             "Page.fileChooserOpened" => {
                 let node = p.get("backendNodeId").and_then(Value::as_i64).unwrap_or(0);
-                record.with(&page, |j| j.chooser = Some((text("mode"), node)));
+                record.tell(&page, |j| j.chooser = Some((text("mode"), node)));
                 if let Some(owner) = record.owner_of(&page) {
                     events.tell("browser.files", Some(&owner), json!({ "mode": text("mode") }));
                 }
@@ -360,4 +669,27 @@ pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record
 /// Where downloads are kept, and the file of one. A name that is not the browser's own (a GUID) is refused.
 pub(super) fn download_file(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
     (!id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then(|| dir.join(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_of;
+
+    #[test]
+    fn a_page_without_a_title_is_not_called_by_its_address() {
+        for (title, address) in [
+            ("boats.example/times", "http://boats.example/times"),
+            ("https://boats.example", "https://boats.example/"),
+            ("https://boats.example/a b", "https://boats.example/a%20b"),
+            ("https://bücher.example/x", "https://xn--bcher-kva.example/x"),
+            ("about:blank", "about:blank"),
+        ] {
+            assert_eq!(title_of(title, address), "", "{title}");
+        }
+        for (title, address) in
+            [("Ferry times", "https://boats.example/times"), ("boats.example", "https://boats.example/times"), ("", "https://boats.example/"), ("https://bank.example", "https://boats.example/")]
+        {
+            assert_eq!(title_of(title, address), title);
+        }
+    }
 }

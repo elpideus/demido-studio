@@ -1742,7 +1742,8 @@ impl Chat {
                             None => Err("Demido's browser has no sets of sign-ins here".to_string()),
                             Some((browser, profiles)) => {
                                 let named = args.get("name").and_then(Value::as_str).unwrap_or_default().trim().trim_matches(['"', '\'']).to_lowercase();
-                                let all = profiles.list().unwrap_or_default();
+                                // One that is the person's alone is not named to a model (Z34).
+                                let all = profiles.for_sessions().unwrap_or_default();
                                 match all.iter().find(|p| p.name.to_lowercase() == named || p.id == named) {
                                     None => Err(format!("there is no set of sign-ins named \"{named}\"; there are: {}", all.iter().map(|p| format!("\"{}\"", p.name)).collect::<Vec<_>>().join(", "))),
                                     // Nothing to change (Z19): the site needs the person, not another set.
@@ -1883,7 +1884,7 @@ impl Chat {
         if named == "private" {
             return true;
         }
-        let sets = self.browser().and_then(|b| b.profiles().cloned()).and_then(|p| p.list().ok()).unwrap_or_default();
+        let sets = self.browser().and_then(|b| b.profiles().cloned()).and_then(|p| p.for_sessions().ok()).unwrap_or_default();
         let in_use = self.browser().map(|b| b.profile_of(&session.id)).unwrap_or_default();
         !sets.iter().any(|p| (p.name.to_lowercase() == named || p.id == named) && p.id != in_use)
     }

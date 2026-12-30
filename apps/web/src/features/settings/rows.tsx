@@ -6,7 +6,7 @@ import { setSetting, useSetting, useSettings } from '@/data/settings'
 import { Choices, NotBuilt, Segmented, Select, SettingRow, Slider, Switch } from '@/ui'
 import { LEVELS } from '@/data/levels'
 import { readPlaces, usePlaces } from '@/data/places'
-import { readProfiles, useBrowser, watchBrowser } from '@/data/browser'
+import { newSessionsUse, readProfiles, useBrowser, watchBrowser } from '@/data/browser'
 import { readLocal, useLocal } from '@/data/local-models'
 import { FIRST_MODEL, useModelChoices } from '@/data/model-choices'
 import { useCalled } from '@/data/model-names'
@@ -112,9 +112,7 @@ function BrowserProfile() {
   const chosen = useSetting<string>('browser.profile', 'mine')
   const profiles = useBrowser((s) => s.profiles)
   useEffect(() => { watchBrowser(); if (!profiles) void readProfiles() }, [profiles])
-  const options = (profiles ?? []).map((p) => ({ value: p.id, label: p.private ? 'Private: nothing of yours' : p.name }))
-  if (!options.some((o) => o.value === chosen)) options.unshift({ value: chosen, label: profiles ? 'A set since deleted: Mine is used' : 'Reading the sets…' })
-  return <Select label="Sign-ins for new sessions" value={chosen} onChange={(v) => setSetting('browser.profile', v)} options={options} />
+  return <Select label="Sign-ins for new sessions" value={chosen} onChange={(v) => setSetting('browser.profile', v)} options={newSessionsUse(profiles, chosen)} />
 }
 /** Settings that need the page's width (a picker of pictures, choices with a line each): a part of the page, not a row in a card. */
 export const FULL = new Set(['permissions.level', 'appearance.look', 'appearance.layout', 'appearance.dock', 'appearance.wallpaper'])

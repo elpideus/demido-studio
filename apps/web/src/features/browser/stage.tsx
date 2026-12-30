@@ -1,7 +1,7 @@
 /* The page itself: drawn as Demido's browser draws it, and used with the mouse, the keys and a finger. Over it, only what
    the person has to know or decide now: who has the browser, a file or a site the page asks for, why it did not open. */
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type WheelEvent } from 'react'
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, ClipboardPaste, Copy, Download, ExternalLink, FileUp, Globe, Hand, Image as ImageIcon, KeyRound, Link, RotateCw, Search, ShieldQuestion, TextSelect, Unplug, X } from 'lucide-react'
+import { AppWindow, ArrowLeft, ArrowRight, ChevronDown, ChevronUp, ClipboardPaste, Copy, Download, ExternalLink, FileUp, Globe, Hand, Image as ImageIcon, KeyRound, Link, RotateCw, Search, ShieldQuestion, TextSelect, Unplug, X } from 'lucide-react'
 import { coreGet, coreSend } from '@/data/core'
 import { nameOf, useBrowser } from '@/data/browser'
 import { toast } from '@/data/toasts'
@@ -9,9 +9,11 @@ import { flat } from '@/features/sessions/said'
 import { Button, Empty, Glyph, Icon, MenuAt, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { shortSize } from '@/ui/format'
+import { BoxOver } from './box'
 import type { Live, Point, There } from './live'
 import { MarksDrawn, MarksTools, useMarks } from './marks'
-import { blank, doing, whyNot } from './words'
+import { NoSound } from './sound'
+import { blank, doing, host, whyNot } from './words'
 
 const bits = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0)
 
@@ -102,6 +104,7 @@ export function Stage({ live, press, profile, start }: { live: Live; press: (e: 
       {live.loading && <span className="br-stage__line" role="progressbar" aria-label="The page is loading" />}
       {state !== 'open' ? <NotThere live={live} /> : live.failed ? <NotOpened live={live} /> : empty && <div className="br-stage__cover br-stage__start">{start}</div>}
       {state === 'open' && <Asks live={live} profile={profile} />}
+      {state === 'open' && live.box && <BoxOver key={live.box.id} live={live} box={live.box} />}
       {live.finding && <FindBar live={live} />}
       {state === 'open' && !own && !empty && !live.failed && <MarksTools live={live} marks={marks} />}
       <PageMenu live={live} at={pressedAt.current} />
@@ -144,7 +147,7 @@ function NotOpened({ live }: { live: Live }) {
   return (
     <div className="br-stage__cover" role="alert">
       <Empty icon={Unplug} title={why.title} text={why.text} action={<>
-        <Button variant="primary" onClick={live.reload}><Icon icon={RotateCw} size="sm" />Try again</Button>
+        <Button variant="primary" onClick={() => live.reload()}><Icon icon={RotateCw} size="sm" />Try again</Button>
         {live.canBack && <Button onClick={live.back}>Back</Button>}
       </>} />
     </div>
@@ -153,7 +156,7 @@ function NotOpened({ live }: { live: Live }) {
 
 /** What the person has to know or say about the page now, one line under the other at its top. */
 function Asks({ live, profile }: { live: Live; profile: string | null }) {
-  const { turn, asksFiles, wants, own } = live
+  const { turn, asksFiles, notOpened, wants, own } = live
   const profiles = useBrowser((s) => s.profiles)
   const pick = useRef<HTMLInputElement>(null)
   const them = asksFiles === 'several'
@@ -172,15 +175,21 @@ function Asks({ live, profile }: { live: Live; profile: string | null }) {
           <Button size="sm" variant="primary" onClick={() => pick.current?.click()}>Choose…</Button>
           <Button size="sm" variant="ghost" onClick={live.noFiles}>Not now</Button></p>
       )}
+      {notOpened && (
+        <p className="br-asks__one"><Icon icon={AppWindow} size="sm" /><span>The page wants to open another one, at {host(notOpened)}.</span>
+          <Button size="sm" onClick={() => live.openOther(true)}>Open it</Button>
+          <Button size="sm" variant="primary" onClick={() => live.openOther(false)}>Do not</Button></p>
+      )}
       {wants.length > 0 && (
         <p className="br-asks__one"><Icon icon={ShieldQuestion} size="sm" /><span>This server’s page wants to load from {wants.join(', ')}. What is in the session’s folder could be sent there.</span>
           <Button size="sm" onClick={() => live.mayLoad(true)}>Let it</Button>
           <Button size="sm" variant="primary" onClick={() => live.mayLoad(false)}>Do not</Button></p>
       )}
+      <NoSound live={live} profile={profile} />
       {live.password && (
         <p className="br-asks__one" data-quiet=""><Icon icon={KeyRound} size="sm" /><span>{profile === 'private'
           ? own ? 'What you sign in to here is forgotten when these tabs close.' : 'What you sign in to here, the model can use in this session. It is forgotten when its browser closes.'
-          : `What you sign in to here is kept in ${nameOf(profiles, profile ?? 'mine')}. Every session that uses it can act as you there.`}</span></p>
+          : `What you sign in to here is kept in ${nameOf(profiles, profile ?? 'mine')}. ${profiles?.find((p) => p.id === profile)?.alone ? 'It is yours alone: no session uses it.' : 'Every session that uses it can act as you there.'}`}</span></p>
       )}
       <input ref={pick} type="file" hidden multiple={them} aria-label="Files for the page" onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ''; void live.giveFiles(files) }} />
     </div>
@@ -226,7 +235,7 @@ function PageMenu({ live, at }: { live: Live; at: { x: number; y: number } }) {
       [
         { label: 'Back', hint: 'Alt+Left', lead: icon(ArrowLeft), disabled: !live.canBack, onSelect: live.back },
         { label: 'Forward', hint: 'Alt+Right', lead: icon(ArrowRight), disabled: !live.canForward, onSelect: live.forward },
-        { label: 'Reload', hint: 'Ctrl+R', lead: icon(RotateCw), onSelect: live.reload },
+        { label: 'Reload', hint: 'Ctrl+R', lead: icon(RotateCw), onSelect: () => live.reload() },
         { label: 'Find in the page', hint: 'Ctrl+F', lead: icon(Search), onSelect: live.openFind },
       ],
     ]

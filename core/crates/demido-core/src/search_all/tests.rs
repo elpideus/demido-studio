@@ -37,8 +37,9 @@ fn empty() -> World {
         engine,
         characters: Arc::new(crate::characters::Characters::new(db.clone())),
         schedules: Arc::new(crate::schedules::Scheduler::new(schedules, sessions, chat, events.clone())),
-        packages: Arc::new(crate::packages::Packages::new(&home, events)),
+        packages: Arc::new(crate::packages::Packages::new(&home, events.clone())),
         apps: Arc::new(crate::apps::Apps::new(&home)),
+        pages: Some(Arc::new(crate::browser::kept::Kept::new(db.clone(), events))),
     };
     World { all, db, home, files }
 }
@@ -463,4 +464,21 @@ async fn a_very_large_home_is_searched_in_a_moment() {
     assert_eq!((names.missed, all.missed.clone()), (vec![], vec![]));
     assert_eq!(titles(&of(&all, "message")), ["Mara", "Nico"], "the two among 200,000");
     assert!(first < Duration::from_millis(400) && from.elapsed() < Duration::from_secs(6));
+}
+
+#[tokio::test]
+async fn bookmarks_and_the_pages_the_person_was_on_are_found_by_name_and_address() {
+    let w = empty();
+    let kept = w.all.pages.clone().unwrap();
+    let add = |address: &str, title: &str| kept.add(&crate::browser::kept::NewBookmark { address: Some(address.into()), title: title.into(), folder: None }).unwrap();
+    add("https://www.herons.example/nests", "Where herons nest");
+    kept.visit("mine", "https://www.herons.example/nests", "Where herons nest", now_ms()).unwrap();
+    kept.visit("mine", "https://egrets.example/herons", "", now_ms()).unwrap();
+    kept.visit("mine", "https://other.example/", "Trains", now_ms()).unwrap();
+    let found = w.all.search("herons", None, false, 5).await.unwrap();
+    let hits: Vec<(&str, &str, Option<&str>)> = found.hits.iter().map(|h| (h.kind.as_str(), h.title.as_str(), h.open.id.as_deref())).collect();
+    assert_eq!(hits.len(), 2, "a page that is a bookmark is there once: {hits:?}");
+    assert!(hits.contains(&("bookmark", "Where herons nest", Some("https://www.herons.example/nests"))), "{hits:?}");
+    assert!(hits.contains(&("page", "egrets.example/herons", Some("https://egrets.example/herons"))), "one without a title goes by its address: {hits:?}");
+    assert!(w.all.search("herons", Some(&["apps"]), false, 5).await.unwrap().hits.is_empty());
 }

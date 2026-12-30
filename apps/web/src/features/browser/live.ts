@@ -1,13 +1,15 @@
-/* A place of Demido's browser, live (DECISIONS Z12 to Z16, Z23): the socket its pages are drawn and used over. What the
-   browser says is kept here, and what it can be told is done from here; how both look is stage.tsx and toolbar.tsx. */
+/* A place of Demido's browser, live (DECISIONS Z12 to Z16, Z23, Z28): the socket its pages are drawn and used over. What the
+   browser says is kept here, and what it can be told is done from here; how both look is stage.tsx and toolbar.tsx. Whether a
+   page loads, where it goes and why it did not come is the core's word, never this window's guess. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { onCoreEvent } from '@/data/core'
 import { isPerson, keepUpload, liveOf, nameOf, readDownloads, readProfiles, sessionProfile, useBrowser, useProfileIn, type Download, type TabFacts } from '@/data/browser'
 import { toast } from '@/data/toasts'
 import { useOwnDocument } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { lastClosed, wasClosed, wasOn } from './kept'
-import { blank, broken, readable, whyNot } from './words'
+import { lastClosed, wasClosed, watchKept } from './kept'
+import type { SoundHere } from './sound'
+import { blank, broken, whyNot } from './words'
 
 interface Meta { deviceWidth: number; deviceHeight: number; scrollOffsetX?: number; scrollOffsetY?: number }
 export type Point = [number, number]
@@ -20,13 +22,8 @@ export interface There { link: string | null; linkWords: string | null; picture:
 export interface Step { id: number; title: string; address: string }
 /** `asked`: how often it was asked for, so that asking again comes back to its box. */
 export interface Finding { text: string; count: number; at: number; asked: number }
-/** A page that did not open, in which tab, and what the core said of it. */
-export interface Failed { tab: string; address: string; said: string }
-
-/** The longest a page is said to be loading: the browser gives up on one that answers nothing a little before. */
-const LOADS_AT_MOST = 35_000
-/** How long the person stays on a page before it counts as one they were on: an address that only sends on is not. */
-const STAYED = 1_500
+/** A box a page put up and waits at (Z31). `inside`: another site's, shown in the page. `again`: it is not its first. */
+export interface PageBox { id: number; kind: 'alert' | 'confirm' | 'prompt' | 'beforeunload'; site: string; inside: boolean; said: string; written: string; again: boolean }
 
 export type Live = ReturnType<typeof useLive>
 
@@ -39,6 +36,8 @@ export function useLive(owner: string, resume?: string) {
   const view = useRef<HTMLDivElement>(null)
   const keys = useRef<HTMLTextAreaElement>(null)
   const meta = useRef<Meta | null>(null)
+  /** The pictures of the page that came, and the last of them that was drawn. */
+  const came = useRef(0), drawn = useRef(0)
   const [scroll, setScroll] = useState<Point>([0, 0])
   const [state, setState] = useState<'connecting' | 'open' | 'closed' | 'none'>('connecting')
   const [problem, setProblem] = useState<string | null>(null)
@@ -50,13 +49,16 @@ export function useLive(owner: string, resume?: string) {
   const front = said ? said.front : known?.front ?? null
   const tab = tabs.find((t) => t.id === front)
   const [steps, setSteps] = useState<{ entries: Step[]; at: number }>({ entries: [], at: -1 })
-  const [loading, setLoading] = useState(false)
-  const [failed, setFailed] = useState<Failed | null>(null)
   const [password, setPassword] = useState(false)
   const [cursor, setCursor] = useState('default')
   const [turn, setTurn] = useState<Turn>({ held: false, acting: null, waiting: false })
   const [asksFiles, setAsksFiles] = useState<'one' | 'several' | null>(null)
+  const [box, setBox] = useState<PageBox | null>(null)
+  /** Where the page wanted to open a window by itself. */
+  const [notOpened, setNotOpened] = useState<string | null>(null)
   const [wants, setWants] = useState<string[]>([])
+  /** Whether its tabs are heard here, or why not. */
+  const [sound, setSound] = useState<SoundHere>('none')
   const [zoom, setZoom] = useState(1)
   const [finding, setFinding] = useState<Finding | null>(null)
   const [there, setThere] = useState<There | null>(null)
@@ -65,9 +67,8 @@ export function useLive(owner: string, resume?: string) {
   const nextAsk = useRef(1)
   const resumeAt = useRef(resume)
   useEffect(() => { resumeAt.current = resume }, [resume])
-  /** A tab sent somewhere, and what it was before: once it is something else, its page is there. A new tab is not made yet:
-      it is the one that comes in front instead of `from`. */
-  const going = useRef<{ address: string; tab: string | null; from: string | null; was: string; again: boolean } | null>(null)
+  /** The tabs the person closes: a page may ask first whether it may be left, and then it stays. */
+  const closing = useRef(new Map<string, TabFacts>())
   /** A tab to load again once it is in front: the browser reloads the one that is. */
   const reloads = useRef<string | null>(null)
   /** The page in front, by its tab and address: what is asked for on one is not asked for on the next. */
@@ -78,7 +79,6 @@ export function useLive(owner: string, resume?: string) {
     const r = view.current?.getBoundingClientRect()
     if (r) send({ type: 'size', width: Math.round(r.width), height: Math.round(r.height), scale: Math.min(window.devicePixelRatio || 1, 2) })
   }, [send])
-  const arrived = () => { going.current = null; setLoading(false) }
 
   const heard = useRef<(said: Said) => void>(() => {})
   heard.current = (said) => {
@@ -87,56 +87,42 @@ export function useLive(owner: string, resume?: string) {
         setSaid({ tabs: said.tabs, front: said.front })
         const now = said.tabs.find((t) => t.id === said.front)
         const here = now ? `${now.id} ${now.address.replace(/#.*$/, '')}` : ''
-        if (on.current && on.current !== here) { setPassword(false); setAsksFiles(null); setThere(null); setFinding(null) }
-        // A tab with no page yet does not show the page of the one before it.
-        if (now && !now.title && !on.current.startsWith(`${now.id} `)) { const c = canvas.current; c?.getContext('2d')?.clearRect(0, 0, c.width, c.height) }
+        if (on.current && on.current !== here) { setPassword(false); setThere(null); setFinding(null) }
+        // A tab whose page is not there yet does not show the page of the one before it.
+        if (now && (!now.title || now.loading || now.waiting) && !on.current.startsWith(`${now.id} `)) { const c = canvas.current; c?.getContext('2d')?.clearRect(0, 0, c.width, c.height) }
         on.current = here
         // How far back and forward go from here.
         if (now) send({ type: 'history' })
-        const g = going.current
-        if (g && now) {
-          // It is known by its address at once, and has a title when its page comes.
-          if (now.id !== g.tab && now.id !== g.from) { g.tab = now.id; g.was = now.title ? '' : whatIs(now) }
-          if (now.id === g.tab && (g.again || ((now.title || broken(now.address)) && whatIs(now) !== g.was))) arrived()
-        }
-        setFailed((f) => {
-          const at = f && said.tabs.find((t) => t.id === f.tab)
-          return f && at && (!at.title || blank(at.address) || broken(at.address) || readable(at.address) === readable(f.address)) ? f : null
-        })
+        for (const [id, was] of closing.current) if (!said.tabs.some((t) => t.id === id)) { closing.current.delete(id); wasClosed(owner, was) }
         if (reloads.current && reloads.current === said.front) { reloads.current = null; send({ type: 'reload' }) }
         // The place came up empty: back to where the model was.
         if (resumeAt.current && now && said.tabs.length === 1 && blank(now.address)) {
-          going.current = { address: resumeAt.current, tab: now.id, from: now.id, was: whatIs(now), again: false }
-          setLoading(true)
           send({ type: 'go', address: resumeAt.current })
         }
         resumeAt.current = undefined
         return
       }
       case 'problem': {
-        const g = going.current
-        const at = g && tabs.find((t) => t.id === g.tab)
         if (/not downloaded/i.test(said.message)) setState('none')
-        // It left its page, or had none: what happened stands in its place. Else the page is still there.
-        else if (g?.tab && (LEFT.test(said.message) || !at || blank(at.address))) setFailed({ tab: g.tab, address: g.address, said: said.message })
-        else if (g) { const why = whyNot(said.message, g.address); toast(`${why.title}. ${why.text}`, undefined, 'task-failed') }
+        // An address that is not gone to: the page that is there stays.
+        else if (said.address) { const why = whyNot(said.message, said.address); toast(`${why.title}. ${why.text}`, undefined, 'task-failed') }
         else if (on.current) toast(sentence(said.message), undefined, 'task-failed')
         setProblem(said.message)
-        arrived()
         return
       }
-      // A model is opening another page there.
-      case 'turn': setTurn(said.turn); if (said.turn.acting) setFailed(null); return
+      case 'turn': return setTurn(said.turn)
       case 'cursor': return setCursor(String(said.cursor))
       case 'focus': return setPassword(said.password)
-      case 'files': return setAsksFiles(said.mode === 'selectMultiple' ? 'several' : 'one')
+      case 'files': return setAsksFiles(said.mode === null ? null : said.mode === 'selectMultiple' ? 'several' : 'one')
+      case 'box': return setBox(said.box)
+      case 'notOpened': return setNotOpened(said.address)
       case 'wants': return setWants(said.hosts)
+      case 'sound': return setSound(said.sound)
       case 'zoomed': return setZoom(Number(said.zoom) || 1)
       case 'found': return setFinding((f) => f && { ...f, count: said.count, at: said.at })
       case 'history': return setSteps({ entries: said.entries, at: said.at })
       case 'menu': return setThere(said.there)
       case 'copied': if (said.text) void copyText(said.text); return
-      case 'dialog': toast(`The page said: ${said.message}`); return
       case 'described': {
         const done = asks.current.get(said.ask)
         asks.current.delete(said.ask)
@@ -148,22 +134,27 @@ export function useLive(owner: string, resume?: string) {
   useEffect(() => {
     setState('connecting')
     setProblem(null)
-    setLoading(false)
-    going.current = null
+    setBox(null)
+    setNotOpened(null)
+    setSound('none')
     on.current = ''
+    closing.current.clear()
     const ws = new WebSocket(liveOf(owner))
     socket.current = ws
     ws.onopen = () => { setState('open'); sizeNow() }
-    ws.onclose = () => { if (socket.current === ws) { setLoading(false); setState((s) => (s === 'none' ? s : 'closed')) } }
+    ws.onclose = () => { if (socket.current === ws) { setBox(null); setState((s) => (s === 'none' ? s : 'closed')) } }
     ws.onmessage = async (event) => {
       const said = JSON.parse(event.data as string) as Said | { type: 'frame'; data: string; meta: Meta }
       if (said.type !== 'frame') return heard.current(said)
       meta.current = said.meta
       const [x, y] = [said.meta.scrollOffsetX ?? 0, said.meta.scrollOffsetY ?? 0]
       setScroll((s) => (s[0] === x && s[1] === y ? s : [x, y]))
+      const mine = ++came.current
       const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(said.data), (c) => c.charCodeAt(0))], { type: 'image/jpeg' }))
       const c = canvas.current
-      if (c) {
+      // One that came later may have been ready first.
+      if (c && mine > drawn.current) {
+        drawn.current = mine
         if (c.width !== picture.width || c.height !== picture.height) { c.width = picture.width; c.height = picture.height }
         c.getContext('2d')?.drawImage(picture, 0, 0)
       }
@@ -193,80 +184,61 @@ export function useLive(owner: string, resume?: string) {
     return () => { seen.disconnect(); clearTimeout(wait); el.removeEventListener('wheel', wheel) }
   }, [send, sizeNow])
 
-  useEffect(() => {
-    if (!loading) return
-    const enough = setTimeout(() => setLoading(false), LOADS_AT_MOST)
-    return () => clearTimeout(enough)
-  }, [loading])
-
-  const keeps = own && owner !== 'person:private' && said !== null && !loading
-  useEffect(() => {
-    if (!keeps || !tab || blank(tab.address) || broken(tab.address)) return
-    const stayed = setTimeout(() => { const here = `${tab.id} ${tab.address}`; wasOn(tab, lastOn.get(owner) === here); lastOn.set(owner, here) }, STAYED)
-    return () => clearTimeout(stayed)
-  }, [keeps, owner, tab?.id, tab?.address, tab?.title])
+  useEffect(watchKept, [])
 
   useEffect(() => {
-    const seen = new Set<string>()
-    void readDownloads(owner).then((all) => { for (const d of all) seen.add(d.id); setDownloads(all) }, () => {})
+    void readDownloads(owner).then(setDownloads, () => {})
     return onCoreEvent('browser.page_download', (e) => {
       if (e.subject !== owner) return
       const d = (e.data as unknown as { download: Download }).download
       setDownloads((all) => (all.some((x) => x.id === d.id) ? all.map((x) => (x.id === d.id ? d : x)) : [d, ...all]))
-      // An address that is a file: no page comes of it.
-      if (!seen.has(d.id)) arrived()
-      seen.add(d.id)
     })
   }, [owner])
 
   // ───────── what it is told ─────────
 
   const toPage = () => keys.current?.focus({ preventScroll: true })
-  const sets = (address: string, { again = false, inNew = false } = {}) => {
-    going.current = { address, tab: inNew ? null : front, from: front, was: whatIs(tab), again }
-    setFailed(null)
-    setLoading(true)
-  }
   const go = (typed: string) => {
     const address = typed.trim()
     if (!address) return
-    sets(address, { again: readable(address) === readable(tab?.address ?? '') })
     send({ type: 'go', address })
     toPage()
   }
-  const newTab = (address?: string) => {
-    if (address) sets(address, { inNew: true })
-    else arrived()
-    send(address ? { type: 'newTab', address } : { type: 'newTab' })
-  }
+  const newTab = (address?: string) => send(address ? { type: 'newTab', address } : { type: 'newTab' })
   // The empty page a tab starts on is no step of its history.
   const near = (by: 1 | -1) => { const s: Step | undefined = steps.entries[steps.at + by]; return s && !blank(s.address) ? s : null }
-  const goes = (to: Step | null, message: object) => { if (to) { sets(to.address, { again: to.address === tab?.address }); send(message) } }
-  const reload = () => {
+  const reload = (fresh = false) => {
     // One that never opened is sent where it was going: there is nothing of it to load again.
-    if (failed && failed.tab === front) return go(failed.address)
-    if (!tab || blank(tab.address)) return
-    sets(tab.address, { again: true })
-    send({ type: 'reload' })
+    if (tab?.failed?.address) return go(tab.failed.address)
+    if (tab && !blank(tab.address)) send(fresh ? { type: 'reload', fresh } : { type: 'reload' })
   }
-  const activate = (id: string) => { arrived(); setSaid({ tabs, front: id }); send({ type: 'activate', id }) }
+  const activate = (id: string) => { setSaid({ tabs, front: id }); send({ type: 'activate', id }) }
   const closeTab = (id: string) => {
     const t = tabs.find((x) => x.id === id)
-    if (t) wasClosed(owner, t)
+    if (t) closing.current.set(id, t)
     send({ type: 'closeTab', id })
   }
 
   return {
-    owner, own, canvas, view, keys, meta, scroll, state, problem, tabs, front, tab, loading, password, cursor, turn, asksFiles, wants, zoom, finding, there, downloads, steps, canBack: Boolean(near(-1)), canForward: Boolean(near(1)),
-    /** The page in front that did not open. */
-    failed: failed && failed.tab === front ? failed : tab && broken(tab.address) && !loading ? { tab: tab.id, address: '', said: '' } : null,
+    owner, own, canvas, view, keys, meta, scroll, state, problem, tabs, front, tab, loading: state === 'open' && Boolean(tab?.loading), password, cursor, turn, asksFiles, box, notOpened, wants, sound, zoom, finding, there, downloads, steps, canBack: Boolean(near(-1)), canForward: Boolean(near(1)),
+    /** Why the page in front did not open. */
+    failed: tab?.failed ?? (tab && broken(tab.address) && !tab.loading ? { address: '', said: '' } : null),
     send, toPage, go, newTab, closeTab, reload,
     again: () => setRound((r) => r + 1),
-    back: () => goes(near(-1), { type: 'back' }),
-    forward: () => goes(near(1), { type: 'forward' }),
-    goTo: (to: Step) => goes(to, { type: 'goTo', id: to.id }),
-    stop: () => { arrived(); send({ type: 'stop' }) },
+    back: () => { if (near(-1)) send({ type: 'back' }) },
+    forward: () => { if (near(1)) send({ type: 'forward' }) },
+    goTo: (to: Step) => send({ type: 'goTo', id: to.id }),
+    stop: () => send({ type: 'stop' }),
     activate,
+    pin: (id: string, on: boolean) => send({ type: 'pin', id, on }),
+    mute: (id: string, on: boolean) => send({ type: 'mute', id, on }),
+    /** Opens the tabs here anew, to be heard: they were opened from another computer. */
+    withSound: () => send({ type: 'withSound' }),
+    /** Puts a tab in front of another one, or last. */
+    move: (id: string, before: string | null) => { if (id !== before) send({ type: 'move', id, before }) },
+    /** Says to the page what the person said to its box. `text`: what they wrote in it. `noMore`: it may put up no more. */
+    answer: (yes: boolean, text = '', noMore = false) => { if (box) { send({ type: 'answer', id: box.id, yes, text, noMore }); setBox(null); toPage() } },
+    openOther: (yes: boolean) => { send({ type: 'openOther', yes }); setNotOpened(null) },
     reloadOther: (id: string) => { reloads.current = id; activate(id) },
     reopen: () => { const address = lastClosed(owner); if (address) newTab(address) },
     hold: (on: boolean) => { setTurn((t) => ({ ...t, held: on })); send({ type: 'hold', on }) },
@@ -304,21 +276,19 @@ export function useLive(owner: string, resume?: string) {
 }
 
 const NONE: TabFacts[] = []
-/** The page the person was on last in each place: the same one shown again is not another visit. */
-const lastOn = new Map<string, string>()
-/** What the core says of a page the browser went to and did not get; other refusals leave it where it was. */
-const LEFT = /could not be opened|did not answer in time|not its own/
-const whatIs = (t: TabFacts | undefined) => (t ? `${t.address} ${t.title}` : '')
 const sentence = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}${/[.!?]$/.test(words) ? '' : '.'}`
 
 type Said =
   | { type: 'tabs'; tabs: TabFacts[]; front: string | null }
-  | { type: 'problem' | 'dialog'; message: string }
+  | { type: 'problem'; message: string; address?: string | null }
+  | { type: 'box'; box: PageBox | null }
+  | { type: 'notOpened'; address: string | null }
   | { type: 'turn'; turn: Turn }
   | { type: 'cursor'; cursor: string }
   | { type: 'focus'; password: boolean }
   | { type: 'files'; mode: string | null }
   | { type: 'wants'; hosts: string[] }
+  | { type: 'sound'; sound: SoundHere }
   | { type: 'zoomed'; zoom: number }
   | { type: 'found'; count: number; at: number }
   | { type: 'history'; entries: Step[]; at: number }
@@ -336,13 +306,14 @@ export function useSigns(owner: string) {
     if (own) return
     const read = () => void sessionProfile(owner).then((p) => setChosen(p.profile), () => {})
     read()
-    // A model asks for other sign-ins, too.
-    return onCoreEvent('browser.profile', (e) => { if (e.subject === owner) read() })
+    // A model asks for other sign-ins, too; and a set made the person's alone is no session's any more.
+    return onCoreEvent('browser.profile', (e) => { if (!e.subject || e.subject === owner) read() })
   }, [owner, own])
   const profile = own ? owner.slice('person:'.length) : chosen
   return {
     profile,
-    profiles: profiles?.length ? profiles : profile ? [{ id: profile, name: nameOf(profiles, profile), private: profile === 'private', size: 0, created_at: 0 }] : [],
+    /** Those it can be in: one that is the person's alone is not for a session. */
+    profiles: profiles?.length ? profiles.filter((p) => own || !p.alone) : profile ? [{ id: profile, name: nameOf(profiles, profile), private: profile === 'private', alone: false, size: 0, created_at: 0 }] : [],
     name: profile ? nameOf(profiles, profile) : '',
     /** For a session: from its next page. */
     choose: async (to: string) => {

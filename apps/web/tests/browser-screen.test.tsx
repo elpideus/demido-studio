@@ -3,16 +3,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
-import { useBrowser, type TabFacts } from '@/data/browser'
+import { newSessionsUse, useBrowser, type TabFacts } from '@/data/browser'
 import { useReal } from '@/data/real-sessions'
 import { useToasts } from '@/data/toasts'
 import { Browser } from '@/features/browser'
-import { forgetVisits, mostUsed, offers, useClosed, useKept, wasClosed, lastClosed, wasOn, type Visit } from '@/features/browser/kept'
+import { byFolder, foldersOf, mostUsed, offers, pagesIn, useClosed, useKept, wasClosed, lastClosed, type Bookmark, type Visit } from '@/features/browser/kept'
 import { actOf } from '@/features/browser/keys'
+import { LogDialog, printPage, savePage } from '@/features/browser/page'
 import { isAddress, readable, whyNot } from '@/features/browser/words'
 import { LiveBrowser } from '@/features/sessions/live-browser'
 import { TooltipProvider } from '@/ui'
-import { FakeCore, settle } from './fake-core'
+import { FakeCore, Refusal, settle } from './fake-core'
 
 /** The socket a live view is drawn over: what the window said to it is kept. */
 class Page {
@@ -37,9 +38,13 @@ const breaks = () => act(async () => { Page.now.readyState = 3; Page.now.onclose
 /** What was sent of one kind, without its kind. */
 const sent = (type: string) => Page.now.sent.filter((m) => m.type === type).map(({ type: _, ...rest }) => rest)
 
-const tab = (id: string, title: string, address: string): TabFacts => ({ id, title, address })
+const tab = (id: string, title: string, address: string, more: Partial<TabFacts> = {}): TabFacts => ({ id, title, address, loading: false, to: null, failed: null, icon: null, pinned: false, waiting: false, asks: false, plays: false, muted: false, ...more })
 const FERRY = tab('1', 'Ferry times', 'https://boats.example/times'), NEWS = tab('2', 'News', 'https://news.example/'), EMPTY = tab('3', '', 'about:blank')
 const visit = (address: string, title: string, times = 1, at = Date.now()): Visit => ({ address, title, times, at })
+const mark = (id: string, title: string, address: string | null, folder: string | null = null): Bookmark => ({ id, title, address, folder, icon: null, at: 1 })
+/** What the core keeps, and the window has read of it. */
+const kept: { visits: Visit[]; bookmarks: Bookmark[] } = { visits: [], bookmarks: [] }
+const keeps = (what: Partial<typeof kept>) => { Object.assign(kept, { visits: [], bookmarks: [] }, what); useKept.setState({ ...kept, read: true }) }
 const press = (key: string, more: object = {}) => fireEvent.keyDown(document.activeElement ?? document.body, { key, ...more })
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const address = () => screen.getByRole('combobox', { name: 'Address' }) as HTMLInputElement
@@ -51,7 +56,7 @@ beforeEach(() => {
   core = new FakeCore()
   vi.stubGlobal('WebSocket', Page)
   Page.made = Page.made.filter((p) => !p.url.endsWith('/live'))
-  useKept.setState({ visits: [], bookmarks: [] })
+  keeps({})
   useClosed.setState({ list: [] })
   useToasts.setState({ toasts: [] })
   useBrowser.setState({ groups: null, profiles: null })
@@ -60,6 +65,12 @@ beforeEach(() => {
   core.reply('GET', /^\/browser\/profiles$/, () => ({ profiles: [{ id: 'mine', name: 'Mine', private: false }, { id: 'work', name: 'Work', private: false }, { id: 'private', name: 'Private', private: true }], default: 'mine' }))
   core.reply('GET', /^\/browser\/tabs$/, () => [{ owner: 'person:mine', profile: 'mine', front: '1', tabs: [FERRY, NEWS] }, { owner: 'a', profile: 'work', front: '9', tabs: [tab('9', 'Tram 28', 'https://city.example/')] }])
   core.reply('GET', /^\/browser\/downloads/, () => [])
+  core.reply('GET', /^\/browser\/bookmarks$/, () => [...kept.bookmarks])
+  core.reply('GET', /^\/browser\/history\?/, () => [...kept.visits])
+  core.reply('POST', /^\/browser\/bookmarks$/, (b) => { const { title, address = null, folder = null } = b as Partial<Bookmark>; const made = mark(`m${kept.bookmarks.length}`, title!, address, folder); kept.bookmarks = [...kept.bookmarks, made]; return made })
+  core.reply('PATCH', /^\/browser\/bookmarks\//, () => kept.bookmarks[0])
+  core.reply('DELETE', /^\/browser\/bookmarks\//, () => { kept.bookmarks = []; return true })
+  core.reply('DELETE', /^\/browser\/history\?/, () => { kept.visits = []; return 1 })
   core.reply('GET', /^\/sessions\/a\/browser\/profile$/, () => ({ profile: 'work' }))
   core.reply('GET', /^\/sessions\/a$/, () => ({ session: { id: 'a', title: 'Lisbon trip' }, messages: [], answering: false }))
   core.reply('GET', /^\/(local-)?models|^\/providers/, () => [])
@@ -102,26 +113,33 @@ describe('words', () => {
 })
 
 describe('what is kept', () => {
-  it('counts a page once each time, not its part or its new title', () => {
-    wasOn({ id: '1', title: '', address: 'https://a.example/x#one' })
-    wasOn({ id: '1', title: 'X', address: 'https://a.example/x' }, true)
-    wasOn({ id: '1', title: 'X', address: 'https://a.example/x' })
-    wasOn({ id: '1', title: '', address: 'chrome-error://chromewebdata/' })
-    expect(useKept.getState().visits.map(({ address, title, times }) => [address, title, times])).toEqual([['https://a.example/x', 'X', 2]])
-    expect(JSON.parse(localStorage.getItem('demido.browser.visited')!)).toHaveLength(1)
+  it('of a window from before the core kept it is handed over once, and let go of only when the core has it', async () => {
+    const old = [{ address: 'https://a.example/x', title: 'X', at: 5, times: 2 }]
+    localStorage.setItem('demido.browser.visited', JSON.stringify(old))
+    localStorage.setItem('demido.browser.bookmarks', JSON.stringify([{ address: 'https://b.example/', title: 'B' }, 'nonsense']))
+    const starts = async () => { vi.resetModules(); (await import('@/features/browser/kept')).watchKept(); await settle(10) }
+    await starts()
+    expect(localStorage.getItem('demido.browser.visited'), 'the core did not take it').not.toBeNull()
+    core.reply('POST', /^\/browser\/taken-over$/, () => ({ bookmarks: 1, visits: 1 }))
+    await starts()
+    expect(core.last('POST', /taken-over/).body).toEqual({ visits: old, bookmarks: [{ address: 'https://b.example/', title: 'B' }] })
+    expect([localStorage.getItem('demido.browser.visited'), localStorage.getItem('demido.browser.bookmarks')]).toEqual([null, null])
+    const asked = core.all('POST', /taken-over/).length
+    await starts()
+    expect(core.all('POST', /taken-over/)).toHaveLength(asked)
   })
-  it('forgets the last hour and leaves what was before', () => {
-    const now = Date.now()
-    useKept.setState({ visits: [visit('https://b.example/', 'B', 1, now), visit('https://a.example/', 'A', 1, now - 7_200_000)] })
-    forgetVisits(now - 3_600_000)
-    expect(useKept.getState().visits.map((v) => v.title)).toEqual(['A'])
+  it('in folders is gone through as it lies, and a folder is not offered itself to go into', () => {
+    const all = byFolder([mark('t', 'Travel', null), mark('a', 'A', 'https://a.example/', 't'), mark('b', 'Boats', null, 't'), mark('c', 'C', 'https://c.example/', 'b'), mark('w', 'Work', null)])
+    expect(pagesIn(all, 't').map((p) => p.title)).toEqual(['A', 'C'])
+    expect(foldersOf(all).map((f) => f.path)).toEqual(['Travel', 'Travel / Boats', 'Work'])
+    expect(foldersOf(all, 't').map((f) => f.path)).toEqual(['Work'])
   })
   it('knows the sites used most, each by its page used most, and no search among them', () => {
     const list = [visit('https://a.example/1', 'A1', 2), visit('https://a.example/2', 'A2', 5), visit('https://b.example/', 'B', 4), visit('https://once.example/', 'Once'), visit('https://duckduckgo.com/?q=x', 'x', 9)]
     expect(mostUsed(list, 8).map((v) => v.title)).toEqual(['A2', 'B'])
   })
   it('offers each page once: the tab that is open before the bookmark and the visit', () => {
-    useKept.setState({ visits: [visit(FERRY.address, FERRY.title, 9), visit('https://boats.example/prices', 'Boat prices')], bookmarks: [{ address: FERRY.address, title: FERRY.title }] })
+    keeps({ visits: [visit(FERRY.address, FERRY.title, 9), visit('https://boats.example/prices', 'Boat prices')], bookmarks: [mark('f', FERRY.title, FERRY.address), mark('d', 'Boats', null)] })
     expect(offers('boats', [FERRY, NEWS]).map((o) => [o.kind, o.title])).toEqual([['tab', 'Ferry times'], ['visit', 'Boat prices']])
   })
   it('reopens the tab closed last in the same browser, and none of Private', () => {
@@ -144,7 +162,31 @@ describe('the tabs', () => {
     press('t', { ctrlKey: true })
     expect(sent('newTab')).toEqual([{}])
     press('T', { ctrlKey: true, shiftKey: true })
+    expect(sent('newTab'), 'it is not closed yet: its page may ask first').toHaveLength(1)
+    await says('tabs', { tabs: [FERRY], front: '1' })
+    press('T', { ctrlKey: true, shiftKey: true })
     expect(sent('newTab').at(-1)).toEqual({ address: NEWS.address })
+  })
+  it('have the picture of their site, are pinned, and are moved with the mouse and the keyboard', async () => {
+    const PINNED = tab('4', 'Mail', 'https://mail.example/', { pinned: true, icon: 'abc' }), LAST = tab('5', 'Trams', 'https://trams.example/')
+    await shown([PINNED, FERRY, NEWS, LAST], '1')
+    const pinned = screen.getByRole('tab', { name: 'Mail, pinned' })
+    expect(pinned.querySelector('img')!.getAttribute('src')).toBe('/api/v1/browser/icons/abc')
+    expect(within(pinned.parentElement!).queryByRole('button', { name: /^Close/ }), 'it is not closed by a slip').toBeNull()
+    fireEvent.error(pinned.querySelector('img')!)
+    expect(pinned.querySelector('img')).toBeNull()
+    const row = (name: string | RegExp) => screen.getByRole('tab', { name }).parentElement!, dataTransfer = { setData: () => {}, dropEffect: '', effectAllowed: '' }
+    fireEvent.dragStart(row(/Ferry/), { dataTransfer }); fireEvent.dragOver(row(/News/), { dataTransfer, clientX: 5 }); fireEvent.drop(row(/News/), { dataTransfer })
+    expect(sent('move')).toEqual([{ id: '1', before: '5' }])
+    fireEvent.dragStart(row(/Ferry/), { dataTransfer }); fireEvent.dragOver(row('Mail, pinned'), { dataTransfer }); fireEvent.drop(row('Mail, pinned'), { dataTransfer })
+    expect(sent('move'), 'not among those that are pinned').toHaveLength(1)
+    fireEvent.keyDown(screen.getByRole('tab', { selected: true }), { key: 'ArrowRight', ctrlKey: true, shiftKey: true })
+    expect(sent('move').at(-1)).toEqual({ id: '1', before: '5' })
+    fireEvent.keyDown(screen.getByRole('tab', { selected: true }), { key: 'ArrowLeft', ctrlKey: true, shiftKey: true })
+    expect(sent('move'), 'nor past them').toHaveLength(2)
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /News/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin' }))
+    expect(sent('pin')).toEqual([{ id: '2', on: true }])
   })
   it('close with the middle button, and have the rest in a menu', async () => {
     await shown()
@@ -167,7 +209,7 @@ describe('the address box', () => {
     expect(address().value).toBe('boats.example/times')
   })
   it('searches for what is typed, and offers what is open and where the person was', async () => {
-    useKept.setState({ visits: [visit('https://news.example/sport', 'Sport')] })
+    keeps({ visits: [visit('https://news.example/sport', 'Sport')] })
     await shown()
     press('l', { ctrlKey: true })
     fireEvent.change(address(), { target: { value: 'news' } })
@@ -193,42 +235,91 @@ describe('the address box', () => {
 
 describe('a page', () => {
   const goTo = async (where: string) => { press('l', { ctrlKey: true }); fireEvent.change(address(), { target: { value: where } }); press('Enter'); await settle() }
-  it('is said to load until it is there, and can be stopped', async () => {
+  it('is said to load while the core says so, and can be stopped', async () => {
     await shown()
     await goTo('slow.example')
+    await says('tabs', { tabs: [tab('1', 'Ferry times', FERRY.address, { loading: true, to: 'https://slow.example/' }), NEWS], front: '1' })
     expect(screen.getByRole('progressbar', { name: 'The page is loading' })).toBeTruthy()
-    // Its address is known at once; its page comes with its title.
-    await says('tabs', { tabs: [tab('1', '', 'https://slow.example/'), NEWS], front: '1' })
-    expect(button('Stop')).toBeTruthy()
-    await says('tabs', { tabs: [tab('1', 'Slow', 'https://slow.example/'), NEWS], front: '1' })
-    expect(screen.queryByRole('progressbar')).toBeNull()
-    fireEvent.click(button('Reload'))
-    expect(sent('reload')).toHaveLength(1)
+    expect(address().value, 'where the person sent it').toBe('slow.example')
     press('Escape')
     expect(sent('stop')).toHaveLength(1)
+    await says('tabs', { tabs: [FERRY, NEWS], front: '1' })
     expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(address().value).toBe('boats.example/times')
+    // A link pressed in the page itself, and in a tab that is not in front.
+    await says('tabs', { tabs: [{ ...FERRY, loading: true }, { ...NEWS, loading: true }], front: '1' })
+    expect([button('Stop'), ...document.querySelectorAll('[role="tab"] .d-glyph')]).toHaveLength(3)
+    fireEvent.click(button('Stop'))
+    await says('tabs', { tabs: [FERRY, NEWS], front: '1' })
+    fireEvent.click(button('Reload'))
+    fireEvent.click(button('Reload'), { shiftKey: true })
+    expect(sent('reload')).toEqual([{}, { fresh: true }])
   })
   it('that did not open says why, and is tried again where it was going', async () => {
     await shown([EMPTY])
     await goTo('gone.example')
-    await says('problem', { message: 'gone.example could not be opened (net::ERR_NAME_NOT_RESOLVED)' })
+    await says('tabs', { tabs: [tab('3', '', 'chrome-error://chromewebdata/', { failed: { address: 'https://gone.example/', said: 'net::ERR_NAME_NOT_RESOLVED' } })], front: '3' })
     const cover = screen.getByRole('alert')
     expect(cover.textContent).toMatch(/could not be reached/)
     expect(cover.textContent).not.toMatch(/ERR_/)
     expect(address().value, 'to be put right').toBe('gone.example')
+    expect(strip()).toEqual(['gone.example'])
     fireEvent.click(within(cover).getByRole('button', { name: 'Try again' }))
-    expect(sent('go')).toEqual([{ address: 'gone.example' }, { address: 'gone.example' }])
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(sent('go')).toEqual([{ address: 'gone.example' }, { address: 'https://gone.example/' }])
     await says('tabs', { tabs: [tab('3', 'Here', 'https://gone.example/')], front: '3' })
     expect([screen.queryByRole('alert'), screen.queryByRole('progressbar')]).toEqual([null, null])
   })
   it('stays where it is when an address is refused', async () => {
     await shown()
     await goTo('192.168.1.1')
-    await says('problem', { message: 'Demido’s browser does not go there' })
+    await says('problem', { message: 'Demido’s browser does not go there', address: '192.168.1.1' })
     expect(screen.queryByRole('alert')).toBeNull()
     expect(said()).toMatch(/not opened here/)
     expect(address().value).toBe('boats.example/times')
+  })
+  it('that asks something is answered over itself, by its site’s name, and not by what is typed or pressed as it comes', async () => {
+    const box = (more: object) => ({ id: 1, kind: 'confirm', site: 'boats.example', inside: false, said: 'Cancel the ferry?', written: '', again: false, ...more })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    try {
+      await shown()
+      screen.getByRole('textbox', { name: 'Type into the page' }).focus()
+      await says('box', { box: box({}) })
+      const it = screen.getByRole('alertdialog', { name: 'boats.example asks' })
+      expect(it.textContent).toMatch(/Cancel the ferry\?/)
+      fireEvent.click(within(it).getByRole('button', { name: 'OK' }))
+      expect(sent('answer'), 'the press was meant for the page').toEqual([])
+      clock.mockReturnValue(1_000_600)
+      press('Enter')
+      expect(sent('answer'), 'nor is there a yes by the keyboard alone').toEqual([])
+      press('w', { ctrlKey: true })
+      expect(sent('closeTab'), 'its keys are its own').toEqual([])
+      press('Escape')
+      expect(sent('answer')).toEqual([{ id: 1, yes: false, text: '', noMore: false }])
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      await says('box', { box: box({ id: 2, kind: 'prompt', said: 'Your name?', written: 'Sam', again: true, inside: true, site: 'ads.example' }) })
+      clock.mockReturnValue(1_002_000)
+      expect(screen.getByText(/not of the site at the top/)).toBeTruthy()
+      fireEvent.click(screen.getByRole('checkbox', { name: 'No more boxes from this page' }))
+      fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'Ann' } })
+      press('Enter')
+      expect(sent('answer').at(-1)).toEqual({ id: 2, yes: true, text: 'Ann', noMore: true })
+      await says('box', { box: box({ id: 3, kind: 'beforeunload', said: 'YOU HAVE WON' }) })
+      expect(screen.getByRole('alertdialog', { name: 'Leave this page?' }).textContent, 'its own words are not shown').not.toMatch(/WON/)
+      await says('box', { box: null })
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    } finally { clock.mockRestore() }
+  })
+  it('asks for a file for as long as the core says so, and for a window of its own', async () => {
+    await shown()
+    await says('files', { mode: 'selectSingle' })
+    expect(screen.getByText(/asks for a file/)).toBeTruthy()
+    await says('files', { mode: null })
+    expect(screen.queryByText(/asks for a file/)).toBeNull()
+    await says('notOpened', { address: 'https://ads.example/win' })
+    expect(screen.getByText(/wants to open another one, at ads.example/)).toBeTruthy()
+    fireEvent.click(button('Do not'))
+    expect(sent('openOther')).toEqual([{ yes: false }])
+    expect(screen.queryByText(/ads.example/)).toBeNull()
   })
   it('goes back and forward only where there is somewhere to go', async () => {
     await shown()
@@ -297,7 +388,7 @@ describe('the tools', () => {
 
 describe('a new tab', () => {
   it('has a search box, what is used most, bookmarks, and what the person was on', async () => {
-    useKept.setState({ visits: [visit('https://b.example/', 'Often', 6), visit('https://c.example/', 'Just now')], bookmarks: [{ address: 'https://d.example/', title: 'Kept' }] })
+    keeps({ visits: [visit('https://b.example/', 'Often', 6), visit('https://c.example/', 'Just now')], bookmarks: [mark('f', 'Folder', null), mark('d', 'Kept', 'https://d.example/', 'f')] })
     await shown([EMPTY])
     expect(document.activeElement, 'to be typed in at once').toBe(screen.getByRole('combobox', { name: 'Search or go to' }))
     const part = (name: string) => screen.getByRole('heading', { name }).closest('section')!.textContent
@@ -306,7 +397,7 @@ describe('a new tab', () => {
     expect(sent('go')).toEqual([{ address: 'https://c.example/' }])
   })
   it('tells nothing of the person in Private', async () => {
-    useKept.setState({ visits: [visit('https://b.example/', 'Often', 6)], bookmarks: [] })
+    keeps({ visits: [visit('https://b.example/', 'Often', 6)] })
     localStorage.setItem('demido.browser.owner', 'person:private')
     await shown([EMPTY])
     expect(screen.queryByText('Often')).toBeNull()
@@ -326,15 +417,50 @@ describe('at the left', () => {
   })
   it('a bookmark is kept with Ctrl+D, opened in the tab in front, and taken off again', async () => {
     await shown()
-    press('d', { ctrlKey: true })
+    press('d', { ctrlKey: true }); await settle(5)
+    expect(core.last('POST', /bookmarks$/).body).toEqual({ address: FERRY.address, title: 'Ferry times' })
     const side = screen.getByRole('navigation', { name: 'Browsers and bookmarks' })
     fireEvent.click(within(side).getByRole('button', { name: 'Ferry times' }))
     expect(sent('go')).toEqual([{ address: FERRY.address }])
-    press('d', { ctrlKey: true })
+    press('d', { ctrlKey: true }); await settle(5)
+    expect(core.last('DELETE', /bookmarks/).path).toBe('/browser/bookmarks/m0')
     expect(useKept.getState().bookmarks).toEqual([])
   })
+  it('bookmarks lie in folders, which open, are moved into, and are deleted only after a question', async () => {
+    keeps({ bookmarks: [mark('t', 'Travel', null), mark('a', 'Ann', 'https://ann.example/', 't'), mark('b', 'Bus', 'https://bus.example/')] })
+    await at()
+    expect(screen.queryByRole('button', { name: 'Ann' }), 'shut at first').toBeNull()
+    fireEvent.click(button(/^Travel/))
+    expect(button('Ann')).toBeTruthy()
+    const row = (name: string | RegExp) => button(name).closest('.br-mark')!, dataTransfer = { setData: () => {}, dropEffect: '', effectAllowed: '' }
+    row(/^Travel/).getBoundingClientRect = () => ({ top: 0, height: 30 }) as DOMRect
+    fireEvent.dragStart(row('Bus'), { dataTransfer })
+    fireEvent(row(/^Travel/), Object.assign(new MouseEvent('dragover', { bubbles: true, cancelable: true, clientY: 15 }), { dataTransfer }))
+    fireEvent.drop(row(/^Travel/), { dataTransfer }); await settle(5)
+    expect(core.last('PATCH', /bookmarks\/b$/).body).toEqual({ folder: 't' })
+    fireEvent.contextMenu(button(/^Travel/))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete the folder…' }))
+    expect((await screen.findByRole('dialog')).textContent).toMatch(/The bookmark in it goes with it/)
+    expect(core.all('DELETE', /bookmarks/)).toHaveLength(0)
+    fireEvent.click(button('Delete the folder')); await settle(5)
+    expect(core.last('DELETE', /bookmarks/).path).toBe('/browser/bookmarks/t')
+  })
+  it('a page named in a link opens by itself only when it is one of theirs', async () => {
+    keeps({ bookmarks: [mark('a', 'Ann', 'https://ann.example/')] })
+    core.reply('POST', /tabs$/, () => true)
+    await at('/browser?open=https%3A%2F%2Fann.example%2F')
+    expect(core.last('POST', /tabs$/)).toMatchObject({ path: '/browser/places/person%3Amine/tabs', body: { address: 'https://ann.example/' } })
+  })
+  it('and any other is asked about first', async () => {
+    core.reply('POST', /tabs$/, () => true)
+    await at('/browser?open=https%3A%2F%2Fbank.example%2Fpay')
+    expect(core.all('POST', /tabs$/)).toHaveLength(0)
+    expect(screen.getByRole('dialog', { name: 'Open bank.example here?' }).textContent).toMatch(/bank.example\/pay/)
+    fireEvent.click(button('Open it')); await settle(5)
+    expect(core.last('POST', /tabs$/).body).toEqual({ address: 'https://bank.example/pay' })
+  })
   it('history opens in a new tab of the person’s own, and is forgotten after a question', async () => {
-    useKept.setState({ visits: [visit('https://b.example/', 'Once there')] })
+    keeps({ visits: [visit('https://b.example/', 'Once there')] })
     core.reply('POST', /tabs$/, () => true)
     await at('/browser?place=a')
     fireEvent.click(button('History')); await settle()
@@ -344,7 +470,8 @@ describe('at the left', () => {
     fireEvent.click(button('Forget…'))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'All of it…' }))
     expect(useKept.getState().visits).toHaveLength(1)
-    fireEvent.click(await screen.findByRole('button', { name: 'Forget them all' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget them all' })); await settle(5)
+    expect(core.last('DELETE', /history/).path).toBe('/browser/history?all=true')
     expect(useKept.getState().visits).toHaveLength(0)
   })
 })
@@ -392,6 +519,134 @@ describe('a session’s browser', () => {
     expect(sent('mayLoad')).toEqual([{ hosts: ['cdn.example'], yes: false }])
     fireEvent.click(button('Close'))
     expect(onClose).toHaveBeenCalled()
+  })
+})
+
+describe('sound', () => {
+  const PLAYS = { ...FERRY, plays: true }
+  it('of a tab is shown on it, and muted there', async () => {
+    await shown([PLAYS, NEWS])
+    await says('sound', { sound: 'on' })
+    expect(screen.queryByRole('button', { name: 'Mute News' }), 'nothing plays there').toBeNull()
+    fireEvent.click(button('Mute Ferry times'))
+    expect(sent('mute')).toEqual([{ id: '1', on: true }])
+    await says('tabs', { tabs: [{ ...FERRY, muted: true }, NEWS], front: '1' })
+    fireEvent.click(button('Unmute Ferry times'))
+    expect(sent('mute').at(-1)).toEqual({ id: '1', on: false })
+    expect(screen.queryByText(/plays without sound/)).toBeNull()
+  })
+  it('that is not there is said once, with what can be done', async () => {
+    localStorage.removeItem('demido.browser.no-sound')
+    await shown()
+    await says('sound', { sound: 'shared' })
+    expect(screen.queryByText(/plays without sound/), 'nothing plays yet').toBeNull()
+    await says('tabs', { tabs: [PLAYS, NEWS], front: '1' })
+    expect(screen.getByText(/plays without sound: sessions use Mine too/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Mute/ }), 'there is nothing to mute').toBeNull()
+    core.reply('PATCH', /^\/browser\/profiles\/mine$/, () => ({}))
+    fireEvent.click(button('Hear it…'))
+    const asked = screen.getByRole('dialog', { name: 'Make Mine yours alone?' })
+    expect(asked.textContent, 'it says where the sessions go').toMatch(/they use Private, without your sign-ins, instead/)
+    expect(core.all('PATCH', /profiles/), 'not before the person said so').toHaveLength(0)
+    fireEvent.click(within(asked).getByRole('button', { name: 'Make it mine alone' })); await settle(5)
+    expect(core.last('PATCH', /profiles/).body).toEqual({ alone: true })
+    expect(screen.queryByText(/plays without sound/), 'said once').toBeNull()
+    expect(JSON.parse(localStorage.getItem('demido.browser.no-sound')!)).toEqual(['shared person:mine'])
+  })
+  it('for a window elsewhere is said to be only where Demido runs, and what was opened from elsewhere is opened again', async () => {
+    localStorage.removeItem('demido.browser.no-sound')
+    await shown([PLAYS])
+    await says('sound', { sound: 'elsewhere' })
+    expect(screen.getByText(/heard only on the computer Demido runs on/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Hear it|Open again/ })).toBeNull()
+    fireEvent.click(button('Got it'))
+    expect(screen.queryByText(/plays without sound/)).toBeNull()
+    await says('sound', { sound: 'again' })
+    fireEvent.click(button('Open again'))
+    expect(sent('withSound')).toHaveLength(1)
+  })
+  it('and what is the person’s alone is not offered to a session', async () => {
+    core.reply('GET', /^\/browser\/profiles$/, () => ({ profiles: [{ id: 'mine', name: 'Mine', private: false, alone: true }, { id: 'work', name: 'Work', private: false, alone: false }, { id: 'private', name: 'Private', private: true, alone: false }], default: 'mine' }))
+    await at('/browser?place=a'); await opens(); await says('tabs', { tabs: [tab('9', 'Tram 28', 'https://city.example/')], front: '9' })
+    fireEvent.click(button('Sign-ins: Work'))
+    const sets = await vi.waitFor(() => { const all = document.querySelectorAll('[role^="menuitem"]'); expect(all.length).toBeGreaterThan(1); return [...all].map((m) => m.textContent) })
+    expect(sets.some((l) => /Private/.test(l!)) && !sets.some((l) => /Mine/.test(l!)), sets.join()).toBe(true)
+    expect(newSessionsUse(useBrowser.getState().profiles, 'mine').map((o) => o.label)).toEqual(['Mine is yours alone: Private is used', 'Work', 'Private: nothing of yours'])
+  })
+})
+
+describe('the list of all tabs', () => {
+  it('follows a page that never rests, a few times a second', async () => {
+    await shown()
+    const news = () => act(async () => { Page.news.onmessage?.({ data: JSON.stringify({ seq: 0, id: '', at: 0, kind: 'browser.tabs', subject: 'person:mine', data: {} }) }) })
+    const before = core.all('GET', /^\/browser\/tabs$/).length
+    // A page that changes its title ten times a second, for a second.
+    for (let n = 0; n < 10; n++) { await news(); await act(() => new Promise((r) => setTimeout(r, 100))) }
+    const read = core.all('GET', /^\/browser\/tabs$/).length - before
+    expect(read, 'it is not waited for').toBeGreaterThanOrEqual(2)
+    expect(read, 'nor read for every change').toBeLessThanOrEqual(4)
+  })
+})
+
+describe('the page as a whole', () => {
+  const SITE = { site: 'boats.example', private: true, cookies: 2, stored: 5000, visited: 3 }
+  const EMPTIED = { ...SITE, cookies: 0, stored: 0 }
+  it('says what its site is and keeps, and lets it be cleared', async () => {
+    core.reply('GET', /\/site$/, () => SITE)
+    core.reply('DELETE', /\/site$/, () => EMPTIED)
+    await shown()
+    fireEvent.click(button(/^About this site/)); await settle(5)
+    const about = screen.getByRole('dialog', { name: 'boats.example' })
+    expect(about.textContent).toMatch(/connection is private/)
+    expect(about.textContent).toMatch(/2 cookies in Mine/)
+    expect(about.textContent, 'no site is given these').toMatch(/your place, your camera, your microphone, or notices/)
+    fireEvent.click(within(about).getByRole('button', { name: 'Clear what it keeps' })); await settle(5)
+    expect(core.all('DELETE', /places\/person(:|%3A)mine\/site$/)).toHaveLength(1)
+    expect(about.textContent).toMatch(/no cookies in Mine/)
+    expect(within(about).queryByRole('button', { name: 'Clear what it keeps' }), 'there is nothing left to clear').toBeNull()
+  })
+  it('is saved under the name the core gives it, or says why not', async () => {
+    await shown()
+    const saved: string[] = [], click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.download) })
+    const urls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+    Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} })
+    try {
+      core.reply('GET', /\/pdf/, () => '%PDF-')
+      await act(() => savePage('person:mine', 'pdf'))
+      expect(saved).toEqual(['Page.pdf'])
+      core.reply('GET', /\/pdf/, () => new Refusal(422, 'invalid', 'the page has a box open'))
+      await act(() => savePage('person:mine', 'pdf'))
+      expect(saved).toHaveLength(1)
+      expect(said()).toMatch(/Not saved\. The page has a box open\./)
+    } finally { click.mockRestore(); Object.assign(URL, { createObjectURL: urls.create, revokeObjectURL: urls.revoke }) }
+  })
+  it('is saved to be printed from there where the window cannot print, and says so once', async () => {
+    await shown()
+    const saved: string[] = [], click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.download) })
+    const urls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+    Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} })
+    Object.defineProperty(navigator, 'pdfViewerEnabled', { value: false, configurable: true })
+    try {
+      core.reply('GET', /\/pdf/, () => '%PDF-')
+      await act(async () => printPage('person:mine', document)); await settle(10)
+      expect(saved).toEqual(['Page.pdf'])
+      expect(useToasts.getState().toasts.map((t) => t.text)).toEqual(['This window cannot print by itself. Saved to print from there: Page.pdf'])
+    } finally { delete (navigator as { pdfViewerEnabled?: boolean }).pdfViewerEnabled; click.mockRestore(); Object.assign(URL, { createObjectURL: urls.create, revokeObjectURL: urls.revoke }) }
+  })
+  it('has a log, whose console is heard only when the person asks', async () => {
+    const LOG = { requests: [{ method: 'GET', address: 'https://boats.example/a.js', kind: 'Script', status: 200, mime: '', size: 2000, failed: null }, { method: 'GET', address: 'https://boats.example/gone.png', kind: 'Image', status: 404, mime: '', size: 0, failed: null }], lines: [], console: false }
+    core.reply('GET', /\/log$/, () => LOG)
+    core.reply('POST', /\/log$/, () => ({ ...LOG, console: true, lines: ['console.log: hello'] }))
+    render(<LogDialog live={{ owner: 'person:mine' } as never} onClose={() => {}} />); await settle(5)
+    const list = screen.getByRole('region', { name: 'Requests' })
+    expect(list.querySelectorAll('p')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Only what failed' }))
+    expect(list.textContent).toMatch(/404/)
+    expect(list.querySelectorAll('p')).toHaveLength(1)
+    expect(core.all('POST', /\/log$/), 'some pages can tell').toHaveLength(0)
+    fireEvent.click(button('Hear its console')); await settle(5)
+    expect(screen.getByText('console.log: hello')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Hear its console' })).toBeNull()
   })
 })
 

@@ -11,7 +11,7 @@
 //! comes is news (an event), heard by whoever listens.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,10 @@ const A_COMMAND_TAKES_AT_MOST: Duration = Duration::from_secs(30);
 /// What a command is answered with when its page is not there any more, and when the browser is not.
 pub const TAB_CLOSED: &str = "the tab was closed";
 pub const STOPPED: &str = "the browser has stopped";
+/// The news Demido itself adds: the browser ended, whoever ended it.
+pub(super) const ENDED: &str = "Demido.browserEnded";
+/// News nobody listens to, as it begins: what a page's scripts make to make sound with, piece by piece.
+const UNHEARD: [&[u8]; 3] = [br#"{"method":"WebAudio.audioParam"#, br#"{"method":"WebAudio.audioListener"#, br#"{"method":"WebAudio.nodeParam"#];
 
 /// News from the browser: what happened, in which of its sessions (a page), and the facts of it.
 #[derive(Clone, Debug)]
@@ -56,6 +60,8 @@ pub struct Cdp {
     news: broadcast::Sender<News>,
     next: AtomicU64,
     child: Mutex<Option<tokio::process::Child>>,
+    /// Demido ended it, or is about to.
+    ended: AtomicBool,
 }
 
 impl Cdp {
@@ -161,7 +167,7 @@ impl Cdp {
         let to = tokio::fs::File::from_std(to);
         let mut from = tokio::fs::File::from_std(from);
         let (news, _) = broadcast::channel(512);
-        let cdp = Arc::new(Self { to: tokio::sync::Mutex::new(to), waiting: Waiting::default(), news, next: AtomicU64::new(1), child: Mutex::new(Some(child)) });
+        let cdp = Arc::new(Self { to: tokio::sync::Mutex::new(to), waiting: Waiting::default(), news, next: AtomicU64::new(1), child: Mutex::new(Some(child)), ended: AtomicBool::new(false) });
         let (waiting, told) = (cdp.waiting.clone(), cdp.news.clone());
         tokio::spawn(async move {
             let (mut kept, mut piece) = (Vec::new(), vec![0u8; 1 << 16]);
@@ -173,6 +179,10 @@ impl Cdp {
                 kept.extend_from_slice(&piece[..n]);
                 while let Some(end) = kept.iter().position(|b| *b == 0) {
                     let message: Vec<u8> = kept.drain(..=end).collect();
+                    // A page that makes sound with scripts says each knob it makes, thousands of them: not even read.
+                    if UNHEARD.iter().any(|u| message.starts_with(u)) {
+                        continue;
+                    }
                     let Ok(value) = serde_json::from_slice::<Value>(&message[..message.len() - 1]) else { continue };
                     if let Some(id) = value.get("id").and_then(Value::as_u64) {
                         if let Some((_, answer)) = waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
@@ -205,6 +215,7 @@ impl Cdp {
             }
             // The browser ended: nobody waiting will be answered.
             waiting.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let _ = told.send(News { method: ENDED.into(), session: None, params: Value::Null });
         });
         cdp
     }
@@ -244,8 +255,14 @@ impl Cdp {
         self.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
     }
 
+    /// Whether Demido ended it, rather than it itself.
+    pub fn was_ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+
     /// Ends the browser: asked first, then made to.
     pub async fn end(&self) {
+        self.ended.store(true, Ordering::Relaxed);
         let _ = tokio::time::timeout(Duration::from_secs(3), self.call("Browser.close", json!({}), None)).await;
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(mut child) = child

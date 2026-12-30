@@ -796,6 +796,50 @@ const MIGRATIONS: &[&str] = &[
         body     TEXT NOT NULL,            -- JSON: its symbols, as Demido keeps them
         asked_at INTEGER NOT NULL
      ) STRICT, WITHOUT ROWID;",
+    // 48: what a browser keeps for the person (DECISIONS Z29, Z30, Z32): their bookmarks in folders (`address` NULL is a
+    // folder), the pages their own tabs were on, how large each site is drawn, and the sites' own little pictures. A
+    // set of sign-ins that is the person's alone (Z34).
+    "CREATE TABLE browser_bookmarks (
+        id      TEXT PRIMARY KEY,
+        folder  TEXT REFERENCES browser_bookmarks(id) ON DELETE CASCADE,
+        place   INTEGER NOT NULL,           -- its place in the folder
+        address TEXT,
+        site    TEXT,                       -- its host
+        title   TEXT NOT NULL,
+        at      INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX browser_bookmarks_in ON browser_bookmarks (folder, place);
+     CREATE INDEX browser_bookmarks_at ON browser_bookmarks (address);
+     CREATE TABLE browser_pages (
+        id      INTEGER PRIMARY KEY,
+        address TEXT NOT NULL UNIQUE,
+        site    TEXT NOT NULL,
+        title   TEXT NOT NULL
+     ) STRICT;
+     CREATE INDEX browser_pages_of ON browser_pages (site);
+     CREATE TABLE browser_visits (
+        page    INTEGER NOT NULL REFERENCES browser_pages(id) ON DELETE CASCADE,
+        at      INTEGER NOT NULL,
+        profile TEXT NOT NULL,              -- the set of sign-ins it was in
+        times   INTEGER NOT NULL DEFAULT 1, -- more than one: a window's own list, taken over
+        PRIMARY KEY (page, at, profile)
+     ) STRICT, WITHOUT ROWID;
+     CREATE INDEX browser_visits_at ON browser_visits (at);
+     CREATE TABLE browser_zooms (
+        profile TEXT NOT NULL,
+        site    TEXT NOT NULL,
+        zoom    REAL NOT NULL,
+        PRIMARY KEY (profile, site)
+     ) STRICT, WITHOUT ROWID;
+     CREATE TABLE browser_icons (
+        site    TEXT PRIMARY KEY,
+        id      TEXT NOT NULL,              -- of its bytes: the same picture has the same
+        kind    TEXT NOT NULL,
+        bytes   BLOB NOT NULL,
+        at      INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX browser_icons_by_id ON browser_icons (id);
+     ALTER TABLE browser_profiles ADD COLUMN alone INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub struct Db {

@@ -112,7 +112,7 @@ async fn a_model_opens_a_page_after_its_scripts_ran_presses_and_types_and_only_t
     let events = Arc::new(EventLog::new(db));
     let stand_ins = vec![door.to_string(), page_at.to_string()];
     let web = Arc::new(Web::with(None, crate::web::Sources::default(), stand_ins.clone()));
-    let browser = Browser::new(&home, web, events).for_a_test(program, stand_ins);
+    let browser = Browser::new(&home, web, events).for_a_test(program, stand_ins).shared();
 
     // Opened: its text as its scripts wrote it, and the numbered list.
     let opened = browser.open("s1", &format!("http://{page_at}/app"), "where do herons nest?", &GO_ON).await.unwrap();
@@ -210,7 +210,7 @@ async fn a_page_that_never_finishes_loading_holds_up_no_other_tab() {
     let home = crate::testing::TempDir::new("demido-browser-slow");
     let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
     let web = Arc::new(Web::with(None, crate::web::Sources::default(), vec![at.to_string()]));
-    let browser = Arc::new(Browser::new(&home, web, events).for_a_test(program, vec![at.to_string()]));
+    let browser = Browser::new(&home, web, events).for_a_test(program, vec![at.to_string()]).shared();
     // Both are open first: what is timed below is not the browser's start.
     for session in ["slow", "other"] {
         browser.open(session, &page("/first"), "", &GO_ON).await.unwrap();
@@ -264,7 +264,7 @@ async fn pages_opened_at_once_are_each_read_as_they_are() {
     let home = crate::testing::TempDir::new("demido-browser-at-once");
     let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
     let web = Arc::new(Web::with(None, crate::web::Sources::default(), vec![at.to_string()]));
-    let browser = Browser::new(&home, web, events).for_a_test(program, vec![at.to_string()]);
+    let browser = Browser::new(&home, web, events).for_a_test(program, vec![at.to_string()]).shared();
 
     // Each of these addresses outlives the readings it is used in.
     let (heron, egret) = (page("/heron"), page("/egret"));
@@ -318,7 +318,7 @@ async fn the_person_has_tabs_goes_to_public_addresses_and_a_point_is_described()
     let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
     let stand_ins = vec![at.to_string()];
     let web = Arc::new(Web::with(None, crate::web::Sources::default(), stand_ins.clone()));
-    let browser = Browser::new(&home, web, events).for_a_test(program, stand_ins);
+    let browser = Browser::new(&home, web, events).for_a_test(program, stand_ins).shared();
 
     // Where the person may go: a name alone is https; this computer is not the public internet.
     assert_eq!(browser.person_may_go("example.org").unwrap().as_str(), "https://example.org/");
@@ -328,7 +328,8 @@ async fn the_person_has_tabs_goes_to_public_addresses_and_a_point_is_described()
 
     // A tab, opened at an address; its place is made with it.
     browser.open_tab("p1", Some(&format!("http://{at}/"))).await.unwrap();
-    let (cdp, page_session, first) = browser.front("p1").await.unwrap();
+    let tabs::Front { cdp, page: page_session, .. } = browser.front("p1").await.unwrap();
+    let first = browser.tabs("p1").await.1.unwrap();
     for _ in 0..40 {
         // The tab was there before its page: opening one does not wait for the site.
         let state = cdp.call("Runtime.evaluate", json!({ "expression": "location.href === 'about:blank' ? '' : document.readyState", "returnByValue": true }), Some(&page_session)).await;
@@ -425,7 +426,7 @@ async fn a_servers_page_is_kept_apart_and_can_send_nothing_away_until_the_person
     let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
     let stand_ins = vec![outside.to_string()];
     let web = Arc::new(Web::with(None, crate::web::Sources::default(), stand_ins.clone()));
-    let browser = Browser::new(&home, web, events).with_servers(servers).for_a_test(program, stand_ins);
+    let browser = Browser::new(&home, web, events).with_servers(servers).for_a_test(program, stand_ins).shared();
     let reached_now = || std::mem::take(&mut *reached.lock().unwrap());
 
     // Opened by its session's model: read as any page, and nothing of it left.
@@ -470,7 +471,8 @@ async fn a_servers_page_is_kept_apart_and_can_send_nothing_away_until_the_person
 
     // The person's own tabs open it too, apart from their other pages.
     browser.open_tab("person:private", Some(&site)).await.unwrap();
-    browser.go_to("person:private", &format!("http://{outside}/theirs")).await.unwrap().arrives().await.unwrap();
+    browser.go_to("person:private", &format!("http://{outside}/theirs")).await.unwrap();
+    arrived(&browser, "person:private").await;
     assert_eq!(browser.tabs("person:private").await.0.len(), 2);
     browser.end().await;
 }
@@ -552,7 +554,7 @@ Promise.all([navigator.userAgentData.getHighEntropyValues(['platformVersion', 'f
     let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
     let stand_ins = vec![at.to_string()];
     let web = Arc::new(Web::with(None, crate::web::Sources::default(), stand_ins.clone()));
-    let browser = Browser::new(&home, web, events).for_a_test(program, stand_ins);
+    let browser = Browser::new(&home, web, events).for_a_test(program, stand_ins).shared();
     let opened = browser.open("w1", &format!("http://{at}/who"), "", &GO_ON).await.unwrap();
     // The service worker's requests come when it is installed: a little after the page.
     for _ in 0..50 {
@@ -579,6 +581,18 @@ Promise.all([navigator.userAgentData.getHighEntropyValues(['platformVersion', 'f
     assert!(ordinary(said["agent"].as_str().unwrap()) && ordinary(said["worker"].as_str().unwrap()), "{said}");
     let brands: Vec<&str> = said["brands"].as_array().unwrap().iter().filter_map(|b| b["brand"].as_str()).collect();
     assert!(brands.contains(&"Google Chrome") && brands.contains(&"Chromium") && !brands.iter().any(|b| b.contains("Headless")), "{said}");
+}
+
+/// The tab in front of a place, once it does not load any more and says what it is called.
+async fn arrived(browser: &Browser, owner: &str) -> TabFacts {
+    for _ in 0..100 {
+        let (tabs, front) = browser.tabs(owner).await;
+        if let Some(t) = tabs.into_iter().find(|t| Some(&t.id) == front.as_ref()).filter(|t| !t.loading && (t.failed.is_some() || !t.title.is_empty())) {
+            return t;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the tab of {owner} still loads: {:?}", browser.tabs(owner).await);
 }
 
 /// What `/who` says to a session's browser.
@@ -626,7 +640,7 @@ async fn sign_ins_are_kept_between_restarts_and_every_group_of_tabs_is_listed() 
     let stand_ins = vec![at.to_string()];
     let made = || {
         let web = Arc::new(Web::with(None, crate::web::Sources::default(), stand_ins.clone()));
-        Browser::new(&home, web, events.clone()).for_a_test(program.clone(), stand_ins.clone()).with_profiles(db.clone(), settings.clone())
+        Browser::new(&home, web, events.clone()).for_a_test(program.clone(), stand_ins.clone()).with_profiles(db.clone(), settings.clone()).shared()
     };
 
     let browser = made();
@@ -639,10 +653,8 @@ async fn sign_ins_are_kept_between_restarts_and_every_group_of_tabs_is_listed() 
     assert!(who(&browser, at, "s3").await.contains("Nobody is signed in"), "Private holds nothing of the person's");
     // The person's own tabs, in Mine.
     browser.open_tab("person:mine", Some(&format!("http://{at}/who"))).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(800)).await;
-    let (tabs, _) = browser.tabs("person:mine").await;
-    let address = format!("http://{at}/who");
-    browser.heard(&tabs.last().unwrap().id, &address, "Who").await;
+    let tab = arrived(&browser, "person:mine").await;
+    assert_eq!((tab.address, tab.title.as_str()), (format!("http://{at}/who"), "Who"), "followed with no window looking");
     let groups = browser.groups().await;
     let owners: Vec<(&str, &str)> = groups.iter().map(|g| (g.owner.as_str(), g.profile.as_str())).collect();
     assert_eq!(owners, [("person:mine", "mine"), ("s1", "mine"), ("s2", "mine"), ("s3", "private")], "the person's own first, then each session's");
@@ -712,7 +724,7 @@ async fn a_model_runs_its_script_and_reads_the_log_and_the_person_gives_files_co
     let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
     let stand_ins = vec![at.to_string()];
     let web = Arc::new(Web::with(None, crate::web::Sources::default(), stand_ins.clone()));
-    let browser = Browser::new(&home, web, events).for_a_test(program, stand_ins);
+    let browser = Browser::new(&home, web, events).for_a_test(program, stand_ins).shared();
     browser.open("s1", &format!("http://{at}/hands"), "", &GO_ON).await.unwrap();
 
     // The model's own script: its last expression, or what it returns; an object as JSON; a failure in words.
@@ -735,7 +747,7 @@ async fn a_model_runs_its_script_and_reads_the_log_and_the_person_gives_files_co
     let log = browser.page_log("s1", Some("script")).await.unwrap();
     assert!(log.contains("console.log: from the script 7") && !log.contains("turned on now") && !log.contains("the page started"), "{log}");
 
-    let (cdp, page, _) = browser.front("s1").await.unwrap();
+    let tabs::Front { cdp, page, .. } = browser.front("s1").await.unwrap();
     let click = |x: f64, y: f64, button: &'static str| {
         let (cdp, page) = (cdp.clone(), page.clone());
         async move {

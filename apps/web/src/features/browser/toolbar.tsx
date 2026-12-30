@@ -1,16 +1,18 @@
 /* The tabs of the browser that is shown, and its tools: the same in its own window and beside a conversation. */
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowLeft, ArrowRight, BookmarkPlus, ChevronDown, Copy, CopyPlus, Download as DownloadIcon, Ellipsis, ExternalLink, Globe, Hand, History, KeyRound, MessageSquare, MessagesSquare, Plus, RotateCcw, RotateCw, Search, Star, X, ZoomIn } from 'lucide-react'
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
+import { ArrowLeft, ArrowRight, BookmarkPlus, ChevronDown, Copy, CopyPlus, Download as DownloadIcon, Ellipsis, ExternalLink, FileDown, Globe, Hand, History, Info, KeyRound, MessageCircleQuestion, MessageSquare, MessagesSquare, Pin, PinOff, Plus, Printer, RotateCcw, RotateCw, ScrollText, Search, Star, Volume2, VolumeX, X, ZoomIn } from 'lucide-react'
+import type { TabFacts } from '@/data/browser'
 import { openOutside } from '@/data/outside'
-import { toast } from '@/data/toasts'
 import { Button, ContextMenu, Glyph, Icon, Menu, Tip, useOwnDocument, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { flat } from '@/features/sessions/said'
 import { AddressBox } from './address'
 import { DownloadRows } from './downloads'
-import { isMarked, mark, useClosed, useKept } from './kept'
+import { SiteIcon } from './icon'
+import { mark, markOf, useClosed, useKept } from './kept'
 import { actOf, type Pressed } from './keys'
 import { useSigns, type Live } from './live'
+import { LogDialog, printPage, savePage, SiteDialog } from './page'
 import { blank, broken, host, nameOfTab } from './words'
 
 /** What else the window around the browser can do: only what is there is offered. */
@@ -22,12 +24,15 @@ export type Controls = ReturnType<typeof useControls>
 export function useControls(live: Live, around: Around = {}) {
   const box = useRef<HTMLInputElement>(null)
   const signs = useSigns(live.owner)
+  const paper = useOwnDocument()
+  /** What is shown of the page over all of it. */
+  const [about, setAbout] = useState<'site' | 'log' | null>(null)
   const { tab, tabs, front } = live
   const isPage = Boolean(tab && !blank(tab.address) && !broken(tab.address))
-  const marked = useKept((s) => Boolean(tab && isMarked(s.bookmarks, tab.address)))
+  const marked = useKept((s) => Boolean(tab && markOf(s.bookmarks, tab.address)))
   const closed = useClosed((s) => s.list.some((c) => c.owner === live.owner))
   const toAddress = () => { box.current?.focus(); box.current?.select() }
-  const keep = () => { if (tab && isPage) toast(mark({ address: tab.address, title: tab.title }) ? 'Bookmarked.' : 'No longer a bookmark.') }
+  const keep = () => { if (tab && isPage) void mark({ address: tab.address, title: tab.title }) }
   const next = (by: number) => { const at = tabs.findIndex((t) => t.id === front); if (tabs.length > 1) live.activate(tabs[(at + by + tabs.length) % tabs.length].id) }
 
   /** Does what a key press means; false for one that means nothing here. */
@@ -40,6 +45,8 @@ export function useControls(live: Live, around: Around = {}) {
       case 'reopen': live.reopen(); return true
       case 'address': toAddress(); return true
       case 'reload': live.reload(); return true
+      case 'reload-fresh': live.reload(true); return true
+      case 'print': if (isPage) printPage(live.owner, paper); return true
       case 'find': if (isPage) live.openFind(); return true
       case 'found-next': case 'found-before': if (live.finding?.text) live.find(live.finding.text, act === 'found-before'); else if (isPage) live.openFind(); return true
       case 'tab-next': next(1); return true
@@ -56,7 +63,7 @@ export function useControls(live: Live, around: Around = {}) {
       default: { const t = tabs[Number(act.slice(4)) - 1]; if (t) live.activate(t.id); return true }
     }
   }
-  return { ...around, box, signs, isPage, marked, closed, keep, press }
+  return { ...around, box, signs, isPage, marked, closed, keep, press, about, setAbout, print: () => printPage(live.owner, paper) }
 }
 
 // ───────── the tabs ─────────
@@ -72,9 +79,41 @@ export function Strip({ live }: { live: Live }) {
     tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     if (goesWith.current) { goesWith.current = false; tab?.focus() }
   }, [front, tabs.length])
+  /** The tab that is dragged along the row, and where it would go. */
+  const lifted = useRef<TabFacts | null>(null)
+  const [drop, setDrop] = useState<{ id: string; side: 'before' | 'after' } | null>(null)
+  const lift = (e: DragEvent, t: TabFacts) => {
+    lifted.current = t
+    e.dataTransfer.effectAllowed = 'copyMove'
+    // What is told outside is only where the page is, as a link.
+    if (!blank(t.address) && !broken(t.address)) { e.dataTransfer.setData('text/uri-list', t.address); e.dataTransfer.setData('text/plain', t.address) }
+    else e.dataTransfer.setData('text/plain', '')
+  }
+  const over = (e: DragEvent, t: TabFacts) => {
+    if (!lifted.current || lifted.current.pinned !== t.pinned) return setDrop(null)
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    const r = e.currentTarget.getBoundingClientRect(), side = (e.clientX < r.left + r.width / 2) === (getComputedStyle(e.currentTarget).direction !== 'rtl') ? 'before' : 'after'
+    if (drop?.id !== t.id || drop.side !== side) setDrop({ id: t.id, side })
+  }
+  const put = (e: DragEvent, i: number) => {
+    if (!lifted.current || !drop) return
+    e.preventDefault()
+    const before = drop.side === 'before' ? tabs[i].id : tabs[i + 1]?.id ?? null
+    if (before !== lifted.current.id && drop.id !== lifted.current.id) live.move(lifted.current.id, before)
+    lifted.current = null
+    setDrop(null)
+  }
   const press = (e: KeyboardEvent) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
     const at = tabs.findIndex((t) => t.id === front)
+    // With Shift it takes the tab along, among those that are pinned as it is.
+    if (e.ctrlKey && e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      e.preventDefault()
+      const to = at + (e.key === 'ArrowRight' ? 1 : -1)
+      if (tabs[to]?.pinned === tabs[at]?.pinned) { goesWith.current = true; live.move(front!, (e.key === 'ArrowRight' ? tabs[to + 1]?.id : tabs[to]?.id) ?? null) }
+      return
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
     const to = e.key === 'ArrowRight' ? Math.min(tabs.length - 1, at + 1) : e.key === 'ArrowLeft' ? Math.max(0, at - 1) : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1
     if (to < 0 && e.key !== 'Delete') return
     e.preventDefault()
@@ -93,6 +132,8 @@ export function Strip({ live }: { live: Live }) {
           const menu: MenuEntry[] = [
             { label: 'New tab', hint: 'Ctrl+T', lead: <Icon icon={Plus} size="sm" />, onSelect: () => live.newTab() },
             { label: 'Reload', hint: shown ? 'Ctrl+R' : undefined, lead: <Icon icon={RotateCw} size="sm" />, disabled: blank(t.address), onSelect: () => (shown ? live.reload() : live.reloadOther(t.id)) },
+            { label: t.pinned ? 'Unpin' : 'Pin', lead: <Icon icon={t.pinned ? PinOff : Pin} size="sm" />, onSelect: () => live.pin(t.id, !t.pinned) },
+            ...(live.sound === 'on' ? [{ label: t.muted ? 'Unmute' : 'Mute', lead: <Icon icon={t.muted ? Volume2 : VolumeX} size="sm" />, onSelect: () => live.mute(t.id, !t.muted) }] : []),
             ...(blank(t.address) || broken(t.address) ? [] : [
               { label: 'Duplicate', lead: <Icon icon={CopyPlus} size="sm" />, onSelect: () => live.newTab(t.address) },
               { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(t.address) },
@@ -100,16 +141,19 @@ export function Strip({ live }: { live: Live }) {
             ]),
             { kind: 'sep' },
             { label: 'Close', hint: shown ? 'Ctrl+W' : undefined, lead: <Icon icon={X} size="sm" />, onSelect: () => close([t]) },
-            { label: 'Close the others', disabled: tabs.length < 2, onSelect: () => close(tabs.filter((x) => x.id !== t.id)) },
-            { label: 'Close those to the right', disabled: i === tabs.length - 1, onSelect: () => close(tabs.slice(i + 1)) },
+            // Pinned ones stay: they are closed one by one.
+            { label: 'Close the others', disabled: !tabs.some((x) => x.id !== t.id && !x.pinned), onSelect: () => close(tabs.filter((x) => x.id !== t.id && !x.pinned)) },
+            { label: 'Close those to the right', disabled: !tabs.slice(i + 1).some((x) => !x.pinned), onSelect: () => close(tabs.slice(i + 1).filter((x) => !x.pinned)) },
           ]
           return (
             <ContextMenu key={t.id} items={menu}>
-              <span role="presentation" className="br-strip__tab" data-shown={shown ? '' : undefined} onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} onAuxClick={(e) => { if (e.button === 1) close([t]) }}>
-                <button type="button" role="tab" aria-selected={shown} tabIndex={shown ? 0 : -1} className="br-strip__name" title={blank(t.address) ? undefined : `${name}\n${t.address}`} onClick={() => live.activate(t.id)}>
-                  {shown && live.loading ? <Glyph name="task-running" busy /> : <Icon icon={Globe} size="sm" />}<span dir="auto">{name}</span>
+              <span role="presentation" className="br-strip__tab" data-shown={shown ? '' : undefined} data-pinned={t.pinned ? '' : undefined} data-waiting={t.waiting ? '' : undefined} data-drop={drop?.id === t.id ? drop.side : undefined}
+                draggable onDragStart={(e) => lift(e, t)} onDragOver={(e) => over(e, t)} onDrop={(e) => put(e, i)} onDragEnd={() => { lifted.current = null; setDrop(null) }} onMouseDown={(e) => { if (e.button === 1) e.preventDefault() }} onAuxClick={(e) => { if (e.button === 1) close([t]) }}>
+                <button type="button" role="tab" aria-selected={shown} tabIndex={shown ? 0 : -1} className="br-strip__name" aria-label={t.asks ? `${name}: it asks something` : t.pinned ? `${name}, pinned` : undefined} title={blank(t.address) ? undefined : `${name}\n${t.address}`} onClick={() => live.activate(t.id)}>
+                  {t.asks ? <Icon icon={MessageCircleQuestion} size="sm" /> : t.loading ? <Glyph name="task-running" busy /> : <SiteIcon icon={t.icon} />}<span dir="auto">{name}</span>
                 </button>
-                <button type="button" className="br-strip__close" tabIndex={-1} aria-label={`Close ${name}`} onClick={() => close([t])}><Icon icon={X} size="sm" /></button>
+                {live.sound === 'on' && (t.plays || t.muted) && <button type="button" className="br-strip__sound" aria-label={t.muted ? `Unmute ${name}` : `Mute ${name}`} title={t.muted ? 'Muted' : 'It plays: press to mute it'} onClick={() => live.mute(t.id, !t.muted)}><Icon icon={t.muted ? VolumeX : Volume2} size="sm" /></button>}
+                {!t.pinned && <button type="button" className="br-strip__close" tabIndex={-1} aria-label={`Close ${name}`} onClick={() => close([t])}><Icon icon={X} size="sm" /></button>}
               </span>
             </ContextMenu>
           )
@@ -150,6 +194,14 @@ export function Toolbar({ live, controls: c }: { live: Live; controls: Controls 
     { label: c.marked ? 'Take the bookmark off' : 'Bookmark this page', hint: 'Ctrl+D', lead: <Icon icon={BookmarkPlus} size="sm" />, disabled: !c.isPage, onSelect: c.keep },
     ...(c.onHistory ? [{ label: 'History', hint: 'Ctrl+H', lead: <Icon icon={History} size="sm" />, onSelect: c.onHistory }] : []),
     { kind: 'sep' },
+    { label: 'Print…', hint: 'Ctrl+P', lead: <Icon icon={Printer} size="sm" />, disabled: !c.isPage, onSelect: c.print },
+    { kind: 'more', label: 'Save the page', lead: <Icon icon={FileDown} size="sm" />, items: [
+      { label: 'As a PDF', disabled: !c.isPage, onSelect: () => void savePage(live.owner, 'pdf') },
+      { label: 'As a picture of all of it', disabled: !c.isPage, onSelect: () => void savePage(live.owner, 'picture') },
+    ] },
+    { label: 'This site…', lead: <Icon icon={Info} size="sm" />, disabled: !c.isPage, onSelect: () => c.setAbout('site') },
+    { label: 'What the page did…', lead: <Icon icon={ScrollText} size="sm" />, disabled: !tab, onSelect: () => c.setAbout('log') },
+    { kind: 'sep' },
     { label: 'Copy the address', lead: <Icon icon={Copy} size="sm" />, disabled: !c.isPage, onSelect: () => void copyText(tab!.address) },
     { label: 'In your own browser', lead: <Icon icon={ExternalLink} size="sm" />, disabled: !c.isPage, onSelect: () => openOutside(tab!.address) },
     ...(c.onSession ? [{ kind: 'sep' as const }, { label: 'Its session', lead: <Icon icon={MessageSquare} size="sm" />, onSelect: c.onSession }] : []),
@@ -164,8 +216,8 @@ export function Toolbar({ live, controls: c }: { live: Live; controls: Controls 
       </ContextMenu>
       {live.loading
         ? <Tip label="Stop (Escape)" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Stop" onClick={live.stop}><Icon icon={X} /></Button></Tip>
-        : <Tip label="Reload (Ctrl+R)" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Reload" disabled={!tab || blank(tab.address)} onClick={live.reload}><Icon icon={RotateCw} /></Button></Tip>}
-      <AddressBox live={live} box={c.box}>
+        : <Tip label="Reload (Ctrl+R)" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Reload" disabled={!tab || blank(tab.address)} onClick={(e) => live.reload(e.shiftKey)}><Icon icon={RotateCw} /></Button></Tip>}
+      <AddressBox live={live} box={c.box} onSite={c.isPage ? () => c.setAbout('site') : undefined}>
         {zoom !== 1 && <Tip label="As the site made it (Ctrl+0)" side="bottom"><button type="button" className="br-address__zoom" onClick={() => live.zoomBy(0)}>{percent}</button></Tip>}
         {c.isPage && <Tip label={c.marked ? 'Take the bookmark off (Ctrl+D)' : 'Bookmark this page (Ctrl+D)'} side="bottom"><Button size="sm" variant="ghost" iconOnly className="br-address__star" aria-label="Bookmark" pressed={c.marked} onClick={c.keep}><Icon icon={Star} size="sm" /></Button></Tip>}
       </AddressBox>
@@ -177,6 +229,8 @@ export function Toolbar({ live, controls: c }: { live: Live; controls: Controls 
       <Downloads live={live} />
       {c.onAsk && <Tip label="Ask about this page, beside it" side="bottom"><Button size="sm" variant="ghost" iconOnly aria-label="Ask about this page" disabled={!c.isPage && !c.asking} pressed={c.asking} onClick={c.onAsk}><Icon icon={MessagesSquare} /></Button></Tip>}
       <Menu align="end" items={more} trigger={<Button size="sm" variant="ghost" iconOnly aria-label="More of the browser"><Icon icon={Ellipsis} /></Button>} />
+      {c.about === 'site' && <SiteDialog live={live} profile={c.signs.profile} onClose={() => c.setAbout(null)} />}
+      {c.about === 'log' && <LogDialog live={live} onClose={() => c.setAbout(null)} />}
     </div>
   )
 }

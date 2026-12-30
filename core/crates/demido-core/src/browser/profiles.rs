@@ -25,6 +25,8 @@ pub struct Profile {
     pub name: String,
     /// Private: nothing kept, a context of its own for each session.
     pub private: bool,
+    /// The person's alone: no session uses it, nor is told of it (Z34).
+    pub alone: bool,
     /// How much its folder holds, in bytes: its sign-ins, its storage, its cache.
     pub size: u64,
     pub created_at: i64,
@@ -63,7 +65,7 @@ impl Profiles {
     }
 
     fn private(&self) -> Profile {
-        Profile { id: PRIVATE.into(), name: "Private".into(), private: true, size: 0, created_at: 0 }
+        Profile { id: PRIVATE.into(), name: "Private".into(), private: true, alone: false, size: 0, created_at: 0 }
     }
 
     fn mine(&self) -> Result<()> {
@@ -75,11 +77,11 @@ impl Profiles {
     pub fn list(&self) -> Result<Vec<Profile>> {
         self.mine()?;
         let rows = self.db.with(|c| {
-            let mut q = c.prepare("SELECT id, name, created_at FROM browser_profiles ORDER BY CASE id WHEN 'mine' THEN 0 ELSE 1 END, created_at")?;
-            let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+            let mut q = c.prepare("SELECT id, name, created_at, alone FROM browser_profiles ORDER BY CASE id WHEN 'mine' THEN 0 ELSE 1 END, created_at")?;
+            let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?)))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })?;
-        let mut out: Vec<Profile> = rows.into_iter().map(|(id, name, created_at)| Profile { size: size_of(&self.folder(&id)), id, name, private: false, created_at }).collect();
+        let mut out: Vec<Profile> = rows.into_iter().map(|(id, name, created_at, alone)| Profile { size: size_of(&self.folder(&id)), id, name, private: false, alone, created_at }).collect();
         out.push(self.private());
         Ok(out)
     }
@@ -118,6 +120,34 @@ impl Profiles {
         self.get(id)
     }
 
+    /// Makes a set the person's alone, or lets sessions use it again. Those that did use another meanwhile.
+    pub fn set_alone(&self, id: &str, on: bool) -> Result<Profile> {
+        if id == PRIVATE {
+            return Err(Error::Invalid("Your own tabs in Private are yours alone already.".into()));
+        }
+        self.get(id)?;
+        self.db.with(|c| c.execute("UPDATE browser_profiles SET alone = ?2 WHERE id = ?1", rusqlite::params![id, on]))?;
+        self.get(id)
+    }
+
+    /// Whether a set is the person's alone.
+    pub fn is_alone(&self, id: &str) -> bool {
+        self.db.with(|c| c.query_row("SELECT alone FROM browser_profiles WHERE id = ?1", [id], |r| r.get(0))).unwrap_or(false)
+    }
+
+    /// Those a session may use, and a model is told of.
+    pub fn for_sessions(&self) -> Result<Vec<Profile>> {
+        Ok(self.list()?.into_iter().filter(|p| !p.alone).collect())
+    }
+
+    /// The same, for one of them.
+    pub fn for_a_session(&self, id: &str) -> Result<Profile> {
+        match self.get(id)? {
+            p if p.alone => Err(Error::Invalid(format!("{} is yours alone: no session uses it.", p.name))),
+            p => Ok(p),
+        }
+    }
+
     /// Forgets a set of sign-ins and deletes its folder: its cookies, storage and history, for good. Its browser
     /// must be stopped first. The sessions that used it use the one Settings names from then on.
     pub fn remove(&self, id: &str) -> Result<Profile> {
@@ -134,7 +164,8 @@ impl Profiles {
         Ok(profile)
     }
 
-    /// The profile a session uses: the one chosen for it, if it is still there; else `default`.
+    /// The profile a session uses: the one chosen for it, if it is still there and not the person's alone; else `default`;
+    /// else Mine, or Private when that is theirs alone too.
     pub fn of(&self, session: &str, default: &str) -> String {
         let chosen: Option<String> = self
             .db
@@ -145,17 +176,20 @@ impl Profiles {
             })
             .ok()
             .flatten();
-        let valid = |id: &str| id == PRIVATE || self.list().map(|l| l.iter().any(|p| p.id == id)).unwrap_or(false);
+        // Asked each time a place is looked for: without going through the folders, as the list does.
+        let _ = self.mine();
+        let valid = |id: &str| id == PRIVATE || self.db.with(|c| c.query_row("SELECT alone FROM browser_profiles WHERE id = ?1", [id], |r| r.get::<_, bool>(0))).is_ok_and(|alone| !alone);
         match chosen {
             Some(id) if valid(&id) => id,
             _ if valid(default) => default.to_string(),
-            _ => MINE.to_string(),
+            _ if !self.is_alone(MINE) => MINE.to_string(),
+            _ => PRIVATE.to_string(),
         }
     }
 
     /// Chooses the profile a session uses.
     pub fn choose(&self, session: &str, profile: &str) -> Result<()> {
-        self.get(profile)?;
+        self.for_a_session(profile)?;
         self.db.with(|c| c.execute("INSERT INTO browser_choices (session_id, profile) VALUES (?1, ?2) ON CONFLICT (session_id) DO UPDATE SET profile = ?2", rusqlite::params![session, profile]))?;
         Ok(())
     }
@@ -185,6 +219,17 @@ mod tests {
         profiles.choose("s1", &work.id).unwrap();
         assert_eq!(profiles.of("s1", MINE), work.id);
         assert!(profiles.choose("s1", "nothing-like-it").is_err());
+        // The person's alone: no session is in it, may choose it, or is told of it.
+        assert!(!work.alone && profiles.set_alone(&work.id, true).unwrap().alone && profiles.is_alone(&work.id));
+        assert_eq!((profiles.of("s1", MINE).as_str(), profiles.of("s2", &work.id).as_str()), (MINE, MINE));
+        assert!(matches!(profiles.choose("s2", &work.id), Err(Error::Invalid(_))));
+        assert!(profiles.for_sessions().unwrap().iter().all(|p| p.id != work.id) && profiles.get(&work.id).is_ok());
+        profiles.set_alone(MINE, true).unwrap();
+        assert_eq!(profiles.of("s2", MINE), PRIVATE, "with every set the person's alone, a session has Private");
+        assert!(profiles.set_alone(PRIVATE, true).is_err());
+        profiles.set_alone(MINE, false).unwrap();
+        profiles.set_alone(&work.id, false).unwrap();
+        assert_eq!(profiles.of("s1", MINE), work.id, "what was chosen before holds again");
         // Deleted: its folder with it, and the sessions that used it back to the default.
         std::fs::create_dir_all(profiles.folder(&work.id).join("Default")).unwrap();
         std::fs::write(profiles.folder(&work.id).join("Default/Cookies"), b"signed in").unwrap();

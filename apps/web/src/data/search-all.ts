@@ -4,10 +4,11 @@ import { useEffect, useState } from 'react'
 import { problemOf, type CoreProblem } from './core'
 
 /** What the core searches, each by itself. */
-export type Part = 'sessions' | 'chats' | 'mail' | 'notes' | 'files' | 'models' | 'characters' | 'schedules' | 'tools' | 'apps'
+export const PARTS = ['sessions', 'chats', 'mail', 'notes', 'files', 'models', 'characters', 'schedules', 'tools', 'apps', 'pages'] as const
+export type Part = (typeof PARTS)[number]
 export interface Opens { of?: string; among?: string; chat?: string; folder?: string; id?: string; line?: number; hit?: string }
 export interface Hit {
-  kind: 'session' | 'chat' | 'message' | 'mail' | 'note' | 'file' | 'folder' | 'place' | 'model' | 'character' | 'schedule' | 'tool' | 'app'
+  kind: 'session' | 'chat' | 'message' | 'mail' | 'note' | 'file' | 'folder' | 'place' | 'model' | 'character' | 'schedule' | 'tool' | 'app' | 'bookmark' | 'page'
   key: string; title: string; who: string | null; mine: boolean; within: string | null; text: string | null
   near: string[]; at: number | null; score: number; open: Opens
 }
@@ -27,8 +28,8 @@ const NAMES_AFTER = 30
 const ALL_AFTER = 170
 
 async function ask(words: string, parts: Part[] | null, deep: boolean, most: number, signal: AbortSignal): Promise<Answer> {
-  const q = new URLSearchParams({ q: words, most: String(most) })
-  if (parts) q.set('kinds', parts.join(','))
+  // Always by name: the core may know more parts than this window draws.
+  const q = new URLSearchParams({ q: words, most: String(most), kinds: (parts ?? PARTS).join(',') })
   if (deep) q.set('deep', 'true')
   const res = await fetch(`/api/v1/search?${q}`, { signal, headers: { accept: 'application/json' } })
   if (!res.ok) throw await problemOf(res)

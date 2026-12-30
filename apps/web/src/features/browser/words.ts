@@ -6,7 +6,12 @@ export const blank = (address: string) => !address || address === 'about:blank'
 /** The page the browser itself puts where one could not be opened. */
 export const broken = (address: string) => address.startsWith('chrome-error:')
 export const host = (address: string) => { try { return new URL(address).host.replace(/^www\./, '') } catch { return address } }
-export const nameOfTab = (t: TabFacts) => (blank(t.address) ? 'New tab' : t.title || (broken(t.address) ? 'Not opened' : host(t.address)))
+/** A tab by its page's title; by its site while that is on its way. */
+export const nameOfTab = (t: TabFacts) => {
+  const going = t.to ?? t.failed?.address
+  if (going && (blank(t.address) || broken(t.address) || t.failed)) return host(going)
+  return blank(t.address) ? 'New tab' : t.title || (broken(t.address) ? 'Not opened' : host(t.address))
+}
 
 /** An address as a person reads it: without what every address begins with, and its letters as they are written. One that
     would hide something (a space, a sign that is not drawn) stays as it is sent. */
@@ -24,6 +29,7 @@ export const isAddress = (typed: string) => typed.includes('://') || (!/\s/.test
 export function whyNot(said: string, address: string): { title: string; text: string } {
   const site = blank(address) || broken(address) ? 'The site' : host(address)
   if (/does not go there/.test(said)) return { title: 'This address is not opened here', text: 'It is on this computer or your own network. Demido’s browser goes only to the public internet.' }
+  if (/stopped working/.test(said)) return { title: 'The page stopped working', text: 'What was written in it and not sent is gone. It can be loaded again.' }
   if (/not its own/.test(said)) return { title: 'This page wanted to leave its server', text: 'The page of a server in a session may not send the browser to another address.' }
   if (/INTERNET_DISCONNECTED|NETWORK_CHANGED|ADDRESS_UNREACHABLE/.test(said)) return { title: 'No connection', text: 'This computer does not reach the internet now.' }
   if (/CERT_|SSL_/.test(said)) return { title: `The connection to ${site} is not private`, text: 'The site could not prove that it is who it says, so its page was not opened.' }

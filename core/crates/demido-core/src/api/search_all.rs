@@ -8,7 +8,7 @@ pub struct Asked {
     /// Words that must all be there, `"a phrase"`, `-word` for one that must not. Capitals and accents do not matter.
     pub q: String,
     /// Only these, with commas between: `sessions`, `chats`, `mail`, `notes`, `files`, `models`, `characters`,
-    /// `schedules`, `tools`, `apps`. Left out: all of them.
+    /// `schedules`, `tools`, `apps`, `pages`. Left out: all of them.
     #[serde(default)]
     pub kinds: Option<String>,
     /// What is in them too: what was said, the mail, the notes' lines, the files' names. Left out: only what things are
@@ -34,6 +34,7 @@ pub(super) async fn search_all(State(app): State<App>, Query(q): Query<Asked>) -
         schedules: app.scheduler,
         packages: app.packages,
         apps: app.apps,
+        pages: app.browser.kept().cloned(),
     };
     let only: Option<Vec<&str>> = q.kinds.as_deref().map(|k| k.split(',').map(str::trim).filter(|k| !k.is_empty()).collect());
     Ok(Json(all.search(&q.q, only.as_deref(), q.deep, q.most.unwrap_or(5).clamp(1, 100)).await?))

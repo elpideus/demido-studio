@@ -119,6 +119,8 @@ describe('where a thing opens', () => {
     expect(at({ kind: 'note', open: { of: 'v', id: 'Travel/Plans #1.md', line: 3 } })).toEqual({ path: '/vault/v/Travel/Plans%20%231.md', state: { line: 3 } })
     expect(at({ kind: 'file', open: { of: 'p', id: 'a b/c.pdf' } }).path).toBe('/files?place=p&open=a%20b%2Fc.pdf')
     expect(at({ kind: 'model', open: { id: 'maker/small' } }).path).toBe('/models/here/maker/small')
+    expect(at({ kind: 'bookmark', open: { id: 'https://a.example/b?c=1&d=2#e' } }).path).toBe('/browser?open=https%3A%2F%2Fa.example%2Fb%3Fc%3D1%26d%3D2%23e')
+    expect(at({ kind: 'page', open: { id: 'https://a.example/' } }).path).toBe('/browser?open=https%3A%2F%2Fa.example%2F')
   })
   it('asks about a chat, a mail and a file, and never about a secret chat', () => {
     expect(rowOf(message('m', 'x')).about).toEqual({ kind: 'chat', named: 'whatsapp/wa:1', title: 'Mara' })
