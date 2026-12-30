@@ -102,6 +102,24 @@ describe('what a session shows', () => {
     expect(screen.queryByText('Answered in a')).toBeNull()
   })
 
+  it('puts right what an answer cost when its provider says it, without reading the session again', async () => {
+    const used = { reused: 0, read: 100, written: 12, per_second: 0, took_ms: 900, cost_usd: 0.05, cost_exact: false }
+    said.a = [message('a1', 'user', 'Asked in a'), message('a2', 'assistant', 'Half an', { state: 'stopped', model: 'openrouter/some/model', timings: used })]
+    show('/sessions/a'); await settle()
+    expect(screen.getByText('12 t · $0.0500')).toBeTruthy()
+    const read = core.all('GET', /^\/sessions\/a$/).length
+    act(() => news().tells('message.cost', 'a', { message: 'a2', cost_usd: 0.02, cost_exact: true }))
+    expect(screen.getByText('12 t · $0.0200')).toBeTruthy()
+    expect(core.all('GET', /^\/sessions\/a$/)).toHaveLength(read)
+  })
+
+  it('says what an answer cost that ended before it wrote anything', async () => {
+    const used = { reused: 0, read: 1540, written: 0, per_second: 0, took_ms: 900, cost_usd: 0.03, cost_exact: false }
+    said.a = [message('a1', 'user', 'Asked in a'), message('a2', 'assistant', '', { state: 'failed', problem: 'OpenCode ended without answering.', model: 'opencode/some/model', timings: used })]
+    show('/sessions/a'); await settle()
+    expect(screen.getByText('$0.0300')).toBeTruthy()
+  })
+
   it('stays when it could not be read again, and says so', async () => {
     show('/sessions/a'); await settle()
     core.reply('GET', /^\/sessions\/a$/, () => BREAKS)

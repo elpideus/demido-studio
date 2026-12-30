@@ -514,6 +514,13 @@ export function startSessions() {
     const id = String(e.data.message)
     set({ working: { ...get().working, [id]: { ...get().working[id], steps: e.data.steps as CoreStep[] } } })
   })
+  // What an answer cost, once its provider said it: put right where it stands.
+  onCoreEvent('message.cost', (e) => {
+    const at = e.subject ? get().open[e.subject] : undefined
+    if (!e.subject || !at) return
+    const [id, cost] = [String(e.data.message), { cost_usd: Number(e.data.cost_usd), cost_exact: e.data.cost_exact === true }]
+    change(e.subject, (now) => ({ ...now, messages: now.messages.map((m) => (m.id === id && m.timings ? { ...m, timings: { ...m.timings, ...cost } } : m)) }))
+  })
   onCoreEvent('message.phase', (e) => {
     const [id, phase] = [String(e.data.message), phaseOf(e.data)]
     if (phase) set({ working: { ...get().working, [id]: { ...get().working[id], phase } } })

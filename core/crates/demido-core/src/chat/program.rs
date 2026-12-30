@@ -276,17 +276,18 @@ impl Chat {
         });
         // What the program has not seen of the conversation, and the request. Its session is kept in one
         // account's profile: with another account, it starts again and is given the whole conversation.
-        let known = self.sessions.program_session(&session.id, def.id)?.filter(|k| k.account == account.clone().unwrap_or_default());
-        let seen = known.as_ref().map_or(0, |k| k.seen_seq);
+        let mut known = self.sessions.program_session(&session.id, def.id)?.filter(|k| k.account == account.clone().unwrap_or_default());
         let messages = self.sessions.messages(&session.id)?;
         let answer_seq = messages.iter().find(|m| m.id == answer_id).map_or(i64::MAX, |m| i64::from(m.seq));
         let request_at = messages.iter().rposition(|m| m.role == "user" && i64::from(m.seq) < answer_seq);
         let Some(request_at) = request_at else {
             return Err(Error::Invalid("There is nothing to answer.".into()));
         };
-        let unseen: Vec<Message> = messages[..request_at].iter().filter(|m| i64::from(m.seq) > seen).cloned().collect();
         let note = Self::window_note(&messages[..request_at]);
-        let prompt = self.hide(&format!("{note}{}", prompt_from(&unseen, &messages[request_at].content)));
+        let prompt_after = |seen: i64| {
+            let unseen: Vec<Message> = messages[..request_at].iter().filter(|m| i64::from(m.seq) > seen).cloned().collect();
+            self.hide(&format!("{note}{}", prompt_from(&unseen, &messages[request_at].content)))
+        };
         // The request's pictures go with it (DECISIONS L31); one that is gone from the folder is left out.
         let pictures: Vec<programs::Picture> = messages[request_at].pictures.iter().filter_map(|p| self.picture(&session.id, &p.id).ok().map(|(bytes, mime)| (mime.to_string(), bytes))).collect();
 
@@ -378,84 +379,112 @@ impl Chat {
 
         let level = Level::from(&session.permission).unwrap_or(Level::Cautious);
         let at_a_window = if self.at_a_window(session) { super::program_tools::TOLD_DESK } else { "" };
-        let (turn, external) = match def.id {
-            "claude-code" => {
-                let (external, resume) = match &known {
-                    Some(k) => (k.external_id.clone(), true),
-                    None => (uuid::Uuid::new_v4().to_string(), false),
-                };
-                let token = uuid::Uuid::new_v4().simple().to_string();
-                let asks = self.address.get().map(|a| programs::ClaudeCodeAsks::at(&self.programs_in.join(ASKING), &format!("{a}/programs/approve/{token}"))).transpose()?;
-                self.live().insert(token.clone(), live.clone());
-                let effort = (session.thinking != "off").then_some(session.thinking.as_str());
-                let told = if self.program_tools(None).is_empty() {
-                    format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{at_a_window}")
-                } else {
-                    format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{}{at_a_window}", super::program_tools::TOLD)
-                };
-                let options = programs::ClaudeCodeOptions { model: name, effort, mode: claude_code_mode(level), session: &external, resume, asks: asks.as_ref().map(|a| a.file()), append: &told };
-                // Demido's own copy runs with the account's own profile, and no self-update.
-                let env: Vec<(&str, String)> = programs::claude_code_env().into_iter().chain(providers.program_env(def.id, account.as_deref())).collect();
-                let started = providers.spawner().spawn(&program, &programs::claude_code_args(&options), &cwd, &env);
-                let turn = match started {
-                    Ok(started) => programs::claude_code(started, &prompt, &pictures, &running.stop, &mut on).await,
-                    Err(e) => Err(e),
-                };
-                self.live().remove(&token);
-                drop(asks);
-                (turn, external)
-            }
-            _ => {
-                // What reaches Demido is what the rules for the level (`programs::opencode_env`) or the person's
-                // own rules say to ask: the person is asked, unless the level asks nothing.
-                // Demido's own tools reach OpenCode through the same per-turn server as Claude Code's (U40).
-                let token = uuid::Uuid::new_v4().simple().to_string();
-                let tools_at = self.address.get().filter(|_| !self.program_tools(None).is_empty()).map(|a| format!("{a}/programs/approve/{token}"));
-                self.live().insert(token.clone(), live.clone());
-                let told = if tools_at.is_some() { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{}{at_a_window}", super::program_tools::TOLD) } else { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}") };
-                let approve: &programs::Approver<'_> = &|a: Approval| {
-                    let live = live.clone();
-                    Box::pin(async move {
-                        // Demido's own tools ask by Demido's own rules when they run: not twice.
-                        if a.name.starts_with("demido_") || a.name.starts_with("mcp__demido__") || a.title.starts_with("demido_") {
-                            return Choice::Once;
+        let turn = loop {
+            let prompt = prompt_after(known.as_ref().map_or(0, |k| k.seen_seq));
+            let turn = match def.id {
+                "claude-code" => {
+                    let (external, resume) = match &known {
+                        Some(k) => (k.external_id.clone(), true),
+                        None => (uuid::Uuid::new_v4().to_string(), false),
+                    };
+                    let token = uuid::Uuid::new_v4().simple().to_string();
+                    let asks = self.address.get().map(|a| programs::ClaudeCodeAsks::at(&self.programs_in.join(ASKING), &format!("{a}/programs/approve/{token}"))).transpose()?;
+                    self.live().insert(token.clone(), live.clone());
+                    let effort = (session.thinking != "off").then_some(session.thinking.as_str());
+                    let told = if self.program_tools(None).is_empty() {
+                        format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{at_a_window}")
+                    } else {
+                        format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{}{at_a_window}", super::program_tools::TOLD)
+                    };
+                    let options = programs::ClaudeCodeOptions { model: name, effort, mode: claude_code_mode(level), session: &external, resume, asks: asks.as_ref().map(|a| a.file()), append: &told };
+                    // Demido's own copy runs with the account's own profile, and no self-update.
+                    let env: Vec<(&str, String)> = programs::claude_code_env().into_iter().chain(providers.program_env(def.id, account.as_deref())).collect();
+                    let started = providers.spawner().spawn(&program, &programs::claude_code_args(&options), &cwd, &env);
+                    let turn = match started {
+                        Ok(started) => programs::claude_code(started, &prompt, &pictures, &running.stop, &mut on).await,
+                        Err(e) => Err(e),
+                    };
+                    self.live().remove(&token);
+                    drop(asks);
+                    turn
+                }
+                _ => {
+                    // What reaches Demido is what the rules for the level (`programs::opencode_env`) or the person's
+                    // own rules say to ask: the person is asked, unless the level asks nothing.
+                    // Demido's own tools reach OpenCode through the same per-turn server as Claude Code's (U40).
+                    let token = uuid::Uuid::new_v4().simple().to_string();
+                    let tools_at = self.address.get().filter(|_| !self.program_tools(None).is_empty()).map(|a| format!("{a}/programs/approve/{token}"));
+                    self.live().insert(token.clone(), live.clone());
+                    let told = if tools_at.is_some() { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}{}{at_a_window}", super::program_tools::TOLD) } else { format!("{INSTRUCTIONS}{TOLD_PROGRAMS}") };
+                    let approve: &programs::Approver<'_> = &|a: Approval| {
+                        let live = live.clone();
+                        Box::pin(async move {
+                            // Demido's own tools ask by Demido's own rules when they run: not twice.
+                            if a.name.starts_with("demido_") || a.name.starts_with("mcp__demido__") || a.title.starts_with("demido_") {
+                                return Choice::Once;
+                            }
+                            let what = format!("OpenCode wants to {} {}", verb_of(&a.kind), a.title);
+                            let why = "OpenCode asks before this, by the rules Demido gave it for this session's level and your own.";
+                            let yes = self.approve(&live, &a.name, reach_of(&a.kind), what, a.input, why).await;
+                            if yes { Choice::Once } else { Choice::Reject }
+                        })
+                    };
+                    let resume = known.as_ref().map(|k| k.external_id.as_str());
+                    let env: Vec<(&str, String)> = programs::opencode_env(level).into_iter().chain(providers.program_env(def.id, None)).collect();
+                    let started = providers.spawner().spawn(&program, &["acp".to_string()], &cwd, &env);
+                    let turn = match started {
+                        Ok(started) => {
+                            programs::opencode(
+                                started,
+                                &cwd,
+                                name,
+                                resume,
+                                Some(&told),
+                                tools_at.as_deref(),
+                                (session.thinking != "off").then_some(session.thinking.as_str()),
+                                &prompt,
+                                &pictures,
+                                &running.stop,
+                                &mut on,
+                                approve,
+                            )
+                            .await
                         }
-                        let what = format!("OpenCode wants to {} {}", verb_of(&a.kind), a.title);
-                        let why = "OpenCode asks before this, by the rules Demido gave it for this session's level and your own.";
-                        let yes = self.approve(&live, &a.name, reach_of(&a.kind), what, a.input, why).await;
-                        if yes { Choice::Once } else { Choice::Reject }
-                    })
-                };
-                let resume = known.as_ref().map(|k| k.external_id.as_str());
-                let env: Vec<(&str, String)> = programs::opencode_env(level).into_iter().chain(providers.program_env(def.id, None)).collect();
-                let started = providers.spawner().spawn(&program, &["acp".to_string()], &cwd, &env);
-                let turn = match started {
-                    Ok(started) => {
-                        programs::opencode(
-                            started,
-                            &cwd,
-                            name,
-                            resume,
-                            Some(&told),
-                            tools_at.as_deref(),
-                            (session.thinking != "off").then_some(session.thinking.as_str()),
-                            &prompt,
-                            &pictures,
-                            &running.stop,
-                            &mut on,
-                            approve,
-                        )
-                        .await
-                    }
-                    Err(e) => Err(e),
-                };
-                self.live().remove(&token);
-                let external = turn.as_ref().ok().and_then(|t| t.session.clone()).or_else(|| resume.map(str::to_string)).unwrap_or_default();
-                (turn, external)
+                        Err(e) => Err(e),
+                    };
+                    self.live().remove(&token);
+                    turn
+                }
+            };
+            // Its session is gone (Claude Code throws old ones away after a while, and a person may): it begins a new
+            // one, and is given the conversation from the start.
+            if known.is_some() && turn.as_ref().is_ok_and(|t| t.gone) {
+                tracing::info!("{} no longer has the session it was to go on in. It begins a new one.", def.name);
+                known = None;
+                continue;
             }
+            break turn;
         };
         drop(on);
         let took_ms = started_at.elapsed().as_millis() as u64;
+        // What it used is written down before anything else can go wrong: also of one that failed, or was ended by force.
+        // OpenCode says what its whole session has cost so far.
+        let before = known.as_ref().map_or(0.0, |k| k.cost_so_far);
+        let mut total = before;
+        if let Ok(turn) = &turn {
+            let cost;
+            (cost, total) = match def.id {
+                "opencode" => {
+                    let total = turn.cost_usd.unwrap_or(before);
+                    ((total - before).max(0.0), total)
+                }
+                _ => (turn.cost_usd.unwrap_or(0.0), before + turn.cost_usd.unwrap_or(0.0)),
+            };
+            let came_to_its_end = turn.error.is_none() && !turn.stopped;
+            if came_to_its_end || cost > 0.0 || turn.tokens != Default::default() {
+                providers.record(def.id, name, For { session: Some(&session.id), message: Some(answer_id), account: account.as_deref() }, turn.tokens, cost)?;
+            }
+        }
         let mut watch = watch.into_inner().unwrap_or_else(|e| e.into_inner());
         self.obeyed_now(answer_id, watch.as_mut());
         if let Some(watch) = watch {
@@ -479,19 +508,15 @@ impl Chat {
         // What it changed in Demido's window waits for the person's yes: all of it at once (I23).
         self.window_for_yes(session, answer_id, &running.stop).await?;
         self.servers_for_yes(session, answer_id, &running.stop).await?;
-        // What it said it cost. OpenCode says what its whole session has cost so far.
-        let before = known.as_ref().map_or(0.0, |k| k.cost_so_far);
-        let (cost, total) = match def.id {
-            "opencode" => {
-                let total = turn.cost_usd.unwrap_or(before);
-                ((total - before).max(0.0), total)
-            }
-            _ => (turn.cost_usd.unwrap_or(0.0), before + turn.cost_usd.unwrap_or(0.0)),
+        let kept = if turn.broke_off {
+            // What it saw of the turn is not known: next time it goes on from where it was for certain.
+            known.map(|k| ProgramSession { cost_so_far: total, ..k })
+        } else {
+            // One that was ended before it said anything has no session to go on in.
+            let external = turn.session.clone().or(known.map(|k| k.external_id));
+            external.map(|external_id| ProgramSession { external_id, seen_seq: answer_seq, cost_so_far: total, account: account.clone().unwrap_or_default() })
         };
-        providers.record(def.id, name, For { session: Some(&session.id), message: Some(answer_id), account: account.as_deref() }, turn.tokens, cost)?;
-        let external = turn.session.clone().unwrap_or(external);
-        if !external.is_empty() {
-            let kept = ProgramSession { external_id: external, seen_seq: answer_seq, cost_so_far: total, account: account.clone().unwrap_or_default() };
+        if let Some(kept) = kept {
             self.sessions.set_program_session(&session.id, def.id, &kept)?;
         }
         if let Some(why) = turn.error.clone() {
@@ -521,15 +546,13 @@ impl Chat {
             _ => return Ok(()),
         };
         if changed.is_empty() {
-            let _ = std::fs::remove_dir_all(place);
+            crate::aside::remove(vec![place.to_path_buf()]).await;
             return Ok(());
         }
         let shown = crate::tools::diff::of_files(&changed);
         let change = self.sessions.add_folder_change(&session.id, answer_id, id, &place.to_string_lossy())?;
         self.sessions.set_diff(id, &shown.text, &shown.stat())?;
-        for old in self.sessions.old_checkpoints(&session.id, super::SAVED_FOLDERS_KEPT)? {
-            let _ = std::fs::remove_dir_all(old);
-        }
+        crate::aside::remove(self.sessions.old_checkpoints(&session.id, super::SAVED_FOLDERS_KEPT)?.into_iter().map(Into::into).collect()).await;
         let list = {
             let mut list = steps.lock().unwrap_or_else(|e| e.into_inner());
             list.push(Step { tool: crate::tools::ALL_IT_CHANGED.into(), args: json!({}), result: shown.stat(), state: "done".into(), change: Some(change.id), ..Step::default() });

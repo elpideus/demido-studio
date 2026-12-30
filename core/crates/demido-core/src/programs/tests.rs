@@ -1062,3 +1062,147 @@ async fn opencode_is_signed_in_to_a_provider_through_its_own_server() {
     assert_eq!(kept.lock().unwrap().removed, ["cred_1", "etc"]);
     assert_eq!(kept.lock().unwrap().unauthorised, 0);
 }
+
+/// What Claude Code says of one message of the model's while it writes it, up to where it had written `output` tokens.
+async fn writes(side: &mut Side, id: &str, text: &str, output: u64) {
+    side.say(json!({ "type": "stream_event", "session_id": "cc-1", "parent_tool_use_id": null, "event": { "type": "message_start",
+        "message": { "id": id, "model": "claude-opus-5-5", "usage": { "input_tokens": 10, "cache_read_input_tokens": 9000, "cache_creation_input_tokens": 1000, "output_tokens": 1 } } } }))
+        .await;
+    side.say(json!({ "type": "stream_event", "session_id": "cc-1", "parent_tool_use_id": null, "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": text } } })).await;
+    // The whole message, said once for each of its parts, with the tokens as they were at its start.
+    side.say(json!({ "type": "assistant", "session_id": "cc-1", "parent_tool_use_id": null, "message": { "id": id, "model": "claude-opus-5-5", "content": [{ "type": "text", "text": text }],
+        "usage": { "input_tokens": 10, "cache_read_input_tokens": 9000, "cache_creation_input_tokens": 1000, "output_tokens": 1 } } }))
+        .await;
+    side.say(json!({ "type": "stream_event", "session_id": "cc-1", "parent_tool_use_id": null, "event": { "type": "message_delta", "delta": {}, "usage": { "output_tokens": output } } })).await;
+}
+
+/// A turn that never says how it ended was used all the same: its tokens are counted from what was heard on the way,
+/// each message of the model's once, and shown on the answer.
+#[tokio::test]
+async fn what_claude_code_used_is_counted_when_it_ends_in_the_middle() {
+    let (spawner, mut sides, _) = stand();
+    let w = world(spawner);
+    w.providers.choose("claude-code", "opus", true).await.unwrap();
+    let session = w.chat.start(None, Some("claude-code/opus")).await.unwrap();
+    w.chat.say(&session.id, "Where is Rome?").unwrap();
+    let mut side = sides.recv().await.unwrap();
+    side.line().await;
+    writes(&mut side, "msg_1", "I'll look.", 40).await;
+    writes(&mut side, "msg_2", "Rome is", 25).await;
+    // It is gone, with the answer half written.
+    drop(side);
+    let answer = w.answered(&session.id).await;
+    assert_eq!((answer.state.as_str(), answer.content.as_str()), ("failed", "I'll look.\n\nRome is"));
+    assert_eq!(answer.problem.as_deref(), Some("Claude Code ended without saying how the turn went."));
+    let timings = answer.timings.expect("what it used is on it");
+    assert_eq!((timings.reused, timings.read, timings.written), (18_000, 2_020, 65));
+    assert!(timings.cost_usd.is_some_and(|cost| cost > 0.0) && timings.cost_exact == Some(false), "{timings:?}");
+    let used = &w.providers.spending().unwrap().by_model[0];
+    assert_eq!((used.requests, used.input, used.output, used.counted), (1, 18_020, 65, false));
+
+    // It said nothing at all: there is nothing to count, and why it failed is said as before.
+    w.chat.say(&session.id, "And Milan?").unwrap();
+    let mut side = sides.recv().await.unwrap();
+    assert!(side.args.iter().any(|a| a == "--session-id"), "one that broke off is not gone on in: {:?}", side.args);
+    assert!(side.line().await["message"]["content"].as_str().unwrap().contains("Where is Rome?"), "it is given what was said before");
+    drop(side);
+    let answer = w.answered(&session.id).await;
+    assert_eq!((answer.state.as_str(), answer.timings), ("failed", None));
+    assert_eq!(w.providers.spending().unwrap().by_model[0].requests, 1);
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
+/// Claude Code throws old sessions away by itself. A conversation whose session is gone goes on in a new one, which is
+/// given the conversation from its beginning.
+#[tokio::test]
+async fn a_conversation_goes_on_when_claude_code_no_longer_has_its_session() {
+    let (spawner, mut sides, _) = stand();
+    let w = world(spawner);
+    w.providers.choose("claude-code", "opus", true).await.unwrap();
+    let session = w.chat.start(None, Some("claude-code/opus")).await.unwrap();
+    let done = |text: &str, id: &str| json!({ "type": "result", "subtype": "success", "is_error": false, "result": text, "total_cost_usd": 0.01, "session_id": id, "usage": { "input_tokens": 5, "output_tokens": 5 } });
+    w.chat.say(&session.id, "My cat is called Tiber.").unwrap();
+    let mut side = sides.recv().await.unwrap();
+    side.line().await;
+    side.say(done("A fine name.", "cc-1")).await;
+    w.answered(&session.id).await;
+
+    w.chat.say(&session.id, "What is my cat called?").unwrap();
+    let mut side = sides.recv().await.unwrap();
+    assert!(side.args.windows(2).any(|w| w[0] == "--resume" && w[1] == "cc-1"), "{:?}", side.args);
+    assert_eq!(side.line().await["message"]["content"], "What is my cat called?");
+    // As Claude Code 2.1.358 says it.
+    side.say(
+        json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "num_turns": 0, "session_id": "cc-1", "total_cost_usd": 0, "usage": { "input_tokens": 0, "output_tokens": 0 },
+        "errors": ["No conversation found with session ID: cc-1"], "startup_failure_reason": "resume_target_not_found" }),
+    )
+    .await;
+    let mut side = sides.recv().await.unwrap();
+    assert!(side.args.iter().any(|a| a == "--session-id") && !side.args.iter().any(|a| a == "--resume"), "{:?}", side.args);
+    let given = side.line().await["message"]["content"].as_str().unwrap().to_string();
+    assert!(given.contains("My cat is called Tiber.") && given.contains("A fine name.") && given.contains("What is my cat called?"), "{given}");
+    side.say(done("Tiber.", "cc-2")).await;
+    let answer = w.answered(&session.id).await;
+    assert_eq!((answer.state.as_str(), answer.content.as_str()), ("done", "Tiber."), "{:?}", answer.problem);
+    assert_eq!(w.sessions.program_session(&session.id, "claude-code").unwrap().map(|k| k.external_id).as_deref(), Some("cc-2"));
+    std::fs::remove_dir_all(&w.home).ok();
+}
+
+/// Why a turn failed before it began stands in a list of its own.
+#[test]
+fn why_claude_code_could_not_begin_is_read() {
+    let mut done = None;
+    let line = json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": "s", "errors": ["The settings file is broken."], "usage": {} });
+    claude_code::read_line(&line, &mut String::new(), &mut done);
+    let turn = done.unwrap();
+    assert_eq!((turn.error.as_deref(), turn.gone), (Some("The settings file is broken."), false));
+}
+
+/// OpenCode's side up to where it has used some tokens, and then it is gone. `has` says whether it still has the session
+/// it is to go on in. Gives back the methods it was called with and what it was told.
+async fn opencode_that_breaks_off(mut side: Side, has: bool) -> (Vec<String>, Value) {
+    let mut asked = Vec::new();
+    loop {
+        let said = side.line().await;
+        let method = said["method"].as_str().unwrap_or_default().to_string();
+        asked.push(method.clone());
+        let model = json!([{ "id": "model", "category": "model", "currentValue": "opencode/big-pickle", "options": [{ "value": "opencode/big-pickle", "name": "Big Pickle" }] }]);
+        match method.as_str() {
+            "initialize" => side.say(json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "protocolVersion": 1, "agentCapabilities": {} } })).await,
+            "session/resume" if !has => side.say(json!({ "jsonrpc": "2.0", "id": said["id"], "error": { "code": -32603, "message": "Session not found" } })).await,
+            "session/resume" => {
+                // What the turns before had used: not this one's.
+                side.say(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "ses_1", "update": { "sessionUpdate": "usage_update", "used": 777, "size": 100_000, "cost": { "amount": 0.05, "currency": "USD" } } } }))
+                    .await;
+                side.say(json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "configOptions": model } })).await;
+            }
+            "session/new" => side.say(json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "sessionId": "ses_1", "configOptions": model } })).await,
+            "session/prompt" => {
+                side.say(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "ses_1", "update": { "sessionUpdate": "usage_update", "used": 1540, "size": 100_000, "cost": { "amount": 0.08, "currency": "USD" } } } }))
+                    .await;
+                return (asked, said["params"]["prompt"].clone());
+            }
+            _ => side.say(json!({ "jsonrpc": "2.0", "id": said["id"], "result": {} })).await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_opencode_used_is_known_when_it_ends_in_the_middle_and_a_session_that_is_gone_is_said() {
+    let (spawner, mut sides, _) = stand();
+    let approve: &Approver<'_> = &|_| Box::pin(async { Choice::Once });
+    let going = AtomicBool::new(false);
+    let started = spawner.spawn(Path::new("opencode"), &["acp".into()], Path::new("/w"), &[]).unwrap();
+    let breaks = tokio::spawn(opencode_that_breaks_off(sides.recv().await.unwrap(), true));
+    let turn = acp::run(started, Path::new("/w"), "opencode/big-pickle", Some("ses_1"), None, None, None, "Look", &[], &going, &mut |_| {}, approve).await.unwrap();
+    assert!(turn.broke_off && turn.error.is_some(), "{turn:?}");
+    assert_eq!((turn.cost_usd, turn.tokens.input, turn.session.as_deref()), (Some(0.08), 1540, Some("ses_1")));
+    breaks.await.unwrap();
+
+    // The session is gone: nothing is asked in a new one, which would know nothing of the conversation.
+    let started = spawner.spawn(Path::new("opencode"), &["acp".into()], Path::new("/w"), &[]).unwrap();
+    let side = tokio::spawn(opencode_that_breaks_off(sides.recv().await.unwrap(), false));
+    let turn = acp::run(started, Path::new("/w"), "opencode/big-pickle", Some("ses_0"), None, None, None, "Look", &[], &going, &mut |_| {}, approve).await.unwrap();
+    assert!(turn.gone && turn.tokens == prices::Tokens::default(), "{turn:?}");
+    side.abort();
+}

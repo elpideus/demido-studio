@@ -1547,11 +1547,13 @@ impl Providers {
 
     /// What the requests made for one answer cost, and whether all of it is the providers' own figure.
     pub fn cost_of(&self, message: &str) -> Result<Option<(f64, bool)>> {
-        self.db.with(|c| {
-            c.query_row("SELECT sum(cost_usd), min(exact) FROM usage WHERE message_id = ?1", [message], |r| {
-                Ok(r.get::<_, Option<f64>>(0)?.map(|cost| (cost, r.get::<_, Option<i64>>(1).ok().flatten() == Some(1))))
-            })
-        })
+        self.db.with(|c| cost_in(c, message))
+    }
+
+    /// Writes on an answer that has ended what it cost as it is known now: its provider's own figure may have come
+    /// between the counting and the end.
+    pub(crate) fn put_cost_right(&self, message: &str) -> Result<()> {
+        cost_on(&self.db, message).map(|_| ())
     }
 
     /// The tokens of the requests made for one answer, all together, as an answer that never came to its end shows them.
@@ -1815,7 +1817,7 @@ impl Providers {
             && def.id == "openrouter"
             && let Some(id) = &said.id
         {
-            self.true_cost_later(row, id, &key, json!({ "provider": def.id, "account": account.id, "session": asking.session }), model);
+            self.true_cost_later(row, id, &key, json!({ "provider": def.id, "account": account.id, "session": asking.session }), model, asking.message);
         }
         if let Some(why) = failed {
             return Err(why);
@@ -1835,9 +1837,10 @@ impl Providers {
 
     /// Asks OpenRouter what an answer that was cut short really cost, once it knows, and puts that in place of what was
     /// reckoned here. When it does not say, the reckoned figure stays, which is on the high side.
-    fn true_cost_later(&self, row: i64, id: &str, key: &str, told: Value, model: &str) {
+    fn true_cost_later(&self, row: i64, id: &str, key: &str, told: Value, model: &str, message: Option<&str>) {
         let asked = self.http.get(format!("{}/generation?id={}", self.base("openrouter"), percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC))).bearer_auth(key);
         let (db, events, model, waits) = (self.db.clone(), self.events.clone(), model.to_string(), self.tries_again_after);
+        let message = message.map(str::to_string);
         tokio::spawn(async move {
             for wait in waits {
                 tokio::time::sleep(wait).await;
@@ -1862,11 +1865,40 @@ impl Providers {
                 }
                 let mut told = told;
                 (told["cost_usd"], told["exact"]) = (json!(cost), json!(true));
+                let session = told["session"].as_str().map(str::to_string);
                 events.tell("provider.used", Some(&model), told);
+                // The answer itself says what it cost: it is put right there too.
+                if let Some(message) = &message {
+                    match cost_on(&db, message) {
+                        Ok(Some((usd, exact))) => events.tell("message.cost", session.as_deref(), json!({ "message": message, "cost_usd": usd, "cost_exact": exact })),
+                        Ok(None) => {}
+                        Err(e) => tracing::warn!("What a stopped answer cost could not be written on it: {e}"),
+                    }
+                }
                 return;
             }
         });
     }
+}
+
+/// What the requests made for one answer cost, and whether all of it is the providers' own figure.
+fn cost_in(c: &rusqlite::Connection, message: &str) -> rusqlite::Result<Option<(f64, bool)>> {
+    c.query_row("SELECT sum(cost_usd), min(exact) FROM usage WHERE message_id = ?1", [message], |r| {
+        Ok(r.get::<_, Option<f64>>(0)?.map(|cost| (cost, r.get::<_, Option<i64>>(1).ok().flatten() == Some(1))))
+    })
+}
+
+/// Writes what an answer cost, as it is known now, on the answer. `None` where that is not to be done: nothing was
+/// counted for it, or it has not ended (it is counted when it does).
+fn cost_on(db: &Db, message: &str) -> Result<Option<(f64, bool)>> {
+    db.with(|c| {
+        let Some((usd, exact)) = cost_in(c, message)? else { return Ok(None) };
+        let changed = c.execute(
+            "UPDATE messages SET timings = json_set(timings, '$.cost_usd', ?2, '$.cost_exact', json(?3)) WHERE id = ?1 AND timings IS NOT NULL",
+            rusqlite::params![message, usd, if exact { "true" } else { "false" }],
+        )?;
+        Ok((changed > 0).then_some((usd, exact)))
+    })
 }
 
 /// What the person is told where the connection was lost half way. How it was lost is for the log.

@@ -578,9 +578,9 @@ const MessageView = memo(function MessageView({ m, tasks, changes, asking, propo
           {m.state === 'done' && m.content.trim() && <PinButton m={m} />}
           {request && <Tip label="Ask again"><Button variant="ghost" size="sm" iconOnly aria-label="Ask again" disabled={answering} onClick={() => (after > 0 ? setAgain(true) : ask())}><Icon icon={RotateCcw} size="sm" /></Button></Tip>}
           {m.state === 'done' && m.content.trim() && <><ReadItAloud m={m} /><KeepAsFile m={m} /></>}
-          {t && t.written > 0 && (
+          {t && (t.written > 0 || (t.cost_usd ?? 0) > 0) && (
             <Tip label={<>{m.model}<br />{t.written} tokens written{t.per_second > 0 ? `, ${Math.round(t.per_second)} a second` : ''}<br />Prompt: {t.read} read, {t.reused} reused{t.cost_usd !== undefined ? <><br />{dollars(t.cost_usd)}{byProgram(m.model) ? ` by ${at}'s own count` : t.cost_exact ? '' : ' (estimated)'}</> : null}</>}>
-              <span className="chat__meta">{t.per_second > 0 ? `${Math.round(t.per_second)} t/s` : `${t.written} t`}{t.cost_usd !== undefined ? ` · ${dollars(t.cost_usd)}` : ''}</span>
+              <span className="chat__meta">{[t.per_second > 0 ? `${Math.round(t.per_second)} t/s` : t.written > 0 ? `${t.written} t` : null, t.cost_usd !== undefined ? dollars(t.cost_usd) : null].filter(Boolean).join(' · ')}</span>
             </Tip>
           )}
           {/* In a session with a folder, an answer about files that read no file is an answer from nowhere. Small models write those. */}

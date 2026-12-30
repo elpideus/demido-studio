@@ -2306,6 +2306,11 @@ impl Chat {
         let ended = self.sessions.finish(&answer_id, &ending.content, Some(&ending.thought), ending.state, why, timings.as_ref()).map(|_| {
             // Stored: from here on there is nothing left to lose.
             live.is_stored();
+            if let (Some((_, false)), Some(p)) = (cost, &self.providers)
+                && let Err(e) = p.put_cost_right(&answer_id)
+            {
+                tracing::warn!("What an answer cost could not be written on it: {e}");
+            }
             let kind = match ending.state {
                 "stopped" => "message.stopped",
                 "failed" => "message.failed",

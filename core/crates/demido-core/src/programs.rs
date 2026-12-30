@@ -95,6 +95,10 @@ pub struct Turn {
     /// Why the turn failed, in the program's words.
     pub error: Option<String>,
     pub stopped: bool,
+    /// It ended without saying how the turn went. What it used until then is what was heard of it on the way.
+    pub broke_off: bool,
+    /// The session it was to go on in is not there any more: nothing was asked, and it is to begin a new one.
+    pub gone: bool,
 }
 
 /// A started program: where to write to it and where to read it.

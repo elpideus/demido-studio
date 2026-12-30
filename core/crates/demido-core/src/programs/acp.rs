@@ -75,6 +75,8 @@ struct Rpc {
 struct Seen {
     /// The session's whole cost in dollars, as its last `usage_update` said.
     cost: Option<f64>,
+    /// The tokens its last request read and wrote, as the same said.
+    used: Option<u64>,
 }
 
 impl Rpc {
@@ -244,7 +246,10 @@ fn updated(update: &Value, seen: &mut Seen) -> Vec<Event> {
                 out.push(Event::ToolDone { id: update["toolCallId"].as_str().unwrap_or_default().into(), result: content_text(update), failed: status == "failed" });
             }
         }
-        "usage_update" => seen.cost = update["cost"]["amount"].as_f64().or(seen.cost),
+        "usage_update" => {
+            seen.cost = update["cost"]["amount"].as_f64().or(seen.cost);
+            seen.used = update["used"].as_u64().or(seen.used);
+        }
         "session_info_update" => {
             if let Some(retry) = update["_meta"]["opencode/retry"].as_object() {
                 out.push(Event::Retrying(retry.get("error").and_then(|e| e["message"].as_str()).unwrap_or("a request failed").to_string()));
@@ -330,6 +335,12 @@ pub(super) async fn run(
     let Some(Opened { session, new, takes_images }) = opening.transpose()? else {
         return Ok(Turn { stopped: true, ..Turn::default() });
     };
+    // The session it was to go on in is gone. Whoever called has to say the conversation from its beginning.
+    if new && resume.is_some() {
+        return Ok(Turn { gone: true, ..Turn::default() });
+    }
+    // What is said of the tokens from here on is of this turn.
+    seen.used = None;
     let mut blocks = Vec::new();
     if new && let Some(first) = told_first {
         blocks.push(json!({ "type": "text", "text": first, "annotations": { "audience": ["assistant"] } }));
@@ -338,13 +349,19 @@ pub(super) async fn run(
     blocks.extend(picture_blocks(pictures, takes_images));
     let answered = rpc.call("session/prompt", json!({ "sessionId": session, "prompt": blocks }), Some((stop, &session)), on, approve, &mut seen).await;
     let answered = match answered {
-        // It did not end the turn it was asked to end, or ended itself: the answer is over all the same, with what had
-        // come of it. The process ends with `rpc`; the next message starts another, which takes the session up again.
-        Err(e) if stop.load(Ordering::Relaxed) => {
-            tracing::info!("{e}");
-            return Ok(Turn { cost_usd: seen.cost, session: Some(session), stopped: true, ..Turn::default() });
+        Ok(answered) => answered,
+        Err(e) => {
+            // How a turn that ends so went is not said: of its tokens only what its last request read and wrote is known,
+            // which is less than it used, and never more.
+            let turn = Turn { cost_usd: seen.cost, tokens: prices::Tokens { input: seen.used.unwrap_or(0), ..Default::default() }, session: Some(session), ..Turn::default() };
+            // It did not end the turn it was asked to end, or ended itself: the answer is over all the same, with what had
+            // come of it. The process ends with `rpc`; the next message starts another, which takes the session up again.
+            if stop.load(Ordering::Relaxed) {
+                tracing::info!("{e}");
+                return Ok(Turn { stopped: true, ..turn });
+            }
+            return Ok(Turn { error: Some(e.to_string()), broke_off: true, ..turn });
         }
-        answered => answered?,
     };
     let _ = rpc.stdin.shutdown().await;
     let usage = &answered["usage"];
@@ -365,6 +382,7 @@ pub(super) async fn run(
             _ => None,
         },
         stopped: reason == "cancelled",
+        ..Turn::default()
     })
 }
 
@@ -400,7 +418,7 @@ async fn open(
     };
     let mut opened = None;
     if let Some(id) = resume {
-        // A session that is gone is begun again; the conversation is then given to it from Demido's side.
+        // One that is gone is begun again.
         if let Ok(said) = rpc.call("session/resume", json!({ "sessionId": id, "cwd": place, "mcpServers": servers }), None, on, approve, seen).await {
             opened = Some((id.to_string(), said, false));
         }

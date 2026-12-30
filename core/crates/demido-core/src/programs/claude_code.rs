@@ -21,6 +21,7 @@
 //! it uses. Its own report of that (`apiKeySource`) is shown, so a key in the environment that bills per
 //! token is not missed.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -163,7 +164,9 @@ pub(super) fn read_line(said: &Value, text_so_far: &mut String, done: &mut Optio
         ("result", subtype) => {
             let u = &said["usage"];
             let failed = said["is_error"] == true || subtype.is_some_and(|s| s != "success");
-            let words = said["result"].as_str().map(str::to_string);
+            // One that failed before it began says why in a list of its own.
+            let told = || said["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
+            let words = said["result"].as_str().map(str::to_string).or_else(|| Some(told()).filter(|_| failed));
             *done = Some(Turn {
                 result: words.clone(),
                 cost_usd: said["total_cost_usd"].as_f64(),
@@ -175,12 +178,79 @@ pub(super) fn read_line(said: &Value, text_so_far: &mut String, done: &mut Optio
                 },
                 session: said["session_id"].as_str().map(str::to_string),
                 error: failed.then(|| words.filter(|w| !w.trim().is_empty()).unwrap_or_else(|| format!("Claude Code ended the turn with {}.", subtype.unwrap_or("an error")))),
-                stopped: false,
+                // Claude Code 2.1.358, asked for a session that is not in its profile (it throws old ones away itself).
+                gone: said["startup_failure_reason"] == "resume_target_not_found",
+                ..Turn::default()
             });
         }
         _ => {}
     }
     out
+}
+
+/// What a turn used until now, heard message by message on the way: what is known of one that never says how it ended.
+#[derive(Default)]
+pub(super) struct SoFar {
+    /// Each of the model's messages, by its name: the model, and its tokens.
+    messages: HashMap<String, (String, prices::Tokens)>,
+    /// The message being written now, by who writes it (a subagent is known by the tool that began it).
+    writing: HashMap<String, String>,
+    /// The session, once something was said in it: until then there may be none to go on in.
+    session: Option<String>,
+}
+
+impl SoFar {
+    pub(super) fn hear(&mut self, said: &Value) {
+        let who = said["parent_tool_use_id"].as_str().unwrap_or_default();
+        let (id, model, usage) = match said["type"].as_str() {
+            Some("assistant") => (said["message"]["id"].as_str().map(str::to_string), &said["message"]["model"], &said["message"]["usage"]),
+            Some("stream_event") => {
+                let event = &said["event"];
+                match event["type"].as_str() {
+                    Some("message_start") => {
+                        let id = event["message"]["id"].as_str().map(str::to_string);
+                        if let Some(id) = &id {
+                            self.writing.insert(who.into(), id.clone());
+                        }
+                        (id, &event["message"]["model"], &event["message"]["usage"])
+                    }
+                    Some("message_delta") => (self.writing.get(who).cloned(), &Value::Null, &event["usage"]),
+                    _ => (None, &Value::Null, &Value::Null),
+                }
+            }
+            _ => return,
+        };
+        self.session = said["session_id"].as_str().map(str::to_string).or(self.session.take());
+        let Some(id) = id else { return };
+        let (known, t) = self.messages.entry(id).or_default();
+        if let Some(model) = model.as_str() {
+            *known = model.into();
+        }
+        // Said again with every part of the message, and each time for the whole of it.
+        for (of, name) in [(&mut t.input, "input_tokens"), (&mut t.cached, "cache_read_input_tokens"), (&mut t.cache_written, "cache_creation_input_tokens"), (&mut t.output, "output_tokens")] {
+            *of = (*of).max(usage[name].as_u64().unwrap_or(0));
+        }
+    }
+
+    pub(super) fn tokens(&self) -> prices::Tokens {
+        self.messages.values().fold(prices::Tokens::default(), |all, (_, t)| prices::Tokens {
+            input: all.input + t.input,
+            cached: all.cached + t.cached,
+            cache_written: all.cache_written + t.cache_written,
+            output: all.output + t.output,
+        })
+    }
+
+    /// At API prices, as Claude Code's own figure is.
+    pub(super) fn cost(&self) -> Option<f64> {
+        let of = |(model, t): &(String, prices::Tokens)| prices::of("anthropic", model).map(|(price, _)| prices::cost(&price, t, prices::ANTHROPIC_CACHE_WRITE));
+        (!self.messages.is_empty()).then(|| self.messages.values().filter_map(of).sum())
+    }
+
+    /// The turn, as far as it is known.
+    fn turn(self) -> Turn {
+        Turn { tokens: self.tokens(), cost_usd: self.cost(), session: self.session, ..Turn::default() }
+    }
 }
 
 /// Claude Code's words for "not signed in", for a person.
@@ -222,7 +292,7 @@ pub(super) async fn run(mut started: Started, prompt: &str, pictures: &[super::P
         None => return Ok(Turn { stopped: true, ..Turn::default() }),
     }
     let mut out = Said::by(started.stdout);
-    let (mut text, mut done) = (String::new(), None);
+    let (mut text, mut done, mut so_far) = (String::new(), None, SoFar::default());
     // When it was asked to stop, and whether it was sent SIGINT since.
     let (mut asked_to_stop, mut signalled): (Option<tokio::time::Instant>, bool) = (None, false);
     loop {
@@ -265,6 +335,7 @@ pub(super) async fn run(mut started: Started, prompt: &str, pictures: &[super::P
         };
         let Some(line) = line else { break };
         let Ok(said) = serde_json::from_str::<Value>(&line) else { continue };
+        so_far.hear(&said);
         for event in read_line(&said, &mut text, &mut done) {
             on(event);
         }
@@ -285,10 +356,11 @@ pub(super) async fn run(mut started: Started, prompt: &str, pictures: &[super::P
             }
             Ok(turn)
         }
-        None if asked_to_stop.is_some() => Ok(Turn { stopped: true, ..Turn::default() }),
+        None if asked_to_stop.is_some() => Ok(Turn { stopped: true, ..so_far.turn() }),
         None => {
             let said = started.stderr.lock().unwrap_or_else(|e| e.into_inner()).trim().to_string();
-            Err(Error::Other(if said.is_empty() { "Claude Code ended without saying how the turn went.".into() } else { as_said(&said) }))
+            let why = if said.is_empty() { "Claude Code ended without saying how the turn went.".into() } else { as_said(&said) };
+            Ok(Turn { error: Some(why), broke_off: true, ..so_far.turn() })
         }
     }
 }

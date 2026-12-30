@@ -123,3 +123,32 @@ async fn what_an_answer_that_broke_off_cost_is_shown_on_it() {
     assert!(timings.cost_usd.is_some_and(|cost| cost > 0.0) && timings.written > 0, "{timings:?}");
     w.end().await;
 }
+
+/// OpenRouter says what an answer that was stopped really cost a moment after it: the answer shows that then, and the
+/// window is told.
+#[tokio::test]
+async fn an_answer_shows_what_it_really_cost_once_its_provider_says_it() {
+    use crate::providers::tests::Goes;
+    let mut w = world("cost-put-right");
+    let (chat, seen, session) = paid(&w).await;
+    w.chat = chat;
+    let mut events = w.events.listen();
+    seen.lock().unwrap().goes.push_back(Goes::BreaksAfter(2));
+    w.chat.say(&session.id, "Where is Rome?").unwrap();
+    let answer = w.answered(&session.id).await;
+    assert_eq!(answer.timings.and_then(|t| t.cost_exact), Some(false), "counted here at first");
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let e = events.recv().await.unwrap();
+            if e.kind == "message.cost" {
+                return e;
+            }
+        }
+    })
+    .await
+    .expect("the window is told");
+    assert_eq!((told.subject.as_deref(), &told.data), (Some(session.id.as_str()), &json!({ "message": answer.id, "cost_usd": 0.0042, "cost_exact": true })));
+    let timings = w.sessions.message(&answer.id).unwrap().timings.unwrap();
+    assert_eq!((timings.cost_usd, timings.cost_exact), (Some(0.0042), Some(true)));
+    w.end().await;
+}
