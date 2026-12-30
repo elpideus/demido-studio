@@ -167,6 +167,15 @@ jobs:
           # Demido asks it for its version, for the name it sends (Z18); on each system it answers. (macOS has no
           # `timeout`: the job's own time limit is the bound.)
           "$program" --version
+      - name: A browser the system does not know says how to allow it (Linux)
+        if: runner.os == 'Linux'
+        # Ubuntu lets only programs with an AppArmor profile make the walls of a sandbox, and a browser needs them too. First
+        # as it is for a person who has not allowed it yet; then the tests get what `demido sandbox allow` and the .deb give
+        # Demido, and what they start has it from them, as what Demido starts does.
+        run: |
+          DEMIDO_EXPECT_NO_PROFILE=1 cargo test --manifest-path core/Cargo.toml --locked -p demido-core --lib a_browser_the_system_does_not_know
+          printf 'abi <abi/4.0>,\nprofile demido-tests "%s/core/target/debug/{,deps/}*" flags=(unconfined) {\n  userns,\n}\n' "$PWD" | sudo tee /etc/apparmor.d/demido-tests
+          sudo apparmor_parser -r -T -W /etc/apparmor.d/demido-tests
       - name: Tests
         run: cargo test --manifest-path core/Cargo.toml --locked
       - name: It runs and reads this computer

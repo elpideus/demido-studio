@@ -298,6 +298,29 @@ pub(crate) struct Ordinary {
     pub(crate) languages: String,
 }
 
+/// Why a browser that ended as soon as it was started cannot run on this computer, where that is something a person can put
+/// right: a library of the system's is missing, or the system lets only programs it knows make the walls a browser needs.
+async fn cannot_run(program: &std::path::Path) -> Option<String> {
+    let asked = tokio::process::Command::new(program).arg("--version").stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+    let said = tokio::time::timeout(std::time::Duration::from_secs(10), asked).await.ok().and_then(Result::ok);
+    if let Some(library) = said.as_ref().and_then(|out| missing_library(&String::from_utf8_lossy(&out.stderr)).map(str::to_string)) {
+        return Some(format!(
+            "the browser cannot start: this computer has no {library}. A Chrome needs some libraries that a system without a desktop leaves out; docs/INSTALL.md has the line that installs them"
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    if crate::sandbox::known::asks_for_a_profile() {
+        return Some(format!("the browser cannot start: it keeps pages in a sandbox, and this system lets only programs it knows make one. {}", crate::sandbox::known::how_to_allow()));
+    }
+    None
+}
+
+/// The library Linux says it did not find, as it says it of the first one missing.
+fn missing_library(said: &str) -> Option<&str> {
+    let (library, _) = said.split_once("error while loading shared libraries: ")?.1.split_once(": ")?;
+    (!library.is_empty() && !library.contains(char::is_whitespace)).then_some(library)
+}
+
 impl Ordinary {
     /// For a version of the browser (`158.0.8127.88`).
     pub(crate) fn of(full: &str) -> Ordinary {
@@ -815,7 +838,11 @@ impl Browser {
         }
         args.push("about:blank".into());
         let cdp = cdp::Cdp::start(&program, &args).map_err(|e| format!("the browser could not start ({e})"))?;
-        let version = cdp.call("Browser.getVersion", json!({}), None).await?;
+        let version = match cdp.call("Browser.getVersion", json!({}), None).await {
+            Ok(version) => version,
+            Err(why) if why == cdp::STOPPED => return Err(cannot_run(&program).await.unwrap_or_else(|| "the browser ended as soon as it was started".into())),
+            Err(why) => return Err(why),
+        };
         // What an ordinary Chrome of this version says and sends here (the owner's decision, Z18).
         let agent = ordinary.unwrap_or_else(|| Ordinary::of(version.get("product").and_then(Value::as_str).and_then(|p| p.split('/').nth(1)).unwrap_or("0.0.0.0")));
         let _ = self.events.append("browser.started", None, json!({ "product": version.get("product"), "profile": Self::profile_in(key) }));

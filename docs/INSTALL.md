@@ -78,7 +78,15 @@ server, add it yourself, once, and start Demido again; it allows this one progra
 sudo ./demido sandbox allow
 ```
 
-With the AppImage, Demido shows you the exact line to run when a model first needs it.
+With the AppImage, Demido shows you the exact line to run when a model or the Browser first needs it: the browser keeps pages in a
+sandbox of its own, under the same rule.
+
+**The Browser on a system without a desktop** (a small server, a container) may miss libraries that every Chrome needs. On Ubuntu
+24.04 and later and Debian 13:
+
+```bash
+sudo apt install libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libdbus-1-3 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0 libasound2t64 libatspi2.0-0t64
+```
 
 ## The server
 

@@ -833,3 +833,53 @@ async fn a_model_runs_its_script_and_reads_the_log_and_the_person_gives_files_co
     assert_eq!(browser.zoom("s1", 0).await, 1.0);
     browser.end().await;
 }
+
+/// The words when `program` is asked to open something, as the person's own browser.
+#[cfg(unix)]
+async fn asked_of(program: PathBuf) -> Result<(), String> {
+    let home = crate::testing::TempDir::new("demido-browser-cannot");
+    let events = Arc::new(EventLog::new(Arc::new(crate::db::Db::memory().unwrap())));
+    let web = Arc::new(Web::with(None, crate::web::Sources::default(), Vec::new()));
+    let browser = Browser::new(&home, web, events).for_a_test(program, Vec::new()).shared();
+    let opened = browser.open_tab("me", None).await;
+    browser.end().await;
+    opened
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_cannot_run_here_says_what_is_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::testing::TempDir::new("demido-browser-lacks");
+    let program = dir.join("chrome");
+    for (says, told) in [
+        ("$0: error while loading shared libraries: libnss3.so: cannot open shared object file: No such file or directory", "this computer has no libnss3.so"),
+        ("Trace/breakpoint trap", if missing_a_profile() { "sandbox allow" } else { "ended as soon as it was started" }),
+    ] {
+        std::fs::write(&program, format!("#!/bin/sh\necho \"{says}\" >&2\nexit 127\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let why = asked_of(program.clone()).await.unwrap_err();
+        assert!(why.contains(told), "{why}");
+    }
+}
+
+/// Whether this is Ubuntu's rule, and these tests have no profile.
+#[cfg(unix)]
+fn missing_a_profile() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::sandbox::known::asks_for_a_profile();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// The checks run this one before they give the tests a profile (.github/workflows/ci.yml): the real browser, on a system that
+/// does not let it make its walls.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_browser_the_system_does_not_know_says_how_to_allow_it() {
+    if std::env::var_os("DEMIDO_EXPECT_NO_PROFILE").is_none() {
+        return;
+    }
+    let why = asked_of(shell().expect("a real browser")).await.unwrap_err();
+    assert!(why.contains("sudo") && why.contains("sandbox allow") && why.contains("start Demido again"), "{why}");
+}

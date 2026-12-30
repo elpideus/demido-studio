@@ -7,8 +7,20 @@ use std::path::{Path, PathBuf};
 const PROFILES: &str = "/etc/apparmor.d";
 
 /// Whether this system has that rule.
-pub(super) fn only_known_programs() -> bool {
+fn only_known_programs() -> bool {
     std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").is_ok_and(|on| on.trim() == "1")
+}
+
+/// Whether it has, and this Demido has no profile yet: what it starts makes no walls either.
+pub(crate) fn asks_for_a_profile() -> bool {
+    let has_none = |profile: String| profile.trim_end_matches(['\n', '\0']) == "unconfined";
+    only_known_programs() && std::fs::read_to_string("/proc/self/attr/current").map_or(true, has_none)
+}
+
+/// What a person does about it, once.
+pub(crate) fn how_to_allow() -> String {
+    let me = std::env::current_exe().map_or_else(|_| "demido".to_string(), |me| format!("\"{}\"", me.display()));
+    format!("Allow it to Demido once, in a terminal: sudo {me} sandbox allow. Then start Demido again.")
 }
 
 /// The profile's name and what is in it. A name of its own for each place a Demido may be in.

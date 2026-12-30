@@ -47,7 +47,7 @@ use utoipa::ToSchema;
 #[cfg(windows)]
 pub(crate) mod job;
 #[cfg(target_os = "linux")]
-mod known;
+pub(crate) mod known;
 #[cfg(target_os = "linux")]
 pub use known::allow;
 #[cfg(windows)]
@@ -146,12 +146,7 @@ impl Sandbox {
             let tried = found.command(&folder, "exit 0").and_then(|(mut c, _)| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| e.to_string()));
             match tried {
                 Ok(out) if out.status.success() => found,
-                Ok(_) if known::only_known_programs() => Self::none(match std::env::current_exe() {
-                    Ok(me) => {
-                        format!("This system lets only programs it knows make a sandbox. Allow it to Demido once, in a terminal: sudo \"{}\" sandbox allow. Then start Demido again.", me.display())
-                    }
-                    Err(_) => "This system lets only programs it knows make a sandbox: `sudo demido sandbox allow` allows it to Demido.".into(),
-                }),
+                Ok(_) if known::asks_for_a_profile() => Self::none(format!("This system lets only programs it knows make a sandbox. {}", known::how_to_allow())),
                 Ok(out) => {
                     Self::none(format!("bubblewrap is installed, and this system does not let it work: {}.", String::from_utf8_lossy(&out.stderr).trim().lines().next().unwrap_or("it said nothing")))
                 }
