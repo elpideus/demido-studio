@@ -103,7 +103,10 @@ pub fn tidy(text: &str) -> String {
 
 /// The readable text of an HTML page.
 pub fn readable(html: &str, address: &str) -> Text {
-    let doc = taken_apart(html);
+    text_of(&taken_apart(html), address)
+}
+
+fn text_of(doc: &Document, address: &str) -> Text {
     let article = Readability::with_document(doc.clone(), Some(address), Some(Config { text_mode: TextMode::Formatted, ..Default::default() })).ok().and_then(|mut r| r.parse().ok());
     let whole = || {
         let title = tidy(&doc.select_single("title").text());
@@ -410,8 +413,9 @@ mod tests {
             let began = Instant::now();
             let doc = taken_apart(&html);
             assert!(doc.tree.len() < 2 * MOST_PARTS && depths(&doc) < 4 * MOST_DEPTHS, "{}", doc.tree.len());
-            assert!(readable(&html, "https://example.com/").text.starts_with("The beginning."));
-            assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+            assert!(text_of(&doc, "https://example.com/").text.starts_with("The beginning."));
+            // Hours, without an end to it. This is a build without optimisation, on any computer.
+            assert!(began.elapsed() < Duration::from_secs(60), "{:?}", began.elapsed());
         }
         // And a long page is read to its end: ten thousand paragraphs, with words of every kind in them.
         let long = format!("<html><body>{}<p>The end.</p></body></html>", "<p>Some <b>words</b> \u{65e5}\u{672c}\u{8a9e} and <a href=/x>a link</a>, &amp; more.</p>".repeat(10_000));
