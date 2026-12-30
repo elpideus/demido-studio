@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { MANIFEST, isVersion, readGiven, wholeRelease, whenStarted } from './release-files.mjs'
+import { CHECKSUMS, MANIFEST, archiveName, installerName, isVersion, readGiven, wholeRelease, whenStarted } from './release-files.mjs'
 
 /** `gh` with these words, and what it answered. */
 function askGh(words, input) {
@@ -30,6 +30,43 @@ function askGh(words, input) {
   if (run.error) throw new Error(`gh could not be started: ${run.error.message}`)
   if (run.status !== 0) throw new Error(`gh ${words.slice(0, 3).join(' ')}: ${run.stderr.trim() || run.stdout.trim()}`)
   return run.stdout
+}
+
+/** Each kind of computer, as a person would call theirs, with the desktop app's file for it. */
+const COMPUTERS = [
+  ['Windows', 'windows-x64', 'setup.exe'], ['Windows with an ARM processor', 'windows-arm64', 'setup.exe'],
+  ['Mac with an Apple chip', 'macos-arm64', 'dmg'], ['Mac with an Intel chip', 'macos-x64', 'dmg'],
+  ['Debian, Ubuntu, Mint', 'linux-x64', 'deb'], ['Fedora, openSUSE', 'linux-x64', 'rpm'], ['Another Linux', 'linux-x64', 'AppImage'],
+  ['Debian, Ubuntu with an ARM processor', 'linux-arm64', 'deb'], ['Fedora, openSUSE with an ARM processor', 'linux-arm64', 'rpm'], ['Another Linux with an ARM processor', 'linux-arm64', 'AppImage'],
+]
+
+/** What the release's page says: what is new (CHANGELOG.md's part for this version), which file is for whom, and how finished it is (release-status.txt, which the downloads carry too). */
+export function pageText({ repo, tag, version, changelog, status }) {
+  const parts = changelog.split(/^## /m).slice(1).map((p) => ({ title: p.split('\n', 1)[0].trim(), text: p.slice(p.indexOf('\n')).trim() }))
+  const mine = parts.find((p) => p.title === version || p.title.startsWith(`${version} `))
+  if (!mine) throw new Error(`CHANGELOG.md has no part for ${version}: write one ("## ${version}"), it is what the release's page begins with`)
+  const at = `https://github.com/${repo}/blob/${tag}`
+  const file = (name) => `[${name.slice(name.lastIndexOf(version) + version.length + 1)}](https://github.com/${repo}/releases/download/${tag}/${name})`
+  // GitHub ends a line there where the text does: a paragraph is one line.
+  const unwrap = (text) => text.replace(/(?<!\n)\n(?!\n|- ) */g, ' ')
+  // The page is not in the repository's folder: a link to one of its files needs the whole address.
+  const news = unwrap(mine.text).replace(/\]\((?!https?:|#)([^)]+)\)/g, `](${at}/$1)`)
+  return `${news}
+
+## Which file to take
+
+The desktop app is for the computer you sit at. The server has no window of its own: you open it in a browser, also from another computer when you let it. Both hold the whole of Demido.
+
+| Your computer | Desktop app | Server |
+|---|---|---|
+${COMPUTERS.map(([who, platform, kind]) => `| ${who} | ${file(installerName(version, platform, kind))} | ${file(archiveName(version, platform))} |`).join('\n')}
+
+[How to install it](${at}/docs/INSTALL.md), why Windows and macOS warn you the first time, and how to check a file against [${CHECKSUMS}](https://github.com/${repo}/releases/download/${tag}/${CHECKSUMS}). [How to use it](${at}/docs/GUIDE.md). Something wrong? [Say so](https://github.com/${repo}/issues).
+
+## How finished it is
+
+${unwrap(status.trim().split('\n').filter((line) => !line.startsWith(CHECKSUMS)).join('\n').replace(/^STATUS: (.+)$/m, '**$1.**'))}
+`
 }
 
 /** Every page of a list. */
@@ -122,12 +159,14 @@ export function publish({ gh = askGh, say = console.log, repo, tag, version, dir
 function main([action, ...rest]) {
   const { in: dir, version, tag } = readGiven(rest)
   const repo = process.env.GH_REPO
-  const summary = (text) => process.env.GITHUB_STEP_SUMMARY && appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`)
+  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const text = (version, tag) => pageText({ repo: repo ?? process.env.GITHUB_REPOSITORY ?? 'elpideus/demido-studio', tag, version, changelog: read('../CHANGELOG.md'), status: read('./release-status.txt') })
+  const summary = (words) => process.env.GITHUB_STEP_SUMMARY && appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${words}\n`)
   if (action === 'whole') {
     if (typeof dir !== 'string' || !isVersion(version)) throw new Error('whole needs --in and --version')
     const files = whole(dir, version)
     for (const f of files) console.log(`${f.digest.slice(7)}  ${String(f.size).padStart(10)}  ${f.name}`)
-    summary(`A release would hold these ${files.length} files, and all are there.`)
+    summary(`A release would hold these ${files.length} files, and all are there. Its page would say:\n\n${text(version, `v${version}`)}`)
     return
   }
   if (!repo || typeof tag !== 'string') throw new Error('GH_REPO and --tag are needed')
@@ -137,7 +176,7 @@ function main([action, ...rest]) {
     if (said.includes('by hand')) console.log(`::warning::${said}`)
   } else if (action === 'publish') {
     if (typeof dir !== 'string' || !isVersion(version)) throw new Error('publish needs --in, --version and --tag')
-    const url = publish({ repo, tag, version, dir, notes: readFileSync(new URL('./release-status.txt', import.meta.url), 'utf8') })
+    const url = publish({ repo, tag, version, dir, notes: text(version, tag) })
     summary(`Published with all its files: ${url}`)
   } else {
     throw new Error('say ready, whole or publish')

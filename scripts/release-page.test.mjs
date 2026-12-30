@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { publish, ready, whole } from './release-page.mjs'
+import { pageText, publish, ready, whole } from './release-page.mjs'
 import { MANIFEST, wholeRelease } from './release-files.mjs'
 
 const V = '0.1.0'
@@ -155,4 +155,19 @@ test('files that people have are not replaced', () => {
   assert.match(ready({ gh: github().gh, repo: 'o/n', tag: TAG }), /nothing is out/)
   assert.match(ready({ gh: github({ releases: [draft({ draft: false })] }).gh, repo: 'o/n', tag: TAG }), /by hand/)
   assert.throws(() => ready({ gh: github({ releases: [draft({ draft: false, immutable: true })] }).gh, repo: 'o/n', tag: TAG }), /cannot be changed/)
+})
+
+test('the page says what is new, which file is for whom, and how finished it is', () => {
+  const changelog = '# Changelog\n\n## 1.3.0\n\nNot yet.\n\n## 1.2.0 (30 December 2026)\n\nFaster,\nand quieter.\n\n- One\n  thing\n- Two\n\n[More](README.md#more), [the plan](https://x.example/a).\n\n## 1.1.0\n\nOlder.\n'
+  const say = (version) => pageText({ repo: 'o/n', tag: `v${version}`, version, changelog, status: 'STATUS: PRE-ALPHA\nTried on two systems.\nSHA256SUMS.txt on the releases page lists the checksum of every file.\n' })
+  const said = say('1.2.0')
+  assert.ok(said.startsWith('Faster, and quieter.\n\n- One thing\n- Two\n\n[More](https://github.com/o/n/blob/v1.2.0/README.md#more), [the plan](https://x.example/a).\n'), said)
+  assert.ok(!said.includes('Not yet.') && !said.includes('Older.'))
+  assert.match(said, /\*\*PRE-ALPHA\.\*\* Tried on two systems\.\n$/)
+  // Every file it links to is one the release holds, and every one a person takes by hand is linked to.
+  const linked = [...said.matchAll(/releases\/download\/v1\.2\.0\/([^)]+)\)/g)].map((m) => m[1])
+  const held = new Set(wholeRelease('1.2.0'))
+  assert.deepEqual(linked.filter((name) => !held.has(name)), [])
+  assert.deepEqual([...held].filter((name) => !/\.sig$|app\.tar\.gz$|latest\.json$/.test(name) && !linked.includes(name)), [])
+  assert.throws(() => say('2.0.0'), /has no part for 2\.0\.0/)
 })
