@@ -260,7 +260,7 @@ impl Sandbox {
             let folder = folder.to_path_buf();
             std::thread::spawn(move || {
                 if let Err(why) = windows::give_back(&home, &folder) {
-                    tracing::warn!("{} was not all given back from the sandbox: {why}", folder.display());
+                    tracing::warn!("A folder was not all given back from the sandbox: {why}");
                 }
             });
         }

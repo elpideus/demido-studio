@@ -492,7 +492,7 @@ impl Bots {
                     pause = (pause * 2).min(Duration::from_secs(60));
                 }
                 Err(e) => {
-                    tracing::warn!("a message of the bot {name} was not sent: {e}");
+                    tracing::warn!("a message of the bot {id} was not sent: {e}");
                     break "failed";
                 }
             }

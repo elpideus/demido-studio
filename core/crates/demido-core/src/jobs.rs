@@ -50,7 +50,7 @@ where
             }
             Some(problem) => {
                 failed = failed.saturating_add(1);
-                tracing::error!("The job \"{name}\" failed {failed} times in a row: {problem}");
+                tracing::error!("The job {name} failed {failed} times in a row: {problem}");
                 if failed == SAYS_AFTER {
                     tell(&events, "job.failing", name, json!({ "what": what, "problem": problem }));
                 }

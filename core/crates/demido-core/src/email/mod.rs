@@ -292,6 +292,11 @@ fn vault_name(account: &str) -> String {
     format!("email.{account}")
 }
 
+/// What went wrong with an account, for the log: without its servers' names, which may be the person's own (F45).
+fn for_the_log(account: &Account, e: &Error) -> String {
+    [&account.imap_host, &account.smtp_host].into_iter().filter(|host| !host.is_empty()).fold(e.to_string(), |said, host| said.replace(host.as_str(), "its server"))
+}
+
 /// The TLS settings for every mail server: the system's own certificates, Rust's own crypto.
 fn tls() -> Result<Arc<rustls::ClientConfig>> {
     use rustls_platform_verifier::BuilderVerifierExt;
@@ -1113,7 +1118,7 @@ impl Mail {
         if account.incoming == "imap" {
             match self.draft_on_server(&account, &kept).await {
                 Ok(on) => kept.on_server = on,
-                Err(e) => tracing::warn!("A draft could not be kept on {}: {e}", account.imap_host),
+                Err(e) => tracing::warn!("A draft could not be kept on the server of the account {}: {}", account.id, for_the_log(&account, &e)),
             }
         }
         Ok(kept)
@@ -1169,7 +1174,7 @@ impl Mail {
                     let _ = session.logout().await;
                 }
                 Ok(None) => {}
-                Err(e) => tracing::warn!("A draft's copy on {} could not be taken out: {e}", account.imap_host),
+                Err(e) => tracing::warn!("A draft's copy on the server of the account {} could not be taken out: {}", account.id, for_the_log(&account, &e)),
             }
         }
         Ok(gone)
@@ -1364,7 +1369,7 @@ impl Mail {
                 Ok(Some(folder)) => Some(folder),
                 Ok(None) => None,
                 Err(e) => {
-                    tracing::warn!("The copy of a message sent could not be kept on {}: {e}", account.imap_host);
+                    tracing::warn!("The copy of a message sent could not be kept on the server of the account {}: {}", account.id, for_the_log(&account, &e));
                     None
                 }
             }

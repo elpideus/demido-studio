@@ -124,7 +124,7 @@ impl Vaults {
                 Ok(()) => {
                     whole.insert(key, w);
                 }
-                Err(e) => tracing::warn!("Changes in {path} are not followed: {e}"),
+                Err(e) => tracing::warn!("Changes in {key} are not followed: {:?}", e.kind),
             },
             Err(e) => tracing::warn!("{e}"),
         };
@@ -285,7 +285,8 @@ impl Vaults {
         if let Some(held) = now.held
             && before.held.as_ref().is_none_or(|b| (&b.why, &b.side) != (&held.why, &held.side))
         {
-            tracing::warn!("The vault \"{}\" is not kept in step now: {}", place.name, held.message);
+            // Without its name and the folders it is in, which `held.message` has: the log is sent along (F45).
+            tracing::warn!("The vault {} is not kept in step now: {} ({})", place.id, held.why, held.side);
             let _ = self.events.append("vault.held", Some(&place.id), json!({ "vault": place.name, "why": held.why, "side": held.side, "message": held.message, "can_go_on": held.go_on.is_some() }));
         }
     }
@@ -305,7 +306,7 @@ impl Vaults {
             if (moved || back)
                 && let Err(e) = self.step(&place, None, None)
             {
-                tracing::warn!("The vault \"{}\" could not be kept in step: {e}", place.name);
+                tracing::warn!("The vault {} could not be kept in step: {e}", place.id);
             }
         }
     }
@@ -428,7 +429,7 @@ impl Vaults {
                     && !rel.is_empty()
                     && let Err(e) = self.step(&place, Some(&rel), None)
                 {
-                    tracing::warn!("The vault \"{}\" could not be kept in step: {e}", place.name);
+                    tracing::warn!("The vault {} could not be kept in step: {e}", place.id);
                 }
             }
             _ => {}

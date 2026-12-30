@@ -4,6 +4,9 @@
 //! - `logs/demido.log`, and the one before it as `demido.log.1`: a few megabytes at most, readable by this user only.
 //! - What looks like a key is taken out before it is written, and so is what an address carries after its `?`: the log is
 //!   what people send along when they ask for help.
+//! - So is what is the person's own: what stands in quotes (what they wrote, and what things of theirs are called), where
+//!   their files are, mail addresses and telephone numbers. What Demido says of itself names their things by number, so
+//!   this is for what others say: an error that has a name in it.
 //! - `logs/problem.json`: why the server ended by an error, until it runs again.
 
 use std::fs::File;
@@ -19,8 +22,14 @@ const PROBLEM: &str = "problem.json";
 /// A log is put aside for a new one once it is this large, or this large when the server starts.
 const MOST: u64 = 5 * 1024 * 1024;
 const MOST_AT_START: u64 = 1024 * 1024;
-/// What is written in place of a key.
+/// What is written in place of a key, or of a person's own words.
 const HIDDEN: &str = "[hidden]";
+const A_PATH: &str = "[a path]";
+/// Where nothing is the person's: the system's folders, the source of Rust in a backtrace, and Demido's own addresses.
+const THE_SYSTEMS: &str = "/usr|/etc|/opt|/bin|/sbin|/lib|/lib64|/var|/tmp|/proc|/sys|/dev|/run|/nix|/snap|/app|/Applications|/Library|/System|/private|\
+    /rustc|/api|/enter|C:\\Windows|C:\\Program Files|C:\\Program Files (x86)|C:\\ProgramData";
+/// Except here: homes, and disks by the names people gave them.
+const NOT_THE_SYSTEMS: [&str; 2] = ["/var/home", "/run/media"];
 
 pub fn folder(home: &Path) -> PathBuf {
     home.join("logs")
@@ -36,6 +45,7 @@ pub struct Log {
     open: Option<File>,
     size: u64,
     most: u64,
+    places: Places,
 }
 
 impl Log {
@@ -43,7 +53,7 @@ impl Log {
         std::fs::create_dir_all(folder(home))?;
         let at = file(home);
         let size = std::fs::metadata(&at).map_or(0, |m| m.len());
-        let mut log = Self { open: Some(append(&at)?), at, size, most: MOST };
+        let mut log = Self { open: Some(append(&at)?), at, size, most: MOST, places: Places::of(home) };
         if size > MOST_AT_START {
             log.begin_anew();
         }
@@ -70,7 +80,7 @@ fn append(at: &Path) -> io::Result<File> {
 impl Write for Log {
     /// One call is one event, whole.
     fn write(&mut self, said: &[u8]) -> io::Result<usize> {
-        let text = without_secrets(&String::from_utf8_lossy(said));
+        let text = self.places.without_names(&without_secrets(&String::from_utf8_lossy(said)));
         if self.size + text.len() as u64 > self.most {
             self.begin_anew();
         }
@@ -217,6 +227,133 @@ fn looks_secret(word: &str) -> bool {
     word.split(['-', '_']).any(mixed) || (word.bytes().filter(u8::is_ascii_digit).count() >= 2 && turns * 3 >= word.len())
 }
 
+/// The folders that may be named in the log.
+struct Places {
+    /// The person's home folder, which has their name in it: written as `~`.
+    person: Vec<String>,
+    /// Demido's data folder, and the one it runs from.
+    own: Vec<String>,
+}
+
+impl Places {
+    fn of(home: &Path) -> Self {
+        // As it is called, and as it is really called.
+        let both = |folder: PathBuf| [folder.canonicalize().ok(), Some(folder)].into_iter().flatten();
+        let person: Vec<PathBuf> = directories::BaseDirs::new().into_iter().flat_map(|d| both(d.home_dir().to_path_buf())).collect();
+        let program = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+        let own = [Some(home.to_path_buf()), program].into_iter().flatten().flat_map(both).filter(|own| !person.iter().any(|p| p.starts_with(own)));
+        let said = |folder: &PathBuf| folder.display().to_string();
+        Self { own: own.map(|f| said(&f)).collect(), person: person.iter().map(said).collect() }
+    }
+
+    /// The text without what is the person's own in it. A guess by its look, as `without_secrets`, and on the same side.
+    fn without_names(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(c) = rest.chars().next() {
+            let before = out.chars().next_back().unwrap_or(' ');
+            let begins = !before.is_alphanumeric() && !matches!(before, '/' | '\\' | ':' | '.' | '_' | '-' | '~' | '@' | ']');
+            let cut = match c {
+                '"' if before != '\\' => Some(self.quoted(&out, rest)),
+                '`' => slip(&out, rest).map(|end| (HIDDEN.to_string(), end)),
+                '@' => mail_address(&mut out, rest).map(|end| (HIDDEN.to_string(), end)),
+                '+' if begins => telephone(rest).map(|end| (HIDDEN.to_string(), end)),
+                _ if begins && is_path(rest) => {
+                    let end = end_of_path(rest, before);
+                    Some(self.place(&rest[..end]).unwrap_or_else(|| (A_PATH.to_string(), end)))
+                }
+                _ => None,
+            };
+            let (said, end) = cut.unwrap_or_else(|| (c.to_string(), c.len_utf8()));
+            out.push_str(&said);
+            rest = &rest[end..];
+        }
+        out
+    }
+
+    /// What is written of a text in quotes, and where it ends. `before`: what stands before it.
+    fn quoted(&self, before: &str, text: &str) -> (String, usize) {
+        let line = &text[..text.find('\n').unwrap_or(text.len())];
+        let ends = line.char_indices().skip(1).find(|(at, c)| *c == '"' && !line[..*at].ends_with('\\')).map(|(at, _)| at);
+        let end = ends.map_or(line.len(), |at| at + 1);
+        let inside = &line[1..ends.unwrap_or(line.len())];
+        // The name of a field, the system's own words for an error, an address that was looked at already.
+        let field = text[end..].starts_with(':') && before.ends_with(['{', ',']);
+        if field || before.ends_with("message: ") || inside.starts_with("http://") || inside.starts_with("https://") {
+            return (line[..end].to_string(), end);
+        }
+        let said = match is_path(inside) {
+            true => self.place(inside).filter(|(_, used)| *used == inside.len()).map_or(A_PATH.to_string(), |(said, _)| said),
+            false => HIDDEN.to_string(),
+        };
+        (format!("\"{said}\""), end)
+    }
+
+    /// A place on the disk as the log may have it, and how much of the text that is: up to a space, since the text may go
+    /// on after it. `None`: it is one of the person's.
+    fn place(&self, path: &str) -> Option<(String, usize)> {
+        let inside = |folder: &str| path.strip_prefix(folder).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')));
+        let person = self.person.iter().map(String::as_str).find(|home| inside(home));
+        // A line of a program's source, as a backtrace has it.
+        let source = path.split_once(".rs:").is_some_and(|(name, line)| !name.contains(' ') && line.starts_with(|c: char| c.is_ascii_digit()));
+        let own = self.own.iter().map(String::as_str).find(|own| inside(own));
+        let systems = || THE_SYSTEMS.split('|').find(|f| inside(f)).filter(|_| person.is_none() && !NOT_THE_SYSTEMS.iter().any(|f| inside(f)));
+        let known = if source { "" } else { own.or_else(systems)? }.len();
+        let used = known + path[known..].find(char::is_whitespace).unwrap_or(path.len() - known);
+        Some((person.map_or_else(|| path[..used].to_string(), |home| format!("~{}", &path[home.len()..used])), used))
+    }
+}
+
+fn is_path(text: &str) -> bool {
+    let named = |rest: Option<&str>| rest.is_some_and(|r| r.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '?')));
+    let drive = text.starts_with(|c: char| c.is_ascii_alphabetic()) && (text[1..].starts_with(":\\") || (text[1..].starts_with(":/") && !text[1..].starts_with("://")));
+    drive || text.starts_with("file://") || named(text.strip_prefix('/')) || named(text.strip_prefix("\\\\"))
+}
+
+/// Where a path ends that a text goes on after. Its names may have spaces in them: rather a word of the text too many than
+/// a name too few.
+fn end_of_path(text: &str, before: char) -> usize {
+    // A backtrace has nothing after the line.
+    if let Some(end) = text.find(".rs:").map(|at| at + 4)
+        && !text[..end].contains(char::is_whitespace)
+    {
+        return end + text[end..].find(|c: char| !c.is_ascii_digit() && c != ':').unwrap_or(text.len() - end);
+    }
+    let ends: &[&str] = match before {
+        '\'' => &["'", "\n"],
+        '`' => &["`", "\n"],
+        _ => &["\n", ": ", ":\n", ", ", "; ", " (", ")", "\""],
+    };
+    ends.iter().filter_map(|end| text.find(end)).min().unwrap_or(text.len())
+}
+
+/// Takes the name before an `@` off what was written, where this is a mail address, or a person as WhatsApp numbers them.
+fn mail_address(out: &mut String, text: &str) -> Option<usize> {
+    let name = out.len() - out.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')).len();
+    let host = &text[1..];
+    let host = host[..host.find(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '-')).unwrap_or(host.len())].trim_end_matches(['.', '-']);
+    // `name@1.2.3` is a version of a package.
+    if name == 0 || !host.rsplit_once('.').is_some_and(|(_, last)| last.starts_with(char::is_alphabetic)) {
+        return None;
+    }
+    out.truncate(out.len() - name);
+    Some(1 + host.len())
+}
+
+/// Where a telephone number ends, written with its country.
+fn telephone(text: &str) -> Option<usize> {
+    let number = &text[1..];
+    let number = number[..number.find(|c: char| !c.is_ascii_digit() && !matches!(c, ' ' | '-' | '(' | ')')).unwrap_or(number.len())].trim_end_matches(|c: char| !c.is_ascii_digit());
+    (number.starts_with(|c: char| c.is_ascii_digit()) && number.bytes().filter(u8::is_ascii_digit).count() >= 8).then_some(1 + number.len())
+}
+
+/// Where the text ends that Rust quotes when a program cuts it in the middle of a letter: whatever was being read.
+fn slip(before: &str, text: &str) -> Option<usize> {
+    let whole = &text[..text.find("\nBacktrace:").unwrap_or(text.len())];
+    let slips = [") of ", "out of bounds of ", "slicing "].iter().any(|s| before.ends_with(s));
+    slips.then(|| whole.rfind('`').filter(|at| *at > 0).map_or(whole.len(), |at| at + 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +385,57 @@ mod tests {
             "llama-b12359-bin-ubuntu-cuda-13.5-x64.tar.gz",
         ] {
             assert_eq!(without_secrets(plain), plain);
+        }
+    }
+
+    /// F45: it is what people send along, so what they wrote, what their things are called, where their files are and whom
+    /// they write to is not in it; what Demido says of itself is.
+    #[test]
+    fn what_is_the_persons_own_is_not_written_and_what_helps_is() {
+        let home = TempDir::new("log-names");
+        let person = directories::BaseDirs::new().unwrap().home_dir().display().to_string();
+        let mut log = Log::open(&home).unwrap();
+        let mut written = |said: &str| {
+            std::fs::write(file(&home), "").unwrap();
+            log.write_all(said.as_bytes()).unwrap();
+            std::fs::read_to_string(file(&home)).unwrap()
+        };
+        let inside = |rest: &str| format!("{person}/{rest}");
+        for said in [
+            "A run of \"Write to Heron about the results\" could not be made: Storage failed: disk I/O error".to_string(),
+            "The answer was Invalid(\"No chat is called \\\"Heron\\\". list_chats shows them.\")".into(),
+            "a name that is cut \"Heron and\nafter it".into(),
+            format!("Changes in {} are not followed: too many", inside("Documents/Letters to Heron")),
+            format!("could not be opened ({}): gone", inside("Heron.pdf")),
+            "Read of /run/media/ada/Heron/tax 2026.pdf: No such file".into(),
+            "There is no folder '/mnt/disk/Of Heron' here".into(),
+            "Read of C:\\Users\\Heron\\Desktop\\a b.txt: denied".into(),
+            "Read of \\\\nas\\Heron\\a.txt: denied".into(),
+            "This was not opened: file:///home/heron/Heron.txt".into(),
+            "The vault \"Heron\": it is not there".into(),
+            "550 no such user: Heron.k@mail.example".into(),
+            "byte index 1 is not a char boundary; it is inside 'é' (bytes 0..2) of `é, `dear` Heron\nyours`\nBacktrace:\n   0: main".into(),
+        ] {
+            let kept = written(&said);
+            assert!(!kept.contains("Heron"), "{said}\n{kept}");
+            assert!(kept.len() > 10, "and something is said of it: {kept}");
+        }
+        assert_eq!(written("the call from +49 151 2345 6789 and 4915123456789@s.whatsapp.net ended"), "the call from [hidden] and [hidden] ended");
+        assert_eq!(written(&format!("Read of {}: denied (os error 13)", inside("a b/c"))), "Read of [a path]: denied (os error 13)");
+        // Where Demido itself is, without the person's name.
+        assert_eq!(written(&format!("Files: {}", home.display())), format!("Files: {}", home.display().to_string().replacen(&person, "~", 1)));
+        for plain in [
+            "2026-12-30T01:02:03.456789Z  INFO Demido 0.1.0 is listening on http://127.0.0.1:7341",
+            "error sending request for url (https://api.telegram.org/bot123456789:[hidden]/getUpdates)",
+            "Web UI: /usr/share/demido/ui",
+            "GET /api/v1/settings and \"http://127.0.0.1:7341/enter\" and/or 3/4 at 10:30 +02:00",
+            "Os { code: 2, kind: NotFound, message: \"No such file or directory\" }",
+            "{\"state\":2,\"n\":1}",
+            "   3: demido_core::api::serve::{{closure}}\n             at /rustc/0123456789/library/std/src/rt.rs:206:18",
+            "npm @openai/codex@1.2.3 and `demido open --remote`",
+            "Der Schlüssel fehlt: „größer“",
+        ] {
+            assert_eq!(written(plain), plain);
         }
     }
 
