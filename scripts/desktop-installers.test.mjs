@@ -2,7 +2,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -75,6 +75,18 @@ test('latest.json names every file as the updaters ask for it', () => {
   assert.deepEqual(said.platforms['linux-aarch64-deb'], file('demido-studio-desktop-0.1.0-beta.1-linux-arm64.deb'))
   assert.deepEqual(said.platforms['darwin-aarch64'], file('demido-studio-desktop-0.1.0-beta.1-macos-arm64.app.tar.gz'))
   assert.deepEqual(said.platforms['server-windows-x86_64'], file('demido-studio-0.1.0-beta.1-windows-x64.zip'))
+})
+
+test('the machine that signs has the scripts and nothing else of the repository', () => {
+  const dir = release('0.1.0')
+  const alone = mkdtempSync(join(tmpdir(), 'demido-scripts-'))
+  made.push(alone)
+  cpSync(fileURLToPath(new URL('.', import.meta.url)), join(alone, 'scripts'), { recursive: true })
+  const run = spawnSync('node', [join(alone, 'scripts/desktop-installers.mjs'), 'manifest', '--in', dir, '--version', '0.1.0', '--tag', 'v0.1.0', '--repo', 'owner/name'], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  writeFileSync(join(dir, 'SHA256SUMS.txt'), '')
+  const whole = spawnSync('node', [join(alone, 'scripts/release-page.mjs'), 'whole', '--in', dir, '--version', '0.1.0'], { encoding: 'utf8' })
+  assert.doesNotMatch(whole.stderr, /ENOENT|MODULE_NOT_FOUND/)
 })
 
 test('half an announcement is none', () => {

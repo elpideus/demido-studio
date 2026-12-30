@@ -33,8 +33,9 @@ try {
 const MADE = { deb: '.deb', rpm: '.rpm', AppImage: '.AppImage', 'setup.exe': '-setup.exe', 'app.tar.gz': '.app.tar.gz', dmg: '.dmg' }
 /** What Tauri names what it makes after: the app's product name. Its bundle folder holds the tools it used too
     (`linuxdeploy-x86_64.AppImage` and `linuxdeploy-plugin-appimage.AppImage` beside the app's AppImage), which once
-    took the app's place in a rehearsal: only files named after the app are installers. */
-const PRODUCT = JSON.parse(readFileSync(new URL('../apps/desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8')).productName
+    took the app's place in a rehearsal: only files named after the app are installers. Read only where installers are
+    collected: the machine that signs has these scripts and nothing else of the repository. */
+const product = () => JSON.parse(readFileSync(new URL('../apps/desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8')).productName
 
 function files(dir) {
   return readdirSync(dir).flatMap((name) => {
@@ -50,9 +51,10 @@ if (action === 'collect') {
   const { installers } = PLATFORMS[platform] ?? stop(`unknown platform ${platform}`)
   mkdirSync(out, { recursive: true })
   const taken = new Map()
+  const app = product()
   for (const path of files(bundle)) {
     const kind = Object.keys(MADE).find((k) => path.endsWith(MADE[k]))
-    if (!kind || !basename(path).startsWith(PRODUCT)) continue
+    if (!kind || !basename(path).startsWith(app)) continue
     const name = installerName(version, platform, kind)
     // Two for one name: one would replace the other, unnoticed.
     if (taken.has(kind)) stop(`both ${taken.get(kind)} and ${path} would be ${name}`)
@@ -61,7 +63,7 @@ if (action === 'collect') {
     console.log(`${basename(path)} -> ${name}`)
   }
   const missing = installers.filter((kind) => !taken.has(kind))
-  if (missing.length) stop(`${bundle} holds no ${missing.join(', no ')} of ${PRODUCT}: Tauri did not make every installer of ${platform}`)
+  if (missing.length) stop(`${bundle} holds no ${missing.join(', no ')} of ${app}: Tauri did not make every installer of ${platform}`)
 } else if (action === 'server') {
   const { archive, platform, out } = given
   if (!archive || !platform || !out) stop('server needs --archive, --platform and --out')
