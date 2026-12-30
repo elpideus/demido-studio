@@ -1705,6 +1705,12 @@ impl Browser {
                 return Err(why);
             }
         };
+        // One that was opened for a file and has given it is no tab at all.
+        if record.only_gave_a_file(target).is_some() && Self::shows_nothing(&cdp, &tab.session).await {
+            record.forget(&tab.session, target);
+            let _ = cdp.call("Target.closeTarget", json!({ "targetId": target }), None).await;
+            return Ok(());
+        }
         record.change(|c| {
             c.came.insert(tab.session.clone());
         });

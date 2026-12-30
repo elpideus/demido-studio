@@ -560,6 +560,8 @@ async fn what_is_done_in_private_is_not_written_down() {
         downloaded(&w, owner, "one", |all| all.len() == 1 && all[0].state == "done").await;
         w.press(owner, "beside").await;
         downloaded(&w, owner, "one in a window of its own", |all| all.len() == 2 && all[0].state == "done").await;
+        // The empty tab may be in front for a moment still, on a slow computer.
+        w.until(owner, "the page with the links again", |t| t.title == "Gives").await;
         w.browser.clear_site(owner).await.unwrap();
     }
     let written: Vec<_> = w.events.after(0, 10_000).unwrap().into_iter().filter(|e| e.kind == "browser.page_downloaded" || e.kind == "browser.site_cleared").map(|e| (e.kind, e.subject)).collect();

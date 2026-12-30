@@ -285,6 +285,13 @@ impl Browser {
         self.takes_out(owner, target, true).await;
     }
 
+    /// Whether a page is an empty one, with nothing in it. One that does not answer is not.
+    pub(super) async fn shows_nothing(cdp: &cdp::Cdp, page: &str) -> bool {
+        let empty = "['', 'about:blank'].includes(location.href) && !document.body?.hasChildNodes()";
+        let asked = cdp.call("Runtime.evaluate", json!({ "expression": empty, "returnByValue": true }), Some(page));
+        matches!(tokio::time::timeout(CLOSES_WITHIN, asked).await, Ok(Ok(said)) if said.pointer("/result/value") == Some(&json!(true)))
+    }
+
     /// A tab that was opened for a file is closed again once that comes, as browsers have it, and the tab it was opened
     /// from is in front again. Not one with anything in it, nor a place's only tab.
     pub(super) async fn close_if_it_only_gave_a_file(&self, owner: &str, target: &str) {
@@ -297,10 +304,7 @@ impl Browser {
             let (Some(at), Some(from)) = (place.tabs.iter().position(|t| t.target == target), r.record.only_gave_a_file(target)) else { return };
             (r.cdp.clone(), place.tabs[at].session.clone(), from, place.active == at)
         };
-        let empty = "['', 'about:blank'].includes(location.href) && !document.body?.hasChildNodes()";
-        let asked = cdp.call("Runtime.evaluate", json!({ "expression": empty, "returnByValue": true }), Some(&page));
-        let Ok(Ok(said)) = tokio::time::timeout(CLOSES_WITHIN, asked).await else { return };
-        if said.pointer("/result/value") != Some(&json!(true)) {
+        if !Self::shows_nothing(&cdp, &page).await {
             return;
         }
         self.close_tab(owner, target).await;
