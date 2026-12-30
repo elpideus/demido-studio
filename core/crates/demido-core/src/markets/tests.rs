@@ -16,12 +16,18 @@ async fn stand_in(kraken_fails: bool) -> String {
                 if kraken_fails {
                     return axum::Json(json!({ "error": ["EService:Unavailable"] }));
                 }
-                assert_eq!((q["pair"].as_str(), q["interval"].as_str()), ("XBTEUR", "1440"));
+                assert_eq!((q["pair"].as_str(), q["interval"].as_str()), ("BTC/EUR", "1440"));
                 axum::Json(json!({ "error": [], "result": { "XXBTZEUR": [[1795392000, "54875.9", "58984.3", "55799.1", "56128.1", "56500.0", "581.05", 1200], [1795478400, "56128.1", "56200.0", "55900.0", "56068.6", "56050.0", "0.37", 12]], "last": 1795392000 } }))
             }),
         )
         .route("/products/BTC-EUR/candles", get(|| async { axum::Json(json!([[1795478400, 55900.0, 56200.0, 56128.1, 56068.6, 0.37], [1795392000, 54875.9, 58984.3, 55799.1, 56128.1, 581.05]])) }))
-        .route("/v1/{range}", get(|Query(q): Query<HashMap<String, String>>| async move { axum::Json(json!({ "base": q["base"], "rates": { "2026-11-23": { "USD": 1.0939 }, "2026-11-20": { "USD": 1.0901 } } })) }));
+        .route(
+            "/v2/providers/ecb/rates",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let row = |day: &str, rate: f64| json!({ "date": day, "base": q["base"], "quote": q["quotes"], "rate": rate });
+                axum::Json(json!([row("2026-11-20", 1.0901), row("2026-11-21", 1.0905), row("2026-11-23", 1.0939)]))
+            }),
+        );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     at
 }
@@ -29,7 +35,7 @@ async fn stand_in(kraken_fails: bool) -> String {
 #[tokio::test]
 async fn candles_come_from_kraken_from_coinbase_when_it_fails_and_are_kept_a_while() {
     let at = stand_in(false).await;
-    let m = Markets::new(Feeds { kraken: at.clone(), coinbase: at.clone(), frankfurter: at.clone(), tiingo: at.clone() }, std::sync::Arc::new(crate::db::Db::memory().unwrap()));
+    let m = Markets::new(Feeds::at(&at), std::sync::Arc::new(crate::db::Db::memory().unwrap()));
     let got = m.candles("BTC/EUR", 1440, false).await.unwrap();
     assert_eq!((got.from.as_str(), got.candles.len()), ("Kraken", 2));
     assert_eq!(got.candles[0], Candle { t: 1_795_392_000_000, o: 54875.9, h: 58984.3, l: 55799.1, c: 56128.1, v: 581.05 });
@@ -37,14 +43,14 @@ async fn candles_come_from_kraken_from_coinbase_when_it_fails_and_are_kept_a_whi
     assert!(again.age_ms < 1000 && again.candles == got.candles, "kept, not asked again");
 
     let at = stand_in(true).await;
-    let m = Markets::new(Feeds { kraken: at.clone(), coinbase: at.clone(), frankfurter: at.clone(), tiingo: at.clone() }, std::sync::Arc::new(crate::db::Db::memory().unwrap()));
+    let m = Markets::new(Feeds::at(&at), std::sync::Arc::new(crate::db::Db::memory().unwrap()));
     let got = m.candles("BTC/EUR", 1440, false).await.unwrap();
     assert_eq!(got.from, "Coinbase");
     assert!(got.candles[0].t < got.candles[1].t, "oldest first, as every chart wants them");
     assert_eq!((got.candles[1].o, got.candles[1].h, got.candles[1].l), (56128.1, 56200.0, 55900.0), "Coinbase's own order of fields read right");
 
     let fx = m.candles("EUR/USD", 1440, false).await.unwrap();
-    assert_eq!((fx.from.as_str(), fx.candles.len(), fx.candles[1].c), ("the European Central Bank", 2, 1.0939));
+    assert_eq!((fx.from.as_str(), fx.candles.len(), fx.candles[1].c), ("the European Central Bank", 2, 1.0939), "no candle for a Saturday");
     assert!(m.candles("EUR/USD", 60, false).await.unwrap_err().to_string().contains("only daily candles"));
     // A stock, with no token: said plainly.
     let e = m.candles("AAPL", 1440, false).await.unwrap_err().to_string();
@@ -110,16 +116,18 @@ async fn stocks_come_from_tiingo_with_the_persons_token_and_are_kept_under_its_h
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let home = crate::testing::TempDir::new("demido-stocks");
     let vault = Arc::new(crate::vault::Vault::in_file(&home));
-    let m = Markets::new(Feeds { kraken: at.clone(), coinbase: at.clone(), frankfurter: at.clone(), tiingo: at.clone() }, Arc::new(crate::db::Db::memory().unwrap())).with_vault(vault.clone());
+    let m = Markets::new(Feeds::at(&at), Arc::new(crate::db::Db::memory().unwrap())).with_vault(vault.clone());
     // No token: Demido's own symbols only, and stocks say what they need.
-    assert!(m.search("apple").await.unwrap().iter().all(|s| s.kind != "stock"));
+    let find = |words: &str| catalogue::Wanted { words: words.into(), ..Default::default() };
+    let none = m.search(&find("apple")).await.unwrap();
+    assert!(none.symbols.iter().all(|s| s.kind != "stock") && none.problem.is_some_and(|p| p.starts_with("Not every symbol")), "the lists did not come, which is said");
     assert!(m.candles("AAPL", 1440, false).await.unwrap_err().to_string().contains("token"));
     vault.put(TIINGO_KEY, "tiingo-test-token-1234").unwrap();
     // Its search: stocks and ETFs still quoted, not funds, not delisted ones; kept a day.
-    let found = m.search("Apple").await.unwrap();
+    let found = m.search(&find("Apple")).await.unwrap().symbols;
     assert_eq!(found.iter().filter(|s| s.kind == "stock").map(|s| s.id.as_str()).collect::<Vec<_>>(), ["AAPL", "APLE"]);
     assert_eq!(found.iter().find(|s| s.id == "AAPL").unwrap().intervals, STOCK_INTERVALS);
-    m.search("apple").await.unwrap();
+    m.search(&find("apple")).await.unwrap();
     // Daily candles, adjusted for splits and dividends, oldest first, with the ticker as written; then kept.
     let daily = m.candles("aapl", 1440, false).await.unwrap();
     assert_eq!((daily.symbol.as_str(), daily.from.as_str(), daily.candles.len()), ("AAPL", "Tiingo", 2));
@@ -139,7 +147,7 @@ async fn stocks_come_from_tiingo_with_the_persons_token_and_are_kept_under_its_h
     assert!(kept.age_ms > 3_000_000 && asked.load(Ordering::SeqCst) == 1, "shown as kept, with its age");
     assert!(matches!(m.candles("MSFT", 1440, false).await, Err(Error::Busy(_))));
     // A token Tiingo refuses is said so.
-    let refused = Markets::new(Feeds { kraken: at.clone(), coinbase: at.clone(), frankfurter: at.clone(), tiingo: at.clone() }, Arc::new(crate::db::Db::memory().unwrap())).with_vault(vault.clone());
+    let refused = Markets::new(Feeds::at(&at), Arc::new(crate::db::Db::memory().unwrap())).with_vault(vault.clone());
     vault.put(TIINGO_KEY, "a-wrong-token-0000").unwrap();
     assert!(refused.candles("AAPL", 1440, false).await.unwrap_err().to_string().contains("refused the token"));
 }
@@ -211,14 +219,14 @@ async fn history_is_downloaded_from_one_source_kept_and_only_the_new_part_asked_
             }),
         )
         .route(
-            "/v1/{range}",
-            get(|axum::extract::Path(range): axum::extract::Path<String>| async move {
-                assert!(range.starts_with("1999-01-04"), "the ECB from its first day: {range}");
-                axum::Json(json!({ "rates": { "1999-01-04": { "USD": 1.1789 }, "1999-01-05": { "USD": 1.179 } } }))
+            "/v2/providers/ecb/rates",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                assert_eq!(q["from"], "1999-01-04", "the ECB from its first day");
+                axum::Json(json!([{ "date": "1999-01-04", "base": "EUR", "quote": "USD", "rate": 1.1789 }, { "date": "1999-01-05", "base": "EUR", "quote": "USD", "rate": 1.179 }]))
             }),
         );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let m = Markets::new(Feeds { kraken: at.clone(), coinbase: at.clone(), frankfurter: at.clone(), tiingo: at.clone() }, Arc::new(crate::db::Db::memory().unwrap()));
+    let m = Markets::new(Feeds::at(&at), Arc::new(crate::db::Db::memory().unwrap()));
     // From before the listing: paged back until a page comes back empty.
     let since = listed * 1000 - 30 * 86_400_000;
     let h = m.download(&history::Download { symbol: "BTC/EUR".into(), interval: 60, since: Some(since) }).await.unwrap();
@@ -238,8 +246,10 @@ async fn history_is_downloaded_from_one_source_kept_and_only_the_new_part_asked_
     assert!(k.iter().all(|c| c.t % 14_400_000 == 0) && k.windows(2).all(|w| w[1].t - w[0].t == 14_400_000), "{}", four.count);
     assert_eq!((k[0].o, k[0].c, k[0].v), (100.0, 103.5, 8.0), "first open, last close, volumes added");
     // A backtest over it, and a file of it.
-    let (candles, ran) =
-        m.run("strategy(\"x\")\nif bar_index % 10 == 0\n    strategy.entry(\"L\", strategy.long)\nif bar_index % 10 == 5\n    strategy.close(\"L\")", "BTC/EUR", 240, true).await.unwrap();
+    let (candles, ran) = m
+        .run("strategy(\"x\")\nif bar_index % 10 == 0\n    strategy.entry(\"L\", strategy.long)\nif bar_index % 10 == 5\n    strategy.close(\"L\")", "BTC/EUR", 240, Over::History, pine::Given::new())
+        .await
+        .unwrap();
     assert!(candles.from.starts_with("Coinbase"), "{}", candles.from);
     assert!(candles.candles.windows(2).all(|w| w[1].t > w[0].t), "the newest after the kept, each once");
     assert!(ran.unwrap().strategy.unwrap().figures.closed_trades > 100);
@@ -252,7 +262,7 @@ async fn history_is_downloaded_from_one_source_kept_and_only_the_new_part_asked_
     assert!(m.download(&history::Download { symbol: "AAPL".into(), interval: 1440, since: None }).await.unwrap_err().to_string().contains("token"));
     assert_eq!(m.histories().unwrap().len(), 3);
     m.forget_history("BTC/EUR", 60).unwrap();
-    assert!(m.run("strategy(\"x\")\nstrategy.entry(\"L\", strategy.long)", "BTC/EUR", 60, true).await.unwrap_err().to_string().contains("download it first"));
+    assert!(m.run("strategy(\"x\")\nstrategy.entry(\"L\", strategy.long)", "BTC/EUR", 60, Over::History, pine::Given::new()).await.unwrap_err().to_string().contains("download it first"));
     // Weeks start on Mondays.
     assert_eq!(history::bucket(1_767_225_600_000, 10080), 1_766_966_400_000, "2026-01-01, a Thursday, is in the week of Monday 2025-12-29");
 }
@@ -285,12 +295,13 @@ async fn an_alert_fires_when_the_price_crosses_its_level_and_once_unless_asked_e
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let db = Arc::new(crate::db::Db::memory().unwrap());
     let events = crate::events::EventLog::new(db.clone());
-    let m = Markets::new(Feeds { kraken: at.clone(), coinbase: at.clone(), frankfurter: at.clone(), tiingo: at.clone() }, db.clone());
-    let once = alerts::add(&db, &alerts::NewAlert { symbol: "BTC/EUR".into(), price: 110.0, direction: "up".into(), every_time: false, message: "Take profit?".into() }).unwrap();
-    let each = alerts::add(&db, &alerts::NewAlert { symbol: "BTC/EUR".into(), price: 101.0, direction: "cross".into(), every_time: true, message: String::new() }).unwrap();
-    assert!(alerts::add(&db, &alerts::NewAlert { symbol: "NOPE/EUR".into(), price: 1.0, direction: "up".into(), every_time: false, message: String::new() }).is_err());
+    let m = Markets::new(Feeds::at(&at), db.clone());
+    let once =
+        m.add_alert(&alerts::NewAlert { symbol: "BTC/EUR".into(), price: 110.0, direction: "up".into(), every_time: false, message: "Take profit?".into(), ..Default::default() }).await.unwrap();
+    let each = m.add_alert(&alerts::NewAlert { symbol: "BTC/EUR".into(), price: 101.0, direction: "cross".into(), every_time: true, message: String::new(), ..Default::default() }).await.unwrap();
+    assert!(m.add_alert(&alerts::NewAlert { symbol: "NOPE/EUR".into(), price: 1.0, direction: "up".into(), every_time: false, message: String::new(), ..Default::default() }).await.is_err());
     let fired = || events.after(0, 100).unwrap().into_iter().filter(|e| e.kind == "markets.alert").map(|e| e.subject.unwrap_or_default()).collect::<Vec<_>>();
-    let rewind = || db.with(|c| c.execute("UPDATE market_alerts SET checked_at = checked_at - 120000", [])).unwrap();
+    let rewind = || db.with(|c| c.execute("UPDATE market_alerts SET checked_at = checked_at - 120000, fired_at = fired_at - 120000", [])).unwrap();
     m.check_alerts(&events).await.unwrap();
     assert!(fired().is_empty(), "the first look only learns the price");
     step.store(1, Ordering::SeqCst);
@@ -310,7 +321,7 @@ async fn an_alert_fires_when_the_price_crosses_its_level_and_once_unless_asked_e
     let got = fired();
     assert_eq!(got.iter().filter(|x| **x == each.id).count(), 2, "each time: down through 101 again");
     assert_eq!(got.iter().filter(|x| **x == once.id).count(), 1, "once");
-    let off = alerts::change(&db, &each.id, &alerts::AlertChange { state: Some("off".into()), ..Default::default() }).unwrap();
+    let off = m.change_alert(&each.id, &alerts::AlertChange { state: Some("off".into()), ..Default::default() }).unwrap();
     assert_eq!(off.state, "off");
     alerts::remove(&db, &once.id).unwrap();
     assert_eq!(alerts::all(&db).unwrap().len(), 1);

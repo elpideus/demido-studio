@@ -149,19 +149,19 @@ async fn world(traded: impl Fn(i64) -> bool + Send + 'static) -> (Markets, Share
     };
     let rates = {
         let source = source.clone();
-        move |Path(range): Path<String>| {
+        move |Query(q): Query<HashMap<String, String>>| {
             let source = source.clone();
             async move {
-                source.lock().unwrap().asked.push(format!("ecb {range}"));
-                let mut t = at(range.trim_end_matches(".."));
-                let mut rates = serde_json::Map::new();
+                source.lock().unwrap().asked.push(format!("ecb {}", q["from"]));
+                let mut t = at(&q["from"]);
+                let mut rates = Vec::new();
                 while t < crate::now_ms() {
                     if ![2, 3].contains(&t.div_euclid(DAY).rem_euclid(7)) {
-                        rates.insert(iso(t)[..10].to_string(), json!({ "USD": 1.1 + (t / DAY % 10) as f64 / 1000.0 }));
+                        rates.push(json!({ "date": iso(t)[..10], "base": q["base"], "quote": q["quotes"], "rate": 1.1 + (t / DAY % 10) as f64 / 1000.0 }));
                     }
                     t += DAY;
                 }
-                axum::Json(json!({ "rates": rates }))
+                axum::Json(json!(rates))
             }
         }
     };
@@ -170,13 +170,12 @@ async fn world(traded: impl Fn(i64) -> bool + Send + 'static) -> (Markets, Share
         .route("/0/public/OHLC", get(kraken))
         .route("/tiingo/daily/{ticker}/prices", get(days))
         .route("/tiingo/equity/intraday/{ticker}/prices", get(minutes))
-        .route("/v1/{range}", get(rates));
+        .route("/v2/providers/ecb/rates", get(rates));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let home = crate::testing::TempDir::new("demido-history");
     let vault = Arc::new(crate::vault::Vault::in_file(&home));
     vault.put(TIINGO_KEY, "tiingo-test-token-1234").unwrap();
-    let feeds = Feeds { kraken: host.clone(), coinbase: host.clone(), frankfurter: host.clone(), tiingo: host };
-    (Markets::new(feeds, Arc::new(crate::db::Db::memory().unwrap())).with_vault(vault), source, home)
+    (Markets::new(Feeds::at(&host), Arc::new(crate::db::Db::memory().unwrap())).with_vault(vault), source, home)
 }
 
 fn asked(source: &Shared) -> Vec<String> {
@@ -304,7 +303,7 @@ async fn a_chart_never_jumps_from_the_kept_to_the_newest() {
     let now = bucket(crate::now_ms(), 1);
     let minutes = |from: i64, n: i64| (0..n).map(|k| from + k * MINUTE).map(|t| Candle { t, o: price(t), h: price(t) + 1.0, l: price(t) - 1.0, c: price(t) + 0.5, v: 2.0 }).collect::<Vec<_>>();
     kept_before(&m, "BTC/EUR", 1, "Coinbase", &minutes(now - 4 * DAY, 1440));
-    let (shown, ran) = m.run("indicator(\"x\")\nplot(close)", "BTC/EUR", 1, true).await.unwrap();
+    let (shown, ran) = m.run("indicator(\"x\")\nplot(close)", "BTC/EUR", 1, crate::markets::Over::History, Default::default()).await.unwrap();
     assert_eq!((shown.candles[0].t, hole(&shown.candles, MINUTE)), (now - 4 * DAY, None));
     assert!(shown.candles.last().unwrap().t >= now, "up to the candle being made");
     assert_eq!(ran.unwrap().plots[0].values.len(), shown.candles.len());
@@ -448,14 +447,108 @@ async fn a_tick_is_the_instruments_own() {
     let (m, source, _home) = world(|_| true).await;
     source.lock().unwrap().adjusts = vec![(bucket(crate::now_ms(), 1440) - 5 * DAY, 0.99561)];
     let script = "strategy(\"x\")\nif strategy.position_size == 0\n    strategy.entry(\"L\", strategy.long)\nstrategy.exit(\"X\", \"L\", profit=100, loss=100)\nplot(syminfo.mintick)";
-    let (_, ran) = m.run(script, "ACME", 1440, false).await.unwrap();
+    let (_, ran) = m.run(script, "ACME", 1440, crate::markets::Over::Chart, Default::default()).await.unwrap();
     let ran = ran.unwrap();
     let test = ran.strategy.unwrap();
     assert_eq!((test.properties.mintick, ran.plots[0].values[0]), (0.01, Some(0.01)));
     let closed: Vec<f64> = test.trades.iter().filter_map(|t| Some((t.exit.as_ref()?.price - t.entry.price).abs())).collect();
     assert!(!closed.is_empty() && closed.iter().all(|p| (p - 1.0).abs() < 1e-6 || *p > 1.0), "a dollar, or more in a gap: {closed:?}");
     for (symbol, step) in [("BTC/EUR", 0.1), ("ETH/EUR", 0.01), ("EUR/USD", 0.00001)] {
-        let (_, ran) = m.run("indicator(\"x\")\nplot(syminfo.mintick)", symbol, 1440, false).await.unwrap();
+        let (_, ran) = m.run("indicator(\"x\")\nplot(syminfo.mintick)", symbol, 1440, crate::markets::Over::Chart, Default::default()).await.unwrap();
         assert_eq!(ran.unwrap().plots[0].values[0], Some(step), "{symbol}");
     }
+}
+
+/// Scrolled back all the way: the chart's own candles are Kraken's newest, and what is before them comes a page at a time
+/// from Coinbase, each asked for once, to the pair's first day.
+#[tokio::test]
+async fn a_chart_scrolled_back_gets_what_is_before_it_to_the_first_there_is() {
+    let listed = at("2021-03-01");
+    let (m, source, _home) = world(move |t| t >= listed).await;
+    let mut chart = m.candles("BTC/EUR", 1440, false).await.unwrap().candles;
+    assert_eq!(chart.len(), 720);
+    let mut pages = 0;
+    loop {
+        let older = m.older("BTC/EUR", 1440, chart[0].t).await.unwrap();
+        assert_eq!(older.from, "Coinbase");
+        assert!(older.candles.last().is_none_or(|c| c.t < chart[0].t) && older.candles.len() <= PAGE);
+        chart.splice(0..0, older.candles);
+        pages += 1;
+        if older.first {
+            break;
+        }
+        assert!(pages < 8);
+    }
+    assert_eq!((chart[0].t, hole(&chart, DAY)), (listed, None), "each day once, from the first");
+    let requests = asked(&source).len();
+    assert!(requests < 20, "{requests}");
+    // Again, from what is kept.
+    assert!(!m.older("BTC/EUR", 1440, chart[900].t).await.unwrap().first);
+    assert!(m.older("BTC/EUR", 1440, chart[10].t).await.unwrap().first);
+    assert_eq!(asked(&source).len(), requests);
+    // What is worked out over the chart as it was scrolled back is over the same candles.
+    let since = m.candles_since("BTC/EUR", 1440, chart[100].t).await.unwrap();
+    assert_eq!((since.candles[0].t, since.candles.len(), hole(&since.candles, DAY)), (chart[100].t, chart.len() - 100, None));
+    assert_eq!(asked(&source).len(), requests);
+}
+
+/// A pair that began to be traded lately, at a small timeframe: its first minute is found with few requests, and never
+/// looked for again.
+#[tokio::test]
+async fn the_first_day_of_a_pair_is_looked_for_once() {
+    let listed = bucket(crate::now_ms(), 60) - 1000 * HOUR;
+    let (m, source, _home) = world(move |t| t >= listed).await;
+    let mut before = bucket(crate::now_ms(), 60) - 700 * HOUR;
+    let mut got = 0;
+    for _ in 0..4 {
+        let older = m.older("BTC/EUR", 60, before).await.unwrap();
+        got += older.candles.len();
+        before = older.candles.first().map_or(before, |c| c.t);
+        if older.first {
+            break;
+        }
+    }
+    assert_eq!((got, before), (300, listed));
+    let requests = asked(&source).len();
+    assert!(requests <= 30, "{requests}");
+    assert!(m.older("BTC/EUR", 60, before).await.unwrap().first);
+    assert_eq!(asked(&source).len(), requests, "what is known not to be there is not asked for");
+}
+
+/// Rates and a stock's days come in one answer, to the first; a stock's are on the chart's own scale.
+#[tokio::test]
+async fn rates_and_days_of_a_stock_go_back_to_the_first_in_one_request() {
+    let (m, source, _home) = world(|_| true).await;
+    let chart = m.candles("EUR/USD", 1440, false).await.unwrap().candles;
+    let older = m.older("EUR/USD", 1440, chart[0].t).await.unwrap();
+    assert!(!older.first && older.candles.len() == PAGE && older.candles.last().unwrap().t < chart[0].t);
+    let mut first = older.candles[0].t;
+    while let Some(c) = m.older("EUR/USD", 1440, first).await.unwrap().candles.first() {
+        first = c.t;
+    }
+    assert_eq!(first, ECB_FIRST);
+    assert_eq!(asked(&source).iter().filter(|a| a.starts_with("ecb")).count(), 2, "the chart's year, and the rest once");
+    // The stock paid a dividend since: what is before the chart is written on the same scale.
+    source.lock().unwrap().adjusts = vec![(bucket(crate::now_ms(), 1440) - 30 * DAY, 0.98)];
+    let chart = m.candles("AAPL", 1440, false).await.unwrap().candles;
+    let older = m.older("AAPL", 1440, chart[0].t).await.unwrap();
+    let (last, next) = (older.candles.last().unwrap(), &chart[0]);
+    assert!((last.c / next.c - 1.0).abs() < 0.03 && last.t < next.t, "{last:?} {next:?}");
+    assert!((older.candles[0].c / (traded_at(&source.lock().unwrap(), older.candles[0].t) + 0.1) - 0.98).abs() < 1e-6);
+}
+
+/// A pair only Kraken has: no more than its newest 720, which is said; kept as a history, it grows from there.
+#[tokio::test]
+async fn a_pair_only_kraken_has_goes_back_720_candles_and_says_so() {
+    let (m, source, _home) = world(|_| true).await;
+    m.db.with(|c| c.execute("INSERT INTO market_lists (source, body, asked_at) VALUES ('kraken', ?1, ?2)", rusqlite::params![json!({ "pairs": [["PEPE/EUR", 0.0001]] }).to_string(), crate::now_ms()]))
+        .unwrap();
+    let chart = m.candles("PEPE/EUR", 60, false).await.unwrap();
+    assert_eq!((chart.from.as_str(), chart.candles.len()), ("Kraken", 720));
+    let older = m.older("PEPE/EUR", 60, chart.candles[0].t).await.unwrap();
+    assert!(older.first && older.candles.is_empty() && older.note.unwrap().contains("newest 720"));
+    let h = m.download(&ask("PEPE/EUR", 60, None)).await.unwrap();
+    assert_eq!((h.source.as_str(), h.missing), ("Kraken", 0));
+    assert!(h.count >= 718, "{}", h.count);
+    assert!(asked(&source).iter().all(|a| a == "kraken"));
 }

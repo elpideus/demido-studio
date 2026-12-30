@@ -401,11 +401,20 @@ def api_markets(api):
     for symbol, times, direction, every, message in alerts[: few(4, 2)]:
         price = 123456789.123456 if AWKWARD and symbol == "SOL/EUR" else round(last[symbol] * times, 4)
         api("POST", "/markets/alerts", {"symbol": symbol, "price": price, "direction": direction, "every_time": every, "message": odd(message, 0) if AWKWARD else message}, must=False)
+    if not SOME:
+        # One of each other kind: how far it moved, how much is traded, and where an indicator is.
+        for more in [{"symbol": "BTC/EUR", "kind": "percent", "about": {"over": 1440}, "price": 5, "direction": "cross", "every_time": True},
+                     {"symbol": "ETH/EUR", "kind": "volume", "about": {"interval": 1440, "usual": True, "at_close": True}, "price": 3, "direction": "up", "ends_at": NOW + 30 * DAY},
+                     {"symbol": "BTC/EUR", "kind": "indicator", "about": {"script": "rsi14", "line": "RSI", "interval": 1440, "at_close": True}, "price": 70, "direction": "up", "message": "Hot"}]:
+            api("POST", "/markets/alerts", more, must=False)
     api("PUT", "/markets/stocks/key", {"value": "demo-not-a-token"}, must=False)
     for symbol, interval in [("BTC/EUR", 1440), ("ETH/EUR", 60), ("EUR/USD", 1440)][: few(3, 1)]:
         api("POST", "/markets/history", {"symbol": symbol, "interval": interval, "since": ago(days=400)}, must=False)
-    for i, (name, symbol, interval, kind) in enumerate([("Morning look", "BTC/EUR", 1440, "candles"), ("Holiday money", "EUR/USD", 1440, "line"), ("Fast", "ETH/EUR", 60, "candles")][: few(3, 1)]):
-        layout = {"symbol": symbol, "interval": interval, "type": kind, "on": ["sma", "volume"], "compare": [], "whole": False, "drawings": []}
+    for i, (name, symbol, interval, kind, scale, split) in enumerate([("Morning look", "BTC/EUR", 1440, "candles", "log", "one"), ("Holiday money", "EUR/USD", 1440, "line", "percent", "one"), ("Four at once", "ETH/EUR", 60, "candles", "normal", "four")][: few(3, 1)]):
+        cells = [{"symbol": s, "interval": interval, "compare": [], "whole": False} for s in ([symbol] if split == "one" else [symbol, "BTC/EUR", "SOL/EUR", "EUR/USD"])]
+        if split == "four":
+            cells[3]["interval"] = 1440
+        layout = {"symbol": symbol, "interval": interval, "type": kind, "scale": scale, "indicators": [{"key": "sma50", "of": "sma50"}, {"key": "rsi14", "of": "rsi14"}], "compare": [], "whole": False, "split": split, "cells": cells, "active": 0, "drawings": {}}
         api("PUT", "/markets/layouts", {"name": odd(name, i * 2)[:40], "layout": layout}, must=False)
     for name, source in [("Two averages", "//@version=6\nstrategy(\"Two averages\", overlay=true)\nfast = ta.sma(close, 10)\nslow = ta.sma(close, 40)\nplot(fast)\nplot(slow)\nif ta.crossover(fast, slow)\n    strategy.entry(\"Long\", strategy.long)\nif ta.crossunder(fast, slow)\n    strategy.close(\"Long\")\n"),
                          ("Quiet days", "//@version=6\nindicator(\"Quiet days\")\nplot(ta.atr(14))\n")][: few(2, 1)]:

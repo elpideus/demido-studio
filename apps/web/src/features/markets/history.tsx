@@ -1,5 +1,5 @@
-/* The history kept on this computer (M24): years of candles, from Coinbase for crypto, the ECB for currencies, Tiingo for
-   stocks; downloaded, shown on the chart, written out as CSV, forgotten. */
+/* The history kept on this computer (M24): years of candles, from Coinbase for crypto (Kraken's newest where Coinbase does
+   not have the pair), the central banks for currencies, Tiingo for stocks; downloaded, shown on the chart, written out as CSV, forgotten. */
 import { useState } from 'react'
 import { ChartCandlestick, Download, Ellipsis, History as HistoryIcon, RefreshCw, Trash2 } from 'lucide-react'
 import { coreSend } from '@/data/core'
@@ -23,8 +23,9 @@ export function HistoryDialog({ m, onClose }: { m: Market; onClose: () => void }
   const [last, setLast] = useState<History | null>(null)
   const [forgetting, setForgetting] = useState<History | null>(null)
   const kept = histories.find((h) => h.symbol === symbol && h.interval === every)
-  const kind = sym?.kind ?? 'crypto', days = BACK[back]
-  const source = kind === 'crypto' ? 'Coinbase' : kind === 'currency' ? 'the European Central Bank' : 'Tiingo'
+  const from = sym?.from ?? 'Coinbase', days = BACK[back]
+  const who = sym?.kind === 'stock' ? 'tiingo' : /central bank/i.test(from) ? 'banks' : from.includes('Coinbase') ? 'coinbase' : 'kraken'
+  const source = { coinbase: 'Coinbase', kraken: 'Kraken', tiingo: 'Tiingo', banks: from.includes('European') ? 'the European Central Bank' : 'the central banks' }[who]
   const pages = Math.ceil(((days ?? 365 * 12) * 1440) / (ASKED_AS[every] ?? every) / 300)
   const download = async (of: { symbol: string; interval: number }, since: number | null | undefined) => {
     setBusy(true)
@@ -51,8 +52,9 @@ export function HistoryDialog({ m, onClose }: { m: Market; onClose: () => void }
         </div>
         <p className="mkr__said">
           {busy ? `Asking ${source}. A long history can take half a minute.`
-            : kind === 'crypto' ? `About ${count(pages)} ${pages === 1 ? 'request' : 'requests'} to Coinbase${pages > MOST ? `. It stops after ${MOST}, and the next download goes on from there` : ''}. No account and no key.`
-              : kind === 'currency' ? 'One request for the European Central Bank’s daily rates (through Frankfurter), from 1999 on.'
+            : who === 'coinbase' ? `About ${count(pages)} ${pages === 1 ? 'request' : 'requests'} to Coinbase${pages > MOST ? `. It stops after ${MOST}, and the next download goes on from there` : ''}. No account and no key.`
+              : who === 'kraken' ? 'One request to Kraken, which gives only its newest 720 candles of a pair: a longer timeframe goes further back. No account and no key.'
+                : who === 'banks' ? `One request for the daily rates of ${source} (through Frankfurter), from ${source.includes('European') ? '1999 on' : 'the first day there is'}.`
                 : `One of your 50 requests an hour, for prices adjusted for splits and dividends, from ${every >= 1440 ? 'the first day Tiingo has' : 'Tiingo’s newest couple of thousand candles'}.`}
         </p>
         {last?.stopped_at_limit && <Signal level="note">Stopped after {last.asked} requests, as Demido does each time. Download again to go further back: only what is missing is asked for.</Signal>}

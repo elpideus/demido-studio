@@ -4,15 +4,18 @@
     stand_ins.py providers PORT            core/dev/providers-stand-in.py, and a few things more
     stand_ins.py outside PORT CERT KEY     "the internet": the server is given it as its proxy
 
-`outside` answers the market feeds, Hugging Face's search and llama.cpp's releases with made-up data, over TLS
+`outside` answers the market feeds and their streams, Hugging Face's search and llama.cpp's releases with made-up data, over TLS
 with the demo's own certificate, and refuses every other address. It writes one line for each request, so that
 the log shows that nothing left this computer.
 """
+import base64
+import hashlib
 import importlib.util
 import json
 import math
 import random
 import ssl
+import struct
 import sys
 import threading
 import time
@@ -63,14 +66,22 @@ def providers(port):
 
 # ---------------------------------------------------------------- outside
 
-PRICES = {"XBT": 84000, "BTC": 84000, "ETH": 3150, "SOL": 172, "XRP": 1.9, "ADA": 0.71, "XDG": 0.19, "DOGE": 0.19}
+PRICES = {"XBT": 84000, "BTC": 84000, "ETH": 3150, "SOL": 172, "XRP": 1.9, "ADA": 0.71, "XDG": 0.19, "DOGE": 0.19, "PEPE": 0.0000112}
+# The lists of what can be traded: coins on both exchanges, coins on one of them, and tokens of shares.
+COINS = {"BTC": "Bitcoin", "ETH": "Ether", "SOL": "Solana", "XRP": "XRP", "ADA": "Cardano", "DOGE": "Dogecoin", "LTC": "Litecoin", "LINK": "Chainlink", "DOT": "Polkadot", "AVAX": "Avalanche", "PEPE": "Pepe", "ATOM": "Cosmos", "UNI": "Uniswap"}
+ONLY_KRAKEN, ONLY_COINBASE = ("XMR", "KSM", "NANO"), {"CLAM": "Clamcoin", "MOSS": "Moss"}
+SHARES = ("AAPL", "NVDA", "TSLA", "MSFT", "SPY", "QQQ", "GOOGL", "AMZN")
+MONEY = {"EUR": "Euro", "USD": "US dollar", "GBP": "Pound sterling", "CHF": "Swiss franc", "JPY": "Japanese yen", "SEK": "Swedish krona", "NOK": "Norwegian krone", "PLN": "Polish zloty", "CAD": "Canadian dollar", "AUD": "Australian dollar", "TRY": "Turkish lira", "ARS": "Argentine peso"}
+IN_EUROS = {"EUR": 1, "USD": 1 / 1.09, "GBP": 1 / .85, "CHF": 1 / .94, "JPY": 1 / 162, "SEK": 1 / 11.2, "NOK": 1 / 11.7, "PLN": 1 / 4.3, "CAD": 1 / 1.5, "AUD": 1 / 1.66, "TRY": 1 / 41, "ARS": 1 / 1180, "XAU": 3450, "XAG": 41}
 
 
 def price_at(name, t):
     """A price that depends only on the name and the moment: every ask, at every size of candle, agrees."""
+    # The same pair on the other exchange.
+    name = name.replace("-", "/")
     base = next((v for k, v in PRICES.items() if name.upper().startswith(k)), 40 + sum(map(ord, name)) % 220)
     seed = sum(map(ord, name))
-    waves = sum(math.sin(t / (period * DAY) + seed * n) * size for n, (period, size) in enumerate(((97, .16), (23, .07), (6, .035), (1.3, .012), (.11, .005)), 1))
+    waves = sum(math.sin(t / (period * DAY) + seed * n) * size for n, (period, size) in enumerate(((97, .16), (23, .07), (6, .035), (1.3, .012), (.11, .005), (.004, .0009), (.0006, .0004)), 1))
     return base * math.exp(waves + (t - time.time()) / (900 * DAY))
 
 
@@ -152,23 +163,35 @@ def answer(host, path, query):
         pair, step = one("pair"), int(one("interval", "60")) * 60
         rows = [[t, f"{o:.5f}", f"{h:.5f}", f"{l:.5f}", f"{c:.5f}", f"{c:.5f}", f"{v:.3f}", 10] for t, o, h, l, c, v in candles(pair, step, 0, now)]
         return 200, {"error": [], "result": {pair: rows, "last": int(now)}}
+    if host == "api.kraken.com" and path == "/0/public/AssetPairs":
+        row = lambda base, quote: {"base": base, "quote": quote, "status": "online", "tick_size": "0.0000001" if base == "PEPE" else "0.01"}
+        if one("aclass_base") == "tokenized_asset":
+            return 200, {"error": [], "result": {f"{s}x/USD": row(f"{s}x", "USD") for s in SHARES}}
+        return 200, {"error": [], "result": {f"{b}/{q}": row(b, q) for b in (*COINS, *ONLY_KRAKEN) for q in ("EUR", "USD", *(("BTC",) if b != "BTC" else ()))}}
+    if host == "api.exchange.coinbase.com" and path == "/products":
+        return 200, [{"id": f"{b}-{q}", "status": "online", "trading_disabled": False, "quote_increment": "0.01"} for b in (*COINS, *ONLY_COINBASE) for q in ("EUR", "USD")]
+    if host == "api.exchange.coinbase.com" and path == "/currencies":
+        return 200, [{"id": k, "name": v} for k, v in {**COINS, **ONLY_COINBASE}.items()]
     if host == "api.exchange.coinbase.com" and path.startswith("/products/"):
         name, step = path.split("/")[2], int(one("granularity", "3600"))
         when = lambda k, d: datetime.fromisoformat(one(k).replace("Z", "+00:00")).timestamp() if one(k) else d
         end = min(when("end", now), now)
         rows = candles(name, step, when("start", end - 300 * step), end, 300)
         return 200, [[t, l, h, o, c, v] for t, o, h, l, c, v in reversed(rows)]
-    if host == "api.frankfurter.dev" and path.startswith("/v1/"):
-        first = datetime.fromisoformat(path[4:].split("..")[0]).replace(tzinfo=timezone.utc)
-        first = max(first, datetime.now(timezone.utc) - timedelta(days=1500))
-        base, to = one("base", "EUR"), one("symbols", "USD")
-        level = {"USD": 1.09, "GBP": .85, "CHF": .94, "JPY": 162}.get(to, 1.1) if base == "EUR" else (149 if to == "JPY" else 1.27)
-        rates, day = {}, first
+    if host == "api.frankfurter.dev" and path == "/v2/currencies":
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return 200, [{"iso_code": k, "name": v, "type": "currency", "end_date": today} for k, v in MONEY.items()] + [{"iso_code": "XAU", "name": "Gold", "type": "metal", "end_date": today}, {"iso_code": "XAG", "name": "Silver", "type": "metal", "end_date": today}]
+    if host == "api.frankfurter.dev" and path in ("/v2/rates", "/v2/providers/ecb/rates"):
+        base, to = one("base", "EUR"), one("quotes", "USD")
+        first = datetime.fromisoformat(one("from", "2025-01-01")).replace(tzinfo=timezone.utc)
+        first = max(first, datetime.now(timezone.utc) - timedelta(days=3000))
+        level, seed, rates, day = IN_EUROS.get(base, 1) / IN_EUROS.get(to, 1), sum(map(ord, base + to)), [], first
         while day <= datetime.now(timezone.utc):
             if day.weekday() < 5:
-                rates[day.strftime("%Y-%m-%d")] = {to: round(level * math.exp(math.sin(day.timestamp() / (60 * DAY)) * .04 + math.sin(day.timestamp() / (7 * DAY)) * .008), 4)}
+                t = day.timestamp() / DAY
+                rates.append({"date": day.strftime("%Y-%m-%d"), "base": base, "quote": to, "rate": round(level * math.exp(math.sin(t / 60 + seed) * .04 + math.sin(t / 7) * .008 + math.sin(t * 2.1 + seed) * .003), 5)})
             day += timedelta(days=1)
-        return 200, {"base": base, "rates": rates}
+        return 200, rates
     if host == "api.tiingo.com":
         if path == "/tiingo/utilities/search":
             return 200, [{"ticker": t, "name": n, "assetType": "Stock", "isActive": True} for t, n in (("EXMPL", "Example Holdings"), ("DEMO", "Demo Industries"), ("HRN", "Heron Instruments"))]
@@ -193,11 +216,90 @@ def answer(host, path, query):
     return None
 
 
-KNOWN = ("api.kraken.com", "api.exchange.coinbase.com", "api.frankfurter.dev", "api.tiingo.com", "huggingface.co", "api.github.com")
+KNOWN = ("api.kraken.com", "ws.kraken.com", "api.exchange.coinbase.com", "ws-feed.exchange.coinbase.com", "api.frankfurter.dev", "api.tiingo.com", "huggingface.co", "api.github.com")
 
 
 def said(line):
     print(line, flush=True)
+
+
+class Stream:
+    """One connection of a stream (RFC 6455): what was asked for is said again each second, as it changes."""
+
+    def __init__(self, sock, host):
+        self.sock, self.kraken, self.buffer = sock, host == "ws.kraken.com", b""
+        self.charts, self.prices, self.trade = set(), set(), 0
+
+    def say(self, what):
+        data = json.dumps(what).encode()
+        size = bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))
+        self.sock.sendall(b"\x81" + size + data)
+
+    def hear(self):
+        """The next whole message, or None while there is none. The other side masks what it says."""
+        b = self.buffer
+        if len(b) < 2:
+            return None
+        size, at = b[1] & 127, 2
+        if size == 126:
+            size, at = struct.unpack(">H", b[2:4].ljust(2, b"\0"))[0], 4
+        if len(b) < at + 4 + size:
+            return None
+        mask, data = b[at:at + 4], b[at + 4:at + 4 + size]
+        self.buffer = b[at + 4 + size:]
+        return b[0] & 15, bytes(c ^ mask[i % 4] for i, c in enumerate(data))
+
+    def asked(self, m):
+        if self.kraken:
+            if m.get("method") == "ping":
+                return self.say({"method": "pong"})
+            p = m["params"]
+            side = self.charts if p["channel"] == "ohlc" else self.prices
+            for name in p["symbol"]:
+                key = (name, p["interval"]) if p["channel"] == "ohlc" else name
+                side.add(key) if m["method"] == "subscribe" else side.discard(key)
+                if m["method"] == "subscribe":
+                    self.say({"method": "subscribe", "success": True, "req_id": m["req_id"], "result": {"channel": p["channel"], "symbol": name}})
+            return None
+        for c in m.get("channels", []):
+            names = c.get("product_ids", []) if isinstance(c, dict) else m.get("product_ids", [])
+            side = self.charts if (c["name"] if isinstance(c, dict) else c) == "matches" else self.prices
+            (side.update if m["type"] == "subscribe" else side.difference_update)(names)
+        return self.say({"type": "subscriptions", "channels": []})
+
+    def tell(self):
+        now = time.time()
+        if not self.kraken:
+            for name in self.charts | self.prices:
+                self.trade += 1
+                kind = "match" if name in self.charts else "ticker"
+                self.say({"type": kind, "trade_id": self.trade, "product_id": name, "price": f"{price_at(name, now):.8f}", "size": "0.2", "time": iso(now)})
+            return
+        for name, minutes in self.charts:
+            t, o, h, l, c, v = candles(name, minutes * 60, now - 1, now)[-1]
+            self.say({"channel": "ohlc", "type": "update", "data": [{"symbol": name, "interval": minutes, "interval_begin": iso(t), "open": o, "high": h, "low": l, "close": c, "volume": v}]})
+        for name in self.prices:
+            self.say({"channel": "ticker", "type": "update", "data": [{"symbol": name, "last": price_at(name, now)}]})
+
+    def run(self):
+        self.sock.settimeout(1)
+        told = 0
+        while True:
+            try:
+                came = self.sock.recv(65536)
+                if not came:
+                    return
+                self.buffer += came
+            except TimeoutError:
+                pass
+            while (m := self.hear()) is not None:
+                if m[0] == 8:
+                    return
+                if m[0] == 1:
+                    self.asked(json.loads(m[1]))
+            if time.time() - told >= 1:
+                told = time.time()
+                self.tell()
 
 
 class Inside(BaseHTTPRequestHandler):
@@ -210,6 +312,12 @@ class Inside(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path)
+        if self.headers.get("upgrade", "").lower() == "websocket":
+            said(f"stream {self.host}{url.path}")
+            key = base64.b64encode(hashlib.sha1((self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            self.close_connection = True
+            self.wfile.write(f"HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {key}\r\n\r\n".encode())
+            return Stream(self.connection, self.host).run()
         try:
             got = answer(self.host, url.path, parse_qs(url.query))
         except (ValueError, IndexError) as e:

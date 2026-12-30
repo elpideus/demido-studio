@@ -8,6 +8,7 @@ import { Markets } from '@/features/markets'
 import { matching } from '@/features/markets/find'
 import { side, tradesCsv } from '@/features/markets/tester'
 import type { Trade } from '@/features/markets/pine-run'
+import { percent, wayOf } from '@/features/markets/kept'
 import { holdView, pricesOf, rangeOf, roundTicks, timeTicks } from '@/features/markets/scale'
 import { moved } from '@/features/markets/shapes'
 import { FakeCore, LATER, Refusal, settle } from './fake-core'
@@ -16,7 +17,7 @@ const DAY = 86_400_000
 const NAMES: Record<string, string> = { 'BTC/EUR': 'Bitcoin in euros', 'ETH/EUR': 'Ether in euros', 'EUR/USD': 'Euro in dollars' }
 const symbols = Object.entries(NAMES).map(([id, name]) => ({ id, name, kind: id === 'EUR/USD' ? 'currency' : 'crypto', from: 'Kraken', intervals: [60, 1440] }))
 const candles = (p: string) => ({ symbol: decodeURIComponent(/symbol=([^&]+)/.exec(p)![1]!), interval: 1440, from: 'Kraken', age_ms: 0, candles: Array.from({ length: 40 }, (_, i) => ({ t: i * DAY, o: 100, h: 110, l: 90, c: 100 + (i % 3), v: 1 })) })
-const alert = (more = {}) => ({ id: 'a1', symbol: 'ETH/EUR', price: 120, direction: 'cross', every_time: false, message: '', state: 'on', last_price: null, checked_at: null, fired: 0, fired_at: null, ...more })
+const alert = (more = {}) => ({ id: 'a1', symbol: 'ETH/EUR', kind: 'price', about: {}, price: 120, direction: 'cross', every_time: false, message: '', state: 'on', ends_at: null, note: null, last_price: null, last_value: null, created_at: 1, checked_at: null, fired: 0, fired_at: null, ...more })
 const line = { id: 1, type: 'hline', a: { t: 3 * DAY, p: 100 }, b: { t: 3 * DAY, p: 100 } }
 const trade = (n: number, profit: number, more: Partial<Trade> = {}): Trade => ({ n, long: true, entry: { bar: 1, time: DAY, price: 100, signal: 'Long' }, exit: { bar: 2, time: 2 * DAY, price: 100 + profit, signal: 'Out, now' }, qty: 1, profit, profit_pct: profit, runup: 1, drawdown: -1, cumulative: profit, bars: 1, ...more })
 
@@ -95,7 +96,7 @@ describe('an alert', () => {
     expect((dialog.getByRole('button', { name: 'Set the alert' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(price, { target: { value: '99,5' } })
     fireEvent.click(dialog.getByRole('button', { name: 'Set the alert' })); await settle(10)
-    expect(core.last('POST', /alerts$/).body).toEqual({ symbol: 'BTC/EUR', price: 99.5, direction: 'cross', every_time: false, message: '' })
+    expect(core.last('POST', /alerts$/).body).toEqual({ symbol: 'BTC/EUR', kind: 'price', about: {}, price: 99.5, direction: 'cross', every_time: false, message: '', ends_at: null })
     expect(screen.queryByRole('dialog')).toBeNull()
   })
   it('stays open with what was typed when the core refuses it', async () => {
@@ -103,8 +104,7 @@ describe('an alert', () => {
     await show()
     await press(/^(New|Add an) alert/)
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Set the alert' })); await settle(10)
-    expect(said()).toContain('There are already 200 alerts.')
-    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.getByRole('dialog').textContent).toContain('There are already 200 alerts.')
   })
   it('that was removed can be set again as it was', async () => {
     core.reply('GET', /^\/markets\/alerts$/, () => [alert({ message: 'Look', every_time: true })])
@@ -114,7 +114,7 @@ describe('an alert', () => {
     await choose('More for the alert on ETH/EUR', 'Remove')
     const undo = useToasts.getState().toasts.find((t) => t.action?.label === 'Set it again')
     undo!.action!.run(); await settle(5)
-    expect(core.last('POST', /alerts$/).body).toEqual({ symbol: 'ETH/EUR', price: 120, direction: 'cross', every_time: true, message: 'Look' })
+    expect(core.last('POST', /alerts$/).body).toEqual({ symbol: 'ETH/EUR', kind: 'price', about: {}, price: 120, direction: 'cross', every_time: true, message: 'Look', ends_at: null })
   })
 })
 
@@ -248,6 +248,12 @@ describe('the axes', () => {
     expect(rangeOf([], 0, 0, [], false)).toEqual({ lo: 0, hi: 1 })
     expect(rangeOf(flat, 0, 5, [[null, 20, null, null, null]], false).hi).toBeGreaterThan(20)
   })
+  it('keep an indicator in sight, but never at the cost of the candles', () => {
+    const row = [10, 12, 11].map((c, i) => ({ t: i, o: c, h: c, l: c, c, v: 0 })), without = rangeOf(row, 0, 3, [], false)
+    expect(rangeOf(row, 0, 3, [], false, [[12.5, null, 12.5]]).hi).toBeGreaterThan(12.5)
+    const far = rangeOf(row, 0, 3, [], false, [[500, null, -500]])
+    expect(far.hi - far.lo).toBeLessThan(2.1 * (without.hi - without.lo))
+  })
   it('write no two times over one another, and a month before a day', () => {
     const times = Array.from({ length: 90 }, (_, i) => new Date(2026, 0, 1 + i).getTime()), ticks = timeTicks(times, 0, 90, 8)
     const at = ticks.map((t) => t.i).sort((a, b) => a - b)
@@ -258,5 +264,12 @@ describe('the axes', () => {
     expect(holdView(-500, 100, 400).end).toBeGreaterThan(0)
     expect(holdView(9_999, 100, 400)).toEqual({ count: 100, end: 440 })
     expect(holdView(3, 100, 3).count).toBeLessThanOrEqual(16)
+  })
+})
+
+describe('how far a price moved', () => {
+  it('has a sign, but not where it rounds to nothing', () => {
+    expect([1.2, -1.2, 0, 0.001, -0.004, -0.006, null, NaN].map((v) => percent(v))).toEqual(['+1.20%', '−1.20%', '0.00%', '0.00%', '0.00%', '−0.01%', '–', '–'])
+    expect([1.2, 0.001, -0.004, -0.006].map(wayOf)).toEqual(['up', undefined, undefined, 'down'])
   })
 })

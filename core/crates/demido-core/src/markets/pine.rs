@@ -4,7 +4,7 @@
 //!
 //! What it reads: `indicator(…)` and `strategy(…)`, `name = …` (and `var`, `:=`), `if`/`else if`/`else` blocks,
 //! `input.*`, the series of the chart, `x[n]`, arithmetic, comparisons, `and`/`or`/`not`, `?:`, `ta.*`, `math.*`,
-//! `nz`, `na`, `plot`, `hline`, colours, and a strategy's orders (`strategy.entry`, `.order`, `.exit`, `.close`,
+//! `nz`, `na`, `[a, b] = ta.macd(…)`, `plot`, `hline`, colours, and a strategy's orders (`strategy.entry`, `.order`, `.exit`, `.close`,
 //! `.close_all`, `.cancel`, `.cancel_all`) with what it reads of its own position (`strategy.position_size` and the
 //! like), which `backtest.rs` works out bar by bar. What it does not, and says so with the line and column: `for`,
 //! `while`, `switch`, functions of the script's own, `request.*`, drawings, tables, and a value carried from one bar
@@ -41,7 +41,34 @@ pub struct Plot {
     pub title: String,
     pub color: String,
     pub values: Vec<Option<f64>>,
+    /// How it is drawn: `line`, `step`, `area`, `columns` (from zero) or `dots`.
+    pub style: String,
+    /// How thick, 1 to 4.
+    pub width: u8,
 }
+
+/// Something a script lets the person set (`input.int` and the like).
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct Input {
+    /// Its title, or the name the script gives it: what it is set by.
+    pub name: String,
+    /// `int`, `float`, `bool`, `text`, `source` (one of the chart's series) or `colour`.
+    pub kind: String,
+    /// What it is now, and what the script gives it.
+    #[schema(value_type = Object)]
+    pub value: serde_json::Value,
+    #[schema(value_type = Object)]
+    pub default: serde_json::Value,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    /// What there is to choose from; empty for anything.
+    #[schema(value_type = Vec<Object>)]
+    pub options: Vec<serde_json::Value>,
+}
+
+/// What the person set, by the input's name.
+pub type Given = HashMap<String, serde_json::Value>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub struct Hline {
@@ -60,6 +87,8 @@ pub struct Ran {
     pub hlines: Vec<Hline>,
     /// A `strategy(…)`'s backtest: its trades, equity and figures.
     pub strategy: Option<Backtest>,
+    /// What the person can set, in the script's order.
+    pub inputs: Vec<Input>,
 }
 
 /// What the engine is told of the chart beyond its candles.
@@ -221,13 +250,15 @@ enum Expr {
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
     Index(Box<Expr>, Box<Expr>, usize, usize),
     Call(String, Vec<(Option<String>, Expr)>, usize, usize),
+    /// `[10, 20, 30]`: what an input's options are.
+    List(Vec<Expr>, usize, usize),
 }
 
 impl Expr {
     /// Where it is in the script: where its first name or call is, so that an error in `a == b` has a line.
     fn at(&self) -> (usize, usize) {
         match self {
-            Expr::Name(_, l, c) | Expr::Index(_, _, l, c) | Expr::Call(_, _, l, c) => (*l, *c),
+            Expr::Name(_, l, c) | Expr::Index(_, _, l, c) | Expr::Call(_, _, l, c) | Expr::List(_, l, c) => (*l, *c),
             Expr::Unary(_, x) => x.at(),
             Expr::Binary(_, a, b) => Some(a.at()).filter(|p| p.0 > 0).unwrap_or_else(|| b.at()),
             Expr::Ternary(c, a, b) => [c.at(), a.at(), b.at()].into_iter().find(|p| p.0 > 0).unwrap_or((0, 0)),
@@ -244,6 +275,7 @@ impl Expr {
             Expr::Ternary(c, a, b) => c.reads(name, back) || a.reads(name, back) || b.reads(name, back),
             Expr::Index(x, n, _, _) => (back && matches!(&**x, Expr::Name(v, _, _) if v == name)) || x.reads(name, back) || n.reads(name, back),
             Expr::Call(_, args, _, _) => args.iter().any(|(_, e)| e.reads(name, back)),
+            Expr::List(all, _, _) => all.iter().any(|e| e.reads(name, back)),
             Expr::Num(_) | Expr::Str(_) | Expr::Color(_) => false,
         }
     }
@@ -251,9 +283,26 @@ impl Expr {
 
 #[derive(Clone, Debug)]
 enum Stmt {
-    Let { name: String, var: bool, again: bool, value: Expr, line: usize, col: usize },
+    Let {
+        name: String,
+        var: bool,
+        again: bool,
+        value: Expr,
+        line: usize,
+        col: usize,
+    },
     Do(Expr),
-    If { branches: Vec<(Expr, Vec<Stmt>)>, otherwise: Option<Vec<Stmt>> },
+    If {
+        branches: Vec<(Expr, Vec<Stmt>)>,
+        otherwise: Option<Vec<Stmt>>,
+    },
+    /// `[a, b, c] = ta.macd(…)`.
+    Many {
+        names: Vec<String>,
+        value: Expr,
+        line: usize,
+        col: usize,
+    },
 }
 
 struct Parser {
@@ -353,7 +402,22 @@ impl Parser {
             return Ok(Stmt::If { branches, otherwise });
         }
         if matches!(&start.tok, Tok::Op("[")) {
-            return err(start.line, start.col, "several names at once ([a, b] = …) are not in Demido's engine yet: give each its own line");
+            self.at += 1;
+            let mut names = Vec::new();
+            loop {
+                let t = self.next();
+                let Tok::Name(n) = t.tok else { return err(t.line, t.col, "several names at once are written [a, b, c] = …") };
+                names.push(n);
+                if self.is("]") {
+                    self.at += 1;
+                    break;
+                }
+                self.expect(",")?;
+            }
+            self.expect("=")?;
+            let value = self.expr()?;
+            self.end_of_line()?;
+            return Ok(Stmt::Many { names, value, line: start.line, col: start.col });
         }
         // `var name = …`, `name = …`, `name := …`, or a call on its own.
         let mut offset = 0;
@@ -532,6 +596,17 @@ impl Parser {
                 Ok(Expr::Name(name, t.line, t.col))
             }
             Tok::Newline | Tok::Indent(_) => err(t.line, t.col, "the line ends where a value was expected"),
+            Tok::Op("[") => {
+                let mut all = Vec::new();
+                while !self.is("]") {
+                    all.push(self.expr()?);
+                    if !self.is("]") {
+                        self.expect(",")?;
+                    }
+                }
+                self.at += 1;
+                Ok(Expr::List(all, t.line, t.col))
+            }
             Tok::Op(o) => err(t.line, t.col, format!("\"{o}\" is where a value was expected")),
         }
     }
@@ -547,6 +622,8 @@ enum Val {
     Bar(Rc<D>),
     Str(String),
     Color(String),
+    /// Several at once, which only `[a, b] = …` takes apart.
+    Many(Vec<Rc<Vec<f64>>>),
     Nothing,
 }
 
@@ -574,7 +651,7 @@ fn color(name: &str) -> Option<&'static str> {
 }
 
 /// The functions Demido's engine knows, for the error that names an unknown one.
-const KNOWN: &str = "ta.sma, ta.ema, ta.rma, ta.wma, ta.rsi, ta.stdev, ta.highest, ta.lowest, ta.change, ta.crossover, ta.crossunder, ta.cross, ta.atr, ta.cum, ta.barssince, ta.valuewhen, math.abs, math.max, math.min, math.sqrt, math.pow, math.log, math.exp, math.round, math.floor, math.ceil, math.sign, nz, na, timestamp, input, input.int, input.float, input.bool, input.string, input.source, color.new, plot, hline, indicator, strategy, strategy.entry, strategy.order, strategy.exit, strategy.close, strategy.close_all, strategy.cancel, strategy.cancel_all";
+const KNOWN: &str = "ta.sma, ta.ema, ta.rma, ta.wma, ta.hma, ta.vwma, ta.vwap, ta.linreg, ta.rsi, ta.stoch, ta.cci, ta.mfi, ta.mom, ta.roc, ta.wpr, ta.obv, ta.stdev, ta.highest, ta.lowest, ta.change, ta.crossover, ta.crossunder, ta.cross, ta.atr, ta.tr, ta.sar, ta.cum, ta.barssince, ta.valuewhen, [line, signal, histogram] = ta.macd, [middle, upper, lower] = ta.bb, [middle, upper, lower] = ta.kc, [plus, minus, adx] = ta.dmi, [line, direction] = ta.supertrend, math.abs, math.max, math.min, math.sqrt, math.pow, math.log, math.exp, math.round, math.floor, math.ceil, math.sign, nz, na, timestamp, input, input.int, input.float, input.bool, input.string, input.source, input.color, color.new, plot, hline, indicator, strategy, strategy.entry, strategy.order, strategy.exit, strategy.close, strategy.close_all, strategy.cancel, strategy.cancel_all";
 
 /// What reads the position, said when it is given where a series is needed.
 const READS_POSITION: &str = "reads the strategy's own position (strategy.position_size and the like), which changes as its orders fill, so Demido works it out bar by bar: it can be compared, added, chosen with ?:, used in an if and in an order's prices, but not given to";
@@ -587,6 +664,9 @@ fn lift(v: &Val) -> Option<Rc<D>> {
         _ => None,
     }
 }
+
+/// The chart's own series an input can be set to.
+const SERIES: &[&str] = &["open", "high", "low", "close", "hl2", "hlc3", "ohlc4", "volume"];
 
 struct Run<'a> {
     bars: &'a [Candle],
@@ -606,6 +686,9 @@ struct Run<'a> {
     calls: Vec<Call>,
     /// Plots that read the position, worked out after the backtest.
     later: Vec<(usize, Rc<D>)>,
+    /// What the person set, and the name being given a value: an input without a title is called by it.
+    given: &'a Given,
+    naming: Option<String>,
 }
 
 impl Run<'_> {
@@ -619,8 +702,13 @@ impl Run<'_> {
             Val::Bar(_) => err(line, col, format!("this {READS_POSITION} {what}")),
             Val::Str(_) => err(line, col, "a text is where a number or a series was expected"),
             Val::Color(_) => err(line, col, "a colour is where a number or a series was expected"),
+            Val::Many(_) => err(line, col, format!("{what} is given several values at once here: take them apart first, as in [a, b, c] = ta.macd(close, 12, 26, 9)")),
             Val::Nothing => err(line, col, "this gives no value"),
         }
+    }
+    /// One of the chart's own series.
+    fn of(&self, f: fn(&Candle) -> f64) -> Vec<f64> {
+        self.bars.iter().map(f).collect()
     }
     fn length(&self, v: &Val, line: usize, col: usize, what: &str) -> Result<usize, PineError> {
         match v {
@@ -689,6 +777,13 @@ impl Run<'_> {
                 Some(p) => Val::Num(p.initial_capital),
                 None => return err(line, col, "\"strategy.initial_capital\" belongs to a strategy: declare the script with strategy(…)"),
             },
+            "ta.obv" => Val::Series(Rc::new(ta::obv(&self.of(|c| c.c), &self.of(|c| c.v)))),
+            "ta.vwap" => Val::Series(Rc::new(ta::vwap(&self.of(|c| (c.h + c.l + c.c) / 3.0), &self.of(|c| c.v), &b.iter().map(|c| c.t).collect::<Vec<_>>()))),
+            "plot.style_line" | "plot.style_linebr" => Val::Str("line".into()),
+            "plot.style_stepline" | "plot.style_steplinebr" | "plot.style_stepline_diamond" => Val::Str("step".into()),
+            "plot.style_area" | "plot.style_areabr" => Val::Str("area".into()),
+            "plot.style_histogram" | "plot.style_columns" => Val::Str("columns".into()),
+            "plot.style_circles" | "plot.style_cross" => Val::Str("dots".into()),
             "ta.tr" => Val::Series(Rc::new(ta::tr(&b.iter().map(|c| c.h).collect::<Vec<_>>(), &b.iter().map(|c| c.l).collect::<Vec<_>>(), &b.iter().map(|c| c.c).collect::<Vec<_>>()))),
             other => match color(other) {
                 Some(c) => Val::Color(c.into()),
@@ -786,6 +881,7 @@ impl Run<'_> {
                 }
             }
             Expr::Call(name, args, line, col) => self.call(name, args, *line, *col),
+            Expr::List(_, line, col) => err(*line, *col, "a list is only for an input's options in Demido's engine"),
         }
     }
 
@@ -797,7 +893,24 @@ impl Run<'_> {
                 Stmt::Do(e) => {
                     self.eval(e)?;
                 }
-                Stmt::Let { name, var, again, value, line, col } => self.assign(name, *var, *again, value, *line, *col)?,
+                Stmt::Let { name, var, again, value, line, col } => {
+                    self.naming = Some(name.clone());
+                    let done = self.assign(name, *var, *again, value, *line, *col);
+                    self.naming = None;
+                    done?;
+                }
+                Stmt::Many { names, value, line, col } => {
+                    let Val::Many(all) = self.eval(value)? else {
+                        return err(*line, *col, "only ta.macd, ta.bb, ta.kc, ta.dmi and ta.supertrend give several values at once in Demido's engine");
+                    };
+                    if all.len() != names.len() {
+                        return err(*line, *col, format!("{} names are given here, and there are {} values", names.len(), all.len()));
+                    }
+                    for (n, v) in names.iter().zip(all) {
+                        self.vars.remove(n);
+                        self.names.insert(n.clone(), Val::Series(v));
+                    }
+                }
                 Stmt::If { branches, otherwise } => {
                     let outer = self.mask.clone();
                     let mut taken: Option<Val> = None;
@@ -920,6 +1033,9 @@ impl Run<'_> {
     fn call(&mut self, name: &str, args: &[(Option<String>, Expr)], line: usize, col: usize) -> Result<Val, PineError> {
         let mut pos = Vec::new();
         let mut named = HashMap::new();
+        if name == "input" || name.starts_with("input.") {
+            return self.input(name, args, line, col);
+        }
         for (n, e) in args {
             let v = self.eval(e)?;
             match n {
@@ -985,12 +1101,6 @@ impl Run<'_> {
                 });
                 Ok(Val::Nothing)
             }
-            "input" | "input.int" | "input.float" | "input.bool" | "input.source" | "input.string" | "input.price" | "input.time" => match need(0, "defval")? {
-                Val::Num(x) => Ok(Val::Num(x)),
-                Val::Series(s) => Ok(Val::Series(s)),
-                Val::Str(s) => Ok(Val::Str(s)),
-                _ => err(line, col, format!("{name}'s first value must be its default")),
-            },
             "timestamp" => {
                 // timestamp(year, month, day, hour, minute), in UTC; or timestamp("2024-01-01").
                 if let Some(Val::Str(s)) = arg(0, "dateString") {
@@ -1020,6 +1130,64 @@ impl Run<'_> {
             "ta.wma" => src_len(self, 1).and_then(|(s, n)| series(ta::wma(&s, n))),
             "ta.rsi" => src_len(self, 1).and_then(|(s, n)| series(ta::rsi(&s, n))),
             "ta.stdev" => src_len(self, 1).and_then(|(s, n)| series(ta::stdev(&s, n))),
+            "ta.hma" => src_len(self, 1).and_then(|(s, n)| series(ta::hma(&s, n))),
+            "ta.vwma" => src_len(self, 1).and_then(|(s, n)| series(ta::vwma(&s, &self.of(|c| c.v), n))),
+            "ta.cci" => src_len(self, 1).and_then(|(s, n)| series(ta::cci(&s, n))),
+            "ta.mfi" => src_len(self, 1).and_then(|(s, n)| series(ta::mfi(&s, &self.of(|c| c.v), n))),
+            "ta.mom" => src_len(self, 1).and_then(|(s, n)| series(ta::change(&s, n))),
+            "ta.roc" => src_len(self, 1).and_then(|(s, n)| series(ta::roc(&s, n))),
+            "ta.wpr" => {
+                let len = self.length(&need(0, "length")?, line, col, "the length of ta.wpr")?;
+                series(ta::stoch(&self.of(|c| c.c), &self.of(|c| c.h), &self.of(|c| c.l), len).iter().map(|v| v - 100.0).collect())
+            }
+            "ta.vwap" => {
+                let src = self.series(&need(0, "source")?, line, col, name)?;
+                series(ta::vwap(&src, &self.of(|c| c.v), &self.bars.iter().map(|c| c.t).collect::<Vec<_>>()))
+            }
+            "ta.linreg" => {
+                let (src, len) = src_len(self, 1)?;
+                series(ta::linreg(&src, len, number(arg(2, "offset")).unwrap_or(0.0).max(0.0) as usize))
+            }
+            "ta.stoch" => {
+                let of = |i: usize, n: &str| self.series(&need(i, n)?, line, col, name);
+                let len = self.length(&need(3, "length")?, line, col, "the length of ta.stoch")?;
+                series(ta::stoch(&of(0, "source")?, &of(1, "high")?, &of(2, "low")?, len))
+            }
+            "ta.sar" => {
+                let of = |i: usize, n: &str, d: f64| number(arg(i, n)).unwrap_or(d);
+                series(ta::sar(&self.of(|c| c.h), &self.of(|c| c.l), &self.of(|c| c.c), of(0, "start", 0.02), of(1, "inc", 0.02), of(2, "max", 0.2)))
+            }
+            "ta.macd" => {
+                let src = self.series(&need(0, "source")?, line, col, name)?;
+                let len = |i: usize, n: &str| self.length(&need(i, n)?, line, col, &format!("{n} of ta.macd"));
+                let (fast, slow) = (ta::ema(&src, len(1, "fastlen")?), ta::ema(&src, len(2, "slowlen")?));
+                let macd: Vec<f64> = fast.iter().zip(&slow).map(|(f, s)| f - s).collect();
+                let signal = ta::ema(&macd, len(3, "siglen")?);
+                let rest = macd.iter().zip(&signal).map(|(m, s)| m - s).collect();
+                Ok(Val::Many(vec![Rc::new(macd), Rc::new(signal), Rc::new(rest)]))
+            }
+            "ta.bb" | "ta.kc" => {
+                let (src, len) = src_len(self, 1)?;
+                let Some(mult) = number(arg(2, "mult")) else { return err(line, col, format!("{name} needs its \"mult\", a number")) };
+                let (middle, far) = if name == "ta.bb" {
+                    (ta::sma(&src, len), ta::stdev(&src, len))
+                } else {
+                    let tr = self.series(&self.name("ta.tr", line, col)?, line, col, name)?;
+                    (ta::ema(&src, len), ta::ema(&tr, len))
+                };
+                let side = |k: f64| Rc::new(middle.iter().zip(&far).map(|(m, f)| m + k * mult * f).collect::<Vec<f64>>());
+                Ok(Val::Many(vec![Rc::new(middle.clone()), side(1.0), side(-1.0)]))
+            }
+            "ta.dmi" => {
+                let len = |i: usize, n: &str| self.length(&need(i, n)?, line, col, &format!("{n} of ta.dmi"));
+                let got = ta::dmi(&self.of(|c| c.h), &self.of(|c| c.l), &self.of(|c| c.c), len(0, "diLength")?, len(1, "adxSmoothing")?);
+                Ok(Val::Many(got.into_iter().map(Rc::new).collect()))
+            }
+            "ta.supertrend" => {
+                let Some(factor) = number(need(0, "factor").ok()) else { return err(line, col, "ta.supertrend needs its \"factor\", a number") };
+                let len = self.length(&need(1, "atrPeriod")?, line, col, "the length of ta.supertrend")?;
+                Ok(Val::Many(ta::supertrend(&self.of(|c| c.h), &self.of(|c| c.l), &self.of(|c| c.c), factor, len).into_iter().map(Rc::new).collect()))
+            }
             "ta.cum" => series(ta::cum(&self.series(&need(0, "source")?, line, col, name)?)),
             "ta.barssince" => series(ta::barssince(&self.series(&need(0, "condition")?, line, col, name)?)),
             "ta.valuewhen" => {
@@ -1133,13 +1301,18 @@ impl Run<'_> {
                     Some(Val::Color(c)) => c,
                     _ => "#2962ff".into(),
                 };
+                let style = text(arg(4, "style")).filter(|s| ["line", "step", "area", "columns", "dots"].contains(&s.as_str())).unwrap_or_else(|| "line".into());
+                let width = number(arg(3, "linewidth")).unwrap_or(1.0).clamp(1.0, 4.0) as u8;
                 if let Val::Bar(d) = v {
                     self.later.push((self.out.plots.len(), d));
-                    self.out.plots.push(Plot { title, color, values: Vec::new() });
+                    self.out.plots.push(Plot { title, color, values: Vec::new(), style, width });
                     return Ok(Val::Nothing);
                 }
                 let values = self.series(&v, line, col, name)?;
-                self.out.plots.push(Plot { title, color, values: values.iter().map(|v| (!v.is_nan() && v.is_finite()).then_some(*v)).collect() });
+                // Moved along by so many bars; what would be after the last candle is not drawn.
+                let by = number(arg(7, "offset")).filter(|o| o.is_finite()).unwrap_or(0.0) as i64;
+                let at = |i: usize| usize::try_from(i as i64 - by).ok().and_then(|k| values.get(k)).copied().filter(|v| v.is_finite());
+                self.out.plots.push(Plot { title, color, values: (0..values.len()).map(at).collect(), style, width });
                 Ok(Val::Nothing)
             }
             "hline" => {
@@ -1177,6 +1350,80 @@ impl Run<'_> {
             other if other.starts_with("request.") => err(line, col, format!("{other} is not in Demido's engine: a script reads only the chart it runs on")),
             other => err(line, col, format!("{other} is not known to Demido's engine. It knows: {KNOWN}")),
         }
+    }
+
+    /// Something the person can set: what they set, when it fits, or the script's own first value.
+    fn input(&mut self, name: &str, args: &[(Option<String>, Expr)], line: usize, col: usize) -> Result<Val, PineError> {
+        use serde_json::{Value, json};
+        let kind = match name {
+            "input" | "input.int" | "input.float" | "input.bool" | "input.source" | "input.string" | "input.price" | "input.time" | "input.color" | "input.text_area" => {
+                name.strip_prefix("input.").unwrap_or("")
+            }
+            other => {
+                return err(line, col, format!("{other} is not in Demido's engine: it has input.int, input.float, input.bool, input.string, input.source, input.price, input.time and input.color"));
+            }
+        };
+        let naming = self.naming.clone();
+        let place = |i: usize, n: &str| args.iter().find(|(k, _)| k.as_deref() == Some(n)).or_else(|| args.iter().filter(|(k, _)| k.is_none()).nth(i)).map(|(_, e)| e);
+        let Some(first) = place(0, "defval") else { return err(line, col, format!("{name} needs its \"defval\"")) };
+        let own = self.eval(first)?;
+        let called = match place(1, "title").map(|e| self.eval(e)).transpose()? {
+            Some(Val::Str(s)) if !s.trim().is_empty() => s,
+            _ => naming.unwrap_or_else(|| format!("Input {}", self.out.inputs.len() + 1)),
+        };
+        // By name only: where they are by position differs from one kind of input to another.
+        let mut number = |n: &str| -> Result<Option<f64>, PineError> {
+            let e = args.iter().find(|(k, _)| k.as_deref() == Some(n)).map(|(_, e)| e.clone());
+            Ok(match e.map(|e| self.eval(&e)).transpose()? {
+                Some(Val::Num(x)) if x.is_finite() => Some(x),
+                _ => None,
+            })
+        };
+        let (min, max, step) = (number("minval")?, number("maxval")?, number("step")?);
+        let is_bool = kind == "bool" || matches!(first, Expr::Name(n, _, _) if n == "true" || n == "false");
+        let source = match (&own, first) {
+            (Val::Series(_), Expr::Name(n, _, _)) => Some(n.clone()),
+            _ => None,
+        };
+        let (what, default) = match &own {
+            Val::Num(x) if is_bool => ("bool", json!(*x != 0.0)),
+            Val::Num(x) => (if kind == "int" || (kind.is_empty() && x.fract() == 0.0) { "int" } else { "float" }, json!(x)),
+            Val::Str(s) => ("text", json!(s)),
+            Val::Color(c) => ("colour", json!(c)),
+            Val::Series(_) => ("source", json!(source.clone().unwrap_or_else(|| "close".into()))),
+            _ => return err(line, col, format!("{name}'s first value must be its default")),
+        };
+        let mut options: Vec<Value> = Vec::new();
+        if let Some(Expr::List(all, _, _)) = args.iter().find(|(k, _)| k.as_deref() == Some("options")).map(|(_, e)| e) {
+            for e in all {
+                match self.eval(e)? {
+                    Val::Num(x) => options.push(json!(x)),
+                    Val::Str(s) => options.push(json!(s)),
+                    _ => return err(line, col, "an input's options are numbers or texts"),
+                }
+            }
+        }
+        if what == "source" {
+            options = SERIES.iter().map(|s| json!(s)).collect();
+        }
+        let given = self.given.get(&called).cloned();
+        let took = match (what, given) {
+            ("bool", Some(Value::Bool(b))) => Some((Val::Num(b as u8 as f64), json!(b))),
+            ("int" | "float", Some(v)) => v.as_f64().filter(|x| x.is_finite()).map(|x| {
+                let x = x.max(min.unwrap_or(f64::MIN)).min(max.unwrap_or(f64::MAX));
+                let x = if what == "int" { x.round() } else { x };
+                (Val::Num(x), json!(x))
+            }),
+            ("text", Some(Value::String(s))) => Some((Val::Str(s.clone()), json!(s))),
+            ("colour", Some(Value::String(c))) if c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit()) => Some((Val::Color(c.clone()), json!(c))),
+            ("source", Some(Value::String(s))) if SERIES.contains(&s.as_str()) => Some((self.name(&s, line, col)?, json!(s))),
+            _ => None,
+        }
+        // One of those there are, when there are some to choose from.
+        .filter(|(_, v)| options.is_empty() || options.contains(v));
+        let (value, shown) = took.unwrap_or_else(|| (own, default.clone()));
+        self.out.inputs.push(Input { name: called, kind: what.into(), value: shown, default, min, max, step, options });
+        Ok(value)
     }
 
     /// A strategy's order, kept with the condition it is under, for the broker.
@@ -1306,6 +1553,11 @@ pub fn run(source: &str, bars: &[Candle]) -> Result<Ran, PineError> {
 
 /// Runs a script on a chart's candles, told what the chart is.
 pub fn run_with(source: &str, bars: &[Candle], ctx: Context) -> Result<Ran, PineError> {
+    run_given(source, bars, ctx, &Given::new())
+}
+
+/// The same, with what the person set in place of its inputs' first values.
+pub fn run_given(source: &str, bars: &[Candle], ctx: Context, given: &Given) -> Result<Ran, PineError> {
     if source.len() > 100_000 {
         return err(1, 1, "the script is longer than 100,000 characters");
     }
@@ -1318,13 +1570,15 @@ pub fn run_with(source: &str, bars: &[Candle], ctx: Context) -> Result<Ran, Pine
         version: version_of(source),
         names: HashMap::new(),
         vars: HashSet::new(),
-        out: Ran { title: "Script".into(), overlay: false, plots: Vec::new(), hlines: Vec::new(), strategy: None },
+        out: Ran { title: "Script".into(), overlay: false, plots: Vec::new(), hlines: Vec::new(), strategy: None, inputs: Vec::new() },
         plotted: 0,
         mask: None,
         conditions: Vec::new(),
         strategy: None,
         calls: Vec::new(),
         later: Vec::new(),
+        given,
+        naming: None,
     };
     run.exec(&stmts)?;
     if let Some(props) = run.strategy.clone() {

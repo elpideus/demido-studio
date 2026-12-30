@@ -1,45 +1,51 @@
-/* Markets (DECISIONS M2, M3, M7, M9, M15 to M20; research note 33), laid out as TradingView lays a chart out (M20): the
-   symbol and what the chart shows along the top, the drawing tools down the left, the chart in the middle, the watchlist,
-   the symbol in figures and the alerts at the right, and under the chart the Pine editor and the strategy tester.
+/* Markets (DECISIONS M2, M3, M7, M9, M15 to M20, M34 to M42), laid out as TradingView lays a chart out (M20): the symbol
+   and what the charts show along the top, the drawing tools down the left, the charts in the middle, the watchlist, the
+   symbol in figures and the alerts at the right, and under the charts the Pine editor and the strategy tester.
 
-   Prices from public feeds through the core (Kraken, Coinbase when Kraken does not answer, the ECB's daily rates), and
-   stocks from Tiingo with the person's own token (M21 to M23), drawn by Demido's own chart. Every indicator is a script of
-   Demido's own Pine-compatible engine, run by the core, the built-in ones too. Nothing here places an order, and nothing
-   reads TradingView.
+   Prices from public feeds through the core: Kraken and Coinbase, as they are traded; the central banks' daily rates;
+   and stocks from Tiingo with the person's own token (M21 to M23); drawn by Demido's own chart. Every indicator is a
+   script of Demido's own Pine-compatible engine, run by the core, the built-in ones too. Nothing here places an order,
+   and nothing reads TradingView.
 
-   market.ts is what it knows and does; chart, toolbar, tools, watch, dock, pine and tester are its parts. */
-import { useRef, useState } from 'react'
+   market.ts is what it knows and does; series, live, lists and indicators read what is shown; cells, chart, toolbar, tools,
+   watch, dock, pine and tester are its parts. */
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Bell, ChartCandlestick, CirclePlus, Copy, History, Maximize2, MessagesSquare, Minimize2, Minus, RotateCcw, Star, StarOff, X } from 'lucide-react'
+import { Bell, ChartCandlestick, CirclePlus, Copy, Eye, History, Maximize2, MessagesSquare, Minimize2, Minus, Rewind, RotateCcw, Ruler, Star, StarOff, X } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { showSettings } from '@/app/settings-at'
 import { toast } from '@/data/toasts'
 import { useInFront } from '@/data/about'
 import { AskBeside } from '@/features/sessions/ask-beside'
-import { Button, Empty, Icon, Signal, Skeleton, Tip, type MenuEntry } from '@/ui'
+import { Button, Icon, Tip, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { Main, Screen, useScreen } from '@/ui/screen'
-import { AlertDialog } from './alerts'
-import { Chart } from './chart'
+import { AlertDialog, type AlertAsk } from './alerts'
+import { Cells, type CellAsks } from './cells'
 import { CANDLE_OPTIONS, CandleColours } from './colours'
 import { CompareDialog } from './compare'
-import { DockPlace, Foot } from './dock'
+import { Moved } from './details'
+import { DockPlace, Foot, GoTo } from './dock'
 import { HistoryDialog } from './history'
+import { IndicatorDialog, IndicatorSettings } from './indicator-dialog'
 import { day, fmt, labelOf } from './kept'
-import { Keys, KeysDialog } from './keys'
+import { Keys, KeysDialog, TimeframeDialog } from './keys'
 import { LayoutMenu } from './layouts'
+import { changeOf } from './lists'
 import { useMarket, type Market } from './market'
 import { pictureOf, save } from './picture'
 import { Pine } from './pine'
+import { ReplayBar } from './replay'
 import { StocksKey } from './stocks'
 import { Tester } from './tester'
-import { Toolbar } from './toolbar'
+import { lookItems, scaleItems, Toolbar } from './toolbar'
 import { Tools } from './tools'
-import { Moved, Watching, type AlertAsk } from './watch'
+import { Watching } from './watch'
+import { WordsDialog } from './words'
 import './markets.css'
 
 const APP = { icon: ChartCandlestick, title: 'Markets' }
-type Open = 'stocks' | 'history' | 'compare' | 'keys' | null
+type Open = 'stocks' | 'history' | 'compare' | 'keys' | 'date' | 'indicators' | { set: string } | { timeframe: string } | null
 
 export function Markets() {
   const m = useMarket()
@@ -48,31 +54,35 @@ export function Markets() {
   const keyboard = useRef(false)
   const [open, setOpen] = useState<Open>(null)
   const [alert, setAlert] = useState<AlertAsk | null>(null)
+  const [words, setWords] = useState<Parameters<CellAsks['onWords']>[0] | null>(null)
   const [asking, setAsking] = useState(false)
   const [follows, setFollows] = useState(true)
   const [tall, setTall] = useState(false)
   /** Typed on the chart: the search goes on from it. */
   const [typed, setTyped] = useState<{ text: string; at: number } | null>(null)
   const { symbol, sym, last, candles } = m
+  const shut = () => setOpen(null)
   const newAlert = (price: number) => setAlert({ symbol, price })
   const picture = async () => {
     const svg = m.chart.current?.svg()
     if (!svg) return
-    try { save(await pictureOf(svg, `${symbol} · ${m.tf.label} · ${day(Date.now())}`), `${symbol.replace('/', '-')}_${labelOf(m.interval)}.png`) } catch (e) { toast(`No picture was made. ${(e as Error).message}`, undefined, 'task-failed') }
+    try { save(await pictureOf(svg, `${symbol} · ${m.tf.label} · ${day(Date.now())}`), `${symbol.replace(/[/:]/g, '-')}_${labelOf(m.interval)}.png`) } catch (e) { toast(`No picture was made. ${(e as Error).message}`, undefined, 'task-failed') }
   }
   const watched = m.watch.includes(symbol)
   const ofSymbol: MenuEntry[] = [
     { label: watched ? 'Take off the watchlist' : 'Add to the watchlist', lead: <Icon icon={watched ? StarOff : Star} size="sm" />, onSelect: () => { if (sym) m.remember(sym); m.star(symbol) } },
-    { label: 'Alert on it…', lead: <Icon icon={Bell} size="sm" />, disabled: !last, onSelect: () => last && newAlert(last.c) },
+    { label: 'Alert on it…', lead: <Icon icon={Bell} size="sm" />, hint: 'Alt+A', disabled: !last, onSelect: () => last && newAlert(last.c) },
     { label: 'Compare…', lead: <Icon icon={CirclePlus} size="sm" />, onSelect: () => setOpen('compare') },
     { label: 'History…', lead: <Icon icon={History} size="sm" />, onSelect: () => setOpen('history') },
   ]
   const onChart = (price: number): MenuEntry[] => [
     { label: `Alert at ${fmt(price)}…`, lead: <Icon icon={Bell} size="sm" />, onSelect: () => newAlert(price) },
-    { label: `Horizontal line at ${fmt(price)}`, lead: <Icon icon={Minus} size="sm" />, onSelect: () => { const at = { i: candles.length - 1, p: price }; m.draw([...m.placed, { id: Date.now(), type: 'hline', a: at, b: at }]) } },
+    { label: `Horizontal line at ${fmt(price)}`, lead: <Icon icon={Minus} size="sm" />, onSelect: () => { const at = { i: candles.length - 1, p: price }; m.putDrawing(symbol, { type: 'hline', a: at, b: at }, m.times, m.interval) } },
     { label: 'Copy the price', lead: <Icon icon={Copy} size="sm" />, onSelect: () => void copyText(String(Number(price.toPrecision(8))), `Copied ${fmt(price)}.`) },
     { kind: 'sep' },
-    { label: 'Logarithmic prices', checked: m.log, onSelect: () => m.setLog(!m.log) },
+    { kind: 'more', label: 'The price axis says', lead: <Icon icon={Ruler} size="sm" />, items: scaleItems(m) },
+    { kind: 'more', label: 'Shown on the chart', lead: <Icon icon={Eye} size="sm" />, items: lookItems(m) },
+    { label: 'Look back as if it were then…', lead: <Icon icon={Rewind} size="sm" />, disabled: m.replay.at !== null, onSelect: () => m.setTool('replay') },
     { label: 'Back to how it opened', lead: <Icon icon={RotateCcw} size="sm" />, onSelect: () => m.chart.current?.reset() },
   ]
   useInFront(last && { about: { kind: 'chart', symbol, interval: m.interval }, title: `${symbol}, ${m.tf.label}` })
@@ -80,6 +90,15 @@ export function Markets() {
     <Tip label={tall ? 'Show the chart again' : 'Over the whole chart'}><Button size="sm" variant="ghost" iconOnly pressed={tall} aria-label={tall ? 'Show the chart again' : 'Over the whole chart'} onClick={() => setTall(!tall)}><Icon icon={tall ? Minimize2 : Maximize2} size="sm" /></Button></Tip>
     <Tip label="Close"><Button size="sm" variant="ghost" iconOnly aria-label={m.dock === 'tester' ? 'Close the tester' : 'Close the editor'} onClick={() => { m.setDock(null); setTall(false) }}><Icon icon={X} size="sm" /></Button></Tip>
   </>
+  const asks: CellAsks = {
+    keyboard, menu: onChart, onAlert: setAlert, onWords: setWords, onFollows: setFollows,
+    onSet: (key) => (key === 'editor' ? m.setDock('pine') : setOpen({ set: key })),
+    onType: (text) => (/\d/.test(text) ? setOpen({ timeframe: text }) : setTyped({ text, at: Date.now() })),
+  }
+  // The keys' own listener is made once: it is to do what is so now.
+  const now = useRef({ last, newAlert })
+  now.current = { last, newAlert }
+  const keys = useMemo(() => ({ onDate: () => setOpen('date'), onAlert: () => { const { last, newAlert } = now.current; if (last) newAlert(last.c) } }), [])
 
   return (
     <Screen name="markets" className="mkr" list={false} detailsTitle={asking ? 'Ask about this chart' : 'Prices and alerts'} details={
@@ -87,37 +106,32 @@ export function Markets() {
         {asking && last ? <AskBeside about={{ kind: 'chart', symbol, interval: m.interval }} title={`About ${symbol}, ${m.tf.label}`} suggestions={['What did it do over this range?', 'When were its highest and lowest, and what came before each?', 'Describe the last few candles.']} /> : <Watching m={m} onAlert={setAlert} />}
       </div>}>
       <Main app={APP} flush title={<span className="mkr__name">{symbol}</span>} menu={ofSymbol} sub={<Price m={m} />} actions={<Acts m={m} asking={asking} onAsk={setAsking} />}
-        below={<Toolbar m={m} box={find} typed={typed} onStocks={() => setOpen('stocks')} onHistory={() => setOpen('history')} onCompare={() => setOpen('compare')} onPicture={() => void picture()} onKeys={() => setOpen('keys')} onColours={() => showSettings(go, 'markets.candles')} />}>
+        below={<Toolbar m={m} box={find} typed={typed} onStocks={() => setOpen('stocks')} onHistory={() => setOpen('history')} onCompare={() => setOpen('compare')} onIndicators={() => setOpen('indicators')} onPicture={() => void picture()} onKeys={() => setOpen('keys')} onColours={() => showSettings(go, 'markets.candles')} />}>
         <div className="mkr__body mk" data-dock={m.dock ? (tall ? 'tall' : 'open') : undefined} style={m.colours.vars}>
           <div className="mk__stage">
             <Tools m={m} />
-            {candles.length > 0 ? (
-              <Chart key={m.here} all={candles} times={m.times} tf={m.tf} type={m.type} hollow={m.colours.style === 'hollow'} log={m.log} shown={m.shown} marks={m.marks} compare={m.comparedLines} focus={m.focus}
-                handle={m.chart} held={keyboard} since={m.span ? m.span.since : undefined} onMoved={() => m.span && m.setSpan(null)} onFollows={setFollows}
-                tool={m.tool} onTool={m.setTool} drawings={m.placed} onDrawings={m.draw} hideDrawings={m.hideDrawings}
-                alerts={m.alerts.filter((a) => a.symbol === symbol && a.state === 'on')} onAlert={newAlert} onAlertMove={(id, price) => void m.changeAlert(id, { price: Number(price.toPrecision(6)) })}
-                onAlertPick={(id) => { const a = m.alerts.find((x) => x.id === id); if (a) setAlert({ symbol, price: a.price, alert: a }) }}
-                title={`${symbol}, ${m.tf.label}`} onHide={m.hide} onRemove={m.remove} onUncompare={(id) => m.setCompare(m.compare.filter((x) => x !== id))} menu={onChart} onLetter={(text) => setTyped({ text, at: Date.now() })} />
-            ) : (
-              <div className="mkr__cover">
-                {m.problem && !m.data ? <Signal level="caution" actions={<Button size="sm" disabled={m.asking} onClick={() => void m.readFresh()}>Try again</Button>}>The prices of {symbol} could not be read. {m.problem}</Signal>
-                  : !m.data ? <Skeleton rows={5} /> : <Empty icon={ChartCandlestick} title="No candles" text="The feed has none for this timeframe. Choose another one above." />}
-              </div>
-            )}
+            <Cells m={m} asks={asks} />
+            {m.tool === 'replay' && <p className="mkr__replay" role="status">Press the candle to look back from.<Button size="sm" variant="ghost" onClick={() => m.setTool('cursor')}>Cancel</Button></p>}
+            <ReplayBar m={m} />
           </div>
-          <Foot m={m} follows={follows} onHistory={() => setOpen('history')} />
+          <Foot m={m} follows={follows} onDate={() => setOpen('date')} />
           <DockPlace open={m.dock !== null}>
             <Pine m={m} hidden={m.dock !== 'pine'} acts={dockActs} />
             <Tester m={m} hidden={m.dock !== 'tester'} acts={dockActs} onHistory={() => setOpen('history')} />
           </DockPlace>
         </div>
       </Main>
-      <Keys m={m} find={find} />
-      {open === 'stocks' && <StocksKey onClose={() => setOpen(null)} />}
-      {open === 'history' && <HistoryDialog m={m} onClose={() => setOpen(null)} />}
-      {open === 'compare' && <CompareDialog m={m} onClose={() => setOpen(null)} />}
-      {open === 'keys' && <KeysDialog onClose={() => setOpen(null)} />}
-      {alert && <AlertDialog ask={alert} onClose={() => setAlert(null)} onDone={m.readAlerts} />}
+      <Keys m={m} find={find} {...keys} />
+      {open === 'stocks' && <StocksKey onClose={shut} />}
+      {open === 'history' && <HistoryDialog m={m} onClose={shut} />}
+      {open === 'compare' && <CompareDialog m={m} onClose={shut} onStocks={() => setOpen('stocks')} />}
+      {open === 'keys' && <KeysDialog onClose={shut} />}
+      {open === 'date' && <GoTo m={m} onClose={shut} />}
+      {open === 'indicators' && <IndicatorDialog m={m} onClose={shut} onSet={(key) => setOpen({ set: key })} onWrite={() => { shut(); m.setDock('pine') }} />}
+      {open && typeof open === 'object' && 'set' in open && <IndicatorSettings m={m} which={open.set} onClose={shut} />}
+      {open && typeof open === 'object' && 'timeframe' in open && <TimeframeDialog m={m} typed={open.timeframe} onTaken={() => { keyboard.current = true }} onClose={shut} />}
+      {alert && <AlertDialog m={m} ask={alert} onClose={() => setAlert(null)} onDone={m.readAlerts} />}
+      {words && <WordsDialog value={'drawing' in words ? words.drawing.text ?? '' : ''} onClose={() => setWords(null)} onDone={(text) => ('drawing' in words ? m.setDrawing(words.symbol, words.drawing.id, { text }) : m.putDrawing(words.symbol, { type: 'text', a: words.at, b: words.at, text }, words.times, words.interval))} />}
     </Screen>
   )
 }
@@ -125,10 +139,11 @@ export function Markets() {
 /** Beside the symbol: what it costs, how far it moved, and what it is. */
 function Price({ m }: { m: Market }) {
   if (!m.last) return <>{m.sym?.name}</>
+  const q = m.quotes[m.symbol], today = m.replay.at === null && q?.was ? changeOf(q) : null
   return (
     <span className="mkr__now" style={m.colours.vars}>
       <span className="mkr__price">{fmt(m.last.c)}</span>
-      <Moved by={m.moved} />
+      <span title={today ? 'Since the last day’s close' : 'Since the candle before'}><Moved by={today ?? m.moved} /></span>
       {m.data && m.problem && <Tip label={`These are the last prices that came. ${m.problem}`}><span className="d-badge d-badge--outline" tabIndex={0}>Not updated</span></Tip>}
       <span>{m.sym?.name}</span>
     </span>

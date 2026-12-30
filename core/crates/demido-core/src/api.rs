@@ -3404,23 +3404,68 @@ async fn linked_change(State(app): State<App>, Path(id): Path<String>, Json(body
     }
 }
 
-/// The symbols Demido has prices for, and where each comes from.
-#[utoipa::path(get, path = "/api/v1/markets/symbols", tag = "markets", responses((status = 200, body = Vec<crate::markets::Symbol>)))]
-async fn markets_symbols() -> Json<Vec<crate::markets::Symbol>> {
-    Json(crate::markets::symbols())
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct SymbolsNamed {
+    /// Symbols by their names, with `|` between them; those Demido begins with when left out.
+    #[serde(default)]
+    pub ids: Option<String>,
+}
+
+/// What symbols are, by their names: where each is traded, and its timeframes. One that is not known is left out.
+#[utoipa::path(get, path = "/api/v1/markets/symbols", tag = "markets", params(SymbolsNamed), responses((status = 200, body = Vec<crate::markets::Symbol>)))]
+async fn markets_symbols(State(app): State<App>, Query(q): Query<SymbolsNamed>) -> Json<Vec<crate::markets::Symbol>> {
+    match q.ids {
+        Some(ids) => Json(app.markets.symbols_named(&ids.split('|').filter(|s| !s.is_empty()).take(300).collect::<Vec<_>>()).await),
+        None => Json(crate::markets::symbols()),
+    }
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
 pub struct SymbolSearch {
-    /// A name or a ticker: "apple", "AAPL", "bitcoin".
+    /// A name, a pair or a ticker: "apple", "AAPL", "bitcoin euros", "btceur". The best known when left out.
     #[serde(default)]
     pub q: String,
+    /// `crypto`, `currency`, `metal`, `token` or `stock`.
+    pub kind: Option<String>,
+    /// `Kraken`, `Coinbase`, `European Central Bank`, `Central banks` or `US exchanges`.
+    pub exchange: Option<String>,
+    /// How many at most; 60 when left out.
+    pub limit: Option<usize>,
 }
 
-/// Symbols by name or ticker: Demido's own, and stocks and ETFs from Tiingo when the person gave a token (M22).
-#[utoipa::path(get, path = "/api/v1/markets/search", tag = "markets", params(SymbolSearch), responses((status = 200, body = Vec<crate::markets::Symbol>), (status = 409, body = Problem)))]
-async fn markets_search(State(app): State<App>, Query(q): Query<SymbolSearch>) -> Result<Json<Vec<crate::markets::Symbol>>> {
-    Ok(Json(app.markets.search(&q.q).await?))
+/// Symbols by name, letters, kind and exchange (M34): the exchanges' and the central banks' lists, kept a week, and
+/// stocks and ETFs from Tiingo when the person gave a token (M22).
+#[utoipa::path(get, path = "/api/v1/markets/search", tag = "markets", params(SymbolSearch), responses((status = 200, body = crate::markets::catalogue::Found)))]
+async fn markets_search(State(app): State<App>, Query(q): Query<SymbolSearch>) -> Result<Json<crate::markets::catalogue::Found>> {
+    let some = |s: Option<String>| s.filter(|s| !s.is_empty());
+    Ok(Json(app.markets.search(&crate::markets::catalogue::Wanted { words: q.q, kind: some(q.kind), exchange: some(q.exchange), limit: q.limit }).await?))
+}
+
+/// How the exchanges' streams stand, and what they are followed for (M36).
+#[utoipa::path(get, path = "/api/v1/markets/live", tag = "markets", responses((status = 200, body = crate::markets::live::LiveNow)))]
+async fn markets_live(State(app): State<App>) -> Json<crate::markets::live::LiveNow> {
+    Json(app.markets.live.now())
+}
+
+/// A window says which charts and prices it shows, and says so again every half minute while it does: they come as
+/// `markets.live` events as they change (M36). With none, it is forgotten.
+#[utoipa::path(put, path = "/api/v1/markets/live", tag = "markets", request_body = crate::markets::live::Look, responses((status = 200, body = crate::markets::live::LiveNow), (status = 422, body = Problem)))]
+async fn markets_look(State(app): State<App>, Json(body): Json<crate::markets::live::Look>) -> Result<Json<crate::markets::live::LiveNow>> {
+    Ok(Json(app.markets.look(&body).await?))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct OlderQuery {
+    pub symbol: String,
+    pub interval: u32,
+    /// The time of the chart's first candle, in ms since 1970.
+    pub before: i64,
+}
+
+/// The candles before a chart's first one, a page of 600 at most (M35): kept on this computer, and asked for once.
+#[utoipa::path(get, path = "/api/v1/markets/candles/older", tag = "markets", params(OlderQuery), responses((status = 200, body = crate::markets::history::Older), (status = 404, body = Problem), (status = 502, body = Problem)))]
+async fn markets_candles_older(State(app): State<App>, Query(q): Query<OlderQuery>) -> Result<Json<crate::markets::history::Older>> {
+    Ok(Json(app.markets.older(&q.symbol, q.interval, q.before).await?))
 }
 
 /// How stocks stand (M21): the person's Tiingo token, never its value, and this hour's requests.
@@ -3471,13 +3516,17 @@ async fn markets_candles(State(app): State<App>, Query(q): Query<CandlesQuery>) 
 pub struct BuiltIn {
     pub id: String,
     pub name: String,
+    /// `trend`, `momentum`, `spread` or `volume`.
+    pub kind: String,
+    /// What it tells, in a sentence.
+    pub about: String,
     pub source: String,
 }
 
 /// The built-in indicators, each a script of the engine's.
 #[utoipa::path(get, path = "/api/v1/markets/built-in", tag = "markets", responses((status = 200, body = Vec<BuiltIn>)))]
 async fn markets_built_in() -> Json<Vec<BuiltIn>> {
-    Json(crate::markets::BUILT_IN.iter().map(|(id, name, source)| BuiltIn { id: (*id).into(), name: (*name).into(), source: (*source).into() }).collect())
+    Json(crate::markets::indicators::BUILT_IN.iter().map(|b| BuiltIn { id: b.id.into(), name: b.name.into(), kind: b.kind.into(), about: b.about.into(), source: b.source.into() }).collect())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -3488,6 +3537,13 @@ pub struct PineRun {
     /// Over the symbol's history kept on this computer (M24) rather than the chart's candles.
     #[serde(default)]
     pub history: bool,
+    /// From this time on, for a chart that was scrolled back past its own candles (M35).
+    #[serde(default)]
+    pub since: Option<i64>,
+    /// What the script's inputs are set to, by their names; its own values for the rest.
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    pub inputs: crate::markets::pine::Given,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -3501,7 +3557,12 @@ pub struct PineRan {
 /// Runs a Pine-compatible script on a symbol's candles, in Demido's own engine (M17). It is not TradingView's.
 #[utoipa::path(post, path = "/api/v1/markets/pine/run", tag = "markets", request_body = PineRun, responses((status = 200, body = PineRan), (status = 502, body = Problem)))]
 async fn markets_pine_run(State(app): State<App>, Json(body): Json<PineRun>) -> Result<Json<PineRan>> {
-    let (candles, ran) = app.markets.run(&body.source, &body.symbol, body.interval, body.history).await?;
+    let over = match (body.history, body.since) {
+        (true, _) => crate::markets::Over::History,
+        (_, Some(t)) => crate::markets::Over::Since(t),
+        _ => crate::markets::Over::Chart,
+    };
+    let (candles, ran) = app.markets.run(&body.source, &body.symbol, body.interval, over, body.inputs).await?;
     let times = candles.candles.iter().map(|c| c.t).collect();
     Ok(Json(match ran {
         Ok(ran) => PineRan { ran: Some(ran), error: None, times },
@@ -3587,24 +3648,25 @@ async fn markets_history_forget(State(app): State<App>, Query(q): Query<HistoryQ
     Ok(Json(true))
 }
 
-/// The price alerts (M29), the newest first.
+/// The alerts (M29), the newest first.
 #[utoipa::path(get, path = "/api/v1/markets/alerts", tag = "markets", responses((status = 200, body = Vec<crate::markets::alerts::Alert>)))]
 async fn markets_alerts(State(app): State<App>) -> Result<Json<Vec<crate::markets::alerts::Alert>>> {
     Ok(Json(crate::markets::alerts::all(&app.markets.db)?))
 }
 
-/// Sets a price alert, checked by the core whether a window is open or not.
+/// Sets an alert on a price, a line, a change in percent, volume or an indicator (M29, M38), checked by the core whether
+/// a window is open or not.
 #[utoipa::path(post, path = "/api/v1/markets/alerts", tag = "markets", request_body = crate::markets::alerts::NewAlert, responses((status = 200, body = crate::markets::alerts::Alert), (status = 422, body = Problem)))]
 async fn markets_alert_add(State(app): State<App>, Json(body): Json<crate::markets::alerts::NewAlert>) -> Result<Json<crate::markets::alerts::Alert>> {
-    let a = crate::markets::alerts::add(&app.markets.db, &body)?;
+    let a = app.markets.add_alert(&body).await?;
     app.events.append("markets.alerts", Some(&a.id), json!({ "added": true }))?;
     Ok(Json(a))
 }
 
-/// Changes an alert: its price, direction, message, or on and off.
+/// Changes an alert: its level, direction, message, end, or on and off.
 #[utoipa::path(patch, path = "/api/v1/markets/alerts/{id}", tag = "markets", params(("id" = String, Path, description = "The alert's id")), request_body = crate::markets::alerts::AlertChange, responses((status = 200, body = crate::markets::alerts::Alert), (status = 404, body = Problem)))]
 async fn markets_alert_change(State(app): State<App>, Path(id): Path<String>, Json(body): Json<crate::markets::alerts::AlertChange>) -> Result<Json<crate::markets::alerts::Alert>> {
-    let a = crate::markets::alerts::change(&app.markets.db, &id, &body)?;
+    let a = app.markets.change_alert(&id, &body)?;
     app.events.append("markets.alerts", Some(&a.id), json!({ "changed": true }))?;
     Ok(Json(a))
 }
@@ -5408,7 +5470,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, desk::desk_now, desk::desk_used, desk::desk_gone, desk::desk_answered, desk::notices_now, desk::notices_change, search_all::search_all, server_stop, server_restart, updates_now, updates_check, updates_install, updates_back, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browser_sign_out, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, own_servers::own_servers_list, own_servers::own_server_add, own_servers::own_server_where, own_servers::own_server_change, own_servers::own_server_remove, own_servers::own_server_look, own_servers::own_server_model, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice::voice_download_stop, voice::voice_remove, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, schedules::schedule_runs, schedules::schedule_skip, schedules::schedule_unskip, schedules::schedules_deleted, schedules::schedule_restore, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, news::events_socket, link_new),
+    paths(health, desk::desk_now, desk::desk_used, desk::desk_gone, desk::desk_answered, desk::notices_now, desk::notices_change, search_all::search_all, server_stop, server_restart, updates_now, updates_check, updates_install, updates_back, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browser_sign_out, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_live, markets_look, markets_candles_older, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_rename, browser_profile_remove, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, own_servers::own_servers_list, own_servers::own_server_add, own_servers::own_server_where, own_servers::own_server_change, own_servers::own_server_remove, own_servers::own_server_look, own_servers::own_server_model, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice::voice_download_stop, voice::voice_remove, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, schedules::schedule_runs, schedules::schedule_skip, schedules::schedule_unskip, schedules::schedules_deleted, schedules::schedule_restore, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, news::events_socket, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -5472,7 +5534,9 @@ pub fn router(app: App) -> Router {
         .route("/markets/search", get(markets_search))
         .route("/markets/stocks", get(markets_stocks))
         .route("/markets/stocks/key", axum::routing::put(markets_stocks_key).delete(markets_stocks_key_remove))
+        .route("/markets/live", get(markets_live).put(markets_look))
         .route("/markets/candles", get(markets_candles))
+        .route("/markets/candles/older", get(markets_candles_older))
         .route("/markets/built-in", get(markets_built_in))
         .route("/markets/pine/run", post(markets_pine_run))
         .route("/markets/pine/write", post(markets_pine_write))
@@ -6032,11 +6096,16 @@ async fn serve_from_here(opts: Options) -> Result<()> {
     };
     // What there is to tell the person, as it happens (DECISIONS I48).
     let notices_told = tokio::spawn(crate::notices::Notices::new(core.events.clone(), core.sessions.clone(), core.chat.clone(), app.linked.clone()).watch());
-    // Every half minute: the price alerts that are due (DECISIONS M29), whether a window is open or not.
+    // The exchanges' streams, while a window or an alert needs them (DECISIONS M36).
+    let markets_live = {
+        let (markets, events) = (app.markets.clone(), core.events.clone());
+        tokio::spawn(async move { markets.keep_live(&events).await })
+    };
+    // Every half minute, and as soon as a price moves: the alerts (DECISIONS M29), whether a window is open or not.
     let alerts_kept = {
         let (markets, events) = (app.markets.clone(), core.events.clone());
         tokio::spawn(async move {
-            let round = || markets.check_alerts(&events);
+            let round = || markets.look_at_alerts(&events);
             kept_running("alerts", "The price alerts", crate::markets::alerts::LOOK_EVERY, events.clone(), round).await;
         })
     };
@@ -6138,6 +6207,7 @@ async fn serve_from_here(opts: Options) -> Result<()> {
         caretaker.abort();
         schedules_kept.abort();
         alerts_kept.abort();
+        markets_live.abort();
         notices_told.abort();
         tools_updated.abort();
         trying.abort();

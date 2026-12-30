@@ -188,6 +188,218 @@ pub fn valuewhen(cond: &[f64], src: &[f64], occurrence: usize) -> Vec<f64> {
         .collect()
 }
 
+/// `ta.vwma`: the mean of the last `n`, each by how much was traded.
+pub fn vwma(x: &[f64], v: &[f64], n: usize) -> Vec<f64> {
+    let xv: Vec<f64> = x.iter().zip(v).map(|(x, v)| x * v).collect();
+    over(&sma(&xv, n), &sma(v, n))
+}
+
+/// `ta.hma`, Hull's.
+pub fn hma(x: &[f64], n: usize) -> Vec<f64> {
+    let (half, whole) = (wma(x, (n / 2).max(1)), wma(x, n));
+    let twice: Vec<f64> = half.iter().zip(&whole).map(|(h, w)| 2.0 * h - w).collect();
+    // The doubled mean has nothing at its beginning, which is not a hole in it.
+    let from = twice.iter().position(|v| !v.is_nan()).unwrap_or(twice.len());
+    let mut out = vec![f64::NAN; from];
+    out.extend(wma(&twice[from..], ((n as f64).sqrt().floor() as usize).max(1)));
+    out
+}
+
+/// One over the other, `na` where there is nothing to divide by.
+fn over(a: &[f64], b: &[f64]) -> Vec<f64> {
+    a.iter().zip(b).map(|(a, b)| if *b == 0.0 { f64::NAN } else { a / b }).collect()
+}
+
+/// `ta.roc`: how much more than `n` bars back, in percent.
+pub fn roc(x: &[f64], n: usize) -> Vec<f64> {
+    over(&change(x, n), &back(x, n)).iter().map(|r| r * 100.0).collect()
+}
+
+/// `ta.stoch`: where the source is between the lowest and the highest of the last `n`, in percent.
+pub fn stoch(x: &[f64], h: &[f64], l: &[f64], n: usize) -> Vec<f64> {
+    let (top, low) = (highest(h, n), lowest(l, n));
+    (0..x.len()).map(|i| if top[i] == low[i] { f64::NAN } else { 100.0 * (x[i] - low[i]) / (top[i] - low[i]) }).collect()
+}
+
+/// `ta.cci`: how far from its mean, by its mean distance from it.
+pub fn cci(x: &[f64], n: usize) -> Vec<f64> {
+    let mean = sma(x, n);
+    (0..x.len())
+        .map(|i| {
+            if mean[i].is_nan() {
+                return f64::NAN;
+            }
+            let far = x[i + 1 - n..=i].iter().map(|v| (v - mean[i]).abs()).sum::<f64>() / n as f64;
+            if far == 0.0 { f64::NAN } else { (x[i] - mean[i]) / (0.015 * far) }
+        })
+        .collect()
+}
+
+/// `ta.mfi`: the RSI of what was traded rather than of the price.
+pub fn mfi(x: &[f64], v: &[f64], n: usize) -> Vec<f64> {
+    let moved = change(x, 1);
+    let side = |up: bool| -> Vec<f64> {
+        (0..x.len())
+            .map(|i| {
+                if moved[i].is_nan() {
+                    f64::NAN
+                } else if (moved[i] > 0.0) == up && moved[i] != 0.0 {
+                    x[i] * v[i]
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    };
+    let (up, down) = (sma(&side(true), n), sma(&side(false), n));
+    up.iter()
+        .zip(&down)
+        .map(|(u, d)| {
+            if u.is_nan() || d.is_nan() {
+                f64::NAN
+            } else if *d == 0.0 {
+                100.0
+            } else {
+                100.0 - 100.0 / (1.0 + u / d)
+            }
+        })
+        .collect()
+}
+
+/// `ta.obv`: what was traded, added on a bar that rose and taken off on one that fell.
+pub fn obv(c: &[f64], v: &[f64]) -> Vec<f64> {
+    let moved = change(c, 1);
+    cum(&(0..c.len())
+        .map(|i| {
+            if moved[i] > 0.0 {
+                v[i]
+            } else if moved[i] < 0.0 {
+                -v[i]
+            } else {
+                0.0
+            }
+        })
+        .collect::<Vec<_>>())
+}
+
+/// `ta.vwap`: the mean price of what was traded since the day began, in UTC.
+pub fn vwap(x: &[f64], v: &[f64], t: &[i64]) -> Vec<f64> {
+    let (mut money, mut amount, mut day) = (0.0, 0.0, i64::MIN);
+    (0..x.len())
+        .map(|i| {
+            let today = t[i].div_euclid(86_400_000);
+            if today != day {
+                (money, amount, day) = (0.0, 0.0, today);
+            }
+            money += x[i] * v[i];
+            amount += v[i];
+            if amount == 0.0 { f64::NAN } else { money / amount }
+        })
+        .collect()
+}
+
+/// `ta.linreg`: where the straight line nearest to the last `n` is now, or was `offset` bars ago.
+pub fn linreg(x: &[f64], n: usize, offset: usize) -> Vec<f64> {
+    let k = n as f64;
+    let (sx, sxx) = ((0..n).map(|i| i as f64).sum::<f64>(), (0..n).map(|i| (i * i) as f64).sum::<f64>());
+    window(x, n, |w| {
+        let (sy, sxy) = (w.iter().sum::<f64>(), w.iter().enumerate().map(|(i, v)| i as f64 * v).sum::<f64>());
+        let slope = if n > 1 { (k * sxy - sx * sy) / (k * sxx - sx * sx) } else { 0.0 };
+        (sy - slope * sx) / k + slope * (k - 1.0 - offset as f64)
+    })
+}
+
+/// `ta.dmi`: how strong the moves up are, how strong those down, and how strong the trend is (ADX).
+pub fn dmi(h: &[f64], l: &[f64], c: &[f64], n: usize, smooth: usize) -> [Vec<f64>; 3] {
+    let (up, down) = (change(h, 1), change(l, 1));
+    let plus: Vec<f64> = (0..h.len())
+        .map(|i| {
+            if up[i].is_nan() {
+                f64::NAN
+            } else if up[i] > -down[i] && up[i] > 0.0 {
+                up[i]
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let minus: Vec<f64> = (0..h.len())
+        .map(|i| {
+            if down[i].is_nan() {
+                f64::NAN
+            } else if -down[i] > up[i] && -down[i] > 0.0 {
+                -down[i]
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let range = rma(&tr(h, l, c), n);
+    let of = |x: &[f64]| -> Vec<f64> { over(&rma(x, n), &range).iter().map(|v| v * 100.0).collect() };
+    let (plus, minus) = (of(&plus), of(&minus));
+    let apart: Vec<f64> = plus.iter().zip(&minus).map(|(p, m)| if p + m == 0.0 { 0.0 } else { (p - m).abs() / (p + m) }).collect();
+    let adx = rma(&apart, smooth).iter().map(|v| v * 100.0).collect();
+    [plus, minus, adx]
+}
+
+/// `ta.supertrend`: the line under a rise or over a fall, `factor` true ranges away, and which it is (-1 under a rise, 1
+/// over a fall, as Pine has it).
+pub fn supertrend(h: &[f64], l: &[f64], c: &[f64], factor: f64, n: usize) -> [Vec<f64>; 2] {
+    let range = rma(&tr(h, l, c), n);
+    let (mut line, mut side) = (vec![f64::NAN; c.len()], vec![f64::NAN; c.len()]);
+    let (mut over, mut under) = (f64::NAN, f64::NAN);
+    for i in 0..c.len() {
+        if range[i].is_nan() {
+            continue;
+        }
+        let middle = (h[i] + l[i]) / 2.0;
+        let (top, low) = (middle + factor * range[i], middle - factor * range[i]);
+        let first = over.is_nan();
+        let last = if first { f64::NAN } else { c[i - 1] };
+        let (was_over, was_under) = (over, under);
+        under = if first || low > was_under || last < was_under { low } else { was_under };
+        over = if first || top < was_over || last > was_over { top } else { was_over };
+        side[i] = if first {
+            1.0
+        } else if side[i - 1] == 1.0 {
+            if c[i] > over { -1.0 } else { 1.0 }
+        } else if c[i] < under {
+            1.0
+        } else {
+            -1.0
+        };
+        line[i] = if side[i] < 0.0 { under } else { over };
+    }
+    [line, side]
+}
+
+/// `ta.sar`: Wilder's stop that follows a trend and turns with it.
+pub fn sar(h: &[f64], l: &[f64], c: &[f64], start: f64, step: f64, most: f64) -> Vec<f64> {
+    let mut out = vec![f64::NAN; c.len()];
+    if c.len() < 2 {
+        return out;
+    }
+    let mut rising = c[1] > c[0];
+    let (mut far, mut stop, mut speed) = if rising { (h[1], l[0], start) } else { (l[1], h[0], start) };
+    out[1] = stop;
+    for i in 2..c.len() {
+        stop += speed * (far - stop);
+        // Never inside the two bars before.
+        stop = if rising { stop.min(l[i - 1]).min(l[i - 2]) } else { stop.max(h[i - 1]).max(h[i - 2]) };
+        if if rising { l[i] < stop } else { h[i] > stop } {
+            rising = !rising;
+            (stop, speed) = (far, start);
+            stop = if rising { stop.min(l[i]).min(l[i - 1]) } else { stop.max(h[i]).max(h[i - 1]) };
+            far = if rising { h[i] } else { l[i] };
+        } else if if rising { h[i] > far } else { l[i] < far } {
+            far = if rising { h[i] } else { l[i] };
+            speed = (speed + step).min(most);
+        }
+        out[i] = stop;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +435,34 @@ mod tests {
         let r = rsi(&saw, 14);
         assert!((r[39] - 50.0).abs() < 5.0, "{}", r[39]);
         assert!(r[13].is_nan() && !r[14].is_nan());
+    }
+
+    #[test]
+    fn the_indicators_people_look_for_are_worked_out_as_their_makers_wrote_them() {
+        let x = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let v = [1.0, 1.0, 2.0, 1.0, 1.0, 2.0];
+        // (2·1 + 3·2 + 4·1) / 4, and so on.
+        assert!(close(&vwma(&x, &v, 3), &[f64::NAN, f64::NAN, 9.0 / 4.0, 12.0 / 4.0, 15.0 / 4.0, 21.0 / 4.0]));
+        // Hull's follows a straight rise without a lag.
+        let h = hma(&(0..40).map(|i| i as f64).collect::<Vec<_>>(), 9);
+        assert!((h[39] - 39.0).abs() < 1.0 && h[5].is_nan(), "{h:?}");
+        assert!(close(&roc(&[10.0, 11.0, 9.9], 1), &[f64::NAN, 10.0, -10.0]));
+        assert!(close(&stoch(&[1.0, 2.0, 1.5], &[1.0, 2.0, 2.0], &[1.0, 1.0, 1.0], 2), &[f64::NAN, 100.0, 50.0]));
+        assert!(close(&obv(&[1.0, 2.0, 2.0, 1.0], &[5.0, 6.0, 7.0, 8.0]), &[0.0, 6.0, 6.0, -2.0]));
+        // A new day begins anew.
+        let day = 86_400_000;
+        assert!(close(&vwap(&[10.0, 20.0, 5.0], &[1.0, 3.0, 2.0], &[0, 1, day]), &[10.0, 17.5, 5.0]));
+        assert!(close(&linreg(&x, 3, 0), &[f64::NAN, f64::NAN, 3.0, 4.0, 5.0, 6.0]));
+        assert!(close(&linreg(&x, 3, 1), &[f64::NAN, f64::NAN, 2.0, 3.0, 4.0, 5.0]));
+        // Only rises: money only came in, and the trend is as strong as it can be.
+        let (h, l, c): (Vec<f64>, Vec<f64>, Vec<f64>) = ((0..60).map(|i| i as f64 + 1.0).collect(), (0..60).map(|i| i as f64).collect(), (0..60).map(|i| i as f64 + 0.5).collect());
+        assert_eq!(mfi(&c, &vec![1.0; 60], 14)[59], 100.0);
+        let [plus, minus, adx] = dmi(&h, &l, &c, 14, 14);
+        assert!(plus[59] > 60.0 && minus[59] == 0.0 && (adx[59] - 100.0).abs() < 1e-6, "{} {} {}", plus[59], minus[59], adx[59]);
+        let [line, side] = supertrend(&h, &l, &c, 3.0, 10);
+        assert!(side[59] == -1.0 && line[59] < c[59] && line[59] > c[40], "under a rise: {} {}", line[59], side[59]);
+        let stop = sar(&h, &l, &c, 0.02, 0.02, 0.2);
+        assert!(stop[59] < l[59] && stop[59] > stop[30]);
+        assert!((cci(&x, 3)[5] - 100.0).abs() < 1e-9);
     }
 }

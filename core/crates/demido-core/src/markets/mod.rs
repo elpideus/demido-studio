@@ -2,9 +2,11 @@
 //! (DECISIONS M2, M3, M7, M9, M15 to M19; research note 33). Nothing here places an order, and nothing reads
 //! TradingView.
 //!
-//! Crypto comes from Kraken's public candles, and from Coinbase's when Kraken does not answer; currencies from the
-//! European Central Bank's daily reference rates, through Frankfurter. No key, and only what the person asks
-//! for, kept for a while (the caching rule, P): a candle list for a quarter of its interval, and at least 15 s.
+//! Crypto, and Kraken's tokens of shares, come from Kraken's public candles, and from Coinbase's when Kraken does not
+//! answer; currencies and metals from the central banks' daily rates, through Frankfurter (`catalogue.rs` has which
+//! symbols there are). No key, and only what the person asks for, kept for a while (the caching rule, P): a candle list
+//! for a quarter of its interval, from 15 s to a quarter of an hour. While someone looks, or an alert is on, the
+//! exchanges' public streams say what changes as it does, and nothing is asked again (`live.rs`).
 //!
 //! Stocks and ETFs (M21 to M23; research note 55) come from Tiingo, with the person's own token (`tiingo.main` in the
 //! vault): no stock feed answers without a key, and Tiingo's free plan lets a person show its prices to themselves.
@@ -14,7 +16,10 @@
 
 pub mod alerts;
 pub mod backtest;
+pub mod catalogue;
 pub mod history;
+pub mod indicators;
+pub mod live;
 pub mod mend;
 pub mod pine;
 mod splits;
@@ -28,24 +33,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::{Error, Result};
+use catalogue::{Entry, Source};
 
-/// The built-in indicators: each a script of the engine's (M2, M17): an id, its name, its source.
-pub const BUILT_IN: &[(&str, &str, &str)] = &[
-    ("ema20", "EMA 20", "//@version=6\nindicator(\"EMA 20\", overlay=true)\nplot(ta.ema(close, 20), \"EMA 20\", color=color.orange)"),
-    ("sma50", "SMA 50", "//@version=6\nindicator(\"SMA 50\", overlay=true)\nplot(ta.sma(close, 50), \"SMA 50\", color=color.blue)"),
-    (
-        "bb20",
-        "Bollinger Bands 20, 2",
-        "//@version=6\nindicator(\"Bollinger Bands\", overlay=true)\nbasis = ta.sma(close, 20)\ndev = 2 * ta.stdev(close, 20)\nplot(basis, \"Basis\", color=color.gray)\nplot(basis + dev, \"Upper\", color=color.teal)\nplot(basis - dev, \"Lower\", color=color.teal)",
-    ),
-    ("rsi14", "RSI 14", "//@version=6\nindicator(\"RSI 14\")\nplot(ta.rsi(close, 14), \"RSI\", color=color.purple)\nhline(70, \"Overbought\")\nhline(30, \"Oversold\")"),
-    (
-        "macd",
-        "MACD 12, 26, 9",
-        "//@version=6\nindicator(\"MACD\")\nmacd = ta.ema(close, 12) - ta.ema(close, 26)\nsignal = ta.ema(macd, 9)\nplot(macd, \"MACD\", color=color.blue)\nplot(signal, \"Signal\", color=color.orange)\nplot(macd - signal, \"Histogram\", color=color.gray)\nhline(0)",
-    ),
-];
+use crate::{Error, Result};
 
 /// One candle: when it opened (milliseconds since 1970), its prices, and how much was traded.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -64,25 +54,27 @@ pub struct Symbol {
     /// `BTC/EUR`.
     pub id: String,
     pub name: String,
-    /// `crypto`, `currency` or `stock` (a stock or an ETF, M21).
+    /// `crypto`, `currency`, `metal`, `token` (a share's, on Kraken) or `stock` (a stock or an ETF, M21).
     pub kind: String,
+    /// Where it is traded, or who publishes it: `Kraken`, `Coinbase`, `European Central Bank`.
+    pub exchange: String,
     /// Who gives its prices: `Kraken (Coinbase if not)`, `the European Central Bank`.
     pub from: String,
     /// The timeframes it has, in minutes.
     pub intervals: Vec<u32>,
 }
 
-/// Crypto pairs: Demido's name, Kraken's, Coinbase's.
-const CRYPTO: &[(&str, &str, &str, &str)] = &[
-    ("BTC/EUR", "Bitcoin in euros", "XBTEUR", "BTC-EUR"),
-    ("BTC/USD", "Bitcoin in dollars", "XBTUSD", "BTC-USD"),
-    ("ETH/EUR", "Ether in euros", "ETHEUR", "ETH-EUR"),
-    ("ETH/USD", "Ether in dollars", "ETHUSD", "ETH-USD"),
-    ("SOL/EUR", "Solana in euros", "SOLEUR", "SOL-EUR"),
-    ("SOL/USD", "Solana in dollars", "SOLUSD", "SOL-USD"),
-    ("XRP/EUR", "XRP in euros", "XRPEUR", "XRP-EUR"),
-    ("ADA/EUR", "Cardano in euros", "ADAEUR", "ADA-EUR"),
-    ("DOGE/USD", "Dogecoin in dollars", "XDGUSD", "DOGE-USD"),
+/// Crypto pairs Demido knows by itself: their name, which is Kraken's too, what they are, and Coinbase's name.
+const CRYPTO: &[(&str, &str, &str)] = &[
+    ("BTC/EUR", "Bitcoin in euros", "BTC-EUR"),
+    ("BTC/USD", "Bitcoin in dollars", "BTC-USD"),
+    ("ETH/EUR", "Ether in euros", "ETH-EUR"),
+    ("ETH/USD", "Ether in dollars", "ETH-USD"),
+    ("SOL/EUR", "Solana in euros", "SOL-EUR"),
+    ("SOL/USD", "Solana in dollars", "SOL-USD"),
+    ("XRP/EUR", "XRP in euros", "XRP-EUR"),
+    ("ADA/EUR", "Cardano in euros", "ADA-EUR"),
+    ("DOGE/USD", "Dogecoin in dollars", "DOGE-USD"),
 ];
 /// Currencies against the euro and the dollar, from the ECB's daily rates.
 const CURRENCIES: &[(&str, &str)] =
@@ -102,25 +94,9 @@ const TICKS: &[(&str, f64, f64)] = &[
 /// Kraken's intervals, in minutes; Coinbase has 1, 5, 15, 60, 360 and 1440 of them.
 const KRAKEN_INTERVALS: &[u32] = &[1, 5, 15, 30, 60, 240, 1440, 10080];
 
+/// The symbols Demido has by itself, before any list was asked for.
 pub fn symbols() -> Vec<Symbol> {
-    let mut out: Vec<Symbol> = CRYPTO
-        .iter()
-        .map(|(id, name, _, _)| Symbol {
-            id: (*id).into(),
-            name: (*name).into(),
-            kind: "crypto".into(),
-            from: "Kraken (Coinbase when Kraken does not answer)".into(),
-            intervals: KRAKEN_INTERVALS.to_vec(),
-        })
-        .collect();
-    out.extend(CURRENCIES.iter().map(|(id, name)| Symbol {
-        id: (*id).into(),
-        name: (*name).into(),
-        kind: "currency".into(),
-        from: "the European Central Bank's daily reference rates, through Frankfurter".into(),
-        intervals: vec![1440],
-    }));
-    out
+    catalogue::own().into_iter().map(|e| e.symbol).collect()
 }
 
 /// A stock's timeframes, in minutes (M21): the 24x5 consolidated feed's below a day, end-of-day prices for a day and
@@ -139,7 +115,7 @@ pub fn is_stock(symbol: &str) -> bool {
 
 /// A stock's symbol, as Demido shows it.
 pub fn stock(ticker: &str, name: &str) -> Symbol {
-    Symbol { id: ticker.to_ascii_uppercase(), name: name.into(), kind: "stock".into(), from: "Tiingo, with your token".into(), intervals: STOCK_INTERVALS.to_vec() }
+    Symbol { id: ticker.to_ascii_uppercase(), name: name.into(), kind: "stock".into(), exchange: catalogue::TIINGO.into(), from: "Tiingo, with your token".into(), intervals: STOCK_INTERVALS.to_vec() }
 }
 
 /// Where the feeds are: a test points them at a stand-in.
@@ -149,6 +125,17 @@ pub struct Feeds {
     pub coinbase: String,
     pub frankfurter: String,
     pub tiingo: String,
+    /// The exchanges' public streams.
+    pub kraken_stream: String,
+    pub coinbase_stream: String,
+}
+
+impl Feeds {
+    /// Every feed at one address: a stand-in's.
+    pub fn at(at: &str) -> Self {
+        let stream = at.replacen("http", "ws", 1);
+        Self { kraken: at.into(), coinbase: at.into(), frankfurter: at.into(), tiingo: at.into(), kraken_stream: format!("{stream}/kraken"), coinbase_stream: format!("{stream}/coinbase") }
+    }
 }
 
 impl Default for Feeds {
@@ -158,6 +145,8 @@ impl Default for Feeds {
             coinbase: "https://api.exchange.coinbase.com".into(),
             frankfurter: "https://api.frankfurter.dev".into(),
             tiingo: "https://api.tiingo.com".into(),
+            kraken_stream: "wss://ws.kraken.com/v2".into(),
+            coinbase_stream: "wss://ws-feed.exchange.coinbase.com".into(),
         }
     }
 }
@@ -183,6 +172,8 @@ pub struct Candles {
     pub age_ms: u64,
 }
 
+/// At most this many symbols' candles are kept in memory.
+const KEPT_AT_MOST: usize = 160;
 /// Candles kept: when they were asked for, from whom, and what came.
 type Kept = (Instant, String, Vec<Candle>);
 /// When a kept history was brought up to now, and its candles that were still being made.
@@ -207,6 +198,13 @@ pub struct Markets {
     loading: Mutex<HashMap<(String, u32), Turn>>,
     /// When a stock's splits were last asked for.
     splits_asked: Mutex<HashMap<String, Instant>>,
+    /// The symbols there are (`catalogue.rs`), read from the database once; asked for one at a time, and when a list
+    /// last did not come, with why.
+    lists: Mutex<Option<Arc<catalogue::Catalogue>>>,
+    asking_lists: tokio::sync::Mutex<()>,
+    lists_tried: Mutex<HashMap<&'static str, (Instant, String)>>,
+    /// What changes as it does, from the exchanges' streams.
+    pub live: live::Live,
 }
 
 /// How long candles are kept before their feed is asked again. A stock's longer: Tiingo's free plan answers 50 requests
@@ -215,28 +213,24 @@ fn fresh_for(stock: bool, interval: u32) -> Duration {
     Duration::from_secs(match (stock, interval) {
         (true, 1440..) => 1800,
         (true, _) => (interval as u64 * 60 / 2).max(300),
-        _ => (interval as u64 * 60 / 4).max(15),
+        _ => (interval as u64 * 60 / 4).clamp(15, 900),
     })
 }
 
 /// The smallest step of a symbol's price: the instrument's own, never read off adjusted prices. A stock's is a cent, and
-/// a hundredth of one under a dollar; a currency pair's is a tenth of a pip, as TradingView has them; a crypto pair's is
-/// its exchange's (`TICKS`), or a finer one when its prices show that the exchange has changed it.
-fn price_step(of: &Candles) -> Option<f64> {
-    if let Some((_, kraken, coinbase)) = TICKS.iter().find(|t| t.0 == of.symbol) {
-        let listed = if of.from.starts_with("Kraken") { *kraken } else { *coinbase };
-        return Some(listed.min(backtest::mintick(&of.candles)));
+/// a hundredth of one under a dollar; a currency pair's is a tenth of a pip, as TradingView has them; an exchange's pair
+/// has the one its exchange lists, or a finer one when its prices show that the exchange has changed it.
+fn price_step(entry: &Entry, of: &Candles) -> Option<f64> {
+    match &entry.source {
+        Source::Pair { .. } => {
+            let listed = if of.from.starts_with(catalogue::KRAKEN) { entry.ticks.0.or(entry.ticks.1) } else { entry.ticks.1.or(entry.ticks.0) };
+            let seen = backtest::mintick(&of.candles);
+            Some(listed.map_or(seen, |l| l.min(seen)))
+        }
+        Source::Rates { base, .. } if base.starts_with('X') => Some(0.01),
+        Source::Rates { quote, .. } => Some(if quote == "JPY" { 0.001 } else { 0.00001 }),
+        Source::Stock => Some(if of.candles.last().is_some_and(|c| c.c < 1.0) { 0.0001 } else { 0.01 }),
     }
-    if CURRENCIES.iter().any(|c| c.0 == of.symbol) {
-        return Some(if of.symbol.ends_with("JPY") { 0.001 } else { 0.00001 });
-    }
-    is_stock(&of.symbol).then(|| if of.candles.last().is_some_and(|c| c.c < 1.0) { 0.0001 } else { 0.01 })
-}
-
-/// What a script is told of the chart it runs on.
-fn context_of(candles: &Candles) -> pine::Context {
-    let pair = CRYPTO.iter().any(|c| c.0 == candles.symbol) || CURRENCIES.iter().any(|c| c.0 == candles.symbol);
-    pine::Context { whole_units: !pair && is_stock(&candles.symbol), mintick: price_step(candles) }
 }
 
 /// Coinbase's candles in an answer, oldest first. It gives time, low, high, open, close and volume, the newest first.
@@ -278,6 +272,10 @@ impl Markets {
             tails: Mutex::default(),
             loading: Mutex::default(),
             splits_asked: Mutex::default(),
+            lists: Mutex::default(),
+            asking_lists: tokio::sync::Mutex::default(),
+            lists_tried: Mutex::default(),
+            live: live::Live::default(),
         }
     }
 
@@ -335,36 +333,35 @@ impl Markets {
         Ok(said)
     }
 
-    /// Symbols by their name or ticker: Demido's own, and stocks and ETFs from Tiingo's search when the person gave a
-    /// token (M22). A search is kept a day; with no token, only Demido's own.
-    pub async fn search(&self, query: &str) -> Result<Vec<Symbol>> {
-        let needle = query.trim().to_lowercase();
-        let mut out: Vec<Symbol> = symbols().into_iter().filter(|s| needle.is_empty() || format!("{} {}", s.id, s.name).to_lowercase().contains(&needle)).collect();
-        if needle.chars().count() < 2 || self.vault.as_ref().and_then(|v| v.facts(TIINGO_KEY)).is_none() {
-            return Ok(out);
-        }
+    /// Stocks and ETFs by their name or ticker, from Tiingo's search (M22); kept a day.
+    async fn stocks_named(&self, words: &str) -> Result<Vec<Symbol>> {
+        let needle = words.to_lowercase();
         let kept = self.found.lock().unwrap_or_else(|e| e.into_inner()).get(&needle).filter(|(at, _)| at.elapsed() < Duration::from_secs(86_400)).map(|(_, s)| s.clone());
-        let stocks = match kept {
-            Some(s) => s,
-            None => {
-                let said = self.tiingo("/tiingo/utilities/search", &[("query", needle.clone())]).await?;
-                let found: Vec<Symbol> = said
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|r| r["isActive"] != false && matches!(r["assetType"].as_str(), Some("Stock") | Some("ETF")))
-                    .filter_map(|r| {
-                        let ticker = r["ticker"].as_str()?;
-                        is_stock(ticker).then(|| stock(ticker, r["name"].as_str().unwrap_or_default()))
-                    })
-                    .take(20)
-                    .collect();
-                self.found.lock().unwrap_or_else(|e| e.into_inner()).insert(needle, (Instant::now(), found.clone()));
-                found
-            }
-        };
-        out.extend(stocks);
-        Ok(out)
+        if let Some(kept) = kept {
+            return Ok(kept);
+        }
+        let said = self.tiingo("/tiingo/utilities/search", &[("query", needle.clone())]).await?;
+        let found: Vec<Symbol> = said
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["isActive"] != false && matches!(r["assetType"].as_str(), Some("Stock") | Some("ETF")))
+            .filter_map(|r| {
+                let ticker = r["ticker"].as_str()?;
+                is_stock(ticker).then(|| stock(ticker, r["name"].as_str().unwrap_or_default()))
+            })
+            .take(20)
+            .collect();
+        self.found.lock().unwrap_or_else(|e| e.into_inner()).insert(needle, (Instant::now(), found.clone()));
+        Ok(found)
+    }
+
+    /// What a script is told of the chart it runs on.
+    fn context_of(&self, candles: &Candles) -> pine::Context {
+        match self.entry(&candles.symbol) {
+            Some(e) => pine::Context { whole_units: e.source == Source::Stock, mintick: price_step(&e, candles) },
+            None => pine::Context::default(),
+        }
     }
 
     /// A stock's candles from Tiingo (M21): end-of-day prices for a day or a week, adjusted for splits and dividends;
@@ -418,13 +415,18 @@ impl Markets {
     }
 
     /// Runs a script on a symbol's candles: the chart's, or its history kept on this computer (M24) up to now.
-    pub async fn run(&self, source: &str, symbol: &str, interval: u32, history: bool) -> Result<(Candles, std::result::Result<pine::Ran, pine::PineError>)> {
-        let candles = if history { self.history_to_now(symbol, interval).await? } else { self.candles(symbol, interval, false).await? };
-        let ctx = context_of(&candles);
+    /// `inputs`: what the person set in place of the script's own first values, by the input's name.
+    pub async fn run(&self, source: &str, symbol: &str, interval: u32, over: Over, inputs: pine::Given) -> Result<(Candles, std::result::Result<pine::Ran, pine::PineError>)> {
+        let candles = match over {
+            Over::Chart => self.candles(symbol, interval, false).await?,
+            Over::Since(t) => self.candles_since(symbol, interval, t).await?,
+            Over::History => self.history_to_now(symbol, interval).await?,
+        };
+        let ctx = self.context_of(&candles);
         let source = source.to_string();
         let bars = candles.candles.clone();
         // A backtest over years of minutes is arithmetic enough to keep off the async threads.
-        let ran = tokio::task::spawn_blocking(move || pine::run_with(&source, &bars, ctx)).await.map_err(|e| Error::Other(e.to_string()))?;
+        let ran = tokio::task::spawn_blocking(move || pine::run_given(&source, &bars, ctx, &inputs)).await.map_err(|e| Error::Other(e.to_string()))?;
         Ok((candles, ran))
     }
 
@@ -444,7 +446,7 @@ impl Markets {
 
     async fn write_in(&self, chat: &std::sync::Arc<crate::chat::Chat>, ask: &Write, session: String) -> Result<Written> {
         let candles = self.candles(&ask.symbol, ask.interval, false).await?;
-        let ctx = context_of(&candles);
+        let ctx = self.context_of(&candles);
         let mut source = ask.source.clone().unwrap_or_default();
         let mut error: Option<String> = None;
         // A script that ran but did not do what was asked (a strategy that never trades, an indicator when a
@@ -524,59 +526,67 @@ impl Markets {
 
     /// The same, as the feed gives them.
     async fn candles_given(&self, symbol: &str, interval: u32, fresh: bool) -> Result<Candles> {
-        let stock_asked = !CRYPTO.iter().any(|c| c.0 == symbol) && !CURRENCIES.iter().any(|c| c.0 == symbol) && is_stock(symbol);
-        let symbol = &(if stock_asked { symbol.to_ascii_uppercase() } else { symbol.to_string() });
-        let key = (symbol.to_string(), interval);
+        let entry = self.entry_or_ask(symbol).await?;
+        let (symbol, stock) = (entry.symbol.id.clone(), entry.source == Source::Stock);
+        if !entry.symbol.intervals.contains(&interval) {
+            return Err(Error::Invalid(match &entry.source {
+                Source::Stock => format!("{symbol} has candles of 5, 15, 30, 60 and 240 minutes, a day and a week, not {interval} minutes."),
+                Source::Rates { .. } => format!("{symbol} comes from the central banks' daily rates: only daily candles."),
+                Source::Pair { .. } => format!("{symbol} has candles of 1, 5, 15, 30, 60, 240, 1440 and 10080 minutes, not {interval}."),
+            }));
+        }
+        let key = (symbol.clone(), interval);
         let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
-        if let Some((at, from, candles)) = kept.clone()
-            && (!fresh || stock_asked && at.elapsed() < Duration::from_secs(60))
-            && at.elapsed() < fresh_for(stock_asked, interval)
-        {
-            return Ok(Candles { symbol: symbol.clone(), interval, from, candles, age_ms: at.elapsed().as_millis() as u64 });
-        }
-        if stock_asked {
-            if !STOCK_INTERVALS.contains(&interval) {
-                return Err(Error::Invalid(format!("{symbol} has candles of 5, 15, 30, 60 and 240 minutes, a day and a week, not {interval} minutes.")));
+        if let Some((at, from, candles)) = kept.clone() {
+            // While the stream says what changes, what is kept is as new as can be.
+            let streamed = self.live.follows(&symbol, interval, at);
+            // It began after these were asked for: they are asked for once more, so that nothing between is missing.
+            let began_since = !streamed && self.live.since(&symbol, interval).is_some();
+            if streamed || !began_since && (!fresh || stock && at.elapsed() < Duration::from_secs(60)) && at.elapsed() < fresh_for(stock, interval) {
+                return Ok(Candles { symbol, interval, from, candles, age_ms: if streamed { 0 } else { at.elapsed().as_millis() as u64 } });
             }
-            return match self.stock_candles(symbol, interval).await {
-                Ok(candles) => {
-                    self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), "Tiingo".into(), candles.clone()));
-                    Ok(Candles { symbol: symbol.clone(), interval, from: "Tiingo".into(), candles, age_ms: 0 })
-                }
+        }
+        let asked = Instant::now();
+        let (from, candles) = match &entry.source {
+            Source::Stock => match self.stock_candles(&symbol, interval).await {
+                Ok(candles) => ("Tiingo".to_string(), candles),
                 // Near the hour's limit, what was kept is shown, with its age.
-                Err(Error::Busy(why)) => match kept {
-                    Some((at, from, candles)) => Ok(Candles { symbol: symbol.clone(), interval, from, candles, age_ms: at.elapsed().as_millis() as u64 }),
-                    None => Err(Error::Busy(why)),
-                },
-                Err(e) => Err(e),
-            };
-        }
-        let (from, candles) = if let Some((_, _, kraken, coinbase)) = CRYPTO.iter().find(|c| c.0 == symbol) {
-            if !KRAKEN_INTERVALS.contains(&interval) {
-                return Err(Error::Invalid(format!("{symbol} has candles of 1, 5, 15, 30, 60, 240, 1440 and 10080 minutes, not {interval}.")));
-            }
-            match self.kraken(kraken, interval).await {
-                Ok(c) => ("Kraken".to_string(), c),
-                Err(first) => match self.coinbase(coinbase, interval).await {
-                    Ok(c) => ("Coinbase".to_string(), c),
+                Err(Error::Busy(why)) => {
+                    return match kept {
+                        Some((at, from, candles)) => Ok(Candles { symbol, interval, from, candles, age_ms: at.elapsed().as_millis() as u64 }),
+                        None => Err(Error::Busy(why)),
+                    };
+                }
+                Err(e) => return Err(e),
+            },
+            Source::Pair { kraken: Some(kraken), coinbase, token } => match (self.kraken(kraken, interval, *token).await, coinbase) {
+                (Ok(c), _) => (catalogue::KRAKEN.to_string(), c),
+                (Err(first), None) => return Err(first),
+                (Err(first), Some(coinbase)) => match self.coinbase(coinbase, interval).await {
+                    Ok(c) => (catalogue::COINBASE.to_string(), c),
                     Err(_) => return Err(first),
                 },
-            }
-        } else if CURRENCIES.iter().any(|c| c.0 == symbol) {
-            if interval != 1440 {
-                return Err(Error::Invalid(format!("{symbol} comes from the ECB's daily rates: only daily candles.")));
-            }
-            ("the European Central Bank".to_string(), self.ecb(symbol, crate::now_ms() - 365 * 86_400_000).await?)
-        } else {
-            return Err(Error::NotFound(format!("Demido has no prices for \"{symbol}\".")));
+            },
+            Source::Pair { coinbase, .. } => (catalogue::COINBASE.to_string(), self.coinbase(coinbase.as_deref().unwrap_or_default(), interval).await?),
+            Source::Rates { base, quote, ecb } => (rates_from(*ecb).to_string(), self.rates(base, quote, *ecb, crate::now_ms() - 365 * 86_400_000).await?),
         };
-        self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), from.clone(), candles.clone()));
-        Ok(Candles { symbol: symbol.into(), interval, from, candles, age_ms: 0 })
+        let mut all = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        // Those not looked at for the longest make room.
+        while all.len() >= KEPT_AT_MOST && !all.contains_key(&key) {
+            let Some(oldest) = all.iter().min_by_key(|(_, k)| k.0).map(|(k, _)| k.clone()) else { break };
+            all.remove(&oldest);
+        }
+        // As of when it was asked: what the stream said meanwhile is newer.
+        all.insert(key, (asked, from.clone(), candles.clone()));
+        Ok(Candles { symbol, interval, from, candles, age_ms: 0 })
     }
 
-    async fn kraken(&self, pair: &str, interval: u32) -> Result<Vec<Candle>> {
+    async fn kraken(&self, pair: &str, interval: u32, token: bool) -> Result<Vec<Candle>> {
         let mut url = url::Url::parse(&format!("{}/0/public/OHLC", self.feeds.kraken)).map_err(|_| Error::Other("Kraken's address is wrong".into()))?;
-        url.query_pairs_mut().append_pair("pair", pair).append_pair("interval", &interval.to_string());
+        url.query_pairs_mut().append_pair("pair", pair).append_pair("interval", &interval.to_string()).append_pair("assetVersion", "1");
+        if token {
+            url.query_pairs_mut().append_pair("asset_class", "tokenized_asset");
+        }
         let got: Value = self.http.get(url).send().await.map_err(net("Kraken"))?.json().await.map_err(net("Kraken"))?;
         if let Some(e) = got["error"].as_array().and_then(|e| e.first()) {
             return Err(Error::Net(format!("Kraken said: {}", e.as_str().unwrap_or("an error"))));
@@ -594,47 +604,64 @@ impl Markets {
             .collect())
     }
 
+    /// Coinbase's newest candles: 300 of its own sizes, or as many as they make of a larger one.
     async fn coinbase(&self, product: &str, interval: u32) -> Result<Vec<Candle>> {
-        let granularity = match interval {
-            1 => 60,
-            5 => 300,
-            15 => 900,
-            60 => 3600,
-            1440 => 86400,
-            _ => return Err(Error::Invalid("Coinbase has no candles of that size".into())),
-        };
+        let (size, many) = history::coinbase_size(interval).ok_or_else(|| Error::Invalid("Coinbase has no candles of that size".into()))?;
         let mut url = url::Url::parse(&format!("{}/products/{product}/candles", self.feeds.coinbase)).map_err(|_| Error::Other("Coinbase's address is wrong".into()))?;
-        url.query_pairs_mut().append_pair("granularity", &granularity.to_string());
-        coinbase_candles(self.http.get(url).send().await.map_err(net("Coinbase"))?).await
+        url.query_pairs_mut().append_pair("granularity", &size.to_string());
+        let got = coinbase_candles(self.http.get(url).send().await.map_err(net("Coinbase"))?).await?;
+        if many == 1 {
+            return Ok(got);
+        }
+        let mut made = history::gather(&got, interval);
+        // The first may lack its beginning.
+        if got.first().is_some_and(|c| c.t != made[0].t) {
+            made.remove(0);
+        }
+        Ok(made)
     }
 
-    /// The ECB's daily rates for a pair from a day on, as candles whose four prices are the day's rate.
-    async fn ecb(&self, symbol: &str, since_ms: i64) -> Result<Vec<Candle>> {
-        let (base, quote) = symbol.split_once('/').ok_or_else(|| Error::Invalid("a currency pair is two codes".into()))?;
-        let since = jiff::Timestamp::from_millisecond(since_ms.max(915_408_000_000))
-            .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::UTC).strftime("%Y-%m-%d").to_string())
-            .unwrap_or_else(|_| "2025-01-01".into());
-        let mut url = url::Url::parse(&format!("{}/v1/{since}..", self.feeds.frankfurter)).map_err(|_| Error::Other("Frankfurter's address is wrong".into()))?;
-        url.query_pairs_mut().append_pair("base", base).append_pair("symbols", quote);
+    /// The daily rates of a pair from a day on, as candles whose four prices are the day's rate.
+    async fn rates(&self, base: &str, quote: &str, ecb: bool, since_ms: i64) -> Result<Vec<Candle>> {
+        let since = jiff::Timestamp::from_millisecond(since_ms).map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::UTC).strftime("%Y-%m-%d").to_string()).unwrap_or_else(|_| "2025-01-01".into());
+        let whose = if ecb { "providers/ecb/rates" } else { "rates" };
+        let mut url = url::Url::parse(&format!("{}/v2/{whose}", self.feeds.frankfurter)).map_err(|_| Error::Other("Frankfurter's address is wrong".into()))?;
+        url.query_pairs_mut().append_pair("base", base).append_pair("quotes", quote).append_pair("from", &since);
         let answer = self.http.get(url).send().await.map_err(net("Frankfurter"))?;
         let status = answer.status();
         let got: Value = answer.json().await.map_err(net("Frankfurter"))?;
         if !status.is_success() {
             return Err(Error::Net(format!("Frankfurter answered {status}: {}.", got["message"].as_str().unwrap_or("no reason given"))));
         }
-        let mut out: Vec<Candle> = got["rates"]
-            .as_object()
+        let mut out: Vec<Candle> = got
+            .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|(day, rates)| {
-                let rate = rates.get(quote)?.as_f64()?;
-                let t = format!("{day}T00:00:00").parse::<jiff::civil::DateTime>().ok()?.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_millisecond();
+            .filter_map(|r| {
+                let rate = r["rate"].as_f64()?;
+                let t = r["date"].as_str()?.parse::<jiff::civil::Date>().ok()?.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_millisecond();
                 Some(Candle { t, o: rate, h: rate, l: rate, c: rate, v: 0.0 })
             })
+            // The banks' average has Saturdays and Sundays, on which no bank says anything new.
+            .filter(|c| !matches!(c.t.div_euclid(86_400_000).rem_euclid(7), 2 | 3))
             .collect();
         out.sort_by_key(|c| c.t);
         Ok(out)
     }
+}
+
+/// Who a daily rate is from, as the chart says it.
+fn rates_from(ecb: bool) -> &'static str {
+    if ecb { "the European Central Bank" } else { "the central banks" }
+}
+
+/// What a script is run over: the chart's candles, those from a time on that the chart was scrolled back to, or all of
+/// the history kept on this computer (M24).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Over {
+    Chart,
+    Since(i64),
+    History,
 }
 
 /// What the person asks a model to write, on which chart.

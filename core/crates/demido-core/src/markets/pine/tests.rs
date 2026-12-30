@@ -32,9 +32,9 @@ fn history_choices_and_crossings_work_a_series_at_a_time() {
 #[test]
 fn an_error_names_its_line_and_column_and_says_what_to_do() {
     let b = bars(&[1.0, 2.0, 3.0]);
-    let e = run("indicator(\"x\")\nplot(ta.vwma(close, 3))", &b).unwrap_err();
+    let e = run("indicator(\"x\")\nplot(ta.alma(close, 3))", &b).unwrap_err();
     assert_eq!((e.line, e.col), (2, 6));
-    assert!(e.message.starts_with("ta.vwma is not known to Demido's engine. It knows: ta.sma"), "{e}");
+    assert!(e.message.starts_with("ta.alma is not known to Demido's engine. It knows: ta.sma"), "{e}");
     let e = run("indicator(\"x\")\nfor i = 0 to 3\n    plot(close)", &b).unwrap_err();
     assert!(e.message.contains("\"for\" is not in Demido's engine yet"), "{e}");
     let e = run("indicator(\"x\")\nplot(ta.sma(close, close))", &b).unwrap_err();
@@ -53,7 +53,7 @@ fn an_error_names_its_line_and_column_and_says_what_to_do() {
 #[test]
 fn the_built_in_indicators_are_scripts_that_run() {
     let b: Vec<Candle> = bars(&(0..60).map(|i| 100.0 + (i as f64 / 3.0).sin() * 5.0).collect::<Vec<_>>());
-    for (_, _, source) in super::super::BUILT_IN {
+    for crate::markets::indicators::BuiltIn { source, .. } in crate::markets::indicators::BUILT_IN {
         let ran = run(source, &b).unwrap_or_else(|e| panic!("{source}: {e}"));
         assert!(!ran.plots.is_empty());
     }
@@ -312,4 +312,29 @@ fn a_high_price_does_not_hide_its_hundredths() {
     assert_eq!(backtest::mintick(&bars(&[87_000.01, 87_123.45])), 0.01);
     assert_eq!(backtest::mintick(&bars(&[0.0712345, 0.07])), 0.0000001);
     assert_eq!(backtest::mintick(&bars(&[3.0, 4.0])), 1.0);
+}
+
+#[test]
+fn several_values_at_once_are_taken_apart_and_an_input_has_its_choices() {
+    let b: Vec<Candle> = (0..60).map(|i| Candle { t: i * 60_000, o: 10.0, h: 12.0 + (i % 7) as f64, l: 9.0, c: 10.0 + (i % 5) as f64, v: 100.0 }).collect();
+    let ran = run(
+        "indicator(\"x\")\nkind = input.string(\"fast\", \"Kind\", options=[\"fast\", \"slow\"])\nn = input.int(5, options=[5, 10])\n[line, signal, rest] = ta.macd(close, n, 20, 9)\nplot(line, style=plot.style_columns, linewidth=3)\nplot(signal, offset=2)",
+        &b,
+    )
+    .unwrap();
+    assert_eq!((ran.plots[0].style.as_str(), ran.plots[0].width, ran.plots[1].style.as_str()), ("columns", 3, "line"));
+    assert_eq!((ran.inputs[0].options.len(), ran.inputs[1].name.as_str()), (2, "n"), "an input without a title is called as the script calls it");
+    // Moved two bars on: what was at a bar is two later.
+    let plain = run("indicator(\"x\")\n[line, signal, rest] = ta.macd(close, 5, 20, 9)\nplot(signal)", &b).unwrap();
+    assert_eq!(ran.plots[1].values[59], plain.plots[0].values[57]);
+    for (source, said) in [
+        ("[a, b] = ta.macd(close, 12, 26, 9)\nplot(a)", "2 names are given here, and there are 3 values"),
+        ("[a, b] = ta.sma(close, 3)\nplot(a)", "only ta.macd, ta.bb"),
+        ("plot(ta.macd(close, 12, 26, 9))", "take them apart first"),
+        ("x = [1, 2]\nplot(close)", "a list is only for an input's options"),
+        ("x = input.symbol(\"A\")\nplot(close)", "input.symbol is not in Demido's engine"),
+    ] {
+        let e = run(source, &b).unwrap_err();
+        assert!(e.message.contains(said), "{source}: {e}");
+    }
 }

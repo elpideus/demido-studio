@@ -2,16 +2,16 @@
    tester share, whose height is dragged. */
 import { useId, useState, type ReactNode } from 'react'
 import { CalendarSearch, ChevronDown, Code, FlaskConical } from 'lucide-react'
-import { Button, Dialog, Icon, Menu, Tip } from '@/ui'
+import { Button, Dialog, Glyph, Icon, Menu, Tip } from '@/ui'
 import { DateField } from '@/ui/date'
 import { Edge, useRoom } from '@/ui/room'
-import { day, DAY } from './kept'
+import { day, longOf } from './kept'
 import { SPANS, type Dock, type Market } from './market'
 
-export function Foot({ m, follows, onHistory }: { m: Market; follows: boolean; onHistory: () => void }) {
+export function Foot({ m, follows, onDate }: { m: Market; follows: boolean; onDate: () => void }) {
   const [bar, { w }] = useRoom<HTMLDivElement>()
-  const [going, setGoing] = useState(false)
-  const row = w >= 62, words = w >= 40
+  const row = w >= 64, words = w >= 42
+  const comparing = m.compare.length > 0
   // Not while others are on their way: a button that goes grey loses the keyboard.
   const none = Boolean(m.data) && !m.candles.length
   const tab = (id: Exclude<Dock, null>, label: string, short: string, icon: typeof Code, dot?: boolean) => (
@@ -21,30 +21,40 @@ export function Foot({ m, follows, onHistory }: { m: Market; follows: boolean; o
     <div ref={bar} className="mkr__foot" role="toolbar" aria-label="How much is shown">
       {row ? SPANS.map((s) => <button key={s.id} type="button" className="mkr__span" aria-pressed={m.span?.id === s.id} disabled={none} onClick={() => m.showSpan(s.id)}>{s.label}</button>)
         : <Menu side="top" items={[{ kind: 'label', label: 'Show the last' }, ...SPANS.map((s) => ({ label: s.label, checked: m.span?.id === s.id, onSelect: () => m.showSpan(s.id) }))]} trigger={<Button size="sm" variant="ghost" disabled={none} aria-label="How far back">{SPANS.find((s) => s.id === m.span?.id)?.label ?? 'Show'}<Icon icon={ChevronDown} size="sm" /></Button>} />}
-      <Tip label="Go to a date"><Button size="sm" variant="ghost" iconOnly disabled={none} aria-label="Go to a date" onClick={() => setGoing(true)}><Icon icon={CalendarSearch} size="sm" /></Button></Tip>
-      <Tip label="Equal steps on the price axis are equal percents"><button type="button" className="mkr__span" aria-pressed={m.log} onClick={() => m.setLog(!m.log)}>Log</button></Tip>
+      <Tip label={<>Go to a date <kbd className="d-kbd">Alt+G</kbd></>}><Button size="sm" variant="ghost" iconOnly disabled={none} aria-label="Go to a date" onClick={onDate}><Icon icon={CalendarSearch} size="sm" /></Button></Tip>
+      <Tip label={comparing ? 'While symbols are compared, the axis is in percent' : 'How far it moved since the first candle shown, in percent'}><button type="button" className="mkr__span" aria-label="Percent" aria-pressed={comparing || m.scale === 'percent'} disabled={none || comparing} onClick={() => m.setScale(m.scale === 'percent' ? 'normal' : 'percent')}>%</button></Tip>
+      <Tip label="Equal steps on the price axis are equal percents"><button type="button" className="mkr__span" aria-pressed={m.scale === 'log'} disabled={none} onClick={() => m.setScale(m.scale === 'log' ? 'normal' : 'log')}>Log</button></Tip>
       <Tip label={follows ? 'The price axis follows the candles. Drag it to set your own.' : 'Have the price axis follow the candles again'}><button type="button" className="mkr__span" aria-pressed={follows} disabled={none} onClick={() => m.chart.current?.follow()}>Auto</button></Tip>
       <span className="mkr__gap" />
       {tab('pine', 'Pine editor', 'Pine', Code)}
       {tab('tester', 'Strategy tester', 'Tester', FlaskConical, Boolean(m.test))}
-      {going && <GoTo m={m} onClose={() => setGoing(false)} onHistory={onHistory} />}
     </div>
   )
 }
 
-function GoTo({ m, onClose, onHistory }: { m: Market; onClose: () => void; onHistory: () => void }) {
-  const first = m.times[0] ?? 0
+/** Goes to a date: what came before the chart's first candle is read as far as it takes. */
+export function GoTo({ m, onClose }: { m: Market; onClose: () => void }) {
+  const first = m.times[0] ?? 0, { past } = m.series
   const [at, setAt] = useState<number | null>(new Date(m.times[Math.floor(m.times.length / 2)] ?? Date.now()).setHours(0, 0, 0, 0))
-  const early = at !== null && at < first - DAY
+  const [busy, setBusy] = useState(false)
+  const [where, setWhere] = useState<'first' | 'far' | 'failed' | null>(null)
   const id = useId()
-  const go = () => { if (at !== null && !early) { m.setSpan(null); m.chart.current?.goTo(Math.max(first, at)); onClose() } }
+  const go = async () => {
+    if (at === null || busy) return
+    setBusy(true); setWhere(null)
+    const got = await m.goTo(at)
+    setBusy(false)
+    if (got === 'there') onClose()
+    else setWhere(got)
+  }
+  const refused = where === 'far' ? `That is very far back for candles of ${longOf(m.interval)}. Choose a longer timeframe first.` : where === 'failed' ? 'What came before could not be read. Try again in a moment.' : where === 'first' ? past.note ?? `There is nothing so early. The first candle there is: ${day(first)}.` : null
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title="Go to a date" actions={<><Button onClick={onClose}>Cancel</Button>{early ? <Button variant="primary" onClick={() => { onClose(); onHistory() }}>Open History</Button> : <Button variant="primary" disabled={at === null} onClick={go}>Go</Button>}</>}>
-      <form onSubmit={(e) => { e.preventDefault(); go() }}>
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Go to a date" actions={<><Button onClick={onClose}>{refused ? 'Close' : 'Cancel'}</Button><Button variant="primary" disabled={at === null || busy} onClick={() => void go()}>{busy && <Glyph name="task-running" busy />}{busy ? 'Reading…' : 'Go'}</Button></>}>
+      <form onSubmit={(e) => { e.preventDefault(); void go() }}>
         <div className="d-field">
           <label className="d-field__label" htmlFor={id}>Date</label>
-          <DateField id={id} autoFocus max={Date.now()} at={at} onChange={setAt} />
-          <span className="d-field__help">{early ? `The chart begins on ${day(first)}. Download more in History, then show what is kept.` : `The chart begins on ${day(first)}.`}</span>
+          <DateField id={id} autoFocus time={m.interval < 1440} max={Date.now()} at={at} onChange={(t) => { setAt(t); setWhere(null) }} />
+          <span className="d-field__help" role={refused ? 'alert' : undefined}>{refused ?? (past.first ? `The first candle there is: ${day(first)}.` : `Read so far: from ${day(first)}. What came before is read when you go there.`)}</span>
         </div>
       </form>
     </Dialog>

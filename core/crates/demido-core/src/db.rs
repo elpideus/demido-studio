@@ -781,6 +781,20 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX email_drafts_of_account ON email_drafts (account);
      CREATE INDEX messages_answering ON messages (id) WHERE state = 'answering';
      CREATE INDEX tasks_running ON tasks (id) WHERE state = 'running';",
+    // 47: alerts on more than a price, with an end, and a stock's that are put right when its shares are split (DECISIONS
+    // M38); and the lists of what the exchanges and the central banks have prices for (M34).
+    "ALTER TABLE market_alerts ADD COLUMN kind TEXT NOT NULL DEFAULT 'price';  -- price, line, percent, volume, indicator
+     ALTER TABLE market_alerts ADD COLUMN about TEXT NOT NULL DEFAULT '{}';     -- JSON: what it is on, beside its level
+     ALTER TABLE market_alerts ADD COLUMN ends_at INTEGER;      -- off from then on
+     ALTER TABLE market_alerts ADD COLUMN note TEXT;            -- what was changed about it, or what keeps it from being looked at
+     ALTER TABLE market_alerts ADD COLUMN last_value REAL;      -- what was compared at the last check
+     ALTER TABLE market_alerts ADD COLUMN seen_t INTEGER;       -- the last candle looked at
+     ALTER TABLE market_alerts ADD COLUMN scaled_at INTEGER;    -- its price is of the shares of then; NULL: of when it was made
+     CREATE TABLE market_lists (
+        source   TEXT PRIMARY KEY,         -- kraken, coinbase, frankfurter
+        body     TEXT NOT NULL,            -- JSON: its symbols, as Demido keeps them
+        asked_at INTEGER NOT NULL
+     ) STRICT, WITHOUT ROWID;",
 ];
 
 pub struct Db {

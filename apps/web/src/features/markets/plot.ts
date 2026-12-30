@@ -5,13 +5,13 @@ type Num = number | null
 /** How long one candle lasts, and how that is said. */
 export interface Timeframe { label: string; minutes: number }
 
-export interface Line { values: Num[]; color: string; dash?: boolean; colorAt?: (i: number) => string }
+export interface Line { values: Num[]; color: string; dash?: boolean; /** Steps from one candle to the next, filled down to nothing, or a dot for each. */ style?: 'line' | 'step' | 'area' | 'dots'; width?: number; colorAt?: (i: number) => string }
 export interface Plot {
   lines?: Line[]
   /** A filled area between two lines. */
   band?: { upper: Num[]; lower: Num[]; color: string; colorAt?: (i: number) => string }
   /** Columns from zero. */
-  bars?: { values: Num[]; colorAt: (i: number) => string }
+  bars?: { values: Num[]; colorAt: (i: number) => string }[]
   guides?: number[]
   range?: [number, number]
   /** The value shown in the legend for candle i. */

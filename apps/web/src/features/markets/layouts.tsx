@@ -10,12 +10,15 @@ import { shortTime } from '@/ui/format'
 import { mended, type Drawn, type Old } from './drawings'
 import { DRAWINGS_KEY, LAYOUT_KEY, OLD_DRAWINGS_KEY, readCandles, store, stored, type Kept, type Layout } from './kept'
 
+/** A layout as any version of Demido kept it. */
+type Older = Partial<Kept> & { on?: string[] }
+
 const NO_LAYOUTS: Layout[] = []
 const timesOf = (symbol: string, interval: number, whole: boolean) => readCandles(symbol, interval, whole).then((d) => d.candles.map((c) => c.t))
 const lostDrawings = (n: number) => { if (n) toast(`${n === 1 ? 'A drawing' : `${n} drawings`} made before this version could not be kept: ${n === 1 ? 'it did' : 'they did'} not say which candles ${n === 1 ? 'it was' : 'they were'} on. New ones stay where you draw them.`) }
 
 /** `now`: what the chart is. `put` makes the chart what a layout says. */
-export function useLayouts(now: Kept, { cameFor, setDrawingsNow, put }: { cameFor: RefObject<boolean>; setDrawingsNow: (how: (was: Record<string, Drawn[]>) => Record<string, Drawn[]>) => void; put: (k: Partial<Kept>, drawn: Record<string, Drawn[]> | null) => void }) {
+export function useLayouts(now: Kept, { cameFor, setDrawingsNow, put }: { cameFor: RefObject<boolean>; setDrawingsNow: (how: (was: Record<string, Drawn[]>) => Record<string, Drawn[]>) => void; put: (k: Older, drawn: Record<string, Drawn[]> | null) => void }) {
   const { data: saved } = useRead<Layout[]>('/markets/layouts')
   const list = saved ?? NO_LAYOUTS
   const [id, setId] = useState<string | null>(() => stored<string | null>(LAYOUT_KEY, null))
@@ -59,7 +62,7 @@ export function useLayouts(now: Kept, { cameFor, setDrawingsNow, put }: { cameFo
     // What was changed in the layout before this one is saved in that one first.
     if (l.id !== id) unsaved.current?.()
     const mine = ++openings.current
-    const { drawings, ...k } = l.layout as Partial<Omit<Kept, 'drawings'>> & { drawings?: Old }
+    const { drawings, ...k } = l.layout as Omit<Older, 'drawings'> & { drawings?: Old }
     let drawn: Record<string, Drawn[]> | null = null
     if (drawings) {
       try {

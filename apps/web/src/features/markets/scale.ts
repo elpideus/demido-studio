@@ -29,8 +29,10 @@ export function roundTicks(lo: number, hi: number, about: number): number[] {
   for (let k = Math.ceil(lo / step); k * step <= hi && out.length < 60; k++) out.push(Number((k * step).toPrecision(12)))
   return out
 }
-/** On a logarithmic axis: evenly far from one another to look at, each rounded as far as that leaves them apart. */
+/** On a logarithmic axis: round steps while the prices are near one another; else evenly far apart to look at, each rounded
+    as far as that leaves them apart. */
 function logTicks(lo: number, hi: number, about: number): number[] {
+  if (hi / lo < 2) return roundTicks(lo, hi, about)
   const out = new Set<number>(), n = Math.max(2, about)
   for (let k = 0; k < n; k++) {
     const at = lo * (hi / lo) ** ((k + 0.5) / n), gap = at * ((hi / lo) ** (1 / n) - 1)
@@ -42,23 +44,26 @@ function logTicks(lo: number, hi: number, about: number): number[] {
 }
 
 export interface Prices { lo: number; hi: number; log: boolean; Y: Scale; P: Scale; ticks: number[] }
-/** The price axis over a height. `base`: when comparing, the price that is 0%, so that the axis has round percents. */
-export function pricesOf({ lo, hi, high, log: wanted, base }: { lo: number; hi: number; high: number; log: boolean; base?: number }): Prices {
+/** The price axis over a height. `base`: the price that is 0% (or 100, with `from`) where the axis says how far things moved,
+    so that its numbers are round. */
+export function pricesOf({ lo, hi, high, log: wanted, base, from = 0 }: { lo: number; hi: number; high: number; log: boolean; base?: number; from?: number }): Prices {
+  const moved = () => roundTicks((lo / base! - 1) * 100 + from, (hi / base! - 1) * 100 + from, about).map((p) => base! * (1 + (p - from) / 100))
   const log = wanted && lo > 0
   const about = Math.max(2, Math.round(high / 56))
   if (log) {
     const a = Math.log(lo), b = Math.log(hi)
     const Y: Scale = (v) => ((b - Math.log(Math.max(v, 1e-12))) / (b - a)) * high
-    return { lo, hi, log, Y, P: (y) => Math.exp(b - (y / high) * (b - a)), ticks: base ? roundTicks((lo / base - 1) * 100, (hi / base - 1) * 100, about).map((p) => base * (1 + p / 100)) : logTicks(lo, hi, about) }
+    return { lo, hi, log, Y, P: (y) => Math.exp(b - (y / high) * (b - a)), ticks: base ? moved() : logTicks(lo, hi, about) }
   }
   return {
     lo, hi, log, Y: (v) => ((hi - v) / (hi - lo)) * high, P: (y) => hi - (y / high) * (hi - lo),
-    ticks: base ? roundTicks((lo / base - 1) * 100, (hi / base - 1) * 100, about).map((p) => base * (1 + p / 100)) : roundTicks(lo, hi, about),
+    ticks: base ? moved() : roundTicks(lo, hi, about),
   }
 }
 
-/** The lowest and highest of what is shown, with a little room over and under. */
-export function rangeOf(data: Candle[], first: number, last: number, others: (number | null)[][], log: boolean): Range {
+/** The lowest and highest of what is shown, with a little room over and under. `over`: the indicators' lines, which are kept in
+    sight too, but never make the candles less than about half as high as the chart. */
+export function rangeOf(data: Candle[], first: number, last: number, others: (number | null)[][], log: boolean, over: (number | null)[][] = []): Range {
   let lo = Infinity, hi = -Infinity
   for (let i = first; i < last; i++) {
     const d = data[i]
@@ -66,6 +71,13 @@ export function rangeOf(data: Candle[], first: number, last: number, others: (nu
     for (const s of others) { const v = s[i]; if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v } }
   }
   if (!Number.isFinite(lo)) return { lo: 0, hi: 1 }
+  const room = (hi - lo) * 0.45, least = lo > 0 ? Math.max(lo - room, lo * 0.5) : lo - room, most = hi + room
+  for (const s of over) for (let i = first; i < last; i++) {
+    const v = s[i]
+    if (v == null) continue
+    if (v < lo) lo = Math.max(v, least)
+    if (v > hi) hi = Math.min(v, most)
+  }
   if (log && lo > 0) { const k = (hi / lo) ** 0.08 || 1.01; return { lo: lo / (k === 1 ? 1.01 : k), hi: hi * (k === 1 ? 1.01 : k) } }
   const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.01 || 1
   return { lo: lo - pad, hi: hi + pad }

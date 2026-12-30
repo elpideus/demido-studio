@@ -3,10 +3,10 @@
    The chart draws by the position of a candle among those it has (chart.tsx), and that position means another moment
    with every timeframe, with the kept history shown, and with each new candle. So a drawing is kept by its time, and
    put on the candles of the moment when it is drawn. A time between two candles is a place between them. */
-import type { Drawing, Point } from './shapes'
+import type { Drawing, Extras, Point } from './shapes'
 
 export interface Moment { t: number; p: number }
-export interface Drawn { id: number; type: Drawing['type']; a: Moment; b: Moment }
+export interface Drawn extends Extras { id: number; type: Drawing['type']; a: Moment; b: Moment; c?: Moment; more?: Moment[] }
 
 /** The time from one candle to the next, for places before the first and after the last: as these candles have it, with
     the nights and weekends a market is closed. */
@@ -31,18 +31,29 @@ export function placeOf(t: number, times: number[], minutes: number): number {
   return low + (t - times[low]) / (times[high] - times[low])
 }
 
+/** The same drawing with each of its places said the other way. */
+function put<A, B>(d: Extras & { id: number; type: Drawing['type']; a: A; b: A; c?: A; more?: A[] }, at: (p: A) => B) {
+  const { a, b, c, more, ...rest } = d
+  return { ...rest, a: at(a), b: at(b), ...(c ? { c: at(c) } : null), ...(more ? { more: more.map(at) } : null) }
+}
+
+/** The two moments of the line an alert can be set on; none for what is no line. */
+export function lineOf(d: Drawn): [Moment, Moment] | null {
+  return (d.type === 'trend' || d.type === 'ray' || d.type === 'extended' || d.type === 'arrow' || d.type === 'channel') && d.a.t !== d.b.t ? [d.a, d.b] : null
+}
+
 /** The drawings on these candles. */
 export function onCandles(drawn: Drawn[], times: number[], minutes: number): Drawing[] {
   if (!times.length) return []
   const at = (m: Moment): Point => ({ i: placeOf(m.t, times, minutes), p: m.p })
-  return drawn.map((d) => ({ id: d.id, type: d.type, a: at(d.a), b: at(d.b) }))
+  return drawn.map((d) => put(d, at) as Drawing)
 }
 
 /** What the chart gives back after one was drawn or erased, by time. Those that were there before stay exactly as they
     were kept. */
 export function byTime(now: Drawing[], before: Drawn[], times: number[], minutes: number): Drawn[] {
   const at = (p: Point): Moment => ({ t: timeAt(p.i, times, minutes), p: p.p })
-  return now.map((d) => before.find((b) => b.id === d.id) ?? { id: d.id, type: d.type, a: at(d.a), b: at(d.b) })
+  return now.map((d) => before.find((b) => b.id === d.id) ?? (put(d, at) as Drawn))
 }
 
 /** Drawings as they were kept before: by the position of a candle, without the timeframe. */

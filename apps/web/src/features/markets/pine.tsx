@@ -12,18 +12,21 @@ import { copyText } from '@/ui/clipboard'
 import { shortTime } from '@/ui/format'
 import { isSend } from '@/ui/keys'
 import { useRoom } from '@/ui/room'
+import { runScript, useEvery } from './indicators'
 import { percent, type Script } from './kept'
 import type { Market } from './market'
-import { FIRST_SCRIPT, type PineError, type PineRan, type Ran, type Written } from './pine-run'
+import { FIRST_SCRIPT, type PineError, type Ran, type Written } from './pine-run'
 
 const PineCode = lazy(() => import('./pine-code'))
 const NO_SCRIPTS: Script[] = []
 const titleIn = (source: string) => source.match(/(?:indicator|strategy)\(\s*(?:title\s*=\s*)?["']([^"']+)/)?.[1] ?? 'Script'
 
 export function Pine({ m, hidden, acts }: { m: Market; hidden: boolean; acts: React.ReactNode }) {
-  const { symbol, interval, overHistory: whole, here, source, setSource, script: kept, setScript: setKept, runAsk, offAsk, last } = m
-  /** Changes with each new candle: what is on the chart runs again. */
-  const stamp = `${m.candles.length}:${last?.t}:${last?.c}`
+  const { symbol, interval, overHistory: whole, here, source, setSource, script: kept, setScript: setKept, runAsk, offAsk } = m
+  /** Changes with each new candle: what is on the chart runs again. The candle being made changes several times a second,
+      so not with each price. */
+  const since = m.series.past.candles[0]?.t, all = m.series.all, newest = all[all.length - 1]
+  const stamp = useEvery(`${since}:${newest?.t}:${newest?.c}`, all.length > 2000 ? 15_000 : 3_000)
   const navigate = useNavigate()
   const [error, setError] = useState<PineError | string | null>(null)
   const [got, setGot] = useState<{ at: string; ran: Ran | null } | null>(null)
@@ -44,7 +47,7 @@ export function Pine({ m, hidden, acts }: { m: Market; hidden: boolean; acts: Re
     const mine = ++runs.current
     setBusy(true)
     try {
-      const r = await coreSend<PineRan>('POST', '/markets/pine/run', { source: src, symbol, interval, history: whole })
+      const r = await runScript(src, symbol, interval, { history: whole, since: whole ? undefined : since })
       if (runs.current !== mine) return
       setGot({ at: here, ran: r.ran })
       setError(r.error)
